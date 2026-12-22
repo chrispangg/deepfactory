@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { extname, join, resolve } from "node:path";
 import type {
+  ArtifactStore,
   GateRecord,
   IncomingHttpRequest,
   NormalizedEvent,
@@ -21,6 +22,7 @@ import type { CloudAgentRunEngine, RunWorkerPool } from "./cloud-agent-runner.ts
 import { CronScheduler } from "./cron.ts";
 import { MULTI_AGENT_MCP_PATH, MultiAgentMcpServer } from "./multi-agent-mcp.ts";
 import type { BlueprintOrchestrator } from "./orchestrator.ts";
+import { handlePlatformApiRequest } from "./platform-api.ts";
 import { ScorerEngine } from "./scorer-engine.ts";
 import { verifyAndNormalizeGitHubWebhook, verifyCustomWebhook } from "./webhook-ingress.ts";
 
@@ -213,6 +215,8 @@ export interface ControlPlaneRuntimeInfo {
 export interface ControlPlaneDeps {
   factory: CompiledFactory;
   stateStore: StateStore;
+  /** Optional ArtifactStore powering /api/v1/runs/:id/files when runEngine is omitted. */
+  artifactStore?: ArtifactStore;
   orchestrator: BlueprintOrchestrator;
   /** Optional Cloud Agent Run Engine powering /api/v1/runs. */
   runEngine?: CloudAgentRunEngine;
@@ -305,7 +309,8 @@ export interface TaskListItem {
 
 export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request) => Promise<Response> {
   const eventBus = deps.eventBus ?? new ControlPlaneEventBus();
-  const blueprintGraph = buildBlueprintGraph(deps.factory);
+  let currentFactory = deps.factory;
+  let blueprintGraph = buildBlueprintGraph(currentFactory);
 
   const broadcastOutcome = (outcome: {
     task: TaskRecord;
@@ -496,7 +501,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
 
     if (pathname === "/api/factory" && req.method === "GET") {
       return jsonResponse({
-        factory: deps.factory,
+        factory: currentFactory,
         blueprintGraph,
       });
     }
@@ -1259,6 +1264,23 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         const msg = err instanceof Error ? err.message : String(err);
         return jsonResponse({ error: msg }, msg.includes("Unknown benchmark") ? 404 : 400);
       }
+    }
+
+    // === Tier 3 Platform APIs (Spend Analytics, Run Files, Factory Studio, Webhook Deliveries) ===
+    const platformResponse = await handlePlatformApiRequest(req, url, {
+      getFactory: () => currentFactory,
+      onFactoryReloaded: (updated) => {
+        currentFactory = updated;
+        blueprintGraph = buildBlueprintGraph(updated);
+      },
+      stateStore: deps.stateStore,
+      artifactStore: deps.artifactStore,
+      getSnapshotBundle: deps.runEngine
+        ? (runId) => deps.runEngine!.getSnapshotBundle(runId)
+        : undefined,
+    });
+    if (platformResponse) {
+      return platformResponse;
     }
 
     if (pathname.startsWith("/api/")) {

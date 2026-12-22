@@ -21,6 +21,7 @@ import type {
   TaskRecord,
   TaskStatus,
   UsageMetrics,
+  WebhookDeliveryRecord,
 } from "@specfoundry/protocol";
 import type { CompiledFactory } from "@specfoundry/spec";
 
@@ -928,6 +929,21 @@ export class PgStateStore implements StateStore {
       [webhookName, deliveryId],
     );
     return res.rows.length > 0;
+  }
+
+  async listWebhookDeliveries(limit = 50): Promise<WebhookDeliveryRecord[]> {
+    const res = await this.pg.query(
+      `SELECT webhook_name, delivery_id, received_at
+       FROM webhook_deliveries
+       ORDER BY received_at DESC
+       LIMIT $1`,
+      [limit],
+    );
+    return res.rows.map((row) => ({
+      webhookName: String(row.webhook_name),
+      deliveryId: String(row.delivery_id),
+      receivedAt: asIso(row.received_at),
+    }));
   }
 
   async close(): Promise<void> {
