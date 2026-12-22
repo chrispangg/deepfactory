@@ -1,9 +1,11 @@
 import {
   Activity,
   Award,
+  BarChart3,
   Bot,
   CheckCircle2,
   Cpu,
+  FileCode2,
   FlaskConical,
   GitBranch,
   Inbox,
@@ -22,11 +24,13 @@ import { AuthGate } from "@/components/AuthGate";
 import { BenchmarksView } from "@/components/BenchmarksView";
 import { BlueprintCanvas } from "@/components/BlueprintCanvas";
 import { CloudRunsView } from "@/components/CloudRunsView";
+import { FactoryStudioView } from "@/components/FactoryStudioView";
 import { GateInbox } from "@/components/GateInbox";
 import { LaunchAgentDialog } from "@/components/LaunchAgentDialog";
 import { RunTaskDialog } from "@/components/RunTaskDialog";
 import type { RunsViewMode } from "@/components/runs/run-utils";
 import { ScoreExplorer } from "@/components/ScoreExplorer";
+import { SpendAnalyticsView } from "@/components/SpendAnalyticsView";
 import { StageInspector } from "@/components/StageInspector";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -42,7 +46,14 @@ import type {
   TaskListItem,
 } from "@/types";
 
-type ActiveTab = "runs" | "blueprint" | "gates" | "scores" | "benchmarks";
+type ActiveTab =
+  | "runs"
+  | "blueprint"
+  | "gates"
+  | "scores"
+  | "benchmarks"
+  | "analytics"
+  | "studio";
 
 function readInitialRouteState(): {
   tab: ActiveTab;
@@ -571,6 +582,24 @@ export default function App() {
               </span>
             )}
           </Button>
+          <Button
+            size="sm"
+            variant={activeTab === "analytics" ? "secondary" : "ghost"}
+            className="h-7 px-3 text-xs"
+            onClick={() => setActiveTab("analytics")}
+          >
+            <BarChart3 className="mr-1.5 h-3.5 w-3.5" />
+            Analytics
+          </Button>
+          <Button
+            size="sm"
+            variant={activeTab === "studio" ? "secondary" : "ghost"}
+            className="h-7 px-3 text-xs"
+            onClick={() => setActiveTab("studio")}
+          >
+            <FileCode2 className="mr-1.5 h-3.5 w-3.5" />
+            Studio
+          </Button>
         </nav>
 
         {/* Right Controls */}
@@ -847,6 +876,23 @@ export default function App() {
               runningSuiteSlug={runningBenchmarkSlug}
               onRunSuite={handleRunBenchmarkSuite}
               onInspectRun={handleOpenRunDetail}
+            />
+          </div>
+        )}
+
+        {activeTab === "analytics" && (
+          <div className="h-full overflow-y-auto">
+            <SpendAnalyticsView />
+          </div>
+        )}
+
+        {activeTab === "studio" && (
+          <div className="h-full lg:overflow-hidden">
+            <FactoryStudioView
+              onFactorySaved={() => {
+                setBanner("Factory specification saved & reloaded cleanly.");
+                void loadSnapshot(selectedTaskId, showAllGates);
+              }}
             />
           </div>
         )}

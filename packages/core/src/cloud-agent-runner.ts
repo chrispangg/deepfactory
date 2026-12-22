@@ -559,6 +559,19 @@ export class CloudAgentRunEngine {
     return this.stateStore.listMailboxMessages(runId);
   }
 
+  async getSnapshotBundle(
+    runId: string,
+  ): Promise<{ snapshotKey: string; bundle: WorkspaceSnapshotBundle } | null> {
+    const run = await this.stateStore.getRun(runId);
+    if (!run?.workspaceSnapshotKey) return null;
+
+    const raw = await this.artifactStore.get(run.workspaceSnapshotKey);
+    if (!raw) return null;
+
+    const bundle = JSON.parse(new TextDecoder().decode(raw)) as WorkspaceSnapshotBundle;
+    return { snapshotKey: run.workspaceSnapshotKey, bundle };
+  }
+
   async getRunDiff(runId: string): Promise<RunDiffPayload | null> {
     const run = await this.stateStore.getRun(runId);
     if (!run?.workspaceSnapshotKey) return null;

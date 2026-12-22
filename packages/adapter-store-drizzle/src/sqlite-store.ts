@@ -26,6 +26,7 @@ import type {
   TaskRecord,
   TaskStatus,
   UsageMetrics,
+  WebhookDeliveryRecord,
 } from "@specfoundry/protocol";
 import type { CompiledFactory } from "@specfoundry/spec";
 import * as schema from "./schema-sqlite.ts";
@@ -1059,5 +1060,19 @@ export class SqliteStateStore implements StateStore {
       )
       .run(webhookName, deliveryId, new Date().toISOString());
     return res.changes > 0;
+  }
+
+  async listWebhookDeliveries(limit = 50): Promise<WebhookDeliveryRecord[]> {
+    const rows = this.db
+      .select()
+      .from(schema.webhookDeliveries)
+      .orderBy(desc(schema.webhookDeliveries.receivedAt))
+      .limit(limit)
+      .all();
+    return rows.map((row) => ({
+      webhookName: row.webhookName,
+      deliveryId: row.deliveryId,
+      receivedAt: row.receivedAt,
+    }));
   }
 }

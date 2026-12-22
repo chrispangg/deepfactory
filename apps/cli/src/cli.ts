@@ -1886,6 +1886,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
     const server = startControlPlaneServer({
       factory: compiled.factory,
       stateStore: rt.stateStore,
+      artifactStore: rt.artifactStore,
       orchestrator,
       runEngine,
       scorerEngine: rt.scorerEngine,

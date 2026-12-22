@@ -323,3 +323,128 @@ export interface ScoresResponse {
     avgScore: number | null;
   };
 }
+
+// Tier 3 Platform APIs
+export interface SpendTotals {
+  totalRuns: number;
+  succeeded: number;
+  failed: number;
+  cancelled: number;
+  inputTokens: number;
+  outputTokens: number;
+  cachedInputTokens: number;
+  totalCostUsd: number;
+}
+
+export interface SpendByWorker {
+  workerName: string;
+  runs: number;
+  succeeded: number;
+  failed: number;
+  inputTokens: number;
+  outputTokens: number;
+  costUsd: number;
+}
+
+export interface SpendByModel {
+  model: string;
+  harnessType: string;
+  runs: number;
+  inputTokens: number;
+  outputTokens: number;
+  costUsd: number;
+}
+
+export interface SpendByDay {
+  date: string;
+  runs: number;
+  tokens: number;
+  costUsd: number;
+}
+
+export interface SpendAnalyticsResponse {
+  totals: SpendTotals;
+  byWorker: SpendByWorker[];
+  byModel: SpendByModel[];
+  byDay: SpendByDay[];
+}
+
+export interface RunSnapshotFileEntry {
+  path: string;
+  kind: "untracked" | "modified";
+  sizeBytes: number;
+  preview?: string;
+  truncated?: boolean;
+  isBinary?: boolean;
+}
+
+export interface RunFilesResponse {
+  runId: string;
+  snapshotKey: string | null;
+  capturedAt?: string;
+  files: RunSnapshotFileEntry[];
+}
+
+export type FactoryFileCategory =
+  | "manifest"
+  | "worker"
+  | "stage"
+  | "scorer"
+  | "runner"
+  | "automation"
+  | "webhook"
+  | "skill"
+  | "benchmark";
+
+export interface FactoryEditableFile {
+  path: string;
+  category: FactoryFileCategory;
+  language: "yaml" | "markdown";
+  sizeBytes: number;
+  content: string;
+}
+
+export interface FactoryFilesResponse {
+  factoryName: string;
+  rootDir: string;
+  files: FactoryEditableFile[];
+}
+
+export interface SpecDiagnostic {
+  severity: "error" | "warning";
+  code: string;
+  message: string;
+  file: string;
+  line?: number;
+  column?: number;
+  instancePath?: string;
+}
+
+export interface FactoryFileSaveResponse {
+  ok: boolean;
+  saved: boolean;
+  path: string;
+  diagnostics: SpecDiagnostic[];
+}
+
+export interface ConfiguredWebhookSummary {
+  name: string;
+  authMode: string;
+  signatureScheme?: string;
+  secretName: string;
+  deliveryIdHeader?: string;
+  enabled: boolean;
+  endpointPath: string;
+}
+
+export interface WebhookDeliveryRecord {
+  webhookName: string;
+  deliveryId: string;
+  receivedAt: string;
+}
+
+export interface WebhookDeliveriesResponse {
+  webhooks: ConfiguredWebhookSummary[];
+  deliveries: WebhookDeliveryRecord[];
+  totalDeliveries: number;
+}

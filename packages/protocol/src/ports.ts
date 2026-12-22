@@ -353,6 +353,12 @@ export interface BenchmarkTrialRecord {
   createdAt: string;
 }
 
+export interface WebhookDeliveryRecord {
+  webhookName: string;
+  deliveryId: string;
+  receivedAt: string;
+}
+
 export interface StateStore {
   readonly id: string;
   saveSnapshot(snapshot: FactorySnapshotRecord): Promise<void>;
@@ -409,6 +415,9 @@ export interface StateStore {
    * Returns true if newly recorded (caller should process), false if already seen (duplicate).
    */
   recordWebhookDelivery(webhookName: string, deliveryId: string): Promise<boolean>;
+
+  /** Lists recent recorded webhook deliveries (most recent first). */
+  listWebhookDeliveries?(limit?: number): Promise<WebhookDeliveryRecord[]>;
 }
 
 // ---------------------------------------------------------------------------

@@ -3,19 +3,24 @@ import type {
   BenchmarksResponse,
   EnrichedGate,
   EventRecord,
+  FactoryFileSaveResponse,
+  FactoryFilesResponse,
   FactoryResponse,
   GateRecord,
   RunDetailResponse,
   RunDiffResponse,
+  RunFilesResponse,
   RunMailboxMessage,
   RunMessageRecord,
   RunRecord,
   RunRepoSpec,
   ScoreRecord,
   ScoresResponse,
+  SpendAnalyticsResponse,
   TaskDetailResponse,
   TaskListItem,
   TaskRecord,
+  WebhookDeliveriesResponse,
 } from "./types";
 
 export interface AuthMeResponse {
@@ -169,4 +174,31 @@ export const api = {
       `/api/v1/benchmarks/${encodeURIComponent(suiteSlug)}/run`,
       { method: "POST", body: JSON.stringify({}) },
     ),
+
+  // Tier 3 Platform APIs
+  getSpendAnalytics: () => requestJson<SpendAnalyticsResponse>("/api/v1/analytics/spend"),
+  getRunFiles: (runId: string) =>
+    requestJson<RunFilesResponse>(`/api/v1/runs/${encodeURIComponent(runId)}/files`),
+  listFactoryFiles: () => requestJson<FactoryFilesResponse>("/api/v1/factory/files"),
+  saveFactoryFile: async (body: {
+    path: string;
+    content: string;
+    validateOnly?: boolean;
+  }): Promise<FactoryFileSaveResponse> => {
+    const res = await fetch("/api/v1/factory/files", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const text = await res.text();
+    const data = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+    if (res.ok || (res.status === 400 && Array.isArray(data.diagnostics))) {
+      return data as unknown as FactoryFileSaveResponse;
+    }
+    const errMsg =
+      typeof data.error === "string" ? data.error : `Request failed (${res.status})`;
+    throw new Error(errMsg);
+  },
+  listWebhookDeliveries: (limit = 50) =>
+    requestJson<WebhookDeliveriesResponse>(`/api/v1/webhooks/deliveries?limit=${limit}`),
 };
