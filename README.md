@@ -24,6 +24,7 @@ bun run apps/cli/src/index.ts gate list examples/sample-factory
 bun run apps/cli/src/index.ts gate respond <gate-id> --answer approved --dir examples/sample-factory --harness mock --sandbox local
 bun run apps/cli/src/index.ts runs examples/sample-factory
 bun run apps/cli/src/index.ts scores examples/sample-factory
+bun run apps/cli/src/index.ts serve examples/sample-factory --harness mock --sandbox local
 bun run apps/cli/src/index.ts doctor examples/sample-factory
 ```
 
@@ -40,8 +41,9 @@ bun run apps/cli/src/index.ts doctor examples/sample-factory
 - `packages/adapter-harness-{claude,codex,mock}` — Pluggable coding CLI `HarnessAdapter`s with deterministic file staging and `NormalizedEvent` NDJSON parsing.
 - `packages/adapter-secrets-env` (`@specfoundry/adapter-secrets-env`) — Environment & `.env.secrets` `SecretProvider`.
 - `packages/adapter-store-drizzle` (`@specfoundry/adapter-store-drizzle`) — 6-table Drizzle SQLite (`SqliteStateStore`) & PostgreSQL schema/DDL migration + `LocalFsArtifactStore`.
-- `packages/core` (`@specfoundry/core`) — Pure-domain `BlueprintOrchestrator` FSM (nested scopes, same-worker `--resume`, stateless `ArtifactStore` gate checkpoint/resume, `DeterministicBlueprintEvaluator`, and `ScorerEngine`).
-- `apps/cli` (`@specfoundry/cli`) — `validate`, `inspect`, `run`, `gate list`, `gate respond`, `runs`, `scores`, and `doctor` commands.
+- `packages/core` (`@specfoundry/core`) — Pure-domain `BlueprintOrchestrator` FSM, stateless `ArtifactStore` gate checkpoint/resume, `DeterministicBlueprintEvaluator`, `ScorerEngine`, and Control Plane HTTP + SSE server (`createControlPlaneHandler`, `startControlPlaneServer`).
+- `apps/cli` (`@specfoundry/cli`) — `validate`, `inspect`, `run`, `gate list`, `gate respond`, `runs`, `scores`, `serve`, and `doctor` commands.
+- `apps/web` (`@specfoundry/web`) — React + Vite + Tailwind + shadcn/ui + React Flow Web Control Plane (interactive Blueprint DAG, Stage Inspector & transcript stream, Human Gate Inbox, Score Explorer).
 - `examples/sample-factory` — Complete valid `v0.2.0` reference factory (Blueprint, human gate, specialist workers, Linux runner with `x-azure-aca` hint, skills, automation, webhook, and scorer).
 
 ## v1 Build Sequence
@@ -49,6 +51,6 @@ bun run apps/cli/src/index.ts doctor examples/sample-factory
 - [x] **Slice 1:** Bun monorepo, `packages/spec`, `packages/protocol` + conformance suites, `examples/sample-factory`, `apps/cli`, and `.cursor/skills/verify/SKILL.md`.
 - [x] **Slice 2:** Local Docker `SandboxProvider` (cached runner layers, bare-repo mirror, `networkPolicy` egress proxy) + `LocalSandboxProvider` + `claude-code`, `codex`, and `mock` `HarnessAdapter`s + `EnvSecretProvider` + single-worker CLI `run`.
 - [x] **Slice 3:** Explicit DB Blueprint FSM (`packages/core`), SQLite + Postgres Drizzle schemas & `LocalFsArtifactStore` (`packages/adapter-store-drizzle`), nested scopes, same-worker `--resume`, stateless human gate checkpoint/resume, post-run `ScorerEngine`, and CLI `run` / `gate` / `runs` / `scores`.
-- [ ] **Slice 4:** Local Web Control Plane (`factory serve`) with React Flow live Blueprint visualizer, Stage Inspector, Gate Inbox, and Score explorer.
+- [x] **Slice 4:** Local Web Control Plane (`specfoundry serve` + `apps/web`) with Control Plane HTTP + SSE API, React Flow Blueprint visualizer, Stage Inspector, Gate Inbox, and Score Explorer.
 - [ ] **Slice 5:** `webhooks/<name>.yaml` authentication, GitHub event ingress, UTC cron scheduler, and `automations/<name>/automation.md` dispatch.
 - [ ] **Slice 6:** Cloud & Azure Container Apps reference profile (`adapter-sandbox-azure-aca`, Azure Key Vault, Azure Blob `ArtifactStore`, PostgreSQL multi-replica mode, Teams gate notifier) and v1 open-source release.

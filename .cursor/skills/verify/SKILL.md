@@ -14,8 +14,9 @@ Run the full verification loop from the repository root (`bun` on `PATH`) and co
    bun run verify
    ```
    Completion criterion: exit code `0` with:
-   - zero TypeScript errors (`tsc --noEmit`)
+   - zero TypeScript errors across backend (`tsconfig.json`) and Web UI (`apps/web/tsconfig.json`)
    - zero failing `bun test` cases across all workspaces (`packages/spec`, `packages/protocol`, `packages/adapter-secrets-env`, `packages/adapter-harness-*`, `packages/adapter-sandbox-docker`, `packages/adapter-store-drizzle`, `packages/core`, `apps/cli`)
+   - `apps/web` Vite production bundle succeeds (`bun run build:web`)
    - `examples/sample-factory` reporting `Valid Open Factory Spec v0.2.0`
    - `run:sample:mock` emitting `[session]`, `[assistant]`, and `[done:succeeded]`
 
@@ -38,6 +39,6 @@ Update this list and the root `verify` script in `package.json` whenever a new s
 - **Slice 1 (active):** `typecheck`, `packages/spec` v0.2.0 schema + semantic tests, `packages/protocol` conformance tests, `apps/cli` validate/inspect/doctor tests.
 - **Slice 2 (active):** `adapter-secrets-env`, `adapter-harness-{claude,codex,mock}` conformance tests, `adapter-sandbox-docker` (`EgressProxy` `networkPolicy: {}` 403 check, `RepoMirrorCache` git mirror check, `LocalSandboxProvider` & `DockerSandboxProvider` conformance tests), and `run:sample:mock` end-to-end CLI smoke check.
 - **Slice 3 (active):** `adapter-store-drizzle` (`LocalFsArtifactStore` conformance + path-traversal tests, `SqliteStateStore` persistence + lease tests, Postgres Drizzle DDL migration), `packages/core` (`BlueprintOrchestrator` full `triage -> spec [gate] -> implement -> handoff` with process-restart durability across `revise` + `approved` loops, nested scopes, non-blueprint foreman mode, `ScorerEngine`), and CLI `run` / `gate list` / `gate respond` / `runs` / `scores` E2E test.
-- **Slice 4 (upcoming):** Add `apps/web` build/typecheck and headless UI smoke check.
+- **Slice 4 (active):** `packages/core` Control Plane HTTP + SSE API + `Sec-Fetch-Site` guard tests, `specfoundry serve` command, `apps/web` typecheck + production Vite build (`React + Tailwind + shadcn/ui + @xyflow/react`), and headless browser E2E verification across Blueprint DAG, Stage Inspector, Gate Inbox, and Score Explorer on desktop & mobile.
 - **Slice 5 (upcoming):** Add webhook signature + delivery-ID idempotency + cron dispatch tests.
 - **Slice 6 (upcoming):** Add Postgres multi-replica lease test and Azure ACA adapter contract checks.
