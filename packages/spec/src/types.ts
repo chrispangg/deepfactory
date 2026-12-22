@@ -317,6 +317,10 @@ export interface CompileOptions {
    * Defaults to false (fail-closed) in v1.
    */
   allowUnsupportedExtends?: boolean;
+  /**
+   * Optional boundary root for local-file `extends` resolution (defaults to the Factory root).
+   */
+  extendsRootDir?: string;
 }
 
 export type CompileResult =

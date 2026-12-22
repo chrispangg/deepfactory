@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { basename, extname, join, normalize, relative, resolve } from "node:path";
+import { resolveFactoryExtends, resolveWorkerExtends } from "./extends.ts";
 import {
   listDirectoryEntriesNoSymlink,
   normalizeLineEndings,
@@ -421,20 +422,32 @@ export function compileFactory(rootDirInput: string, options: CompileOptions = {
     return { ok: false, diagnostics };
   }
 
-  const factoryData = parsedFactory.data;
+  const extendsOpts = options.extendsRootDir ? { boundaryRoot: options.extendsRootDir } : {};
+  const factoryExtends = resolveFactoryExtends(
+    rootDir,
+    factoryPath,
+    parsedFactory.data,
+    diagnostics,
+    extendsOpts,
+  );
+  if (factoryExtends.hadLocalErrors) {
+    return { ok: false, diagnostics };
+  }
+
+  const factoryData = factoryExtends.data;
   const factorySchemaErrors = validateAgainstSchema("factory", factoryData, "factory.yaml");
   diagnostics.push(...factorySchemaErrors);
   if (factorySchemaErrors.length > 0) {
     return { ok: false, diagnostics };
   }
 
-  // Fail-closed check for factory.yaml extends
-  if ("extends" in factoryData && factoryData.extends !== undefined && !allowUnsupportedExtends) {
+  // Fail-closed check for unresolved remote/shared-component factory.yaml extends
+  if (factoryExtends.unresolvedExtends.length > 0 && !allowUnsupportedExtends) {
     diagnostics.push({
       severity: "error",
       code: "UNSUPPORTED_EXTENDS",
       message:
-        "factory.yaml declares 'extends', but shared component resolution is not supported by this runtime.",
+        "factory.yaml declares remote/shared 'extends', which is not supported by this runtime.",
       file: "factory.yaml",
     });
   }
@@ -678,26 +691,39 @@ export function compileFactory(rootDirInput: string, options: CompileOptions = {
     diagnostics.push(...parsed.diagnostics);
     if (!parsed.data) continue;
 
-    const schemaErrs = validateAgainstSchema("worker", parsed.data, workerRel);
+    const workerExtends = resolveWorkerExtends(
+      rootDir,
+      workerFileAbs,
+      parsed.data,
+      parsed.body,
+      diagnostics,
+      extendsOpts,
+    );
+    if (workerExtends.hadLocalErrors) continue;
+
+    const workerData = workerExtends.data;
+    const workerBody = workerExtends.body;
+
+    const schemaErrs = validateAgainstSchema("worker", workerData, workerRel);
     diagnostics.push(...schemaErrs);
     if (schemaErrs.length > 0) continue;
 
-    if ("extends" in parsed.data && parsed.data.extends !== undefined && !allowUnsupportedExtends) {
+    if (workerExtends.unresolvedExtends.length > 0 && !allowUnsupportedExtends) {
       diagnostics.push({
         severity: "error",
         code: "UNSUPPORTED_EXTENDS",
-        message: `Worker '${workerName}' uses 'extends', which is not supported by this runtime.`,
+        message: `Worker '${workerName}' uses remote/shared 'extends', which is not supported by this runtime.`,
         file: workerRel,
       });
       continue;
     }
 
     const role: WorkerRole =
-      typeof parsed.data.workerRole === "string"
-        ? (parsed.data.workerRole as WorkerRole)
+      typeof workerData.workerRole === "string"
+        ? (workerData.workerRole as WorkerRole)
         : "custom";
 
-    const execution = resolveExecutionModel(defaultExecution, parsed.data);
+    const execution = resolveExecutionModel(defaultExecution, workerData);
     if (!execution) {
       diagnostics.push({
         severity: "error",
@@ -709,7 +735,7 @@ export function compileFactory(rootDirInput: string, options: CompileOptions = {
     }
 
     const runner =
-      typeof parsed.data.runner === "string" ? parsed.data.runner : defaultRunner;
+      typeof workerData.runner === "string" ? workerData.runner : defaultRunner;
     if (runner && !runners[runner]) {
       diagnostics.push({
         severity: "error",
@@ -719,17 +745,17 @@ export function compileFactory(rootDirInput: string, options: CompileOptions = {
       });
     }
 
-    const secrets = Array.isArray(parsed.data.secrets)
-      ? (parsed.data.secrets as string[])
+    const secrets = Array.isArray(workerData.secrets)
+      ? (workerData.secrets as string[])
       : [...defaultWorkerSecrets];
 
     const mcpServers =
-      "mcpServers" in parsed.data
-        ? normalizeMcpServers(parsed.data.mcpServers)
+      "mcpServers" in workerData
+        ? normalizeMcpServers(workerData.mcpServers)
         : { ...defaultWorkerMcp };
 
-    const workerRequiredRefs = Array.isArray(parsed.data.requiredRepos)
-      ? (parsed.data.requiredRepos as RepositoryRef[])
+    const workerRequiredRefs = Array.isArray(workerData.requiredRepos)
+      ? (workerData.requiredRepos as RepositoryRef[])
       : [];
     const resolvedRequiredMap = new Map<string, RepositoryDecl>();
     for (const r of nonDeferredRepos) resolvedRequiredMap.set(repoKey(r), r);
@@ -749,23 +775,30 @@ export function compileFactory(rootDirInput: string, options: CompileOptions = {
 
     // Hooks: worker replaces workerDefaults, factory hooks always appended
     const ownHooks =
-      "hooks" in parsed.data ? normalizeHooks(parsed.data.hooks) : [...defaultWorkerHooks];
+      "hooks" in workerData ? normalizeHooks(workerData.hooks) : [...defaultWorkerHooks];
     validateHookSources(ownHooks, repositories, workerRel, diagnostics);
     const effectiveHooks = [...ownHooks, ...factoryHooks];
 
-    if (effectiveHooks.length > 0 && !allowUnsupportedHooks) {
+    const effectiveHarnessType =
+      execution.kind === "harness" ? execution.harness.type : "claude-code";
+    const unsupportedHooks = effectiveHooks.filter(
+      (h) =>
+        (h.format !== "claude-code" && h.format !== "codex") ||
+        h.format !== effectiveHarnessType,
+    );
+    if (unsupportedHooks.length > 0 && !allowUnsupportedHooks) {
       diagnostics.push({
         severity: "error",
         code: "UNSUPPORTED_HOOKS",
-        message: `Worker '${workerName}' has ${effectiveHooks.length} effective hook source(s), and this runtime cannot enforce hooks (SPEC.md requires rejecting runs with unsupported hook capabilities).`,
+        message: `Worker '${workerName}' has ${unsupportedHooks.length} unsupported hook source(s) (${unsupportedHooks.map((h) => h.format).join(", ")}) for harness '${effectiveHarnessType}' (SPEC.md requires rejecting runs with unsupported hook capabilities).`,
         file: workerRel,
       });
     }
 
     // Network policy: omitted or null inherits from factory
     const networkPolicy =
-      "networkPolicy" in parsed.data && parsed.data.networkPolicy !== null
-        ? normalizeNetworkPolicy(parsed.data.networkPolicy)
+      "networkPolicy" in workerData && workerData.networkPolicy !== null
+        ? normalizeNetworkPolicy(workerData.networkPolicy)
         : factoryNetworkPolicy;
 
     const workerSkills = discoverSkills(
@@ -776,10 +809,10 @@ export function compileFactory(rootDirInput: string, options: CompileOptions = {
     );
     const effectiveSkills = mergeSkills(factorySkills, workerSkills);
 
-    if ("spawnableBy" in parsed.data) {
+    if ("spawnableBy" in workerData) {
       workerRawSpawnableBy.set(workerName, {
         file: workerRel,
-        list: parsed.data.spawnableBy as string[],
+        list: workerData.spawnableBy as string[],
       });
     } else {
       workerRawSpawnableBy.set(workerName, { file: workerRel });
@@ -788,10 +821,10 @@ export function compileFactory(rootDirInput: string, options: CompileOptions = {
     const resolvedWorker: ResolvedWorker = {
       name: workerName,
       role,
-      ...(typeof parsed.data.description === "string"
-        ? { description: parsed.data.description }
+      ...(typeof workerData.description === "string"
+        ? { description: workerData.description }
         : {}),
-      prompt: parsed.body.trim(),
+      prompt: workerBody.trim(),
       execution,
       ...(runner ? { runner } : {}),
       secrets,
@@ -802,7 +835,7 @@ export function compileFactory(rootDirInput: string, options: CompileOptions = {
       networkPolicy,
       spawnableBy: [],
     };
-    const wExt = extractExtensions(parsed.data);
+    const wExt = extractExtensions(workerData);
     if (wExt) resolvedWorker.extensions = wExt;
     workers[workerName] = resolvedWorker;
   }
