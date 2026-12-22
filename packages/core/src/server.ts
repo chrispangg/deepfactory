@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { extname, join, resolve } from "node:path";
+import { extname, join, resolve, sep } from "node:path";
 import type {
   ArtifactStore,
   CodeForgeAdapter,
@@ -255,7 +255,7 @@ export interface ControlPlaneDeps {
   codeForges?: Record<string, CodeForgeAdapter>;
   secretProvider?: SecretProvider;
   eventBus?: ControlPlaneEventBus;
-  /** Optional built web UI directory (e.g. apps/web/dist) for single-binary `specfoundry serve`. */
+  /** Optional built web UI directory (e.g. apps/web/out) for single-binary `specfoundry serve`. */
   staticDir?: string;
   /** Whether startControlPlaneServer starts the UTC cron polling loop. Defaults to true. */
   enableCron?: boolean;
@@ -273,10 +273,22 @@ const MIME_TYPES: Record<string, string> = {
   ".mjs": "application/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".json": "application/json; charset=utf-8",
+  ".txt": "text/plain; charset=utf-8",
+  ".md": "text/markdown; charset=utf-8",
+  ".xml": "application/xml; charset=utf-8",
+  ".map": "application/json; charset=utf-8",
+  ".webmanifest": "application/manifest+json; charset=utf-8",
   ".svg": "image/svg+xml",
   ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
   ".ico": "image/x-icon",
+  ".woff": "font/woff",
   ".woff2": "font/woff2",
+  ".ttf": "font/ttf",
+  ".otf": "font/otf",
 };
 
 function jsonResponse(data: unknown, status = 200): Response {
@@ -300,26 +312,76 @@ function serveStaticFile(staticDir: string, pathname: string): Response | null {
   const root = resolve(staticDir);
   if (!existsSync(root)) return null;
 
-  const cleanPath = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
-  const resolved = resolve(root, cleanPath);
-  if (!resolved.startsWith(root)) {
+  let decodedPathname: string;
+  try {
+    decodedPathname = decodeURIComponent(pathname);
+  } catch {
+    return new Response("Bad Request", { status: 400 });
+  }
+  if (decodedPathname.includes("\0")) {
     return new Response("Forbidden", { status: 403 });
   }
 
-  let filePath = resolved;
-  if (!existsSync(filePath) || statSync(filePath).isDirectory()) {
-    const fallback = join(root, "index.html");
-    if (!existsSync(fallback)) return null;
-    filePath = fallback;
+  const rootPrefix = root.endsWith(sep) ? root : `${root}${sep}`;
+  const isWithinRoot = (candidate: string) =>
+    candidate === root || candidate.startsWith(rootPrefix);
+  const isExistingFile = (candidate: string) =>
+    isWithinRoot(candidate) && existsSync(candidate) && statSync(candidate).isFile();
+
+  const buildFileResponse = (filePath: string, status = 200): Response => {
+    const ext = extname(filePath).toLowerCase();
+    const contentType = MIME_TYPES[ext] ?? "application/octet-stream";
+    const headers: Record<string, string> = { "content-type": contentType };
+    if (status === 200 && decodedPathname.startsWith("/_next/static/")) {
+      headers["cache-control"] = "public, max-age=31536000, immutable";
+    }
+    return new Response(readFileSync(filePath), { status, headers });
+  };
+
+  if (decodedPathname === "/") {
+    const rootIndex = join(root, "index.html");
+    return isExistingFile(rootIndex) ? buildFileResponse(rootIndex) : null;
   }
 
-  const ext = extname(filePath);
-  const contentType = MIME_TYPES[ext] ?? "application/octet-stream";
-  const body = readFileSync(filePath);
-  return new Response(body, {
-    status: 200,
-    headers: { "content-type": contentType },
-  });
+  const trimmed = decodedPathname.replace(/^\/+|\/+$/g, "");
+  const resolved = resolve(root, trimmed);
+  if (!isWithinRoot(resolved)) {
+    return new Response("Forbidden", { status: 403 });
+  }
+
+  if (isExistingFile(resolved)) {
+    return buildFileResponse(resolved);
+  }
+
+  const dirIndex = join(resolved, "index.html");
+  if (isExistingFile(dirIndex)) {
+    return buildFileResponse(dirIndex);
+  }
+
+  const htmlFile = `${resolved}.html`;
+  if (isExistingFile(htmlFile)) {
+    return buildFileResponse(htmlFile);
+  }
+
+  const isDocsRoute = decodedPathname === "/docs" || decodedPathname.startsWith("/docs/");
+  const isMissingAsset =
+    decodedPathname.startsWith("/_next/") ||
+    (extname(trimmed).length > 0 && extname(trimmed).toLowerCase() !== ".html");
+
+  if (isDocsRoute || isMissingAsset) {
+    const notFoundPage = join(root, "404.html");
+    if (isDocsRoute && isExistingFile(notFoundPage)) {
+      return buildFileResponse(notFoundPage, 404);
+    }
+    return new Response("Not Found", {
+      status: 404,
+      headers: { "content-type": "text/plain; charset=utf-8" },
+    });
+  }
+
+  const fallback = join(root, "index.html");
+  if (!existsSync(fallback)) return null;
+  return buildFileResponse(fallback);
 }
 
 export interface TaskListItem {

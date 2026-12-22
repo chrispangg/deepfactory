@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { MockHarnessAdapter } from "@specfoundry/adapter-harness-mock";
@@ -182,6 +182,133 @@ describe("ControlPlane HTTP & SSE API", () => {
       const text = new TextDecoder().decode(firstChunk.value);
       expect(text).toContain("event: connected");
       await reader.cancel();
+    } finally {
+      store.close();
+    }
+  });
+
+  test("serves Next.js static export routes, immutable assets, docs 404s, and blocks path traversal", async () => {
+    const dir = makeTempDir();
+    const staticDir = join(dir, "web-out");
+    const siblingDir = join(dir, "web-out-evil");
+    mkdirSync(siblingDir, { recursive: true });
+    writeFileSync(join(dir, "secret.txt"), "top-secret");
+    writeFileSync(join(siblingDir, "secret.txt"), "sibling-secret");
+
+    mkdirSync(join(staticDir, "docs"), { recursive: true });
+    mkdirSync(join(staticDir, "_next", "static", "chunks"), { recursive: true });
+    writeFileSync(join(staticDir, "index.html"), "<html><body>home</body></html>");
+    writeFileSync(join(staticDir, "runs.html"), "<html><body>runs-page</body></html>");
+    writeFileSync(join(staticDir, "docs", "index.html"), "<html><body>docs-home</body></html>");
+    writeFileSync(
+      join(staticDir, "docs", "quickstart.html"),
+      "<html><body>docs-quickstart</body></html>",
+    );
+    writeFileSync(join(staticDir, "404.html"), "<html><body>custom-404</body></html>");
+    writeFileSync(
+      join(staticDir, "_next", "static", "chunks", "app.js"),
+      "console.log('specfoundry');",
+    );
+    writeFileSync(join(staticDir, "robots.txt"), "User-agent: *\nAllow: /\n");
+    writeFileSync(join(staticDir, "site.webmanifest"), '{"name":"SpecFoundry"}');
+
+    const compiled = compileFactory(SAMPLE_FACTORY);
+    if (!compiled.ok) throw new Error("Expected sample-factory to compile");
+    const store = new SqliteStateStore(join(dir, "state.db"));
+    const artifacts = new LocalFsArtifactStore(join(dir, "artifacts"));
+    const orchestrator = new BlueprintOrchestrator({
+      stateStore: store,
+      artifactStore: artifacts,
+      sandboxProvider: new LocalSandboxProvider(),
+      secretProvider: new EnvSecretProvider({}),
+      harnesses: { mock: new MockHarnessAdapter() },
+      forceHarnessType: "mock",
+    });
+
+    try {
+      const handler = createControlPlaneHandler({
+        orchestrator,
+        factory: compiled.factory,
+        stateStore: store,
+        staticDir,
+      });
+
+      // Root route
+      const homeRes = await handler(new Request("http://127.0.0.1/"));
+      expect(homeRes.status).toBe(200);
+      expect(homeRes.headers.get("content-type")).toBe("text/html; charset=utf-8");
+      expect(await homeRes.text()).toContain("home");
+
+      // Clean Next.js static export HTML routing (/runs and /runs/)
+      const runsRes = await handler(new Request("http://127.0.0.1/runs"));
+      expect(runsRes.status).toBe(200);
+      expect(runsRes.headers.get("content-type")).toBe("text/html; charset=utf-8");
+      expect(await runsRes.text()).toContain("runs-page");
+
+      const runsSlashRes = await handler(new Request("http://127.0.0.1/runs/"));
+      expect(runsSlashRes.status).toBe(200);
+      expect(await runsSlashRes.text()).toContain("runs-page");
+
+      // Directory index & nested HTML pages
+      const docsHomeRes = await handler(new Request("http://127.0.0.1/docs"));
+      expect(docsHomeRes.status).toBe(200);
+      expect(await docsHomeRes.text()).toContain("docs-home");
+
+      const docsQuickstartRes = await handler(new Request("http://127.0.0.1/docs/quickstart"));
+      expect(docsQuickstartRes.status).toBe(200);
+      expect(await docsQuickstartRes.text()).toContain("docs-quickstart");
+
+      // Missing /docs/* page returns HTTP 404 with 404.html instead of SPA fallback
+      const missingDocRes = await handler(new Request("http://127.0.0.1/docs/does-not-exist"));
+      expect(missingDocRes.status).toBe(404);
+      expect(missingDocRes.headers.get("content-type")).toBe("text/html; charset=utf-8");
+      expect(await missingDocRes.text()).toContain("custom-404");
+
+      // Immutable cache headers for /_next/static/*
+      const chunkRes = await handler(new Request("http://127.0.0.1/_next/static/chunks/app.js"));
+      expect(chunkRes.status).toBe(200);
+      expect(chunkRes.headers.get("content-type")).toBe("application/javascript; charset=utf-8");
+      expect(chunkRes.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+
+      // Missing static assets return 404 instead of index.html
+      const missingAssetRes = await handler(
+        new Request("http://127.0.0.1/_next/static/chunks/missing.js"),
+      );
+      expect(missingAssetRes.status).toBe(404);
+
+      // Expanded MIME types
+      const robotsRes = await handler(new Request("http://127.0.0.1/robots.txt"));
+      expect(robotsRes.status).toBe(200);
+      expect(robotsRes.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+
+      const manifestRes = await handler(new Request("http://127.0.0.1/site.webmanifest"));
+      expect(manifestRes.status).toBe(200);
+      expect(manifestRes.headers.get("content-type")).toBe("application/manifest+json; charset=utf-8");
+
+      // Path traversal blocked (percent-encoded slash + sibling prefix traversal)
+      const encodedTraversalRes = await handler(
+        new Request("http://127.0.0.1/%2e%2e%2fsecret.txt"),
+      );
+      expect(encodedTraversalRes.status).toBe(403);
+
+      const siblingTraversalRes = await handler(
+        new Request("http://127.0.0.1/%2e%2e%2fweb-out-evil%2fsecret.txt"),
+      );
+      expect(siblingTraversalRes.status).toBe(403);
+
+      const badEncodingRes = await handler(new Request("http://127.0.0.1/%E0%A4%A"));
+      expect(badEncodingRes.status).toBe(400);
+
+      // Unknown non-docs, non-asset route falls back to SPA index.html
+      const spaFallbackRes = await handler(new Request("http://127.0.0.1/some-client-view"));
+      expect(spaFallbackRes.status).toBe(200);
+      expect(await spaFallbackRes.text()).toContain("home");
+
+      // Missing /docs/* page without 404.html still returns plain 404
+      rmSync(join(staticDir, "404.html"));
+      const plainMissingDocRes = await handler(new Request("http://127.0.0.1/docs/still-missing"));
+      expect(plainMissingDocRes.status).toBe(404);
+      expect(await plainMissingDocRes.text()).toBe("Not Found");
     } finally {
       store.close();
     }

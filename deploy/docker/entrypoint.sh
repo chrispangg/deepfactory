@@ -25,7 +25,7 @@ ARGS=(
   serve
   "$FACTORY_DIR"
   --runtime "$RUNTIME_FILE"
-  --web-dir /app/apps/web/dist
+  --web-dir /app/apps/web/out
 )
 
 if [[ -n "${SPECFOUNDRY_SANDBOX:-}" ]]; then

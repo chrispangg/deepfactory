@@ -3,8 +3,8 @@
 # Stage 1: Official static Docker CLI for spawning sibling or remote sandbox containers
 FROM docker:28-cli AS docker-cli
 
-# Stage 2: Install workspace dependencies and build the React Control Plane UI
-FROM oven/bun:1-debian AS builder
+# Stage 2: Install workspace dependencies with Bun
+FROM oven/bun:1-debian AS deps
 WORKDIR /app
 
 COPY package.json bun.lock tsconfig.json ./
@@ -23,13 +23,18 @@ COPY packages/spec/package.json ./packages/spec/package.json
 
 RUN bun install --frozen-lockfile
 
-COPY packages ./packages
-COPY apps ./apps
-COPY examples ./examples
+# Stage 3: Build the Next.js 16 static export (requires Node.js 22+)
+FROM node:22-bookworm-slim AS web-builder
+WORKDIR /app
 
-RUN bun --cwd apps/web run build
+COPY --from=deps /app/package.json /app/tsconfig.json ./
+COPY --from=deps /app/node_modules ./node_modules
+COPY apps/web ./apps/web
 
-# Stage 3: Lean production runtime image (Control Plane API + Web UI + CLI + Docker client)
+ENV NEXT_TELEMETRY_DISABLED=1
+RUN cd /app/apps/web && /app/node_modules/.bin/next build
+
+# Stage 4: Lean production runtime image (Control Plane API + Next.js static export + CLI + Docker client)
 FROM oven/bun:1-debian AS runtime
 WORKDIR /app
 
@@ -40,12 +45,12 @@ RUN apt-get update \
 COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=docker-cli /usr/local/libexec/docker/cli-plugins/docker-buildx /usr/local/libexec/docker/cli-plugins/docker-buildx
 
-COPY --from=builder /app/package.json /app/bun.lock /app/tsconfig.json ./
-COPY --from=builder /app/node_modules ./node_modules
-COPY --from=builder /app/packages ./packages
-COPY --from=builder /app/apps/cli ./apps/cli
-COPY --from=builder /app/apps/web/dist ./apps/web/dist
-COPY --from=builder /app/examples ./examples
+COPY --from=deps /app/package.json /app/bun.lock /app/tsconfig.json ./
+COPY --from=deps /app/node_modules ./node_modules
+COPY packages ./packages
+COPY apps/cli ./apps/cli
+COPY --from=web-builder /app/apps/web/out ./apps/web/out
+COPY examples ./examples
 COPY deploy/docker/entrypoint.sh /app/deploy/docker/entrypoint.sh
 
 RUN chmod +x /app/deploy/docker/entrypoint.sh \

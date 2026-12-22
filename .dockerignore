@@ -3,6 +3,10 @@
 .cursor
 node_modules
 apps/web/dist
+apps/web/.next
+apps/web/out
+apps/web/.source
+*.tsbuildinfo
 .factory
 .env
 .env.secrets

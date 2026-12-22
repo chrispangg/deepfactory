@@ -1799,13 +1799,16 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       return 1;
     }
 
-    const defaultWebDir = resolve(import.meta.dir, "../../web/dist");
+    const nextExportWebDir = resolve(import.meta.dir, "../../web/out");
+    const legacyWebDir = resolve(import.meta.dir, "../../web/dist");
     const staticDir =
       typeof flags["web-dir"] === "string"
         ? resolve(flags["web-dir"])
-        : existsSync(defaultWebDir)
-          ? defaultWebDir
-          : undefined;
+        : existsSync(nextExportWebDir)
+          ? nextExportWebDir
+          : existsSync(legacyWebDir)
+            ? legacyWebDir
+            : undefined;
 
     let rt: Awaited<ReturnType<typeof bootstrapRuntime>>;
     try {
