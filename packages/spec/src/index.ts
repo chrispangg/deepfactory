@@ -1,5 +1,15 @@
 export { compileFactory, computeRunnerHash } from "./compiler.ts";
 export {
+  deepMergeExtends,
+  isLocalExtendsRef,
+  resolveFactoryExtends,
+  resolveSafeLocalExtendsPath,
+  resolveWorkerExtends,
+  type ExtendsResolutionOptions,
+  type FactoryExtendsResult,
+  type WorkerExtendsResult,
+} from "./extends.ts";
+export {
   normalizeLineEndings,
   parseFrontmatterMarkdown,
   parseYamlMapping,

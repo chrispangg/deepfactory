@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { parse } from "yaml";
+import type { CustomHarnessConfig } from "./custom-harnesses.ts";
 
 export type RuntimeStateConfig =
   | { provider: "sqlite"; path?: string }
@@ -44,9 +45,11 @@ export interface RuntimeNotifierConfig {
 }
 
 export interface RuntimeHarnessesConfig {
-  /** Optional harness override (e.g. "mock", "claude-code", "codex", or "auto" to use each worker's spec harness). */
+  /** Optional harness override (e.g. "mock", "claude-code", "codex", "opencode", "gemini-cli", or "auto" to use each worker's spec harness). */
   defaultOverride?: string;
   adapters?: Record<string, { binary?: string; runtimeDir?: string }>;
+  /** Declarative custom CLI harnesses loaded from runtime.yaml without writing TypeScript. */
+  custom?: CustomHarnessConfig[];
 }
 
 export interface RuntimeWorkerConfig {
@@ -171,6 +174,26 @@ function normalizeInterpolatedProfile(raw: Record<string, unknown>): RuntimeProf
     if (ttl !== undefined) profile.worker.leaseTtlSec = ttl;
     const poll = coerceNumber((profile.worker as { pollIntervalMs?: unknown }).pollIntervalMs);
     if (poll !== undefined) profile.worker.pollIntervalMs = poll;
+  }
+
+  if (profile.harnesses?.custom !== undefined) {
+    if (!Array.isArray(profile.harnesses.custom)) {
+      throw new Error("runtime.yaml 'harnesses.custom' must be an array of CustomHarnessConfig entries.");
+    }
+    for (const entry of profile.harnesses.custom) {
+      if (
+        typeof entry !== "object" ||
+        entry === null ||
+        typeof entry.type !== "string" ||
+        entry.type.trim().length === 0 ||
+        typeof entry.binary !== "string" ||
+        entry.binary.trim().length === 0
+      ) {
+        throw new Error(
+          "Each entry in runtime.yaml 'harnesses.custom' must declare non-empty 'type' and 'binary' strings.",
+        );
+      }
+    }
   }
 
   return profile;

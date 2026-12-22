@@ -24,6 +24,10 @@ import {
   type ResolvedWorker,
 } from "@specfoundry/spec";
 import {
+  buildHookStagedFiles,
+  resolveDefaultHarnessRuntimeDir,
+} from "./hooks-staging.ts";
+import {
   buildMultiAgentSystemPromptHint,
   createRunScopedToken,
   MULTI_AGENT_MCP_PATH,
@@ -712,7 +716,7 @@ export class CloudAgentRunEngine {
         });
       }
 
-      // Stage harness system prompt, skills, and MCP servers (including specfoundry-agents bridge)
+      // Stage harness system prompt, skills, MCP servers (including specfoundry-agents bridge), and worker hooks
       const stagedMcpServers: Record<string, McpServerEntry> = {
         ...(worker?.mcpServers ?? {}),
       };
@@ -729,11 +733,24 @@ export class CloudAgentRunEngine {
         stagedSystemPrompt = `${stagedSystemPrompt.trim()}${buildMultiAgentSystemPromptHint(runId)}`;
       }
 
-      const stagedFiles = harness.buildStagedFiles({
-        systemPrompt: stagedSystemPrompt,
-        skills: worker?.skills ?? [],
-        mcpServers: stagedMcpServers,
-      });
+      const workerHooks = worker?.hooks ?? [];
+      const stagedFiles = {
+        ...harness.buildStagedFiles({
+          systemPrompt: stagedSystemPrompt,
+          skills: worker?.skills ?? [],
+          mcpServers: stagedMcpServers,
+          ...(workerHooks.length > 0 ? { hooks: workerHooks } : {}),
+          ...(effectiveFactory?.rootDir ? { factoryRoot: effectiveFactory.rootDir } : {}),
+        }),
+        ...(workerHooks.length > 0
+          ? buildHookStagedFiles(
+              workerHooks,
+              harness.type,
+              resolveDefaultHarnessRuntimeDir(harness.type),
+              effectiveFactory?.rootDir,
+            )
+          : {}),
+      };
       await this.sandboxProvider.putFiles(handle, stagedFiles);
 
       // Phase B: Execute all queued turns inside this live sandbox

@@ -322,6 +322,11 @@ describe("apps/cli", () => {
           "  provider: local",
           "harnesses:",
           "  defaultOverride: mock",
+          "  custom:",
+          "    - type: acme-local",
+          "      binary: acme-cli",
+          "      promptFlag: -p",
+          "      outputFormat: plain",
           "server:",
           "  host: 0.0.0.0",
           "  port: 4399",
@@ -342,7 +347,14 @@ describe("apps/cli", () => {
         expect(rt.forceHarnessType).toBe("mock");
         expect(rt.host).toBe("0.0.0.0");
         expect(rt.port).toBe(4399);
-        expect(Object.keys(rt.harnesses)).toEqual(["claude-code", "codex", "mock"]);
+        expect(Object.keys(rt.harnesses)).toEqual([
+          "claude-code",
+          "codex",
+          "opencode",
+          "gemini-cli",
+          "mock",
+          "acme-local",
+        ]);
       } finally {
         await rt.close();
       }

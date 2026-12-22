@@ -1,5 +1,6 @@
 import type {
   CompiledFactory,
+  HookSource,
   McpServerEntry,
   NetworkPolicy,
   ResolvedRunner,
@@ -73,6 +74,10 @@ export interface HarnessStageContext {
   systemPrompt: string;
   skills: ResolvedSkill[];
   mcpServers: Record<string, McpServerEntry>;
+  /** Optional Open Factory Spec hook sources to stage & enforce inside the sandbox. */
+  hooks?: HookSource[];
+  /** Optional Factory root directory used to resolve local relative hook paths. */
+  factoryRoot?: string;
 }
 
 export interface HarnessCommandRequest {
