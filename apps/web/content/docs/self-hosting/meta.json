@@ -1,0 +1,7 @@
+{
+  "title": "Self-Hosting",
+  "description": "Deploy on Docker Compose, Dokploy, Coolify, and Azure ACA",
+  "icon": "Server",
+  "root": true,
+  "pages": ["index"]
+}

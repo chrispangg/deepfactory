@@ -1,0 +1,34 @@
+---
+title: Foundry & Runs
+description: Self-hosted Open Factory Spec control plane for Cloud Agent Runs, Blueprints, Human Gates, Scorers, and Benchmarks.
+---
+
+Welcome to **SpecFoundry** — an open-source, self-hosted software factory runtime and control plane built on the [Open Factory Spec (`v0.2.0`)](https://github.com/warpdotdev/open-factory-spec).
+
+## What SpecFoundry Runs
+
+SpecFoundry executes declarative GitOps software factories (`factory.yaml`, `workers/`, `runners/`, `blueprints/`, `automations/`, `scorers/`, and `benchmarks/`) with live SSE streaming, workspace snapshots, and pluggable coding harnesses:
+
+- **Cloud Agent Runs** — Launch sandboxed coding agents with live transcripts, unified git diffs, untracked files, follow-up turns, cooperative cancellation, and opt-in PR delivery.
+- **Blueprints & Human Gates** — Run durable database-backed multi-stage DAGs with nested scopes, conditional routing, and stateless human approval gates.
+- **Automations, Scorers & Benchmarks** — Trigger runs from webhooks or UTC cron schedules, score outputs with LLM judges, and run matrix benchmark suites.
+
+## Explore Documentation Sections
+
+<Cards>
+  <Card
+    title="Self-Hosting"
+    href="/docs/self-hosting"
+    description="Deploy SpecFoundry on Docker Compose, Dokploy, Coolify, or Azure Container Apps."
+  />
+  <Card
+    title="Developers & Plugins"
+    href="/docs/developers"
+    description="Explore the hexagonal architecture, protocol ports, and custom adapter authoring."
+  />
+  <Card
+    title="Open Control Plane"
+    href="/runs"
+    description="Return to the live SpecFoundry Control Plane to inspect Cloud Agent Runs and Blueprints."
+  />
+</Cards>

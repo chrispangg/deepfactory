@@ -1,3 +1,5 @@
+import { createMDX } from "fumadocs-mdx/next";
+
 /** @type {import('next').NextConfig} */
 const isStandalone = process.env.NEXT_OUTPUT === "standalone";
 const isDev = process.env.NODE_ENV === "development";
@@ -27,4 +29,6 @@ const nextConfig = {
     : {}),
 };
 
-export default nextConfig;
+const withMDX = createMDX();
+
+export default withMDX(nextConfig);
