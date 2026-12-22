@@ -111,6 +111,13 @@ CREATE TABLE IF NOT EXISTS scores (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_scores_task ON scores (task_id);
+
+CREATE TABLE IF NOT EXISTS webhook_deliveries (
+  webhook_name TEXT NOT NULL,
+  delivery_id TEXT NOT NULL,
+  received_at TEXT NOT NULL,
+  PRIMARY KEY (webhook_name, delivery_id)
+);
 `;
 
 function mapTaskRow(row: typeof schema.tasks.$inferSelect): TaskRecord {
@@ -514,5 +521,14 @@ export class SqliteStateStore implements StateStore {
       ...(row.modelUsed ? { modelUsed: row.modelUsed } : {}),
       createdAt: row.createdAt,
     }));
+  }
+
+  async recordWebhookDelivery(webhookName: string, deliveryId: string): Promise<boolean> {
+    const res = this.sqlite
+      .query(
+        `INSERT OR IGNORE INTO webhook_deliveries (webhook_name, delivery_id, received_at) VALUES (?, ?, ?)`,
+      )
+      .run(webhookName, deliveryId, new Date().toISOString());
+    return res.changes > 0;
   }
 }

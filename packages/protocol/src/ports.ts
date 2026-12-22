@@ -258,6 +258,12 @@ export interface StateStore {
 
   saveScore(score: ScoreRecord): Promise<void>;
   listScoresForTask(taskId: string): Promise<ScoreRecord[]>;
+
+  /**
+   * Atomically records a webhook/schedule delivery ID for idempotency.
+   * Returns true if newly recorded (caller should process), false if already seen (duplicate).
+   */
+  recordWebhookDelivery(webhookName: string, deliveryId: string): Promise<boolean>;
 }
 
 // ---------------------------------------------------------------------------

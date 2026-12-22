@@ -228,6 +228,39 @@ describe("apps/cli", () => {
     }
   });
 
+  test("trigger dispatches a named automation through BlueprintOrchestrator", async () => {
+    const stateDir = mkdtempSync(join(tmpdir(), "specfoundry-cli-trigger-"));
+    const dbPath = join(stateDir, "state.db");
+    const artifactsDir = join(stateDir, "artifacts");
+    try {
+      const res = await captureCli([
+        "trigger",
+        "issue-intake",
+        SAMPLE_FACTORY,
+        "--payload",
+        JSON.stringify({ issue: { number: 7, title: "Fix cache invalidation" } }),
+        "--harness",
+        "mock",
+        "--sandbox",
+        "local",
+        "--db",
+        dbPath,
+        "--artifacts",
+        artifactsDir,
+        "--json",
+      ]);
+      expect(res.code).toBe(0);
+      const parsed = JSON.parse(res.stdout) as {
+        automationName: string;
+        task: { id: string; triggerSource: string };
+      };
+      expect(parsed.automationName).toBe("issue-intake");
+      expect(parsed.task.triggerSource).toContain("automation:issue-intake");
+    } finally {
+      rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+
   test("doctor reports runtime and factory checks", async () => {
     const res = await captureCli(["doctor", SAMPLE_FACTORY]);
     expect(res.code).toBe(0);

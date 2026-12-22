@@ -1,8 +1,30 @@
 export {
+  AutomationDispatcher,
+  formatTriggerPrompt,
+  matchesTriggerFilter,
+  type AutomationDispatcherOptions,
+  type DispatchedAutomationResult,
+} from "./automation-dispatcher.ts";
+export {
   restoreRunCheckpoint,
   saveRunCheckpoint,
   type CheckpointBundle,
 } from "./checkpoint.ts";
+export {
+  CronScheduler,
+  formatUtcMinuteKey,
+  matchesCron,
+  parseCronExpression,
+  type CronSchedulerOptions,
+  type ParsedCron,
+} from "./cron.ts";
+export {
+  verifyAndNormalizeGitHubWebhook,
+  verifyCustomWebhook,
+  type WebhookIngressResult,
+  type WebhookVerifyError,
+  type WebhookVerifyResult,
+} from "./webhook-ingress.ts";
 export {
   DeterministicBlueprintEvaluator,
   type BlueprintEvaluator,

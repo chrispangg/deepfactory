@@ -5,6 +5,7 @@ import {
   integer,
   jsonb,
   pgTable,
+  primaryKey,
   text,
   timestamp,
 } from "drizzle-orm/pg-core";
@@ -125,4 +126,14 @@ export const pgScores = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index("pg_idx_scores_task").on(t.taskId)],
+);
+
+export const pgWebhookDeliveries = pgTable(
+  "webhook_deliveries",
+  {
+    webhookName: text("webhook_name").notNull(),
+    deliveryId: text("delivery_id").notNull(),
+    receivedAt: timestamp("received_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.webhookName, t.deliveryId] })],
 );

@@ -2,14 +2,19 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { extname, join, resolve } from "node:path";
 import type {
   GateRecord,
+  IncomingHttpRequest,
   NormalizedEvent,
   RunRecord,
   ScoreRecord,
+  SecretProvider,
   StateStore,
   TaskRecord,
 } from "@specfoundry/protocol";
 import type { CompiledFactory, ResolvedBlueprintStage } from "@specfoundry/spec";
+import { AutomationDispatcher } from "./automation-dispatcher.ts";
+import { CronScheduler } from "./cron.ts";
 import type { BlueprintOrchestrator } from "./orchestrator.ts";
+import { verifyAndNormalizeGitHubWebhook, verifyCustomWebhook } from "./webhook-ingress.ts";
 
 export interface BlueprintGraphNode {
   id: string;
@@ -182,9 +187,12 @@ export interface ControlPlaneDeps {
   factory: CompiledFactory;
   stateStore: StateStore;
   orchestrator: BlueprintOrchestrator;
+  secretProvider?: SecretProvider;
   eventBus?: ControlPlaneEventBus;
   /** Optional built web UI directory (e.g. apps/web/dist) for single-binary `specfoundry serve`. */
   staticDir?: string;
+  /** Whether startControlPlaneServer starts the UTC cron polling loop. Defaults to true. */
+  enableCron?: boolean;
 }
 
 const STATE_CHANGING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
@@ -256,21 +264,128 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
   const eventBus = deps.eventBus ?? new ControlPlaneEventBus();
   const blueprintGraph = buildBlueprintGraph(deps.factory);
 
-  const executeTaskAndBroadcast = async (taskId: string) => {
-    const outcome = await deps.orchestrator.runUntilBlocked(taskId);
-    eventBus.publish({ type: "task_updated", taskId, payload: outcome.task });
+  const broadcastOutcome = (outcome: {
+    task: TaskRecord;
+    openGate?: GateRecord;
+    scores: ScoreRecord[];
+  }) => {
+    eventBus.publish({ type: "task_updated", taskId: outcome.task.id, payload: outcome.task });
     if (outcome.openGate) {
-      eventBus.publish({ type: "gate_opened", taskId, payload: outcome.openGate });
+      eventBus.publish({ type: "gate_opened", taskId: outcome.task.id, payload: outcome.openGate });
     }
     if (outcome.scores.length > 0) {
-      eventBus.publish({ type: "scores_updated", taskId, payload: outcome.scores });
+      eventBus.publish({ type: "scores_updated", taskId: outcome.task.id, payload: outcome.scores });
     }
+  };
+
+  const executeTaskAndBroadcast = async (taskId: string) => {
+    const outcome = await deps.orchestrator.runUntilBlocked(taskId);
+    broadcastOutcome(outcome);
     return outcome;
+  };
+
+  const dispatcher = new AutomationDispatcher({
+    factory: deps.factory,
+    orchestrator: deps.orchestrator,
+    runSync: true,
+    onTaskUpdated: broadcastOutcome,
+  });
+
+  const toIncomingRequest = async (req: Request, pathname: string): Promise<IncomingHttpRequest> => {
+    const headers: Record<string, string | undefined> = {};
+    req.headers.forEach((value, key) => {
+      headers[key.toLowerCase()] = value;
+    });
+    const rawBody = new Uint8Array(await req.arrayBuffer());
+    return { method: req.method, path: pathname, headers, rawBody };
   };
 
   return async (req: Request): Promise<Response> => {
     const url = new URL(req.url);
     const { pathname } = url;
+
+    // === External Webhook Ingress (authenticated via HMAC signature / secret token) ===
+    if (pathname === "/webhooks/github" && req.method === "POST") {
+      if (!deps.secretProvider) {
+        return jsonResponse({ error: "No SecretProvider configured for webhook ingress." }, 500);
+      }
+      const incoming = await toIncomingRequest(req, pathname);
+      const verified = await verifyAndNormalizeGitHubWebhook({
+        factoryName: deps.factory.name,
+        req: incoming,
+        secretProvider: deps.secretProvider,
+        stateStore: deps.stateStore,
+      });
+      if (!verified.ok) {
+        return jsonResponse({ error: verified.error }, verified.status);
+      }
+      if (verified.duplicate) {
+        return jsonResponse({
+          accepted: true,
+          duplicate: true,
+          deliveryId: verified.event.deliveryId,
+          event: verified.event.event,
+          dispatched: [],
+        });
+      }
+      const dispatched = await dispatcher.dispatch(verified.event);
+      return jsonResponse({
+        accepted: true,
+        duplicate: false,
+        deliveryId: verified.event.deliveryId,
+        event: verified.event.event,
+        dispatched: dispatched.map((d) => ({
+          automation: d.automationName,
+          taskId: d.task.id,
+          status: d.task.status,
+        })),
+      });
+    }
+
+    const customWebhookMatch = pathname.match(/^\/webhooks\/([^/]+)$/);
+    if (customWebhookMatch && req.method === "POST") {
+      const webhookName = decodeURIComponent(customWebhookMatch[1]!);
+      const webhook = deps.factory.webhooks[webhookName];
+      if (!webhook) {
+        return jsonResponse({ error: `Unknown webhook '${webhookName}'.` }, 404);
+      }
+      if (!deps.secretProvider) {
+        return jsonResponse({ error: "No SecretProvider configured for webhook ingress." }, 500);
+      }
+      const incoming = await toIncomingRequest(req, pathname);
+      const verified = await verifyCustomWebhook({
+        factoryName: deps.factory.name,
+        webhook,
+        req: incoming,
+        queryParams: url.searchParams,
+        secretProvider: deps.secretProvider,
+        stateStore: deps.stateStore,
+      });
+      if (!verified.ok) {
+        return jsonResponse({ error: verified.error }, verified.status);
+      }
+      if (verified.duplicate) {
+        return jsonResponse({
+          accepted: true,
+          duplicate: true,
+          deliveryId: verified.event.deliveryId,
+          event: verified.event.event,
+          dispatched: [],
+        });
+      }
+      const dispatched = await dispatcher.dispatch(verified.event);
+      return jsonResponse({
+        accepted: true,
+        duplicate: false,
+        deliveryId: verified.event.deliveryId,
+        event: verified.event.event,
+        dispatched: dispatched.map((d) => ({
+          automation: d.automationName,
+          taskId: d.task.id,
+          status: d.task.status,
+        })),
+      });
+    }
 
     if (isCrossSiteWrite(req)) {
       return jsonResponse(
@@ -512,6 +627,32 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       }
     }
 
+    if (pathname === "/api/automations" && req.method === "GET") {
+      return jsonResponse({
+        automations: Object.values(deps.factory.automations),
+        webhooks: Object.values(deps.factory.webhooks),
+      });
+    }
+
+    const triggerMatch = pathname.match(/^\/api\/automations\/([^/]+)\/trigger$/);
+    if (triggerMatch && req.method === "POST") {
+      const name = decodeURIComponent(triggerMatch[1]!);
+      let payload: Record<string, unknown> = {};
+      try {
+        const text = await req.text();
+        if (text.trim()) payload = JSON.parse(text) as Record<string, unknown>;
+      } catch {
+        return jsonResponse({ error: "Invalid JSON payload." }, 400);
+      }
+      try {
+        const result = await dispatcher.triggerByName(name, payload);
+        return jsonResponse(result, 201);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        return jsonResponse({ error: msg }, msg.includes("Unknown automation") ? 404 : 400);
+      }
+    }
+
     if (pathname === "/api/scores" && req.method === "GET") {
       const taskIdParam = url.searchParams.get("taskId");
       const tasks = taskIdParam
@@ -567,7 +708,34 @@ export interface StartServerOptions extends ControlPlaneDeps {
 export function startControlPlaneServer(options: StartServerOptions) {
   const host = options.host ?? "127.0.0.1";
   const port = options.port ?? 4310;
-  const handler = createControlPlaneHandler(options);
+  const eventBus = options.eventBus ?? new ControlPlaneEventBus();
+  const handler = createControlPlaneHandler({ ...options, eventBus });
+
+  let cronScheduler: CronScheduler | null = null;
+  if (options.enableCron !== false) {
+    const dispatcher = new AutomationDispatcher({
+      factory: options.factory,
+      orchestrator: options.orchestrator,
+      runSync: true,
+      onTaskUpdated: (outcome) => {
+        eventBus.publish({ type: "task_updated", taskId: outcome.task.id, payload: outcome.task });
+        if (outcome.openGate) {
+          eventBus.publish({ type: "gate_opened", taskId: outcome.task.id, payload: outcome.openGate });
+        }
+        if (outcome.scores.length > 0) {
+          eventBus.publish({ type: "scores_updated", taskId: outcome.task.id, payload: outcome.scores });
+        }
+      },
+    });
+    cronScheduler = new CronScheduler({
+      factory: options.factory,
+      stateStore: options.stateStore,
+      onTrigger: async (event) => {
+        await dispatcher.dispatch(event);
+      },
+    });
+    cronScheduler.start();
+  }
 
   const server = Bun.serve({
     hostname: host,
@@ -575,6 +743,12 @@ export function startControlPlaneServer(options: StartServerOptions) {
     idleTimeout: 120,
     fetch: handler,
   });
+
+  const origStop = server.stop.bind(server);
+  server.stop = (closeActiveConnections?: boolean) => {
+    cronScheduler?.stop();
+    return origStop(closeActiveConnections);
+  };
 
   return server;
 }

@@ -1,4 +1,4 @@
-import { index, integer, real, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { index, integer, primaryKey, real, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
 export const factorySnapshots = sqliteTable("factory_snapshots", {
   id: text("id").primaryKey(),
@@ -112,4 +112,14 @@ export const scores = sqliteTable(
     createdAt: text("created_at").notNull(),
   },
   (t) => [index("idx_scores_task").on(t.taskId)],
+);
+
+export const webhookDeliveries = sqliteTable(
+  "webhook_deliveries",
+  {
+    webhookName: text("webhook_name").notNull(),
+    deliveryId: text("delivery_id").notNull(),
+    receivedAt: text("received_at").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.webhookName, t.deliveryId] })],
 );

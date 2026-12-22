@@ -7,6 +7,7 @@ import { DockerSandboxProvider, LocalSandboxProvider } from "@specfoundry/adapte
 import { EnvSecretProvider } from "@specfoundry/adapter-secrets-env";
 import { LocalFsArtifactStore, SqliteStateStore } from "@specfoundry/adapter-store-drizzle";
 import {
+  AutomationDispatcher,
   BlueprintOrchestrator,
   ControlPlaneEventBus,
   startControlPlaneServer,
@@ -48,6 +49,7 @@ const VALUE_FLAGS = new Set([
   "port",
   "host",
   "web-dir",
+  "payload",
 ]);
 
 function formatExecution(exec: ExecutionModel): string {
@@ -173,6 +175,7 @@ function printHelp(io: CliIo): void {
       "  specfoundry gate respond <gate-id> --answer <val> [--note <text>] [--by <user>] [--no-resume] [--harness ...] [--sandbox ...] [--dir <dir>] [--db <path>] [--artifacts <dir>] [--json]",
       "  specfoundry runs     [dir] [--task <id>] [--db <path>] [--json]  Inspect persisted tasks and stage runs",
       "  specfoundry scores   [dir] [--task <id>] [--db <path>] [--json]  Inspect persisted scorer evaluations",
+      "  specfoundry trigger  <automation> [dir] [--payload <json>] [--harness mock|claude-code|codex] [--sandbox local|docker] [--json]",
       "  specfoundry serve    [dir] [--port 4310] [--host 127.0.0.1] [--harness mock|claude-code|codex] [--sandbox local|docker] [--web-dir <dir>]",
       "  specfoundry doctor   [dir]                             Check local prerequisites (Bun, Git, Docker, secrets)",
       "",
@@ -710,6 +713,77 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
     }
   }
 
+  // === trigger <automation> ===
+  if (command === "trigger") {
+    const automationName = positional[0];
+    if (!automationName) {
+      io.stderr("Usage: specfoundry trigger <automation-name> [dir] [--payload <json>]\n");
+      return 1;
+    }
+    const factoryDir = resolve(typeof flags.dir === "string" ? flags.dir : (positional[1] ?? "."));
+    const compiled = compileFactory(factoryDir);
+    if (!compiled.ok) {
+      io.stderr(`Cannot trigger invalid factory at ${factoryDir}:\n`);
+      for (const d of compiled.diagnostics) io.stderr(`${formatDiagnostic(d)}\n`);
+      return 1;
+    }
+
+    let payload: Record<string, unknown> = {};
+    if (typeof flags.payload === "string") {
+      try {
+        payload = JSON.parse(flags.payload) as Record<string, unknown>;
+      } catch {
+        io.stderr("Invalid JSON passed to --payload.\n");
+        return 1;
+      }
+    }
+
+    const sandboxKind = typeof flags.sandbox === "string" ? flags.sandbox : "local";
+    const { dbPath, artifactsDir, secretsFile } = resolveStatePaths(factoryDir, flags);
+    let sandbox: SandboxProvider;
+    try {
+      sandbox = createSandboxProvider(sandboxKind);
+    } catch (err) {
+      io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
+      return 1;
+    }
+
+    const store = new SqliteStateStore(dbPath);
+    const artifacts = new LocalFsArtifactStore(artifactsDir);
+    try {
+      const orchestrator = new BlueprintOrchestrator({
+        stateStore: store,
+        artifactStore: artifacts,
+        sandboxProvider: sandbox,
+        secretProvider: new EnvSecretProvider({ dotenvPath: secretsFile }),
+        harnesses: createAllHarnesses(),
+        forceHarnessType: typeof flags.harness === "string" ? flags.harness : "mock",
+        onEvent: (_taskId, event) => {
+          if (!flags.json) io.stdout(`${formatNormalizedEvent(event)}\n`);
+        },
+      });
+      const dispatcher = new AutomationDispatcher({
+        factory: compiled.factory,
+        orchestrator,
+        runSync: true,
+      });
+      const result = await dispatcher.triggerByName(automationName, payload);
+      if (flags.json) {
+        io.stdout(JSON.stringify(result, null, 2) + "\n");
+      } else {
+        io.stdout(
+          `Triggered automation '${automationName}' -> task ${result.task.id} (${result.task.status})\n`,
+        );
+      }
+      return result.task.status === "failed" ? 1 : 0;
+    } catch (err) {
+      io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
+      return 1;
+    } finally {
+      store.close();
+    }
+  }
+
   // === serve ===
   if (command === "serve") {
     const factoryDir = resolve(typeof flags.dir === "string" ? flags.dir : (positional[0] ?? "."));
@@ -745,12 +819,13 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
 
     const store = new SqliteStateStore(dbPath);
     const artifacts = new LocalFsArtifactStore(artifactsDir);
+    const secretProvider = new EnvSecretProvider({ dotenvPath: secretsFile });
     const eventBus = new ControlPlaneEventBus();
     const orchestrator = new BlueprintOrchestrator({
       stateStore: store,
       artifactStore: artifacts,
       sandboxProvider: sandbox,
-      secretProvider: new EnvSecretProvider({ dotenvPath: secretsFile }),
+      secretProvider,
       harnesses: createAllHarnesses(),
       forceHarnessType: typeof flags.harness === "string" ? flags.harness : "mock",
       onEvent: (taskId, event, meta) => {
@@ -762,6 +837,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       factory: compiled.factory,
       stateStore: store,
       orchestrator,
+      secretProvider,
       eventBus,
       staticDir,
       host,
