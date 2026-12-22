@@ -1,0 +1,426 @@
+import { isAbsolute, join, resolve } from "node:path";
+import {
+  AcaDynamicSessionsSandboxProvider,
+  AzureBlobArtifactStore,
+  AzureKeyVaultSecretProvider,
+  ManagedIdentityTokenProvider,
+  TeamsGateNotifier,
+} from "@specfoundry/adapter-azure";
+import { ClaudeCodeHarnessAdapter } from "@specfoundry/adapter-harness-claude";
+import { CodexHarnessAdapter } from "@specfoundry/adapter-harness-codex";
+import { MockHarnessAdapter } from "@specfoundry/adapter-harness-mock";
+import { DockerSandboxProvider, LocalSandboxProvider } from "@specfoundry/adapter-sandbox-docker";
+import { EnvSecretProvider } from "@specfoundry/adapter-secrets-env";
+import {
+  connectPgStateStore,
+  LocalFsArtifactStore,
+  SqliteStateStore,
+} from "@specfoundry/adapter-store-drizzle";
+import {
+  loadRuntimeProfile,
+  type ControlPlaneRuntimeInfo,
+  type RuntimeProfileConfig,
+} from "@specfoundry/core";
+import type {
+  ArtifactStore,
+  GateNotifier,
+  HarnessAdapter,
+  SandboxProvider,
+  SecretProvider,
+  StateStore,
+} from "@specfoundry/protocol";
+
+export interface RuntimeBootstrapOptions {
+  factoryDir: string;
+  /** Optional explicit runtime.yaml path (falls back to SPECFOUNDRY_RUNTIME env var). */
+  runtimePath?: string;
+  /** Default sandbox kind when no runtime.yaml or flag/env specifies one. */
+  defaultSandbox?: "docker" | "local";
+  /** Optional CLI overrides (take precedence over runtime.yaml and env vars). */
+  overrides?: {
+    dbPath?: string;
+    artifactsDir?: string;
+    secretsFile?: string;
+    sandbox?: string;
+    harness?: string;
+    host?: string;
+    port?: number;
+  };
+  env?: Record<string, string | undefined>;
+}
+
+export interface BootstrappedRuntime {
+  profile: RuntimeProfileConfig;
+  stateStore: StateStore;
+  artifactStore: ArtifactStore;
+  secretProvider: SecretProvider;
+  sandboxProvider: SandboxProvider;
+  notifiers: GateNotifier[];
+  harnesses: Record<string, HarnessAdapter>;
+  forceHarnessType?: string;
+  host: string;
+  port: number;
+  stateSummary: string;
+  runtimeInfo: ControlPlaneRuntimeInfo;
+  close(): Promise<void>;
+}
+
+function resolveMaybeRelative(baseDir: string, p: string): string {
+  return isAbsolute(p) ? p : resolve(baseDir, p);
+}
+
+function normalizeHarnessOverride(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.toLowerCase() === "auto") return undefined;
+  return trimmed;
+}
+
+export function createHarnessesFromConfig(
+  profile?: RuntimeProfileConfig,
+): Record<string, HarnessAdapter> {
+  const claudeCfg = profile?.harnesses?.adapters?.["claude-code"];
+  const codexCfg = profile?.harnesses?.adapters?.codex;
+  const mockCfg = profile?.harnesses?.adapters?.mock;
+
+  return {
+    "claude-code": new ClaudeCodeHarnessAdapter({
+      ...(claudeCfg?.binary ? { binary: claudeCfg.binary } : {}),
+      ...(claudeCfg?.runtimeDir ? { runtimeDir: claudeCfg.runtimeDir } : {}),
+    }),
+    codex: new CodexHarnessAdapter({
+      ...(codexCfg?.binary ? { binary: codexCfg.binary } : {}),
+      ...(codexCfg?.runtimeDir ? { runtimeDir: codexCfg.runtimeDir } : {}),
+    }),
+    mock: new MockHarnessAdapter({
+      ...(mockCfg?.runtimeDir ? { runtimeDir: mockCfg.runtimeDir } : {}),
+    }),
+  };
+}
+
+export function resolveEffectiveRuntimeProfile(
+  options: RuntimeBootstrapOptions,
+): RuntimeProfileConfig {
+  const env = options.env ?? process.env;
+  const runtimePath = options.runtimePath ?? env.SPECFOUNDRY_RUNTIME;
+
+  let profile: RuntimeProfileConfig;
+  if (runtimePath && runtimePath.trim().length > 0) {
+    profile = loadRuntimeProfile(resolve(runtimePath), { env });
+  } else {
+    const dbUrl = env.DATABASE_URL?.trim();
+    const defaultSandbox = options.defaultSandbox ?? "docker";
+    const sandboxFromEnv = env.SPECFOUNDRY_SANDBOX?.trim();
+    const sandboxKind = options.overrides?.sandbox ?? sandboxFromEnv ?? defaultSandbox;
+
+    let sandbox: RuntimeProfileConfig["sandbox"];
+    if (sandboxKind === "docker") {
+      sandbox = {
+        provider: "docker",
+        ...(env.SPECFOUNDRY_REPO_CACHE_DIR ? { repoCacheDir: env.SPECFOUNDRY_REPO_CACHE_DIR } : {}),
+        ...(env.SPECFOUNDRY_CONTROL_PLANE_CONTAINER
+          ? { controlPlaneContainer: env.SPECFOUNDRY_CONTROL_PLANE_CONTAINER }
+          : {}),
+        ...(env.SPECFOUNDRY_DOCKER_PROXY_HOST
+          ? { containerProxyHost: env.SPECFOUNDRY_DOCKER_PROXY_HOST }
+          : {}),
+        ...(env.SPECFOUNDRY_DOCKER_INTERNAL_NETWORK
+          ? { useInternalNetwork: env.SPECFOUNDRY_DOCKER_INTERNAL_NETWORK !== "false" }
+          : {}),
+      };
+    } else if (sandboxKind === "local") {
+      sandbox = { provider: "local" };
+    } else if (sandboxKind === "azure-aca-sessions") {
+      const endpoint = env.ACA_SESSION_POOL_ENDPOINT?.trim();
+      if (!endpoint) {
+        throw new Error(
+          "Sandbox 'azure-aca-sessions' requires ACA_SESSION_POOL_ENDPOINT (or a runtime.yaml profile).",
+        );
+      }
+      sandbox = {
+        provider: "azure-aca-sessions",
+        poolManagementEndpoint: endpoint,
+        ...(env.AZURE_ACR_REGISTRY ? { acrRegistry: env.AZURE_ACR_REGISTRY } : {}),
+      };
+    } else {
+      throw new Error(
+        `Unsupported sandbox '${sandboxKind}'. Supported: docker, local, azure-aca-sessions.`,
+      );
+    }
+
+    profile = {
+      state:
+        !options.overrides?.dbPath && dbUrl
+          ? { provider: "postgres", url: dbUrl, notifyChannel: "specfoundry_events" }
+          : {
+              provider: "sqlite",
+              path:
+                options.overrides?.dbPath ??
+                env.SPECFOUNDRY_STATE_DB ??
+                join(options.factoryDir, ".factory", "state.db"),
+            },
+      artifacts: {
+        provider: "local-fs",
+        root:
+          options.overrides?.artifactsDir ??
+          env.SPECFOUNDRY_ARTIFACTS_DIR ??
+          join(options.factoryDir, ".factory", "artifacts"),
+      },
+      secrets: {
+        provider: "env",
+        dotenvPath:
+          options.overrides?.secretsFile ??
+          env.SPECFOUNDRY_SECRETS_FILE ??
+          join(options.factoryDir, ".env.secrets"),
+      },
+      sandbox,
+      server: {
+        host: env.SPECFOUNDRY_HOST ?? "127.0.0.1",
+        port: env.SPECFOUNDRY_PORT ? Number(env.SPECFOUNDRY_PORT) : 4310,
+      },
+    };
+  }
+
+  // Apply explicit CLI overrides cleanly on top of runtime.yaml
+  const ov = options.overrides;
+  if (ov?.dbPath) {
+    profile = { ...profile, state: { provider: "sqlite", path: ov.dbPath } };
+  }
+  if (ov?.artifactsDir) {
+    profile = { ...profile, artifacts: { provider: "local-fs", root: ov.artifactsDir } };
+  }
+  if (ov?.secretsFile) {
+    profile = { ...profile, secrets: { provider: "env", dotenvPath: ov.secretsFile } };
+  }
+  if (ov?.sandbox) {
+    if (ov.sandbox === "docker") {
+      profile = { ...profile, sandbox: { provider: "docker" } };
+    } else if (ov.sandbox === "local") {
+      profile = { ...profile, sandbox: { provider: "local" } };
+    } else if (ov.sandbox === "azure-aca-sessions") {
+      const endpoint =
+        profile.sandbox.provider === "azure-aca-sessions"
+          ? profile.sandbox.poolManagementEndpoint
+          : env.ACA_SESSION_POOL_ENDPOINT?.trim();
+      if (!endpoint) {
+        throw new Error(
+          "Sandbox 'azure-aca-sessions' requires ACA_SESSION_POOL_ENDPOINT or runtime.yaml configuration.",
+        );
+      }
+      profile = {
+        ...profile,
+        sandbox: {
+          provider: "azure-aca-sessions",
+          poolManagementEndpoint: endpoint,
+          ...(env.AZURE_ACR_REGISTRY ? { acrRegistry: env.AZURE_ACR_REGISTRY } : {}),
+        },
+      };
+    } else {
+      throw new Error(
+        `Unsupported sandbox '${ov.sandbox}'. Supported: docker, local, azure-aca-sessions.`,
+      );
+    }
+  }
+
+  return profile;
+}
+
+export async function bootstrapRuntime(
+  options: RuntimeBootstrapOptions,
+): Promise<BootstrappedRuntime> {
+  const env = options.env ?? process.env;
+  const profile = resolveEffectiveRuntimeProfile(options);
+
+  let azureTokenProvider: ManagedIdentityTokenProvider | undefined;
+  const getAzureTokenProvider = (creds?: {
+    tenantId?: string;
+    clientId?: string;
+    clientSecret?: string;
+  }) => {
+    if (creds?.tenantId || creds?.clientId || creds?.clientSecret) {
+      return new ManagedIdentityTokenProvider({
+        tenantId: creds.tenantId,
+        clientId: creds.clientId,
+        clientSecret: creds.clientSecret,
+        env,
+      });
+    }
+    if (!azureTokenProvider) {
+      azureTokenProvider = new ManagedIdentityTokenProvider({ env });
+    }
+    return azureTokenProvider;
+  };
+
+  // 1. StateStore
+  let stateStore: StateStore;
+  let stateSummary: string;
+  let closeStateStore: () => Promise<void>;
+
+  if (profile.state.provider === "sqlite") {
+    const dbPath = resolveMaybeRelative(
+      options.factoryDir,
+      profile.state.path ?? join(".factory", "state.db"),
+    );
+    const sqlite = new SqliteStateStore(dbPath);
+    stateStore = sqlite;
+    stateSummary = `sqlite (${dbPath})`;
+    closeStateStore = async () => {
+      sqlite.close();
+    };
+  } else if (profile.state.provider === "postgres") {
+    const pgStore = await connectPgStateStore(profile.state.url, {
+      notifyChannel: profile.state.notifyChannel,
+      maxConnections: profile.state.maxConnections,
+      autoMigrate: true,
+    });
+    stateStore = pgStore;
+    const safeUrl = profile.state.url.replace(/\/\/([^:@/]+):([^@/]+)@/, "//$1:***@");
+    stateSummary = `postgres (${safeUrl})`;
+    closeStateStore = async () => {
+      await pgStore.close();
+    };
+  } else {
+    throw new Error(
+      `Unsupported state provider '${(profile.state as { provider: string }).provider}'.`,
+    );
+  }
+
+  // 2. ArtifactStore
+  let artifactStore: ArtifactStore;
+  if (profile.artifacts.provider === "local-fs") {
+    const root = resolveMaybeRelative(
+      options.factoryDir,
+      profile.artifacts.root ?? join(".factory", "artifacts"),
+    );
+    artifactStore = new LocalFsArtifactStore(root);
+  } else if (profile.artifacts.provider === "azure-blob") {
+    artifactStore = new AzureBlobArtifactStore({
+      accountUrl: profile.artifacts.accountUrl,
+      containerName: profile.artifacts.containerName,
+      tokenProvider: getAzureTokenProvider(),
+    });
+  } else {
+    await closeStateStore();
+    throw new Error(
+      `Unsupported artifacts provider '${(profile.artifacts as { provider: string }).provider}'.`,
+    );
+  }
+
+  // 3. SecretProvider
+  let secretProvider: SecretProvider;
+  if (profile.secrets.provider === "env") {
+    const dotenvPath = profile.secrets.dotenvPath
+      ? resolveMaybeRelative(options.factoryDir, profile.secrets.dotenvPath)
+      : join(options.factoryDir, ".env.secrets");
+    secretProvider = new EnvSecretProvider({ env, dotenvPath });
+  } else if (profile.secrets.provider === "azure-key-vault") {
+    secretProvider = new AzureKeyVaultSecretProvider({
+      vaultUrl: profile.secrets.vaultUrl,
+      tokenProvider: getAzureTokenProvider(),
+    });
+  } else {
+    await closeStateStore();
+    throw new Error(
+      `Unsupported secrets provider '${(profile.secrets as { provider: string }).provider}'.`,
+    );
+  }
+
+  // 4. SandboxProvider
+  let sandboxProvider: SandboxProvider;
+  if (profile.sandbox.provider === "docker") {
+    sandboxProvider = new DockerSandboxProvider({
+      ...(profile.sandbox.imagePrefix ? { imagePrefix: profile.sandbox.imagePrefix } : {}),
+      ...(profile.sandbox.workspaceDir ? { workspaceDir: profile.sandbox.workspaceDir } : {}),
+      ...(profile.sandbox.proxyListenHost ? { proxyListenHost: profile.sandbox.proxyListenHost } : {}),
+      ...(profile.sandbox.containerProxyHost
+        ? { containerProxyHost: profile.sandbox.containerProxyHost }
+        : {}),
+      ...(profile.sandbox.controlPlaneContainer
+        ? { controlPlaneContainer: profile.sandbox.controlPlaneContainer }
+        : {}),
+      ...(profile.sandbox.useInternalNetwork !== undefined
+        ? { useInternalNetwork: profile.sandbox.useInternalNetwork }
+        : {}),
+    });
+  } else if (profile.sandbox.provider === "local") {
+    sandboxProvider = new LocalSandboxProvider({
+      ...(profile.sandbox.baseTempDir ? { baseTempDir: profile.sandbox.baseTempDir } : {}),
+    });
+  } else if (profile.sandbox.provider === "azure-aca-sessions") {
+    sandboxProvider = new AcaDynamicSessionsSandboxProvider({
+      poolManagementEndpoint: profile.sandbox.poolManagementEndpoint,
+      ...(profile.sandbox.acrRegistry ? { acrRegistry: profile.sandbox.acrRegistry } : {}),
+      ...(profile.sandbox.poolEndpointsByName
+        ? { poolEndpointsByName: profile.sandbox.poolEndpointsByName }
+        : {}),
+      tokenProvider: getAzureTokenProvider({
+        tenantId: profile.sandbox.tenantId,
+        clientId: profile.sandbox.clientId,
+        clientSecret: profile.sandbox.clientSecret,
+      }),
+    });
+  } else {
+    await closeStateStore();
+    throw new Error(
+      `Unsupported sandbox provider '${(profile.sandbox as { provider: string }).provider}'.`,
+    );
+  }
+
+  // 5. GateNotifiers
+  const notifiers: GateNotifier[] = [];
+  for (const cfg of profile.notifiers ?? []) {
+    if (cfg.provider === "teams" && cfg.webhookUrl.trim().length > 0) {
+      notifiers.push(
+        new TeamsGateNotifier({
+          webhookUrl: cfg.webhookUrl,
+          controlPlaneUrl: cfg.controlPlaneUrl,
+        }),
+      );
+    }
+  }
+
+  // 6. Harnesses
+  const harnesses = createHarnessesFromConfig(profile);
+  const forceHarnessType = normalizeHarnessOverride(
+    options.overrides?.harness ??
+      env.SPECFOUNDRY_HARNESS ??
+      profile.harnesses?.defaultOverride,
+  );
+  if (forceHarnessType && !harnesses[forceHarnessType]) {
+    await closeStateStore();
+    throw new Error(
+      `Unsupported harness '${forceHarnessType}'. Supported: ${Object.keys(harnesses).join(", ")}, auto.`,
+    );
+  }
+
+  const host = options.overrides?.host ?? profile.server?.host ?? env.SPECFOUNDRY_HOST ?? "127.0.0.1";
+  const port =
+    options.overrides?.port ??
+    profile.server?.port ??
+    (env.SPECFOUNDRY_PORT ? Number(env.SPECFOUNDRY_PORT) : 4310);
+
+  const runtimeInfo: ControlPlaneRuntimeInfo = {
+    state: stateStore.id,
+    artifacts: artifactStore.id,
+    secrets: secretProvider.id,
+    sandbox: sandboxProvider.id,
+    harnesses: Object.keys(harnesses),
+    ...(forceHarnessType ? { defaultHarnessOverride: forceHarnessType } : {}),
+  };
+
+  return {
+    profile,
+    stateStore,
+    artifactStore,
+    secretProvider,
+    sandboxProvider,
+    notifiers,
+    harnesses,
+    forceHarnessType,
+    host,
+    port,
+    stateSummary,
+    runtimeInfo,
+    close: closeStateStore,
+  };
+}

@@ -54,15 +54,29 @@ describe("ControlPlane HTTP & SSE API", () => {
       stateStore: store,
       orchestrator,
       eventBus,
+      runtimeInfo: {
+        state: "sqlite",
+        artifacts: "local-fs",
+        secrets: "env",
+        sandbox: "local",
+        harnesses: ["claude-code", "codex", "mock"],
+        defaultHarnessOverride: "mock",
+      },
     });
 
     try {
       // 1. Health & factory graph
       const healthRes = await handler(new Request("http://127.0.0.1/api/health"));
       expect(healthRes.status).toBe(200);
-      const health = (await healthRes.json()) as { ok: boolean; factoryName: string };
+      const health = (await healthRes.json()) as {
+        ok: boolean;
+        factoryName: string;
+        runtime?: { state: string; sandbox: string; harnesses: string[] };
+      };
       expect(health.ok).toBe(true);
       expect(health.factoryName).toBe("acme-engineering");
+      expect(health.runtime?.sandbox).toBe("local");
+      expect(health.runtime?.harnesses).toContain("claude-code");
 
       const factoryRes = await handler(new Request("http://127.0.0.1/api/factory"));
       expect(factoryRes.status).toBe(200);

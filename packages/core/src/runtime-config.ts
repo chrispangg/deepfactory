@@ -3,7 +3,7 @@ import { parse } from "yaml";
 
 export type RuntimeStateConfig =
   | { provider: "sqlite"; path?: string }
-  | { provider: "postgres"; url: string; notifyChannel?: string };
+  | { provider: "postgres"; url: string; notifyChannel?: string; maxConnections?: number };
 
 export type RuntimeArtifactConfig =
   | { provider: "local-fs"; root?: string }
@@ -14,13 +14,27 @@ export type RuntimeSecretConfig =
   | { provider: "azure-key-vault"; vaultUrl: string };
 
 export type RuntimeSandboxConfig =
-  | { provider: "docker"; repoCacheDir?: string }
-  | { provider: "local" }
+  | {
+      provider: "docker";
+      repoCacheDir?: string;
+      imagePrefix?: string;
+      workspaceDir?: string;
+      proxyListenHost?: string;
+      containerProxyHost?: string;
+      /** Container ID/name or "auto" for sibling-container EgressProxy networking in Docker Compose / Dokploy. */
+      controlPlaneContainer?: string;
+      /** Whether to attach sandboxes with networkPolicy to an --internal Docker network (default true). */
+      useInternalNetwork?: boolean;
+    }
+  | { provider: "local"; baseTempDir?: string }
   | {
       provider: "azure-aca-sessions";
       poolManagementEndpoint: string;
       acrRegistry?: string;
       poolEndpointsByName?: Record<string, string>;
+      tenantId?: string;
+      clientId?: string;
+      clientSecret?: string;
     };
 
 export interface RuntimeNotifierConfig {
@@ -29,11 +43,18 @@ export interface RuntimeNotifierConfig {
   controlPlaneUrl?: string;
 }
 
+export interface RuntimeHarnessesConfig {
+  /** Optional harness override (e.g. "mock", "claude-code", "codex", or "auto" to use each worker's spec harness). */
+  defaultOverride?: string;
+  adapters?: Record<string, { binary?: string; runtimeDir?: string }>;
+}
+
 export interface RuntimeProfileConfig {
   state: RuntimeStateConfig;
   artifacts: RuntimeArtifactConfig;
   secrets: RuntimeSecretConfig;
   sandbox: RuntimeSandboxConfig;
+  harnesses?: RuntimeHarnessesConfig;
   notifiers?: RuntimeNotifierConfig[];
   server?: {
     host?: string;
@@ -68,6 +89,60 @@ function interpolateValue(
     return out;
   }
   return value;
+}
+
+function coerceBoolean(val: unknown): boolean | undefined {
+  if (typeof val === "boolean") return val;
+  if (typeof val === "string") {
+    const norm = val.trim().toLowerCase();
+    if (norm === "true" || norm === "1" || norm === "yes") return true;
+    if (norm === "false" || norm === "0" || norm === "no") return false;
+  }
+  return undefined;
+}
+
+function coerceNumber(val: unknown): number | undefined {
+  if (typeof val === "number" && Number.isFinite(val)) return val;
+  if (typeof val === "string" && val.trim().length > 0) {
+    const parsed = Number(val.trim());
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return undefined;
+}
+
+function normalizeInterpolatedProfile(raw: Record<string, unknown>): RuntimeProfileConfig {
+  const profile = raw as unknown as RuntimeProfileConfig;
+
+  if (profile.server && typeof profile.server === "object") {
+    const coercedPort = coerceNumber((profile.server as { port?: unknown }).port);
+    if (coercedPort !== undefined) {
+      profile.server.port = coercedPort;
+    }
+  }
+
+  if (profile.state.provider === "postgres") {
+    const maxConn = coerceNumber((profile.state as { maxConnections?: unknown }).maxConnections);
+    if (maxConn !== undefined) {
+      profile.state.maxConnections = maxConn;
+    }
+  }
+
+  if (profile.sandbox.provider === "docker") {
+    const useInternal = coerceBoolean(
+      (profile.sandbox as { useInternalNetwork?: unknown }).useInternalNetwork,
+    );
+    if (useInternal !== undefined) {
+      profile.sandbox.useInternalNetwork = useInternal;
+    }
+  }
+
+  if (Array.isArray(profile.notifiers)) {
+    profile.notifiers = profile.notifiers.filter(
+      (n) => typeof n?.webhookUrl === "string" && n.webhookUrl.trim().length > 0,
+    );
+  }
+
+  return profile;
 }
 
 export interface LoadRuntimeOptions {
@@ -108,7 +183,7 @@ export function parseRuntimeYaml(
     }
   }
 
-  return interpolated as unknown as RuntimeProfileConfig;
+  return normalizeInterpolatedProfile(interpolated);
 }
 
 export function loadRuntimeProfile(

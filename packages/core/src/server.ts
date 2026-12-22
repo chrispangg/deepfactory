@@ -183,6 +183,15 @@ export function buildBlueprintGraph(factory: CompiledFactory): BlueprintGraphPay
   };
 }
 
+export interface ControlPlaneRuntimeInfo {
+  state: string;
+  artifacts: string;
+  secrets: string;
+  sandbox: string;
+  harnesses: string[];
+  defaultHarnessOverride?: string;
+}
+
 export interface ControlPlaneDeps {
   factory: CompiledFactory;
   stateStore: StateStore;
@@ -193,6 +202,8 @@ export interface ControlPlaneDeps {
   staticDir?: string;
   /** Whether startControlPlaneServer starts the UTC cron polling loop. Defaults to true. */
   enableCron?: boolean;
+  /** Active pluggable provider summary exposed on /api/health. */
+  runtimeInfo?: ControlPlaneRuntimeInfo;
 }
 
 const STATE_CHANGING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
@@ -396,6 +407,20 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
 
     // === API Routes ===
     if (pathname === "/api/health" && req.method === "GET") {
+      try {
+        await deps.stateStore.listTasks(1);
+      } catch (err) {
+        return jsonResponse(
+          {
+            ok: false,
+            error: `StateStore health check failed: ${
+              err instanceof Error ? err.message : String(err)
+            }`,
+          },
+          503,
+        );
+      }
+
       return jsonResponse({
         ok: true,
         factoryName: deps.factory.name,
@@ -408,6 +433,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             : 0,
           scorers: Object.keys(deps.factory.scorers).length,
         },
+        ...(deps.runtimeInfo ? { runtime: deps.runtimeInfo } : {}),
       });
     }
 

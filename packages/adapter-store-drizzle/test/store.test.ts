@@ -4,7 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { assertArtifactStoreConformance } from "@specfoundry/protocol";
 import { compileFactory } from "@specfoundry/spec";
-import { LocalFsArtifactStore, PgStateStore, SqliteStateStore, type PgQueryExecutor } from "../src/index.ts";
+import {
+  LocalFsArtifactStore,
+  migratePgStateStore,
+  PgStateStore,
+  splitSqlStatements,
+  SqliteStateStore,
+  type PgQueryExecutor,
+} from "../src/index.ts";
 
 const SAMPLE_FACTORY = join(import.meta.dir, "../../../examples/sample-factory");
 const tempDirs: string[] = [];
@@ -195,5 +202,34 @@ describe("packages/adapter-store-drizzle", () => {
 
     expect(await pgStore.recordWebhookDelivery("github", "deliv-pg-1")).toBe(true);
     expect(await pgStore.recordWebhookDelivery("github", "deliv-pg-1")).toBe(false);
+  });
+
+  test("migratePgStateStore applies all bundled PostgreSQL DDL migrations idempotently and close delegates", async () => {
+    const executed: string[] = [];
+    let closed = false;
+    const fakePg: PgQueryExecutor = {
+      async query(text) {
+        executed.push(text);
+        return { rows: [] };
+      },
+      async close() {
+        closed = true;
+      },
+    };
+
+    expect(splitSqlStatements("-- comment\nSELECT 1;\n\nSELECT 2;")).toEqual([
+      "SELECT 1",
+      "SELECT 2",
+    ]);
+
+    const count = await migratePgStateStore(fakePg);
+    expect(count).toBeGreaterThanOrEqual(10);
+    expect(executed.some((s) => s.includes("CREATE TABLE IF NOT EXISTS factory_snapshots"))).toBe(true);
+    expect(executed.some((s) => s.includes("CREATE TABLE IF NOT EXISTS tasks"))).toBe(true);
+    expect(executed.some((s) => s.includes("CREATE TABLE IF NOT EXISTS webhook_deliveries"))).toBe(true);
+
+    const store = new PgStateStore(fakePg);
+    await store.close();
+    expect(closed).toBe(true);
   });
 });

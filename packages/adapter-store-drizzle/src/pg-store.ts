@@ -25,6 +25,7 @@ export interface PgQueryResult<T = Record<string, unknown>> {
  */
 export interface PgQueryExecutor {
   query<T = Record<string, unknown>>(text: string, params?: unknown[]): Promise<PgQueryResult<T>>;
+  close?(): Promise<void> | void;
 }
 
 export interface PgStateStoreOptions {
@@ -474,5 +475,9 @@ export class PgStateStore implements StateStore {
       [webhookName, deliveryId],
     );
     return res.rows.length > 0;
+  }
+
+  async close(): Promise<void> {
+    await this.pg.close?.();
   }
 }

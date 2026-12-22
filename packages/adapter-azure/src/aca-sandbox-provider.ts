@@ -69,11 +69,12 @@ export class AcaDynamicSessionsSandboxProvider implements SandboxProvider {
     }
 
     const acaExt = runner.extensions?.["x-azure-aca"] as
-      | { sessionPool?: string; acrImage?: string }
+      | { sessionPool?: string; poolName?: string; acrImage?: string }
       | undefined;
 
+    const poolName = acaExt?.sessionPool ?? acaExt?.poolName;
     const poolEndpoint =
-      (acaExt?.sessionPool && this.options.poolEndpointsByName?.[acaExt.sessionPool]) ??
+      (poolName && this.options.poolEndpointsByName?.[poolName]) ??
       this.options.poolManagementEndpoint;
 
     const targetRef =
@@ -89,7 +90,7 @@ export class AcaDynamicSessionsSandboxProvider implements SandboxProvider {
       targetRef,
       metadata: {
         poolEndpoint,
-        ...(acaExt?.sessionPool ? { sessionPool: acaExt.sessionPool } : {}),
+        ...(poolName ? { sessionPool: poolName } : {}),
       },
     };
   }

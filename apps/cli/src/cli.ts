@@ -5,7 +5,6 @@ import { CodexHarnessAdapter } from "@specfoundry/adapter-harness-codex";
 import { MockHarnessAdapter } from "@specfoundry/adapter-harness-mock";
 import { DockerSandboxProvider, LocalSandboxProvider } from "@specfoundry/adapter-sandbox-docker";
 import { EnvSecretProvider } from "@specfoundry/adapter-secrets-env";
-import { LocalFsArtifactStore, SqliteStateStore } from "@specfoundry/adapter-store-drizzle";
 import {
   AutomationDispatcher,
   BlueprintOrchestrator,
@@ -23,6 +22,7 @@ import {
   type ResolvedBlueprintStage,
   type ResolvedRunner,
 } from "@specfoundry/spec";
+import { bootstrapRuntime } from "./runtime.ts";
 
 export interface CliIo {
   stdout: (text: string) => void;
@@ -137,32 +137,31 @@ function parseFlags(args: string[]): { positional: string[]; flags: Record<strin
   return { positional, flags };
 }
 
-function resolveStatePaths(
-  factoryDir: string,
-  flags: Record<string, string | boolean>,
-): { dbPath: string; artifactsDir: string; secretsFile: string } {
+function buildRuntimeOverrides(flags: Record<string, string | boolean>) {
   return {
-    dbPath:
-      typeof flags.db === "string"
-        ? resolve(flags.db)
-        : join(factoryDir, ".factory", "state.db"),
-    artifactsDir:
-      typeof flags.artifacts === "string"
-        ? resolve(flags.artifacts)
-        : join(factoryDir, ".factory", "artifacts"),
-    secretsFile:
-      typeof flags["secrets-file"] === "string"
-        ? resolve(flags["secrets-file"])
-        : join(factoryDir, ".env.secrets"),
+    ...(typeof flags.db === "string" ? { dbPath: resolve(flags.db) } : {}),
+    ...(typeof flags.artifacts === "string" ? { artifactsDir: resolve(flags.artifacts) } : {}),
+    ...(typeof flags["secrets-file"] === "string"
+      ? { secretsFile: resolve(flags["secrets-file"]) }
+      : {}),
+    ...(typeof flags.sandbox === "string" ? { sandbox: flags.sandbox } : {}),
+    ...(typeof flags.harness === "string" ? { harness: flags.harness } : {}),
+    ...(typeof flags.host === "string" ? { host: flags.host } : {}),
+    ...(typeof flags.port === "string" ? { port: Number(flags.port) } : {}),
   };
 }
 
-function createAllHarnesses(): Record<string, HarnessAdapter> {
-  return {
-    "claude-code": new ClaudeCodeHarnessAdapter(),
-    codex: new CodexHarnessAdapter(),
-    mock: new MockHarnessAdapter(),
-  };
+function resolveRuntimeFlag(flags: Record<string, string | boolean>): string | undefined {
+  return typeof flags.runtime === "string" ? flags.runtime : undefined;
+}
+
+function resolveSecretsPath(
+  factoryDir: string,
+  flags: Record<string, string | boolean>,
+): string {
+  return typeof flags["secrets-file"] === "string"
+    ? resolve(flags["secrets-file"])
+    : join(factoryDir, ".env.secrets");
 }
 
 function printHelp(io: CliIo): void {
@@ -173,14 +172,14 @@ function printHelp(io: CliIo): void {
       "Usage:",
       "  specfoundry validate [dir] [--json]                    Validate a Factory tree against v0.2.0 schemas & SPEC.md",
       "  specfoundry inspect  [dir] [--worker <name>] [--json]  Print resolved effective Factory IR",
-      "  specfoundry run      <prompt> [dir] [--worker <name>] [--start-stage <name>] [--harness claude-code|codex|mock] [--sandbox docker|local] [--db <path>] [--artifacts <dir>] [--json]",
-      "  specfoundry gate list [dir] [--db <path>] [--json]     List open human gates",
-      "  specfoundry gate respond <gate-id> --answer <val> [--note <text>] [--by <user>] [--no-resume] [--harness ...] [--sandbox ...] [--dir <dir>] [--db <path>] [--artifacts <dir>] [--json]",
-      "  specfoundry runs     [dir] [--task <id>] [--db <path>] [--json]  Inspect persisted tasks and stage runs",
-      "  specfoundry scores   [dir] [--task <id>] [--db <path>] [--json]  Inspect persisted scorer evaluations",
-      "  specfoundry trigger  <automation> [dir] [--payload <json>] [--harness mock|claude-code|codex] [--sandbox local|docker] [--json]",
+      "  specfoundry run      <prompt> [dir] [--worker <name>] [--start-stage <name>] [--runtime <runtime.yaml>] [--harness auto|claude-code|codex|mock] [--sandbox docker|local|azure-aca-sessions] [--db <path>] [--artifacts <dir>] [--json]",
+      "  specfoundry gate list [dir] [--runtime <runtime.yaml>] [--db <path>] [--json]     List open human gates",
+      "  specfoundry gate respond <gate-id> --answer <val> [--note <text>] [--by <user>] [--no-resume] [--runtime <runtime.yaml>] [--harness ...] [--sandbox ...] [--dir <dir>] [--db <path>] [--artifacts <dir>] [--json]",
+      "  specfoundry runs     [dir] [--task <id>] [--runtime <runtime.yaml>] [--db <path>] [--json]  Inspect persisted tasks and stage runs",
+      "  specfoundry scores   [dir] [--task <id>] [--runtime <runtime.yaml>] [--db <path>] [--json]  Inspect persisted scorer evaluations",
+      "  specfoundry trigger  <automation> [dir] [--payload <json>] [--runtime <runtime.yaml>] [--harness auto|mock|claude-code|codex] [--sandbox local|docker|azure-aca-sessions] [--json]",
       "  specfoundry runners  build [dir] [--registry <acr.azurecr.io>] [--push] [--dry-run] [--json]",
-      "  specfoundry serve    [dir] [--port 4310] [--host 127.0.0.1] [--harness mock|claude-code|codex] [--sandbox local|docker] [--web-dir <dir>]",
+      "  specfoundry serve    [dir] [--runtime <runtime.yaml>] [--port 4310] [--host 0.0.0.0|127.0.0.1] [--harness auto|mock|claude-code|codex] [--sandbox local|docker|azure-aca-sessions] [--web-dir <dir>]",
       "  specfoundry doctor   [dir] [--runtime <runtime.yaml>]  Check local prerequisites and runtime profile",
       "",
     ].join("\n"),
@@ -345,7 +344,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
 
     const { factory } = compiled;
     const sandboxKind = typeof flags.sandbox === "string" ? flags.sandbox : "docker";
-    const { dbPath, artifactsDir, secretsFile } = resolveStatePaths(factoryDir, flags);
+    const secretsFile = resolveSecretsPath(factoryDir, flags);
 
     // Explicit --worker runs direct single-worker sandbox execution
     if (typeof flags.worker === "string") {
@@ -480,26 +479,30 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
     }
 
     // Durable Blueprint / Orchestrator run
-    let sandbox: SandboxProvider;
+    let rt: Awaited<ReturnType<typeof bootstrapRuntime>>;
     try {
-      sandbox = createSandboxProvider(sandboxKind);
+      rt = await bootstrapRuntime({
+        factoryDir,
+        runtimePath: resolveRuntimeFlag(flags),
+        defaultSandbox: "docker",
+        overrides: buildRuntimeOverrides(flags),
+      });
     } catch (err) {
       io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
       return 1;
     }
 
-    const store = new SqliteStateStore(dbPath);
-    const artifacts = new LocalFsArtifactStore(artifactsDir);
     const streamedEvents: NormalizedEvent[] = [];
 
     try {
       const orchestrator = new BlueprintOrchestrator({
-        stateStore: store,
-        artifactStore: artifacts,
-        sandboxProvider: sandbox,
-        secretProvider: new EnvSecretProvider({ dotenvPath: secretsFile }),
-        harnesses: createAllHarnesses(),
-        forceHarnessType: typeof flags.harness === "string" ? flags.harness : undefined,
+        stateStore: rt.stateStore,
+        artifactStore: rt.artifactStore,
+        sandboxProvider: rt.sandboxProvider,
+        secretProvider: rt.secretProvider,
+        harnesses: rt.harnesses,
+        forceHarnessType: rt.forceHarnessType,
+        notifiers: rt.notifiers,
         onEvent: (_taskId, event) => {
           streamedEvents.push(event);
           if (!flags.json) {
@@ -553,7 +556,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
       return 1;
     } finally {
-      store.close();
+      await rt.close();
     }
   }
 
@@ -563,10 +566,20 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
     const factoryDir = resolve(typeof flags.dir === "string" ? flags.dir : (positional[1] ?? "."));
 
     if (subcommand === "list") {
-      const { dbPath } = resolveStatePaths(factoryDir, flags);
-      const store = new SqliteStateStore(dbPath);
+      let rt: Awaited<ReturnType<typeof bootstrapRuntime>>;
       try {
-        const gates = await store.listOpenGates();
+        rt = await bootstrapRuntime({
+          factoryDir,
+          runtimePath: resolveRuntimeFlag(flags),
+          defaultSandbox: "local",
+          overrides: buildRuntimeOverrides(flags),
+        });
+      } catch (err) {
+        io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
+        return 1;
+      }
+      try {
+        const gates = await rt.stateStore.listOpenGates();
         if (flags.json) {
           io.stdout(JSON.stringify(gates, null, 2) + "\n");
         } else if (gates.length === 0) {
@@ -580,7 +593,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
         }
         return 0;
       } finally {
-        store.close();
+        await rt.close();
       }
     }
 
@@ -595,26 +608,28 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       }
 
       const dirArg = resolve(typeof flags.dir === "string" ? flags.dir : (positional[2] ?? "."));
-      const { dbPath, artifactsDir, secretsFile } = resolveStatePaths(dirArg, flags);
-      const sandboxKind = typeof flags.sandbox === "string" ? flags.sandbox : "docker";
-      let sandbox: SandboxProvider;
+      let rt: Awaited<ReturnType<typeof bootstrapRuntime>>;
       try {
-        sandbox = createSandboxProvider(sandboxKind);
+        rt = await bootstrapRuntime({
+          factoryDir: dirArg,
+          runtimePath: resolveRuntimeFlag(flags),
+          defaultSandbox: "docker",
+          overrides: buildRuntimeOverrides(flags),
+        });
       } catch (err) {
         io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
         return 1;
       }
 
-      const store = new SqliteStateStore(dbPath);
-      const artifacts = new LocalFsArtifactStore(artifactsDir);
       try {
         const orchestrator = new BlueprintOrchestrator({
-          stateStore: store,
-          artifactStore: artifacts,
-          sandboxProvider: sandbox,
-          secretProvider: new EnvSecretProvider({ dotenvPath: secretsFile }),
-          harnesses: createAllHarnesses(),
-          forceHarnessType: typeof flags.harness === "string" ? flags.harness : undefined,
+          stateStore: rt.stateStore,
+          artifactStore: rt.artifactStore,
+          sandboxProvider: rt.sandboxProvider,
+          secretProvider: rt.secretProvider,
+          harnesses: rt.harnesses,
+          forceHarnessType: rt.forceHarnessType,
+          notifiers: rt.notifiers,
           onEvent: (_taskId, event) => {
             if (!flags.json) {
               io.stdout(`${formatNormalizedEvent(event)}\n`);
@@ -629,7 +644,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
         });
 
         const outcome = flags["no-resume"]
-          ? { task: (await store.getTask(answeredGate.taskId))!, openGate: undefined, scores: [] }
+          ? { task: (await rt.stateStore.getTask(answeredGate.taskId))!, openGate: undefined, scores: [] }
           : await orchestrator.runUntilBlocked(answeredGate.taskId);
 
         if (flags.json) {
@@ -662,7 +677,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
         io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
         return 1;
       } finally {
-        store.close();
+        await rt.close();
       }
     }
 
@@ -673,16 +688,26 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
   // === runs ===
   if (command === "runs") {
     const factoryDir = resolve(typeof flags.dir === "string" ? flags.dir : (positional[0] ?? "."));
-    const { dbPath } = resolveStatePaths(factoryDir, flags);
-    const store = new SqliteStateStore(dbPath);
+    let rt: Awaited<ReturnType<typeof bootstrapRuntime>>;
+    try {
+      rt = await bootstrapRuntime({
+        factoryDir,
+        runtimePath: resolveRuntimeFlag(flags),
+        defaultSandbox: "local",
+        overrides: buildRuntimeOverrides(flags),
+      });
+    } catch (err) {
+      io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
+      return 1;
+    }
     try {
       if (typeof flags.task === "string") {
-        const task = await store.getTask(flags.task);
+        const task = await rt.stateStore.getTask(flags.task);
         if (!task) {
           io.stderr(`Task '${flags.task}' not found.\n`);
           return 1;
         }
-        const runs = await store.listRunsForTask(task.id);
+        const runs = await rt.stateStore.listRunsForTask(task.id);
         if (flags.json) {
           io.stdout(JSON.stringify({ task, runs }, null, 2) + "\n");
         } else {
@@ -696,9 +721,9 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
         return 0;
       }
 
-      const tasks = await store.listTasks(25);
+      const tasks = await rt.stateStore.listTasks(25);
       const summary = await Promise.all(
-        tasks.map(async (t) => ({ task: t, runs: await store.listRunsForTask(t.id) })),
+        tasks.map(async (t) => ({ task: t, runs: await rt.stateStore.listRunsForTask(t.id) })),
       );
       if (flags.json) {
         io.stdout(JSON.stringify(summary, null, 2) + "\n");
@@ -713,7 +738,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       }
       return 0;
     } finally {
-      store.close();
+      await rt.close();
     }
   }
 
@@ -840,26 +865,28 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       }
     }
 
-    const sandboxKind = typeof flags.sandbox === "string" ? flags.sandbox : "local";
-    const { dbPath, artifactsDir, secretsFile } = resolveStatePaths(factoryDir, flags);
-    let sandbox: SandboxProvider;
+    let rt: Awaited<ReturnType<typeof bootstrapRuntime>>;
     try {
-      sandbox = createSandboxProvider(sandboxKind);
+      rt = await bootstrapRuntime({
+        factoryDir,
+        runtimePath: resolveRuntimeFlag(flags),
+        defaultSandbox: "local",
+        overrides: buildRuntimeOverrides(flags),
+      });
     } catch (err) {
       io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
       return 1;
     }
 
-    const store = new SqliteStateStore(dbPath);
-    const artifacts = new LocalFsArtifactStore(artifactsDir);
     try {
       const orchestrator = new BlueprintOrchestrator({
-        stateStore: store,
-        artifactStore: artifacts,
-        sandboxProvider: sandbox,
-        secretProvider: new EnvSecretProvider({ dotenvPath: secretsFile }),
-        harnesses: createAllHarnesses(),
-        forceHarnessType: typeof flags.harness === "string" ? flags.harness : "mock",
+        stateStore: rt.stateStore,
+        artifactStore: rt.artifactStore,
+        sandboxProvider: rt.sandboxProvider,
+        secretProvider: rt.secretProvider,
+        harnesses: rt.harnesses,
+        forceHarnessType: rt.forceHarnessType,
+        notifiers: rt.notifiers,
         onEvent: (_taskId, event) => {
           if (!flags.json) io.stdout(`${formatNormalizedEvent(event)}\n`);
         },
@@ -882,13 +909,17 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
       return 1;
     } finally {
-      store.close();
+      await rt.close();
     }
   }
 
   // === serve ===
   if (command === "serve") {
-    const factoryDir = resolve(typeof flags.dir === "string" ? flags.dir : (positional[0] ?? "."));
+    const factoryDir = resolve(
+      typeof flags.dir === "string"
+        ? flags.dir
+        : (positional[0] ?? process.env.SPECFOUNDRY_FACTORY_DIR ?? "."),
+    );
     const compiled = compileFactory(factoryDir);
     if (!compiled.ok) {
       io.stderr(`Cannot serve invalid factory at ${factoryDir}:\n`);
@@ -898,11 +929,6 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       return 1;
     }
 
-    const host = typeof flags.host === "string" ? flags.host : "127.0.0.1";
-    const port = typeof flags.port === "string" ? Number(flags.port) : 4310;
-    const sandboxKind = typeof flags.sandbox === "string" ? flags.sandbox : "local";
-    const { dbPath, artifactsDir, secretsFile } = resolveStatePaths(factoryDir, flags);
-
     const defaultWebDir = resolve(import.meta.dir, "../../web/dist");
     const staticDir =
       typeof flags["web-dir"] === "string"
@@ -911,25 +937,28 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
           ? defaultWebDir
           : undefined;
 
-    let sandbox: SandboxProvider;
+    let rt: Awaited<ReturnType<typeof bootstrapRuntime>>;
     try {
-      sandbox = createSandboxProvider(sandboxKind);
+      rt = await bootstrapRuntime({
+        factoryDir,
+        runtimePath: resolveRuntimeFlag(flags),
+        defaultSandbox: "local",
+        overrides: buildRuntimeOverrides(flags),
+      });
     } catch (err) {
       io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
       return 1;
     }
 
-    const store = new SqliteStateStore(dbPath);
-    const artifacts = new LocalFsArtifactStore(artifactsDir);
-    const secretProvider = new EnvSecretProvider({ dotenvPath: secretsFile });
     const eventBus = new ControlPlaneEventBus();
     const orchestrator = new BlueprintOrchestrator({
-      stateStore: store,
-      artifactStore: artifacts,
-      sandboxProvider: sandbox,
-      secretProvider,
-      harnesses: createAllHarnesses(),
-      forceHarnessType: typeof flags.harness === "string" ? flags.harness : "mock",
+      stateStore: rt.stateStore,
+      artifactStore: rt.artifactStore,
+      sandboxProvider: rt.sandboxProvider,
+      secretProvider: rt.secretProvider,
+      harnesses: rt.harnesses,
+      forceHarnessType: rt.forceHarnessType,
+      notifiers: rt.notifiers,
       onEvent: (taskId, event, meta) => {
         eventBus.publish({ type: "event", taskId, payload: { event, ...meta } });
       },
@@ -937,13 +966,14 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
 
     const server = startControlPlaneServer({
       factory: compiled.factory,
-      stateStore: store,
+      stateStore: rt.stateStore,
       orchestrator,
-      secretProvider,
+      secretProvider: rt.secretProvider,
       eventBus,
       staticDir,
-      host,
-      port,
+      runtimeInfo: rt.runtimeInfo,
+      host: rt.host,
+      port: rt.port,
     });
 
     io.stdout(
@@ -951,8 +981,9 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
         `SpecFoundry Control Plane serving '${compiled.factory.name}'`,
         `  URL:       http://${server.hostname}:${server.port}`,
         `  API:       http://${server.hostname}:${server.port}/api/health`,
-        `  State DB:  ${dbPath}`,
-        `  Sandbox:   ${sandboxKind} | Harness: ${typeof flags.harness === "string" ? flags.harness : "mock"}`,
+        `  State:     ${rt.stateSummary}`,
+        `  Artifacts: ${rt.artifactStore.id} | Secrets: ${rt.secretProvider.id}`,
+        `  Sandbox:   ${rt.sandboxProvider.id} | Harness: ${rt.forceHarnessType ?? "auto (per-worker spec)"}`,
         ...(staticDir ? [`  Web UI:    ${staticDir}`] : ["  Web UI:    API-only (run apps/web dev or build apps/web)"]),
         "",
       ].join("\n"),
@@ -961,8 +992,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
     await new Promise<void>((resolveStop) => {
       const stop = () => {
         server.stop(true);
-        store.close();
-        resolveStop();
+        void rt.close().finally(resolveStop);
       };
       process.once("SIGINT", stop);
       process.once("SIGTERM", stop);
@@ -973,17 +1003,27 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
   // === scores ===
   if (command === "scores") {
     const factoryDir = resolve(typeof flags.dir === "string" ? flags.dir : (positional[0] ?? "."));
-    const { dbPath } = resolveStatePaths(factoryDir, flags);
-    const store = new SqliteStateStore(dbPath);
+    let rt: Awaited<ReturnType<typeof bootstrapRuntime>>;
+    try {
+      rt = await bootstrapRuntime({
+        factoryDir,
+        runtimePath: resolveRuntimeFlag(flags),
+        defaultSandbox: "local",
+        overrides: buildRuntimeOverrides(flags),
+      });
+    } catch (err) {
+      io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
+      return 1;
+    }
     try {
       const taskIds =
         typeof flags.task === "string"
           ? [flags.task]
-          : (await store.listTasks(25)).map((t) => t.id);
+          : (await rt.stateStore.listTasks(25)).map((t) => t.id);
 
       const allScores = [];
       for (const tid of taskIds) {
-        allScores.push(...(await store.listScoresForTask(tid)));
+        allScores.push(...(await rt.stateStore.listScoresForTask(tid)));
       }
 
       if (flags.json) {
@@ -999,7 +1039,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       }
       return 0;
     } finally {
-      store.close();
+      await rt.close();
     }
   }
 

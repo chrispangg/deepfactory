@@ -157,6 +157,39 @@ describe("packages/adapter-azure", () => {
     expect(calls).toBe(1);
   });
 
+  test("ManagedIdentityTokenProvider supports Entra Service Principal client_credentials for self-hosted control planes (Dokploy/VPS)", async () => {
+    let calls = 0;
+    const provider = new ManagedIdentityTokenProvider({
+      env: {
+        AZURE_TENANT_ID: "tenant-123",
+        AZURE_CLIENT_ID: "client-456",
+        AZURE_CLIENT_SECRET: "secret-789",
+      },
+      fetchImpl: async (input, init) => {
+        calls++;
+        expect(String(input)).toBe(
+          "https://login.microsoftonline.com/tenant-123/oauth2/v2.0/token",
+        );
+        expect(init?.method).toBe("POST");
+        const body = new URLSearchParams(String(init?.body));
+        expect(body.get("grant_type")).toBe("client_credentials");
+        expect(body.get("client_id")).toBe("client-456");
+        expect(body.get("client_secret")).toBe("secret-789");
+        expect(body.get("scope")).toBe("https://dynamicsessions.io/.default");
+        return new Response(
+          JSON.stringify({ access_token: "sp-access-token", expires_in: 3600 }),
+          { status: 200 },
+        );
+      },
+    });
+
+    const t1 = await provider.getToken("https://dynamicsessions.io");
+    const t2 = await provider.getToken("https://dynamicsessions.io");
+    expect(t1).toBe("sp-access-token");
+    expect(t2).toBe("sp-access-token");
+    expect(calls).toBe(1);
+  });
+
   test("AcaDynamicSessionsSandboxProvider passes SandboxProvider conformance suite and reads x-azure-aca runner hints", async () => {
     const provider = new AcaDynamicSessionsSandboxProvider({
       poolManagementEndpoint: "https://australiaeast.dynamicsessions.io/subscriptions/sub1/resourceGroups/rg1/sessionPools/standard-linux",
@@ -174,6 +207,19 @@ describe("packages/adapter-azure", () => {
     const target = await provider.resolveRunner(runner);
     expect(target.providerId).toBe("azure-aca-sessions");
     expect(target.targetRef).toContain("acme.azurecr.io/specfoundry-runner:");
+    expect(target.metadata?.sessionPool).toBe("linux-standard");
+
+    const routedProvider = new AcaDynamicSessionsSandboxProvider({
+      poolManagementEndpoint: "https://fallback.dynamicsessions.io/pools/default",
+      poolEndpointsByName: {
+        "linux-standard": "https://australiaeast.dynamicsessions.io/pools/linux-standard",
+      },
+      tokenProvider: new ManagedIdentityTokenProvider({ staticToken: "test-token" }),
+    });
+    const routedTarget = await routedProvider.resolveRunner(runner);
+    expect(routedTarget.metadata?.poolEndpoint).toBe(
+      "https://australiaeast.dynamicsessions.io/pools/linux-standard",
+    );
 
     // Fail closed on non-Linux OS
     await expect(

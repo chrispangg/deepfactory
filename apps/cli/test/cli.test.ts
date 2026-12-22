@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { runCli } from "../src/cli.ts";
+import { bootstrapRuntime, resolveEffectiveRuntimeProfile } from "../src/runtime.ts";
 
 const SAMPLE_FACTORY = resolve(import.meta.dir, "../../../examples/sample-factory");
 
@@ -300,5 +301,83 @@ describe("apps/cli", () => {
     expect(res.stdout).toContain("bun:");
     expect(res.stdout).toContain("factory-spec: acme-engineering");
     expect(res.stdout).toContain("secret:NPM_READ_TOKEN");
+  });
+
+  test("bootstrapRuntime wires runtime.yaml profiles and supports Docker Compose + hybrid Azure ACA profiles", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "specfoundry-runtime-test-"));
+    try {
+      const runtimeYamlPath = join(tmp, "runtime.test.yaml");
+      writeFileSync(
+        runtimeYamlPath,
+        [
+          "state:",
+          "  provider: sqlite",
+          `  path: ${join(tmp, "custom.db")}`,
+          "artifacts:",
+          "  provider: local-fs",
+          `  root: ${join(tmp, "custom-artifacts")}`,
+          "secrets:",
+          "  provider: env",
+          "sandbox:",
+          "  provider: local",
+          "harnesses:",
+          "  defaultOverride: mock",
+          "server:",
+          "  host: 0.0.0.0",
+          "  port: 4399",
+          "",
+        ].join("\n"),
+        "utf8",
+      );
+
+      const rt = await bootstrapRuntime({
+        factoryDir: SAMPLE_FACTORY,
+        runtimePath: runtimeYamlPath,
+      });
+      try {
+        expect(rt.stateStore.id).toBe("sqlite");
+        expect(rt.artifactStore.id).toBe("local-fs");
+        expect(rt.secretProvider.id).toBe("env");
+        expect(rt.sandboxProvider.id).toBe("local");
+        expect(rt.forceHarnessType).toBe("mock");
+        expect(rt.host).toBe("0.0.0.0");
+        expect(rt.port).toBe(4399);
+        expect(Object.keys(rt.harnesses)).toEqual(["claude-code", "codex", "mock"]);
+      } finally {
+        await rt.close();
+      }
+
+      // Running CLI `run` with `--runtime` uses the profile end-to-end and persists to custom.db
+      const runRes = await captureCli([
+        "run",
+        "Add database schema migration via runtime profile",
+        SAMPLE_FACTORY,
+        "--runtime",
+        runtimeYamlPath,
+        "--json",
+      ]);
+      expect(runRes.code).toBe(0);
+      const parsed = JSON.parse(runRes.stdout) as {
+        task: { status: string };
+        openGate: { gateName: string };
+      };
+      expect(parsed.task.status).toBe("waiting_on_gate");
+      expect(parsed.openGate.gateName).toBe("schema_signoff");
+
+      // Hybrid Dokploy + Azure ACA profile resolves cleanly with CLI overrides
+      const hybridProfile = resolveEffectiveRuntimeProfile({
+        factoryDir: SAMPLE_FACTORY,
+        runtimePath: resolve(SAMPLE_FACTORY, "../runtime.dokploy-azure-aca.yaml"),
+        env: {
+          DATABASE_URL: "postgres://u:p@postgres:5432/specfoundry",
+          ACA_SESSION_POOL_ENDPOINT: "https://australiaeast.dynamicsessions.io/pools/standard",
+          AZURE_ACR_REGISTRY: "acme.azurecr.io",
+        },
+      });
+      expect(hybridProfile.state.provider).toBe("postgres");
+      expect(hybridProfile.sandbox.provider).toBe("azure-aca-sessions");
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

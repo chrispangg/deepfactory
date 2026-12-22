@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { parse as parseYaml } from "yaml";
 import {
   AcaDynamicSessionsSandboxProvider,
   AzureBlobArtifactStore,
@@ -56,6 +57,68 @@ describe("Slice 6: Runtime profiles & Azure ACA end-to-end portability", () => {
     expect(azure.secrets.provider).toBe("azure-key-vault");
     expect(azure.sandbox.provider).toBe("azure-aca-sessions");
     expect(azure.notifiers?.[0]?.provider).toBe("teams");
+
+    // Self-hosted Docker Compose / Dokploy profile coerces port & boolean and drops empty notifiers
+    const composeProfile = loadRuntimeProfile(join(EXAMPLES_DIR, "runtime.docker-compose.yaml"), {
+      env: {
+        DATABASE_URL: "postgres://specfoundry:specfoundry@postgres:5432/specfoundry",
+        SPECFOUNDRY_PORT: "4410",
+        SPECFOUNDRY_DOCKER_INTERNAL_NETWORK: "false",
+        SPECFOUNDRY_HARNESS: "mock",
+      },
+    });
+    expect(composeProfile.state.provider).toBe("postgres");
+    expect(composeProfile.sandbox.provider).toBe("docker");
+    if (composeProfile.sandbox.provider === "docker") {
+      expect(composeProfile.sandbox.controlPlaneContainer).toBe("auto");
+      expect(composeProfile.sandbox.useInternalNetwork).toBe(false);
+    }
+    expect(composeProfile.server?.port).toBe(4410);
+    expect(composeProfile.harnesses?.defaultOverride).toBe("mock");
+    expect(composeProfile.notifiers).toEqual([]);
+
+    // Hybrid Dokploy Control Plane + Azure ACA Dynamic Sessions profile
+    const hybridProfile = loadRuntimeProfile(join(EXAMPLES_DIR, "runtime.dokploy-azure-aca.yaml"), {
+      env: {
+        DATABASE_URL: "postgres://specfoundry:specfoundry@postgres:5432/specfoundry",
+        ACA_SESSION_POOL_ENDPOINT: "https://australiaeast.dynamicsessions.io/pools/standard",
+      },
+    });
+    expect(hybridProfile.state.provider).toBe("postgres");
+    expect(hybridProfile.artifacts.provider).toBe("local-fs");
+    expect(hybridProfile.secrets.provider).toBe("env");
+    expect(hybridProfile.sandbox.provider).toBe("azure-aca-sessions");
+  });
+
+  test("validates root docker-compose.yml and hybrid Dokploy Azure ACA compose YAML", () => {
+    const repoRoot = resolve(EXAMPLES_DIR, "..");
+    const rootCompose = parseYaml(readFileSync(join(repoRoot, "docker-compose.yml"), "utf8")) as {
+      services: Record<string, { depends_on?: unknown; healthcheck?: unknown; profiles?: string[] }>;
+      volumes: Record<string, unknown>;
+      networks: Record<string, unknown>;
+    };
+    expect(rootCompose.services.postgres).toBeDefined();
+    expect(rootCompose.services["control-plane"]).toBeDefined();
+    expect(rootCompose.services.dind?.profiles).toEqual(["dind"]);
+    expect(rootCompose.services.postgres?.healthcheck).toBeDefined();
+    expect(rootCompose.services["control-plane"]?.healthcheck).toBeDefined();
+    expect(rootCompose.volumes.specfoundry_pgdata).toBeDefined();
+    expect(rootCompose.volumes.specfoundry_data).toBeDefined();
+    expect(rootCompose.networks.specfoundry).toBeDefined();
+
+    const hybridCompose = parseYaml(
+      readFileSync(join(repoRoot, "deploy/dokploy/docker-compose.azure-aca.yml"), "utf8"),
+    ) as {
+      services: Record<string, { volumes?: string[]; environment?: Record<string, string> }>;
+    };
+    expect(hybridCompose.services.postgres).toBeDefined();
+    expect(hybridCompose.services["control-plane"]).toBeDefined();
+    expect(
+      hybridCompose.services["control-plane"]?.volumes?.some((v) => v.includes("docker.sock")),
+    ).toBe(false);
+    expect(hybridCompose.services["control-plane"]?.environment?.SPECFOUNDRY_RUNTIME).toBe(
+      "/app/examples/runtime.dokploy-azure-aca.yaml",
+    );
   });
 
   test("executes unmodified examples/sample-factory end-to-end on Azure ACA + Blob + Key Vault + Teams profile", async () => {

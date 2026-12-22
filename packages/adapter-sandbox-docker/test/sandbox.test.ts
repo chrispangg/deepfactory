@@ -315,4 +315,126 @@ describe("DockerSandboxProvider", () => {
       provider.resolveRunner({ ...SAMPLE_RUNNER, os: "macos", linux: undefined }),
     ).rejects.toThrow("only supports Linux runners");
   });
+
+  test("supports sibling-container EgressProxy networking and relative workspace file paths (Docker Compose / Dokploy)", async () => {
+    const calls: string[][] = [];
+    const containerFs = new Map<string, string>();
+
+    const fakeExecutor: ProcessExecutor = {
+      async run(cmd, opts): Promise<CommandResult> {
+        calls.push(cmd);
+        if (cmd[0] === "tar") {
+          const proc = Bun.spawnSync(cmd, { stdout: "pipe", stderr: "pipe" });
+          return {
+            exitCode: proc.exitCode ?? 1,
+            stdout: new TextDecoder().decode(proc.stdout),
+            stderr: new TextDecoder().decode(proc.stderr),
+          };
+        }
+        if (cmd[1] === "image" && cmd[2] === "inspect") {
+          return { exitCode: 0, stdout: "cached", stderr: "" };
+        }
+        if (cmd[1] === "run") {
+          const cid = `sibling-cid-${containerFs.size + 1}`;
+          containerFs.set(cid, makeTempDir("specfoundry-sibling-docker-"));
+          return { exitCode: 0, stdout: `${cid}\n`, stderr: "" };
+        }
+        if (cmd[1] === "cp") {
+          if (cmd[2] === "-" && opts?.stdin) {
+            const cid = cmd[3]!.split(":")[0]!;
+            const root = containerFs.get(cid)!;
+            const tarPath = join(makeTempDir("specfoundry-untar-sibling-"), "in.tar");
+            writeFileSync(tarPath, opts.stdin);
+            Bun.spawnSync(["tar", "-xf", tarPath, "-C", root]);
+            return { exitCode: 0, stdout: "", stderr: "" };
+          }
+          const [cid, relPath] = cmd[2]!.split(":");
+          const root = containerFs.get(cid!)!;
+          const src = join(root, relPath!.replace(/^\/+/, ""));
+          mkdirSync(dirname(cmd[3]!), { recursive: true });
+          writeFileSync(cmd[3]!, readFileSync(src));
+          return { exitCode: 0, stdout: "", stderr: "" };
+        }
+        return { exitCode: 0, stdout: "", stderr: "" };
+      },
+      async *stream(): AsyncIterable<ExecStreamChunk> {
+        yield { stream: "exit", code: 0 };
+      },
+    };
+
+    const provider = new DockerSandboxProvider({
+      executor: fakeExecutor,
+      controlPlaneContainer: "specfoundry-cp-container",
+    });
+
+    const target = await provider.resolveRunner(SAMPLE_RUNNER);
+    const handle = await provider.allocate({
+      taskId: "t-compose",
+      runId: "r-compose",
+      target,
+      env: {},
+      networkPolicy: { allowedHosts: ["api.anthropic.com"] },
+    });
+
+    // Relative path resolves under /workspace inside container
+    await provider.putFiles(handle, { ".specfoundry-mock/session.json": '{"ok":true}' });
+    const extracted = await provider.getFiles(handle, [".specfoundry-mock/session.json"]);
+    expect(new TextDecoder().decode(extracted[".specfoundry-mock/session.json"])).toBe('{"ok":true}');
+
+    const rootDir = containerFs.get(handle.sandboxId)!;
+    expect(existsSync(join(rootDir, "workspace/.specfoundry-mock/session.json"))).toBe(true);
+
+    await provider.release(handle);
+
+    const connectCall = calls.find(
+      (c) => c[0] === "docker" && c[1] === "network" && c[2] === "connect",
+    );
+    expect(connectCall).toBeDefined();
+    expect(connectCall).toContain("--alias");
+    expect(connectCall).toContain("specfoundry-proxy");
+    expect(connectCall).toContain("specfoundry-cp-container");
+
+    const runCall = calls.find((c) => c[0] === "docker" && c[1] === "run")!;
+    expect(runCall.some((a) => a.startsWith("HTTP_PROXY=http://specfoundry-proxy:"))).toBe(true);
+
+    const disconnectCall = calls.find(
+      (c) => c[0] === "docker" && c[1] === "network" && c[2] === "disconnect",
+    );
+    expect(disconnectCall).toBeDefined();
+    expect(disconnectCall).toContain("specfoundry-cp-container");
+  });
+
+  test("supports DinD/remote Docker daemon mode with useInternalNetwork: false", async () => {
+    const calls: string[][] = [];
+    const fakeExecutor: ProcessExecutor = {
+      async run(cmd): Promise<CommandResult> {
+        calls.push(cmd);
+        if (cmd[1] === "run") return { exitCode: 0, stdout: "dind-cid-1\n", stderr: "" };
+        return { exitCode: 0, stdout: "", stderr: "" };
+      },
+      async *stream(): AsyncIterable<ExecStreamChunk> {
+        yield { stream: "exit", code: 0 };
+      },
+    };
+
+    const provider = new DockerSandboxProvider({
+      executor: fakeExecutor,
+      useInternalNetwork: false,
+      containerProxyHost: "control-plane",
+    });
+
+    const target = await provider.resolveRunner({ ...SAMPLE_RUNNER, setupCommands: [] });
+    const handle = await provider.allocate({
+      taskId: "t-dind",
+      runId: "r-dind",
+      target,
+      env: {},
+      networkPolicy: {},
+    });
+    await provider.release(handle);
+
+    expect(calls.some((c) => c[1] === "network" && c[2] === "create")).toBe(false);
+    const runCall = calls.find((c) => c[1] === "run")!;
+    expect(runCall.some((a) => a.startsWith("HTTP_PROXY=http://control-plane:"))).toBe(true);
+  });
 });
