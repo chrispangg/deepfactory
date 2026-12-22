@@ -236,6 +236,7 @@ export interface StateStore {
 
   createTask(task: TaskRecord): Promise<void>;
   getTask(id: string): Promise<TaskRecord | null>;
+  listTasks(limit?: number): Promise<TaskRecord[]>;
   updateTask(id: string, patch: Partial<Pick<TaskRecord, "status" | "scopeStack" | "updatedAt">>): Promise<void>;
   claimNextRunnableTask(leaseOwner: string, leaseTtlMs: number): Promise<TaskRecord | null>;
 
@@ -246,6 +247,7 @@ export interface StateStore {
   createGate(gate: GateRecord): Promise<void>;
   getGate(id: string): Promise<GateRecord | null>;
   listOpenGates(): Promise<GateRecord[]>;
+  listGatesForTask(taskId: string): Promise<GateRecord[]>;
   answerGate(
     id: string,
     answer: { responseAnswer: string; responseNote?: string; answeredBy?: string; answeredAt: string },

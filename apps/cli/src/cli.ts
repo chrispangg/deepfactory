@@ -5,6 +5,8 @@ import { CodexHarnessAdapter } from "@specfoundry/adapter-harness-codex";
 import { MockHarnessAdapter } from "@specfoundry/adapter-harness-mock";
 import { DockerSandboxProvider, LocalSandboxProvider } from "@specfoundry/adapter-sandbox-docker";
 import { EnvSecretProvider } from "@specfoundry/adapter-secrets-env";
+import { LocalFsArtifactStore, SqliteStateStore } from "@specfoundry/adapter-store-drizzle";
+import { BlueprintOrchestrator } from "@specfoundry/core";
 import type { HarnessAdapter, NormalizedEvent, SandboxProvider } from "@specfoundry/protocol";
 import {
   compileFactory,
@@ -26,7 +28,20 @@ const defaultIo: CliIo = {
   stderr: (text) => process.stderr.write(text),
 };
 
-const VALUE_FLAGS = new Set(["worker", "harness", "sandbox", "secrets-file", "dir"]);
+const VALUE_FLAGS = new Set([
+  "worker",
+  "harness",
+  "sandbox",
+  "secrets-file",
+  "dir",
+  "db",
+  "artifacts",
+  "task",
+  "answer",
+  "note",
+  "by",
+  "start-stage",
+]);
 
 function formatExecution(exec: ExecutionModel): string {
   if (exec.kind === "model") return `model:${exec.model}`;
@@ -67,11 +82,11 @@ function formatNormalizedEvent(event: NormalizedEvent): string {
     case "error":
       return `[error:${event.code}] ${event.message}`;
     case "stage_transition":
-      return `[stage] ${event.fromStage ?? "start"} -> ${event.toStage}`;
+      return `[stage] ${event.fromStage ?? "start"} -> ${event.toStage}${event.reason ? ` (${event.reason})` : ""}`;
     case "gate_opened":
-      return `[gate:open] ${event.gateName}: ${event.prompt}`;
+      return `[gate:open] ${event.gateId} (${event.gateName}): ${event.prompt}`;
     case "gate_answered":
-      return `[gate:answered] ${event.gateName}: ${event.answer}`;
+      return `[gate:answered] ${event.gateId} (${event.gateName}): ${event.answer}${event.note ? ` — ${event.note}` : ""}`;
   }
 }
 
@@ -97,7 +112,7 @@ function parseFlags(args: string[]): { positional: string[]; flags: Record<strin
   const flags: Record<string, string | boolean> = {};
   for (let i = 0; i < args.length; i++) {
     const token = args[i]!;
-    if (token === "--json" || token === "--help" || token === "-h") {
+    if (token === "--json" || token === "--help" || token === "-h" || token === "--no-resume") {
       flags[token.replace(/^-+/, "")] = true;
     } else if (token.startsWith("--") && VALUE_FLAGS.has(token.slice(2)) && i + 1 < args.length) {
       flags[token.slice(2)] = args[++i]!;
@@ -110,6 +125,34 @@ function parseFlags(args: string[]): { positional: string[]; flags: Record<strin
   return { positional, flags };
 }
 
+function resolveStatePaths(
+  factoryDir: string,
+  flags: Record<string, string | boolean>,
+): { dbPath: string; artifactsDir: string; secretsFile: string } {
+  return {
+    dbPath:
+      typeof flags.db === "string"
+        ? resolve(flags.db)
+        : join(factoryDir, ".factory", "state.db"),
+    artifactsDir:
+      typeof flags.artifacts === "string"
+        ? resolve(flags.artifacts)
+        : join(factoryDir, ".factory", "artifacts"),
+    secretsFile:
+      typeof flags["secrets-file"] === "string"
+        ? resolve(flags["secrets-file"])
+        : join(factoryDir, ".env.secrets"),
+  };
+}
+
+function createAllHarnesses(): Record<string, HarnessAdapter> {
+  return {
+    "claude-code": new ClaudeCodeHarnessAdapter(),
+    codex: new CodexHarnessAdapter(),
+    mock: new MockHarnessAdapter(),
+  };
+}
+
 function printHelp(io: CliIo): void {
   io.stdout(
     [
@@ -118,7 +161,11 @@ function printHelp(io: CliIo): void {
       "Usage:",
       "  specfoundry validate [dir] [--json]                    Validate a Factory tree against v0.2.0 schemas & SPEC.md",
       "  specfoundry inspect  [dir] [--worker <name>] [--json]  Print resolved effective Factory IR",
-      "  specfoundry run      <prompt> [dir] [--worker <name>] [--harness claude-code|codex|mock] [--sandbox docker|local] [--secrets-file <path>] [--json]",
+      "  specfoundry run      <prompt> [dir] [--worker <name>] [--start-stage <name>] [--harness claude-code|codex|mock] [--sandbox docker|local] [--db <path>] [--artifacts <dir>] [--json]",
+      "  specfoundry gate list [dir] [--db <path>] [--json]     List open human gates",
+      "  specfoundry gate respond <gate-id> --answer <val> [--note <text>] [--by <user>] [--no-resume] [--harness ...] [--sandbox ...] [--dir <dir>] [--db <path>] [--artifacts <dir>] [--json]",
+      "  specfoundry runs     [dir] [--task <id>] [--db <path>] [--json]  Inspect persisted tasks and stage runs",
+      "  specfoundry scores   [dir] [--task <id>] [--db <path>] [--json]  Inspect persisted scorer evaluations",
       "  specfoundry doctor   [dir]                             Check local prerequisites (Bun, Git, Docker, secrets)",
       "",
     ].join("\n"),
@@ -261,6 +308,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
     return 0;
   }
 
+  // === run (Blueprint durable mode by default; single-worker mode when --worker is specified) ===
   if (command === "run") {
     const prompt = positional[0];
     if (!prompt) {
@@ -281,144 +329,409 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
     }
 
     const { factory } = compiled;
-    const workerName = typeof flags.worker === "string" ? flags.worker : factory.foreman;
-    const worker = factory.workers[workerName];
-    if (!worker) {
-      io.stderr(
-        `Unknown worker '${workerName}'. Available: ${Object.keys(factory.workers).join(", ")}\n`,
-      );
-      return 1;
+    const sandboxKind = typeof flags.sandbox === "string" ? flags.sandbox : "docker";
+    const { dbPath, artifactsDir, secretsFile } = resolveStatePaths(factoryDir, flags);
+
+    // Explicit --worker runs direct single-worker sandbox execution
+    if (typeof flags.worker === "string") {
+      const worker = factory.workers[flags.worker];
+      if (!worker) {
+        io.stderr(
+          `Unknown worker '${flags.worker}'. Available: ${Object.keys(factory.workers).join(", ")}\n`,
+        );
+        return 1;
+      }
+
+      const harnessType =
+        typeof flags.harness === "string"
+          ? flags.harness
+          : worker.execution.kind === "harness"
+            ? worker.execution.harness.type
+            : "claude-code";
+
+      let harness: HarnessAdapter;
+      let sandbox: SandboxProvider;
+      try {
+        harness = createHarnessAdapter(harnessType);
+        sandbox = createSandboxProvider(sandboxKind);
+      } catch (err) {
+        io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
+        return 1;
+      }
+
+      const runnerSpec: ResolvedRunner =
+        (worker.runner ? factory.runners[worker.runner] : undefined) ?? {
+          name: "default",
+          os: "linux",
+          linux: { dockerImage: "node:22-bookworm" },
+          capabilities: { computerUse: false },
+          setupCommands: [],
+          runnerHash: computeRunnerHash({
+            os: "linux",
+            dockerImage: "node:22-bookworm",
+            setupCommands: [],
+          }),
+        };
+
+      const secretNames = new Set<string>(worker.secrets);
+      if (
+        worker.execution.kind === "harness" &&
+        worker.execution.harness.auth?.source === "secret" &&
+        worker.execution.harness.auth.secretName
+      ) {
+        secretNames.add(worker.execution.harness.auth.secretName);
+      }
+
+      let resolvedSecrets: Record<string, string> = {};
+      if (secretNames.size > 0 && harness.type !== "mock") {
+        try {
+          const secretProvider = new EnvSecretProvider({ dotenvPath: secretsFile });
+          resolvedSecrets = await secretProvider.resolve([...secretNames], {
+            factoryName: factory.name,
+            workerName: worker.name,
+            purpose: "worker",
+          });
+        } catch (err) {
+          io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
+          return 1;
+        }
+      }
+
+      const taskId = `task-${Date.now()}`;
+      const runId = `run-${Date.now()}`;
+      const target = await sandbox.resolveRunner(runnerSpec);
+      const handle = await sandbox.allocate({
+        taskId,
+        runId,
+        target,
+        env: resolvedSecrets,
+        networkPolicy: worker.networkPolicy,
+      });
+
+      try {
+        const stagedFiles = harness.buildStagedFiles({
+          systemPrompt: worker.prompt,
+          skills: worker.skills,
+          mcpServers: worker.mcpServers,
+        });
+        await sandbox.putFiles(handle, stagedFiles);
+
+        const model =
+          worker.execution.kind === "model" ? worker.execution.model : worker.execution.harness.model;
+        const reasoningLevel =
+          worker.execution.kind === "harness" ? worker.execution.harness.reasoningLevel : undefined;
+
+        const cmdSpec = harness.buildCommand({
+          prompt,
+          model,
+          reasoningLevel,
+          authEnv: resolvedSecrets,
+        });
+
+        let lineBuf = "";
+        let exitCode = 0;
+
+        for await (const chunk of sandbox.execStream(handle, {
+          cmd: cmdSpec.cmd,
+          env: cmdSpec.env,
+        })) {
+          if (chunk.stream === "stdout") {
+            lineBuf += chunk.data;
+            const lines = lineBuf.split("\n");
+            lineBuf = lines.pop() ?? "";
+            for (const line of lines) {
+              const event = harness.parseOutputLine(line);
+              if (!event) continue;
+              io.stdout(flags.json ? `${JSON.stringify(event)}\n` : `${formatNormalizedEvent(event)}\n`);
+            }
+          } else if (chunk.stream === "stderr" && chunk.data.trim()) {
+            io.stderr(chunk.data);
+          } else if (chunk.stream === "exit") {
+            exitCode = chunk.code;
+          }
+        }
+
+        if (lineBuf.trim()) {
+          const event = harness.parseOutputLine(lineBuf);
+          if (event) {
+            io.stdout(flags.json ? `${JSON.stringify(event)}\n` : `${formatNormalizedEvent(event)}\n`);
+          }
+        }
+
+        return exitCode;
+      } finally {
+        await sandbox.release(handle);
+      }
     }
 
-    const harnessType =
-      typeof flags.harness === "string"
-        ? flags.harness
-        : worker.execution.kind === "harness"
-          ? worker.execution.harness.type
-          : "claude-code";
-    const sandboxKind = typeof flags.sandbox === "string" ? flags.sandbox : "docker";
-    const secretsFile =
-      typeof flags["secrets-file"] === "string"
-        ? resolve(flags["secrets-file"])
-        : join(factoryDir, ".env.secrets");
-
-    let harness: HarnessAdapter;
+    // Durable Blueprint / Orchestrator run
     let sandbox: SandboxProvider;
     try {
-      harness = createHarnessAdapter(harnessType);
       sandbox = createSandboxProvider(sandboxKind);
     } catch (err) {
       io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
       return 1;
     }
 
-    const runnerSpec: ResolvedRunner =
-      (worker.runner ? factory.runners[worker.runner] : undefined) ?? {
-        name: "default",
-        os: "linux",
-        linux: { dockerImage: "node:22-bookworm" },
-        capabilities: { computerUse: false },
-        setupCommands: [],
-        runnerHash: computeRunnerHash({
-          os: "linux",
-          dockerImage: "node:22-bookworm",
-          setupCommands: [],
-        }),
-      };
+    const store = new SqliteStateStore(dbPath);
+    const artifacts = new LocalFsArtifactStore(artifactsDir);
+    const streamedEvents: NormalizedEvent[] = [];
 
-    // Resolve secrets (skip strict failure on mock harness when secrets aren't configured locally)
-    const secretNames = new Set<string>(worker.secrets);
-    if (
-      worker.execution.kind === "harness" &&
-      worker.execution.harness.auth?.source === "secret" &&
-      worker.execution.harness.auth.secretName
-    ) {
-      secretNames.add(worker.execution.harness.auth.secretName);
+    try {
+      const orchestrator = new BlueprintOrchestrator({
+        stateStore: store,
+        artifactStore: artifacts,
+        sandboxProvider: sandbox,
+        secretProvider: new EnvSecretProvider({ dotenvPath: secretsFile }),
+        harnesses: createAllHarnesses(),
+        forceHarnessType: typeof flags.harness === "string" ? flags.harness : undefined,
+        onEvent: (_taskId, event) => {
+          streamedEvents.push(event);
+          if (!flags.json) {
+            io.stdout(`${formatNormalizedEvent(event)}\n`);
+          }
+        },
+      });
+
+      const task = await orchestrator.startTask(factory, {
+        prompt,
+        triggerSource: "cli",
+        startStage: typeof flags["start-stage"] === "string" ? flags["start-stage"] : undefined,
+      });
+
+      const outcome = await orchestrator.runUntilBlocked(task.id);
+
+      if (flags.json) {
+        io.stdout(
+          JSON.stringify(
+            {
+              task: outcome.task,
+              openGate: outcome.openGate ?? null,
+              scores: outcome.scores,
+              events: streamedEvents,
+            },
+            null,
+            2,
+          ) + "\n",
+        );
+      } else if (outcome.openGate) {
+        io.stdout(
+          [
+            "",
+            `Task ${outcome.task.id} paused on gate ${outcome.openGate.id} (${outcome.openGate.gateName})`,
+            `  Prompt: ${outcome.openGate.prompt}`,
+            `  Expected: ${outcome.openGate.expectedOutputs}`,
+            `  Resume: specfoundry gate respond ${outcome.openGate.id} --answer <value> [--note "..."]`,
+          ].join("\n") + "\n",
+        );
+      } else {
+        io.stdout(`\nTask ${outcome.task.id} finished with status=${outcome.task.status}\n`);
+        for (const s of outcome.scores) {
+          io.stdout(
+            `  [score:${s.passed ? "PASS" : "FAIL"}] ${s.scorerName}: ${s.label} (${s.score}) — ${s.rationale}\n`,
+          );
+        }
+      }
+
+      return outcome.task.status === "failed" ? 1 : 0;
+    } catch (err) {
+      io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
+      return 1;
+    } finally {
+      store.close();
+    }
+  }
+
+  // === gate list | gate respond ===
+  if (command === "gate") {
+    const subcommand = positional[0];
+    const factoryDir = resolve(typeof flags.dir === "string" ? flags.dir : (positional[1] ?? "."));
+
+    if (subcommand === "list") {
+      const { dbPath } = resolveStatePaths(factoryDir, flags);
+      const store = new SqliteStateStore(dbPath);
+      try {
+        const gates = await store.listOpenGates();
+        if (flags.json) {
+          io.stdout(JSON.stringify(gates, null, 2) + "\n");
+        } else if (gates.length === 0) {
+          io.stdout("No open gates.\n");
+        } else {
+          for (const g of gates) {
+            io.stdout(
+              `${g.id} | task=${g.taskId} | stage=${g.stageName} | gate=${g.gateName} | ${g.prompt}\n`,
+            );
+          }
+        }
+        return 0;
+      } finally {
+        store.close();
+      }
     }
 
-    let resolvedSecrets: Record<string, string> = {};
-    if (secretNames.size > 0 && harness.type !== "mock") {
+    if (subcommand === "respond") {
+      const gateId = positional[1];
+      const answer = typeof flags.answer === "string" ? flags.answer : undefined;
+      if (!gateId || !answer) {
+        io.stderr(
+          "Usage: specfoundry gate respond <gate-id> --answer <val> [--note <text>] [--by <user>] [--dir <dir>]\n",
+        );
+        return 1;
+      }
+
+      const dirArg = resolve(typeof flags.dir === "string" ? flags.dir : (positional[2] ?? "."));
+      const { dbPath, artifactsDir, secretsFile } = resolveStatePaths(dirArg, flags);
+      const sandboxKind = typeof flags.sandbox === "string" ? flags.sandbox : "docker";
+      let sandbox: SandboxProvider;
       try {
-        const secretProvider = new EnvSecretProvider({ dotenvPath: secretsFile });
-        resolvedSecrets = await secretProvider.resolve([...secretNames], {
-          factoryName: factory.name,
-          workerName: worker.name,
-          purpose: "worker",
-        });
+        sandbox = createSandboxProvider(sandboxKind);
       } catch (err) {
         io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
         return 1;
       }
-    }
 
-    const taskId = `task-${Date.now()}`;
-    const runId = `run-${Date.now()}`;
-    const target = await sandbox.resolveRunner(runnerSpec);
-    const handle = await sandbox.allocate({
-      taskId,
-      runId,
-      target,
-      env: resolvedSecrets,
-      networkPolicy: worker.networkPolicy,
-    });
-
-    try {
-      const stagedFiles = harness.buildStagedFiles({
-        systemPrompt: worker.prompt,
-        skills: worker.skills,
-        mcpServers: worker.mcpServers,
-      });
-      await sandbox.putFiles(handle, stagedFiles);
-
-      const model =
-        worker.execution.kind === "model" ? worker.execution.model : worker.execution.harness.model;
-      const reasoningLevel =
-        worker.execution.kind === "harness" ? worker.execution.harness.reasoningLevel : undefined;
-
-      const cmdSpec = harness.buildCommand({
-        prompt,
-        model,
-        reasoningLevel,
-        authEnv: resolvedSecrets,
-      });
-
-      let lineBuf = "";
-      let exitCode = 0;
-
-      for await (const chunk of sandbox.execStream(handle, {
-        cmd: cmdSpec.cmd,
-        env: cmdSpec.env,
-      })) {
-        if (chunk.stream === "stdout") {
-          lineBuf += chunk.data;
-          const lines = lineBuf.split("\n");
-          lineBuf = lines.pop() ?? "";
-          for (const line of lines) {
-            const event = harness.parseOutputLine(line);
-            if (!event) continue;
-            if (flags.json) {
-              io.stdout(`${JSON.stringify(event)}\n`);
-            } else {
+      const store = new SqliteStateStore(dbPath);
+      const artifacts = new LocalFsArtifactStore(artifactsDir);
+      try {
+        const orchestrator = new BlueprintOrchestrator({
+          stateStore: store,
+          artifactStore: artifacts,
+          sandboxProvider: sandbox,
+          secretProvider: new EnvSecretProvider({ dotenvPath: secretsFile }),
+          harnesses: createAllHarnesses(),
+          forceHarnessType: typeof flags.harness === "string" ? flags.harness : undefined,
+          onEvent: (_taskId, event) => {
+            if (!flags.json) {
               io.stdout(`${formatNormalizedEvent(event)}\n`);
             }
+          },
+        });
+
+        const answeredGate = await orchestrator.respondToGate(gateId, {
+          answer,
+          note: typeof flags.note === "string" ? flags.note : undefined,
+          answeredBy: typeof flags.by === "string" ? flags.by : process.env.USER ?? "cli-user",
+        });
+
+        const outcome = flags["no-resume"]
+          ? { task: (await store.getTask(answeredGate.taskId))!, openGate: undefined, scores: [] }
+          : await orchestrator.runUntilBlocked(answeredGate.taskId);
+
+        if (flags.json) {
+          io.stdout(
+            JSON.stringify(
+              {
+                gate: answeredGate,
+                task: outcome.task,
+                openGate: outcome.openGate ?? null,
+                scores: outcome.scores,
+              },
+              null,
+              2,
+            ) + "\n",
+          );
+        } else if (outcome.openGate) {
+          io.stdout(
+            `\nTask ${outcome.task.id} paused on gate ${outcome.openGate.id} (${outcome.openGate.gateName}): ${outcome.openGate.prompt}\n`,
+          );
+        } else {
+          io.stdout(`\nTask ${outcome.task.id} status=${outcome.task.status}\n`);
+          for (const s of outcome.scores) {
+            io.stdout(
+              `  [score:${s.passed ? "PASS" : "FAIL"}] ${s.scorerName}: ${s.label} (${s.score}) — ${s.rationale}\n`,
+            );
           }
-        } else if (chunk.stream === "stderr" && chunk.data.trim()) {
-          io.stderr(chunk.data);
-        } else if (chunk.stream === "exit") {
-          exitCode = chunk.code;
         }
+        return outcome.task.status === "failed" ? 1 : 0;
+      } catch (err) {
+        io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
+        return 1;
+      } finally {
+        store.close();
+      }
+    }
+
+    io.stderr("Usage: specfoundry gate <list|respond> ...\n");
+    return 1;
+  }
+
+  // === runs ===
+  if (command === "runs") {
+    const factoryDir = resolve(typeof flags.dir === "string" ? flags.dir : (positional[0] ?? "."));
+    const { dbPath } = resolveStatePaths(factoryDir, flags);
+    const store = new SqliteStateStore(dbPath);
+    try {
+      if (typeof flags.task === "string") {
+        const task = await store.getTask(flags.task);
+        if (!task) {
+          io.stderr(`Task '${flags.task}' not found.\n`);
+          return 1;
+        }
+        const runs = await store.listRunsForTask(task.id);
+        if (flags.json) {
+          io.stdout(JSON.stringify({ task, runs }, null, 2) + "\n");
+        } else {
+          io.stdout(`Task ${task.id} [${task.status}]: ${task.prompt}\n`);
+          for (const r of runs) {
+            io.stdout(
+              `  - ${r.id} | stage=${r.stageName ?? "foreman"} | worker=${r.workerName} | harness=${r.harnessType} | status=${r.status}\n`,
+            );
+          }
+        }
+        return 0;
       }
 
-      if (lineBuf.trim()) {
-        const event = harness.parseOutputLine(lineBuf);
-        if (event) {
-          io.stdout(flags.json ? `${JSON.stringify(event)}\n` : `${formatNormalizedEvent(event)}\n`);
+      const tasks = await store.listTasks(25);
+      const summary = await Promise.all(
+        tasks.map(async (t) => ({ task: t, runs: await store.listRunsForTask(t.id) })),
+      );
+      if (flags.json) {
+        io.stdout(JSON.stringify(summary, null, 2) + "\n");
+      } else if (summary.length === 0) {
+        io.stdout("No persisted tasks found.\n");
+      } else {
+        for (const { task, runs } of summary) {
+          io.stdout(
+            `${task.id} [${task.status}] (${runs.length} runs) — ${task.prompt.slice(0, 80)}\n`,
+          );
         }
       }
-
-      return exitCode;
+      return 0;
     } finally {
-      await sandbox.release(handle);
+      store.close();
+    }
+  }
+
+  // === scores ===
+  if (command === "scores") {
+    const factoryDir = resolve(typeof flags.dir === "string" ? flags.dir : (positional[0] ?? "."));
+    const { dbPath } = resolveStatePaths(factoryDir, flags);
+    const store = new SqliteStateStore(dbPath);
+    try {
+      const taskIds =
+        typeof flags.task === "string"
+          ? [flags.task]
+          : (await store.listTasks(25)).map((t) => t.id);
+
+      const allScores = [];
+      for (const tid of taskIds) {
+        allScores.push(...(await store.listScoresForTask(tid)));
+      }
+
+      if (flags.json) {
+        io.stdout(JSON.stringify(allScores, null, 2) + "\n");
+      } else if (allScores.length === 0) {
+        io.stdout("No persisted scores found.\n");
+      } else {
+        for (const s of allScores) {
+          io.stdout(
+            `[${s.passed ? "PASS" : "FAIL"}] task=${s.taskId} | scorer=${s.scorerName} | stage=${s.stageName ?? "task"} | label=${s.label} (${s.score}) — ${s.rationale}\n`,
+          );
+        }
+      }
+      return 0;
+    } finally {
+      store.close();
     }
   }
 

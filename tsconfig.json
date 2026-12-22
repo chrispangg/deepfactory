@@ -22,7 +22,9 @@
       "@specfoundry/adapter-harness-claude": ["packages/adapter-harness-claude/src/index.ts"],
       "@specfoundry/adapter-harness-codex": ["packages/adapter-harness-codex/src/index.ts"],
       "@specfoundry/adapter-harness-mock": ["packages/adapter-harness-mock/src/index.ts"],
-      "@specfoundry/adapter-sandbox-docker": ["packages/adapter-sandbox-docker/src/index.ts"]
+      "@specfoundry/adapter-sandbox-docker": ["packages/adapter-sandbox-docker/src/index.ts"],
+      "@specfoundry/adapter-store-drizzle": ["packages/adapter-store-drizzle/src/index.ts"],
+      "@specfoundry/core": ["packages/core/src/index.ts"]
     }
   },
   "include": [

@@ -68,7 +68,7 @@ describe("apps/cli", () => {
     expect(worker.skills.map((s) => s.name)).toEqual(["git-hygiene", "test-evidence"]);
   });
 
-  test("run executes a worker end-to-end in local sandbox with mock harness", async () => {
+  test("run --worker executes a single worker in local sandbox with mock harness", async () => {
     const human = await captureCli([
       "run",
       "Verify idempotency",
@@ -89,6 +89,8 @@ describe("apps/cli", () => {
       "run",
       "Emit JSON events",
       SAMPLE_FACTORY,
+      "--worker",
+      "implementer",
       "--harness",
       "mock",
       "--sandbox",
@@ -108,6 +110,122 @@ describe("apps/cli", () => {
       "usage",
       "run_completed",
     ]);
+  });
+
+  test("blueprint run -> gate list -> gate respond (revise + approved) -> runs -> scores", async () => {
+    const stateDir = mkdtempSync(join(tmpdir(), "specfoundry-cli-bp-"));
+    const dbPath = join(stateDir, "state.db");
+    const artifactsDir = join(stateDir, "artifacts");
+
+    try {
+      // 1. Start blueprint run -> pauses on schema_signoff gate
+      const startRes = await captureCli([
+        "run",
+        "Add database schema migration for preferences",
+        SAMPLE_FACTORY,
+        "--harness",
+        "mock",
+        "--sandbox",
+        "local",
+        "--db",
+        dbPath,
+        "--artifacts",
+        artifactsDir,
+        "--json",
+      ]);
+      expect(startRes.code).toBe(0);
+      const startPayload = JSON.parse(startRes.stdout) as {
+        task: { id: string; status: string };
+        openGate: { id: string; gateName: string };
+      };
+      expect(startPayload.task.status).toBe("waiting_on_gate");
+      expect(startPayload.openGate.gateName).toBe("schema_signoff");
+
+      // 2. gate list shows the open gate
+      const listRes = await captureCli(["gate", "list", SAMPLE_FACTORY, "--db", dbPath, "--json"]);
+      expect(listRes.code).toBe(0);
+      const openGates = JSON.parse(listRes.stdout) as Array<{ id: string }>;
+      expect(openGates.map((g) => g.id)).toEqual([startPayload.openGate.id]);
+
+      // 3. gate respond with 'revise' loops back to spec and opens a new gate
+      const reviseRes = await captureCli([
+        "gate",
+        "respond",
+        startPayload.openGate.id,
+        "--answer",
+        "revise",
+        "--note",
+        "Include rollback script",
+        "--harness",
+        "mock",
+        "--sandbox",
+        "local",
+        "--db",
+        dbPath,
+        "--artifacts",
+        artifactsDir,
+        "--json",
+      ]);
+      expect(reviseRes.code).toBe(0);
+      const revisePayload = JSON.parse(reviseRes.stdout) as {
+        task: { status: string };
+        openGate: { id: string; gateName: string };
+      };
+      expect(revisePayload.task.status).toBe("waiting_on_gate");
+      expect(revisePayload.openGate.id).not.toBe(startPayload.openGate.id);
+
+      // 4. gate respond with 'approved' finishes implement -> handoff -> end + scorer
+      const approveRes = await captureCli([
+        "gate",
+        "respond",
+        revisePayload.openGate.id,
+        "--answer",
+        "approved",
+        "--harness",
+        "mock",
+        "--sandbox",
+        "local",
+        "--db",
+        dbPath,
+        "--artifacts",
+        artifactsDir,
+        "--json",
+      ]);
+      expect(approveRes.code).toBe(0);
+      const approvePayload = JSON.parse(approveRes.stdout) as {
+        task: { status: string };
+        scores: Array<{ scorerName: string; passed: boolean }>;
+      };
+      expect(approvePayload.task.status).toBe("completed");
+      expect(approvePayload.scores).toHaveLength(1);
+      expect(approvePayload.scores[0]!.passed).toBe(true);
+
+      // 5. runs & scores commands show full persisted audit trail
+      const runsRes = await captureCli([
+        "runs",
+        "--task",
+        startPayload.task.id,
+        "--db",
+        dbPath,
+      ]);
+      expect(runsRes.code).toBe(0);
+      expect(runsRes.stdout).toContain("stage=triage");
+      expect(runsRes.stdout).toContain("stage=implement");
+      expect(runsRes.stdout).toContain("stage=handoff");
+
+      const scoresRes = await captureCli([
+        "scores",
+        "--task",
+        startPayload.task.id,
+        "--db",
+        dbPath,
+      ]);
+      expect(scoresRes.code).toBe(0);
+      expect(scoresRes.stdout).toContain("[PASS]");
+      expect(scoresRes.stdout).toContain("Implementation Code Quality");
+    } finally {
+      rmSync(stateDir, { recursive: true, force: true });
+    }
   });
 
   test("doctor reports runtime and factory checks", async () => {
