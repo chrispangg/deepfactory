@@ -1,0 +1,19 @@
+---
+title: Developers & Plugins
+description: Understand SpecFoundry's hexagonal ports-and-adapters architecture and build custom workspace adapters.
+---
+
+SpecFoundry separates core orchestration from infrastructure implementations via a strict ports-and-adapters architecture in `packages/protocol`.
+
+## Workspace Layout
+
+- `packages/spec` — Open Factory Spec `v0.2.0` parser, compiler, and semantic validator.
+- `packages/protocol` — Core port interfaces (`HarnessAdapter`, `SandboxProvider`, `StateStore`, `ArtifactStore`, `SecretProvider`, `CodeForgeAdapter`, `GateNotifier`) and reusable conformance test suites.
+- `packages/core` — Control Plane HTTP/SSE server, `CloudAgentRunEngine`, `BlueprintOrchestrator`, `ScorerEngine`, `BenchmarkEngine`, and `runtime.yaml` loader.
+- `packages/adapter-*` — First-party adapters for Claude Code, Codex, Mock harness, Docker/Local sandboxes, SQLite/PostgreSQL (Drizzle), Env secrets, and Azure ACA.
+- `apps/cli` & `apps/web` — Bun CLI (`specfoundry`) and Next.js 16 Control Plane + Fumadocs documentation UI.
+
+## Related Guides
+
+- See [Foundry & Runs](/docs) for end-user factory workflows.
+- See [Self-Hosting](/docs/self-hosting) for production runtime and deployment guides.

@@ -196,6 +196,7 @@ describe("ControlPlane HTTP & SSE API", () => {
     writeFileSync(join(siblingDir, "secret.txt"), "sibling-secret");
 
     mkdirSync(join(staticDir, "docs"), { recursive: true });
+    mkdirSync(join(staticDir, "api"), { recursive: true });
     mkdirSync(join(staticDir, "_next", "static", "chunks"), { recursive: true });
     writeFileSync(join(staticDir, "index.html"), "<html><body>home</body></html>");
     writeFileSync(join(staticDir, "runs.html"), "<html><body>runs-page</body></html>");
@@ -204,6 +205,8 @@ describe("ControlPlane HTTP & SSE API", () => {
       join(staticDir, "docs", "quickstart.html"),
       "<html><body>docs-quickstart</body></html>",
     );
+    writeFileSync(join(staticDir, "api", "search"), '{"indexes":[]}');
+    writeFileSync(join(staticDir, "llms.txt"), "# SpecFoundry Docs\n");
     writeFileSync(join(staticDir, "404.html"), "<html><body>custom-404</body></html>");
     writeFileSync(
       join(staticDir, "_next", "static", "chunks", "app.js"),
@@ -276,7 +279,17 @@ describe("ControlPlane HTTP & SSE API", () => {
       );
       expect(missingAssetRes.status).toBe(404);
 
-      // Expanded MIME types
+      // Expanded MIME types & static Fumadocs search/llms endpoints
+      const searchRes = await handler(new Request("http://127.0.0.1/api/search"));
+      expect(searchRes.status).toBe(200);
+      expect(searchRes.headers.get("content-type")).toBe("application/json; charset=utf-8");
+      expect(await searchRes.text()).toBe('{"indexes":[]}');
+
+      const llmsRes = await handler(new Request("http://127.0.0.1/llms.txt"));
+      expect(llmsRes.status).toBe(200);
+      expect(llmsRes.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+      expect(await llmsRes.text()).toContain("SpecFoundry Docs");
+
       const robotsRes = await handler(new Request("http://127.0.0.1/robots.txt"));
       expect(robotsRes.status).toBe(200);
       expect(robotsRes.headers.get("content-type")).toBe("text/plain; charset=utf-8");

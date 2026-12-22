@@ -330,7 +330,10 @@ function serveStaticFile(staticDir: string, pathname: string): Response | null {
 
   const buildFileResponse = (filePath: string, status = 200): Response => {
     const ext = extname(filePath).toLowerCase();
-    const contentType = MIME_TYPES[ext] ?? "application/octet-stream";
+    const contentType =
+      ext === "" && decodedPathname === "/api/search"
+        ? "application/json; charset=utf-8"
+        : (MIME_TYPES[ext] ?? "application/octet-stream");
     const headers: Record<string, string> = { "content-type": contentType };
     if (status === 200 && decodedPathname.startsWith("/_next/static/")) {
       headers["cache-control"] = "public, max-age=31536000, immutable";
@@ -361,6 +364,10 @@ function serveStaticFile(staticDir: string, pathname: string): Response | null {
   const htmlFile = `${resolved}.html`;
   if (isExistingFile(htmlFile)) {
     return buildFileResponse(htmlFile);
+  }
+
+  if (decodedPathname.startsWith("/api/")) {
+    return null;
   }
 
   const isDocsRoute = decodedPathname === "/docs" || decodedPathname.startsWith("/docs/");
@@ -752,6 +759,14 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           "set-cookie": clearCookie,
         },
       });
+    }
+
+    // Static Fumadocs search index (public documentation asset under /api/search)
+    if (pathname === "/api/search" && req.method === "GET" && deps.staticDir) {
+      const staticSearchRes = serveStaticFile(deps.staticDir, pathname);
+      if (staticSearchRes) {
+        return staticSearchRes;
+      }
     }
 
     // === Control Plane Authentication & RBAC Middleware for /api/* & /api/v1/* ===

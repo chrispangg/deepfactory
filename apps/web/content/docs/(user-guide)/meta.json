@@ -1,0 +1,7 @@
+{
+  "title": "Foundry & Runs",
+  "description": "Configure factories, Cloud Agent Runs, Blueprints, and Gates",
+  "icon": "Workflow",
+  "root": true,
+  "pages": ["index"]
+}

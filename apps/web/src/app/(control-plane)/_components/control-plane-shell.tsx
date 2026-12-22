@@ -4,6 +4,7 @@ import {
   Activity,
   Award,
   BarChart3,
+  BookOpen,
   Bot,
   FileCode2,
   FlaskConical,
@@ -263,6 +264,17 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
             <Activity className="h-3 w-3" />
             {sseConnected ? "SSE Live" : "Polling"}
           </span>
+          <Button
+            asChild
+            size="sm"
+            variant="ghost"
+            className="h-8 px-2.5 text-xs text-zinc-300 hover:bg-zinc-900 hover:text-zinc-100"
+          >
+            <Link href="/docs">
+              <BookOpen className="mr-1.5 h-3.5 w-3.5 text-emerald-400" />
+              Docs
+            </Link>
+          </Button>
           <Button
             size="icon"
             variant="ghost"

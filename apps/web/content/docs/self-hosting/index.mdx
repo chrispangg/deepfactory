@@ -1,0 +1,18 @@
+---
+title: Self-Hosting SpecFoundry
+description: Deploy the single-port SpecFoundry Control Plane and sandbox infrastructure on Docker Compose, Dokploy, Coolify, or Azure ACA.
+---
+
+SpecFoundry is built for single-command self-hosting. By default, the Control Plane API, Web UI, and documentation are served together on port `4310` with zero extra proxy containers.
+
+## Deployment Topologies
+
+- **Local Development & CLI** — Run `specfoundry serve examples/sample-factory --harness mock --sandbox local` with SQLite and local sandboxes.
+- **All-in-One VPS (Docker Compose, Dokploy, Coolify)** — Run `docker compose up --build` with PostgreSQL and isolated sibling Docker sandboxes routed through `EgressProxy`.
+- **Hybrid Cloud (Dokploy + Azure ACA Dynamic Sessions)** — Keep the Control Plane on your VPS while offloading sandboxes to Azure Container Apps Dynamic Sessions with zero Docker socket mount.
+- **Standalone Hosted Docs (`NEXT_OUTPUT=standalone`)** — Build `apps/web` in standalone Next.js mode when hosting a dedicated public documentation site.
+
+## Next Steps
+
+- Return to [Foundry & Runs](/docs) to configure your Open Factory Spec repository.
+- Review [Developers & Plugins](/docs/developers) to build custom runtime adapters or deploy new providers.
