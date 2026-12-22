@@ -7,7 +7,12 @@
     "factory": "./src/index.ts"
   },
   "dependencies": {
-    "@specfoundry/spec": "workspace:*",
-    "@specfoundry/protocol": "workspace:*"
+    "@specfoundry/adapter-harness-claude": "workspace:*",
+    "@specfoundry/adapter-harness-codex": "workspace:*",
+    "@specfoundry/adapter-harness-mock": "workspace:*",
+    "@specfoundry/adapter-sandbox-docker": "workspace:*",
+    "@specfoundry/adapter-secrets-env": "workspace:*",
+    "@specfoundry/protocol": "workspace:*",
+    "@specfoundry/spec": "workspace:*"
   }
 }

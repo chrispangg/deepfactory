@@ -1,0 +1,382 @@
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import type {
+  ExecStreamChunk,
+  ResolvedRuntimeTarget,
+  SandboxAllocateRequest,
+  SandboxCapabilities,
+  SandboxExecRequest,
+  SandboxHandle,
+  SandboxProvider,
+} from "@specfoundry/protocol";
+import type { ResolvedRunner } from "@specfoundry/spec";
+import { EgressProxy } from "./egress-proxy.ts";
+
+export interface CommandResult {
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+}
+
+export interface ProcessExecutor {
+  run(cmd: string[], opts?: { stdin?: Uint8Array | string; cwd?: string }): Promise<CommandResult>;
+  stream(cmd: string[]): AsyncIterable<ExecStreamChunk>;
+}
+
+export class BunProcessExecutor implements ProcessExecutor {
+  async run(
+    cmd: string[],
+    opts: { stdin?: Uint8Array | string; cwd?: string } = {},
+  ): Promise<CommandResult> {
+    const proc = Bun.spawn(cmd, {
+      cwd: opts.cwd,
+      stdin: opts.stdin !== undefined ? new Response(opts.stdin) : undefined,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [stdout, stderr, exitCode] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]);
+    return { exitCode, stdout, stderr };
+  }
+
+  async *stream(cmd: string[]): AsyncIterable<ExecStreamChunk> {
+    const proc = Bun.spawn(cmd, { stdout: "pipe", stderr: "pipe" });
+    const queue: ExecStreamChunk[] = [];
+    let notify: (() => void) | null = null;
+    const push = (chunk: ExecStreamChunk) => {
+      queue.push(chunk);
+      if (notify) {
+        const fn = notify;
+        notify = null;
+        fn();
+      }
+    };
+
+    const drain = async (stream: ReadableStream<Uint8Array>, kind: "stdout" | "stderr") => {
+      const reader = stream.getReader();
+      const decoder = new TextDecoder();
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) push({ stream: kind, data: decoder.decode(value, { stream: true }) });
+      }
+      const tail = decoder.decode();
+      if (tail) push({ stream: kind, data: tail });
+    };
+
+    let done = false;
+    const all = Promise.all([
+      drain(proc.stdout, "stdout"),
+      drain(proc.stderr, "stderr"),
+      proc.exited,
+    ]).then(([, , code]) => {
+      push({ stream: "exit", code });
+      done = true;
+    });
+
+    while (!done || queue.length > 0) {
+      if (queue.length === 0) {
+        await new Promise<void>((r) => {
+          notify = r;
+        });
+      }
+      while (queue.length > 0) {
+        yield queue.shift()!;
+      }
+    }
+    await all;
+  }
+}
+
+export interface DockerSandboxOptions {
+  dockerBinary?: string;
+  imagePrefix?: string;
+  workspaceDir?: string;
+  executor?: ProcessExecutor;
+  proxyListenHost?: string;
+  containerProxyHost?: string;
+}
+
+interface ActiveDockerSandbox {
+  containerId: string;
+  networkName?: string;
+  proxy?: EgressProxy;
+}
+
+export function buildRunnerDockerfile(runner: ResolvedRunner): string {
+  if (!runner.linux?.dockerImage) {
+    throw new Error(`Runner '${runner.name}' is missing platform.linux.dockerImage.`);
+  }
+  const lines = [`FROM ${runner.linux.dockerImage}`, "WORKDIR /workspace"];
+  for (const cmd of runner.setupCommands) {
+    lines.push(`RUN ${cmd}`);
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+/**
+ * Local Docker Engine SandboxProvider implementing:
+ * - Derived runner image layer caching keyed by runnerHash (`specfoundry-runner:<hash>`)
+ * - Internal Docker network + host CONNECT EgressProxy for strict `networkPolicy`
+ * - Tar-stream file transfer (`putFiles`/`getFiles`) with zero host bind mounts
+ * - Streaming `docker exec`
+ */
+export class DockerSandboxProvider implements SandboxProvider {
+  readonly id = "docker";
+  readonly capabilities: SandboxCapabilities = {
+    supportedOs: ["linux"],
+    networkPolicyEnforcement: "strict",
+    supportsLiveExec: true,
+  };
+
+  private readonly docker: string;
+  private readonly imagePrefix: string;
+  private readonly workspaceDir: string;
+  private readonly executor: ProcessExecutor;
+  private readonly proxyListenHost: string;
+  private readonly containerProxyHost: string;
+  private readonly active = new Map<string, ActiveDockerSandbox>();
+
+  constructor(options: DockerSandboxOptions = {}) {
+    this.docker = options.dockerBinary ?? "docker";
+    this.imagePrefix = options.imagePrefix ?? "specfoundry-runner";
+    this.workspaceDir = options.workspaceDir ?? "/workspace";
+    this.executor = options.executor ?? new BunProcessExecutor();
+    this.proxyListenHost = options.proxyListenHost ?? "0.0.0.0";
+    this.containerProxyHost = options.containerProxyHost ?? "host.docker.internal";
+  }
+
+  async resolveRunner(runner: ResolvedRunner): Promise<ResolvedRuntimeTarget> {
+    if (runner.os !== "linux") {
+      throw new Error(
+        `DockerSandboxProvider only supports Linux runners, got '${runner.os}' for runner '${runner.name}'.`,
+      );
+    }
+    if (!runner.linux?.dockerImage) {
+      throw new Error(`Linux runner '${runner.name}' is missing platform.linux.dockerImage.`);
+    }
+
+    // If no setupCommands, use the base image directly; otherwise cache a derived layer by runnerHash.
+    if (runner.setupCommands.length === 0) {
+      return {
+        providerId: this.id,
+        runnerName: runner.name,
+        runnerHash: runner.runnerHash,
+        targetRef: runner.linux.dockerImage,
+        metadata: { instanceShape: runner.instanceShape },
+      };
+    }
+
+    const derivedTag = `${this.imagePrefix}:${runner.runnerHash}`;
+    const inspect = await this.executor.run([this.docker, "image", "inspect", derivedTag]);
+    if (inspect.exitCode !== 0) {
+      const dockerfile = buildRunnerDockerfile(runner);
+      const buildDir = mkdtempSync(join(tmpdir(), "specfoundry-build-"));
+      try {
+        writeFileSync(join(buildDir, "Dockerfile"), dockerfile, "utf8");
+        const build = await this.executor.run([
+          this.docker,
+          "build",
+          "-t",
+          derivedTag,
+          "-f",
+          join(buildDir, "Dockerfile"),
+          buildDir,
+        ]);
+        if (build.exitCode !== 0) {
+          throw new Error(
+            `Failed to build derived runner image '${derivedTag}': ${build.stderr.trim()}`,
+          );
+        }
+      } finally {
+        rmSync(buildDir, { recursive: true, force: true });
+      }
+    }
+
+    return {
+      providerId: this.id,
+      runnerName: runner.name,
+      runnerHash: runner.runnerHash,
+      targetRef: derivedTag,
+      metadata: { instanceShape: runner.instanceShape },
+    };
+  }
+
+  async allocate(req: SandboxAllocateRequest): Promise<SandboxHandle> {
+    const args: string[] = [
+      this.docker,
+      "run",
+      "-d",
+      "--init",
+      "-w",
+      this.workspaceDir,
+      "--label",
+      `specfoundry.task=${req.taskId}`,
+      "--label",
+      `specfoundry.run=${req.runId}`,
+      "--add-host",
+      `${this.containerProxyHost}:host-gateway`,
+    ];
+
+    const shape = req.target.metadata?.instanceShape as
+      | { vcpus?: number; memoryGb?: number }
+      | undefined;
+    if (shape?.vcpus) args.push("--cpus", String(shape.vcpus));
+    if (shape?.memoryGb) args.push("--memory", `${shape.memoryGb}g`);
+
+    let proxy: EgressProxy | undefined;
+    let networkName: string | undefined;
+    const containerEnv: Record<string, string> = { ...req.env };
+
+    if (req.networkPolicy !== undefined && req.networkPolicy !== null) {
+      proxy = new EgressProxy(req.networkPolicy, { listenHost: this.proxyListenHost });
+      await proxy.start();
+
+      networkName = `specfoundry-net-${req.runId}-${Date.now()}`.replace(/[^a-zA-Z0-9_.-]/g, "-");
+      const netRes = await this.executor.run([
+        this.docker,
+        "network",
+        "create",
+        "--internal",
+        networkName,
+      ]);
+      if (netRes.exitCode !== 0) {
+        await proxy.stop();
+        throw new Error(`Failed to create internal Docker network: ${netRes.stderr.trim()}`);
+      }
+      args.push("--network", networkName);
+
+      const proxyUrl = `http://${this.containerProxyHost}:${proxy.port}`;
+      containerEnv.HTTP_PROXY = proxyUrl;
+      containerEnv.HTTPS_PROXY = proxyUrl;
+      containerEnv.http_proxy = proxyUrl;
+      containerEnv.https_proxy = proxyUrl;
+    }
+
+    for (const [k, v] of Object.entries(containerEnv)) {
+      args.push("-e", `${k}=${v}`);
+    }
+
+    args.push(req.target.targetRef, "sleep", "infinity");
+
+    const res = await this.executor.run(args);
+    if (res.exitCode !== 0) {
+      if (proxy) await proxy.stop();
+      if (networkName) await this.executor.run([this.docker, "network", "rm", networkName]);
+      throw new Error(`Failed to start Docker sandbox container: ${res.stderr.trim()}`);
+    }
+
+    const containerId = res.stdout.trim();
+    this.active.set(containerId, { containerId, networkName, proxy });
+
+    return {
+      sandboxId: containerId,
+      providerId: this.id,
+      taskId: req.taskId,
+      runId: req.runId,
+      workspaceDir: this.workspaceDir,
+      ...(proxy ? { metadata: { proxyPort: proxy.port, networkName } } : {}),
+    };
+  }
+
+  async putFiles(handle: SandboxHandle, files: Record<string, Uint8Array | string>): Promise<void> {
+    if (!this.active.has(handle.sandboxId)) {
+      throw new Error(`Unknown Docker sandbox handle: ${handle.sandboxId}`);
+    }
+
+    const entries = Object.entries(files);
+    if (entries.length === 0) return;
+
+    const stageDir = mkdtempSync(join(tmpdir(), "specfoundry-put-"));
+    try {
+      for (const [destPath, content] of entries) {
+        const cleanRel = destPath.replace(/^\/+/, "");
+        const absLocal = join(stageDir, cleanRel);
+        mkdirSync(dirname(absLocal), { recursive: true });
+        writeFileSync(absLocal, content);
+      }
+
+      const tarFile = join(stageDir, "..", `put-${Date.now()}.tar`);
+      const tarProc = await this.executor.run(["tar", "-cf", tarFile, "-C", stageDir, "."]);
+      if (tarProc.exitCode !== 0) {
+        throw new Error(`Failed to build tar archive for putFiles: ${tarProc.stderr.trim()}`);
+      }
+
+      try {
+        const tarBytes = new Uint8Array(readFileSync(tarFile));
+        const cpRes = await this.executor.run(
+          [this.docker, "cp", "-", `${handle.sandboxId}:/`],
+          { stdin: tarBytes },
+        );
+        if (cpRes.exitCode !== 0) {
+          throw new Error(`docker cp putFiles failed: ${cpRes.stderr.trim()}`);
+        }
+      } finally {
+        rmSync(tarFile, { force: true });
+      }
+    } finally {
+      rmSync(stageDir, { recursive: true, force: true });
+    }
+  }
+
+  async getFiles(handle: SandboxHandle, paths: string[]): Promise<Record<string, Uint8Array>> {
+    if (!this.active.has(handle.sandboxId)) {
+      throw new Error(`Unknown Docker sandbox handle: ${handle.sandboxId}`);
+    }
+
+    const out: Record<string, Uint8Array> = {};
+    const extractRoot = mkdtempSync(join(tmpdir(), "specfoundry-get-"));
+    try {
+      for (const filePath of paths) {
+        const destFile = join(extractRoot, "item");
+        const res = await this.executor.run([
+          this.docker,
+          "cp",
+          `${handle.sandboxId}:${filePath}`,
+          destFile,
+        ]);
+        if (res.exitCode === 0) {
+          out[filePath] = new Uint8Array(readFileSync(destFile));
+          rmSync(destFile, { force: true });
+        }
+      }
+    } finally {
+      rmSync(extractRoot, { recursive: true, force: true });
+    }
+    return out;
+  }
+
+  execStream(handle: SandboxHandle, req: SandboxExecRequest): AsyncIterable<ExecStreamChunk> {
+    if (!this.active.has(handle.sandboxId)) {
+      throw new Error(`Unknown Docker sandbox handle: ${handle.sandboxId}`);
+    }
+
+    const args: string[] = [this.docker, "exec"];
+    if (req.cwd) args.push("-w", req.cwd);
+    if (req.env) {
+      for (const [k, v] of Object.entries(req.env)) {
+        args.push("-e", `${k}=${v}`);
+      }
+    }
+    args.push(handle.sandboxId, ...req.cmd);
+    return this.executor.stream(args);
+  }
+
+  async release(handle: SandboxHandle): Promise<void> {
+    const state = this.active.get(handle.sandboxId);
+    if (!state) return;
+    this.active.delete(handle.sandboxId);
+
+    await this.executor.run([this.docker, "rm", "-f", state.containerId]);
+    if (state.networkName) {
+      await this.executor.run([this.docker, "network", "rm", state.networkName]);
+    }
+    if (state.proxy) {
+      await state.proxy.stop();
+    }
+  }
+}

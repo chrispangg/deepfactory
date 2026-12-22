@@ -1,0 +1,198 @@
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, isAbsolute, join, resolve } from "node:path";
+import type {
+  ExecStreamChunk,
+  ResolvedRuntimeTarget,
+  SandboxAllocateRequest,
+  SandboxCapabilities,
+  SandboxExecRequest,
+  SandboxHandle,
+  SandboxProvider,
+} from "@specfoundry/protocol";
+import type { ResolvedRunner } from "@specfoundry/spec";
+import { EgressProxy } from "./egress-proxy.ts";
+
+export interface LocalSandboxOptions {
+  baseTempDir?: string;
+}
+
+interface ActiveLocalSandbox {
+  workspaceDir: string;
+  env: Record<string, string>;
+  proxy: EgressProxy | null;
+}
+
+/**
+ * Local process SandboxProvider running in isolated temporary directories with real
+ * EgressProxy enforcement (`HTTP_PROXY`/`HTTPS_PROXY`). Useful for local development
+ * and CI environments without a Docker daemon, while upholding the exact same contract.
+ */
+export class LocalSandboxProvider implements SandboxProvider {
+  readonly id = "local";
+  readonly capabilities: SandboxCapabilities = {
+    supportedOs: ["linux", "macos", "windows"],
+    networkPolicyEnforcement: "best-effort",
+    supportsLiveExec: true,
+  };
+
+  private readonly active = new Map<string, ActiveLocalSandbox>();
+  private readonly baseTempDir?: string;
+
+  constructor(options: LocalSandboxOptions = {}) {
+    this.baseTempDir = options.baseTempDir;
+  }
+
+  async resolveRunner(runner: ResolvedRunner): Promise<ResolvedRuntimeTarget> {
+    return {
+      providerId: this.id,
+      runnerName: runner.name,
+      runnerHash: runner.runnerHash,
+      targetRef: runner.linux?.dockerImage ?? `local:${runner.os}`,
+    };
+  }
+
+  async allocate(req: SandboxAllocateRequest): Promise<SandboxHandle> {
+    const parent = this.baseTempDir ?? tmpdir();
+    mkdirSync(parent, { recursive: true });
+    const workspaceDir = mkdtempSync(join(parent, `specfoundry-local-${req.runId}-`));
+
+    let proxy: EgressProxy | null = null;
+    const proxyEnv: Record<string, string> = {};
+    if (req.networkPolicy !== undefined && req.networkPolicy !== null) {
+      proxy = new EgressProxy(req.networkPolicy, { listenHost: "127.0.0.1" });
+      await proxy.start();
+      proxyEnv.HTTP_PROXY = proxy.url;
+      proxyEnv.HTTPS_PROXY = proxy.url;
+      proxyEnv.http_proxy = proxy.url;
+      proxyEnv.https_proxy = proxy.url;
+    }
+
+    const sandboxId = `local-${req.runId}-${Date.now()}`;
+    this.active.set(sandboxId, {
+      workspaceDir,
+      env: { ...req.env, ...proxyEnv },
+      proxy,
+    });
+
+    return {
+      sandboxId,
+      providerId: this.id,
+      taskId: req.taskId,
+      runId: req.runId,
+      workspaceDir,
+      ...(proxy ? { metadata: { proxyUrl: proxy.url } } : {}),
+    };
+  }
+
+  private resolveSandboxPath(workspaceDir: string, filePath: string): string {
+    if (isAbsolute(filePath)) {
+      if (filePath.startsWith(workspaceDir)) return filePath;
+      // Map container-style paths (e.g. /run/factory/...) cleanly inside the isolated workspace
+      const stripped = filePath.replace(/^\/+/, "");
+      return resolve(workspaceDir, ".sandbox-root", stripped);
+    }
+    return resolve(workspaceDir, filePath);
+  }
+
+  async putFiles(handle: SandboxHandle, files: Record<string, Uint8Array | string>): Promise<void> {
+    const state = this.active.get(handle.sandboxId);
+    if (!state) throw new Error(`Unknown sandbox handle: ${handle.sandboxId}`);
+
+    for (const [path, content] of Object.entries(files)) {
+      const target = this.resolveSandboxPath(state.workspaceDir, path);
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, typeof content === "string" ? content : content);
+    }
+  }
+
+  async getFiles(handle: SandboxHandle, paths: string[]): Promise<Record<string, Uint8Array>> {
+    const state = this.active.get(handle.sandboxId);
+    if (!state) throw new Error(`Unknown sandbox handle: ${handle.sandboxId}`);
+
+    const result: Record<string, Uint8Array> = {};
+    for (const p of paths) {
+      const target = this.resolveSandboxPath(state.workspaceDir, p);
+      try {
+        result[p] = new Uint8Array(readFileSync(target));
+      } catch {
+        // Omit missing paths
+      }
+    }
+    return result;
+  }
+
+  async *execStream(handle: SandboxHandle, req: SandboxExecRequest): AsyncIterable<ExecStreamChunk> {
+    const state = this.active.get(handle.sandboxId);
+    if (!state) throw new Error(`Unknown sandbox handle: ${handle.sandboxId}`);
+
+    const proc = Bun.spawn(req.cmd, {
+      cwd: req.cwd ?? state.workspaceDir,
+      env: { ...process.env, ...state.env, ...(req.env ?? {}) },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+
+    const queue: ExecStreamChunk[] = [];
+    let notify: (() => void) | null = null;
+    const push = (chunk: ExecStreamChunk) => {
+      queue.push(chunk);
+      if (notify) {
+        const fn = notify;
+        notify = null;
+        fn();
+      }
+    };
+
+    const drainStream = async (
+      stream: ReadableStream<Uint8Array>,
+      kind: "stdout" | "stderr",
+    ) => {
+      const reader = stream.getReader();
+      const decoder = new TextDecoder();
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) push({ stream: kind, data: decoder.decode(value, { stream: true }) });
+      }
+      const tail = decoder.decode();
+      if (tail) push({ stream: kind, data: tail });
+    };
+
+    let done = false;
+    const waitAll = Promise.all([
+      drainStream(proc.stdout, "stdout"),
+      drainStream(proc.stderr, "stderr"),
+      proc.exited.then((code) => ({ code })),
+    ]).then(([, , exited]) => {
+      push({ stream: "exit", code: exited.code });
+      done = true;
+    });
+
+    while (!done || queue.length > 0) {
+      if (queue.length === 0) {
+        await new Promise<void>((r) => {
+          notify = r;
+        });
+      }
+      while (queue.length > 0) {
+        yield queue.shift()!;
+      }
+    }
+    await waitAll;
+  }
+
+  getProxyAuditLog(sandboxId: string) {
+    return this.active.get(sandboxId)?.proxy?.auditLog ?? [];
+  }
+
+  async release(handle: SandboxHandle): Promise<void> {
+    const state = this.active.get(handle.sandboxId);
+    if (!state) return;
+    this.active.delete(handle.sandboxId);
+    if (state.proxy) {
+      await state.proxy.stop();
+    }
+    rmSync(state.workspaceDir, { recursive: true, force: true });
+  }
+}

@@ -17,8 +17,49 @@
         "factory": "./src/index.ts",
       },
       "dependencies": {
+        "@specfoundry/adapter-harness-claude": "workspace:*",
+        "@specfoundry/adapter-harness-codex": "workspace:*",
+        "@specfoundry/adapter-harness-mock": "workspace:*",
+        "@specfoundry/adapter-sandbox-docker": "workspace:*",
+        "@specfoundry/adapter-secrets-env": "workspace:*",
         "@specfoundry/protocol": "workspace:*",
         "@specfoundry/spec": "workspace:*",
+      },
+    },
+    "packages/adapter-harness-claude": {
+      "name": "@specfoundry/adapter-harness-claude",
+      "version": "0.1.0",
+      "dependencies": {
+        "@specfoundry/protocol": "workspace:*",
+      },
+    },
+    "packages/adapter-harness-codex": {
+      "name": "@specfoundry/adapter-harness-codex",
+      "version": "0.1.0",
+      "dependencies": {
+        "@specfoundry/protocol": "workspace:*",
+      },
+    },
+    "packages/adapter-harness-mock": {
+      "name": "@specfoundry/adapter-harness-mock",
+      "version": "0.1.0",
+      "dependencies": {
+        "@specfoundry/protocol": "workspace:*",
+      },
+    },
+    "packages/adapter-sandbox-docker": {
+      "name": "@specfoundry/adapter-sandbox-docker",
+      "version": "0.1.0",
+      "dependencies": {
+        "@specfoundry/protocol": "workspace:*",
+        "@specfoundry/spec": "workspace:*",
+      },
+    },
+    "packages/adapter-secrets-env": {
+      "name": "@specfoundry/adapter-secrets-env",
+      "version": "0.1.0",
+      "dependencies": {
+        "@specfoundry/protocol": "workspace:*",
       },
     },
     "packages/protocol": {
@@ -38,6 +79,16 @@
     },
   },
   "packages": {
+    "@specfoundry/adapter-harness-claude": ["@specfoundry/adapter-harness-claude@workspace:packages/adapter-harness-claude"],
+
+    "@specfoundry/adapter-harness-codex": ["@specfoundry/adapter-harness-codex@workspace:packages/adapter-harness-codex"],
+
+    "@specfoundry/adapter-harness-mock": ["@specfoundry/adapter-harness-mock@workspace:packages/adapter-harness-mock"],
+
+    "@specfoundry/adapter-sandbox-docker": ["@specfoundry/adapter-sandbox-docker@workspace:packages/adapter-sandbox-docker"],
+
+    "@specfoundry/adapter-secrets-env": ["@specfoundry/adapter-secrets-env@workspace:packages/adapter-secrets-env"],
+
     "@specfoundry/cli": ["@specfoundry/cli@workspace:apps/cli"],
 
     "@specfoundry/protocol": ["@specfoundry/protocol@workspace:packages/protocol"],

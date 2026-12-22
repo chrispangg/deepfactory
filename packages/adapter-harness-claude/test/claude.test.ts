@@ -1,0 +1,75 @@
+import { describe, expect, test } from "bun:test";
+import { assertHarnessAdapterConformance } from "@specfoundry/protocol";
+import { ClaudeCodeHarnessAdapter } from "../src/index.ts";
+
+describe("packages/adapter-harness-claude", () => {
+  test("passes HarnessAdapter conformance suite and parses Claude Code stream-json", async () => {
+    const adapter = new ClaudeCodeHarnessAdapter();
+    const lines = [
+      JSON.stringify({
+        type: "system",
+        subtype: "init",
+        session_id: "claude-sess-42",
+        model: "claude-opus-4-6",
+      }),
+      JSON.stringify({
+        type: "assistant",
+        message: {
+          content: [{ type: "tool_use", id: "toolu_1", name: "Bash", input: { command: "bun test" } }],
+        },
+      }),
+      JSON.stringify({
+        type: "user",
+        message: {
+          content: [{ type: "tool_result", tool_use_id: "toolu_1", content: "18 pass", is_error: false }],
+        },
+      }),
+      JSON.stringify({
+        type: "assistant",
+        message: { content: [{ type: "text", text: "All tests pass." }] },
+      }),
+      JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "PR opened" }),
+    ];
+
+    await assertHarnessAdapterConformance(adapter, lines);
+
+    expect(adapter.parseOutputLine(lines[0]!)).toEqual({
+      kind: "session_init",
+      sessionId: "claude-sess-42",
+      harnessType: "claude-code",
+      model: "claude-opus-4-6",
+    });
+    expect(adapter.parseOutputLine(lines[1]!)).toEqual({
+      kind: "tool_use",
+      callId: "toolu_1",
+      name: "Bash",
+      input: { command: "bun test" },
+    });
+    expect(adapter.parseOutputLine(lines[2]!)).toEqual({
+      kind: "tool_result",
+      callId: "toolu_1",
+      output: "18 pass",
+      isError: false,
+    });
+    expect(adapter.parseOutputLine(lines[4]!)).toEqual({
+      kind: "run_completed",
+      status: "succeeded",
+      summary: "PR opened",
+    });
+  });
+
+  test("includes --resume and CLAUDE_CODE_EFFORT_LEVEL when specified", () => {
+    const adapter = new ClaudeCodeHarnessAdapter();
+    const spec = adapter.buildCommand({
+      prompt: "Continue work",
+      model: "claude-opus-4-6",
+      reasoningLevel: "high",
+      resumeSessionId: "sess-99",
+      authEnv: { ANTHROPIC_API_KEY: "test" },
+    });
+    expect(spec.cmd).toContain("--resume");
+    expect(spec.cmd).toContain("sess-99");
+    expect(spec.cmd).toContain("--model");
+    expect(spec.env.CLAUDE_CODE_EFFORT_LEVEL).toBe("high");
+  });
+});

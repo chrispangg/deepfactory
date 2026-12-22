@@ -68,6 +68,48 @@ describe("apps/cli", () => {
     expect(worker.skills.map((s) => s.name)).toEqual(["git-hygiene", "test-evidence"]);
   });
 
+  test("run executes a worker end-to-end in local sandbox with mock harness", async () => {
+    const human = await captureCli([
+      "run",
+      "Verify idempotency",
+      SAMPLE_FACTORY,
+      "--worker",
+      "implementer",
+      "--harness",
+      "mock",
+      "--sandbox",
+      "local",
+    ]);
+    expect(human.code).toBe(0);
+    expect(human.stdout).toContain("[session] mock session=mock-session-1");
+    expect(human.stdout).toContain("[assistant] [mock] Completed: Verify idempotency");
+    expect(human.stdout).toContain("[done:succeeded]");
+
+    const ndjson = await captureCli([
+      "run",
+      "Emit JSON events",
+      SAMPLE_FACTORY,
+      "--harness",
+      "mock",
+      "--sandbox",
+      "local",
+      "--json",
+    ]);
+    expect(ndjson.code).toBe(0);
+    const events = ndjson.stdout
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { kind: string });
+    expect(events.map((e) => e.kind)).toEqual([
+      "session_init",
+      "tool_use",
+      "tool_result",
+      "assistant_text",
+      "usage",
+      "run_completed",
+    ]);
+  });
+
   test("doctor reports runtime and factory checks", async () => {
     const res = await captureCli(["doctor", SAMPLE_FACTORY]);
     expect(res.code).toBe(0);

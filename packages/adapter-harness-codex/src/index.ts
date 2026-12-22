@@ -1,0 +1,177 @@
+import type {
+  HarnessAdapter,
+  HarnessCommandRequest,
+  HarnessCommandSpec,
+  HarnessStageContext,
+  NormalizedEvent,
+} from "@specfoundry/protocol";
+
+export interface CodexAdapterOptions {
+  runtimeDir?: string;
+  binary?: string;
+  fullAuto?: boolean;
+}
+
+function tomlString(value: string): string {
+  return JSON.stringify(value);
+}
+
+export class CodexHarnessAdapter implements HarnessAdapter {
+  readonly type = "codex";
+  readonly sessionStatePaths = ["/root/.codex/sessions", "/home/agent/.codex/sessions"];
+
+  private readonly runtimeDir: string;
+  private readonly binary: string;
+  private readonly fullAuto: boolean;
+
+  constructor(options: CodexAdapterOptions = {}) {
+    this.runtimeDir = (options.runtimeDir ?? "/run/factory/codex").replace(/\/+$/, "");
+    this.binary = options.binary ?? "codex";
+    this.fullAuto = options.fullAuto ?? true;
+  }
+
+  buildStagedFiles(ctx: HarnessStageContext): Record<string, string> {
+    const files: Record<string, string> = {};
+    const sortedSkills = [...ctx.skills].sort((a, b) => a.name.localeCompare(b.name));
+
+    const skillLines =
+      sortedSkills.length > 0
+        ? [
+            "",
+            "# Available Skills",
+            ...sortedSkills.map((s) => `- ${s.name}: ${this.runtimeDir}/skills/${s.name}/SKILL.md`),
+          ].join("\n")
+        : "";
+
+    files[`${this.runtimeDir}/instructions.md`] = `${ctx.systemPrompt.trim()}${skillLines}\n`;
+
+    const tomlLines: string[] = [
+      `model_instructions_file = ${tomlString(`${this.runtimeDir}/instructions.md`)}`,
+    ];
+
+    for (const name of Object.keys(ctx.mcpServers).sort()) {
+      const entry = ctx.mcpServers[name]!;
+      tomlLines.push("", `[mcp_servers.${tomlString(name)}]`);
+      if (entry.url) {
+        tomlLines.push(`url = ${tomlString(entry.url)}`);
+      } else if (entry.command) {
+        tomlLines.push(`command = ${tomlString(entry.command)}`);
+        if (entry.args && entry.args.length > 0) {
+          tomlLines.push(`args = [${entry.args.map(tomlString).join(", ")}]`);
+        }
+      }
+    }
+
+    files[`${this.runtimeDir}/config.toml`] = `${tomlLines.join("\n")}\n`;
+
+    for (const skill of sortedSkills) {
+      files[`${this.runtimeDir}/skills/${skill.name}/SKILL.md`] = skill.content;
+    }
+
+    return files;
+  }
+
+  buildCommand(req: HarnessCommandRequest): HarnessCommandSpec {
+    const cmd: string[] = [this.binary, "exec"];
+
+    if (req.resumeSessionId) {
+      cmd.push("resume", req.resumeSessionId);
+    }
+
+    cmd.push("--json");
+    if (this.fullAuto) {
+      cmd.push("--full-auto");
+    }
+    if (req.model && req.model.trim().length > 0) {
+      cmd.push("--model", req.model);
+    }
+    if (req.reasoningLevel) {
+      cmd.push("-c", `model_reasoning_effort=${req.reasoningLevel}`);
+    }
+    cmd.push(req.prompt);
+
+    return {
+      cmd,
+      env: {
+        ...req.authEnv,
+        CODEX_HOME: this.runtimeDir,
+      },
+    };
+  }
+
+  parseOutputLine(line: string): NormalizedEvent | null {
+    const trimmed = line.trim();
+    if (!trimmed || !trimmed.startsWith("{")) return null;
+
+    let obj: Record<string, unknown>;
+    try {
+      obj = JSON.parse(trimmed) as Record<string, unknown>;
+    } catch {
+      return null;
+    }
+
+    if (obj.type === "thread.started" && typeof obj.thread_id === "string") {
+      return {
+        kind: "session_init",
+        sessionId: obj.thread_id,
+        harnessType: this.type,
+      };
+    }
+
+    if (obj.type === "item.completed" && obj.item && typeof obj.item === "object") {
+      const item = obj.item as Record<string, unknown>;
+      if (item.type === "agent_message" && typeof item.text === "string") {
+        return { kind: "assistant_text", text: item.text };
+      }
+      if (item.type === "command_execution") {
+        return {
+          kind: "tool_result",
+          callId: typeof item.id === "string" ? item.id : "cmd",
+          output: typeof item.aggregated_output === "string" ? item.aggregated_output : "",
+          isError: typeof item.exit_code === "number" && item.exit_code !== 0,
+        };
+      }
+    }
+
+    if (obj.type === "item.started" && obj.item && typeof obj.item === "object") {
+      const item = obj.item as Record<string, unknown>;
+      if (item.type === "command_execution") {
+        return {
+          kind: "tool_use",
+          callId: typeof item.id === "string" ? item.id : "cmd",
+          name: "command_execution",
+          input: { command: item.command },
+        };
+      }
+    }
+
+    if (obj.type === "turn.completed") {
+      if (obj.usage && typeof obj.usage === "object") {
+        const u = obj.usage as Record<string, unknown>;
+        return {
+          kind: "usage",
+          usage: {
+            inputTokens: Number(u.input_tokens ?? 0),
+            outputTokens: Number(u.output_tokens ?? 0),
+            ...(typeof u.cached_input_tokens === "number"
+              ? { cachedInputTokens: u.cached_input_tokens }
+              : {}),
+          },
+        };
+      }
+      return { kind: "run_completed", status: "succeeded" };
+    }
+
+    if (obj.type === "turn.failed" || obj.type === "error") {
+      const errObj = (obj.error ?? obj) as Record<string, unknown>;
+      return {
+        kind: "error",
+        code: typeof errObj.code === "string" ? errObj.code : "CODEX_ERROR",
+        message: typeof errObj.message === "string" ? errObj.message : JSON.stringify(errObj),
+        fatal: true,
+      };
+    }
+
+    return null;
+  }
+}

@@ -1,11 +1,19 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { ClaudeCodeHarnessAdapter } from "@specfoundry/adapter-harness-claude";
+import { CodexHarnessAdapter } from "@specfoundry/adapter-harness-codex";
+import { MockHarnessAdapter } from "@specfoundry/adapter-harness-mock";
+import { DockerSandboxProvider, LocalSandboxProvider } from "@specfoundry/adapter-sandbox-docker";
+import { EnvSecretProvider } from "@specfoundry/adapter-secrets-env";
+import type { HarnessAdapter, NormalizedEvent, SandboxProvider } from "@specfoundry/protocol";
 import {
   compileFactory,
+  computeRunnerHash,
   type CompiledFactory,
   type Diagnostic,
   type ExecutionModel,
   type ResolvedBlueprintStage,
+  type ResolvedRunner,
 } from "@specfoundry/spec";
 
 export interface CliIo {
@@ -17,6 +25,8 @@ const defaultIo: CliIo = {
   stdout: (text) => process.stdout.write(text),
   stderr: (text) => process.stderr.write(text),
 };
+
+const VALUE_FLAGS = new Set(["worker", "harness", "sandbox", "secrets-file", "dir"]);
 
 function formatExecution(exec: ExecutionModel): string {
   if (exec.kind === "model") return `model:${exec.model}`;
@@ -36,6 +46,33 @@ function formatDiagnostic(d: Diagnostic): string {
   const loc = d.line ? `${d.file}:${d.line}${d.column ? `:${d.column}` : ""}` : d.file;
   const tag = d.severity === "error" ? "ERROR" : "WARN";
   return `  ${tag} [${d.code}] ${loc} — ${d.message}`;
+}
+
+function formatNormalizedEvent(event: NormalizedEvent): string {
+  switch (event.kind) {
+    case "session_init":
+      return `[session] ${event.harnessType} session=${event.sessionId}${event.model ? ` model=${event.model}` : ""}`;
+    case "tool_use":
+      return `[tool] ${event.name} (${event.callId})`;
+    case "tool_result":
+      return `[tool:${event.isError ? "error" : "ok"}] ${event.callId}: ${event.output.slice(0, 120)}`;
+    case "assistant_text":
+      return `[assistant] ${event.text}`;
+    case "usage":
+      return `[usage] in=${event.usage.inputTokens} out=${event.usage.outputTokens}${
+        event.usage.cachedInputTokens ? ` cached=${event.usage.cachedInputTokens}` : ""
+      }`;
+    case "run_completed":
+      return `[done:${event.status}]${event.summary ? ` ${event.summary}` : ""}`;
+    case "error":
+      return `[error:${event.code}] ${event.message}`;
+    case "stage_transition":
+      return `[stage] ${event.fromStage ?? "start"} -> ${event.toStage}`;
+    case "gate_opened":
+      return `[gate:open] ${event.gateName}: ${event.prompt}`;
+    case "gate_answered":
+      return `[gate:answered] ${event.gateName}: ${event.answer}`;
+  }
 }
 
 function formatBlueprintStages(
@@ -62,8 +99,8 @@ function parseFlags(args: string[]): { positional: string[]; flags: Record<strin
     const token = args[i]!;
     if (token === "--json" || token === "--help" || token === "-h") {
       flags[token.replace(/^-+/, "")] = true;
-    } else if (token === "--worker" && i + 1 < args.length) {
-      flags.worker = args[++i]!;
+    } else if (token.startsWith("--") && VALUE_FLAGS.has(token.slice(2)) && i + 1 < args.length) {
+      flags[token.slice(2)] = args[++i]!;
     } else if (token.startsWith("--")) {
       flags[token.slice(2)] = true;
     } else {
@@ -79,12 +116,37 @@ function printHelp(io: CliIo): void {
       "specfoundry — Open Factory Spec (v0.2.0) runtime CLI",
       "",
       "Usage:",
-      "  specfoundry validate [dir] [--json]               Validate a Factory tree against v0.2.0 schemas & SPEC.md",
+      "  specfoundry validate [dir] [--json]                    Validate a Factory tree against v0.2.0 schemas & SPEC.md",
       "  specfoundry inspect  [dir] [--worker <name>] [--json]  Print resolved effective Factory IR",
-      "  specfoundry doctor   [dir]                        Check local prerequisites (Bun, Git, Docker, secrets)",
+      "  specfoundry run      <prompt> [dir] [--worker <name>] [--harness claude-code|codex|mock] [--sandbox docker|local] [--secrets-file <path>] [--json]",
+      "  specfoundry doctor   [dir]                             Check local prerequisites (Bun, Git, Docker, secrets)",
       "",
     ].join("\n"),
   );
+}
+
+function createHarnessAdapter(type: string): HarnessAdapter {
+  switch (type) {
+    case "claude-code":
+      return new ClaudeCodeHarnessAdapter();
+    case "codex":
+      return new CodexHarnessAdapter();
+    case "mock":
+      return new MockHarnessAdapter();
+    default:
+      throw new Error(`Unsupported harness '${type}'. Supported: claude-code, codex, mock.`);
+  }
+}
+
+function createSandboxProvider(kind: string): SandboxProvider {
+  switch (kind) {
+    case "docker":
+      return new DockerSandboxProvider();
+    case "local":
+      return new LocalSandboxProvider();
+    default:
+      throw new Error(`Unsupported sandbox '${kind}'. Supported: docker, local.`);
+  }
 }
 
 function checkCommandExists(cmd: string, args: string[]): { ok: boolean; detail: string } {
@@ -197,6 +259,167 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
   if (flags.help || flags.h) {
     printHelp(io);
     return 0;
+  }
+
+  if (command === "run") {
+    const prompt = positional[0];
+    if (!prompt) {
+      io.stderr("Missing required <prompt> argument. Example: specfoundry run \"Fix bug\" examples/sample-factory\n");
+      return 1;
+    }
+
+    const factoryDir = resolve(
+      typeof flags.dir === "string" ? flags.dir : (positional[1] ?? "."),
+    );
+    const compiled = compileFactory(factoryDir);
+    if (!compiled.ok) {
+      io.stderr(`Cannot run invalid factory at ${factoryDir}:\n`);
+      for (const d of compiled.diagnostics) {
+        io.stderr(`${formatDiagnostic(d)}\n`);
+      }
+      return 1;
+    }
+
+    const { factory } = compiled;
+    const workerName = typeof flags.worker === "string" ? flags.worker : factory.foreman;
+    const worker = factory.workers[workerName];
+    if (!worker) {
+      io.stderr(
+        `Unknown worker '${workerName}'. Available: ${Object.keys(factory.workers).join(", ")}\n`,
+      );
+      return 1;
+    }
+
+    const harnessType =
+      typeof flags.harness === "string"
+        ? flags.harness
+        : worker.execution.kind === "harness"
+          ? worker.execution.harness.type
+          : "claude-code";
+    const sandboxKind = typeof flags.sandbox === "string" ? flags.sandbox : "docker";
+    const secretsFile =
+      typeof flags["secrets-file"] === "string"
+        ? resolve(flags["secrets-file"])
+        : join(factoryDir, ".env.secrets");
+
+    let harness: HarnessAdapter;
+    let sandbox: SandboxProvider;
+    try {
+      harness = createHarnessAdapter(harnessType);
+      sandbox = createSandboxProvider(sandboxKind);
+    } catch (err) {
+      io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
+      return 1;
+    }
+
+    const runnerSpec: ResolvedRunner =
+      (worker.runner ? factory.runners[worker.runner] : undefined) ?? {
+        name: "default",
+        os: "linux",
+        linux: { dockerImage: "node:22-bookworm" },
+        capabilities: { computerUse: false },
+        setupCommands: [],
+        runnerHash: computeRunnerHash({
+          os: "linux",
+          dockerImage: "node:22-bookworm",
+          setupCommands: [],
+        }),
+      };
+
+    // Resolve secrets (skip strict failure on mock harness when secrets aren't configured locally)
+    const secretNames = new Set<string>(worker.secrets);
+    if (
+      worker.execution.kind === "harness" &&
+      worker.execution.harness.auth?.source === "secret" &&
+      worker.execution.harness.auth.secretName
+    ) {
+      secretNames.add(worker.execution.harness.auth.secretName);
+    }
+
+    let resolvedSecrets: Record<string, string> = {};
+    if (secretNames.size > 0 && harness.type !== "mock") {
+      try {
+        const secretProvider = new EnvSecretProvider({ dotenvPath: secretsFile });
+        resolvedSecrets = await secretProvider.resolve([...secretNames], {
+          factoryName: factory.name,
+          workerName: worker.name,
+          purpose: "worker",
+        });
+      } catch (err) {
+        io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
+        return 1;
+      }
+    }
+
+    const taskId = `task-${Date.now()}`;
+    const runId = `run-${Date.now()}`;
+    const target = await sandbox.resolveRunner(runnerSpec);
+    const handle = await sandbox.allocate({
+      taskId,
+      runId,
+      target,
+      env: resolvedSecrets,
+      networkPolicy: worker.networkPolicy,
+    });
+
+    try {
+      const stagedFiles = harness.buildStagedFiles({
+        systemPrompt: worker.prompt,
+        skills: worker.skills,
+        mcpServers: worker.mcpServers,
+      });
+      await sandbox.putFiles(handle, stagedFiles);
+
+      const model =
+        worker.execution.kind === "model" ? worker.execution.model : worker.execution.harness.model;
+      const reasoningLevel =
+        worker.execution.kind === "harness" ? worker.execution.harness.reasoningLevel : undefined;
+
+      const cmdSpec = harness.buildCommand({
+        prompt,
+        model,
+        reasoningLevel,
+        authEnv: resolvedSecrets,
+      });
+
+      let lineBuf = "";
+      let exitCode = 0;
+
+      for await (const chunk of sandbox.execStream(handle, {
+        cmd: cmdSpec.cmd,
+        env: cmdSpec.env,
+      })) {
+        if (chunk.stream === "stdout") {
+          lineBuf += chunk.data;
+          const lines = lineBuf.split("\n");
+          lineBuf = lines.pop() ?? "";
+          for (const line of lines) {
+            const event = harness.parseOutputLine(line);
+            if (!event) continue;
+            if (flags.json) {
+              io.stdout(`${JSON.stringify(event)}\n`);
+            } else {
+              io.stdout(`${formatNormalizedEvent(event)}\n`);
+            }
+          }
+        } else if (chunk.stream === "stderr" && chunk.data.trim()) {
+          io.stderr(chunk.data);
+        } else if (chunk.stream === "exit") {
+          exitCode = chunk.code;
+        }
+      }
+
+      if (lineBuf.trim()) {
+        const event = harness.parseOutputLine(lineBuf);
+        if (event) {
+          io.stdout(flags.json ? `${JSON.stringify(event)}\n` : `${formatNormalizedEvent(event)}\n`);
+        }
+      }
+
+      return exitCode;
+    } finally {
+      await sandbox.release(handle);
+    }
   }
 
   const targetDir = resolve(positional[0] ?? ".");

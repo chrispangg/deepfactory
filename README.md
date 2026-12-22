@@ -19,6 +19,7 @@ CLI usage against any Open Factory Spec `v0.2.0` directory:
 ```bash
 bun run apps/cli/src/index.ts validate examples/sample-factory
 bun run apps/cli/src/index.ts inspect examples/sample-factory --worker implementer
+bun run apps/cli/src/index.ts run "Verify webhook idempotency" examples/sample-factory --worker implementer --harness mock --sandbox local
 bun run apps/cli/src/index.ts doctor examples/sample-factory
 ```
 
@@ -31,13 +32,16 @@ bun run apps/cli/src/index.ts doctor examples/sample-factory
 
 - `packages/spec` (`@specfoundry/spec`) — Bundled Open Factory Spec `v0.2.0` JSON Schemas, YAML/frontmatter parser, semantic validator, inheritance flattener, and deterministic `CompiledFactory` IR compiler.
 - `packages/protocol` (`@specfoundry/protocol`) — The 6 pluggable provider ports (`SandboxProvider`, `HarnessAdapter`, `ArtifactStore`, `StateStore`, `SecretProvider`, `GateNotifier` / `TriggerIngress`), `NormalizedEvent` schema, and reusable provider conformance test suites.
-- `apps/cli` (`@specfoundry/cli`) — `validate`, `inspect`, and `doctor` commands.
+- `packages/adapter-sandbox-docker` (`@specfoundry/adapter-sandbox-docker`) — `DockerSandboxProvider` (derived runner image caching, `--internal` network + HTTP/HTTPS `CONNECT` `EgressProxy`, `RepoMirrorCache` bare Git mirror, tar file staging) and `LocalSandboxProvider`.
+- `packages/adapter-harness-{claude,codex,mock}` — Pluggable coding CLI `HarnessAdapter`s with deterministic file staging and `NormalizedEvent` NDJSON parsing.
+- `packages/adapter-secrets-env` (`@specfoundry/adapter-secrets-env`) — Environment & `.env.secrets` `SecretProvider`.
+- `apps/cli` (`@specfoundry/cli`) — `validate`, `inspect`, `run`, and `doctor` commands.
 - `examples/sample-factory` — Complete valid `v0.2.0` reference factory (Blueprint, human gate, specialist workers, Linux runner with `x-azure-aca` hint, skills, automation, webhook, and scorer).
 
 ## v1 Build Sequence
 
 - [x] **Slice 1:** Bun monorepo, `packages/spec`, `packages/protocol` + conformance suites, `examples/sample-factory`, `apps/cli`, and `.cursor/skills/verify/SKILL.md`.
-- [ ] **Slice 2:** Local Docker `SandboxProvider` (cached runner layers, bare-repo mirror, `networkPolicy` egress proxy) + `claude-code`, `codex`, and `mock` `HarnessAdapter`s.
+- [x] **Slice 2:** Local Docker `SandboxProvider` (cached runner layers, bare-repo mirror, `networkPolicy` egress proxy) + `LocalSandboxProvider` + `claude-code`, `codex`, and `mock` `HarnessAdapter`s + `EnvSecretProvider` + single-worker CLI `run`.
 - [ ] **Slice 3:** Explicit DB Blueprint FSM, nested scopes, same-worker `--resume`, child worker dispatch, `ArtifactStore` human gate checkpoint/resume, and post-run LLM `scorers`.
 - [ ] **Slice 4:** Local Web Control Plane (`factory serve`) with React Flow live Blueprint visualizer, Stage Inspector, Gate Inbox, and Score explorer.
 - [ ] **Slice 5:** `webhooks/<name>.yaml` authentication, GitHub event ingress, UTC cron scheduler, and `automations/<name>/automation.md` dispatch.

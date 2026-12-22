@@ -17,7 +17,12 @@
     "baseUrl": ".",
     "paths": {
       "@specfoundry/spec": ["packages/spec/src/index.ts"],
-      "@specfoundry/protocol": ["packages/protocol/src/index.ts"]
+      "@specfoundry/protocol": ["packages/protocol/src/index.ts"],
+      "@specfoundry/adapter-secrets-env": ["packages/adapter-secrets-env/src/index.ts"],
+      "@specfoundry/adapter-harness-claude": ["packages/adapter-harness-claude/src/index.ts"],
+      "@specfoundry/adapter-harness-codex": ["packages/adapter-harness-codex/src/index.ts"],
+      "@specfoundry/adapter-harness-mock": ["packages/adapter-harness-mock/src/index.ts"],
+      "@specfoundry/adapter-sandbox-docker": ["packages/adapter-sandbox-docker/src/index.ts"]
     }
   },
   "include": [

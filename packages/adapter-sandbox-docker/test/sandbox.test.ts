@@ -1,0 +1,318 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, request as httpRequest } from "node:http";
+import { connect as netConnect } from "node:net";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import {
+  assertSandboxProviderConformance,
+  type ExecStreamChunk,
+} from "@specfoundry/protocol";
+import type { ResolvedRunner } from "@specfoundry/spec";
+import {
+  DockerSandboxProvider,
+  EgressProxy,
+  isHostAllowed,
+  LocalSandboxProvider,
+  RepoMirrorCache,
+  type CommandResult,
+  type ProcessExecutor,
+} from "../src/index.ts";
+
+const tempDirs: string[] = [];
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+const SAMPLE_RUNNER: ResolvedRunner = {
+  name: "linux-standard",
+  os: "linux",
+  arch: "x86_64",
+  linux: { dockerImage: "node:22-bookworm" },
+  instanceShape: { vcpus: 4, memoryGb: 8 },
+  capabilities: { computerUse: false },
+  setupCommands: ["export PAGER=cat", "corepack enable"],
+  runnerHash: "2e37c7d1cf768a85",
+};
+
+describe("EgressProxy & networkPolicy", () => {
+  test("evaluates SPEC.md §5.1 networkPolicy semantics accurately", () => {
+    expect(isHostAllowed("example.com", null)).toBe(true);
+    expect(isHostAllowed("example.com", undefined)).toBe(true);
+    // Empty object {} denies all non-platform egress
+    expect(isHostAllowed("example.com", {})).toBe(false);
+    expect(isHostAllowed("127.0.0.1", {})).toBe(false);
+
+    // allowedHosts & deniedHosts (deny always wins)
+    const policy = {
+      allowedHosts: ["api.anthropic.com", "github.com"],
+      deniedHosts: ["github.com"],
+    };
+    expect(isHostAllowed("API.ANTHROPIC.COM", policy)).toBe(true);
+    expect(isHostAllowed("github.com", policy)).toBe(false);
+    expect(isHostAllowed("evil.example", policy)).toBe(false);
+  });
+
+  test("blocks HTTP and HTTPS CONNECT requests when networkPolicy is {} and permits allowedHosts", async () => {
+    // Spin up a local echo upstream HTTP server
+    const upstream = createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "text/plain" });
+      res.end("upstream-ok");
+    });
+    await new Promise<void>((r) => upstream.listen(0, "127.0.0.1", r));
+    const upstreamPort = (upstream.address() as { port: number }).port;
+
+    const denyAllProxy = new EgressProxy({});
+    const allowLocalProxy = new EgressProxy({ allowedHosts: ["127.0.0.1"] });
+    await denyAllProxy.start();
+    await allowLocalProxy.start();
+
+    try {
+      // 1. HTTP GET through deny-all proxy -> 403
+      const blockedStatus = await new Promise<number>((resolve, reject) => {
+        const req = httpRequest(
+          {
+            host: "127.0.0.1",
+            port: denyAllProxy.port,
+            method: "GET",
+            path: `http://127.0.0.1:${upstreamPort}/ping`,
+          },
+          (res) => {
+            res.resume();
+            resolve(res.statusCode ?? 0);
+          },
+        );
+        req.on("error", reject);
+        req.end();
+      });
+      expect(blockedStatus).toBe(403);
+      expect(denyAllProxy.auditLog.some((e) => e.host === "127.0.0.1" && !e.allowed)).toBe(true);
+
+      // 2. HTTPS CONNECT through deny-all proxy -> 403
+      const connectBlocked = await new Promise<string>((resolve, reject) => {
+        const sock = netConnect(denyAllProxy.port, "127.0.0.1", () => {
+          sock.write(`CONNECT 127.0.0.1:${upstreamPort} HTTP/1.1\r\nHost: 127.0.0.1:${upstreamPort}\r\n\r\n`);
+        });
+        let data = "";
+        sock.on("data", (chunk) => {
+          data += chunk.toString();
+        });
+        sock.on("end", () => resolve(data));
+        sock.on("error", reject);
+      });
+      expect(connectBlocked).toContain("403 Forbidden");
+
+      // 3. HTTP GET through allowLocalProxy -> 200 upstream-ok
+      const allowedBody = await new Promise<{ status: number; body: string }>((resolve, reject) => {
+        const req = httpRequest(
+          {
+            host: "127.0.0.1",
+            port: allowLocalProxy.port,
+            method: "GET",
+            path: `http://127.0.0.1:${upstreamPort}/ping`,
+          },
+          (res) => {
+            let body = "";
+            res.on("data", (c) => {
+              body += c.toString();
+            });
+            res.on("end", () => resolve({ status: res.statusCode ?? 0, body }));
+          },
+        );
+        req.on("error", reject);
+        req.end();
+      });
+      expect(allowedBody).toEqual({ status: 200, body: "upstream-ok" });
+    } finally {
+      await denyAllProxy.stop();
+      await allowLocalProxy.stop();
+      await new Promise<void>((r) => upstream.close(() => r()));
+    }
+  });
+});
+
+describe("RepoMirrorCache", () => {
+  test("creates bare mirror and accelerates workspace clone with --reference", () => {
+    const root = makeTempDir("specfoundry-git-cache-");
+    const originRepo = join(root, "origin-repo");
+    const cacheDir = join(root, "cache");
+    const workspace = join(root, "workspace-checkout");
+
+    mkdirSync(originRepo, { recursive: true });
+    Bun.spawnSync(["git", "init", "-b", "main"], { cwd: originRepo });
+    Bun.spawnSync(["git", "config", "user.email", "test@specfoundry.dev"], { cwd: originRepo });
+    Bun.spawnSync(["git", "config", "user.name", "SpecFoundry Test"], { cwd: originRepo });
+    writeFileSync(join(originRepo, "hello.txt"), "hello-mirror\n");
+    Bun.spawnSync(["git", "add", "hello.txt"], { cwd: originRepo });
+    Bun.spawnSync(["git", "commit", "-m", "init"], { cwd: originRepo });
+
+    const cache = new RepoMirrorCache(cacheDir);
+    const key = { codeForge: "github", owner: "acme", name: "origin-repo" };
+    cache.cloneIntoWorkspace(originRepo, key, workspace);
+
+    expect(existsSync(join(cache.mirrorPath(key), "HEAD"))).toBe(true);
+    expect(readFileSync(join(workspace, "hello.txt"), "utf8")).toBe("hello-mirror\n");
+
+    // Second call refreshes existing mirror without error
+    const workspace2 = join(root, "workspace-checkout-2");
+    cache.cloneIntoWorkspace(originRepo, key, workspace2);
+    expect(readFileSync(join(workspace2, "hello.txt"), "utf8")).toBe("hello-mirror\n");
+  });
+});
+
+describe("LocalSandboxProvider", () => {
+  test("passes SandboxProvider conformance suite", async () => {
+    const provider = new LocalSandboxProvider();
+    await assertSandboxProviderConformance(provider, SAMPLE_RUNNER);
+  });
+
+  test("injects live EgressProxy for networkPolicy: {} and blocks outbound HTTP", async () => {
+    const provider = new LocalSandboxProvider();
+    const target = await provider.resolveRunner(SAMPLE_RUNNER);
+    const handle = await provider.allocate({
+      taskId: "t-egress",
+      runId: "r-egress",
+      target,
+      env: {},
+      networkPolicy: {},
+    });
+
+    try {
+      const proxyUrl = String(handle.metadata?.proxyUrl ?? "");
+      expect(proxyUrl.startsWith("http://127.0.0.1:")).toBe(true);
+
+      let out = "";
+      for await (const chunk of provider.execStream(handle, {
+        cmd: [
+          "sh",
+          "-c",
+          'curl -s -o /dev/null -w "%{http_code}" --proxy "$HTTP_PROXY" http://example.com/ || true',
+        ],
+      })) {
+        if (chunk.stream === "stdout") out += chunk.data;
+      }
+      expect(out.trim()).toBe("403");
+      expect(provider.getProxyAuditLog(handle.sandboxId).some((e) => !e.allowed)).toBe(true);
+    } finally {
+      await provider.release(handle);
+    }
+  });
+});
+
+describe("DockerSandboxProvider", () => {
+  test("passes SandboxProvider conformance suite, caches derived image, and enforces internal network", async () => {
+    const calls: string[][] = [];
+    const builtImages = new Set<string>();
+    const containerFs = new Map<string, string>(); // containerId -> backing temp dir
+
+    const fakeExecutor: ProcessExecutor = {
+      async run(cmd, opts): Promise<CommandResult> {
+        calls.push(cmd);
+        if (cmd[0] === "tar") {
+          const proc = Bun.spawnSync(cmd, { stdout: "pipe", stderr: "pipe" });
+          return {
+            exitCode: proc.exitCode ?? 1,
+            stdout: new TextDecoder().decode(proc.stdout),
+            stderr: new TextDecoder().decode(proc.stderr),
+          };
+        }
+        if (cmd[1] === "image" && cmd[2] === "inspect") {
+          return { exitCode: builtImages.has(cmd[3]!) ? 0 : 1, stdout: "", stderr: "not found" };
+        }
+        if (cmd[1] === "build") {
+          const tagIdx = cmd.indexOf("-t");
+          if (tagIdx > -1) builtImages.add(cmd[tagIdx + 1]!);
+          return { exitCode: 0, stdout: "built\n", stderr: "" };
+        }
+        if (cmd[1] === "network") {
+          return { exitCode: 0, stdout: "net-ok\n", stderr: "" };
+        }
+        if (cmd[1] === "run") {
+          const cid = `fake-cid-${containerFs.size + 1}`;
+          containerFs.set(cid, makeTempDir("specfoundry-fake-docker-"));
+          return { exitCode: 0, stdout: `${cid}\n`, stderr: "" };
+        }
+        if (cmd[1] === "cp") {
+          // putFiles: docker cp - <cid>:/
+          if (cmd[2] === "-" && opts?.stdin) {
+            const cid = cmd[3]!.split(":")[0]!;
+            const root = containerFs.get(cid)!;
+            const tarPath = join(makeTempDir("specfoundry-untar-"), "in.tar");
+            writeFileSync(tarPath, opts.stdin);
+            Bun.spawnSync(["tar", "-xf", tarPath, "-C", root]);
+            return { exitCode: 0, stdout: "", stderr: "" };
+          }
+          // getFiles: docker cp <cid>:<path> <dest>
+          const [cid, relPath] = cmd[2]!.split(":");
+          const root = containerFs.get(cid!)!;
+          const src = join(root, relPath!.replace(/^\/+/, ""));
+          mkdirSync(dirname(cmd[3]!), { recursive: true });
+          writeFileSync(cmd[3]!, readFileSync(src));
+          return { exitCode: 0, stdout: "", stderr: "" };
+        }
+        if (cmd[1] === "rm") {
+          return { exitCode: 0, stdout: "", stderr: "" };
+        }
+        return { exitCode: 0, stdout: "", stderr: "" };
+      },
+
+      async *stream(cmd): AsyncIterable<ExecStreamChunk> {
+        calls.push(cmd);
+        // docker exec <cid> <cmd...>
+        const cidIdx = cmd.findIndex((c) => c.startsWith("fake-cid-"));
+        const innerCmd = cmd.slice(cidIdx + 1);
+        const proc = Bun.spawnSync(innerCmd, { stdout: "pipe", stderr: "pipe" });
+        yield { stream: "stdout", data: new TextDecoder().decode(proc.stdout) };
+        yield { stream: "exit", code: proc.exitCode ?? 1 };
+      },
+    };
+
+    const provider = new DockerSandboxProvider({ executor: fakeExecutor });
+    await assertSandboxProviderConformance(provider, SAMPLE_RUNNER);
+
+    // Calling resolveRunner a second time hits the image cache (no second `docker build`)
+    await provider.resolveRunner(SAMPLE_RUNNER);
+    const buildCalls = calls.filter((c) => c[0] === "docker" && c[1] === "build");
+    expect(buildCalls.length).toBe(1);
+    expect(buildCalls[0]).toContain(`specfoundry-runner:${SAMPLE_RUNNER.runnerHash}`);
+
+    // Allocating with networkPolicy creates an --internal network and wires HTTP_PROXY
+    const target = await provider.resolveRunner(SAMPLE_RUNNER);
+    const handle = await provider.allocate({
+      taskId: "t-net",
+      runId: "r-net",
+      target,
+      env: { MY_VAR: "1" },
+      networkPolicy: {},
+    });
+    await provider.release(handle);
+
+    const netCreate = calls.find((c) => c[0] === "docker" && c[1] === "network" && c[2] === "create");
+    expect(netCreate).toBeDefined();
+    expect(netCreate).toContain("--internal");
+
+    const runCall = calls.filter((c) => c[0] === "docker" && c[1] === "run").at(-1)!;
+    expect(runCall).toContain("--cpus");
+    expect(runCall).toContain("4");
+    expect(runCall).toContain("--memory");
+    expect(runCall).toContain("8g");
+    expect(runCall.some((arg) => arg.startsWith("HTTP_PROXY=http://host.docker.internal:"))).toBe(
+      true,
+    );
+  });
+
+  test("fails closed on non-Linux runners", async () => {
+    const provider = new DockerSandboxProvider();
+    await expect(
+      provider.resolveRunner({ ...SAMPLE_RUNNER, os: "macos", linux: undefined }),
+    ).rejects.toThrow("only supports Linux runners");
+  });
+});
