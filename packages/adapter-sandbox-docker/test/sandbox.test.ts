@@ -8,7 +8,7 @@ import {
   assertSandboxProviderConformance,
   type ExecStreamChunk,
 } from "@specfoundry/protocol";
-import type { ResolvedRunner } from "@specfoundry/spec";
+import { computeRunnerHash, type ResolvedRunner } from "@specfoundry/spec";
 import {
   DockerSandboxProvider,
   EgressProxy,
@@ -436,5 +436,83 @@ describe("DockerSandboxProvider", () => {
     expect(calls.some((c) => c[1] === "network" && c[2] === "create")).toBe(false);
     const runCall = calls.find((c) => c[1] === "run")!;
     expect(runCall.some((a) => a.startsWith("HTTP_PROXY=http://control-plane:"))).toBe(true);
+  });
+
+  test("ensureRunnerImageCached hits cache for identical runnerHash and rebuilds when setupCommands change", async () => {
+    const builtTags: string[] = [];
+    const builtImages = new Set<string>();
+
+    const fakeExecutor: ProcessExecutor = {
+      async run(cmd): Promise<CommandResult> {
+        if (cmd[1] === "image" && cmd[2] === "inspect") {
+          return {
+            exitCode: builtImages.has(cmd[3]!) ? 0 : 1,
+            stdout: "",
+            stderr: "No such image",
+          };
+        }
+        if (cmd[1] === "build") {
+          const tagIdx = cmd.indexOf("-t");
+          const tag = tagIdx > -1 ? cmd[tagIdx + 1]! : "";
+          builtTags.push(tag);
+          builtImages.add(tag);
+          return { exitCode: 0, stdout: "built\n", stderr: "" };
+        }
+        return { exitCode: 0, stdout: "", stderr: "" };
+      },
+      async *stream(): AsyncIterable<ExecStreamChunk> {
+        yield { stream: "exit", code: 0 };
+      },
+    };
+
+    const provider = new DockerSandboxProvider({ executor: fakeExecutor });
+
+    const setupV1 = ["corepack enable", "apt-get update"];
+    const hashV1 = computeRunnerHash({
+      os: "linux",
+      dockerImage: "node:22-bookworm",
+      setupCommands: setupV1,
+    });
+    const runnerV1: ResolvedRunner = {
+      ...SAMPLE_RUNNER,
+      setupCommands: setupV1,
+      runnerHash: hashV1,
+    };
+
+    // First call -> cache miss -> docker build
+    const first = await provider.ensureRunnerImageCached(runnerV1);
+    expect(first).toEqual({ targetRef: `specfoundry-runner:${hashV1}`, cacheHit: false });
+    expect(builtTags).toEqual([`specfoundry-runner:${hashV1}`]);
+
+    // Second call with identical setupCommands -> cache hit -> no rebuild
+    const second = await provider.ensureRunnerImageCached(runnerV1);
+    expect(second).toEqual({ targetRef: `specfoundry-runner:${hashV1}`, cacheHit: true });
+    expect(builtTags).toHaveLength(1);
+
+    // Changing setupCommands changes runnerHash -> cache miss -> rebuilds new tag
+    const setupV2 = [...setupV1, "npm install -g pnpm"];
+    const hashV2 = computeRunnerHash({
+      os: "linux",
+      dockerImage: "node:22-bookworm",
+      setupCommands: setupV2,
+    });
+    expect(hashV2).not.toBe(hashV1);
+    const runnerV2: ResolvedRunner = {
+      ...SAMPLE_RUNNER,
+      setupCommands: setupV2,
+      runnerHash: hashV2,
+    };
+
+    const third = await provider.ensureRunnerImageCached(runnerV2);
+    expect(third).toEqual({ targetRef: `specfoundry-runner:${hashV2}`, cacheHit: false });
+    expect(builtTags).toEqual([
+      `specfoundry-runner:${hashV1}`,
+      `specfoundry-runner:${hashV2}`,
+    ]);
+
+    // Subsequent call with V2 hits cache
+    const fourth = await provider.ensureRunnerImageCached(runnerV2);
+    expect(fourth).toEqual({ targetRef: `specfoundry-runner:${hashV2}`, cacheHit: true });
+    expect(builtTags).toHaveLength(2);
   });
 });

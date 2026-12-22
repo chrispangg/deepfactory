@@ -35,6 +35,7 @@ import {
   pushBranchAndOpenPr,
   restoreWorkspaceSnapshot,
   type HydrateRepoResult,
+  type RepoCacheAdapter,
   type WorkspaceSnapshotBundle,
 } from "./workspace-snapshot.ts";
 
@@ -90,6 +91,8 @@ export interface CloudAgentRunEngineOptions {
   secretProvider: SecretProvider;
   harnesses: Record<string, HarnessAdapter>;
   codeForges?: Record<string, CodeForgeAdapter>;
+  /** Optional host-side bare Git mirror cache used to accelerate local sandbox clones. */
+  repoCache?: RepoCacheAdapter;
   /** Optional global harness override (e.g. "mock"). */
   forceHarnessType?: string;
   /** Lease duration in ms for worker heartbeats (default 60_000). */
@@ -163,6 +166,7 @@ export class CloudAgentRunEngine {
   private readonly secretProvider: SecretProvider;
   private readonly harnesses: Record<string, HarnessAdapter>;
   private readonly codeForges: Record<string, CodeForgeAdapter>;
+  private readonly repoCache?: RepoCacheAdapter;
   private readonly forceHarnessType?: string;
   private readonly leaseTtlMs: number;
   private multiAgentMcp?: MultiAgentMcpConfig;
@@ -180,6 +184,7 @@ export class CloudAgentRunEngine {
     this.secretProvider = options.secretProvider;
     this.harnesses = options.harnesses;
     this.codeForges = options.codeForges ?? {};
+    this.repoCache = options.repoCache;
     this.forceHarnessType = options.forceHarnessType;
     this.leaseTtlMs = options.leaseTtlMs ?? 60_000;
     this.multiAgentMcp = options.multiAgentMcp;
@@ -690,6 +695,7 @@ export class CloudAgentRunEngine {
           runId,
           repoSpec: initialRun.repoSpec,
           codeForge,
+          repoCache: this.repoCache,
           secretScope,
           signal: runAbort.signal,
         });

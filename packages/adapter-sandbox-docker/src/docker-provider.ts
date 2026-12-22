@@ -218,7 +218,13 @@ export class DockerSandboxProvider implements SandboxProvider {
     return this.resolvedControlPlaneContainer;
   }
 
-  async resolveRunner(runner: ResolvedRunner): Promise<ResolvedRuntimeTarget> {
+  /**
+   * Verifies whether the derived runner image (`<imagePrefix>:<runnerHash>`) is cached locally,
+   * building it once via `docker build` when missing or when `setupCommands` change the hash.
+   */
+  async ensureRunnerImageCached(
+    runner: ResolvedRunner,
+  ): Promise<{ targetRef: string; cacheHit: boolean }> {
     if (runner.os !== "linux") {
       throw new Error(
         `DockerSandboxProvider only supports Linux runners, got '${runner.os}' for runner '${runner.name}'.`,
@@ -231,45 +237,55 @@ export class DockerSandboxProvider implements SandboxProvider {
     // If no setupCommands, use the base image directly; otherwise cache a derived layer by runnerHash.
     if (runner.setupCommands.length === 0) {
       return {
-        providerId: this.id,
-        runnerName: runner.name,
-        runnerHash: runner.runnerHash,
         targetRef: runner.linux.dockerImage,
-        metadata: { instanceShape: runner.instanceShape },
+        cacheHit: true,
       };
     }
 
     const derivedTag = `${this.imagePrefix}:${runner.runnerHash}`;
     const inspect = await this.executor.run([this.docker, "image", "inspect", derivedTag]);
-    if (inspect.exitCode !== 0) {
-      const dockerfile = buildRunnerDockerfile(runner);
-      const buildDir = mkdtempSync(join(tmpdir(), "specfoundry-build-"));
-      try {
-        writeFileSync(join(buildDir, "Dockerfile"), dockerfile, "utf8");
-        const build = await this.executor.run([
-          this.docker,
-          "build",
-          "-t",
-          derivedTag,
-          "-f",
-          join(buildDir, "Dockerfile"),
-          buildDir,
-        ]);
-        if (build.exitCode !== 0) {
-          throw new Error(
-            `Failed to build derived runner image '${derivedTag}': ${build.stderr.trim()}`,
-          );
-        }
-      } finally {
-        rmSync(buildDir, { recursive: true, force: true });
-      }
+    if (inspect.exitCode === 0) {
+      return {
+        targetRef: derivedTag,
+        cacheHit: true,
+      };
     }
 
+    const dockerfile = buildRunnerDockerfile(runner);
+    const buildDir = mkdtempSync(join(tmpdir(), "specfoundry-build-"));
+    try {
+      writeFileSync(join(buildDir, "Dockerfile"), dockerfile, "utf8");
+      const build = await this.executor.run([
+        this.docker,
+        "build",
+        "-t",
+        derivedTag,
+        "-f",
+        join(buildDir, "Dockerfile"),
+        buildDir,
+      ]);
+      if (build.exitCode !== 0) {
+        throw new Error(
+          `Failed to build derived runner image '${derivedTag}': ${build.stderr.trim()}`,
+        );
+      }
+    } finally {
+      rmSync(buildDir, { recursive: true, force: true });
+    }
+
+    return {
+      targetRef: derivedTag,
+      cacheHit: false,
+    };
+  }
+
+  async resolveRunner(runner: ResolvedRunner): Promise<ResolvedRuntimeTarget> {
+    const { targetRef } = await this.ensureRunnerImageCached(runner);
     return {
       providerId: this.id,
       runnerName: runner.name,
       runnerHash: runner.runnerHash,
-      targetRef: derivedTag,
+      targetRef,
       metadata: { instanceShape: runner.instanceShape },
     };
   }

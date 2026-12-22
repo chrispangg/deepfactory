@@ -1,5 +1,6 @@
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 
 export interface RepoMirrorKey {
   codeForge: string;
@@ -9,6 +10,28 @@ export interface RepoMirrorKey {
 
 function sanitizeSegment(seg: string): string {
   return seg.replace(/[^a-zA-Z0-9._-]/g, "_");
+}
+
+function isRepoMirrorKey(value: unknown): value is RepoMirrorKey {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "codeForge" in value &&
+    "owner" in value &&
+    "name" in value &&
+    typeof (value as RepoMirrorKey).codeForge === "string" &&
+    typeof (value as RepoMirrorKey).owner === "string" &&
+    typeof (value as RepoMirrorKey).name === "string"
+  );
+}
+
+function buildGitAuthArgs(authHeaders?: Record<string, string>): string[] {
+  if (!authHeaders) return [];
+  const args: string[] = [];
+  for (const [k, v] of Object.entries(authHeaders)) {
+    args.push("-c", `http.extraHeader=${k}: ${v}`);
+  }
+  return args;
 }
 
 function runGit(args: string[], cwd?: string): void {
@@ -24,8 +47,9 @@ function runGit(args: string[], cwd?: string): void {
 }
 
 /**
- * Host-side bare Git mirror cache (`<cacheDir>/<forge>/<owner>/<repo>.git`)
- * that accelerates workspace checkouts via `git clone --reference`.
+ * Host-side bare Git mirror cache (`<cacheDir>/<forge>/<owner>/<repo>.git` or URL-keyed)
+ * that accelerates workspace checkouts via `git clone --reference` / `--reference-if-able`.
+ * Satisfies `@specfoundry/core`'s `RepoCacheAdapter` interface cleanly.
  */
 export class RepoMirrorCache {
   constructor(private readonly cacheDir: string) {}
@@ -39,19 +63,54 @@ export class RepoMirrorCache {
     );
   }
 
-  ensureMirror(remoteUrl: string, key: RepoMirrorKey): string {
-    const target = this.mirrorPath(key);
+  mirrorPathForUrl(cloneUrl: string): string {
+    const hash = createHash("sha256").update(cloneUrl).digest("hex").slice(0, 12);
+    try {
+      const parsed = new URL(cloneUrl);
+      const host = sanitizeSegment(parsed.hostname || "remote");
+      const cleanPath = parsed.pathname.replace(/^\/+|\/+$/g, "").replace(/\.git$/i, "");
+      const segments = cleanPath.split("/").filter(Boolean);
+      const repoName = sanitizeSegment(segments.pop() || "repo");
+      const ownerPath = sanitizeSegment(segments.join("_") || "default");
+      return join(this.cacheDir, host, ownerPath, `${repoName}-${hash}.git`);
+    } catch {
+      const name = sanitizeSegment(basename(cloneUrl).replace(/\.git$/i, "") || "repo");
+      return join(this.cacheDir, "local", `${name}-${hash}.git`);
+    }
+  }
+
+  private ensureMirrorAtPathSync(
+    remoteUrl: string,
+    target: string,
+    authHeaders?: Record<string, string>,
+  ): string {
+    const authArgs = buildGitAuthArgs(authHeaders);
     if (existsSync(join(target, "HEAD"))) {
-      runGit(["fetch", "--all", "--prune"], target);
+      runGit([...authArgs, "fetch", "--all", "--prune"], target);
       return target;
     }
     mkdirSync(dirname(target), { recursive: true });
-    runGit(["clone", "--bare", remoteUrl, target]);
+    runGit([...authArgs, "clone", "--bare", remoteUrl, target]);
     return target;
   }
 
+  /**
+   * Ensures a bare Git mirror exists and is up to date for `cloneUrl`, returning its host path.
+   * Accepts optional ephemeral `authHeaders` (passed via `-c http.extraHeader=...`, never saved
+   * into `.git/config`) or an explicit `RepoMirrorKey`.
+   */
+  async ensureMirror(
+    cloneUrl: string,
+    authHeadersOrKey?: Record<string, string> | RepoMirrorKey,
+  ): Promise<string> {
+    if (isRepoMirrorKey(authHeadersOrKey)) {
+      return this.ensureMirrorAtPathSync(cloneUrl, this.mirrorPath(authHeadersOrKey));
+    }
+    return this.ensureMirrorAtPathSync(cloneUrl, this.mirrorPathForUrl(cloneUrl), authHeadersOrKey);
+  }
+
   cloneIntoWorkspace(remoteUrl: string, key: RepoMirrorKey, destDir: string): void {
-    const mirror = this.ensureMirror(remoteUrl, key);
+    const mirror = this.ensureMirrorAtPathSync(remoteUrl, this.mirrorPath(key));
     mkdirSync(dirname(destDir), { recursive: true });
     runGit(["clone", "--reference", mirror, remoteUrl, destDir]);
   }
