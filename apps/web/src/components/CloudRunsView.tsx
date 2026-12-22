@@ -6,7 +6,9 @@ import {
   Clock,
   Code2,
   ExternalLink,
+  FileCode2,
   FileDiff,
+  FilePlus2,
   GitBranch,
   GitPullRequest,
   Info,
@@ -31,7 +33,9 @@ import type {
   EventRecord,
   RunDetailResponse,
   RunDiffResponse,
+  RunFilesResponse,
   RunRecord,
+  RunSnapshotFileEntry,
   RunStatus,
 } from "@/types";
 
@@ -194,8 +198,34 @@ function EventItem({ rec }: { rec: EventRecord }) {
   }
 }
 
-function UnifiedDiffViewer({ diff }: { diff: RunDiffResponse | null }) {
-  if (!diff || (!diff.unifiedDiff && diff.untrackedFiles.length === 0)) {
+function formatSnapshotFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  return `${(bytes / 1024).toFixed(1)} KiB`;
+}
+
+function UnifiedDiffViewer({
+  diff,
+  snapshotFiles,
+}: {
+  diff: RunDiffResponse | null;
+  snapshotFiles: RunFilesResponse | null;
+}) {
+  const [selectedFilePath, setSelectedFilePath] = useState<string | null>(null);
+  const files = snapshotFiles?.files ?? [];
+
+  useEffect(() => {
+    setSelectedFilePath((prev) =>
+      prev && files.some((f) => f.path === prev) ? prev : null,
+    );
+  }, [files]);
+
+  const selectedFile: RunSnapshotFileEntry | null =
+    files.find((f) => f.path === selectedFilePath) ?? null;
+
+  if (
+    (!diff || (!diff.unifiedDiff && diff.untrackedFiles.length === 0)) &&
+    files.length === 0
+  ) {
     return (
       <div className="flex h-full items-center justify-center p-8 text-center">
         <div className="max-w-sm space-y-2">
@@ -210,37 +240,144 @@ function UnifiedDiffViewer({ diff }: { diff: RunDiffResponse | null }) {
     );
   }
 
-  const lines = diff.unifiedDiff ? diff.unifiedDiff.split("\n") : [];
+  const lines = diff?.unifiedDiff ? diff.unifiedDiff.split("\n") : [];
 
   return (
     <div className="space-y-4 p-4">
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-800 bg-zinc-900/60 px-3 py-2 font-mono text-xs">
-        <div className="flex flex-wrap items-center gap-3 text-zinc-300">
-          {diff.branchName && (
-            <span className="inline-flex items-center gap-1 text-emerald-300">
-              <GitBranch className="h-3.5 w-3.5" />
-              {diff.branchName}
-            </span>
-          )}
-          <span>{diff.stats.filesChanged} file(s) changed</span>
-          <span className="text-emerald-400">+{diff.stats.insertions}</span>
-          <span className="text-rose-400">-{diff.stats.deletions}</span>
-        </div>
-        {diff.headSha && (
-          <span className="text-[11px] text-zinc-500">HEAD {diff.headSha.slice(0, 8)}</span>
-        )}
-      </div>
-
-      {diff.untrackedFiles.length > 0 && (
-        <div className="rounded-lg border border-emerald-500/25 bg-emerald-950/20 p-3">
-          <div className="mb-1.5 font-mono text-[11px] font-medium text-emerald-300">
-            New untracked files ({diff.untrackedFiles.length})
+      {diff && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-800 bg-zinc-900/60 px-3 py-2 font-mono text-xs">
+          <div className="flex flex-wrap items-center gap-3 text-zinc-300">
+            {diff.branchName && (
+              <span className="inline-flex items-center gap-1 text-emerald-300">
+                <GitBranch className="h-3.5 w-3.5" />
+                {diff.branchName}
+              </span>
+            )}
+            <span>{diff.stats.filesChanged} file(s) changed</span>
+            <span className="text-emerald-400">+{diff.stats.insertions}</span>
+            <span className="text-rose-400">-{diff.stats.deletions}</span>
           </div>
-          <ul className="space-y-0.5 font-mono text-xs text-emerald-200/90">
-            {diff.untrackedFiles.map((f) => (
-              <li key={f}>+ {f}</li>
-            ))}
-          </ul>
+          {diff.headSha && (
+            <span className="text-[11px] text-zinc-500">HEAD {diff.headSha.slice(0, 8)}</span>
+          )}
+        </div>
+      )}
+
+      {/* Captured Snapshot File Browser */}
+      {files.length > 0 && (
+        <div className="rounded-lg border border-zinc-800 bg-zinc-900/40 overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800/80 bg-zinc-900/70 px-3 py-2">
+            <div className="flex items-center gap-1.5 font-mono text-[11px] font-medium text-zinc-200">
+              <FileCode2 className="h-3.5 w-3.5 text-emerald-400" />
+              Captured Snapshot Files ({files.length})
+            </div>
+            <span className="font-mono text-[10px] text-zinc-500">
+              Click any file to preview captured content
+            </span>
+          </div>
+          <div className="grid grid-cols-1 lg:grid-cols-[260px_1fr]">
+            <div className="max-h-72 overflow-y-auto border-b border-zinc-800/80 p-2 space-y-1 lg:border-r lg:border-b-0">
+              {files.map((file) => {
+                const active = file.path === selectedFile?.path;
+                const isUntracked = file.kind === "untracked";
+                return (
+                  <button
+                    key={file.path}
+                    type="button"
+                    onClick={() => setSelectedFilePath(active ? null : file.path)}
+                    className={`flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left font-mono text-[11px] transition-colors ${
+                      active
+                        ? "border border-emerald-500/40 bg-emerald-500/10 text-emerald-200"
+                        : "border border-transparent text-zinc-300 hover:bg-zinc-900 hover:text-zinc-100"
+                    }`}
+                  >
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      {isUntracked ? (
+                        <FilePlus2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                      ) : (
+                        <FileDiff className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                      )}
+                      <span className="truncate">{file.path}</span>
+                    </span>
+                    <span className="flex shrink-0 items-center gap-1.5">
+                      <span
+                        className={`rounded px-1 text-[9px] uppercase ${
+                          isUntracked
+                            ? "bg-emerald-500/15 text-emerald-300"
+                            : "bg-amber-500/15 text-amber-300"
+                        }`}
+                      >
+                        {isUntracked ? "new" : "mod"}
+                      </span>
+                      <span className="text-[10px] text-zinc-500">
+                        {formatSnapshotFileSize(file.sizeBytes)}
+                      </span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="min-h-[160px] max-h-80 overflow-auto bg-zinc-950 p-3">
+              {!selectedFile ? (
+                <div className="flex h-full min-h-[136px] items-center justify-center text-center text-xs text-zinc-500">
+                  Select an untracked or modified file on the left to inspect its snapshot preview.
+                </div>
+              ) : selectedFile.isBinary || selectedFile.preview === undefined ? (
+                <div className="flex h-full min-h-[136px] flex-col items-center justify-center gap-1 text-center font-mono text-xs text-zinc-400">
+                  <span>Binary file ({formatSnapshotFileSize(selectedFile.sizeBytes)})</span>
+                  <span className="text-[11px] text-zinc-500">
+                    UTF-8 preview omitted for binary content.
+                  </span>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800/80 pb-2 font-mono text-[11px]">
+                    <span className="font-semibold text-zinc-200">{selectedFile.path}</span>
+                    <div className="flex items-center gap-2 text-[10px] text-zinc-400">
+                      <span>{selectedFile.kind}</span>
+                      <span>·</span>
+                      <span>{formatSnapshotFileSize(selectedFile.sizeBytes)}</span>
+                      {selectedFile.truncated && (
+                        <Badge className="bg-amber-500/15 font-mono text-[9px] text-amber-300 hover:bg-amber-500/15">
+                          truncated at 16 KiB
+                        </Badge>
+                      )}
+                    </div>
+                  </div>
+                  {selectedFile.kind === "modified" ? (
+                    <div className="font-mono text-[11px] leading-5">
+                      {selectedFile.preview.split("\n").map((line, i) => {
+                        let cls = "px-2 text-zinc-300";
+                        if (
+                          line.startsWith("+++") ||
+                          line.startsWith("---") ||
+                          line.startsWith("diff --git")
+                        ) {
+                          cls = "bg-zinc-900/90 px-2 font-semibold text-zinc-200";
+                        } else if (line.startsWith("@@")) {
+                          cls = "bg-sky-950/40 px-2 text-sky-300";
+                        } else if (line.startsWith("+")) {
+                          cls = "bg-emerald-950/35 px-2 text-emerald-300";
+                        } else if (line.startsWith("-")) {
+                          cls = "bg-rose-950/35 px-2 text-rose-300";
+                        }
+                        return (
+                          <div key={i} className={`whitespace-pre ${cls}`}>
+                            {line || " "}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <pre className="whitespace-pre font-mono text-[11px] leading-5 text-zinc-200">
+                      {selectedFile.preview}
+                    </pre>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
         </div>
       )}
 
@@ -281,6 +418,7 @@ export function CloudRunsView({
   const [detail, setDetail] = useState<RunDetailResponse | null>(null);
   const [events, setEvents] = useState<EventRecord[]>([]);
   const [diff, setDiff] = useState<RunDiffResponse | null>(null);
+  const [snapshotFiles, setSnapshotFiles] = useState<RunFilesResponse | null>(null);
   const [followUpText, setFollowUpText] = useState("");
   const [sendingFollowUp, setSendingFollowUp] = useState(false);
   const [cancelling, setCancelling] = useState(false);
@@ -301,14 +439,16 @@ export function CloudRunsView({
 
   const loadSelectedRun = useCallback(async (runId: string) => {
     try {
-      const [d, ev, df] = await Promise.all([
+      const [d, ev, df, fl] = await Promise.all([
         api.getRunDetail(runId),
         api.getRunEvents(runId),
         api.getRunDiff(runId),
+        api.getRunFiles(runId).catch(() => null),
       ]);
       setDetail(d);
       setEvents(ev.events);
       setDiff(df);
+      setSnapshotFiles(fl);
       setActionError(null);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
@@ -320,6 +460,7 @@ export function CloudRunsView({
       setDetail(null);
       setEvents([]);
       setDiff(null);
+      setSnapshotFiles(null);
       return;
     }
     void loadSelectedRun(selectedRunId);
@@ -703,7 +844,9 @@ export function CloudRunsView({
                 </div>
               )}
 
-              {subTab === "diff" && <UnifiedDiffViewer diff={diff} />}
+              {subTab === "diff" && (
+                <UnifiedDiffViewer diff={diff} snapshotFiles={snapshotFiles} />
+              )}
 
               {subTab === "details" && (
                 <div className="mx-auto max-w-3xl space-y-4 p-4">
