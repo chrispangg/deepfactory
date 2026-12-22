@@ -1,0 +1,30 @@
+# SpecFoundry Cloud Reference Profile: Azure Container Apps + ACA Dynamic Sessions
+# Authenticates to Azure Postgres, Blob Storage, Key Vault, and ACA Sessions via Managed Identity.
+
+state:
+  provider: postgres
+  url: ${DATABASE_URL}
+  notifyChannel: specfoundry_events
+
+artifacts:
+  provider: azure-blob
+  accountUrl: https://${AZURE_STORAGE_ACCOUNT}.blob.core.windows.net
+  containerName: ${AZURE_ARTIFACTS_CONTAINER:-factory-artifacts}
+
+secrets:
+  provider: azure-key-vault
+  vaultUrl: https://${AZURE_KEY_VAULT_NAME}.vault.azure.net
+
+sandbox:
+  provider: azure-aca-sessions
+  poolManagementEndpoint: ${ACA_SESSION_POOL_ENDPOINT}
+  acrRegistry: ${AZURE_ACR_REGISTRY}
+
+notifiers:
+  - provider: teams
+    webhookUrl: ${TEAMS_GATE_WEBHOOK_URL}
+    controlPlaneUrl: ${CONTROL_PLANE_URL:-https://specfoundry.internal}
+
+server:
+  host: 0.0.0.0
+  port: 4310

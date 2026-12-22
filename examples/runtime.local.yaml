@@ -1,0 +1,22 @@
+# SpecFoundry Local Developer Runtime Profile
+# Zero external cloud dependencies: SQLite + Local FS + Env/.env.secrets + Docker/Local Sandbox.
+
+state:
+  provider: sqlite
+  path: .factory/state.db
+
+artifacts:
+  provider: local-fs
+  root: .factory/artifacts
+
+secrets:
+  provider: env
+  dotenvPath: .env.secrets
+
+sandbox:
+  provider: docker
+  repoCacheDir: .factory/repo-cache
+
+server:
+  host: 127.0.0.1
+  port: 4310

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { assertArtifactStoreConformance } from "@specfoundry/protocol";
 import { compileFactory } from "@specfoundry/spec";
-import { LocalFsArtifactStore, SqliteStateStore } from "../src/index.ts";
+import { LocalFsArtifactStore, PgStateStore, SqliteStateStore, type PgQueryExecutor } from "../src/index.ts";
 
 const SAMPLE_FACTORY = join(import.meta.dir, "../../../examples/sample-factory");
 const tempDirs: string[] = [];
@@ -133,5 +133,67 @@ describe("packages/adapter-store-drizzle", () => {
     } finally {
       reopened.close();
     }
+  });
+
+  test("PgStateStore issues FOR UPDATE SKIP LOCKED leases, pg_notify fan-out, and ON CONFLICT delivery deduplication", async () => {
+    const queries: Array<{ text: string; params?: unknown[] }> = [];
+    const seenDeliveries = new Set<string>();
+    let claimedOnce = false;
+
+    const fakePg: PgQueryExecutor = {
+      async query(text, params) {
+        queries.push({ text, params });
+        if (text.includes("FOR UPDATE SKIP LOCKED")) {
+          if (claimedOnce) return { rows: [] };
+          claimedOnce = true;
+          return {
+            rows: [
+              {
+                id: "task-pg-1",
+                snapshot_id: "snap-1",
+                trigger_source: "webhook",
+                prompt: "Cloud task",
+                status: "running",
+                scope_stack: [],
+                lease_owner: params?.[0],
+                lease_expires_at: params?.[1],
+                created_at: "2026-12-22T00:00:00.000Z",
+                updated_at: params?.[2],
+              },
+            ] as never[],
+          };
+        }
+        if (text.includes("INSERT INTO events")) {
+          return { rows: [{ seq: 1 }] as never[] };
+        }
+        if (text.includes("INSERT INTO webhook_deliveries")) {
+          const key = `${String(params?.[0])}:${String(params?.[1])}`;
+          if (seenDeliveries.has(key)) return { rows: [] };
+          seenDeliveries.add(key);
+          return { rows: [{ delivery_id: params?.[1] }] as never[] };
+        }
+        return { rows: [] };
+      },
+    };
+
+    const pgStore = new PgStateStore(fakePg, { notifyChannel: "specfoundry_events" });
+    const replicaA = await pgStore.claimNextRunnableTask("aca-replica-1", 30_000);
+    const replicaB = await pgStore.claimNextRunnableTask("aca-replica-2", 30_000);
+    expect(replicaA?.id).toBe("task-pg-1");
+    expect(replicaA?.status).toBe("running");
+    expect(replicaB).toBeNull();
+    expect(queries[0]!.text).toContain("FOR UPDATE SKIP LOCKED");
+    expect(queries[0]!.params?.[0]).toBe("aca-replica-1");
+
+    const ev = await pgStore.appendEvent({
+      taskId: "task-pg-1",
+      event: { kind: "assistant_text", text: "Hello from ACA" },
+      ts: "2026-12-22T00:00:01.000Z",
+    });
+    expect(ev.seq).toBe(1);
+    expect(queries.some((q) => q.text.includes("pg_notify"))).toBe(true);
+
+    expect(await pgStore.recordWebhookDelivery("github", "deliv-pg-1")).toBe(true);
+    expect(await pgStore.recordWebhookDelivery("github", "deliv-pg-1")).toBe(false);
   });
 });

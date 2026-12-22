@@ -10,6 +10,7 @@ import {
   AutomationDispatcher,
   BlueprintOrchestrator,
   ControlPlaneEventBus,
+  loadRuntimeProfile,
   startControlPlaneServer,
 } from "@specfoundry/core";
 import type { HarnessAdapter, NormalizedEvent, SandboxProvider } from "@specfoundry/protocol";
@@ -50,6 +51,8 @@ const VALUE_FLAGS = new Set([
   "host",
   "web-dir",
   "payload",
+  "registry",
+  "runtime",
 ]);
 
 function formatExecution(exec: ExecutionModel): string {
@@ -176,8 +179,9 @@ function printHelp(io: CliIo): void {
       "  specfoundry runs     [dir] [--task <id>] [--db <path>] [--json]  Inspect persisted tasks and stage runs",
       "  specfoundry scores   [dir] [--task <id>] [--db <path>] [--json]  Inspect persisted scorer evaluations",
       "  specfoundry trigger  <automation> [dir] [--payload <json>] [--harness mock|claude-code|codex] [--sandbox local|docker] [--json]",
+      "  specfoundry runners  build [dir] [--registry <acr.azurecr.io>] [--push] [--dry-run] [--json]",
       "  specfoundry serve    [dir] [--port 4310] [--host 127.0.0.1] [--harness mock|claude-code|codex] [--sandbox local|docker] [--web-dir <dir>]",
-      "  specfoundry doctor   [dir]                             Check local prerequisites (Bun, Git, Docker, secrets)",
+      "  specfoundry doctor   [dir] [--runtime <runtime.yaml>]  Check local prerequisites and runtime profile",
       "",
     ].join("\n"),
   );
@@ -713,6 +717,104 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
     }
   }
 
+  // === runners build ===
+  if (command === "runners") {
+    const sub = positional[0];
+    if (sub !== "build") {
+      io.stderr("Usage: specfoundry runners build [dir] [--registry <acr.azurecr.io>] [--push] [--dry-run] [--json]\n");
+      return 1;
+    }
+
+    const factoryDir = resolve(typeof flags.dir === "string" ? flags.dir : (positional[1] ?? "."));
+    const compiled = compileFactory(factoryDir);
+    if (!compiled.ok) {
+      io.stderr(`Cannot build runners for invalid factory at ${factoryDir}:\n`);
+      for (const d of compiled.diagnostics) io.stderr(`${formatDiagnostic(d)}\n`);
+      return 1;
+    }
+
+    const registry =
+      typeof flags.registry === "string" ? flags.registry.replace(/\/+$/, "") : undefined;
+    const shouldPush = Boolean(flags.push);
+    const dryRun = Boolean(flags["dry-run"]);
+
+    const plans = Object.values(compiled.factory.runners).map((runner) => {
+      if (runner.os !== "linux" || !runner.linux?.dockerImage) {
+        return {
+          name: runner.name,
+          os: runner.os,
+          runnerHash: runner.runnerHash,
+          skipped: true,
+          reason: `Non-Linux runner (${runner.os}) cannot be built with Linux Docker builder`,
+        };
+      }
+
+      const tag = registry
+        ? `${registry}/specfoundry-runner-${runner.name}:${runner.runnerHash}`
+        : `specfoundry-runner-${runner.name}:${runner.runnerHash}`;
+      const dockerfile = [
+        `FROM ${runner.linux.dockerImage}`,
+        "WORKDIR /workspace",
+        ...runner.setupCommands.map((cmd) => `RUN ${cmd}`),
+      ].join("\n");
+
+      return {
+        name: runner.name,
+        os: runner.os,
+        runnerHash: runner.runnerHash,
+        baseImage: runner.linux.dockerImage,
+        tag,
+        push: shouldPush,
+        dockerfile,
+        skipped: false,
+      };
+    });
+
+    if (!dryRun) {
+      for (const plan of plans) {
+        if (plan.skipped || !plan.tag || !plan.dockerfile) continue;
+        const buildProc = Bun.spawnSync(["docker", "build", "-t", plan.tag, "-"], {
+          stdin: new TextEncoder().encode(plan.dockerfile),
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        if (buildProc.exitCode !== 0) {
+          io.stderr(
+            `docker build failed for runner '${plan.name}': ${new TextDecoder().decode(buildProc.stderr)}\n`,
+          );
+          return 1;
+        }
+        if (shouldPush) {
+          const pushProc = Bun.spawnSync(["docker", "push", plan.tag], {
+            stdout: "pipe",
+            stderr: "pipe",
+          });
+          if (pushProc.exitCode !== 0) {
+            io.stderr(
+              `docker push failed for '${plan.tag}': ${new TextDecoder().decode(pushProc.stderr)}\n`,
+            );
+            return 1;
+          }
+        }
+      }
+    }
+
+    if (flags.json) {
+      io.stdout(JSON.stringify({ dryRun, plans }, null, 2) + "\n");
+    } else {
+      for (const p of plans) {
+        if (p.skipped) {
+          io.stdout(`[SKIP] ${p.name}: ${p.reason}\n`);
+        } else {
+          io.stdout(
+            `[${dryRun ? "PLAN" : "BUILT"}] ${p.name} -> ${p.tag}${shouldPush ? " (push)" : ""}\n`,
+          );
+        }
+      }
+    }
+    return 0;
+  }
+
   // === trigger <automation> ===
   if (command === "trigger") {
     const automationName = positional[0];
@@ -1033,6 +1135,23 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
             detail: present ? "found in env/.env.secrets" : "missing from env and .env.secrets",
           });
         }
+      }
+    }
+
+    if (typeof flags.runtime === "string") {
+      try {
+        const profile = loadRuntimeProfile(resolve(flags.runtime), { strictEnv: false });
+        checks.push({
+          name: "runtime-profile",
+          ok: true,
+          detail: `state=${profile.state.provider}, artifacts=${profile.artifacts.provider}, secrets=${profile.secrets.provider}, sandbox=${profile.sandbox.provider}`,
+        });
+      } catch (err) {
+        checks.push({
+          name: "runtime-profile",
+          ok: false,
+          detail: err instanceof Error ? err.message : String(err),
+        });
       }
     }
 

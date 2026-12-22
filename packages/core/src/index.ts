@@ -40,6 +40,17 @@ export {
   type StartTaskRequest,
 } from "./orchestrator.ts";
 export {
+  loadRuntimeProfile,
+  parseRuntimeYaml,
+  type LoadRuntimeOptions,
+  type RuntimeArtifactConfig,
+  type RuntimeNotifierConfig,
+  type RuntimeProfileConfig,
+  type RuntimeSandboxConfig,
+  type RuntimeSecretConfig,
+  type RuntimeStateConfig,
+} from "./runtime-config.ts";
+export {
   HeuristicScorerJudge,
   ScorerEngine,
   type ScorerEngineOptions,

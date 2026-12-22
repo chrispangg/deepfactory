@@ -261,6 +261,39 @@ describe("apps/cli", () => {
     }
   });
 
+  test("runners build --dry-run outputs deterministic runnerHash image plans and doctor validates --runtime", async () => {
+    const planRes = await captureCli([
+      "runners",
+      "build",
+      SAMPLE_FACTORY,
+      "--registry",
+      "acme.azurecr.io",
+      "--push",
+      "--dry-run",
+      "--json",
+    ]);
+    expect(planRes.code).toBe(0);
+    const parsed = JSON.parse(planRes.stdout) as {
+      dryRun: boolean;
+      plans: Array<{ name: string; tag: string; push: boolean; dockerfile: string }>;
+    };
+    expect(parsed.dryRun).toBe(true);
+    expect(parsed.plans).toHaveLength(1);
+    expect(parsed.plans[0]!.name).toBe("linux-standard");
+    expect(parsed.plans[0]!.tag).toContain("acme.azurecr.io/specfoundry-runner-linux-standard:");
+    expect(parsed.plans[0]!.push).toBe(true);
+    expect(parsed.plans[0]!.dockerfile).toContain("FROM node:22-bookworm");
+
+    const docRes = await captureCli([
+      "doctor",
+      SAMPLE_FACTORY,
+      "--runtime",
+      resolve(SAMPLE_FACTORY, "../runtime.local.yaml"),
+    ]);
+    expect(docRes.code).toBe(0);
+    expect(docRes.stdout).toContain("runtime-profile: state=sqlite, artifacts=local-fs, secrets=env, sandbox=docker");
+  });
+
   test("doctor reports runtime and factory checks", async () => {
     const res = await captureCli(["doctor", SAMPLE_FACTORY]);
     expect(res.code).toBe(0);
