@@ -50,6 +50,7 @@ bun run apps/cli/src/index.ts doctor examples/sample-factory --runtime examples/
 ## Architecture & Master Plan
 
 - **[Master Architecture & v1 Design Document (`docs/DESIGN.md`)](./docs/DESIGN.md)** — UX journeys, C4 diagrams, Open Factory Spec `v0.2.0` compliance matrix, the 6 pluggable provider interfaces, explicit DB Blueprint FSM, caching strategy, Azure Container Apps reference profile, Rust `runnerd` extraction seam, and Slice 1–6 build plan.
+- **[Cloud Agent Runs Architecture & API Spec (`docs/CLOUD_AGENT_RUNS.md`)](./docs/CLOUD_AGENT_RUNS.md)** — Design for incorporating first-class standalone & factory Cloud Agent Runs (async worker pool, repo hydration, workspace snapshot follow-ups, cancel/interrupt, PR delivery, and Runs Web UI — Slices 7–10).
 - **[Verification Skill (`.cursor/skills/verify/SKILL.md`)](./.cursor/skills/verify/SKILL.md)** — Living verification checklist updated with each slice.
 
 ## Current Workspace Packages
