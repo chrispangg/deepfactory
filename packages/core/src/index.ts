@@ -98,6 +98,22 @@ export {
   type StartTaskRequest,
 } from "./orchestrator.ts";
 export {
+  CustomCliHarnessAdapter,
+  GeminiCliHarnessAdapter,
+  OpenCodeHarnessAdapter,
+  type CustomHarnessConfig,
+  type GeminiCliAdapterOptions,
+  type OpenCodeAdapterOptions,
+} from "./custom-harnesses.ts";
+export {
+  buildHookStagedFiles,
+  HookStagingError,
+  resolveDefaultHarnessRuntimeDir,
+  SUPPORTED_HOOK_FORMATS,
+  type HookPolicySummary,
+  type HookStagingErrorCode,
+} from "./hooks-staging.ts";
+export {
   loadRuntimeProfile,
   parseRuntimeYaml,
   type LoadRuntimeOptions,

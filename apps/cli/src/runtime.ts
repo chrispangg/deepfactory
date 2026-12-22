@@ -18,13 +18,16 @@ import {
 } from "@specfoundry/adapter-store-drizzle";
 import {
   AnthropicMessagesClient,
+  CustomCliHarnessAdapter,
   DeterministicBlueprintEvaluator,
+  GeminiCliHarnessAdapter,
   GitHubCodeForgeAdapter,
   HeuristicScorerJudge,
   LlmBlueprintEvaluator,
   LlmScorerJudge,
   loadRuntimeProfile,
   OpenAIChatClient,
+  OpenCodeHarnessAdapter,
   ScorerEngine,
   type BlueprintEvaluator,
   type ControlPlaneRuntimeInfo,
@@ -101,9 +104,11 @@ export function createHarnessesFromConfig(
 ): Record<string, HarnessAdapter> {
   const claudeCfg = profile?.harnesses?.adapters?.["claude-code"];
   const codexCfg = profile?.harnesses?.adapters?.codex;
+  const openCodeCfg = profile?.harnesses?.adapters?.opencode;
+  const geminiCfg = profile?.harnesses?.adapters?.["gemini-cli"];
   const mockCfg = profile?.harnesses?.adapters?.mock;
 
-  return {
+  const harnesses: Record<string, HarnessAdapter> = {
     "claude-code": new ClaudeCodeHarnessAdapter({
       ...(claudeCfg?.binary ? { binary: claudeCfg.binary } : {}),
       ...(claudeCfg?.runtimeDir ? { runtimeDir: claudeCfg.runtimeDir } : {}),
@@ -112,10 +117,24 @@ export function createHarnessesFromConfig(
       ...(codexCfg?.binary ? { binary: codexCfg.binary } : {}),
       ...(codexCfg?.runtimeDir ? { runtimeDir: codexCfg.runtimeDir } : {}),
     }),
+    opencode: new OpenCodeHarnessAdapter({
+      ...(openCodeCfg?.binary ? { binary: openCodeCfg.binary } : {}),
+      ...(openCodeCfg?.runtimeDir ? { runtimeDir: openCodeCfg.runtimeDir } : {}),
+    }),
+    "gemini-cli": new GeminiCliHarnessAdapter({
+      ...(geminiCfg?.binary ? { binary: geminiCfg.binary } : {}),
+      ...(geminiCfg?.runtimeDir ? { runtimeDir: geminiCfg.runtimeDir } : {}),
+    }),
     mock: new MockHarnessAdapter({
       ...(mockCfg?.runtimeDir ? { runtimeDir: mockCfg.runtimeDir } : {}),
     }),
   };
+
+  for (const customCfg of profile?.harnesses?.custom ?? []) {
+    harnesses[customCfg.type] = new CustomCliHarnessAdapter(customCfg);
+  }
+
+  return harnesses;
 }
 
 export function resolveEffectiveRuntimeProfile(
