@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { parse } from "yaml";
+import type { ControlPlaneAuthConfig, RunBudgetConfig } from "./auth-guardrails.ts";
 
 export type RuntimeStateConfig =
   | { provider: "sqlite"; path?: string }
@@ -74,6 +75,8 @@ export interface RuntimeProfileConfig {
   worker?: RuntimeWorkerConfig;
   llm?: RuntimeLlmConfig;
   notifiers?: RuntimeNotifierConfig[];
+  auth?: ControlPlaneAuthConfig;
+  budgets?: RunBudgetConfig;
   server?: {
     host?: string;
     port?: number;
@@ -171,6 +174,27 @@ function normalizeInterpolatedProfile(raw: Record<string, unknown>): RuntimeProf
     if (ttl !== undefined) profile.worker.leaseTtlSec = ttl;
     const poll = coerceNumber((profile.worker as { pollIntervalMs?: unknown }).pollIntervalMs);
     if (poll !== undefined) profile.worker.pollIntervalMs = poll;
+  }
+
+  if (profile.auth && typeof profile.auth === "object") {
+    const enabled = coerceBoolean((profile.auth as { enabled?: unknown }).enabled);
+    if (enabled !== undefined) profile.auth.enabled = enabled;
+    const ttl = coerceNumber((profile.auth as { sessionTtlSec?: unknown }).sessionTtlSec);
+    if (ttl !== undefined) profile.auth.sessionTtlSec = ttl;
+    const secureCookie = coerceBoolean((profile.auth as { secureCookie?: unknown }).secureCookie);
+    if (secureCookie !== undefined) profile.auth.secureCookie = secureCookie;
+    if (Array.isArray(profile.auth.apiKeys)) {
+      profile.auth.apiKeys = profile.auth.apiKeys.filter(
+        (entry) => typeof entry?.key === "string" && entry.key.trim().length > 0,
+      );
+    }
+  }
+
+  if (profile.budgets && typeof profile.budgets === "object") {
+    const maxCost = coerceNumber((profile.budgets as { maxRunCostUsd?: unknown }).maxRunCostUsd);
+    if (maxCost !== undefined) profile.budgets.maxRunCostUsd = maxCost;
+    const maxTokens = coerceNumber((profile.budgets as { maxRunTokens?: unknown }).maxRunTokens);
+    if (maxTokens !== undefined) profile.budgets.maxRunTokens = maxTokens;
   }
 
   return profile;

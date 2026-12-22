@@ -15,6 +15,18 @@ import type {
   TaskRecord,
 } from "@specfoundry/protocol";
 import type { CompiledFactory, ResolvedBlueprintStage } from "@specfoundry/spec";
+import {
+  authenticateCredentials,
+  authenticateRequest,
+  buildClearSessionCookieHeader,
+  buildSetSessionCookieHeader,
+  createSessionCookieValue,
+  resolveControlPlaneAuthConfig,
+  verifyApiKey,
+  type AuthenticatedPrincipal,
+  type ControlPlaneAuthConfig,
+  type RunBudgetConfig,
+} from "./auth-guardrails.ts";
 import { AutomationDispatcher } from "./automation-dispatcher.ts";
 import { summarizeBenchmarkTrials, type BenchmarkEngine } from "./benchmark-engine.ts";
 import type { CloudAgentRunEngine, RunWorkerPool } from "./cloud-agent-runner.ts";
@@ -236,6 +248,8 @@ export interface ControlPlaneDeps {
   enableCron?: boolean;
   /** Active pluggable provider summary exposed on /api/health. */
   runtimeInfo?: ControlPlaneRuntimeInfo;
+  /** Optional Control Plane authentication & RBAC config (falls back to SPECFOUNDRY_API_KEYS). */
+  auth?: ControlPlaneAuthConfig;
 }
 
 const STATE_CHANGING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
@@ -306,6 +320,7 @@ export interface TaskListItem {
 export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request) => Promise<Response> {
   const eventBus = deps.eventBus ?? new ControlPlaneEventBus();
   const blueprintGraph = buildBlueprintGraph(deps.factory);
+  const authConfig = resolveControlPlaneAuthConfig(deps.auth);
 
   const broadcastOutcome = (outcome: {
     task: TaskRecord;
@@ -482,6 +497,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         ok: true,
         factoryName: deps.factory.name,
         schemaVersion: deps.factory.schemaVersion,
+        authEnabled: authConfig.enabled,
         counts: {
           workers: Object.keys(deps.factory.workers).length,
           runners: Object.keys(deps.factory.runners).length,
@@ -492,6 +508,112 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         },
         ...(deps.runtimeInfo ? { runtime: deps.runtimeInfo } : {}),
       });
+    }
+
+    // === Auth Endpoints (/api/auth/me, /api/auth/login, /api/auth/logout) ===
+    if (pathname === "/api/auth/me" && req.method === "GET") {
+      if (!authConfig.enabled) {
+        return jsonResponse({
+          authenticated: false,
+          user: null,
+          role: null,
+          authEnabled: false,
+        });
+      }
+      const current = authenticateCredentials(req, authConfig);
+      if (!current) {
+        return jsonResponse({
+          authenticated: false,
+          user: null,
+          role: null,
+          authEnabled: true,
+        });
+      }
+      return jsonResponse({
+        authenticated: true,
+        user: current.user,
+        role: current.role,
+        authEnabled: true,
+      });
+    }
+
+    if (pathname === "/api/auth/login" && req.method === "POST") {
+      let body: { apiKey?: string; key?: string; token?: string };
+      try {
+        body = (await req.json()) as typeof body;
+      } catch {
+        return jsonResponse({ error: "Invalid JSON body." }, 400);
+      }
+
+      if (!authConfig.enabled) {
+        return jsonResponse({
+          authenticated: false,
+          user: null,
+          role: null,
+          authEnabled: false,
+        });
+      }
+
+      const candidate = (body.apiKey ?? body.key ?? body.token ?? "").trim();
+      const matched = verifyApiKey(candidate, authConfig);
+      if (!matched) {
+        return jsonResponse({ error: "Invalid API key." }, 401);
+      }
+
+      const cookieValue = createSessionCookieValue(
+        { user: matched.user, role: matched.role },
+        authConfig.sessionSecret,
+        authConfig.sessionTtlSec,
+      );
+      const isHttps =
+        url.protocol === "https:" || req.headers.get("x-forwarded-proto") === "https";
+      const setCookie = buildSetSessionCookieHeader(cookieValue, {
+        maxAgeSec: authConfig.sessionTtlSec,
+        secure: authConfig.secureCookie ?? isHttps,
+      });
+
+      return new Response(
+        JSON.stringify({
+          authenticated: true,
+          user: matched.user,
+          role: matched.role,
+          authEnabled: true,
+        }),
+        {
+          status: 200,
+          headers: {
+            "content-type": "application/json; charset=utf-8",
+            "cache-control": "no-store",
+            "set-cookie": setCookie,
+          },
+        },
+      );
+    }
+
+    if (pathname === "/api/auth/logout" && req.method === "POST") {
+      const isHttps =
+        url.protocol === "https:" || req.headers.get("x-forwarded-proto") === "https";
+      const clearCookie = buildClearSessionCookieHeader({
+        secure: authConfig.secureCookie ?? isHttps,
+      });
+      return new Response(JSON.stringify({ ok: true, authenticated: false }), {
+        status: 200,
+        headers: {
+          "content-type": "application/json; charset=utf-8",
+          "cache-control": "no-store",
+          "set-cookie": clearCookie,
+        },
+      });
+    }
+
+    // === Control Plane Authentication & RBAC Middleware for /api/* & /api/v1/* ===
+    let principal: AuthenticatedPrincipal | null = null;
+    if (pathname.startsWith("/api/")) {
+      const authResult = authenticateRequest(req, authConfig);
+      if (!authResult.ok) {
+        return jsonResponse({ error: authResult.error }, authResult.status);
+      }
+      principal = authResult.principal;
     }
 
     if (pathname === "/api/factory" && req.method === "GET") {
@@ -693,7 +815,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         const answeredGate = await deps.orchestrator.respondToGate(gateId, {
           answer,
           ...(body.note?.trim() ? { note: body.note.trim() } : {}),
-          answeredBy: body.answeredBy?.trim() || "web-reviewer",
+          answeredBy: body.answeredBy?.trim() || principal?.user || "web-reviewer",
         });
 
         eventBus.publish({
@@ -812,6 +934,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         externalRef?: string;
         parentRunId?: string;
         author?: string;
+        budget?: RunBudgetConfig;
       };
       try {
         body = (await req.json()) as typeof body;
@@ -838,7 +961,8 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             triggerSource: body.triggerSource ?? "api",
             externalRef: body.externalRef,
             parentRunId: body.parentRunId,
-            author: body.author,
+            author: body.author?.trim() || principal?.user,
+            ...(body.budget ? { budget: body.budget } : {}),
           },
           { deferWake: sync },
         );
@@ -1011,7 +1135,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       try {
         const result = await deps.runEngine.submitFollowUp(
           runId,
-          { content: body.content, author: body.author },
+          { content: body.content, author: body.author?.trim() || principal?.user },
           { deferWake: sync },
         );
         if (sync) {

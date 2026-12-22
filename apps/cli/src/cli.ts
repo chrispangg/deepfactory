@@ -69,6 +69,7 @@ const VALUE_FLAGS = new Set([
   "runner",
   "title",
   "server",
+  "token",
   "status",
   "limit",
   "scorer",
@@ -355,6 +356,13 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       (typeof flags.server === "string" ? flags.server : process.env.SPECFOUNDRY_SERVER_URL)
         ?.trim()
         .replace(/\/+$/, "");
+    const serverToken =
+      (typeof flags.token === "string" ? flags.token : process.env.SPECFOUNDRY_API_TOKEN)?.trim() ||
+      undefined;
+    const serverHeaders = (json = false): Record<string, string> => ({
+      ...(json ? { "content-type": "application/json" } : {}),
+      ...(serverToken ? { authorization: `Bearer ${serverToken}` } : {}),
+    });
 
     const parseRepoFlag = (raw: string): RunRepoSpec => {
       const baseBranch = typeof flags.branch === "string" ? flags.branch : undefined;
@@ -419,7 +427,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
           const syncQuery = flags.detach ? "" : "?sync=true";
           const res = await fetch(`${serverUrl}/api/v1/runs${syncQuery}`, {
             method: "POST",
-            headers: { "content-type": "application/json" },
+            headers: serverHeaders(true),
             body: JSON.stringify(payload),
           });
           const data = (await res.json()) as { run?: { id: string; status: string; title?: string; gitOutcome?: { prUrl?: string } }; error?: string };
@@ -515,7 +523,9 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       if (serverUrl) {
         const qs = new URLSearchParams({ standalone: "true", limit: String(limit) });
         if (statusFilter?.length) qs.set("status", statusFilter.join(","));
-        const res = await fetch(`${serverUrl}/api/v1/runs?${qs.toString()}`);
+        const res = await fetch(`${serverUrl}/api/v1/runs?${qs.toString()}`, {
+          headers: serverHeaders(false),
+        });
         const data = (await res.json()) as { runs?: Array<{ id: string; status: string; harnessType: string; title?: string; createdAt?: string }>; error?: string };
         if (!res.ok) {
           io.stderr(`${data.error ?? `HTTP ${res.status}`}\n`);
@@ -574,7 +584,9 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
         return 1;
       }
       if (serverUrl) {
-        const res = await fetch(`${serverUrl}/api/v1/runs/${encodeURIComponent(runId)}/events`);
+        const res = await fetch(`${serverUrl}/api/v1/runs/${encodeURIComponent(runId)}/events`, {
+          headers: serverHeaders(false),
+        });
         const data = (await res.json()) as { events?: Array<{ seq: number; event: NormalizedEvent }>; error?: string };
         if (!res.ok) {
           io.stderr(`${data.error ?? `HTTP ${res.status}`}\n`);
@@ -630,7 +642,9 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
         return 1;
       }
       if (serverUrl) {
-        const res = await fetch(`${serverUrl}/api/v1/runs/${encodeURIComponent(runId)}/diff`);
+        const res = await fetch(`${serverUrl}/api/v1/runs/${encodeURIComponent(runId)}/diff`, {
+          headers: serverHeaders(false),
+        });
         const data = (await res.json()) as { unifiedDiff?: string; untrackedFiles?: string[]; error?: string };
         if (!res.ok) {
           io.stderr(`${data.error ?? `HTTP ${res.status}`}\n`);
@@ -700,7 +714,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
         const syncQuery = flags.detach ? "" : "?sync=true";
         const res = await fetch(`${serverUrl}/api/v1/runs/${encodeURIComponent(runId)}/followups${syncQuery}`, {
           method: "POST",
-          headers: { "content-type": "application/json" },
+          headers: serverHeaders(true),
           body: JSON.stringify({ content, author: typeof flags.by === "string" ? flags.by : undefined }),
         });
         const data = (await res.json()) as { run?: { id: string; status: string }; error?: string };
@@ -778,6 +792,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       if (serverUrl) {
         const res = await fetch(`${serverUrl}/api/v1/runs/${encodeURIComponent(runId)}/cancel`, {
           method: "POST",
+          headers: serverHeaders(false),
         });
         const data = (await res.json()) as { run?: { id: string; status: string }; error?: string };
         if (!res.ok) {
@@ -833,7 +848,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       if (serverUrl) {
         const res = await fetch(`${serverUrl}/api/v1/runs/${encodeURIComponent(runId)}/score`, {
           method: "POST",
-          headers: { "content-type": "application/json" },
+          headers: serverHeaders(true),
           body: JSON.stringify(scorerSlug ? { scorerSlug } : {}),
         });
         const data = (await res.json()) as {
@@ -916,7 +931,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
           `${serverUrl}/api/v1/runs/${encodeURIComponent(parentRunId)}/children${syncQuery}`,
           {
             method: "POST",
-            headers: { "content-type": "application/json" },
+            headers: serverHeaders(true),
             body: JSON.stringify(payload),
           },
         );
@@ -981,6 +996,50 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       }
       const toRunId = typeof flags.to === "string" ? flags.to : undefined;
       const bodyText = toRunId ? positional[2] : undefined;
+
+      if (serverUrl) {
+        if (toRunId) {
+          if (!bodyText) {
+            io.stderr("Provide a message body when using --to <target-run-id>.\n");
+            return 1;
+          }
+          const res = await fetch(
+            `${serverUrl}/api/v1/runs/${encodeURIComponent(runId)}/mailbox`,
+            {
+              method: "POST",
+              headers: serverHeaders(true),
+              body: JSON.stringify({ toRunId, body: bodyText, kind: "message" }),
+            },
+          );
+          const data = (await res.json()) as { message?: { id: string }; error?: string };
+          if (!res.ok) {
+            io.stderr(`${data.error ?? `HTTP ${res.status}`}\n`);
+            return 1;
+          }
+          if (flags.json) io.stdout(JSON.stringify(data, null, 2) + "\n");
+          else io.stdout(`Sent mailbox message ${data.message?.id ?? ""}: ${runId} -> ${toRunId}\n`);
+          return 0;
+        }
+        const res = await fetch(`${serverUrl}/api/v1/runs/${encodeURIComponent(runId)}/mailbox`, {
+          headers: serverHeaders(false),
+        });
+        const data = (await res.json()) as {
+          messages?: Array<{ kind: string; fromRunId: string; toRunId: string; body: string }>;
+          error?: string;
+        };
+        if (!res.ok) {
+          io.stderr(`${data.error ?? `HTTP ${res.status}`}\n`);
+          return 1;
+        }
+        if (flags.json) io.stdout(JSON.stringify(data, null, 2) + "\n");
+        else if (!data.messages?.length) io.stdout("No mailbox messages.\n");
+        else {
+          for (const m of data.messages) {
+            io.stdout(`[${m.kind}] ${m.fromRunId} -> ${m.toRunId}: ${m.body}\n`);
+          }
+        }
+        return 0;
+      }
 
       const factoryDir = resolve(
         typeof flags.dir === "string" ? flags.dir : (positional[toRunId ? 3 : 2] ?? "."),
@@ -1767,6 +1826,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       codeForges: rt.codeForges,
       forceHarnessType: rt.forceHarnessType,
       leaseTtlMs: rt.workerConfig.leaseTtlMs,
+      budgets: rt.profile.budgets,
       onRunEvent: (runId, event, meta) => {
         eventBus.publish({
           type: "event",
@@ -1829,6 +1889,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       enableWorker,
       mcpTokenSecret: rt.profile.server?.mcpTokenSecret ?? process.env.SPECFOUNDRY_MCP_SECRET,
       mcpControlPlaneUrl: rt.profile.server?.internalUrl ?? process.env.SPECFOUNDRY_INTERNAL_URL,
+      auth: rt.profile.auth,
       secretProvider: rt.secretProvider,
       eventBus,
       staticDir,
