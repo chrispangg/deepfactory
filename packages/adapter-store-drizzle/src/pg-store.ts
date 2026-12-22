@@ -4,7 +4,12 @@ import type {
   FactorySnapshotRecord,
   GateRecord,
   NormalizedEvent,
+  RunGitOutcome,
+  RunListFilter,
+  RunMessageRecord,
   RunRecord,
+  RunRepoSpec,
+  RunStatus,
   ScopeFrame,
   ScoreRecord,
   StateStore,
@@ -62,19 +67,52 @@ function mapTaskRow(row: Record<string, unknown>): TaskRecord {
 function mapRunRow(row: Record<string, unknown>): RunRecord {
   return {
     id: String(row.id),
-    taskId: String(row.task_id),
+    ...(row.task_id ? { taskId: String(row.task_id) } : {}),
     ...(row.parent_run_id ? { parentRunId: String(row.parent_run_id) } : {}),
-    scopePath: parseJson<string[]>(row.scope_path),
+    scopePath: row.scope_path != null ? parseJson<string[]>(row.scope_path) : [],
     ...(row.stage_name ? { stageName: String(row.stage_name) } : {}),
+    ...(row.title ? { title: String(row.title) } : {}),
+    ...(row.trigger_source ? { triggerSource: String(row.trigger_source) } : {}),
+    ...(row.external_ref ? { externalRef: String(row.external_ref) } : {}),
+    ...(row.factory_name ? { factoryName: String(row.factory_name) } : {}),
     workerName: String(row.worker_name),
     harnessType: String(row.harness_type),
+    ...(row.model ? { model: String(row.model) } : {}),
+    ...(row.reasoning_level ? { reasoningLevel: String(row.reasoning_level) } : {}),
+    ...(row.runner_name ? { runnerName: String(row.runner_name) } : {}),
     ...(row.harness_session_id ? { harnessSessionId: String(row.harness_session_id) } : {}),
     ...(row.sandbox_target ? { sandboxTarget: String(row.sandbox_target) } : {}),
-    status: String(row.status) as RunRecord["status"],
+    ...(row.repo_spec != null ? { repoSpec: parseJson<RunRepoSpec>(row.repo_spec) } : {}),
+    ...(row.workspace_snapshot_key ? { workspaceSnapshotKey: String(row.workspace_snapshot_key) } : {}),
+    ...(row.git_outcome != null ? { gitOutcome: parseJson<RunGitOutcome>(row.git_outcome) } : {}),
+    status: String(row.status) as RunStatus,
     ...(row.inputs != null ? { inputs: parseJson<Record<string, unknown>>(row.inputs) } : {}),
     ...(row.outputs != null ? { outputs: parseJson<Record<string, unknown>>(row.outputs) } : {}),
     ...(row.usage != null ? { usage: parseJson<UsageMetrics>(row.usage) } : {}),
+    ...(row.lease_owner ? { leaseOwner: String(row.lease_owner) } : {}),
+    ...(row.lease_expires_at ? { leaseExpiresAt: asIso(row.lease_expires_at) } : {}),
+    ...(row.cancel_requested_at ? { cancelRequestedAt: asIso(row.cancel_requested_at) } : {}),
+    ...(row.error_code ? { errorCode: String(row.error_code) } : {}),
+    ...(row.error_message ? { errorMessage: String(row.error_message) } : {}),
+    ...(row.created_at ? { createdAt: asIso(row.created_at) } : {}),
     startedAt: asIso(row.started_at),
+    ...(row.finished_at ? { finishedAt: asIso(row.finished_at) } : {}),
+    ...(row.updated_at ? { updatedAt: asIso(row.updated_at) } : {}),
+  };
+}
+
+function mapRunMessageRow(row: Record<string, unknown>): RunMessageRecord {
+  return {
+    id: String(row.id),
+    runId: String(row.run_id),
+    seq: Number(row.seq),
+    role: String(row.role) as RunMessageRecord["role"],
+    ...(row.author ? { author: String(row.author) } : {}),
+    content: String(row.content),
+    status: String(row.status) as RunMessageRecord["status"],
+    ...(row.snapshot_key ? { snapshotKey: String(row.snapshot_key) } : {}),
+    createdAt: asIso(row.created_at),
+    ...(row.started_at ? { startedAt: asIso(row.started_at) } : {}),
     ...(row.finished_at ? { finishedAt: asIso(row.finished_at) } : {}),
   };
 }
@@ -99,8 +137,8 @@ function mapGateRow(row: Record<string, unknown>): GateRecord {
 }
 
 /**
- * Multi-replica PostgreSQL StateStore supporting Azure Database for PostgreSQL Flexible Server.
- * Uses `FOR UPDATE SKIP LOCKED` for contention-free task leases and optional `NOTIFY` fan-out.
+ * Multi-replica PostgreSQL StateStore supporting self-hosted Postgres & Azure PostgreSQL Flexible Server.
+ * Uses `FOR UPDATE SKIP LOCKED` for contention-free task/run leases and optional `NOTIFY` fan-out.
  */
 export class PgStateStore implements StateStore {
   readonly id = "drizzle-postgres";
@@ -221,28 +259,93 @@ export class PgStateStore implements StateStore {
   }
 
   async createRun(run: RunRecord): Promise<void> {
+    const now = new Date().toISOString();
     await this.pg.query(
       `INSERT INTO runs
-       (id, task_id, parent_run_id, scope_path, stage_name, worker_name, harness_type, harness_session_id, sandbox_target, status, inputs, outputs, usage, started_at, finished_at)
-       VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7, $8, $9, $10, $11::jsonb, $12::jsonb, $13::jsonb, $14::timestamptz, $15::timestamptz)`,
+       (id, task_id, parent_run_id, scope_path, stage_name, title, trigger_source, external_ref, factory_name, worker_name, harness_type, model, reasoning_level, runner_name, harness_session_id, sandbox_target, repo_spec, workspace_snapshot_key, git_outcome, status, inputs, outputs, usage, lease_owner, lease_expires_at, cancel_requested_at, error_code, error_message, created_at, started_at, finished_at, updated_at)
+       VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17::jsonb, $18, $19::jsonb, $20, $21::jsonb, $22::jsonb, $23::jsonb, $24, $25::timestamptz, $26::timestamptz, $27, $28, $29::timestamptz, $30::timestamptz, $31::timestamptz, $32::timestamptz)`,
       [
         run.id,
-        run.taskId,
+        run.taskId ?? null,
         run.parentRunId ?? null,
-        JSON.stringify(run.scopePath),
+        JSON.stringify(run.scopePath ?? []),
         run.stageName ?? null,
+        run.title ?? null,
+        run.triggerSource ?? (run.taskId ? "blueprint" : "api"),
+        run.externalRef ?? null,
+        run.factoryName ?? null,
         run.workerName,
         run.harnessType,
+        run.model ?? null,
+        run.reasoningLevel ?? null,
+        run.runnerName ?? null,
         run.harnessSessionId ?? null,
         run.sandboxTarget ?? null,
+        run.repoSpec ? JSON.stringify(run.repoSpec) : null,
+        run.workspaceSnapshotKey ?? null,
+        run.gitOutcome ? JSON.stringify(run.gitOutcome) : null,
         run.status,
         run.inputs ? JSON.stringify(run.inputs) : null,
         run.outputs ? JSON.stringify(run.outputs) : null,
         run.usage ? JSON.stringify(run.usage) : null,
-        run.startedAt,
+        run.leaseOwner ?? null,
+        run.leaseExpiresAt ?? null,
+        run.cancelRequestedAt ?? null,
+        run.errorCode ?? null,
+        run.errorMessage ?? null,
+        run.createdAt ?? run.startedAt ?? now,
+        run.startedAt ?? now,
         run.finishedAt ?? null,
+        run.updatedAt ?? run.startedAt ?? now,
       ],
     );
+  }
+
+  async getRun(id: string): Promise<RunRecord | null> {
+    const res = await this.pg.query(`SELECT * FROM runs WHERE id = $1 LIMIT 1`, [id]);
+    return res.rows[0] ? mapRunRow(res.rows[0]) : null;
+  }
+
+  async listRuns(filter: RunListFilter = {}): Promise<RunRecord[]> {
+    const conds: string[] = [];
+    const params: unknown[] = [];
+    let idx = 1;
+
+    if (filter.status) {
+      if (Array.isArray(filter.status)) {
+        if (filter.status.length > 0) {
+          const placeholders = filter.status.map(() => `$${idx++}`).join(", ");
+          conds.push(`status IN (${placeholders})`);
+          params.push(...filter.status);
+        }
+      } else {
+        conds.push(`status = $${idx++}`);
+        params.push(filter.status);
+      }
+    }
+    if (filter.harnessType) {
+      conds.push(`harness_type = $${idx++}`);
+      params.push(filter.harnessType);
+    }
+    if (filter.standaloneOnly) {
+      conds.push(`task_id IS NULL`);
+    }
+    if (filter.parentRunId) {
+      conds.push(`parent_run_id = $${idx++}`);
+      params.push(filter.parentRunId);
+    }
+    if (filter.externalRef) {
+      conds.push(`external_ref = $${idx++}`);
+      params.push(filter.externalRef);
+    }
+
+    const whereClause = conds.length > 0 ? `WHERE ${conds.join(" AND ")}` : "";
+    params.push(filter.limit ?? 50);
+    const res = await this.pg.query(
+      `SELECT * FROM runs ${whereClause} ORDER BY updated_at DESC, started_at DESC LIMIT $${idx}`,
+      params,
+    );
+    return res.rows.map(mapRunRow);
   }
 
   async updateRun(id: string, patch: Partial<RunRecord>): Promise<void> {
@@ -250,6 +353,22 @@ export class PgStateStore implements StateStore {
     const params: unknown[] = [];
     let idx = 1;
 
+    if (patch.title !== undefined) {
+      sets.push(`title = $${idx++}`);
+      params.push(patch.title);
+    }
+    if (patch.model !== undefined) {
+      sets.push(`model = $${idx++}`);
+      params.push(patch.model);
+    }
+    if (patch.reasoningLevel !== undefined) {
+      sets.push(`reasoning_level = $${idx++}`);
+      params.push(patch.reasoningLevel);
+    }
+    if (patch.runnerName !== undefined) {
+      sets.push(`runner_name = $${idx++}`);
+      params.push(patch.runnerName);
+    }
     if (patch.harnessSessionId !== undefined) {
       sets.push(`harness_session_id = $${idx++}`);
       params.push(patch.harnessSessionId);
@@ -258,9 +377,25 @@ export class PgStateStore implements StateStore {
       sets.push(`sandbox_target = $${idx++}`);
       params.push(patch.sandboxTarget);
     }
+    if (patch.repoSpec !== undefined) {
+      sets.push(`repo_spec = $${idx++}::jsonb`);
+      params.push(JSON.stringify(patch.repoSpec));
+    }
+    if (patch.workspaceSnapshotKey !== undefined) {
+      sets.push(`workspace_snapshot_key = $${idx++}`);
+      params.push(patch.workspaceSnapshotKey);
+    }
+    if (patch.gitOutcome !== undefined) {
+      sets.push(`git_outcome = $${idx++}::jsonb`);
+      params.push(JSON.stringify(patch.gitOutcome));
+    }
     if (patch.status !== undefined) {
       sets.push(`status = $${idx++}`);
       params.push(patch.status);
+    }
+    if (patch.inputs !== undefined) {
+      sets.push(`inputs = $${idx++}::jsonb`);
+      params.push(JSON.stringify(patch.inputs));
     }
     if (patch.outputs !== undefined) {
       sets.push(`outputs = $${idx++}::jsonb`);
@@ -270,12 +405,32 @@ export class PgStateStore implements StateStore {
       sets.push(`usage = $${idx++}::jsonb`);
       params.push(JSON.stringify(patch.usage));
     }
+    if (patch.errorCode !== undefined) {
+      sets.push(`error_code = $${idx++}`);
+      params.push(patch.errorCode);
+    }
+    if (patch.errorMessage !== undefined) {
+      sets.push(`error_message = $${idx++}`);
+      params.push(patch.errorMessage);
+    }
+    if (patch.cancelRequestedAt !== undefined) {
+      sets.push(`cancel_requested_at = $${idx++}::timestamptz`);
+      params.push(patch.cancelRequestedAt);
+    }
+    if (patch.startedAt !== undefined) {
+      sets.push(`started_at = $${idx++}::timestamptz`);
+      params.push(patch.startedAt);
+    }
     if (patch.finishedAt !== undefined) {
       sets.push(`finished_at = $${idx++}::timestamptz`);
       params.push(patch.finishedAt);
     }
-    if (sets.length === 0) return;
+    if (patch.status && patch.status !== "running" && patch.status !== "cancelling") {
+      sets.push(`lease_owner = NULL, lease_expires_at = NULL`);
+    }
 
+    sets.push(`updated_at = $${idx++}::timestamptz`);
+    params.push(patch.updatedAt ?? new Date().toISOString());
     params.push(id);
     await this.pg.query(`UPDATE runs SET ${sets.join(", ")} WHERE id = $${idx}`, params);
   }
@@ -286,6 +441,127 @@ export class PgStateStore implements StateStore {
       [taskId],
     );
     return res.rows.map(mapRunRow);
+  }
+
+  async claimNextRunnableRun(leaseOwner: string, leaseTtlMs: number): Promise<RunRecord | null> {
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const expiresIso = new Date(now.getTime() + leaseTtlMs).toISOString();
+
+    const res = await this.pg.query(
+      `UPDATE runs
+       SET status = 'running', lease_owner = $1, lease_expires_at = $2::timestamptz, updated_at = $3::timestamptz
+       WHERE id = (
+         SELECT id FROM runs
+         WHERE task_id IS NULL
+           AND status = 'queued'
+           AND cancel_requested_at IS NULL
+           AND (lease_expires_at IS NULL OR lease_expires_at <= $3::timestamptz)
+         ORDER BY updated_at ASC
+         LIMIT 1
+         FOR UPDATE SKIP LOCKED
+       )
+       RETURNING *`,
+      [leaseOwner, expiresIso, nowIso],
+    );
+    return res.rows[0] ? mapRunRow(res.rows[0]) : null;
+  }
+
+  async renewRunLease(runId: string, leaseOwner: string, leaseTtlMs: number): Promise<boolean> {
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const expiresIso = new Date(now.getTime() + leaseTtlMs).toISOString();
+    const res = await this.pg.query(
+      `UPDATE runs
+       SET lease_expires_at = $1::timestamptz, updated_at = $2::timestamptz
+       WHERE id = $3 AND lease_owner = $4 AND status IN ('running', 'cancelling')
+       RETURNING id`,
+      [expiresIso, nowIso, runId, leaseOwner],
+    );
+    return res.rows.length > 0;
+  }
+
+  async requestRunCancel(runId: string, requestedAt: string): Promise<RunRecord | null> {
+    const res = await this.pg.query(
+      `UPDATE runs
+       SET
+         cancel_requested_at = COALESCE(cancel_requested_at, $1::timestamptz),
+         status = CASE
+           WHEN status = 'queued' THEN 'cancelled'
+           WHEN status = 'running' THEN 'cancelling'
+           ELSE status
+         END,
+         finished_at = CASE WHEN status = 'queued' THEN $1::timestamptz ELSE finished_at END,
+         lease_owner = CASE WHEN status = 'queued' THEN NULL ELSE lease_owner END,
+         lease_expires_at = CASE WHEN status = 'queued' THEN NULL ELSE lease_expires_at END,
+         updated_at = $1::timestamptz
+       WHERE id = $2
+       RETURNING *`,
+      [requestedAt, runId],
+    );
+    return res.rows[0] ? mapRunRow(res.rows[0]) : null;
+  }
+
+  async appendRunMessage(msg: Omit<RunMessageRecord, "id" | "seq">): Promise<RunMessageRecord> {
+    const id = `msg-${randomUUID().slice(0, 8)}`;
+    const res = await this.pg.query<{ seq: number }>(
+      `INSERT INTO run_messages (id, run_id, seq, role, author, content, status, snapshot_key, created_at, started_at, finished_at)
+       VALUES (
+         $1, $2,
+         COALESCE((SELECT MAX(seq) FROM run_messages WHERE run_id = $2), 0) + 1,
+         $3, $4, $5, $6, $7, $8::timestamptz, $9::timestamptz, $10::timestamptz
+       )
+       RETURNING seq`,
+      [
+        id,
+        msg.runId,
+        msg.role,
+        msg.author ?? null,
+        msg.content,
+        msg.status,
+        msg.snapshotKey ?? null,
+        msg.createdAt,
+        msg.startedAt ?? null,
+        msg.finishedAt ?? null,
+      ],
+    );
+    const seq = Number(res.rows[0]?.seq ?? 1);
+    return { id, seq, ...msg };
+  }
+
+  async listRunMessages(runId: string): Promise<RunMessageRecord[]> {
+    const res = await this.pg.query(
+      `SELECT * FROM run_messages WHERE run_id = $1 ORDER BY seq ASC`,
+      [runId],
+    );
+    return res.rows.map(mapRunMessageRow);
+  }
+
+  async updateRunMessage(id: string, patch: Partial<RunMessageRecord>): Promise<void> {
+    const sets: string[] = [];
+    const params: unknown[] = [];
+    let idx = 1;
+
+    if (patch.status !== undefined) {
+      sets.push(`status = $${idx++}`);
+      params.push(patch.status);
+    }
+    if (patch.snapshotKey !== undefined) {
+      sets.push(`snapshot_key = $${idx++}`);
+      params.push(patch.snapshotKey);
+    }
+    if (patch.startedAt !== undefined) {
+      sets.push(`started_at = $${idx++}::timestamptz`);
+      params.push(patch.startedAt);
+    }
+    if (patch.finishedAt !== undefined) {
+      sets.push(`finished_at = $${idx++}::timestamptz`);
+      params.push(patch.finishedAt);
+    }
+    if (sets.length === 0) return;
+
+    params.push(id);
+    await this.pg.query(`UPDATE run_messages SET ${sets.join(", ")} WHERE id = $${idx}`, params);
   }
 
   async createGate(gate: GateRecord): Promise<void> {
@@ -357,17 +633,17 @@ export class PgStateStore implements StateStore {
 
   async appendEvent(event: Omit<EventRecord, "id" | "seq">): Promise<EventRecord> {
     const id = randomUUID();
+    const seqExpr = event.taskId
+      ? `COALESCE((SELECT MAX(seq) FROM events WHERE task_id = $2), 0) + 1`
+      : `COALESCE((SELECT MAX(seq) FROM events WHERE run_id = $3), 0) + 1`;
+
     const res = await this.pg.query<{ seq: number }>(
       `INSERT INTO events (id, task_id, run_id, stage_name, seq, kind, payload, ts)
-       VALUES (
-         $1, $2, $3, $4,
-         COALESCE((SELECT MAX(seq) FROM events WHERE task_id = $2), 0) + 1,
-         $5, $6::jsonb, $7::timestamptz
-       )
+       VALUES ($1, $2, $3, $4, ${seqExpr}, $5, $6::jsonb, $7::timestamptz)
        RETURNING seq`,
       [
         id,
-        event.taskId,
+        event.taskId ?? null,
         event.runId ?? null,
         event.stageName ?? null,
         event.event.kind,
@@ -381,22 +657,31 @@ export class PgStateStore implements StateStore {
     if (this.notifyChannel) {
       await this.pg.query(`SELECT pg_notify($1, $2)`, [
         this.notifyChannel,
-        JSON.stringify({ taskId: event.taskId, seq, kind: event.event.kind }),
+        JSON.stringify({
+          ...(event.taskId ? { taskId: event.taskId } : {}),
+          ...(event.runId ? { runId: event.runId } : {}),
+          seq,
+          kind: event.event.kind,
+        }),
       ]);
     }
     return record;
   }
 
   async listEvents(filter: {
-    taskId: string;
+    taskId?: string;
     runId?: string;
     stageName?: string;
     afterSeq?: number;
   }): Promise<EventRecord[]> {
-    const conds: string[] = ["task_id = $1"];
-    const params: unknown[] = [filter.taskId];
-    let idx = 2;
+    const conds: string[] = [];
+    const params: unknown[] = [];
+    let idx = 1;
 
+    if (filter.taskId) {
+      conds.push(`task_id = $${idx++}`);
+      params.push(filter.taskId);
+    }
     if (filter.runId) {
       conds.push(`run_id = $${idx++}`);
       params.push(filter.runId);
@@ -410,14 +695,15 @@ export class PgStateStore implements StateStore {
       params.push(filter.afterSeq);
     }
 
+    const whereClause = conds.length > 0 ? `WHERE ${conds.join(" AND ")}` : "";
     const res = await this.pg.query(
-      `SELECT * FROM events WHERE ${conds.join(" AND ")} ORDER BY seq ASC`,
+      `SELECT * FROM events ${whereClause} ORDER BY seq ASC`,
       params,
     );
 
     return res.rows.map((row) => ({
       id: String(row.id),
-      taskId: String(row.task_id),
+      ...(row.task_id ? { taskId: String(row.task_id) } : {}),
       ...(row.run_id ? { runId: String(row.run_id) } : {}),
       ...(row.stage_name ? { stageName: String(row.stage_name) } : {}),
       seq: Number(row.seq),

@@ -227,9 +227,101 @@ describe("packages/adapter-store-drizzle", () => {
     expect(executed.some((s) => s.includes("CREATE TABLE IF NOT EXISTS factory_snapshots"))).toBe(true);
     expect(executed.some((s) => s.includes("CREATE TABLE IF NOT EXISTS tasks"))).toBe(true);
     expect(executed.some((s) => s.includes("CREATE TABLE IF NOT EXISTS webhook_deliveries"))).toBe(true);
+    expect(executed.some((s) => s.includes("CREATE TABLE IF NOT EXISTS run_messages"))).toBe(true);
 
     const store = new PgStateStore(fakePg);
     await store.close();
     expect(closed).toBe(true);
+  });
+
+  test("SqliteStateStore supports standalone Cloud Agent Runs, run_messages, run leases, cancellation, and standalone events", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "specfoundry-sqlite-runs-"));
+    tempDirs.push(dir);
+    const store = new SqliteStateStore(join(dir, "state.db"));
+    try {
+      const now = new Date().toISOString();
+      await store.createRun({
+        id: "run-cloud-1",
+        scopePath: [],
+        title: "Refactor billing service",
+        triggerSource: "api",
+        workerName: "adhoc",
+        harnessType: "mock",
+        model: "claude-sonnet-4-5",
+        repoSpec: {
+          codeForge: "github",
+          owner: "acme",
+          name: "billing",
+          baseBranch: "main",
+          autoCreatePr: false,
+        },
+        status: "queued",
+        inputs: { prompt: "Refactor billing service" },
+        createdAt: now,
+        startedAt: now,
+        updatedAt: now,
+      });
+
+      const fetched = await store.getRun("run-cloud-1");
+      expect(fetched?.id).toBe("run-cloud-1");
+      expect(fetched?.taskId).toBeUndefined();
+      expect(fetched?.repoSpec?.owner).toBe("acme");
+
+      const listStandalone = await store.listRuns({ standaloneOnly: true, status: ["queued"] });
+      expect(listStandalone.map((r) => r.id)).toEqual(["run-cloud-1"]);
+
+      const msg1 = await store.appendRunMessage({
+        runId: "run-cloud-1",
+        role: "user",
+        author: "alice",
+        content: "Initial prompt",
+        status: "queued",
+        createdAt: now,
+      });
+      const msg2 = await store.appendRunMessage({
+        runId: "run-cloud-1",
+        role: "user",
+        content: "Follow-up prompt",
+        status: "queued",
+        createdAt: now,
+      });
+      expect(msg1.seq).toBe(1);
+      expect(msg2.seq).toBe(2);
+
+      // Lease claim succeeds once and blocks a second worker
+      const claimedA = await store.claimNextRunnableRun("worker-a", 30_000);
+      expect(claimedA?.id).toBe("run-cloud-1");
+      expect(claimedA?.status).toBe("running");
+      expect(await store.claimNextRunnableRun("worker-b", 30_000)).toBeNull();
+
+      expect(await store.renewRunLease("run-cloud-1", "worker-a", 30_000)).toBe(true);
+      expect(await store.renewRunLease("run-cloud-1", "worker-b", 30_000)).toBe(false);
+
+      // Cooperative cancel on a running run sets cancelRequestedAt
+      const cancelling = await store.requestRunCancel("run-cloud-1", now);
+      expect(cancelling?.cancelRequestedAt).toBeDefined();
+
+      // Standalone events without taskId sequence independently by runId
+      const ev1 = await store.appendEvent({
+        runId: "run-cloud-1",
+        event: { kind: "user_message", messageId: msg1.id, content: "Initial prompt" },
+        ts: now,
+      });
+      const ev2 = await store.appendEvent({
+        runId: "run-cloud-1",
+        event: { kind: "assistant_text", text: "Working on it" },
+        ts: now,
+      });
+      expect(ev1.seq).toBe(1);
+      expect(ev2.seq).toBe(2);
+      expect((await store.listEvents({ runId: "run-cloud-1", afterSeq: 1 })).map((e) => e.seq)).toEqual([2]);
+
+      await store.updateRunMessage(msg1.id, { status: "completed", snapshotKey: "snapshots/run-cloud-1/1.json" });
+      const msgs = await store.listRunMessages("run-cloud-1");
+      expect(msgs[0]?.status).toBe("completed");
+      expect(msgs[0]?.snapshotKey).toBe("snapshots/run-cloud-1/1.json");
+    } finally {
+      store.close();
+    }
   });
 });

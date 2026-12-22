@@ -54,8 +54,19 @@ export type NormalizedEvent =
       answeredBy?: string;
     }
   | {
+      kind: "user_message";
+      messageId: string;
+      content: string;
+      author?: string;
+    }
+  | {
+      kind: "run_status";
+      status: "queued" | "running" | "paused_on_gate" | "succeeded" | "failed" | "cancelling" | "cancelled";
+      reason?: string;
+    }
+  | {
       kind: "run_completed";
-      status: "succeeded" | "failed" | "paused_on_gate";
+      status: "succeeded" | "failed" | "paused_on_gate" | "cancelled";
       summary?: string;
       outputs?: Record<string, unknown>;
     }

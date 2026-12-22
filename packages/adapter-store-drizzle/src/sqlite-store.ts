@@ -2,14 +2,19 @@ import { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { and, asc, desc, eq, gt, max } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNull, max } from "drizzle-orm";
 import { drizzle, type BunSQLiteDatabase } from "drizzle-orm/bun-sqlite";
 import type {
   EventRecord,
   FactorySnapshotRecord,
   GateRecord,
   NormalizedEvent,
+  RunGitOutcome,
+  RunListFilter,
+  RunMessageRecord,
   RunRecord,
+  RunRepoSpec,
+  RunStatus,
   ScopeFrame,
   ScoreRecord,
   StateStore,
@@ -49,22 +54,56 @@ CREATE INDEX IF NOT EXISTS idx_tasks_status_updated ON tasks (status, updated_at
 
 CREATE TABLE IF NOT EXISTS runs (
   id TEXT PRIMARY KEY,
-  task_id TEXT NOT NULL REFERENCES tasks(id),
+  task_id TEXT REFERENCES tasks(id),
   parent_run_id TEXT,
   scope_path_json TEXT NOT NULL,
   stage_name TEXT,
+  title TEXT,
+  trigger_source TEXT NOT NULL DEFAULT 'blueprint',
+  external_ref TEXT,
+  factory_name TEXT,
   worker_name TEXT NOT NULL,
   harness_type TEXT NOT NULL,
+  model TEXT,
+  reasoning_level TEXT,
+  runner_name TEXT,
   harness_session_id TEXT,
   sandbox_target TEXT,
+  repo_spec_json TEXT,
+  workspace_snapshot_key TEXT,
+  git_outcome_json TEXT,
   status TEXT NOT NULL,
   inputs_json TEXT,
   outputs_json TEXT,
   usage_json TEXT,
+  lease_owner TEXT,
+  lease_expires_at TEXT,
+  cancel_requested_at TEXT,
+  error_code TEXT,
+  error_message TEXT,
+  created_at TEXT NOT NULL DEFAULT '',
   started_at TEXT NOT NULL,
-  finished_at TEXT
+  finished_at TEXT,
+  updated_at TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_runs_task ON runs (task_id);
+CREATE INDEX IF NOT EXISTS idx_runs_status_updated ON runs (status, updated_at);
+CREATE INDEX IF NOT EXISTS idx_runs_parent ON runs (parent_run_id);
+
+CREATE TABLE IF NOT EXISTS run_messages (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  seq INTEGER NOT NULL,
+  role TEXT NOT NULL,
+  author TEXT,
+  content TEXT NOT NULL,
+  status TEXT NOT NULL,
+  snapshot_key TEXT,
+  created_at TEXT NOT NULL,
+  started_at TEXT,
+  finished_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_run_messages_run_seq ON run_messages (run_id, seq);
 
 CREATE TABLE IF NOT EXISTS gates (
   id TEXT PRIMARY KEY,
@@ -87,7 +126,7 @@ CREATE INDEX IF NOT EXISTS idx_gates_task ON gates (task_id);
 
 CREATE TABLE IF NOT EXISTS events (
   id TEXT PRIMARY KEY,
-  task_id TEXT NOT NULL REFERENCES tasks(id),
+  task_id TEXT REFERENCES tasks(id),
   run_id TEXT,
   stage_name TEXT,
   seq INTEGER NOT NULL,
@@ -96,6 +135,7 @@ CREATE TABLE IF NOT EXISTS events (
   ts TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_events_task_seq ON events (task_id, seq);
+CREATE INDEX IF NOT EXISTS idx_events_run_seq ON events (run_id, seq);
 
 CREATE TABLE IF NOT EXISTS scores (
   id TEXT PRIMARY KEY,
@@ -120,6 +160,26 @@ CREATE TABLE IF NOT EXISTS webhook_deliveries (
 );
 `;
 
+const EXTRA_RUN_COLUMNS: Array<[string, string]> = [
+  ["title", "TEXT"],
+  ["trigger_source", "TEXT NOT NULL DEFAULT 'blueprint'"],
+  ["external_ref", "TEXT"],
+  ["factory_name", "TEXT"],
+  ["model", "TEXT"],
+  ["reasoning_level", "TEXT"],
+  ["runner_name", "TEXT"],
+  ["repo_spec_json", "TEXT"],
+  ["workspace_snapshot_key", "TEXT"],
+  ["git_outcome_json", "TEXT"],
+  ["lease_owner", "TEXT"],
+  ["lease_expires_at", "TEXT"],
+  ["cancel_requested_at", "TEXT"],
+  ["error_code", "TEXT"],
+  ["error_message", "TEXT"],
+  ["created_at", "TEXT NOT NULL DEFAULT ''"],
+  ["updated_at", "TEXT NOT NULL DEFAULT ''"],
+];
+
 function mapTaskRow(row: typeof schema.tasks.$inferSelect): TaskRecord {
   return {
     id: row.id,
@@ -139,19 +199,52 @@ function mapTaskRow(row: typeof schema.tasks.$inferSelect): TaskRecord {
 function mapRunRow(row: typeof schema.runs.$inferSelect): RunRecord {
   return {
     id: row.id,
-    taskId: row.taskId,
+    ...(row.taskId ? { taskId: row.taskId } : {}),
     ...(row.parentRunId ? { parentRunId: row.parentRunId } : {}),
     scopePath: JSON.parse(row.scopePathJson) as string[],
     ...(row.stageName ? { stageName: row.stageName } : {}),
+    ...(row.title ? { title: row.title } : {}),
+    ...(row.triggerSource ? { triggerSource: row.triggerSource } : {}),
+    ...(row.externalRef ? { externalRef: row.externalRef } : {}),
+    ...(row.factoryName ? { factoryName: row.factoryName } : {}),
     workerName: row.workerName,
     harnessType: row.harnessType,
+    ...(row.model ? { model: row.model } : {}),
+    ...(row.reasoningLevel ? { reasoningLevel: row.reasoningLevel } : {}),
+    ...(row.runnerName ? { runnerName: row.runnerName } : {}),
     ...(row.harnessSessionId ? { harnessSessionId: row.harnessSessionId } : {}),
     ...(row.sandboxTarget ? { sandboxTarget: row.sandboxTarget } : {}),
-    status: row.status as RunRecord["status"],
+    ...(row.repoSpecJson ? { repoSpec: JSON.parse(row.repoSpecJson) as RunRepoSpec } : {}),
+    ...(row.workspaceSnapshotKey ? { workspaceSnapshotKey: row.workspaceSnapshotKey } : {}),
+    ...(row.gitOutcomeJson ? { gitOutcome: JSON.parse(row.gitOutcomeJson) as RunGitOutcome } : {}),
+    status: row.status as RunStatus,
     ...(row.inputsJson ? { inputs: JSON.parse(row.inputsJson) as Record<string, unknown> } : {}),
     ...(row.outputsJson ? { outputs: JSON.parse(row.outputsJson) as Record<string, unknown> } : {}),
     ...(row.usageJson ? { usage: JSON.parse(row.usageJson) as UsageMetrics } : {}),
+    ...(row.leaseOwner ? { leaseOwner: row.leaseOwner } : {}),
+    ...(row.leaseExpiresAt ? { leaseExpiresAt: row.leaseExpiresAt } : {}),
+    ...(row.cancelRequestedAt ? { cancelRequestedAt: row.cancelRequestedAt } : {}),
+    ...(row.errorCode ? { errorCode: row.errorCode } : {}),
+    ...(row.errorMessage ? { errorMessage: row.errorMessage } : {}),
+    ...(row.createdAt ? { createdAt: row.createdAt } : {}),
     startedAt: row.startedAt,
+    ...(row.finishedAt ? { finishedAt: row.finishedAt } : {}),
+    ...(row.updatedAt ? { updatedAt: row.updatedAt } : {}),
+  };
+}
+
+function mapRunMessageRow(row: typeof schema.runMessages.$inferSelect): RunMessageRecord {
+  return {
+    id: row.id,
+    runId: row.runId,
+    seq: row.seq,
+    role: row.role as RunMessageRecord["role"],
+    ...(row.author ? { author: row.author } : {}),
+    content: row.content,
+    status: row.status as RunMessageRecord["status"],
+    ...(row.snapshotKey ? { snapshotKey: row.snapshotKey } : {}),
+    createdAt: row.createdAt,
+    ...(row.startedAt ? { startedAt: row.startedAt } : {}),
     ...(row.finishedAt ? { finishedAt: row.finishedAt } : {}),
   };
 }
@@ -186,7 +279,22 @@ export class SqliteStateStore implements StateStore {
     }
     this.sqlite = new Database(dbPath);
     this.sqlite.exec(SQLITE_DDL);
+    this.ensureLegacyColumns();
     this.db = drizzle(this.sqlite, { schema });
+  }
+
+  private ensureLegacyColumns(): void {
+    const existing = new Set(
+      this.sqlite
+        .query<{ name: string }, []>("PRAGMA table_info(runs)")
+        .all()
+        .map((c) => c.name),
+    );
+    for (const [col, def] of EXTRA_RUN_COLUMNS) {
+      if (!existing.has(col)) {
+        this.sqlite.exec(`ALTER TABLE runs ADD COLUMN ${col} ${def}`);
+      }
+    }
   }
 
   close(): void {
@@ -277,10 +385,7 @@ export class SqliteStateStore implements StateStore {
 
     const claimTx = this.sqlite.transaction((): TaskRecord | null => {
       const candidate = this.sqlite
-        .query<
-          { id: string },
-          [string]
-        >(
+        .query<{ id: string }, [string]>(
           `SELECT id FROM tasks
            WHERE status IN ('queued', 'running')
              AND (lease_expires_at IS NULL OR lease_expires_at < ?)
@@ -307,39 +412,108 @@ export class SqliteStateStore implements StateStore {
   }
 
   async createRun(run: RunRecord): Promise<void> {
+    const now = new Date().toISOString();
     this.db
       .insert(schema.runs)
       .values({
         id: run.id,
-        taskId: run.taskId,
+        taskId: run.taskId ?? null,
         parentRunId: run.parentRunId ?? null,
-        scopePathJson: JSON.stringify(run.scopePath),
+        scopePathJson: JSON.stringify(run.scopePath ?? []),
         stageName: run.stageName ?? null,
+        title: run.title ?? null,
+        triggerSource: run.triggerSource ?? (run.taskId ? "blueprint" : "api"),
+        externalRef: run.externalRef ?? null,
+        factoryName: run.factoryName ?? null,
         workerName: run.workerName,
         harnessType: run.harnessType,
+        model: run.model ?? null,
+        reasoningLevel: run.reasoningLevel ?? null,
+        runnerName: run.runnerName ?? null,
         harnessSessionId: run.harnessSessionId ?? null,
         sandboxTarget: run.sandboxTarget ?? null,
+        repoSpecJson: run.repoSpec ? JSON.stringify(run.repoSpec) : null,
+        workspaceSnapshotKey: run.workspaceSnapshotKey ?? null,
+        gitOutcomeJson: run.gitOutcome ? JSON.stringify(run.gitOutcome) : null,
         status: run.status,
         inputsJson: run.inputs ? JSON.stringify(run.inputs) : null,
         outputsJson: run.outputs ? JSON.stringify(run.outputs) : null,
         usageJson: run.usage ? JSON.stringify(run.usage) : null,
-        startedAt: run.startedAt,
+        leaseOwner: run.leaseOwner ?? null,
+        leaseExpiresAt: run.leaseExpiresAt ?? null,
+        cancelRequestedAt: run.cancelRequestedAt ?? null,
+        errorCode: run.errorCode ?? null,
+        errorMessage: run.errorMessage ?? null,
+        createdAt: run.createdAt ?? run.startedAt ?? now,
+        startedAt: run.startedAt ?? now,
         finishedAt: run.finishedAt ?? null,
+        updatedAt: run.updatedAt ?? run.startedAt ?? now,
       })
       .run();
   }
 
+  async getRun(id: string): Promise<RunRecord | null> {
+    const row = this.db.select().from(schema.runs).where(eq(schema.runs.id, id)).get();
+    return row ? mapRunRow(row) : null;
+  }
+
+  async listRuns(filter: RunListFilter = {}): Promise<RunRecord[]> {
+    const conditions = [];
+    if (filter.status) {
+      if (Array.isArray(filter.status)) {
+        if (filter.status.length > 0) conditions.push(inArray(schema.runs.status, filter.status));
+      } else {
+        conditions.push(eq(schema.runs.status, filter.status));
+      }
+    }
+    if (filter.harnessType) conditions.push(eq(schema.runs.harnessType, filter.harnessType));
+    if (filter.standaloneOnly) conditions.push(isNull(schema.runs.taskId));
+    if (filter.parentRunId) conditions.push(eq(schema.runs.parentRunId, filter.parentRunId));
+    if (filter.externalRef) conditions.push(eq(schema.runs.externalRef, filter.externalRef));
+
+    const query = this.db.select().from(schema.runs);
+    const filtered = conditions.length > 0 ? query.where(and(...conditions)) : query;
+    const rows = filtered
+      .orderBy(desc(schema.runs.updatedAt), desc(schema.runs.startedAt))
+      .limit(filter.limit ?? 50)
+      .all();
+    return rows.map(mapRunRow);
+  }
+
   async updateRun(id: string, patch: Partial<RunRecord>): Promise<void> {
-    const values: Partial<typeof schema.runs.$inferInsert> = {};
+    const values: Partial<typeof schema.runs.$inferInsert> = {
+      updatedAt: patch.updatedAt ?? new Date().toISOString(),
+    };
+    if (patch.title !== undefined) values.title = patch.title;
+    if (patch.model !== undefined) values.model = patch.model;
+    if (patch.reasoningLevel !== undefined) values.reasoningLevel = patch.reasoningLevel;
+    if (patch.runnerName !== undefined) values.runnerName = patch.runnerName;
     if (patch.harnessSessionId !== undefined) values.harnessSessionId = patch.harnessSessionId;
     if (patch.sandboxTarget !== undefined) values.sandboxTarget = patch.sandboxTarget;
+    if (patch.repoSpec !== undefined) values.repoSpecJson = JSON.stringify(patch.repoSpec);
+    if (patch.workspaceSnapshotKey !== undefined) values.workspaceSnapshotKey = patch.workspaceSnapshotKey;
+    if (patch.gitOutcome !== undefined) values.gitOutcomeJson = JSON.stringify(patch.gitOutcome);
     if (patch.status !== undefined) values.status = patch.status;
     if (patch.inputs !== undefined) values.inputsJson = JSON.stringify(patch.inputs);
     if (patch.outputs !== undefined) values.outputsJson = JSON.stringify(patch.outputs);
     if (patch.usage !== undefined) values.usageJson = JSON.stringify(patch.usage);
+    if (patch.leaseOwner !== undefined) values.leaseOwner = patch.leaseOwner;
+    if (patch.leaseExpiresAt !== undefined) values.leaseExpiresAt = patch.leaseExpiresAt;
+    if (patch.cancelRequestedAt !== undefined) values.cancelRequestedAt = patch.cancelRequestedAt;
+    if (patch.errorCode !== undefined) values.errorCode = patch.errorCode;
+    if (patch.errorMessage !== undefined) values.errorMessage = patch.errorMessage;
+    if (patch.startedAt !== undefined) values.startedAt = patch.startedAt;
     if (patch.finishedAt !== undefined) values.finishedAt = patch.finishedAt;
 
-    if (Object.keys(values).length === 0) return;
+    if (
+      patch.status &&
+      patch.status !== "running" &&
+      patch.status !== "cancelling"
+    ) {
+      values.leaseOwner = null;
+      values.leaseExpiresAt = null;
+    }
+
     this.db.update(schema.runs).set(values).where(eq(schema.runs.id, id)).run();
   }
 
@@ -351,6 +525,133 @@ export class SqliteStateStore implements StateStore {
       .orderBy(asc(schema.runs.startedAt))
       .all();
     return rows.map(mapRunRow);
+  }
+
+  async claimNextRunnableRun(leaseOwner: string, leaseTtlMs: number): Promise<RunRecord | null> {
+    const nowIso = new Date().toISOString();
+    const expiresIso = new Date(Date.now() + leaseTtlMs).toISOString();
+
+    const claimTx = this.sqlite.transaction((): RunRecord | null => {
+      const candidate = this.sqlite
+        .query<{ id: string }, [string]>(
+          `SELECT id FROM runs
+           WHERE task_id IS NULL
+             AND status = 'queued'
+             AND cancel_requested_at IS NULL
+             AND (lease_expires_at IS NULL OR lease_expires_at <= ?)
+           ORDER BY updated_at ASC
+           LIMIT 1`,
+        )
+        .get(nowIso);
+
+      if (!candidate) return null;
+
+      this.sqlite
+        .query(
+          `UPDATE runs
+           SET status = 'running', lease_owner = ?, lease_expires_at = ?, started_at = COALESCE(started_at, ?), updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(leaseOwner, expiresIso, nowIso, nowIso, candidate.id);
+
+      const row = this.db.select().from(schema.runs).where(eq(schema.runs.id, candidate.id)).get();
+      return row ? mapRunRow(row) : null;
+    });
+
+    return claimTx();
+  }
+
+  async renewRunLease(runId: string, leaseOwner: string, leaseTtlMs: number): Promise<boolean> {
+    const nowIso = new Date().toISOString();
+    const expiresIso = new Date(Date.now() + leaseTtlMs).toISOString();
+    const res = this.sqlite
+      .query(
+        `UPDATE runs
+         SET lease_expires_at = ?, updated_at = ?
+         WHERE id = ? AND lease_owner = ? AND status IN ('running', 'cancelling')`,
+      )
+      .run(expiresIso, nowIso, runId, leaseOwner);
+    return res.changes > 0;
+  }
+
+  async requestRunCancel(runId: string, requestedAt: string): Promise<RunRecord | null> {
+    const tx = this.sqlite.transaction((): RunRecord | null => {
+      const row = this.db.select().from(schema.runs).where(eq(schema.runs.id, runId)).get();
+      if (!row) return null;
+
+      if (row.status === "queued") {
+        this.sqlite
+          .query(
+            `UPDATE runs
+             SET status = 'cancelled', cancel_requested_at = ?, finished_at = ?, lease_owner = NULL, lease_expires_at = NULL, updated_at = ?
+             WHERE id = ?`,
+          )
+          .run(requestedAt, requestedAt, requestedAt, runId);
+      } else if (row.status === "running") {
+        this.sqlite
+          .query(
+            `UPDATE runs
+             SET status = 'cancelling', cancel_requested_at = ?, updated_at = ?
+             WHERE id = ?`,
+          )
+          .run(requestedAt, requestedAt, runId);
+      }
+
+      const updated = this.db.select().from(schema.runs).where(eq(schema.runs.id, runId)).get();
+      return updated ? mapRunRow(updated) : null;
+    });
+
+    return tx();
+  }
+
+  async appendRunMessage(msg: Omit<RunMessageRecord, "id" | "seq">): Promise<RunMessageRecord> {
+    const row = this.db
+      .select({ maxSeq: max(schema.runMessages.seq) })
+      .from(schema.runMessages)
+      .where(eq(schema.runMessages.runId, msg.runId))
+      .get();
+    const seq = (row?.maxSeq ?? 0) + 1;
+    const id = `msg-${randomUUID().slice(0, 8)}`;
+
+    this.db
+      .insert(schema.runMessages)
+      .values({
+        id,
+        runId: msg.runId,
+        seq,
+        role: msg.role,
+        author: msg.author ?? null,
+        content: msg.content,
+        status: msg.status,
+        snapshotKey: msg.snapshotKey ?? null,
+        createdAt: msg.createdAt,
+        startedAt: msg.startedAt ?? null,
+        finishedAt: msg.finishedAt ?? null,
+      })
+      .run();
+
+    return { id, seq, ...msg };
+  }
+
+  async listRunMessages(runId: string): Promise<RunMessageRecord[]> {
+    const rows = this.db
+      .select()
+      .from(schema.runMessages)
+      .where(eq(schema.runMessages.runId, runId))
+      .orderBy(asc(schema.runMessages.seq))
+      .all();
+    return rows.map(mapRunMessageRow);
+  }
+
+  async updateRunMessage(id: string, patch: Partial<RunMessageRecord>): Promise<void> {
+    const values: Partial<typeof schema.runMessages.$inferInsert> = {};
+    if (patch.status !== undefined) values.status = patch.status;
+    if (patch.snapshotKey !== undefined) values.snapshotKey = patch.snapshotKey;
+    if (patch.startedAt !== undefined) values.startedAt = patch.startedAt;
+    if (patch.finishedAt !== undefined) values.finishedAt = patch.finishedAt;
+    if (Object.keys(values).length === 0) return;
+
+    this.db.update(schema.runMessages).set(values).where(eq(schema.runMessages.id, id)).run();
   }
 
   async createGate(gate: GateRecord): Promise<void> {
@@ -423,19 +724,27 @@ export class SqliteStateStore implements StateStore {
   }
 
   async appendEvent(input: Omit<EventRecord, "id" | "seq">): Promise<EventRecord> {
-    const row = this.db
-      .select({ maxSeq: max(schema.events.seq) })
-      .from(schema.events)
-      .where(eq(schema.events.taskId, input.taskId))
-      .get();
-    const seq = (row?.maxSeq ?? 0) + 1;
+    const scopeCond = input.taskId
+      ? eq(schema.events.taskId, input.taskId)
+      : input.runId
+        ? eq(schema.events.runId, input.runId)
+        : undefined;
+
+    const seqRow = scopeCond
+      ? this.db
+          .select({ maxSeq: max(schema.events.seq) })
+          .from(schema.events)
+          .where(scopeCond)
+          .get()
+      : undefined;
+    const seq = (seqRow?.maxSeq ?? 0) + 1;
     const id = randomUUID();
 
     this.db
       .insert(schema.events)
       .values({
         id,
-        taskId: input.taskId,
+        taskId: input.taskId ?? null,
         runId: input.runId ?? null,
         stageName: input.stageName ?? null,
         seq,
@@ -453,26 +762,24 @@ export class SqliteStateStore implements StateStore {
   }
 
   async listEvents(filter: {
-    taskId: string;
+    taskId?: string;
     runId?: string;
     stageName?: string;
     afterSeq?: number;
   }): Promise<EventRecord[]> {
-    const conditions = [eq(schema.events.taskId, filter.taskId)];
+    const conditions = [];
+    if (filter.taskId) conditions.push(eq(schema.events.taskId, filter.taskId));
     if (filter.runId) conditions.push(eq(schema.events.runId, filter.runId));
     if (filter.stageName) conditions.push(eq(schema.events.stageName, filter.stageName));
     if (filter.afterSeq !== undefined) conditions.push(gt(schema.events.seq, filter.afterSeq));
 
-    const rows = this.db
-      .select()
-      .from(schema.events)
-      .where(and(...conditions))
-      .orderBy(asc(schema.events.seq))
-      .all();
+    const query = this.db.select().from(schema.events);
+    const filtered = conditions.length > 0 ? query.where(and(...conditions)) : query;
+    const rows = filtered.orderBy(asc(schema.events.seq)).all();
 
     return rows.map((row) => ({
       id: row.id,
-      taskId: row.taskId,
+      ...(row.taskId ? { taskId: row.taskId } : {}),
       ...(row.runId ? { runId: row.runId } : {}),
       ...(row.stageName ? { stageName: row.stageName } : {}),
       seq: row.seq,

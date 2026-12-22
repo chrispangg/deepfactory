@@ -21,7 +21,7 @@ export interface CommandResult {
 
 export interface ProcessExecutor {
   run(cmd: string[], opts?: { stdin?: Uint8Array | string; cwd?: string }): Promise<CommandResult>;
-  stream(cmd: string[]): AsyncIterable<ExecStreamChunk>;
+  stream(cmd: string[], opts?: { signal?: AbortSignal }): AsyncIterable<ExecStreamChunk>;
 }
 
 export class BunProcessExecutor implements ProcessExecutor {
@@ -43,8 +43,23 @@ export class BunProcessExecutor implements ProcessExecutor {
     return { exitCode, stdout, stderr };
   }
 
-  async *stream(cmd: string[]): AsyncIterable<ExecStreamChunk> {
+  async *stream(cmd: string[], opts: { signal?: AbortSignal } = {}): AsyncIterable<ExecStreamChunk> {
+    if (opts.signal?.aborted) {
+      yield { stream: "stderr", data: "Execution cancelled before start.\n" };
+      yield { stream: "exit", code: 130 };
+      return;
+    }
+
     const proc = Bun.spawn(cmd, { stdout: "pipe", stderr: "pipe" });
+    const onAbort = () => {
+      try {
+        proc.kill();
+      } catch {
+        // Process already exited
+      }
+    };
+    opts.signal?.addEventListener("abort", onAbort, { once: true });
+
     const queue: ExecStreamChunk[] = [];
     let notify: (() => void) | null = null;
     const push = (chunk: ExecStreamChunk) => {
@@ -74,7 +89,8 @@ export class BunProcessExecutor implements ProcessExecutor {
       drain(proc.stderr, "stderr"),
       proc.exited,
     ]).then(([, , code]) => {
-      push({ stream: "exit", code });
+      opts.signal?.removeEventListener("abort", onAbort);
+      push({ stream: "exit", code: opts.signal?.aborted ? 130 : code });
       done = true;
     });
 
@@ -268,8 +284,7 @@ export class DockerSandboxProvider implements SandboxProvider {
       this.workspaceDir,
       "--label",
       "specfoundry.managed=true",
-      "--label",
-      `specfoundry.task=${req.taskId}`,
+      ...(req.taskId ? ["--label", `specfoundry.task=${req.taskId}`] : []),
       "--label",
       `specfoundry.run=${req.runId}`,
     ];
@@ -469,7 +484,7 @@ export class DockerSandboxProvider implements SandboxProvider {
       }
     }
     args.push(handle.sandboxId, ...req.cmd);
-    return this.executor.stream(args);
+    return this.executor.stream(args, { signal: req.signal });
   }
 
   async release(handle: SandboxHandle): Promise<void> {

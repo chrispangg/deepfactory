@@ -96,7 +96,7 @@ export class AcaDynamicSessionsSandboxProvider implements SandboxProvider {
   }
 
   async allocate(req: SandboxAllocateRequest): Promise<SandboxHandle> {
-    const identifier = `sf-${req.taskId}-${req.runId}-${randomUUID().slice(0, 6)}`.replace(
+    const identifier = `sf-${req.taskId ?? "agent"}-${req.runId}-${randomUUID().slice(0, 6)}`.replace(
       /[^a-zA-Z0-9-]/g,
       "-",
     );
@@ -181,28 +181,45 @@ export class AcaDynamicSessionsSandboxProvider implements SandboxProvider {
 
   async *execStream(handle: SandboxHandle, req: SandboxExecRequest): AsyncIterable<ExecStreamChunk> {
     const meta = this.requireSession(handle.sandboxId);
+    if (req.signal?.aborted) {
+      yield { stream: "stderr", data: "ACA execution cancelled before start.\n" };
+      yield { stream: "exit", code: 130 };
+      return;
+    }
+
     const token = await this.tokenProvider.getToken(ACA_RESOURCE);
     const url = `${meta.endpoint}/code/execute?api-version=${encodeURIComponent(
       this.apiVersion,
     )}&identifier=${encodeURIComponent(meta.identifier)}`;
 
-    const res = await this.fetchImpl(url, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({
-        properties: {
-          codeInputType: "inline",
-          executionType: "synchronous",
-          cmd: req.cmd,
-          cwd: req.cwd ?? meta.workspaceDir,
-          env: { ...meta.env, ...(req.env ?? {}) },
-          ...(req.timeoutSec ? { timeoutInSeconds: req.timeoutSec } : {}),
+    let res: Response;
+    try {
+      res = await this.fetchImpl(url, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "content-type": "application/json",
         },
-      }),
-    });
+        signal: req.signal,
+        body: JSON.stringify({
+          properties: {
+            codeInputType: "inline",
+            executionType: "synchronous",
+            cmd: req.cmd,
+            cwd: req.cwd ?? meta.workspaceDir,
+            env: { ...meta.env, ...(req.env ?? {}) },
+            ...(req.timeoutSec ? { timeoutInSeconds: req.timeoutSec } : {}),
+          },
+        }),
+      });
+    } catch (err) {
+      if (req.signal?.aborted) {
+        yield { stream: "stderr", data: "ACA execution cancelled.\n" };
+        yield { stream: "exit", code: 130 };
+        return;
+      }
+      throw err;
+    }
 
     if (!res.ok) {
       const errText = await res.text();

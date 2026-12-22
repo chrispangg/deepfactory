@@ -30,14 +30,14 @@ export interface ResolvedRuntimeTarget {
 export interface SandboxHandle {
   sandboxId: string;
   providerId: string;
-  taskId: string;
+  taskId?: string;
   runId: string;
   workspaceDir: string;
   metadata?: Record<string, unknown>;
 }
 
 export interface SandboxAllocateRequest {
-  taskId: string;
+  taskId?: string;
   runId: string;
   target: ResolvedRuntimeTarget;
   env: Record<string, string>;
@@ -49,6 +49,8 @@ export interface SandboxExecRequest {
   cwd?: string;
   env?: Record<string, string>;
   timeoutSec?: number;
+  /** Optional abort signal for deterministic run cancellation / turn interrupt. */
+  signal?: AbortSignal;
 }
 
 export interface SandboxProvider {
@@ -170,22 +172,99 @@ export interface TaskRecord {
   updatedAt: string;
 }
 
+export type RunStatus =
+  | "queued"
+  | "running"
+  | "paused_on_gate"
+  | "succeeded"
+  | "failed"
+  | "cancelling"
+  | "cancelled";
+
+export interface RunRepoSpec {
+  codeForge?: "github" | "gitlab" | "origin" | "bitbucket";
+  owner?: string;
+  name?: string;
+  /** Explicit git clone URL or local repo path (overrides forge/owner/name when set). */
+  cloneUrl?: string;
+  baseBranch?: string;
+  workingBranch?: string;
+  /** Opt-in branch push & PR creation when the run produces changes (default false). */
+  autoCreatePr?: boolean;
+  prDraft?: boolean;
+}
+
+export interface RunGitOutcome {
+  baseSha?: string;
+  headSha?: string;
+  branchName?: string;
+  filesChanged: number;
+  insertions: number;
+  deletions: number;
+  pushed?: boolean;
+  prUrl?: string;
+  prNumber?: number;
+}
+
 export interface RunRecord {
   id: string;
-  taskId: string;
+  /** Present for Factory Blueprint runs; omitted for standalone Cloud Agent Runs. */
+  taskId?: string;
   parentRunId?: string;
   scopePath: string[];
   stageName?: string;
+  title?: string;
+  triggerSource?: string;
+  externalRef?: string;
+  factoryName?: string;
   workerName: string;
   harnessType: string;
+  model?: string;
+  reasoningLevel?: string;
+  runnerName?: string;
   harnessSessionId?: string;
   sandboxTarget?: string;
-  status: "running" | "succeeded" | "failed" | "paused_on_gate";
+  repoSpec?: RunRepoSpec;
+  workspaceSnapshotKey?: string;
+  gitOutcome?: RunGitOutcome;
+  status: RunStatus;
   inputs?: Record<string, unknown>;
   outputs?: Record<string, unknown>;
   usage?: UsageMetrics;
+  leaseOwner?: string;
+  leaseExpiresAt?: string;
+  cancelRequestedAt?: string;
+  errorCode?: string;
+  errorMessage?: string;
+  createdAt?: string;
   startedAt: string;
   finishedAt?: string;
+  updatedAt?: string;
+}
+
+export type RunMessageStatus = "queued" | "running" | "completed" | "failed" | "cancelled";
+
+export interface RunMessageRecord {
+  id: string;
+  runId: string;
+  seq: number;
+  role: "user" | "system";
+  author?: string;
+  content: string;
+  status: RunMessageStatus;
+  snapshotKey?: string;
+  createdAt: string;
+  startedAt?: string;
+  finishedAt?: string;
+}
+
+export interface RunListFilter {
+  status?: RunStatus | RunStatus[];
+  harnessType?: string;
+  standaloneOnly?: boolean;
+  parentRunId?: string;
+  externalRef?: string;
+  limit?: number;
 }
 
 export interface GateRecord {
@@ -207,7 +286,7 @@ export interface GateRecord {
 
 export interface EventRecord {
   id: string;
-  taskId: string;
+  taskId?: string;
   runId?: string;
   stageName?: string;
   seq: number;
@@ -241,8 +320,17 @@ export interface StateStore {
   claimNextRunnableTask(leaseOwner: string, leaseTtlMs: number): Promise<TaskRecord | null>;
 
   createRun(run: RunRecord): Promise<void>;
+  getRun(id: string): Promise<RunRecord | null>;
+  listRuns(filter?: RunListFilter): Promise<RunRecord[]>;
   updateRun(id: string, patch: Partial<RunRecord>): Promise<void>;
   listRunsForTask(taskId: string): Promise<RunRecord[]>;
+  claimNextRunnableRun(leaseOwner: string, leaseTtlMs: number): Promise<RunRecord | null>;
+  renewRunLease(runId: string, leaseOwner: string, leaseTtlMs: number): Promise<boolean>;
+  requestRunCancel(runId: string, requestedAt: string): Promise<RunRecord | null>;
+
+  appendRunMessage(msg: Omit<RunMessageRecord, "id" | "seq">): Promise<RunMessageRecord>;
+  listRunMessages(runId: string): Promise<RunMessageRecord[]>;
+  updateRunMessage(id: string, patch: Partial<RunMessageRecord>): Promise<void>;
 
   createGate(gate: GateRecord): Promise<void>;
   getGate(id: string): Promise<GateRecord | null>;
@@ -254,7 +342,7 @@ export interface StateStore {
   ): Promise<void>;
 
   appendEvent(event: Omit<EventRecord, "id" | "seq">): Promise<EventRecord>;
-  listEvents(filter: { taskId: string; runId?: string; stageName?: string; afterSeq?: number }): Promise<EventRecord[]>;
+  listEvents(filter: { taskId?: string; runId?: string; stageName?: string; afterSeq?: number }): Promise<EventRecord[]>;
 
   saveScore(score: ScoreRecord): Promise<void>;
   listScoresForTask(taskId: string): Promise<ScoreRecord[]>;
@@ -300,4 +388,34 @@ export interface NormalizedTriggerEvent {
 export interface TriggerIngress {
   readonly provider: string;
   verifyAndNormalize(req: IncomingHttpRequest): Promise<NormalizedTriggerEvent | null>;
+}
+
+// ---------------------------------------------------------------------------
+// 7. CodeForgeAdapter (GitHub, GitLab, Origin, Bitbucket)
+// ---------------------------------------------------------------------------
+
+export interface CreatePullRequestInput {
+  owner: string;
+  repo: string;
+  headBranch: string;
+  baseBranch: string;
+  title: string;
+  body: string;
+  draft?: boolean;
+}
+
+export interface PullRequestResult {
+  number: number;
+  url: string;
+  state: "open" | "draft" | "merged" | "closed";
+}
+
+export interface CodeForgeAdapter {
+  readonly forge: "github" | "gitlab" | "origin" | "bitbucket";
+  getCloneUrl(owner: string, repo: string): string;
+  resolveGitAuthHeaders(scope: SecretScope): Promise<Record<string, string>>;
+  createOrUpdatePullRequest(
+    input: CreatePullRequestInput,
+    scope: SecretScope,
+  ): Promise<PullRequestResult>;
 }

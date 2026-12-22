@@ -126,12 +126,27 @@ export class LocalSandboxProvider implements SandboxProvider {
     const state = this.active.get(handle.sandboxId);
     if (!state) throw new Error(`Unknown sandbox handle: ${handle.sandboxId}`);
 
+    if (req.signal?.aborted) {
+      yield { stream: "stderr", data: "Execution cancelled before start.\n" };
+      yield { stream: "exit", code: 130 };
+      return;
+    }
+
     const proc = Bun.spawn(req.cmd, {
       cwd: req.cwd ?? state.workspaceDir,
       env: { ...process.env, ...state.env, ...(req.env ?? {}) },
       stdout: "pipe",
       stderr: "pipe",
     });
+
+    const onAbort = () => {
+      try {
+        proc.kill();
+      } catch {
+        // Process already exited
+      }
+    };
+    req.signal?.addEventListener("abort", onAbort, { once: true });
 
     const queue: ExecStreamChunk[] = [];
     let notify: (() => void) | null = null;
@@ -165,7 +180,8 @@ export class LocalSandboxProvider implements SandboxProvider {
       drainStream(proc.stderr, "stderr"),
       proc.exited.then((code) => ({ code })),
     ]).then(([, , exited]) => {
-      push({ stream: "exit", code: exited.code });
+      req.signal?.removeEventListener("abort", onAbort);
+      push({ stream: "exit", code: req.signal?.aborted ? 130 : exited.code });
       done = true;
     });
 

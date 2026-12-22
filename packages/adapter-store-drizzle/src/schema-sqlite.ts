@@ -32,24 +32,63 @@ export const runs = sqliteTable(
   "runs",
   {
     id: text("id").primaryKey(),
-    taskId: text("task_id")
-      .notNull()
-      .references(() => tasks.id),
+    taskId: text("task_id").references(() => tasks.id),
     parentRunId: text("parent_run_id"),
     scopePathJson: text("scope_path_json").notNull(),
     stageName: text("stage_name"),
+    title: text("title"),
+    triggerSource: text("trigger_source").notNull().default("blueprint"),
+    externalRef: text("external_ref"),
+    factoryName: text("factory_name"),
     workerName: text("worker_name").notNull(),
     harnessType: text("harness_type").notNull(),
+    model: text("model"),
+    reasoningLevel: text("reasoning_level"),
+    runnerName: text("runner_name"),
     harnessSessionId: text("harness_session_id"),
     sandboxTarget: text("sandbox_target"),
+    repoSpecJson: text("repo_spec_json"),
+    workspaceSnapshotKey: text("workspace_snapshot_key"),
+    gitOutcomeJson: text("git_outcome_json"),
     status: text("status").notNull(),
     inputsJson: text("inputs_json"),
     outputsJson: text("outputs_json"),
     usageJson: text("usage_json"),
+    leaseOwner: text("lease_owner"),
+    leaseExpiresAt: text("lease_expires_at"),
+    cancelRequestedAt: text("cancel_requested_at"),
+    errorCode: text("error_code"),
+    errorMessage: text("error_message"),
+    createdAt: text("created_at").notNull(),
     startedAt: text("started_at").notNull(),
     finishedAt: text("finished_at"),
+    updatedAt: text("updated_at").notNull(),
   },
-  (t) => [index("idx_runs_task").on(t.taskId)],
+  (t) => [
+    index("idx_runs_task").on(t.taskId),
+    index("idx_runs_status_updated").on(t.status, t.updatedAt),
+    index("idx_runs_parent").on(t.parentRunId),
+  ],
+);
+
+export const runMessages = sqliteTable(
+  "run_messages",
+  {
+    id: text("id").primaryKey(),
+    runId: text("run_id")
+      .notNull()
+      .references(() => runs.id),
+    seq: integer("seq").notNull(),
+    role: text("role").notNull(),
+    author: text("author"),
+    content: text("content").notNull(),
+    status: text("status").notNull(),
+    snapshotKey: text("snapshot_key"),
+    createdAt: text("created_at").notNull(),
+    startedAt: text("started_at"),
+    finishedAt: text("finished_at"),
+  },
+  (t) => [index("idx_run_messages_run_seq").on(t.runId, t.seq)],
 );
 
 export const gates = sqliteTable(
@@ -81,9 +120,7 @@ export const events = sqliteTable(
   "events",
   {
     id: text("id").primaryKey(),
-    taskId: text("task_id")
-      .notNull()
-      .references(() => tasks.id),
+    taskId: text("task_id").references(() => tasks.id),
     runId: text("run_id"),
     stageName: text("stage_name"),
     seq: integer("seq").notNull(),
@@ -91,7 +128,10 @@ export const events = sqliteTable(
     payloadJson: text("payload_json").notNull(),
     ts: text("ts").notNull(),
   },
-  (t) => [index("idx_events_task_seq").on(t.taskId, t.seq)],
+  (t) => [
+    index("idx_events_task_seq").on(t.taskId, t.seq),
+    index("idx_events_run_seq").on(t.runId, t.seq),
+  ],
 );
 
 export const scores = sqliteTable(

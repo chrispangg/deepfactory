@@ -46,24 +46,63 @@ export const pgRuns = pgTable(
   "runs",
   {
     id: text("id").primaryKey(),
-    taskId: text("task_id")
-      .notNull()
-      .references(() => pgTasks.id),
+    taskId: text("task_id").references(() => pgTasks.id),
     parentRunId: text("parent_run_id"),
     scopePath: jsonb("scope_path").notNull(),
     stageName: text("stage_name"),
+    title: text("title"),
+    triggerSource: text("trigger_source").notNull().default("blueprint"),
+    externalRef: text("external_ref"),
+    factoryName: text("factory_name"),
     workerName: text("worker_name").notNull(),
     harnessType: text("harness_type").notNull(),
+    model: text("model"),
+    reasoningLevel: text("reasoning_level"),
+    runnerName: text("runner_name"),
     harnessSessionId: text("harness_session_id"),
     sandboxTarget: text("sandbox_target"),
+    repoSpec: jsonb("repo_spec"),
+    workspaceSnapshotKey: text("workspace_snapshot_key"),
+    gitOutcome: jsonb("git_outcome"),
     status: text("status").notNull(),
     inputs: jsonb("inputs"),
     outputs: jsonb("outputs"),
     usage: jsonb("usage"),
+    leaseOwner: text("lease_owner"),
+    leaseExpiresAt: timestamp("lease_expires_at", { withTimezone: true }),
+    cancelRequestedAt: timestamp("cancel_requested_at", { withTimezone: true }),
+    errorCode: text("error_code"),
+    errorMessage: text("error_message"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
     finishedAt: timestamp("finished_at", { withTimezone: true }),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("pg_idx_runs_task").on(t.taskId)],
+  (t) => [
+    index("pg_idx_runs_task").on(t.taskId),
+    index("pg_idx_runs_status_updated").on(t.status, t.updatedAt),
+    index("pg_idx_runs_parent").on(t.parentRunId),
+  ],
+);
+
+export const pgRunMessages = pgTable(
+  "run_messages",
+  {
+    id: text("id").primaryKey(),
+    runId: text("run_id")
+      .notNull()
+      .references(() => pgRuns.id),
+    seq: integer("seq").notNull(),
+    role: text("role").notNull(),
+    author: text("author"),
+    content: text("content").notNull(),
+    status: text("status").notNull(),
+    snapshotKey: text("snapshot_key"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    startedAt: timestamp("started_at", { withTimezone: true }),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+  },
+  (t) => [index("pg_idx_run_messages_run_seq").on(t.runId, t.seq)],
 );
 
 export const pgGates = pgTable(
@@ -95,9 +134,7 @@ export const pgEvents = pgTable(
   "events",
   {
     id: text("id").primaryKey(),
-    taskId: text("task_id")
-      .notNull()
-      .references(() => pgTasks.id),
+    taskId: text("task_id").references(() => pgTasks.id),
     runId: text("run_id"),
     stageName: text("stage_name"),
     seq: integer("seq").notNull(),
@@ -105,7 +142,10 @@ export const pgEvents = pgTable(
     payload: jsonb("payload").notNull(),
     ts: timestamp("ts", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("pg_idx_events_task_seq").on(t.taskId, t.seq)],
+  (t) => [
+    index("pg_idx_events_task_seq").on(t.taskId, t.seq),
+    index("pg_idx_events_run_seq").on(t.runId, t.seq),
+  ],
 );
 
 export const pgScores = pgTable(

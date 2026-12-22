@@ -32,7 +32,7 @@ class InMemorySandboxProvider implements SandboxProvider {
     };
   }
 
-  async allocate(req: { taskId: string; runId: string }): Promise<SandboxHandle> {
+  async allocate(req: { taskId?: string; runId: string }): Promise<SandboxHandle> {
     const sandboxId = `sb-${req.runId}`;
     this.files.set(sandboxId, new Map());
     return {
