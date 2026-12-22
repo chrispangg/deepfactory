@@ -1,0 +1,36 @@
+# SpecFoundry Self-Hosted Container Profile (Docker Compose / Dokploy VPS)
+# Runs Control Plane + Web UI + PostgreSQL + Docker Engine sandboxes on a single host/VPS.
+
+state:
+  provider: postgres
+  url: ${DATABASE_URL}
+  notifyChannel: specfoundry_events
+
+artifacts:
+  provider: local-fs
+  root: ${SPECFOUNDRY_ARTIFACTS_DIR:-/data/artifacts}
+
+secrets:
+  provider: env
+  dotenvPath: ${SPECFOUNDRY_SECRETS_FILE:-/data/.env.secrets}
+
+sandbox:
+  provider: docker
+  repoCacheDir: ${SPECFOUNDRY_REPO_CACHE_DIR:-/data/repo-cache}
+  controlPlaneContainer: ${SPECFOUNDRY_CONTROL_PLANE_CONTAINER:-auto}
+  containerProxyHost: ${SPECFOUNDRY_DOCKER_PROXY_HOST:-host.docker.internal}
+  useInternalNetwork: ${SPECFOUNDRY_DOCKER_INTERNAL_NETWORK:-true}
+
+harnesses:
+  # Set SPECFOUNDRY_HARNESS=auto (or empty) to use each worker's configured harness (claude-code / codex).
+  # Set SPECFOUNDRY_HARNESS=mock for zero-API-key smoke testing.
+  defaultOverride: ${SPECFOUNDRY_HARNESS:-}
+
+notifiers:
+  - provider: teams
+    webhookUrl: ${TEAMS_GATE_WEBHOOK_URL:-}
+    controlPlaneUrl: ${CONTROL_PLANE_URL:-http://localhost:4310}
+
+server:
+  host: 0.0.0.0
+  port: ${SPECFOUNDRY_PORT:-4310}

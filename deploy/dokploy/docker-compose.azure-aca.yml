@@ -1,0 +1,86 @@
+# SpecFoundry Hybrid Deployment (Dokploy / VPS Control Plane + Azure Container Apps Dynamic Sessions)
+#
+# Use this Compose file directly in Dokploy ("Compose Path": deploy/dokploy/docker-compose.azure-aca.yml)
+# when you want to self-host the Control Plane, Web UI, and PostgreSQL on your VPS without mounting
+# /var/run/docker.sock, while delegating agent sandboxes to Azure Container Apps Dynamic Sessions.
+#
+# Required environment variables:
+#   ACA_SESSION_POOL_ENDPOINT  e.g. https://<region>.dynamicsessions.io/subscriptions/<sub>/resourceGroups/<rg>/sessionPools/<pool>
+#   AZURE_TENANT_ID            Entra ID tenant ID
+#   AZURE_CLIENT_ID            Entra ID Service Principal client ID
+#   AZURE_CLIENT_SECRET        Entra ID Service Principal client secret
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-specfoundry}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-specfoundry}
+      POSTGRES_DB: ${POSTGRES_DB:-specfoundry}
+    volumes:
+      - specfoundry_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-specfoundry} -d ${POSTGRES_DB:-specfoundry}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+    networks:
+      - specfoundry
+
+  control-plane:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "${SPECFOUNDRY_PORT:-4310}:4310"
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-specfoundry}:${POSTGRES_PASSWORD:-specfoundry}@postgres:5432/${POSTGRES_DB:-specfoundry}
+      SPECFOUNDRY_HOST: 0.0.0.0
+      SPECFOUNDRY_PORT: 4310
+      SPECFOUNDRY_FACTORY_DIR: /factory
+      SPECFOUNDRY_RUNTIME: /app/examples/runtime.dokploy-azure-aca.yaml
+      SPECFOUNDRY_ARTIFACTS_DIR: /data/artifacts
+      SPECFOUNDRY_SECRETS_FILE: /data/.env.secrets
+      # Set to "auto" to use each worker's configured harness (claude-code / codex), or "mock" for smoke tests
+      SPECFOUNDRY_HARNESS: ${SPECFOUNDRY_HARNESS:-auto}
+      # Azure Container Apps Dynamic Sessions & Entra Service Principal credentials
+      ACA_SESSION_POOL_ENDPOINT: ${ACA_SESSION_POOL_ENDPOINT:?Set ACA_SESSION_POOL_ENDPOINT}
+      AZURE_ACR_REGISTRY: ${AZURE_ACR_REGISTRY:-}
+      AZURE_TENANT_ID: ${AZURE_TENANT_ID:?Set AZURE_TENANT_ID}
+      AZURE_CLIENT_ID: ${AZURE_CLIENT_ID:?Set AZURE_CLIENT_ID}
+      AZURE_CLIENT_SECRET: ${AZURE_CLIENT_SECRET:?Set AZURE_CLIENT_SECRET}
+      # Coding harness credentials
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      # Factory & webhook secrets
+      NPM_READ_TOKEN: ${NPM_READ_TOKEN:-}
+      GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:-}
+      SENTRY_WEBHOOK_SECRET: ${SENTRY_WEBHOOK_SECRET:-}
+      # Optional gate notifications
+      TEAMS_GATE_WEBHOOK_URL: ${TEAMS_GATE_WEBHOOK_URL:-}
+      CONTROL_PLANE_URL: ${CONTROL_PLANE_URL:-http://localhost:4310}
+    volumes:
+      - specfoundry_data:/data
+      - ${SPECFOUNDRY_FACTORY_HOST_DIR:-../../examples/sample-factory}:/factory:ro
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:4310/api/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    networks:
+      - specfoundry
+
+volumes:
+  specfoundry_pgdata:
+  specfoundry_data:
+
+networks:
+  specfoundry:
+    driver: bridge

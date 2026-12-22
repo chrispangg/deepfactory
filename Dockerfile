@@ -1,0 +1,67 @@
+# syntax=docker/dockerfile:1.7
+
+# Stage 1: Official static Docker CLI for spawning sibling or remote sandbox containers
+FROM docker:28-cli AS docker-cli
+
+# Stage 2: Install workspace dependencies and build the React Control Plane UI
+FROM oven/bun:1-debian AS builder
+WORKDIR /app
+
+COPY package.json bun.lock tsconfig.json ./
+COPY apps/cli/package.json ./apps/cli/package.json
+COPY apps/web/package.json ./apps/web/package.json
+COPY packages/adapter-azure/package.json ./packages/adapter-azure/package.json
+COPY packages/adapter-harness-claude/package.json ./packages/adapter-harness-claude/package.json
+COPY packages/adapter-harness-codex/package.json ./packages/adapter-harness-codex/package.json
+COPY packages/adapter-harness-mock/package.json ./packages/adapter-harness-mock/package.json
+COPY packages/adapter-sandbox-docker/package.json ./packages/adapter-sandbox-docker/package.json
+COPY packages/adapter-secrets-env/package.json ./packages/adapter-secrets-env/package.json
+COPY packages/adapter-store-drizzle/package.json ./packages/adapter-store-drizzle/package.json
+COPY packages/core/package.json ./packages/core/package.json
+COPY packages/protocol/package.json ./packages/protocol/package.json
+COPY packages/spec/package.json ./packages/spec/package.json
+
+RUN bun install --frozen-lockfile
+
+COPY packages ./packages
+COPY apps ./apps
+COPY examples ./examples
+
+RUN bun --cwd apps/web run build
+
+# Stage 3: Lean production runtime image (Control Plane API + Web UI + CLI + Docker client)
+FROM oven/bun:1-debian AS runtime
+WORKDIR /app
+
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends ca-certificates curl git tar \
+  && rm -rf /var/lib/apt/lists/*
+
+COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
+COPY --from=docker-cli /usr/local/libexec/docker/cli-plugins/docker-buildx /usr/local/libexec/docker/cli-plugins/docker-buildx
+
+COPY --from=builder /app/package.json /app/bun.lock /app/tsconfig.json ./
+COPY --from=builder /app/node_modules ./node_modules
+COPY --from=builder /app/packages ./packages
+COPY --from=builder /app/apps/cli ./apps/cli
+COPY --from=builder /app/apps/web/dist ./apps/web/dist
+COPY --from=builder /app/examples ./examples
+COPY deploy/docker/entrypoint.sh /app/deploy/docker/entrypoint.sh
+
+RUN chmod +x /app/deploy/docker/entrypoint.sh \
+  && printf '#!/usr/bin/env bash\nexec bun run /app/apps/cli/src/index.ts "$@"\n' > /usr/local/bin/specfoundry \
+  && chmod +x /usr/local/bin/specfoundry \
+  && mkdir -p /data/artifacts /data/repo-cache
+
+ENV NODE_ENV=production \
+    SPECFOUNDRY_HOST=0.0.0.0 \
+    SPECFOUNDRY_PORT=4310 \
+    SPECFOUNDRY_FACTORY_DIR=/factory \
+    SPECFOUNDRY_RUNTIME=/app/examples/runtime.docker-compose.yaml
+
+EXPOSE 4310
+
+HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=5 \
+  CMD curl -fsS "http://127.0.0.1:${SPECFOUNDRY_PORT:-4310}/api/health" || exit 1
+
+ENTRYPOINT ["/app/deploy/docker/entrypoint.sh"]

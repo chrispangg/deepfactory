@@ -1,0 +1,37 @@
+# SpecFoundry Hybrid Profile: Self-Hosted Control Plane (Dokploy / Docker Compose) + Azure ACA Sandboxes
+# Hosts Control Plane, Web UI, and PostgreSQL in your own containers/VPS while executing agent sandboxes
+# in Azure Container Apps Dynamic Sessions (Hyper-V microVM isolation).
+#
+# Authenticates to Azure via Entra ID Service Principal environment variables:
+#   AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET
+# (or Managed Identity automatically if later moved into Azure Container Apps).
+
+state:
+  provider: postgres
+  url: ${DATABASE_URL}
+  notifyChannel: specfoundry_events
+
+artifacts:
+  provider: local-fs
+  root: ${SPECFOUNDRY_ARTIFACTS_DIR:-/data/artifacts}
+
+secrets:
+  provider: env
+  dotenvPath: ${SPECFOUNDRY_SECRETS_FILE:-/data/.env.secrets}
+
+sandbox:
+  provider: azure-aca-sessions
+  poolManagementEndpoint: ${ACA_SESSION_POOL_ENDPOINT}
+  acrRegistry: ${AZURE_ACR_REGISTRY:-}
+
+harnesses:
+  defaultOverride: ${SPECFOUNDRY_HARNESS:-}
+
+notifiers:
+  - provider: teams
+    webhookUrl: ${TEAMS_GATE_WEBHOOK_URL:-}
+    controlPlaneUrl: ${CONTROL_PLANE_URL:-http://localhost:4310}
+
+server:
+  host: 0.0.0.0
+  port: ${SPECFOUNDRY_PORT:-4310}

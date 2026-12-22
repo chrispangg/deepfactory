@@ -4,6 +4,23 @@ An open-source, pluggable runtime and control plane for the [Open Factory Spec (
 
 Run the exact same declarative software factory (`factory.yaml`, `workers/`, `runners/`, `automations/`, `scorers/`) **locally with Docker and SQLite**, or deploy it to cloud infrastructure such as **Azure Container Apps + ACA Dynamic Sessions (Sandboxes)**, Kubernetes, or custom self-hosted microVM fleets — with pluggable coding harnesses (`claude-code`, `codex`, and community adapters).
 
+## Quickstart (Docker Compose / Self-Hosted)
+
+Host the full SpecFoundry stack (Control Plane API + Web UI + PostgreSQL + Docker sandboxes) with one command:
+
+```bash
+cp .env.example .env
+docker compose up --build
+```
+
+Open `http://localhost:4310` for the Web Control Plane (and `http://localhost:4310/api/health` for provider/DB health).
+
+- **Zero-key first boot:** `SPECFOUNDRY_HARNESS` defaults to `mock` so you can test Blueprints, Human Gates, and Scorers immediately. Set `SPECFOUNDRY_HARNESS=auto` (plus `ANTHROPIC_API_KEY` and/or `OPENAI_API_KEY` in `.env`) to run each worker's configured harness (`claude-code`, `codex`, etc.).
+- **Bring your own factory:** Set `SPECFOUNDRY_FACTORY_HOST_DIR=/path/to/your-factory` to mount your own Open Factory Spec `v0.2.0` repository read-only at `/factory`.
+- **Dokploy (all-in-one VPS):** Point a Dokploy Compose service at this repo with `Compose Path = docker-compose.yml` and attach your domain to `control-plane` port `4310`. PostgreSQL schema migrations run automatically on startup, and sibling Docker sandboxes connect over isolated `--internal` networks directly to the Control Plane's `EgressProxy`.
+- **Dokploy + Azure Container Apps Sandboxes (hybrid):** Use `Compose Path = deploy/dokploy/docker-compose.azure-aca.yml` (uses `examples/runtime.dokploy-azure-aca.yaml`, zero Docker socket mount) and set `ACA_SESSION_POOL_ENDPOINT`, `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, and `AZURE_CLIENT_SECRET`.
+- **Optional isolated Docker-in-Docker (`dind`):** Run `DOCKER_HOST=tcp://dind:2375 SPECFOUNDRY_DOCKER_INTERNAL_NETWORK=false SPECFOUNDRY_DOCKER_PROXY_HOST=control-plane docker compose --profile dind up --build` to avoid sharing the host Docker socket.
+
 ## Quickstart (Local)
 
 Requires [Bun](https://bun.sh) `>= 1.2`.
@@ -47,7 +64,8 @@ bun run apps/cli/src/index.ts doctor examples/sample-factory --runtime examples/
 - `packages/core` (`@specfoundry/core`) — Pure-domain `BlueprintOrchestrator` FSM, stateless `ArtifactStore` gate checkpoint/resume, `DeterministicBlueprintEvaluator`, `ScorerEngine`, Webhook/GitHub ingress authenticator, UTC `CronScheduler`, `AutomationDispatcher`, `runtime.yaml` loader, and Control Plane HTTP + SSE server.
 - `apps/cli` (`@specfoundry/cli`) — `validate`, `inspect`, `run`, `gate list`, `gate respond`, `runs`, `scores`, `trigger`, `runners build`, `serve`, and `doctor` commands.
 - `apps/web` (`@specfoundry/web`) — React + Vite + Tailwind + shadcn/ui + React Flow Web Control Plane (interactive Blueprint DAG, Stage Inspector & transcript stream, Human Gate Inbox, Score Explorer).
-- `examples/` — Complete valid `v0.2.0` reference factory (`examples/sample-factory`) plus swappable `runtime.local.yaml` and `runtime.azure-aca.yaml` deployment profiles.
+- `examples/` — Complete valid `v0.2.0` reference factory (`examples/sample-factory`) plus swappable runtime profiles (`runtime.local.yaml`, `runtime.docker-compose.yaml`, `runtime.dokploy-azure-aca.yaml`, and `runtime.azure-aca.yaml`).
+- `Dockerfile`, `docker-compose.yml`, `.env.example`, `deploy/dokploy/docker-compose.azure-aca.yml` — Multi-stage container build and Compose stacks for local self-hosting, Dokploy VPS (all-in-one Docker sandboxes or optional DinD), and hybrid Dokploy Control Plane + Azure ACA Dynamic Sessions.
 - `deploy/azure-aca/main.bicep` — Reference Azure Container Apps + ACA Dynamic Sessions + PostgreSQL Flexible Server + Key Vault + Blob Storage Bicep template.
 
 ## v1 Build Sequence

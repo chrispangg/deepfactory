@@ -1,0 +1,113 @@
+# SpecFoundry Self-Hosted Full Stack (Docker Compose & Dokploy ready)
+#
+# Quickstart:
+#   cp .env.example .env
+#   docker compose up --build
+#
+# Optional isolated Docker-in-Docker sandbox daemon (instead of host docker.sock):
+#   SPECFOUNDRY_DOCKER_INTERNAL_NETWORK=false \
+#   SPECFOUNDRY_DOCKER_PROXY_HOST=control-plane \
+#   DOCKER_HOST=tcp://dind:2375 \
+#   docker compose --profile dind up --build
+#
+# Hybrid Mode (Control Plane in Dokploy/VPS + Azure Container Apps Dynamic Sessions sandboxes):
+#   See deploy/dokploy/docker-compose.azure-aca.yml
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-specfoundry}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-specfoundry}
+      POSTGRES_DB: ${POSTGRES_DB:-specfoundry}
+    volumes:
+      - specfoundry_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-specfoundry} -d ${POSTGRES_DB:-specfoundry}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+    networks:
+      - specfoundry
+
+  control-plane:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "${SPECFOUNDRY_PORT:-4310}:4310"
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-specfoundry}:${POSTGRES_PASSWORD:-specfoundry}@postgres:5432/${POSTGRES_DB:-specfoundry}
+      SPECFOUNDRY_HOST: 0.0.0.0
+      SPECFOUNDRY_PORT: 4310
+      SPECFOUNDRY_FACTORY_DIR: /factory
+      SPECFOUNDRY_RUNTIME: ${SPECFOUNDRY_RUNTIME:-/app/examples/runtime.docker-compose.yaml}
+      SPECFOUNDRY_ARTIFACTS_DIR: /data/artifacts
+      SPECFOUNDRY_REPO_CACHE_DIR: /data/repo-cache
+      SPECFOUNDRY_SECRETS_FILE: /data/.env.secrets
+      # Override sandbox provider if desired: docker | local | azure-aca-sessions
+      SPECFOUNDRY_SANDBOX: ${SPECFOUNDRY_SANDBOX:-}
+      # Default to "mock" for zero-key first boot; set to "auto" to use each worker's spec harness (claude-code / codex)
+      SPECFOUNDRY_HARNESS: ${SPECFOUNDRY_HARNESS:-mock}
+      # Container-aware sibling Docker sandbox networking (Dokploy / host Docker Engine)
+      SPECFOUNDRY_CONTROL_PLANE_CONTAINER: ${SPECFOUNDRY_CONTROL_PLANE_CONTAINER:-auto}
+      SPECFOUNDRY_DOCKER_PROXY_HOST: ${SPECFOUNDRY_DOCKER_PROXY_HOST:-host.docker.internal}
+      SPECFOUNDRY_DOCKER_INTERNAL_NETWORK: ${SPECFOUNDRY_DOCKER_INTERNAL_NETWORK:-true}
+      DOCKER_HOST: ${DOCKER_HOST:-}
+      # Coding harness credentials (used when SPECFOUNDRY_HARNESS=auto, claude-code, or codex)
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      # Factory & webhook secrets
+      NPM_READ_TOKEN: ${NPM_READ_TOKEN:-}
+      GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:-}
+      SENTRY_WEBHOOK_SECRET: ${SENTRY_WEBHOOK_SECRET:-}
+      # Optional gate notifications
+      TEAMS_GATE_WEBHOOK_URL: ${TEAMS_GATE_WEBHOOK_URL:-}
+      CONTROL_PLANE_URL: ${CONTROL_PLANE_URL:-http://localhost:4310}
+      # Optional Azure ACA Dynamic Sessions hybrid sandbox settings
+      ACA_SESSION_POOL_ENDPOINT: ${ACA_SESSION_POOL_ENDPOINT:-}
+      AZURE_ACR_REGISTRY: ${AZURE_ACR_REGISTRY:-}
+      AZURE_TENANT_ID: ${AZURE_TENANT_ID:-}
+      AZURE_CLIENT_ID: ${AZURE_CLIENT_ID:-}
+      AZURE_CLIENT_SECRET: ${AZURE_CLIENT_SECRET:-}
+    volumes:
+      - specfoundry_data:/data
+      - ${SPECFOUNDRY_FACTORY_HOST_DIR:-./examples/sample-factory}:/factory:ro
+      - ${DOCKER_SOCKET_PATH:-/var/run/docker.sock}:/var/run/docker.sock
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:4310/api/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    networks:
+      - specfoundry
+
+  # Optional isolated Docker-in-Docker daemon for teams that prefer not to share the host Docker socket.
+  # Enable with: docker compose --profile dind up --build
+  dind:
+    image: docker:28-dind
+    profiles: ["dind"]
+    privileged: true
+    restart: unless-stopped
+    environment:
+      DOCKER_TLS_CERTDIR: ""
+    volumes:
+      - specfoundry_dind_data:/var/lib/docker
+    networks:
+      - specfoundry
+
+volumes:
+  specfoundry_pgdata:
+  specfoundry_data:
+  specfoundry_dind_data:
+
+networks:
+  specfoundry:
+    driver: bridge
