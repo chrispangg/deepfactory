@@ -4,6 +4,7 @@ import type {
   GateRecord,
   IncomingHttpRequest,
   NormalizedEvent,
+  RunMailboxKind,
   RunRecord,
   RunRepoSpec,
   RunStatus,
@@ -14,9 +15,11 @@ import type {
 } from "@specfoundry/protocol";
 import type { CompiledFactory, ResolvedBlueprintStage } from "@specfoundry/spec";
 import { AutomationDispatcher } from "./automation-dispatcher.ts";
+import { summarizeBenchmarkTrials, type BenchmarkEngine } from "./benchmark-engine.ts";
 import type { CloudAgentRunEngine, RunWorkerPool } from "./cloud-agent-runner.ts";
 import { CronScheduler } from "./cron.ts";
 import type { BlueprintOrchestrator } from "./orchestrator.ts";
+import { ScorerEngine } from "./scorer-engine.ts";
 import { verifyAndNormalizeGitHubWebhook, verifyCustomWebhook } from "./webhook-ingress.ts";
 
 export interface BlueprintGraphNode {
@@ -211,6 +214,10 @@ export interface ControlPlaneDeps {
   orchestrator: BlueprintOrchestrator;
   /** Optional Cloud Agent Run Engine powering /api/v1/runs. */
   runEngine?: CloudAgentRunEngine;
+  /** Optional ScorerEngine powering on-demand run scoring (/api/v1/runs/:id/score). */
+  scorerEngine?: ScorerEngine;
+  /** Optional BenchmarkEngine powering /api/v1/benchmarks. */
+  benchmarkEngine?: BenchmarkEngine;
   /** Optional background RunWorkerPool managed by startControlPlaneServer. */
   workerPool?: RunWorkerPool;
   /** Whether startControlPlaneServer starts workerPool when provided. Defaults to true. */
@@ -825,11 +832,14 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       const run = await deps.stateStore.getRun(runId);
       if (!run) return jsonResponse({ error: `Run '${runId}' not found.` }, 404);
 
-      const [messages, events] = await Promise.all([
+      const [messages, events, scores, children, mailbox] = await Promise.all([
         deps.stateStore.listRunMessages(runId),
         deps.stateStore.listEvents({ runId }),
+        deps.stateStore.listScoresForRun(runId),
+        deps.stateStore.listRuns({ parentRunId: runId, limit: 50 }),
+        deps.stateStore.listMailboxMessages(runId),
       ]);
-      return jsonResponse({ run, messages, eventsCount: events.length });
+      return jsonResponse({ run, messages, eventsCount: events.length, scores, children, mailbox });
     }
 
     const runEventsMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/events$/);
@@ -1023,6 +1033,199 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         const msg = err instanceof Error ? err.message : String(err);
         const status = msg.includes("not found") ? 404 : 409;
         return jsonResponse({ error: msg }, status);
+      }
+    }
+
+    // === Slice 9: On-demand Run Scoring (/api/v1/runs/:id/score & /scores) ===
+    const runScoresMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/scores$/);
+    if (runScoresMatch && req.method === "GET") {
+      const runId = decodeURIComponent(runScoresMatch[1]!);
+      const run = await deps.stateStore.getRun(runId);
+      if (!run) return jsonResponse({ error: `Run '${runId}' not found.` }, 404);
+      const scores = await deps.stateStore.listScoresForRun(runId);
+      return jsonResponse({ scores });
+    }
+
+    const runScorePostMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/score$/);
+    if (runScorePostMatch && req.method === "POST") {
+      const runId = decodeURIComponent(runScorePostMatch[1]!);
+      let body: { scorerSlug?: string } = {};
+      try {
+        const text = await req.text();
+        if (text.trim()) body = JSON.parse(text) as typeof body;
+      } catch {
+        return jsonResponse({ error: "Invalid JSON body." }, 400);
+      }
+
+      const scorerEngine = deps.scorerEngine ?? new ScorerEngine({ stateStore: deps.stateStore });
+      try {
+        const scores = await scorerEngine.scoreRun(deps.factory, runId, {
+          ...(body.scorerSlug ? { scorerSlug: body.scorerSlug } : {}),
+        });
+        if (scores.length > 0) {
+          eventBus.publish({ type: "scores_updated", runId, payload: scores });
+        }
+        return jsonResponse({ scores }, 201);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        return jsonResponse({ error: msg }, msg.includes("not found") ? 404 : 400);
+      }
+    }
+
+    // === Slice 10: Multi-Agent Child Runs & Durable Mailbox ===
+    const runChildrenMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/children$/);
+    if (runChildrenMatch && req.method === "GET") {
+      const runId = decodeURIComponent(runChildrenMatch[1]!);
+      const parent = await deps.stateStore.getRun(runId);
+      if (!parent) return jsonResponse({ error: `Run '${runId}' not found.` }, 404);
+      const children = await deps.stateStore.listRuns({ parentRunId: runId, limit: 100 });
+      return jsonResponse({ children });
+    }
+
+    if (runChildrenMatch && req.method === "POST") {
+      if (!deps.runEngine) {
+        return jsonResponse(
+          { error: "CloudAgentRunEngine is not configured on this server." },
+          501,
+        );
+      }
+      const parentRunId = decodeURIComponent(runChildrenMatch[1]!);
+      let body: {
+        prompt?: string;
+        title?: string;
+        worker?: string;
+        harness?: string;
+        model?: string;
+        runner?: string;
+        repo?: RunRepoSpec;
+      };
+      try {
+        body = (await req.json()) as typeof body;
+      } catch {
+        return jsonResponse({ error: "Invalid JSON body." }, 400);
+      }
+      if (!body.prompt?.trim()) {
+        return jsonResponse({ error: "Field 'prompt' is required." }, 400);
+      }
+      const sync = url.searchParams.get("sync") === "true";
+      try {
+        const spawned = await deps.runEngine.spawnChildRun(
+          parentRunId,
+          {
+            prompt: body.prompt,
+            title: body.title,
+            worker: body.worker,
+            harness: body.harness,
+            model: body.model,
+            runner: body.runner,
+            repo: body.repo,
+          },
+          { deferWake: sync },
+        );
+        if (sync) {
+          const finalRun = await deps.runEngine.executeRun(spawned.run.id);
+          return jsonResponse({ run: finalRun, mailbox: spawned.mailbox }, 201);
+        }
+        return jsonResponse(spawned, 202);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        const status = msg.includes("not found") ? 404 : msg.includes("not permitted") ? 403 : 400;
+        return jsonResponse({ error: msg }, status);
+      }
+    }
+
+    const runMailboxMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/mailbox$/);
+    if (runMailboxMatch && req.method === "GET") {
+      const runId = decodeURIComponent(runMailboxMatch[1]!);
+      const run = await deps.stateStore.getRun(runId);
+      if (!run) return jsonResponse({ error: `Run '${runId}' not found.` }, 404);
+      const messages = await deps.stateStore.listMailboxMessages(runId);
+      return jsonResponse({ messages });
+    }
+
+    if (runMailboxMatch && req.method === "POST") {
+      if (!deps.runEngine) {
+        return jsonResponse(
+          { error: "CloudAgentRunEngine is not configured on this server." },
+          501,
+        );
+      }
+      const fromRunId = decodeURIComponent(runMailboxMatch[1]!);
+      let body: { toRunId?: string; body?: string; kind?: RunMailboxKind };
+      try {
+        body = (await req.json()) as typeof body;
+      } catch {
+        return jsonResponse({ error: "Invalid JSON body." }, 400);
+      }
+      if (!body.toRunId?.trim() || !body.body?.trim()) {
+        return jsonResponse({ error: "Fields 'toRunId' and 'body' are required." }, 400);
+      }
+      try {
+        const message = await deps.runEngine.postMailboxMessage({
+          fromRunId,
+          toRunId: body.toRunId.trim(),
+          body: body.body,
+          kind: body.kind,
+        });
+        return jsonResponse({ message }, 201);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        return jsonResponse({ error: msg }, msg.includes("not found") ? 404 : 400);
+      }
+    }
+
+    // === Slice 10: Benchmark Suites API (/api/v1/benchmarks) ===
+    if (pathname === "/api/v1/benchmarks" && req.method === "GET") {
+      const suites = Object.values(deps.factory.benchmarks);
+      const benchRuns = await deps.stateStore.listBenchmarkRuns(25);
+      const enrichedRuns = await Promise.all(
+        benchRuns.map(async (run) => {
+          const trials = await deps.stateStore.listBenchmarkTrials(run.id);
+          return {
+            benchmarkRun: run,
+            trials,
+            summaryByConfig: summarizeBenchmarkTrials(trials),
+          };
+        }),
+      );
+      return jsonResponse({ suites, runs: enrichedRuns });
+    }
+
+    const benchRunGetMatch = pathname.match(/^\/api\/v1\/benchmarks\/runs\/([^/]+)$/);
+    if (benchRunGetMatch && req.method === "GET") {
+      const id = decodeURIComponent(benchRunGetMatch[1]!);
+      const benchmarkRun = await deps.stateStore.getBenchmarkRun(id);
+      if (!benchmarkRun) return jsonResponse({ error: `Benchmark run '${id}' not found.` }, 404);
+      const trials = await deps.stateStore.listBenchmarkTrials(id);
+      return jsonResponse({
+        benchmarkRun,
+        trials,
+        summaryByConfig: summarizeBenchmarkTrials(trials),
+      });
+    }
+
+    const benchTriggerMatch = pathname.match(/^\/api\/v1\/benchmarks\/([^/]+)\/run$/);
+    if (benchTriggerMatch && req.method === "POST") {
+      if (!deps.benchmarkEngine) {
+        return jsonResponse(
+          { error: "BenchmarkEngine is not configured on this server." },
+          501,
+        );
+      }
+      const suiteSlug = decodeURIComponent(benchTriggerMatch[1]!);
+      let body: { configFilter?: string[]; taskFilter?: string[] } = {};
+      try {
+        const text = await req.text();
+        if (text.trim()) body = JSON.parse(text) as typeof body;
+      } catch {
+        return jsonResponse({ error: "Invalid JSON body." }, 400);
+      }
+      try {
+        const result = await deps.benchmarkEngine.runSuite(deps.factory, suiteSlug, body);
+        return jsonResponse(result, 201);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        return jsonResponse({ error: msg }, msg.includes("Unknown benchmark") ? 404 : 400);
       }
     }
 

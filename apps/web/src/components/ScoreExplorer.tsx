@@ -121,20 +121,22 @@ export function ScoreExplorer({ data, onInspectTask }: ScoreExplorerProps) {
                     {score.rationale}
                   </p>
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] text-zinc-500">
-                    <span>task={score.taskId}</span>
+                    {score.taskId ? <span>task={score.taskId}</span> : score.runId ? <span>run={score.runId}</span> : null}
                     {score.modelUsed && <span>judge={score.modelUsed}</span>}
                     <span className="break-words">{taskPrompt}</span>
                   </div>
                 </div>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className="w-full shrink-0 text-xs sm:w-auto"
-                  onClick={() => onInspectTask(score.taskId, score.stageName)}
-                >
-                  Inspect Task
-                  <ExternalLink className="ml-1.5 h-3.5 w-3.5" />
-                </Button>
+                {score.taskId && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="w-full shrink-0 text-xs sm:w-auto"
+                    onClick={() => onInspectTask(score.taskId!, score.stageName)}
+                  >
+                    Inspect Task
+                    <ExternalLink className="ml-1.5 h-3.5 w-3.5" />
+                  </Button>
+                )}
               </CardContent>
             </Card>
           ))}

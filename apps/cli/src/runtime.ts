@@ -17,9 +17,18 @@ import {
   SqliteStateStore,
 } from "@specfoundry/adapter-store-drizzle";
 import {
+  AnthropicMessagesClient,
+  DeterministicBlueprintEvaluator,
   GitHubCodeForgeAdapter,
+  HeuristicScorerJudge,
+  LlmBlueprintEvaluator,
+  LlmScorerJudge,
   loadRuntimeProfile,
+  OpenAIChatClient,
+  ScorerEngine,
+  type BlueprintEvaluator,
   type ControlPlaneRuntimeInfo,
+  type LlmCompletionClient,
   type RuntimeProfileConfig,
 } from "@specfoundry/core";
 import type {
@@ -60,6 +69,8 @@ export interface BootstrappedRuntime {
   notifiers: GateNotifier[];
   harnesses: Record<string, HarnessAdapter>;
   codeForges: Record<string, CodeForgeAdapter>;
+  evaluator: BlueprintEvaluator;
+  scorerEngine: ScorerEngine;
   workerConfig: {
     mode: "all" | "api" | "worker";
     concurrency: number;
@@ -412,6 +423,57 @@ export async function bootstrapRuntime(
     github: new GitHubCodeForgeAdapter({ secretProvider }),
   };
 
+  // Wire LLM-backed BlueprintEvaluator & ScorerJudge when configured (or auto-detected outside mock mode)
+  let llmClient: LlmCompletionClient | undefined;
+  const llmCfg = profile.llm;
+  const explicitProvider = llmCfg?.provider ?? env.SPECFOUNDRY_LLM_PROVIDER;
+  if (explicitProvider === "anthropic") {
+    llmClient = new AnthropicMessagesClient({
+      secretProvider,
+      apiKeySecret: llmCfg?.apiKeySecret,
+      defaultModel: llmCfg?.model,
+      baseUrl: llmCfg?.baseUrl,
+    });
+  } else if (explicitProvider === "openai") {
+    llmClient = new OpenAIChatClient({
+      secretProvider,
+      apiKeySecret: llmCfg?.apiKeySecret,
+      defaultModel: llmCfg?.model,
+      baseUrl: llmCfg?.baseUrl,
+    });
+  } else if (!explicitProvider && forceHarnessType !== "mock") {
+    if (env.ANTHROPIC_API_KEY?.trim()) {
+      llmClient = new AnthropicMessagesClient({
+        secretProvider,
+        defaultModel: llmCfg?.model,
+      });
+    } else if (env.OPENAI_API_KEY?.trim()) {
+      llmClient = new OpenAIChatClient({
+        secretProvider,
+        defaultModel: llmCfg?.model,
+      });
+    }
+  }
+
+  const evaluator: BlueprintEvaluator = llmClient
+    ? new LlmBlueprintEvaluator({
+        client: llmClient,
+        model: llmCfg?.model,
+        fallbackToDeterministic: true,
+      })
+    : new DeterministicBlueprintEvaluator();
+
+  const scorerEngine = new ScorerEngine({
+    stateStore,
+    judge: llmClient
+      ? new LlmScorerJudge({
+          client: llmClient,
+          defaultModel: llmCfg?.model,
+          fallbackToHeuristic: true,
+        })
+      : new HeuristicScorerJudge(),
+  });
+
   const workerModeRaw = (env.SPECFOUNDRY_WORKER_MODE ?? profile.worker?.mode ?? "all").trim();
   const workerMode: "all" | "api" | "worker" =
     workerModeRaw === "api" || workerModeRaw === "worker" ? workerModeRaw : "all";
@@ -443,6 +505,8 @@ export async function bootstrapRuntime(
     notifiers,
     harnesses,
     codeForges,
+    evaluator,
+    scorerEngine,
     workerConfig,
     forceHarnessType,
     host,

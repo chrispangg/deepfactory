@@ -89,6 +89,54 @@ export class ScorerEngine {
     this.sampleRoll = options.sampleRoll ?? (() => Math.random() * 100);
   }
 
+  async gradeTranscript(ctx: ScorerGradeContext): Promise<ScorerGradeResult> {
+    return this.judge.grade(ctx);
+  }
+
+  /**
+   * Scores an individual standalone (or Blueprint) Cloud Agent Run on demand
+   * against a specified scorer slug or all factory scorers.
+   */
+  async scoreRun(
+    factory: CompiledFactory,
+    runId: string,
+    options?: { scorerSlug?: string },
+  ): Promise<ScoreRecord[]> {
+    const run = await this.stateStore.getRun(runId);
+    if (!run) throw new Error(`Run '${runId}' not found.`);
+
+    const scorers = options?.scorerSlug
+      ? [
+          Object.values(factory.scorers).find(
+            (s) => s.slug === options.scorerSlug || s.name === options.scorerSlug,
+          ),
+        ].filter((s): s is ResolvedScorer => Boolean(s))
+      : Object.values(factory.scorers);
+
+    if (options?.scorerSlug && scorers.length === 0) {
+      throw new Error(`Unknown scorer '${options.scorerSlug}' in factory '${factory.name}'.`);
+    }
+    if (scorers.length === 0) return [];
+
+    const events = await this.stateStore.listEvents({ runId });
+    const prompt =
+      typeof run.inputs?.prompt === "string"
+        ? run.inputs.prompt
+        : run.title ?? `Run ${run.id}`;
+
+    const results: ScoreRecord[] = [];
+    for (const scorer of scorers) {
+      const score = await this.evaluateAndPersist(scorer, prompt, events, {
+        ...(run.taskId ? { taskId: run.taskId } : {}),
+        runId: run.id,
+        ...(run.stageName ? { stageName: run.stageName } : {}),
+        scopeLabel: `run ${run.id} (${run.workerName})`,
+      });
+      results.push(score);
+    }
+    return results;
+  }
+
   async scoreCompletedTask(factory: CompiledFactory, taskId: string): Promise<ScoreRecord[]> {
     const task = await this.stateStore.getTask(taskId);
     if (!task) return [];
@@ -147,7 +195,7 @@ export class ScorerEngine {
     scorer: ResolvedScorer,
     taskPrompt: string,
     events: EventRecord[],
-    meta: { taskId: string; runId?: string; stageName?: string; scopeLabel: string },
+    meta: { taskId?: string; runId?: string; stageName?: string; scopeLabel: string },
   ): Promise<ScoreRecord> {
     const transcript = renderTranscript(events);
     const verdict = await this.judge.grade({
@@ -168,7 +216,7 @@ export class ScorerEngine {
 
     const record: ScoreRecord = {
       id: randomUUID(),
-      taskId: meta.taskId,
+      ...(meta.taskId ? { taskId: meta.taskId } : {}),
       ...(meta.runId ? { runId: meta.runId } : {}),
       ...(meta.stageName ? { stageName: meta.stageName } : {}),
       scorerName: scorer.name,

@@ -5,6 +5,8 @@ import type {
   HarnessAdapter,
   NormalizedEvent,
   RunGitOutcome,
+  RunMailboxKind,
+  RunMailboxMessage,
   RunMessageRecord,
   RunRecord,
   RunRepoSpec,
@@ -375,6 +377,78 @@ export class CloudAgentRunEngine {
       ctrl.turnAbort.abort();
     }
     return run;
+  }
+
+  async listChildRuns(parentRunId: string): Promise<RunRecord[]> {
+    return this.stateStore.listRuns({ parentRunId, limit: 100 });
+  }
+
+  async spawnChildRun(
+    parentRunId: string,
+    req: Omit<CreateCloudRunRequest, "parentRunId">,
+    opts?: { deferWake?: boolean },
+  ): Promise<{ run: RunRecord; message: RunMessageRecord; mailbox: RunMailboxMessage }> {
+    const parent = await this.stateStore.getRun(parentRunId);
+    if (!parent) {
+      throw new Error(`Parent run '${parentRunId}' not found.`);
+    }
+
+    // Enforce Open Factory Spec spawnableBy guardrails when targeting a factory worker
+    if (req.worker && this.factory?.workers[req.worker]) {
+      const targetWorker = this.factory.workers[req.worker]!;
+      if (
+        targetWorker.spawnableBy.length > 0 &&
+        !targetWorker.spawnableBy.includes(parent.workerName)
+      ) {
+        throw new Error(
+          `Worker '${parent.workerName}' is not permitted to spawn worker '${req.worker}' (spawnableBy: [${targetWorker.spawnableBy.join(", ")}]).`,
+        );
+      }
+    }
+
+    const created = await this.enqueueRun(
+      {
+        ...req,
+        parentRunId,
+        triggerSource: `parent:${parentRunId}`,
+        repo: req.repo ?? parent.repoSpec,
+        author: req.author ?? `parent:${parentRunId}`,
+      },
+      opts,
+    );
+
+    const mailbox = await this.stateStore.postMailboxMessage({
+      fromRunId: parentRunId,
+      toRunId: created.run.id,
+      kind: "message",
+      body: req.prompt.trim(),
+      createdAt: new Date().toISOString(),
+    });
+
+    return { ...created, mailbox };
+  }
+
+  async postMailboxMessage(params: {
+    fromRunId: string;
+    toRunId: string;
+    body: string;
+    kind?: RunMailboxKind;
+  }): Promise<RunMailboxMessage> {
+    const body = params.body.trim();
+    if (!body) throw new Error("Field 'body' is required.");
+    const toRun = await this.stateStore.getRun(params.toRunId);
+    if (!toRun) throw new Error(`Target run '${params.toRunId}' not found.`);
+    return this.stateStore.postMailboxMessage({
+      fromRunId: params.fromRunId,
+      toRunId: params.toRunId,
+      kind: params.kind ?? "message",
+      body,
+      createdAt: new Date().toISOString(),
+    });
+  }
+
+  async listMailboxMessages(runId: string): Promise<RunMailboxMessage[]> {
+    return this.stateStore.listMailboxMessages(runId);
   }
 
   async getRunDiff(runId: string): Promise<RunDiffPayload | null> {
@@ -757,6 +831,20 @@ export class CloudAgentRunEngine {
       status: finalStatus,
       ...(errorMessage ? { reason: errorMessage } : {}),
     });
+
+    // Notify parent run via durable mailbox when a child run finishes
+    if (initialRun.parentRunId) {
+      await this.stateStore.postMailboxMessage({
+        fromRunId: runId,
+        toRunId: initialRun.parentRunId,
+        kind: "result",
+        body:
+          finalStatus === "succeeded"
+            ? lastSummary || `Child run ${runId} completed successfully.`
+            : `Child run ${runId} ended with status=${finalStatus}${errorMessage ? `: ${errorMessage}` : ""}`,
+        createdAt: finishedAt,
+      });
+    }
 
     const finalRun = (await this.stateStore.getRun(runId))!;
     this.onRunUpdated?.(finalRun);

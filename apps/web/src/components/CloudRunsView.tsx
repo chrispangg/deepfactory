@@ -1,5 +1,6 @@
 import {
   AlertCircle,
+  Award,
   Bot,
   CheckCircle2,
   Clock,
@@ -10,7 +11,9 @@ import {
   GitPullRequest,
   Info,
   Loader2,
+  Mail,
   MessageSquare,
+  Network,
   Plus,
   Send,
   Square,
@@ -281,6 +284,9 @@ export function CloudRunsView({
   const [followUpText, setFollowUpText] = useState("");
   const [sendingFollowUp, setSendingFollowUp] = useState(false);
   const [cancelling, setCancelling] = useState(false);
+  const [scoring, setScoring] = useState(false);
+  const [childPrompt, setChildPrompt] = useState("");
+  const [spawningChild, setSpawningChild] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
 
@@ -385,6 +391,37 @@ export function CloudRunsView({
       setActionError(err instanceof Error ? err.message : String(err));
     } finally {
       setCancelling(false);
+    }
+  };
+
+  const handleScoreRun = async () => {
+    if (!activeRun) return;
+    setScoring(true);
+    setActionError(null);
+    try {
+      await api.scoreRun(activeRun.id);
+      await loadSelectedRun(activeRun.id);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setScoring(false);
+    }
+  };
+
+  const handleSpawnChild = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeRun || !childPrompt.trim()) return;
+    setSpawningChild(true);
+    setActionError(null);
+    try {
+      const res = await api.spawnChildRun(activeRun.id, { prompt: childPrompt.trim() });
+      setChildPrompt("");
+      await Promise.all([loadSelectedRun(activeRun.id), onRefreshRuns()]);
+      onSelectRun(res.run.id);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSpawningChild(false);
     }
   };
 
@@ -570,6 +607,23 @@ export function CloudRunsView({
                   </a>
                 )}
 
+                {(activeRun.status === "succeeded" || activeRun.status === "failed") && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={scoring}
+                    onClick={() => void handleScoreRun()}
+                    className="h-8 border-zinc-700 bg-zinc-900 text-xs text-zinc-200 hover:bg-zinc-800"
+                  >
+                    {scoring ? (
+                      <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Award className="mr-1.5 h-3.5 w-3.5 text-amber-400" />
+                    )}
+                    Score Run
+                  </Button>
+                )}
+
                 {(activeRun.status === "queued" || activeRun.status === "running") && (
                   <Button
                     size="sm"
@@ -723,6 +777,120 @@ export function CloudRunsView({
                       </div>
                     </div>
                   )}
+
+                  {/* Slice 9: On-Demand Scores */}
+                  {detail && (detail.scores?.length ?? 0) > 0 && (
+                    <div className="rounded-lg border border-zinc-800 bg-zinc-900/40 p-4 space-y-2">
+                      <div className="flex items-center gap-1.5 text-xs font-medium text-zinc-300">
+                        <Award className="h-3.5 w-3.5 text-amber-400" />
+                        Run Scores ({detail.scores!.length})
+                      </div>
+                      <div className="space-y-1.5">
+                        {detail.scores!.map((s) => (
+                          <div
+                            key={s.id}
+                            className="flex items-start justify-between gap-2 rounded border border-zinc-800/80 bg-zinc-950 px-3 py-2 text-xs"
+                          >
+                            <div className="min-w-0">
+                              <div className="font-medium text-zinc-200">{s.scorerName}</div>
+                              <p className="mt-0.5 text-zinc-400">{s.rationale}</p>
+                            </div>
+                            <Badge
+                              className={`shrink-0 font-mono text-[10px] ${
+                                s.passed
+                                  ? "bg-emerald-500/15 text-emerald-300"
+                                  : "bg-rose-500/15 text-rose-300"
+                              }`}
+                            >
+                              {s.label} ({s.score})
+                            </Badge>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Slice 10: Multi-Agent Child Runs & Durable Mailbox */}
+                  <div className="rounded-lg border border-zinc-800 bg-zinc-900/40 p-4 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-1.5 text-xs font-medium text-zinc-300">
+                        <Network className="h-3.5 w-3.5 text-sky-400" />
+                        Child Sub-Agent Runs ({detail?.children?.length ?? 0})
+                      </div>
+                      {activeRun.parentRunId && (
+                        <button
+                          type="button"
+                          onClick={() => onSelectRun(activeRun.parentRunId!)}
+                          className="font-mono text-[11px] text-sky-300 hover:underline"
+                        >
+                          Parent: {activeRun.parentRunId}
+                        </button>
+                      )}
+                    </div>
+
+                    <form onSubmit={handleSpawnChild} className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={childPrompt}
+                        onChange={(e) => setChildPrompt(e.target.value)}
+                        placeholder="Spawn a child sub-agent run with a delegated task..."
+                        className="flex h-8 flex-1 rounded-md border border-zinc-800 bg-zinc-950 px-3 text-xs text-zinc-200 placeholder:text-zinc-500 focus:outline-none focus:ring-1 focus:ring-zinc-500"
+                      />
+                      <Button
+                        type="submit"
+                        size="sm"
+                        disabled={spawningChild || !childPrompt.trim()}
+                        className="h-8 bg-sky-600 px-3 text-xs text-white hover:bg-sky-500"
+                      >
+                        {spawningChild ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          "Spawn Child"
+                        )}
+                      </Button>
+                    </form>
+
+                    {(detail?.children?.length ?? 0) > 0 && (
+                      <div className="space-y-1.5">
+                        {detail!.children!.map((child) => (
+                          <button
+                            key={child.id}
+                            type="button"
+                            onClick={() => onSelectRun(child.id)}
+                            className="flex w-full items-center justify-between gap-2 rounded border border-zinc-800/80 bg-zinc-950 px-3 py-2 text-left text-xs hover:border-zinc-600"
+                          >
+                            <div className="min-w-0">
+                              <span className="font-mono text-[11px] text-zinc-300">{child.id}</span>
+                              <p className="truncate text-zinc-400">
+                                {child.title || String(child.inputs?.prompt ?? "")}
+                              </p>
+                            </div>
+                            <RunStatusPill status={child.status} />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {(detail?.mailbox?.length ?? 0) > 0 && (
+                      <div className="space-y-1.5 border-t border-zinc-800/70 pt-3">
+                        <div className="flex items-center gap-1.5 text-xs font-medium text-zinc-300">
+                          <Mail className="h-3.5 w-3.5 text-zinc-400" />
+                          Inter-Agent Mailbox ({detail!.mailbox!.length})
+                        </div>
+                        {detail!.mailbox!.map((m) => (
+                          <div
+                            key={m.id}
+                            className="rounded border border-zinc-800/80 bg-zinc-950 px-3 py-2 text-xs"
+                          >
+                            <div className="font-mono text-[10px] text-zinc-500">
+                              [{m.kind}] {m.fromRunId} → {m.toRunId}
+                            </div>
+                            <p className="mt-0.5 whitespace-pre-wrap text-zinc-300">{m.body}</p>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
             </div>

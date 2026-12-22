@@ -1,10 +1,13 @@
 import type {
+  BenchmarkRunWithMatrix,
+  BenchmarksResponse,
   EnrichedGate,
   EventRecord,
   FactoryResponse,
   GateRecord,
   RunDetailResponse,
   RunDiffResponse,
+  RunMailboxMessage,
   RunMessageRecord,
   RunRecord,
   RunRepoSpec,
@@ -111,4 +114,39 @@ export const api = {
     requestJson<{ run: RunRecord }>(`/api/v1/runs/${encodeURIComponent(runId)}/interrupt`, {
       method: "POST",
     }),
+  scoreRun: (runId: string, scorerSlug?: string) =>
+    requestJson<{ scores: ScoreRecord[] }>(`/api/v1/runs/${encodeURIComponent(runId)}/score`, {
+      method: "POST",
+      body: JSON.stringify(scorerSlug ? { scorerSlug } : {}),
+    }),
+  spawnChildRun: (
+    parentRunId: string,
+    body: { prompt: string; worker?: string; harness?: string; title?: string },
+  ) =>
+    requestJson<{ run: RunRecord; mailbox: RunMailboxMessage }>(
+      `/api/v1/runs/${encodeURIComponent(parentRunId)}/children`,
+      {
+        method: "POST",
+        body: JSON.stringify(body),
+      },
+    ),
+  postMailboxMessage: (
+    fromRunId: string,
+    body: { toRunId: string; body: string; kind?: RunMailboxMessage["kind"] },
+  ) =>
+    requestJson<{ message: RunMailboxMessage }>(
+      `/api/v1/runs/${encodeURIComponent(fromRunId)}/mailbox`,
+      {
+        method: "POST",
+        body: JSON.stringify(body),
+      },
+    ),
+
+  // Benchmarks (/api/v1/benchmarks)
+  listBenchmarks: () => requestJson<BenchmarksResponse>("/api/v1/benchmarks"),
+  runBenchmarkSuite: (suiteSlug: string) =>
+    requestJson<BenchmarkRunWithMatrix>(
+      `/api/v1/benchmarks/${encodeURIComponent(suiteSlug)}/run`,
+      { method: "POST", body: JSON.stringify({}) },
+    ),
 };

@@ -6,10 +6,32 @@ export {
   type DispatchedAutomationResult,
 } from "./automation-dispatcher.ts";
 export {
+  BenchmarkEngine,
+  summarizeBenchmarkTrials,
+  type BenchmarkConfigSummary,
+  type BenchmarkEngineOptions,
+  type BenchmarkSuiteResult,
+} from "./benchmark-engine.ts";
+export {
   restoreRunCheckpoint,
   saveRunCheckpoint,
   type CheckpointBundle,
 } from "./checkpoint.ts";
+export {
+  AnthropicMessagesClient,
+  extractJsonObject,
+  LlmBlueprintEvaluator,
+  LlmScorerJudge,
+  OpenAIChatClient,
+  type AnthropicClientOptions,
+  type LlmBlueprintEvaluatorOptions,
+  type LlmCompletionClient,
+  type LlmCompletionRequest,
+  type LlmCompletionResponse,
+  type LlmFetchLike,
+  type LlmScorerJudgeOptions,
+  type OpenAIClientOptions,
+} from "./llm-judge.ts";
 export {
   CloudAgentRunEngine,
   RunWorkerPool,
@@ -68,6 +90,7 @@ export {
   type LoadRuntimeOptions,
   type RuntimeArtifactConfig,
   type RuntimeHarnessesConfig,
+  type RuntimeLlmConfig,
   type RuntimeNotifierConfig,
   type RuntimeProfileConfig,
   type RuntimeSandboxConfig,

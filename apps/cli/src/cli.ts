@@ -7,6 +7,7 @@ import { DockerSandboxProvider, LocalSandboxProvider } from "@specfoundry/adapte
 import { EnvSecretProvider } from "@specfoundry/adapter-secrets-env";
 import {
   AutomationDispatcher,
+  BenchmarkEngine,
   BlueprintOrchestrator,
   CloudAgentRunEngine,
   ControlPlaneEventBus,
@@ -70,6 +71,8 @@ const VALUE_FLAGS = new Set([
   "server",
   "status",
   "limit",
+  "scorer",
+  "to",
 ]);
 
 function formatExecution(exec: ExecutionModel): string {
@@ -194,7 +197,8 @@ function printHelp(io: CliIo): void {
       "  specfoundry validate [dir] [--json]                    Validate a Factory tree against v0.2.0 schemas & SPEC.md",
       "  specfoundry inspect  [dir] [--worker <name>] [--json]  Print resolved effective Factory IR",
       "  specfoundry run      <prompt> [dir] [--worker <name>] [--start-stage <name>] [--runtime <runtime.yaml>] [--harness auto|claude-code|codex|mock] [--sandbox docker|local|azure-aca-sessions] [--db <path>] [--artifacts <dir>] [--json]",
-      "  specfoundry agent    <run|list|logs|diff|followup|cancel> ...  Launch & manage standalone Cloud Agent Runs",
+      "  specfoundry agent    <run|list|logs|diff|followup|cancel|score|spawn|mailbox> ...  Launch & manage Cloud Agent Runs",
+      "  specfoundry benchmark <list|run> [suite] [dir] [--harness ...] [--sandbox ...] [--json]  Run Open Factory Benchmark Suites",
       "  specfoundry gate list [dir] [--runtime <runtime.yaml>] [--db <path>] [--json]     List open human gates",
       "  specfoundry gate respond <gate-id> --answer <val> [--note <text>] [--by <user>] [--no-resume] [--runtime <runtime.yaml>] [--harness ...] [--sandbox ...] [--dir <dir>] [--db <path>] [--artifacts <dir>] [--json]",
       "  specfoundry runs     [dir] [--task <id>] [--runtime <runtime.yaml>] [--db <path>] [--json]  Inspect persisted tasks and stage runs",
@@ -819,7 +823,304 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       }
     }
 
-    io.stderr("Usage: specfoundry agent <run|list|logs|diff|followup|cancel> ...\n");
+    if (subcommand === "score") {
+      const runId = positional[1];
+      if (!runId) {
+        io.stderr("Usage: specfoundry agent score <run-id> [dir] [--scorer <slug>] [--server <url>] [--json]\n");
+        return 1;
+      }
+      const scorerSlug = typeof flags.scorer === "string" ? flags.scorer : undefined;
+      if (serverUrl) {
+        const res = await fetch(`${serverUrl}/api/v1/runs/${encodeURIComponent(runId)}/score`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(scorerSlug ? { scorerSlug } : {}),
+        });
+        const data = (await res.json()) as {
+          scores?: Array<{ scorerName: string; label: string; score: number; passed: boolean; rationale: string }>;
+          error?: string;
+        };
+        if (!res.ok) {
+          io.stderr(`${data.error ?? `HTTP ${res.status}`}\n`);
+          return 1;
+        }
+        if (flags.json) {
+          io.stdout(JSON.stringify(data, null, 2) + "\n");
+        } else {
+          for (const s of data.scores ?? []) {
+            io.stdout(`[${s.passed ? "PASS" : "FAIL"}] ${s.scorerName}: ${s.label} (${s.score}) — ${s.rationale}\n`);
+          }
+        }
+        return 0;
+      }
+
+      const factoryDir = resolve(typeof flags.dir === "string" ? flags.dir : (positional[2] ?? "."));
+      const compiled = compileFactory(factoryDir);
+      if (!compiled.ok) {
+        io.stderr(`Cannot score run without a valid factory at ${factoryDir}.\n`);
+        return 1;
+      }
+      let rt: Awaited<ReturnType<typeof bootstrapRuntime>>;
+      try {
+        rt = await bootstrapRuntime({
+          factoryDir,
+          runtimePath: resolveRuntimeFlag(flags),
+          defaultSandbox: "local",
+          overrides: buildRuntimeOverrides(flags),
+        });
+      } catch (err) {
+        io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
+        return 1;
+      }
+      try {
+        const scores = await rt.scorerEngine.scoreRun(compiled.factory, runId, {
+          ...(scorerSlug ? { scorerSlug } : {}),
+        });
+        if (flags.json) {
+          io.stdout(JSON.stringify({ scores }, null, 2) + "\n");
+        } else if (scores.length === 0) {
+          io.stdout("No scorers configured in factory.\n");
+        } else {
+          for (const s of scores) {
+            io.stdout(`[${s.passed ? "PASS" : "FAIL"}] ${s.scorerName}: ${s.label} (${s.score}) — ${s.rationale}\n`);
+          }
+        }
+        return 0;
+      } catch (err) {
+        io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
+        return 1;
+      } finally {
+        await rt.close();
+      }
+    }
+
+    if (subcommand === "spawn") {
+      const parentRunId = positional[1];
+      const prompt = positional[2];
+      if (!parentRunId || !prompt) {
+        io.stderr(
+          'Usage: specfoundry agent spawn <parent-run-id> "<prompt>" [dir] [--worker <name>] [--harness <h>] [--detach] [--server <url>] [--json]\n',
+        );
+        return 1;
+      }
+      const payload = {
+        prompt,
+        ...(typeof flags.title === "string" ? { title: flags.title } : {}),
+        ...(typeof flags.worker === "string" ? { worker: flags.worker } : {}),
+        ...(typeof flags.harness === "string" ? { harness: flags.harness } : {}),
+        ...(typeof flags.model === "string" ? { model: flags.model } : {}),
+      };
+      if (serverUrl) {
+        const syncQuery = flags.detach ? "" : "?sync=true";
+        const res = await fetch(
+          `${serverUrl}/api/v1/runs/${encodeURIComponent(parentRunId)}/children${syncQuery}`,
+          {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(payload),
+          },
+        );
+        const data = (await res.json()) as { run?: { id: string; status: string }; error?: string };
+        if (!res.ok) {
+          io.stderr(`${data.error ?? `HTTP ${res.status}`}\n`);
+          return 1;
+        }
+        if (flags.json) io.stdout(JSON.stringify(data, null, 2) + "\n");
+        else io.stdout(`Spawned child run ${data.run?.id} [${data.run?.status}] from ${parentRunId}\n`);
+        return data.run?.status === "failed" ? 1 : 0;
+      }
+
+      const factoryDir = resolve(typeof flags.dir === "string" ? flags.dir : (positional[3] ?? "."));
+      const factory = loadOptionalFactory(factoryDir);
+      let rt: Awaited<ReturnType<typeof bootstrapRuntime>>;
+      try {
+        rt = await bootstrapRuntime({
+          factoryDir,
+          runtimePath: resolveRuntimeFlag(flags),
+          defaultSandbox: "local",
+          overrides: buildRuntimeOverrides(flags),
+        });
+      } catch (err) {
+        io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
+        return 1;
+      }
+      try {
+        const engine = new CloudAgentRunEngine({
+          factory,
+          stateStore: rt.stateStore,
+          artifactStore: rt.artifactStore,
+          sandboxProvider: rt.sandboxProvider,
+          secretProvider: rt.secretProvider,
+          harnesses: rt.harnesses,
+          codeForges: rt.codeForges,
+          forceHarnessType: rt.forceHarnessType,
+        });
+        const spawned = await engine.spawnChildRun(parentRunId, payload, { deferWake: !flags.detach });
+        if (flags.detach) {
+          if (flags.json) io.stdout(JSON.stringify(spawned, null, 2) + "\n");
+          else io.stdout(`Spawned child run ${spawned.run.id} [queued] from ${parentRunId}\n`);
+          return 0;
+        }
+        const finalRun = await engine.executeRun(spawned.run.id);
+        if (flags.json) io.stdout(JSON.stringify({ run: finalRun, mailbox: spawned.mailbox }, null, 2) + "\n");
+        else io.stdout(`Child run ${finalRun.id} finished with status=${finalRun.status}\n`);
+        return finalRun.status === "failed" ? 1 : 0;
+      } catch (err) {
+        io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
+        return 1;
+      } finally {
+        await rt.close();
+      }
+    }
+
+    if (subcommand === "mailbox") {
+      const runId = positional[1];
+      if (!runId) {
+        io.stderr('Usage: specfoundry agent mailbox <run-id> [dir] [--to <target-run-id> "<message>"] [--server <url>] [--json]\n');
+        return 1;
+      }
+      const toRunId = typeof flags.to === "string" ? flags.to : undefined;
+      const bodyText = toRunId ? positional[2] : undefined;
+
+      const factoryDir = resolve(
+        typeof flags.dir === "string" ? flags.dir : (positional[toRunId ? 3 : 2] ?? "."),
+      );
+      let rt: Awaited<ReturnType<typeof bootstrapRuntime>>;
+      try {
+        rt = await bootstrapRuntime({
+          factoryDir,
+          runtimePath: resolveRuntimeFlag(flags),
+          defaultSandbox: "local",
+          overrides: buildRuntimeOverrides(flags),
+        });
+      } catch (err) {
+        io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
+        return 1;
+      }
+      try {
+        if (toRunId) {
+          if (!bodyText) {
+            io.stderr("Provide a message body when using --to <target-run-id>.\n");
+            return 1;
+          }
+          const msg = await rt.stateStore.postMailboxMessage({
+            fromRunId: runId,
+            toRunId,
+            kind: "message",
+            body: bodyText,
+            createdAt: new Date().toISOString(),
+          });
+          if (flags.json) io.stdout(JSON.stringify({ message: msg }, null, 2) + "\n");
+          else io.stdout(`Sent mailbox message ${msg.id}: ${runId} -> ${toRunId}\n`);
+          return 0;
+        }
+        const messages = await rt.stateStore.listMailboxMessages(runId);
+        if (flags.json) io.stdout(JSON.stringify({ messages }, null, 2) + "\n");
+        else if (messages.length === 0) io.stdout("No mailbox messages.\n");
+        else {
+          for (const m of messages) {
+            io.stdout(`[${m.kind}] ${m.fromRunId} -> ${m.toRunId}: ${m.body}\n`);
+          }
+        }
+        return 0;
+      } finally {
+        await rt.close();
+      }
+    }
+
+    io.stderr("Usage: specfoundry agent <run|list|logs|diff|followup|cancel|score|spawn|mailbox> ...\n");
+    return 1;
+  }
+
+  // === benchmark <list|run> ===
+  if (command === "benchmark") {
+    const subcommand = positional[0];
+    if (subcommand === "list") {
+      const factoryDir = resolve(typeof flags.dir === "string" ? flags.dir : (positional[1] ?? "."));
+      const compiled = compileFactory(factoryDir);
+      if (!compiled.ok) {
+        io.stderr(`Cannot list benchmarks for invalid factory at ${factoryDir}.\n`);
+        return 1;
+      }
+      const suites = Object.values(compiled.factory.benchmarks);
+      if (flags.json) {
+        io.stdout(JSON.stringify({ suites }, null, 2) + "\n");
+      } else if (suites.length === 0) {
+        io.stdout("No benchmark suites defined.\n");
+      } else {
+        for (const s of suites) {
+          io.stdout(
+            `${s.slug} (${s.name}) — ${s.configurations.length} config(s) x ${s.tasks.length} task(s)\n`,
+          );
+        }
+      }
+      return 0;
+    }
+
+    if (subcommand === "run") {
+      const suiteSlug = positional[1];
+      if (!suiteSlug) {
+        io.stderr("Usage: specfoundry benchmark run <suite-slug> [dir] [--harness mock|...] [--sandbox local|docker] [--json]\n");
+        return 1;
+      }
+      const factoryDir = resolve(typeof flags.dir === "string" ? flags.dir : (positional[2] ?? "."));
+      const compiled = compileFactory(factoryDir);
+      if (!compiled.ok) {
+        io.stderr(`Cannot run benchmarks for invalid factory at ${factoryDir}.\n`);
+        return 1;
+      }
+      let rt: Awaited<ReturnType<typeof bootstrapRuntime>>;
+      try {
+        rt = await bootstrapRuntime({
+          factoryDir,
+          runtimePath: resolveRuntimeFlag(flags),
+          defaultSandbox: "local",
+          overrides: buildRuntimeOverrides(flags),
+        });
+      } catch (err) {
+        io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
+        return 1;
+      }
+      try {
+        const runEngine = new CloudAgentRunEngine({
+          factory: compiled.factory,
+          stateStore: rt.stateStore,
+          artifactStore: rt.artifactStore,
+          sandboxProvider: rt.sandboxProvider,
+          secretProvider: rt.secretProvider,
+          harnesses: rt.harnesses,
+          codeForges: rt.codeForges,
+          forceHarnessType: rt.forceHarnessType,
+        });
+        const benchEngine = new BenchmarkEngine({
+          stateStore: rt.stateStore,
+          runEngine,
+          scorerEngine: rt.scorerEngine,
+          forceHarnessType: rt.forceHarnessType,
+        });
+        const result = await benchEngine.runSuite(compiled.factory, suiteSlug);
+        if (flags.json) {
+          io.stdout(JSON.stringify(result, null, 2) + "\n");
+        } else {
+          io.stdout(
+            `Benchmark ${result.benchmarkRun.id} (${result.benchmarkRun.suiteName}) [${result.benchmarkRun.status}]\n`,
+          );
+          for (const s of result.summaryByConfig) {
+            io.stdout(
+              `  - ${s.configName}: ${s.passed}/${s.total} passed (${Math.round(s.passRate * 100)}%, avgScore=${s.avgScore.toFixed(2)}, avgMs=${s.avgDurationMs}ms)\n`,
+            );
+          }
+        }
+        return 0;
+      } catch (err) {
+        io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
+        return 1;
+      } finally {
+        await rt.close();
+      }
+    }
+
+    io.stderr("Usage: specfoundry benchmark <list|run> ...\n");
     return 1;
   }
 
@@ -1003,6 +1304,8 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
         secretProvider: rt.secretProvider,
         harnesses: rt.harnesses,
         forceHarnessType: rt.forceHarnessType,
+        evaluator: rt.evaluator,
+        scorerEngine: rt.scorerEngine,
         notifiers: rt.notifiers,
         onEvent: (_taskId, event) => {
           streamedEvents.push(event);
@@ -1387,6 +1690,8 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
         secretProvider: rt.secretProvider,
         harnesses: rt.harnesses,
         forceHarnessType: rt.forceHarnessType,
+        evaluator: rt.evaluator,
+        scorerEngine: rt.scorerEngine,
         notifiers: rt.notifiers,
         onEvent: (_taskId, event) => {
           if (!flags.json) io.stdout(`${formatNormalizedEvent(event)}\n`);
@@ -1459,6 +1764,8 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       secretProvider: rt.secretProvider,
       harnesses: rt.harnesses,
       forceHarnessType: rt.forceHarnessType,
+      evaluator: rt.evaluator,
+      scorerEngine: rt.scorerEngine,
       notifiers: rt.notifiers,
       onEvent: (taskId, event, meta) => {
         eventBus.publish({ type: "event", taskId, runId: meta.runId, payload: { event, ...meta } });
@@ -1499,6 +1806,13 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       pollIntervalMs: rt.workerConfig.pollIntervalMs,
     });
 
+    const benchmarkEngine = new BenchmarkEngine({
+      stateStore: rt.stateStore,
+      runEngine,
+      scorerEngine: rt.scorerEngine,
+      forceHarnessType: rt.forceHarnessType,
+    });
+
     const enableWorker = rt.workerConfig.mode !== "api";
 
     const server = startControlPlaneServer({
@@ -1506,6 +1820,8 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       stateStore: rt.stateStore,
       orchestrator,
       runEngine,
+      scorerEngine: rt.scorerEngine,
+      benchmarkEngine,
       workerPool,
       enableWorker,
       secretProvider: rt.secretProvider,

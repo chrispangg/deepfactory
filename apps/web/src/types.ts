@@ -159,10 +159,80 @@ export interface RunMessageRecord {
   finishedAt?: string;
 }
 
+export interface RunMailboxMessage {
+  id: string;
+  fromRunId: string;
+  toRunId: string;
+  kind: "message" | "result" | "question" | "status";
+  body: string;
+  readAt?: string;
+  createdAt: string;
+}
+
 export interface RunDetailResponse {
   run: RunRecord;
   messages: RunMessageRecord[];
   eventsCount: number;
+  scores?: ScoreRecord[];
+  children?: RunRecord[];
+  mailbox?: RunMailboxMessage[];
+}
+
+export interface BenchmarkSuiteSummary {
+  slug: string;
+  name: string;
+  description?: string;
+  configurations: Array<{ name: string }>;
+  tasks: Array<{ slug: string; title: string; prompt: string; successCriteria: string }>;
+}
+
+export interface BenchmarkRunRecord {
+  id: string;
+  suiteSlug: string;
+  suiteName: string;
+  factoryName: string;
+  status: "running" | "completed" | "failed";
+  createdAt: string;
+  finishedAt?: string;
+}
+
+export interface BenchmarkTrialRecord {
+  id: string;
+  benchmarkRunId: string;
+  suiteSlug: string;
+  configName: string;
+  taskSlug: string;
+  runId?: string;
+  status: "succeeded" | "failed";
+  score: number;
+  passed: boolean;
+  rationale: string;
+  durationMs: number;
+  usage?: { inputTokens: number; outputTokens: number };
+  createdAt: string;
+}
+
+export interface BenchmarkConfigSummary {
+  configName: string;
+  total: number;
+  passed: number;
+  failed: number;
+  passRate: number;
+  avgScore: number;
+  avgDurationMs: number;
+  totalInputTokens: number;
+  totalOutputTokens: number;
+}
+
+export interface BenchmarkRunWithMatrix {
+  benchmarkRun: BenchmarkRunRecord;
+  trials: BenchmarkTrialRecord[];
+  summaryByConfig: BenchmarkConfigSummary[];
+}
+
+export interface BenchmarksResponse {
+  suites: BenchmarkSuiteSummary[];
+  runs: BenchmarkRunWithMatrix[];
 }
 
 export interface RunDiffResponse {
@@ -205,7 +275,7 @@ export interface EventRecord {
 
 export interface ScoreRecord {
   id: string;
-  taskId: string;
+  taskId?: string;
   runId?: string;
   stageName?: string;
   scorerName: string;

@@ -57,6 +57,14 @@ export interface RuntimeWorkerConfig {
   pollIntervalMs?: number;
 }
 
+export interface RuntimeLlmConfig {
+  /** "anthropic" | "openai" | "heuristic" (default: auto-detects from API keys unless mock harness is forced). */
+  provider?: "anthropic" | "openai" | "heuristic";
+  model?: string;
+  apiKeySecret?: string;
+  baseUrl?: string;
+}
+
 export interface RuntimeProfileConfig {
   state: RuntimeStateConfig;
   artifacts: RuntimeArtifactConfig;
@@ -64,6 +72,7 @@ export interface RuntimeProfileConfig {
   sandbox: RuntimeSandboxConfig;
   harnesses?: RuntimeHarnessesConfig;
   worker?: RuntimeWorkerConfig;
+  llm?: RuntimeLlmConfig;
   notifiers?: RuntimeNotifierConfig[];
   server?: {
     host?: string;

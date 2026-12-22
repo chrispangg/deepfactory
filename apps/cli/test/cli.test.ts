@@ -491,6 +491,60 @@ describe("apps/cli", () => {
       expect(cancelRes.code).toBe(0);
       const cancelled = JSON.parse(cancelRes.stdout) as { run: { status: string } };
       expect(cancelled.run.status).toBe("cancelled");
+
+      // 6. agent score scores the completed run on demand
+      const scoreRes = await captureCli([
+        "agent",
+        "score",
+        created.run.id,
+        SAMPLE_FACTORY,
+        "--db",
+        dbPath,
+        "--json",
+      ]);
+      expect(scoreRes.code).toBe(0);
+      const scored = JSON.parse(scoreRes.stdout) as { scores: Array<{ passed: boolean }> };
+      expect(scored.scores).toHaveLength(1);
+      expect(scored.scores[0]?.passed).toBe(true);
+
+      // 7. agent spawn creates a child run + mailbox result
+      const spawnRes = await captureCli([
+        "agent",
+        "spawn",
+        created.run.id,
+        "Inspect sub-module",
+        SAMPLE_FACTORY,
+        "--harness",
+        "mock",
+        "--sandbox",
+        "local",
+        "--db",
+        dbPath,
+        "--artifacts",
+        artifactsDir,
+        "--json",
+      ]);
+      expect(spawnRes.code).toBe(0);
+      const spawned = JSON.parse(spawnRes.stdout) as { run: { id: string; parentRunId: string; status: string } };
+      expect(spawned.run.parentRunId).toBe(created.run.id);
+      expect(spawned.run.status).toBe("succeeded");
+
+      const mbxRes = await captureCli([
+        "agent",
+        "mailbox",
+        created.run.id,
+        SAMPLE_FACTORY,
+        "--db",
+        dbPath,
+        "--json",
+      ]);
+      expect(mbxRes.code).toBe(0);
+      const mbx = JSON.parse(mbxRes.stdout) as { messages: Array<{ kind: string }> };
+      expect(mbx.messages.some((m) => m.kind === "result")).toBe(true);
+
+      // 8. benchmark list works cleanly on sample-factory
+      const benchList = await captureCli(["benchmark", "list", SAMPLE_FACTORY, "--json"]);
+      expect(benchList.code).toBe(0);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

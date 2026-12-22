@@ -1,6 +1,6 @@
 # SpecFoundry — Cloud Agent Runs Architecture & API Specification
 
-> **Status:** Proposed Design (Pre-Implementation Review)
+> **Status:** Implemented (Slices 7–10 complete)
 > **Scope:** Slices 7–10 — Incorporating first-class **Cloud Agent Runs** (akin to Cursor Cloud Agents and Warp Cloud Agents) as the foundational execution primitive beneath SpecFoundry Factories.
 > **Related Docs:** [`docs/DESIGN.md`](./DESIGN.md) · [`README.md`](../README.md)
 

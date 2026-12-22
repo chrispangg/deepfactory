@@ -4,6 +4,7 @@ import {
   Bot,
   CheckCircle2,
   Cpu,
+  FlaskConical,
   GitBranch,
   Inbox,
   Loader2,
@@ -15,6 +16,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/api";
+import { BenchmarksView } from "@/components/BenchmarksView";
 import { BlueprintCanvas } from "@/components/BlueprintCanvas";
 import { CloudRunsView } from "@/components/CloudRunsView";
 import { GateInbox } from "@/components/GateInbox";
@@ -26,6 +28,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import type {
+  BenchmarksResponse,
   EnrichedGate,
   FactoryResponse,
   RunRecord,
@@ -35,7 +38,7 @@ import type {
   TaskListItem,
 } from "@/types";
 
-type ActiveTab = "runs" | "blueprint" | "gates" | "scores";
+type ActiveTab = "runs" | "blueprint" | "gates" | "scores" | "benchmarks";
 
 function TaskStatusPill({ status }: { status: TaskListItem["task"]["status"] }) {
   switch (status) {
@@ -88,6 +91,8 @@ export default function App() {
   const [gates, setGates] = useState<EnrichedGate[]>([]);
   const [showAllGates, setShowAllGates] = useState(false);
   const [scoresData, setScoresData] = useState<ScoresResponse | null>(null);
+  const [benchmarksData, setBenchmarksData] = useState<BenchmarksResponse | null>(null);
+  const [runningBenchmarkSlug, setRunningBenchmarkSlug] = useState<string | null>(null);
   const [runDialogOpen, setRunDialogOpen] = useState(false);
   const [launchAgentOpen, setLaunchAgentOpen] = useState(false);
   const [submittingGateId, setSubmittingGateId] = useState<string | null>(null);
@@ -124,18 +129,20 @@ export default function App() {
     async (preferredTaskId?: string | null, allGatesFlag?: boolean) => {
       const effectiveAllGates = allGatesFlag ?? showAllGatesRef.current;
       try {
-        const [fRes, tRes, gRes, sRes, rRes] = await Promise.all([
+        const [fRes, tRes, gRes, sRes, rRes, bRes] = await Promise.all([
           api.getFactory(),
           api.listTasks(),
           api.listGates(effectiveAllGates),
           api.listScores(),
           api.listRuns({ standalone: true, limit: 50 }).catch(() => ({ runs: [] as RunRecord[] })),
+          api.listBenchmarks().catch(() => ({ suites: [], runs: [] }) as BenchmarksResponse),
         ]);
         setFactoryData(fRes);
         setTasks(tRes.tasks);
         setGates(gRes.gates);
         setScoresData(sRes);
         setCloudRuns(rRes.runs);
+        setBenchmarksData(bRes);
         setError(null);
 
         if (!selectedRunIdRef.current && rRes.runs[0]) {
@@ -261,6 +268,21 @@ export default function App() {
     setActiveTab("runs");
     setBanner(`Cloud Agent Run ${result.run.id} queued (${result.run.harnessType}).`);
     await refreshCloudRuns(result.run.id);
+  };
+
+  const handleRunBenchmarkSuite = async (suiteSlug: string) => {
+    setRunningBenchmarkSlug(suiteSlug);
+    try {
+      const result = await api.runBenchmarkSuite(suiteSlug);
+      setBanner(
+        `Benchmark '${result.benchmarkRun.suiteName}' completed (${result.trials.length} trials).`,
+      );
+      await loadSnapshot(selectedTaskId, showAllGates);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRunningBenchmarkSlug(null);
+    }
   };
 
   const activeCloudRunCount = useMemo(
@@ -391,6 +413,20 @@ export default function App() {
             {scoresData && scoresData.summary.total > 0 && (
               <span className="ml-1.5 font-mono text-[10px] text-zinc-400">
                 ({scoresData.summary.total})
+              </span>
+            )}
+          </Button>
+          <Button
+            size="sm"
+            variant={activeTab === "benchmarks" ? "secondary" : "ghost"}
+            className="h-7 px-3 text-xs"
+            onClick={() => setActiveTab("benchmarks")}
+          >
+            <FlaskConical className="mr-1.5 h-3.5 w-3.5" />
+            Benchmarks
+            {benchmarksData && benchmarksData.suites.length > 0 && (
+              <span className="ml-1.5 font-mono text-[10px] text-zinc-400">
+                ({benchmarksData.suites.length})
               </span>
             )}
           </Button>
@@ -622,6 +658,20 @@ export default function App() {
                 setActiveTab("blueprint");
                 void handleSelectTask(taskId);
                 if (stageName) setSelectedStageId(stageName);
+              }}
+            />
+          </div>
+        )}
+
+        {activeTab === "benchmarks" && (
+          <div className="h-full overflow-y-auto">
+            <BenchmarksView
+              data={benchmarksData}
+              runningSuiteSlug={runningBenchmarkSlug}
+              onRunSuite={handleRunBenchmarkSuite}
+              onInspectRun={(runId) => {
+                setSelectedRunId(runId);
+                setActiveTab("runs");
               }}
             />
           </div>
