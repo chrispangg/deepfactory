@@ -1,0 +1,78 @@
+---
+title: Protocol Ports
+description: Deep dive into all 7 pluggable provider interfaces and the NormalizedEvent streaming contract in packages/protocol.
+---
+
+Every infrastructure boundary in SpecFoundry is defined as a TypeScript interface in `packages/protocol/src/ports.ts` with streaming types in `packages/protocol/src/events.ts`.
+
+## The 7 Pluggable Ports
+
+| # | Port Interface | First-Party Implementations | Responsibility |
+| --- | --- | --- | --- |
+| 1 | `SandboxProvider` | `DockerSandboxProvider`, `LocalSandboxProvider`, `AcaDynamicSessionsSandboxProvider` | Resolve runners, allocate isolated workspaces, transfer files without bind mounts, stream command execution with `AbortSignal`, release resources |
+| 2 | `HarnessAdapter` | `ClaudeCodeHarnessAdapter`, `CodexHarnessAdapter`, `OpenCodeHarnessAdapter`, `GeminiCliHarnessAdapter`, `MockHarnessAdapter`, `CustomCliHarnessAdapter` | Deterministically stage system prompts, skills, MCP config, and hooks; build fresh/resume CLI commands; parse stdout into `NormalizedEvent` |
+| 3 | `ArtifactStore` | `LocalFsArtifactStore`, `AzureBlobArtifactStore` | Binary object storage (`put`, `get`, `exists`, `delete`) for `WorkspaceSnapshotBundle` v2 snapshots and gate checkpoints |
+| 4 | `SecretProvider` | `EnvSecretProvider`, `AzureKeyVaultSecretProvider` | Scoped secret resolution (`resolve(names, { factoryName, workerName?, purpose })`) |
+| 5 | `StateStore` | `SqliteStateStore`, `PgStateStore` | Durable storage for snapshots, Blueprint tasks, Cloud Agent Runs, run messages, gates, normalized events, scores, inter-agent mailbox, benchmark runs/trials, and webhook delivery idempotency |
+| 6 | `GateNotifier` & `TriggerIngress` | `TeamsGateNotifier`, GitHub/Slack/Teams/Custom ingress | Outbound human gate alerts (`notifyGateOpened`, `notifyGateResolved?`) and inbound webhook verification/normalization |
+| 7 | `CodeForgeAdapter` | `GitHubCodeForgeAdapter`, `GitLabCodeForgeAdapter`, `AzureDevOpsCodeForgeAdapter` | Clone URLs, ephemeral Git HTTP auth headers, idempotent PR/MR creation/updates, optional PR comments |
+
+## `SandboxProvider` Contract
+
+```ts title="packages/protocol/src/ports.ts"
+export interface SandboxProvider {
+  readonly id: string;
+  readonly capabilities: SandboxCapabilities;
+
+  resolveRunner(runner: ResolvedRunner): Promise<ResolvedRuntimeTarget>;
+  allocate(req: SandboxAllocateRequest): Promise<SandboxHandle>;
+  putFiles(handle: SandboxHandle, files: Record<string, Uint8Array | string>): Promise<void>;
+  getFiles(handle: SandboxHandle, paths: string[]): Promise<Record<string, Uint8Array>>;
+  execStream(handle: SandboxHandle, req: SandboxExecRequest): AsyncIterable<ExecStreamChunk>;
+  release(handle: SandboxHandle): Promise<void>;
+}
+```
+
+Key invariants:
+
+- `putFiles` and `getFiles` must work **without host bind mounts** so remote providers (Azure ACA, Kubernetes, E2B, Modal) behave identically to local Docker.
+- `execStream` must honor `req.signal` (`AbortSignal`) for cooperative run cancellation and always emit a terminal `{ stream: "exit", code }` chunk.
+
+## `HarnessAdapter` Contract
+
+```ts title="packages/protocol/src/ports.ts"
+export interface HarnessAdapter {
+  readonly type: string;
+  readonly sessionStatePaths: string[];
+
+  buildStagedFiles(ctx: HarnessStageContext): Record<string, string>;
+  buildCommand(req: HarnessCommandRequest): HarnessCommandSpec;
+  parseOutputLine(line: string): NormalizedEvent | null;
+}
+```
+
+Key invariants:
+
+- `buildStagedFiles` must return **byte-for-byte deterministic** output for identical inputs (sorted skills and MCP server keys) to preserve LLM prompt caching, and must stage files outside `/workspace` so git diffs stay clean.
+- `sessionStatePaths` lists paths inside the sandbox that `captureWorkspaceSnapshot` extracts for follow-up `--resume` and gate checkpoints.
+
+## `NormalizedEvent` Union
+
+All coding harnesses and orchestrator transitions normalize onto a single discriminated union (`packages/protocol/src/events.ts`), stored in `StateStore.appendEvent` and streamed over SSE:
+
+| `kind` | Key Fields | Producer |
+| --- | --- | --- |
+| `session_init` | `sessionId`, `harnessType`, `model?` | `HarnessAdapter` |
+| `assistant_text` | `text` | `HarnessAdapter` |
+| `tool_use` | `callId`, `name`, `input` | `HarnessAdapter` |
+| `tool_result` | `callId`, `output`, `isError` | `HarnessAdapter` |
+| `usage` | `usage: { inputTokens, outputTokens, cachedInputTokens?, costUsd? }` | `HarnessAdapter` |
+| `stage_transition` | `fromStage`, `toStage`, `reason?` | `BlueprintOrchestrator` |
+| `gate_opened` | `gateId`, `gateName`, `prompt`, `expectedOutputs` | `BlueprintOrchestrator` |
+| `gate_answered` | `gateId`, `gateName`, `answer`, `note?`, `answeredBy?` | `BlueprintOrchestrator` |
+| `user_message` | `messageId`, `content`, `author?` | `CloudAgentRunEngine` |
+| `run_status` | `status`, `reason?` | `CloudAgentRunEngine` |
+| `run_completed` | `status`, `summary?`, `outputs?` | `HarnessAdapter` / Engine |
+| `error` | `code`, `message`, `fatal` | `HarnessAdapter` / Engine |
+
+`ExecStreamChunk` is the lower-level sandbox output stream: `{ stream: "stdout", data }`, `{ stream: "stderr", data }`, or `{ stream: "exit", code }`.

@@ -1,0 +1,62 @@
+---
+title: Open Factory Spec v0.2.0
+description: How SpecFoundry separates portable declarative factories (factory.yaml) from environment infrastructure (runtime.yaml).
+---
+
+SpecFoundry implements [Open Factory Spec (`v0.2.0`)](https://github.com/warpdotdev/open-factory-spec) with a strict boundary between **what your engineering factory does** and **where it runs**.
+
+## `factory.yaml` vs `runtime.yaml`
+
+| Concern | File | Committed to Factory Repo? | Examples |
+| --- | --- | --- | --- |
+| **Factory definition** | `factory.yaml` + subdirectories | Yes (GitOps) | Workers, prompts, skills, runners, blueprint DAG, gates, automations, webhooks, scorers, benchmarks, `networkPolicy` |
+| **Infrastructure profile** | `runtime.yaml` | No (environment-specific) | SQLite vs Postgres, Local FS vs Azure Blob, Env vs Key Vault, Docker vs Azure ACA, auth keys, run budgets, worker concurrency |
+
+Keeping infrastructure out of `factory.yaml` lets you validate and test a factory locally with SQLite and `LocalSandboxProvider`, then mount the exact same directory read-only into a Docker Compose, Dokploy, or Azure ACA deployment.
+
+## Directory Layout
+
+An Open Factory Spec `v0.2.0` repository follows a fixed, discoverable tree:
+
+```text
+my-factory/
+├── factory.yaml                              # Manifest, defaults, blueprint, networkPolicy
+├── workers/
+│   ├── foreman/worker.md                     # YAML frontmatter + Markdown system prompt
+│   └── implementer/
+│       ├── worker.md
+│       └── skills/test-evidence/SKILL.md     # Worker-scoped skill
+├── skills/
+│   └── git-hygiene/SKILL.md                  # Factory-wide skill inherited by all workers
+├── runners/
+│   └── linux-standard.yaml                   # Container image, shape, setupCommands
+├── stages/
+│   └── spec.md                               # Externalized Blueprint stage prompt
+├── automations/
+│   └── issue-intake/automation.md            # Trigger rules + prompt body
+├── webhooks/
+│   └── sentry.yaml                           # Auth mode, signature scheme, secretName
+├── scorers/
+│   └── implementation-quality/scorer.md      # Rubric, labels, passingScore
+└── benchmarks/
+    └── <suite>/
+        ├── suite.yaml                        # Configurations + target
+        └── tasks/<task>.yaml                 # Prompt + success criteria
+```
+
+## Compilation and Inheritance
+
+Before any run or server starts, `@specfoundry/spec` compiles the tree into a deterministic `CompiledFactory` intermediate representation (IR):
+
+1. **Schema validation** checks every manifest and frontmatter block against the bundled `v0.2.0` JSON Schemas.
+2. **Inheritance flattening** merges `workerDefaults` and `scorerDefaults` into individual workers and scorers, resolves factory-wide and worker-scoped `SKILL.md` files, and computes a deterministic SHA-256 `runnerHash` for every runner.
+3. **Semantic validation** verifies all worker, runner, stage, gate, webhook, and secret references, and checks for fail-closed `extends` and `hooks` rules.
+
+<Callout type="info" title="Immutable snapshots">
+Every Blueprint task saves a `FactorySnapshotRecord` containing the compiled IR into the `StateStore`, so in-flight tasks continue running with the exact blueprint definition they started with even if `factory.yaml` changes on disk.
+</Callout>
+
+## Next Steps
+
+- Explore [Cloud Agent Runs](/docs/concepts/cloud-agent-runs) to see how individual agent executions work.
+- Read the [factory.yaml reference](/docs/foundry-config/factory-yaml) for every supported top-level field.

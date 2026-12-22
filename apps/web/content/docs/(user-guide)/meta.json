@@ -3,5 +3,12 @@
   "description": "Configure factories, Cloud Agent Runs, Blueprints, and Gates",
   "icon": "Workflow",
   "root": true,
-  "pages": ["index"]
+  "pages": [
+    "index",
+    "quickstart",
+    "concepts",
+    "foundry-config",
+    "cloud-runs",
+    "reference"
+  ]
 }

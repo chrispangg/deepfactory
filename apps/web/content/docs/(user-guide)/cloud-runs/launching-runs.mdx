@@ -1,0 +1,101 @@
+---
+title: Launching Runs
+description: Launch standalone Cloud Agent Runs from the Web UI, CLI, REST API, or interactive GitHub, Slack, and Teams mentions.
+---
+
+You can launch Cloud Agent Runs from four surfaces: the Web Control Plane, the `specfoundry` CLI, the REST API, or interactive chat and PR comments.
+
+## Web Control Plane (`/runs`)
+
+Click **Launch Agent** in the top bar from any Control Plane route to open the launch dialog:
+
+- Enter a prompt and optional short title.
+- Pick a factory worker profile (or override `harness`, `model`, or `runner`).
+- Optionally attach a Git repository (`codeForge`, `owner/name`, or explicit `cloneUrl`), base branch, working branch, and toggle **Auto-create PR** (draft or ready).
+
+The `/runs` view supports both list and Kanban overview modes and opens the live detail workspace immediately after launch.
+
+## CLI (`specfoundry agent run`)
+
+Run locally against a factory directory (or omit a factory to run standalone):
+
+```bash
+specfoundry agent run \
+  "Audit retry handling and add unit tests" \
+  examples/sample-factory \
+  --repo acme-eng/payments-api \
+  --branch main \
+  --worker implementer \
+  --harness claude-code \
+  --sandbox docker \
+  --pr
+```
+
+### Targeting a Remote Control Plane Server
+
+Pass `--server` and `--token` (or set `SPECFOUNDRY_SERVER_URL` and `SPECFOUNDRY_API_TOKEN`) to dispatch runs to a self-hosted Control Plane over HTTP:
+
+```bash
+export SPECFOUNDRY_SERVER_URL=https://foundry.example.com
+export SPECFOUNDRY_API_TOKEN=sf_key_...
+
+# Enqueue and return immediately without blocking
+specfoundry agent run "Refactor webhook signature helper" --repo acme-eng/payments-api --detach
+
+# List recent standalone runs
+specfoundry agent list --status running,queued --limit 20
+```
+
+Omit `--detach` to run synchronously (`?sync=true`) and wait for completion.
+
+## REST API (`POST /api/v1/runs`)
+
+Enqueue asynchronously (`202 Accepted`, executed by `RunWorkerPool`) or append `?sync=true` to execute inline (`201 Created`):
+
+```bash
+curl -X POST http://localhost:4310/api/v1/runs \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $SPECFOUNDRY_API_TOKEN" \
+  -d '{
+    "prompt": "Fix race condition in connection pool checkout",
+    "title": "Fix pool checkout race",
+    "worker": "implementer",
+    "repo": {
+      "codeForge": "github",
+      "owner": "acme-eng",
+      "name": "payments-api",
+      "baseBranch": "main",
+      "autoCreatePr": true,
+      "prDraft": true
+    },
+    "budget": {
+      "maxRunCostUsd": 2.0,
+      "maxRunTokens": 200000
+    }
+  }'
+```
+
+```json title="Response"
+{
+  "run": {
+    "id": "run-...",
+    "status": "queued",
+    "workerName": "implementer",
+    "harnessType": "claude-code"
+  },
+  "message": {
+    "id": "msg-...",
+    "seq": 1,
+    "role": "user",
+    "status": "queued"
+  }
+}
+```
+
+## Interactive Triggers
+
+When webhooks are connected, teams can launch and follow up on runs directly from where they work:
+
+- **GitHub Pull Requests** — Comment `/specfoundry <instruction>` or `@specfoundry <instruction>` on a PR or inline review thread (`POST /webhooks/github`).
+- **Slack** — Run `/specfoundry <prompt> --repo owner/name --worker implementer` or mention the bot in a thread (`POST /webhooks/slack`).
+- **Microsoft Teams** — Mention the outgoing webhook bot with `<prompt> --repo owner/name` (`POST /webhooks/teams`).

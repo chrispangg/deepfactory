@@ -1,0 +1,61 @@
+---
+title: Follow-Ups & Cancellation
+description: Continue completed or failed runs with WorkspaceSnapshotBundle v2 restoration, and stop active turns with cooperative cancel or interrupt.
+---
+
+Cloud Agent Runs are multi-turn conversations backed by durable snapshots — you never lose workspace changes when a sandbox exits.
+
+## Follow-Up Turns
+
+When a run finishes (`succeeded`, `failed`, or `cancelled`), its `WorkspaceSnapshotBundle` v2 is persisted in `ArtifactStore` (`snapshots/<runId>/<messageId>.json`), capturing:
+
+- Harness session state files (from `HarnessAdapter.sessionStatePaths`, e.g. `/root/.claude/projects` or `/root/.codex/sessions`).
+- Uncommitted git patches (`git diff`) and newly created untracked files (up to 25 MiB per snapshot).
+- Base branch, working branch, and `baseSha` / `headSha`.
+
+Submitting a follow-up allocates a fresh sandbox, re-hydrates the repository, restores the untracked files, re-applies the uncommitted patch with `git apply --whitespace=nowarn`, restores the harness session files, and resumes the CLI session (`resumeSessionId`).
+
+### Submit via Web UI, CLI, or REST
+
+```bash tab="CLI"
+specfoundry agent followup <run-id> "Add regression tests for 429 responses" examples/sample-factory
+```
+
+```bash tab="CLI (Remote)"
+specfoundry agent followup <run-id> "Add regression tests for 429 responses" \
+  --server https://foundry.example.com \
+  --detach
+```
+
+```bash tab="REST"
+curl -X POST http://localhost:4310/api/v1/runs/<run-id>/followups \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $SPECFOUNDRY_API_TOKEN" \
+  -d '{ "content": "Add regression tests for 429 responses", "author": "chris" }'
+```
+
+<Callout type="warn" title="Runs paused on a human gate">
+Follow-ups are rejected with `409 Conflict` while a Blueprint run is `paused_on_gate`. Answer the open gate in `/gates` or via `specfoundry gate respond` instead.
+</Callout>
+
+## Cancellation vs Interrupt
+
+SpecFoundry propagates cooperative `AbortSignal` cancellation down into `SandboxProvider.execStream`, terminating the running harness process cleanly and releasing the sandbox.
+
+| Action | Endpoint | CLI | Behavior |
+| --- | --- | --- | --- |
+| **Cancel** | `POST /api/v1/runs/:id/cancel` | `specfoundry agent cancel <run-id>` | Marks the run `cancelling` (or immediately `cancelled` if still `queued`), aborts the active sandbox turn, records `cancelRequestedAt`, and transitions the run to `cancelled` |
+| **Interrupt** | `POST /api/v1/runs/:id/interrupt` | REST / UI | Interrupts an actively running turn (`409` if not currently `running`) so you can immediately steer the agent with a follow-up message |
+
+```bash
+specfoundry agent cancel <run-id> --server https://foundry.example.com
+```
+
+```json title="Response"
+{
+  "run": {
+    "id": "run-...",
+    "status": "cancelling"
+  }
+}
+```

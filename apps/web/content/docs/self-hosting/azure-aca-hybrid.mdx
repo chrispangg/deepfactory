@@ -1,0 +1,97 @@
+---
+title: Azure ACA Hybrid & Cloud
+description: Run SpecFoundry with Azure Container Apps Dynamic Sessions (Hyper-V microVMs) in hybrid Dokploy mode or full Azure cloud Bicep mode.
+---
+
+SpecFoundry provides first-party Azure adapters (`@specfoundry/adapter-azure`) for teams that want Hyper-V microVM sandbox isolation without granting Docker socket access on their VPS, or want a fully managed Azure cloud deployment.
+
+## Mode 1: Hybrid Dokploy / VPS + Azure ACA Sandboxes
+
+Keep the Control Plane, Web UI, and PostgreSQL on your own VPS (zero Docker socket mount) while offloading every agent sandbox to **Azure Container Apps Dynamic Sessions**.
+
+Use `deploy/dokploy/docker-compose.azure-aca.yml`, which boots with `examples/runtime.dokploy-azure-aca.yaml`:
+
+```yaml title="examples/runtime.dokploy-azure-aca.yaml"
+state:
+  provider: postgres
+  url: ${DATABASE_URL}
+  notifyChannel: specfoundry_events
+
+artifacts:
+  provider: local-fs
+  root: ${SPECFOUNDRY_ARTIFACTS_DIR:-/data/artifacts}
+
+secrets:
+  provider: env
+  dotenvPath: ${SPECFOUNDRY_SECRETS_FILE:-/data/.env.secrets}
+
+sandbox:
+  provider: azure-aca-sessions
+  poolManagementEndpoint: ${ACA_SESSION_POOL_ENDPOINT}
+  acrRegistry: ${AZURE_ACR_REGISTRY:-}
+```
+
+### Required Environment Variables
+
+| Variable | Example / Purpose |
+| --- | --- |
+| `ACA_SESSION_POOL_ENDPOINT` | `https://<region>.dynamicsessions.io/subscriptions/<sub>/resourceGroups/<rg>/sessionPools/<pool>` |
+| `AZURE_TENANT_ID` | Microsoft Entra ID tenant ID |
+| `AZURE_CLIENT_ID` | Entra ID Service Principal application (client) ID with `Azure ContainerApps Session Executor` role on the session pool |
+| `AZURE_CLIENT_SECRET` | Service Principal client secret |
+| `AZURE_ACR_REGISTRY` | Optional Azure Container Registry hostname (e.g. `acme.azurecr.io`) |
+
+Launch locally or point Dokploy's **Compose Path** to `deploy/dokploy/docker-compose.azure-aca.yml`:
+
+```bash
+docker compose -f deploy/dokploy/docker-compose.azure-aca.yml up --build -d
+```
+
+### Prebuilding Runner Images for ACR
+
+Before pointing a session pool at a custom runner image, build and push each Linux runner image from your factory:
+
+```bash
+az acr login --name acmeacr
+specfoundry runners build examples/sample-factory --registry acmeacr.azurecr.io --push
+```
+
+If your factory defines multiple runner pools (using `x-azure-aca.poolName` in `runners/*.yaml`), map each pool name to its endpoint in `runtime.yaml`:
+
+```yaml title="runtime.yaml"
+sandbox:
+  provider: azure-aca-sessions
+  poolManagementEndpoint: ${ACA_SESSION_POOL_ENDPOINT}
+  poolEndpointsByName:
+    linux-standard: https://eastus.dynamicsessions.io/.../sessionPools/linux-standard
+    linux-gpu: https://eastus.dynamicsessions.io/.../sessionPools/linux-gpu
+```
+
+## Mode 2: Full Azure ACA Cloud (Bicep)
+
+For enterprise deployments hosted entirely inside Azure using **Managed Identity** (zero static Azure credentials), use `deploy/azure-aca/main.bicep` paired with `examples/runtime.azure-aca.yaml`.
+
+### Resources Provisioned by `deploy/azure-aca/main.bicep`
+
+- User-assigned Managed Identity (`<prefix>-identity`)
+- Log Analytics Workspace & Azure Container Apps Managed Environment
+- Azure Container Registry (`<prefix>acr`, admin user disabled)
+- Azure Key Vault (`<prefix>-kv`, RBAC authorization enabled) for `AzureKeyVaultSecretProvider`
+- Azure Storage Account (`<prefix>sa`) with private `factory-artifacts` container for `AzureBlobArtifactStore`
+- Azure Database for PostgreSQL Flexible Server for `PgStateStore`
+- ACA Dynamic Sessions pool and Control Plane Container App
+
+### Deploy via Azure CLI
+
+```bash
+az deployment group create \
+  --resource-group specfoundry-rg \
+  --template-file deploy/azure-aca/main.bicep \
+  --parameters \
+    namePrefix=specfoundry \
+    controlPlaneImage=acmeacr.azurecr.io/specfoundry-control-plane:latest \
+    runnerSessionImage=acmeacr.azurecr.io/specfoundry-runner-linux-standard:<runnerHash> \
+    pgAdminPassword='<strong-password>'
+```
+
+Inside Azure Container Apps, `ManagedIdentityTokenProvider` automatically detects `IDENTITY_ENDPOINT` and `IDENTITY_HEADER` to authenticate to Key Vault, Blob Storage, and ACA Dynamic Sessions without storing client secrets.

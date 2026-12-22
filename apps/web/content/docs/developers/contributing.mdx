@@ -1,0 +1,69 @@
+---
+title: Contributing
+description: Local development setup (Bun + Node.js 22), running the full verification gate, and pull request hygiene.
+---
+
+## Prerequisites
+
+- **[Bun](https://bun.sh) `>= 1.2`** — Workspace package manager, TypeScript runtime, and `bun test` runner.
+- **Node.js `>= 22`** — Required by Next.js 16 and Fumadocs MDX when building or running `apps/web`.
+- **Git** and optionally **Docker Engine** (for live `DockerSandboxProvider` integration tests).
+
+## Local Development Workflow
+
+```bash
+git clone https://github.com/specfoundry/specfoundry.git
+cd specfoundry
+bun install
+```
+
+### Running Control Plane + Web UI Locally
+
+Start the backend Control Plane API on port `4310` in one terminal:
+
+```bash
+bun run serve:sample
+```
+
+Start the Next.js dev server on `http://127.0.0.1:4311` in a second terminal (`next.config.mjs` automatically rewrites `/api/:path*` and `/webhooks/:path*` to `SPECFOUNDRY_API_URL`, defaulting to `http://127.0.0.1:4310`):
+
+```bash
+bun --cwd apps/web run dev
+```
+
+## Full Verification Gate
+
+Run `bun run verify` before opening or updating any pull request:
+
+```bash
+bun run verify
+```
+
+`bun run verify` executes six sequential checks:
+
+1. `bun run typecheck` — Workspace TypeScript check (`tsc --noEmit`) plus `next typegen && tsc --noEmit` inside `apps/web`.
+2. `bun test` — Full unit, integration, and protocol conformance test suite across all packages.
+3. `bun run build:web` — Builds the Next.js 16 static export into `apps/web/out` (including Fumadocs MDX compilation, static search index, and `/llms.txt` / `/llms-full.txt`).
+4. `bun run docs:check` — Validates every `meta.json` (no orphan MDX pages, no missing entries) and checks all internal links and anchors via `next-validate-link`.
+5. `bun run validate:sample` — Validates `examples/sample-factory` against Open Factory Spec `v0.2.0`.
+6. `bun run run:sample:mock` — Runs an end-to-end smoke test of a worker execution using the `mock` harness and `local` sandbox.
+
+When modifying Next.js config or docs routing, also verify the standalone SSR build before rebuilding the default static export:
+
+```bash
+NEXT_OUTPUT=standalone bun run build:web
+bun run build:web
+```
+
+When adding or editing documentation pages, run the Fumadocs structural linter inside `apps/web`:
+
+```bash
+cd apps/web && npx @fumadocs/cli@latest agent
+```
+
+## Pull Request Checklist
+
+- Add or update unit tests (and protocol conformance tests when changing any adapter).
+- Keep `apps/web/src/features/*` strictly isolated (no cross-feature imports, no barrel files).
+- Update the matching Fumadocs MDX pages under `apps/web/content/docs/` in the **same PR** whenever you change CLI commands/flags, REST endpoints, `runtime.yaml` keys, environment variables, Open Factory Spec support, or adapters.
+- Register every new MDX file in its folder's `meta.json` and confirm `bun run verify` is green.

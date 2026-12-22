@@ -1,0 +1,113 @@
+---
+title: Scorers & Benchmarks
+description: Evaluate agent runs with LLM rubric judges in scorers/*/scorer.md and run multi-configuration benchmark matrices in benchmarks/*.
+---
+
+SpecFoundry treats agent quality as measurable code: **Scorers** grade individual runs or Blueprint stages against Markdown rubrics, and **Benchmarks** compare multiple worker/model configurations across a repeatable task suite.
+
+## Scorers (`scorers/*/scorer.md`)
+
+Create `scorers/<slug>/scorer.md` with target filters, weighted classification labels, and a Markdown rubric:
+
+```markdown title="scorers/implementation-quality/scorer.md"
+---
+name: Implementation Code Quality
+description: Evaluates whether implementation runs produce merge-ready diffs with test evidence.
+stages:
+  - implement
+labels:
+  - value: approve
+    score: 1.0
+    description: Focused diff matching repo conventions with passing test output.
+  - value: insufficient_evidence
+    score: 0.5
+    description: Plausible change, but verification output or regression tests are incomplete.
+  - value: block
+    score: 0.0
+    description: Introduces a bug, skips required checks, or modifies out-of-scope files.
+passingScore: 0.8
+samplingRate: 100
+---
+## Rubric
+
+Evaluate the completed `implement` stage run as a strict maintainer:
+
+1. Verify that the diff addresses the stated acceptance criteria without unrelated churn.
+2. Confirm that unit tests, typechecks, and linters were executed and passed in the transcript.
+3. Return `approve` only when merge-ready, `insufficient_evidence` if checks are missing, or `block` on defects.
+```
+
+### Scorer Targeting and Judges
+
+- Target a scorer at `stages: [...]`, `workers: [...]`, or omit both to score the entire Blueprint `task`.
+- `model` and `runner` inherit from `scorerDefaults` in `factory.yaml`.
+- When `llm.provider` is `anthropic` or `openai` (or API keys are configured outside `mock` mode), `ScorerEngine` uses **`LlmScorerJudge`** with automatic fallback to **`HeuristicScorerJudge`**.
+
+### Scoring On Demand
+
+Blueprint tasks automatically run matching scorers upon completion. You can also score any standalone Cloud Agent Run on demand via the Web UI (`/runs` detail view), REST (`POST /api/v1/runs/:id/score`), or CLI:
+
+```bash
+specfoundry agent score <run-id> examples/sample-factory --scorer implementation-quality
+```
+
+```text title="Output"
+[PASS] Implementation Code Quality: approve (1) — Focused diff with passing test output.
+```
+
+Inspect historical scores in the Control Plane **Scores** view (`/scores`) or via `specfoundry scores examples/sample-factory`.
+
+## Benchmark Suites (`benchmarks/<suite>/`)
+
+A benchmark suite runs every task across every configured worker/model variant and aggregates pass rate, average score, latency, and token usage.
+
+### Directory Layout
+
+```text
+benchmarks/
+└── retry-suite/
+    ├── suite.yaml
+    └── tasks/
+        ├── backoff-jitter.yaml
+        └── circuit-breaker.yaml
+```
+
+```yaml title="benchmarks/retry-suite/suite.yaml"
+name: Retry Resilience Suite
+description: Compare Claude Sonnet vs Codex on retry and circuit-breaker tasks.
+target:
+  worker: implementer
+configurations:
+  - name: claude-sonnet
+    workers:
+      - worker: implementer
+        harness:
+          type: claude-code
+          model: claude-sonnet-4-6
+  - name: codex-default
+    workers:
+      - worker: implementer
+        harness:
+          type: codex
+          model: gpt-5-codex
+```
+
+```yaml title="benchmarks/retry-suite/tasks/backoff-jitter.yaml"
+title: Add exponential backoff with jitter
+prompt: Add bounded exponential backoff with full jitter to the HTTP client and write unit tests.
+successCriteria: Unit tests verify jitter bounds and retry exhaustion; existing tests remain green.
+tags:
+  - reliability
+  - networking
+```
+
+### Running Benchmarks
+
+List and execute suites from the **Benchmarks** tab (`/benchmarks`), REST (`POST /api/v1/benchmarks/:slug/run`), or the CLI:
+
+```bash
+specfoundry benchmark list examples/sample-factory
+specfoundry benchmark run retry-suite examples/sample-factory --harness mock --sandbox local
+```
+
+You can also filter a matrix run over REST by passing `{ "configFilter": ["claude-sonnet"], "taskFilter": ["backoff-jitter"] }` in the request body.

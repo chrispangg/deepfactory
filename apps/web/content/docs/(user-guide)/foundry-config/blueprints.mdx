@@ -1,0 +1,106 @@
+---
+title: Blueprints
+description: Author multi-stage DAGs with externalized stage prompts, nested scopes, conditional routing, and human approval gates.
+---
+
+Blueprints live under the `blueprint:` key of `factory.yaml` and optionally reference external Markdown prompt files under `stages/`.
+
+## Blueprint Structure
+
+```yaml title="factory.yaml"
+blueprint:
+  worker: foreman
+  start:
+    to: triage
+  stages:
+    triage:
+      worker: task-worker
+      outputs: Scope assessment, affected repositories, and whether a technical spec is needed.
+      prompt: Research the incoming task, inspect affected repositories, and classify scope.
+      to:
+        - stage: spec
+          when: A spec is needed, or the change spans multiple services or modifies a schema.
+        - stage: implement
+          when: Well-defined single-service change with no schema or public API changes.
+        - stage: handoff
+          when: Simple question or unclear ask that should be answered directly.
+
+    spec:
+      worker: task-worker
+      outputs: Technical specification summary and verification plan.
+      prompt:
+        file: stages/spec.md
+      gates:
+        schema_signoff:
+          when: The proposed change modifies a database schema or public API contract.
+          prompt: Review the technical specification and confirm whether the schema or API change is safe to build.
+          outputs: "'approved' to proceed to implementation, or 'revise' with requested feedback."
+      to:
+        - stage: implement
+          when: The spec is approved and ready to build.
+        - stage: spec
+          when: The gate or requester returned 'revise' with feedback.
+
+    implement:
+      worker: implementer
+      inputs: Triage findings and approved technical specification (if one was produced).
+      outputs: Pull request URL and passing test verification output.
+      prompt: Implement the requested change, run tests and linters, and open a pull request with verification evidence.
+      to: handoff
+
+    handoff:
+      worker: foreman
+      prompt: Summarize the outcome clearly and link all pull requests or artifacts.
+      to: end
+```
+
+## External Stage Prompts
+
+For longer prompts, point `prompt.file` at a Markdown file under `stages/` (editable directly in **Factory Studio**):
+
+```markdown title="stages/spec.md"
+Produce a concise technical specification covering:
+1. Affected services and data models.
+2. Backward-compatible migration steps.
+3. Verification tests to run before opening a pull request.
+```
+
+## Stage Properties
+
+| Property | Required | Description |
+| --- | --- | --- |
+| `worker` | No | Worker name from `workers/`. Defaults to the enclosing scope's or blueprint's `worker`. |
+| `inputs` | No | Description of upstream context injected into this stage. |
+| `outputs` | No | Expected deliverable used by downstream routing evaluators and scorers. |
+| `prompt` | Leaf stages | Inline string or `{ file: "stages/<name>.md" }`. |
+| `gates` | No | Map of gate name to `{ when?, prompt, outputs }`. |
+| `start` / `stages` | Scope stages | Nested sub-graph executed as its own `ScopeFrame` on `task.scopeStack`. |
+| `to` | Yes | Target stage name, `"end"`, or list of `{ stage, when? }` edges (self-loops like `spec -> spec` are supported). |
+
+## Routing Evaluators
+
+When a stage has multiple conditional `to:` edges or conditional `when:` gates:
+
+- **LLM Evaluator (`LlmBlueprintEvaluator`)** — Used automatically when `llm.provider` is `anthropic` or `openai` (or when `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` is present and harness is not `mock`). Falls back to deterministic routing on API errors.
+- **Deterministic Evaluator (`DeterministicBlueprintEvaluator`)** — Used when `llm.provider: heuristic` or `SPECFOUNDRY_HARNESS=mock`.
+
+## Running and Resuming Blueprints
+
+Launch a Blueprint task from the Web Control Plane (**Run Task** on `/blueprints`), REST (`POST /api/tasks`), or the CLI:
+
+```bash
+# Run from the default start stage
+specfoundry run "Add database schema migration" examples/sample-factory --harness mock --sandbox local
+
+# Jump directly to a specific stage
+specfoundry run "Implement webhook retry" examples/sample-factory --start-stage implement --harness mock --sandbox local
+```
+
+When a gate pauses execution, list and answer it from **Gate Inbox** (`/gates`) or the CLI:
+
+```bash
+specfoundry gate list examples/sample-factory
+specfoundry gate respond <gate-id> --answer approved --note "Schema looks safe" --dir examples/sample-factory --harness mock --sandbox local
+```
+
+Pass `--no-resume` to record the gate answer without immediately executing the next stage.

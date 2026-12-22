@@ -1,0 +1,81 @@
+---
+title: SandboxProvider
+description: Build a custom SandboxProvider for cloud microVMs or clusters such as E2B, Modal, Kubernetes, or Firecracker.
+---
+
+A `SandboxProvider` manages isolated execution environments for Cloud Agent Runs and Blueprint stages. Reference implementations live in `packages/adapter-sandbox-docker/src/docker-provider.ts` and `packages/adapter-azure/src/aca-sandbox-provider.ts`.
+
+## Interface Skeleton
+
+```ts title="packages/adapter-sandbox-example/src/index.ts"
+import type {
+  ExecStreamChunk,
+  ResolvedRuntimeTarget,
+  SandboxAllocateRequest,
+  SandboxCapabilities,
+  SandboxExecRequest,
+  SandboxHandle,
+  SandboxProvider,
+} from "@specfoundry/protocol";
+import type { ResolvedRunner } from "@specfoundry/spec";
+
+export class ExampleSandboxProvider implements SandboxProvider {
+  readonly id = "example-cloud";
+  readonly capabilities: SandboxCapabilities = {
+    supportedOs: ["linux"],
+    networkPolicyEnforcement: "strict",
+    supportsLiveExec: true,
+    maxSessionDurationSec: 3600,
+  };
+
+  async resolveRunner(runner: ResolvedRunner): Promise<ResolvedRuntimeTarget> {
+    return {
+      providerId: this.id,
+      runnerName: runner.name,
+      runnerHash: runner.runnerHash,
+      targetRef: `example-template:${runner.name}-${runner.runnerHash}`,
+    };
+  }
+
+  async allocate(req: SandboxAllocateRequest): Promise<SandboxHandle> {
+    // Provision remote VM/container with req.target.targetRef, req.env, and req.networkPolicy
+    return {
+      sandboxId: `sbx-${req.runId}`,
+      providerId: this.id,
+      taskId: req.taskId,
+      runId: req.runId,
+      workspaceDir: "/workspace",
+    };
+  }
+
+  async putFiles(handle: SandboxHandle, files: Record<string, Uint8Array | string>): Promise<void> {
+    // Upload each path (relative to handle.workspaceDir or absolute) over the provider API / tar stream
+  }
+
+  async getFiles(handle: SandboxHandle, paths: string[]): Promise<Record<string, Uint8Array>> {
+    // Download requested files or directory contents; ignore missing paths cleanly
+    return {};
+  }
+
+  async *execStream(
+    handle: SandboxHandle,
+    req: SandboxExecRequest,
+  ): AsyncIterable<ExecStreamChunk> {
+    // Stream stdout/stderr chunks; terminate cleanly if req.signal aborts; always yield final exit chunk
+    yield { stream: "stdout", data: "ok\n" };
+    yield { stream: "exit", code: 0 };
+  }
+
+  async release(handle: SandboxHandle): Promise<void> {
+    // Destroy container/VM and tear down any per-run network or proxy resources
+  }
+}
+```
+
+## Implementation Checklist
+
+1. **Preserve `runnerHash`** — `resolveRunner` must return the exact `runner.runnerHash` and `providerId: this.id`. Use `runnerHash` to cache prebuilt images or template snapshots.
+2. **Handle both relative and absolute paths in `putFiles` / `getFiles`** — `WorkspaceSnapshotBundle` writes relative paths (like `.specfoundry-restore.patch` and untracked repo files) into `handle.workspaceDir`, while `HarnessAdapter` stages absolute paths (like `/run/factory/claude/mcp.json` and `/root/.claude/projects`).
+3. **Honor `AbortSignal` (`req.signal`)** — Cooperative run cancellation and budget guardrails abort `req.signal` mid-turn. Kill the remote process immediately on abort and emit an `exit` chunk without leaking the sandbox.
+4. **Always clean up in `release`** — `CloudAgentRunEngine` calls `release(handle)` in a `finally` block even on cancellation or errors; make `release` idempotent.
+5. **Wire in `runtime-config.ts` and `apps/cli/src/runtime.ts`** — Add your provider variant to `RuntimeSandboxConfig` and instantiate it in `bootstrapRuntime`.

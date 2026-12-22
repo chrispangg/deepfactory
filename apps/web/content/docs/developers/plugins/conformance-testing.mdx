@@ -1,0 +1,66 @@
+---
+title: Conformance Testing
+description: Verify custom adapters against the reusable protocol conformance suites in packages/protocol/src/conformance.ts.
+---
+
+`@specfoundry/protocol` ships four reusable conformance test helpers so every first-party and community adapter guarantees identical runtime behavior.
+
+## Available Conformance Suites
+
+| Helper | Port Tested | Key Assertions |
+| --- | --- | --- |
+| `assertSandboxProviderConformance(provider, sampleRunner)` | `SandboxProvider` | Non-empty `id` and `supportedOs`, `runnerHash` preservation, `allocate`, bind-mount-free `putFiles` → `getFiles` round-trip, `execStream` `exit` code `0`, and `release` cleanup |
+| `assertHarnessAdapterConformance(adapter, sampleLines)` | `HarnessAdapter` | Non-empty `type`, array `sessionStatePaths`, deterministic byte-for-byte `buildStagedFiles`, fresh + `--resume` `buildCommand`, and `parseOutputLine` parsing |
+| `assertArtifactStoreConformance(store)` | `ArtifactStore` | Missing key returns `false`/`null`, `put` preserves exact bytes and `sizeBytes`, `exists`/`get` round-trip, `delete` removes key |
+| `assertSecretProviderConformance(provider, knownSecretName)` | `SecretProvider` | Non-empty `id`, resolves known secret with `SecretScope`, returns `{}` without throwing on `resolve([])` |
+
+## Example Conformance Test
+
+```ts title="packages/adapter-example/test/conformance.test.ts"
+import { describe, test } from "bun:test";
+import {
+  assertArtifactStoreConformance,
+  assertHarnessAdapterConformance,
+  assertSandboxProviderConformance,
+  assertSecretProviderConformance,
+} from "@specfoundry/protocol";
+import { computeRunnerHash } from "@specfoundry/spec";
+import { ExampleHarnessAdapter } from "../src/index.ts";
+
+describe("ExampleHarnessAdapter conformance", () => {
+  test("satisfies HarnessAdapter contract", async () => {
+    const adapter = new ExampleHarnessAdapter();
+    await assertHarnessAdapterConformance(adapter, [
+      JSON.stringify({ type: "init", session_id: "sess-1" }),
+      JSON.stringify({ type: "text", text: "Completed checks." }),
+      JSON.stringify({ type: "result", is_error: false }),
+    ]);
+  });
+});
+```
+
+For `SandboxProvider`, pass a `ResolvedRunner` with a valid `runnerHash` computed via `computeRunnerHash`:
+
+```ts
+const sampleRunner = {
+  name: "conformance-linux",
+  os: "linux" as const,
+  linux: { dockerImage: "node:22-bookworm" },
+  capabilities: { computerUse: false },
+  setupCommands: [],
+  runnerHash: computeRunnerHash({
+    os: "linux",
+    dockerImage: "node:22-bookworm",
+    setupCommands: [],
+  }),
+};
+
+await assertSandboxProviderConformance(mySandboxProvider, sampleRunner);
+```
+
+Run your adapter's tests alongside the full workspace suite:
+
+```bash
+bun test packages/adapter-example
+bun run verify
+```

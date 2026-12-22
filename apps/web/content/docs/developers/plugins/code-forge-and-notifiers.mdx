@@ -1,0 +1,102 @@
+---
+title: CodeForgeAdapter & GateNotifier
+description: Add custom Git code forges (Bitbucket, Origin, Gitea) and human gate notification channels (Slack, Linear, PagerDuty).
+---
+
+SpecFoundry decouples Git hosting APIs (`CodeForgeAdapter`) and human gate alerts (`GateNotifier`) so you can integrate internal forges or notification systems without touching core orchestration.
+
+## Building a `CodeForgeAdapter`
+
+First-party implementations live in `packages/core/src/code-forge.ts` (`GitHubCodeForgeAdapter`) and `packages/core/src/code-forges-enterprise.ts` (`GitLabCodeForgeAdapter`, `AzureDevOpsCodeForgeAdapter`).
+
+```ts title="packages/adapter-forge-bitbucket/src/index.ts"
+import type {
+  CodeForgeAdapter,
+  CreatePullRequestInput,
+  PullRequestResult,
+  SecretProvider,
+  SecretScope,
+} from "@specfoundry/protocol";
+
+export class BitbucketCodeForgeAdapter implements CodeForgeAdapter {
+  readonly forge = "bitbucket" as const;
+
+  constructor(private readonly secretProvider: SecretProvider) {}
+
+  getCloneUrl(owner: string, repo: string): string {
+    return `https://bitbucket.org/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}.git`;
+  }
+
+  async resolveGitAuthHeaders(scope: SecretScope): Promise<Record<string, string>> {
+    try {
+      const { BITBUCKET_TOKEN } = await this.secretProvider.resolve(["BITBUCKET_TOKEN"], scope);
+      if (!BITBUCKET_TOKEN) return {};
+      return { Authorization: `Bearer ${BITBUCKET_TOKEN}` };
+    } catch {
+      return {};
+    }
+  }
+
+  async createOrUpdatePullRequest(
+    input: CreatePullRequestInput,
+    scope: SecretScope,
+  ): Promise<PullRequestResult> {
+    const { BITBUCKET_TOKEN } = await this.secretProvider.resolve(["BITBUCKET_TOKEN"], scope);
+    if (!BITBUCKET_TOKEN) {
+      throw new Error("Bitbucket PR creation requires BITBUCKET_TOKEN in SecretProvider.");
+    }
+    // 1. Check for an existing open PR for input.headBranch and update it if found.
+    // 2. Otherwise POST a new pull request targeting input.baseBranch.
+    return {
+      number: 1,
+      url: `https://bitbucket.org/${input.owner}/${input.repo}/pull-requests/1`,
+      state: input.draft ? "draft" : "open",
+    };
+  }
+}
+```
+
+### Key `CodeForgeAdapter` Rules
+
+- **Never persist credentials into `.git/config`** — Return HTTP headers from `resolveGitAuthHeaders`; `workspace-snapshot.ts` injects them ephemerally via `git -c http.extraHeader=...`.
+- **Make `createOrUpdatePullRequest` idempotent** — Follow-up turns on a run with `autoCreatePr: true` call `createOrUpdatePullRequest` again on the same `headBranch`; update the existing open PR instead of failing with a duplicate PR error.
+- **Wire in `apps/cli/src/runtime.ts`** — Register the adapter in the `codeForges` map passed into `CloudAgentRunEngine`, `BlueprintOrchestrator`, and `startControlPlaneServer`.
+
+## Building a `GateNotifier`
+
+`GateNotifier` alerts humans whenever a Blueprint pauses on a gate (`packages/adapter-azure/src/teams-notifier.ts` is the reference implementation).
+
+```ts title="packages/adapter-notifier-slack/src/index.ts"
+import type { GateNotifier, GateRecord, TaskSummary } from "@specfoundry/protocol";
+
+export class SlackGateNotifier implements GateNotifier {
+  readonly id = "slack";
+
+  constructor(
+    private readonly webhookUrl: string,
+    private readonly controlPlaneUrl: string,
+  ) {}
+
+  async notifyGateOpened(gate: GateRecord, task: TaskSummary): Promise<void> {
+    await fetch(this.webhookUrl, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        text: `Gate *${gate.gateName}* opened on stage \`${gate.stageName}\` (${task.factoryName}): ${gate.prompt}\nReview: ${this.controlPlaneUrl}/gates`,
+      }),
+    });
+  }
+
+  async notifyGateResolved(gate: GateRecord, task: TaskSummary): Promise<void> {
+    await fetch(this.webhookUrl, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        text: `Gate *${gate.gateName}* answered \`${gate.responseAnswer}\` by ${gate.answeredBy ?? "reviewer"} (task ${task.id}).`,
+      }),
+    });
+  }
+}
+```
+
+Add the provider variant to `RuntimeNotifierConfig` in `packages/core/src/runtime-config.ts` and instantiate it in step 5 (`GateNotifiers`) of `bootstrapRuntime` in `apps/cli/src/runtime.ts`.

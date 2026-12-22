@@ -1,0 +1,97 @@
+---
+title: Workers & Harnesses
+description: Define specialized workers in workers/*/worker.md, attach skills and hooks, and choose built-in or custom CLI harnesses.
+---
+
+Each worker lives at `workers/<name>/worker.md` with YAML frontmatter for execution settings and a Markdown body that becomes the worker's system prompt.
+
+## Worker Definition
+
+```markdown title="workers/implementer/worker.md"
+---
+description: Writes, tests, and opens pull requests for scoped changes.
+workerRole: implement
+harness:
+  type: claude-code
+  model: claude-opus-4-6
+  reasoningLevel: high
+  auth:
+    source: environment
+runner: linux-standard
+requiredRepos:
+  - owner: acme-eng
+    name: payments-api
+spawnableBy:
+  - foreman
+---
+You are the Implementation worker for `acme-engineering`.
+
+Write minimal, well-tested diffs that match repository conventions. Always run tests,
+typechecks, and linters locally and include command verification output in the PR body.
+```
+
+Every worker inherits unset fields (`harness`, `runner`, `secrets`, `mcpServers`, `networkPolicy`, `hooks`) from `workerDefaults` in `factory.yaml`.
+
+### Worker Frontmatter Fields
+
+| Field | Description |
+| --- | --- |
+| `workerRole` | One of `foreman`, `triage`, `spec`, `implement`, `review`, `verify`, `custom`. Every factory needs one `foreman` worker. |
+| `description` | Short description shown in `specfoundry inspect` and the Control Plane UI. |
+| `harness` | Execution harness `{ type, model, reasoningLevel?, auth?: { source: "environment" \| "secret", secretName? } }`. |
+| `model` | Model-only execution string when not targeting a specific CLI harness. |
+| `runner` | Name of a runner defined in `runners/<name>.yaml`. |
+| `secrets` | Additional secret names injected into the sandbox environment (merged with `workerDefaults.secrets`). |
+| `mcpServers` | Additional MCP server entries merged with `factory.yaml` `mcpServers`. |
+| `requiredRepos` | Repositories this worker operates on. |
+| `hooks` | Hook sources (`{ format, path, strict?, onAsk?, allowDeferred? }`) staged into the sandbox. |
+| `networkPolicy` | Per-worker outbound policy override. |
+| `spawnableBy` | Worker names permitted to spawn this worker as a child run. See [Multi-Agent Orchestration](/docs/cloud-runs/multi-agent-orchestration). |
+
+## Built-In Coding Harnesses
+
+SpecFoundry ships five built-in `HarnessAdapter`s wired automatically by `bootstrapRuntime`:
+
+| Harness `type` | CLI Binary | Default Staged Dir | Resumable Session Paths |
+| --- | --- | --- | --- |
+| `claude-code` | `claude` | `/run/factory/claude` | `/root/.claude/projects`, `/home/agent/.claude/projects` |
+| `codex` | `codex` | `/run/factory/codex` | `/root/.codex/sessions`, `/home/agent/.codex/sessions` |
+| `opencode` | `opencode` | `/run/factory/opencode` | `/root/.local/share/opencode`, `/home/agent/.local/share/opencode` |
+| `gemini-cli` | `gemini` | `/run/factory/gemini` | `/root/.gemini/tmp`, `/home/agent/.gemini/tmp` |
+| `mock` | Built-in | `/run/factory/mock` | Zero-key deterministic smoke testing |
+
+Override binary paths or staged directories per adapter in `runtime.yaml` under `harnesses.adapters`, or force a single harness across all workers with `SPECFOUNDRY_HARNESS` / `--harness` (`auto` honors each worker's spec).
+
+## Declarative Custom CLI Harnesses
+
+You can register any custom coding CLI directly in `runtime.yaml` under `harnesses.custom` without writing TypeScript:
+
+```yaml title="runtime.yaml"
+harnesses:
+  custom:
+    - type: aider
+      binary: aider
+      argsTemplate:
+        - "--yes-always"
+        - "--message"
+        - "{{prompt}}"
+      modelFlag: "--model"
+      outputFormat: plain
+      env:
+        AIDER_NO_AUTO_COMMITS: "1"
+```
+
+Supported template placeholders in `argsTemplate`: `{{prompt}}`, `{{model}}`, `{{resumeSessionId}}`, `{{reasoningLevel}}`, `{{runtimeDir}}`, `{{systemPromptFile}}`, and `{{mcpConfigFile}}`. With `outputFormat: ndjson`, SpecFoundry accepts either direct `NormalizedEvent` JSON lines or generic `type`-based NDJSON lines (`init`, `text`, `tool_use`, `tool_result`, `usage`, `result`, `error`).
+
+## Skills Inheritance
+
+Skills are Markdown playbooks staged into `<runtimeDir>/skills/<name>/SKILL.md` and indexed in the worker's staged system prompt in deterministic alphabetical order for LLM prompt-cache warmth:
+
+- **Factory-wide skills** — `skills/<name>/SKILL.md` are inherited by every worker.
+- **Worker-scoped skills** — `workers/<worker>/skills/<name>/SKILL.md` are attached only to that worker and override a factory-wide skill of the same name.
+
+## Hooks Enforcement
+
+SpecFoundry stages `claude-code` and `codex` hook files into the sandbox outside the git working tree, rejecting symlinks and path traversal against the factory root.
+
+By default, `@specfoundry/spec` runs fail-closed on unsupported hook formats per Open Factory Spec `v0.2.0`.

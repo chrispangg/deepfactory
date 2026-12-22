@@ -1,0 +1,59 @@
+---
+title: Pull Request Delivery
+description: Deliver Cloud Agent Run changes as branches and draft or ready pull requests on GitHub, GitLab, and Azure DevOps.
+---
+
+Pull request delivery is **opt-in per run** (`autoCreatePr: false` by default) so exploratory audits and dry runs never push branches unexpectedly.
+
+## Enabling PR Delivery
+
+Set `--pr` in the CLI (or `repo.autoCreatePr: true` via REST / Web UI). By default, PRs are created as **drafts**; pass `--pr-ready` (or `prDraft: false`) to open a ready-for-review PR.
+
+```bash tab="CLI"
+specfoundry agent run "Add idempotency key header support" \
+  examples/sample-factory \
+  --repo acme-eng/payments-api \
+  --branch main \
+  --working-branch feat/idempotency-keys \
+  --pr
+```
+
+```json tab="REST Body"
+{
+  "prompt": "Add idempotency key header support",
+  "repo": {
+    "codeForge": "github",
+    "owner": "acme-eng",
+    "name": "payments-api",
+    "baseBranch": "main",
+    "workingBranch": "feat/idempotency-keys",
+    "autoCreatePr": true,
+    "prDraft": true
+  }
+}
+```
+
+## How Delivery Works
+
+When a run finishes with `autoCreatePr: true`:
+
+1. Any dirty files (excluding internal `.specfoundry-*` files) are staged and committed as `SpecFoundry Agent <agent@specfoundry.local>` with the run title as the commit message.
+2. If `HEAD` differs from `baseSha`, SpecFoundry pushes `HEAD:refs/heads/<workingBranch>` using ephemeral `-c http.extraHeader=Authorization: ...` headers — credentials are **never written into `.git/config`**.
+3. The configured `CodeForgeAdapter` checks for an existing open PR/MR for that branch:
+   - If one exists, it updates the PR title and description in place (idempotent across follow-up turns).
+   - Otherwise, it opens a new PR/MR targeting `baseBranch`.
+4. The resulting `prUrl`, `prNumber`, `branchName`, `headSha`, and diff stats are persisted on `run.gitOutcome` and linked directly in the `/runs` UI.
+
+## Supported Code Forges
+
+SpecFoundry wires three first-party `CodeForgeAdapter`s out of the box in `apps/cli/src/runtime.ts`:
+
+| `codeForge` | Secret Name(s) in `SecretProvider` | Optional Env Configuration | Notes |
+| --- | --- | --- | --- |
+| `github` | `GITHUB_TOKEN`, `GH_TOKEN` | — | Supports `github.com` (PRs and PR comment acknowledgments) |
+| `gitlab` | `GITLAB_TOKEN` | `GITLAB_BASE_URL` (default `https://gitlab.com`) | Supports gitlab.com and self-hosted GitLab via REST API v4; prefixes draft titles with `Draft:` |
+| `azure-devops` | `AZURE_DEVOPS_PAT` | `AZURE_DEVOPS_BASE_URL` (default `https://dev.azure.com`), `AZURE_DEVOPS_PROJECT` | Accepts `owner` as `<org>/<project>` (or `<org>` when `AZURE_DEVOPS_PROJECT` is set) |
+
+<Callout type="info" title="Private repository cloning">
+Even when `autoCreatePr` is `false`, `CodeForgeAdapter.resolveGitAuthHeaders` automatically authenticates `git clone` for private repositories whenever the corresponding forge token is present in `SecretProvider`.
+</Callout>

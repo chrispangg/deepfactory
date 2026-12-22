@@ -1,0 +1,65 @@
+---
+title: Docker Compose
+description: Run PostgreSQL, the Control Plane, Web UI, and sibling Docker or Docker-in-Docker sandboxes with a single Compose stack.
+---
+
+The root `docker-compose.yml` runs PostgreSQL 16 and the SpecFoundry Control Plane on port `4310` using `examples/runtime.docker-compose.yaml`.
+
+## Standard All-in-One Stack
+
+```bash
+cp .env.example .env
+docker compose up --build -d
+```
+
+### Services & Volumes
+
+| Component | Details |
+| --- | --- |
+| `postgres` | `postgres:16-alpine` with persistent `specfoundry_pgdata` volume and `pg_isready` healthcheck. Migrations run automatically on Control Plane boot. |
+| `control-plane` | Exposes `${SPECFOUNDRY_PORT:-4310}:4310`, mounts `specfoundry_data:/data` (`/data/artifacts`, `/data/repo-cache`, `/data/.env.secrets`), mounts `${SPECFOUNDRY_FACTORY_HOST_DIR:-./examples/sample-factory}:/factory:ro`, and mounts `${DOCKER_SOCKET_PATH:-/var/run/docker.sock}:/var/run/docker.sock`. |
+
+### Mounting Your Own Factory
+
+Point `SPECFOUNDRY_FACTORY_HOST_DIR` at your GitOps factory repository in `.env`:
+
+```bash title=".env"
+SPECFOUNDRY_FACTORY_HOST_DIR=/srv/factories/acme-engineering
+SPECFOUNDRY_HARNESS=auto
+ANTHROPIC_API_KEY=sk-ant-...
+SPECFOUNDRY_API_KEYS=admin:admin:sf_key_replace_me
+```
+
+If `/factory/factory.yaml` is missing at container startup, `deploy/docker/entrypoint.sh` falls back automatically to `/app/examples/sample-factory`.
+
+## Isolated Docker-in-Docker (`dind`) Profile
+
+To avoid mounting the host's `/var/run/docker.sock` into the Control Plane container, enable the built-in `dind` Compose profile (`docker:28-dind` with its own `specfoundry_dind_data` volume):
+
+```bash
+DOCKER_HOST=tcp://dind:2375 \
+SPECFOUNDRY_DOCKER_INTERNAL_NETWORK=false \
+SPECFOUNDRY_DOCKER_PROXY_HOST=control-plane \
+docker compose --profile dind up --build -d
+```
+
+In `dind` mode, sandbox containers run inside the isolated `dind` daemon and route outbound HTTP/HTTPS requests to the Control Plane's `EgressProxy` via the `control-plane` Compose service hostname.
+
+## Running CLI Commands Inside the Container
+
+`Dockerfile` installs a global `/usr/local/bin/specfoundry` wrapper, and `entrypoint.sh` dispatches CLI subcommands directly:
+
+```bash
+docker compose exec control-plane specfoundry validate /factory
+docker compose exec control-plane specfoundry doctor /factory --runtime /app/examples/runtime.docker-compose.yaml
+docker compose exec control-plane specfoundry agent list /factory
+```
+
+## Scaling API & Worker Replicas
+
+Because `PgStateStore` coordinates runs with PostgreSQL `FOR UPDATE SKIP LOCKED` and `LISTEN/NOTIFY`, you can split HTTP serving from sandbox execution by deploying two services against the same `DATABASE_URL` and shared artifact storage:
+
+- **API replica** — `SPECFOUNDRY_WORKER_MODE=api` (handles Web UI, REST, SSE, and webhooks without spawning sandboxes).
+- **Worker replica(s)** — `SPECFOUNDRY_WORKER_MODE=worker` and `SPECFOUNDRY_WORKER_CONCURRENCY=4` (claims and executes queued runs).
+
+Set a shared `SPECFOUNDRY_MCP_SECRET` and `SPECFOUNDRY_SESSION_SECRET` across replicas so Multi-Agent MCP tokens and browser session cookies validate on every node.

@@ -1,0 +1,84 @@
+---
+title: Multi-Agent Orchestration & Mailbox
+description: Spawn child Cloud Agent Runs with spawnableBy permissions, exchange durable mailbox messages, and let sandboxed agents delegate autonomously via MCP.
+---
+
+SpecFoundry supports hierarchical multi-agent execution: a parent Cloud Agent Run (such as a `foreman` or lead `implementer`) can spawn parallel child runs, wait for their completion, inspect their diffs, and exchange durable messages through `run_mailbox`.
+
+## Permission Boundaries (`spawnableBy`)
+
+Workers declare which parent workers are allowed to spawn them in `workers/<name>/worker.md`:
+
+```yaml title="workers/implementer/worker.md"
+---
+description: Writes, tests, and opens pull requests for scoped changes.
+workerRole: implement
+spawnableBy:
+  - foreman
+---
+```
+
+When `spawnChildRun` targets a factory worker whose `spawnableBy` list is non-empty, SpecFoundry verifies that the caller's `workerName` is listed and rejects unauthorized spawns with `403 Forbidden`.
+
+## In-Sandbox Multi-Agent MCP Bridge
+
+When `specfoundry serve` starts, it automatically wires a Streamable HTTP JSON-RPC 2.0 MCP server at `POST /api/v1/mcp/multi-agent` and injects it into every sandboxed run as the `specfoundry-agents` MCP server with a stateless, run-scoped HMAC-SHA256 bearer token (`sf_run_<payload>.<sig>`).
+
+Each token is locked to the calling `runId` — an agent can only inspect or message its direct children or its direct parent.
+
+### Tools Exposed to Sandboxed Agents
+
+| MCP Tool | Arguments | Purpose |
+| --- | --- | --- |
+| `spawn_child_run` | `prompt`, `title?`, `worker?`, `harness?`, `model?`, `wait?` | Launch a child run asynchronously (`wait: false`, default) or block until it finishes (`wait: true`) |
+| `list_child_runs` | — | List all child runs spawned by the current run with status, summary, and git outcome |
+| `get_child_run` | `runId` | Inspect detailed status, diff stats, usage, and errors for a direct child or parent run |
+| `wait_for_children` | `runIds?`, `timeoutSec?` (`1`–`120`, default `60`) | Block until target children (or all children) reach a terminal status and return their result mailbox messages |
+| `send_mailbox_message` | `toRunId`, `body`, `kind?` (`message` \| `question` \| `status` \| `result`) | Post a durable message to a direct child or parent run |
+| `read_mailbox` | `unreadOnly?`, `markAsRead?` | Read mailbox messages (including automatic `result` reports posted when child runs finish) |
+
+### Configuring Sandbox Reachability
+
+Inside Docker or multi-replica deployments, configure `server.internalUrl` (or `SPECFOUNDRY_INTERNAL_URL`) and `server.mcpTokenSecret` (or `SPECFOUNDRY_MCP_SECRET`) so sandboxes can reach `/api/v1/mcp/multi-agent` and verify tokens across replicas:
+
+```yaml title="runtime.yaml"
+server:
+  host: 0.0.0.0
+  port: 4310
+  internalUrl: http://host.docker.internal:4310
+  mcpTokenSecret: ${SPECFOUNDRY_MCP_SECRET}
+```
+
+## CLI & REST Orchestration
+
+Operators and external scripts can also spawn children and read or post mailbox messages directly:
+
+```bash tab="CLI"
+# Spawn a child run asynchronously
+specfoundry agent spawn <parent-run-id> "Write integration tests for retry backoff" \
+  examples/sample-factory --worker implementer --detach
+
+# Inspect mailbox messages
+specfoundry agent mailbox <parent-run-id> examples/sample-factory
+
+# Send a mailbox message to a child run
+specfoundry agent mailbox <parent-run-id> --to <child-run-id> "Focus only on HTTP 429 and 503"
+```
+
+```bash tab="REST"
+# Spawn child run
+curl -X POST http://localhost:4310/api/v1/runs/<parent-run-id>/children \
+  -H "Content-Type: application/json" \
+  -d '{ "prompt": "Write integration tests for retry backoff", "worker": "implementer" }'
+
+# List child runs
+curl http://localhost:4310/api/v1/runs/<parent-run-id>/children
+
+# Read & post mailbox messages
+curl http://localhost:4310/api/v1/runs/<parent-run-id>/mailbox
+curl -X POST http://localhost:4310/api/v1/runs/<parent-run-id>/mailbox \
+  -H "Content-Type: application/json" \
+  -d '{ "toRunId": "<child-run-id>", "kind": "message", "body": "Prioritize 429 retry tests" }'
+```
+
+In the Web UI (`/runs`), every parent run displays its child runs tree and inter-agent mailbox thread inside the **Details** sub-tab.

@@ -1,19 +1,74 @@
 ---
-title: Developers & Plugins
-description: Understand SpecFoundry's hexagonal ports-and-adapters architecture and build custom workspace adapters.
+title: Architecture Overview
+description: Monorepo map, hexagonal ports-and-adapters boundaries, and Bulletproof React structure for apps/web.
 ---
 
-SpecFoundry separates core orchestration from infrastructure implementations via a strict ports-and-adapters architecture in `packages/protocol`.
+SpecFoundry is a Bun TypeScript monorepo structured around **hexagonal (ports-and-adapters) architecture** on the backend and **Bulletproof React** feature isolation in the Next.js 16 frontend.
 
-## Workspace Layout
+## Monorepo Map
 
-- `packages/spec` — Open Factory Spec `v0.2.0` parser, compiler, and semantic validator.
-- `packages/protocol` — Core port interfaces (`HarnessAdapter`, `SandboxProvider`, `StateStore`, `ArtifactStore`, `SecretProvider`, `CodeForgeAdapter`, `GateNotifier`) and reusable conformance test suites.
-- `packages/core` — Control Plane HTTP/SSE server, `CloudAgentRunEngine`, `BlueprintOrchestrator`, `ScorerEngine`, `BenchmarkEngine`, and `runtime.yaml` loader.
-- `packages/adapter-*` — First-party adapters for Claude Code, Codex, Mock harness, Docker/Local sandboxes, SQLite/PostgreSQL (Drizzle), Env secrets, and Azure ACA.
-- `apps/cli` & `apps/web` — Bun CLI (`specfoundry`) and Next.js 16 Control Plane + Fumadocs documentation UI.
+| Workspace Package | Responsibility |
+| --- | --- |
+| `packages/spec` (`@specfoundry/spec`) | Bundled Open Factory Spec `v0.2.0` JSON Schemas, YAML/frontmatter parser, inheritance flattener, semantic validator, and `CompiledFactory` IR compiler |
+| `packages/protocol` (`@specfoundry/protocol`) | The 7 pluggable port interfaces (`SandboxProvider`, `HarnessAdapter`, `ArtifactStore`, `SecretProvider`, `StateStore`, `GateNotifier` / `TriggerIngress`, `CodeForgeAdapter`), `NormalizedEvent` union, and conformance test suites |
+| `packages/core` (`@specfoundry/core`) | Pure-domain engines (`CloudAgentRunEngine`, `RunWorkerPool`, `BlueprintOrchestrator`, `ScorerEngine`, `BenchmarkEngine`, `AutomationDispatcher`, `CronScheduler`), auth/RBAC/redaction/budgets (`auth-guardrails.ts`), `WorkspaceSnapshotBundle` v2, Multi-Agent MCP server, first-party GitHub/GitLab/Azure DevOps forges, OpenCode/Gemini/Custom CLI harnesses, `runtime.yaml` loader, and Control Plane HTTP/SSE server |
+| `packages/adapter-sandbox-docker` | `DockerSandboxProvider` (derived runner image cache, `EgressProxy`, `--internal` networks, `RepoMirrorCache`) and `LocalSandboxProvider` |
+| `packages/adapter-harness-{claude,codex,mock}` | First-party `HarnessAdapter`s for Claude Code, OpenAI Codex, and deterministic `mock` runs |
+| `packages/adapter-store-drizzle` | `SqliteStateStore` (Bun SQLite), `PgStateStore` (`FOR UPDATE SKIP LOCKED` + `LISTEN/NOTIFY` + auto-migrations), and `LocalFsArtifactStore` |
+| `packages/adapter-secrets-env` | `EnvSecretProvider` reading process env and `.env.secrets` |
+| `packages/adapter-azure` | `AcaDynamicSessionsSandboxProvider`, `AzureBlobArtifactStore`, `AzureKeyVaultSecretProvider`, `TeamsGateNotifier`, and `ManagedIdentityTokenProvider` |
+| `apps/cli` (`@specfoundry/cli`) | `specfoundry` CLI commands (`cli.ts`) and runtime provider wiring (`runtime.ts`) |
+| `apps/web` (`@specfoundry/web`) | Next.js 16 App Router Control Plane UI and Fumadocs documentation at `/docs` |
 
-## Related Guides
+## Hexagonal Dependency Rule
 
-- See [Foundry & Runs](/docs) for end-user factory workflows.
-- See [Self-Hosting](/docs/self-hosting) for production runtime and deployment guides.
+`packages/core` depends **only** on `@specfoundry/spec` and `@specfoundry/protocol` — never on SQLite, Postgres, Docker, or Azure SDKs directly. Concrete adapters live in `packages/adapter-*` and are instantiated at the composition root in `apps/cli/src/runtime.ts`.
+
+## Frontend Structure (`apps/web/src/`)
+
+`apps/web` follows [Bulletproof React](https://github.com/alan2207/bulletproof-react/blob/master/docs/project-structure.md) unidirectional layering with direct imports (no barrel files):
+
+```text
+apps/web/src/
+├── components/ui/      # Shared shadcn/ui primitives
+├── lib/                # Shared API client (api-client.ts), Fumadocs source (source.ts), utils
+├── types/              # Shared API DTO types (api.ts)
+├── features/           # Isolated domain features (no cross-feature imports)
+│   ├── analytics/      # Spend Analytics + Webhook Deliveries Inspector
+│   ├── auth/           # Control Plane API-key Sign-In Gate
+│   ├── benchmarks/     # Benchmark matrix runner & summary view
+│   ├── blueprints/     # React Flow DAG, Stage Inspector, Run Task dialog
+│   ├── docs/           # Fumadocs provider, MDX components, static search dialog, layout options
+│   ├── gates/          # Human Gate Inbox
+│   ├── runs/           # Cloud Runs list, Kanban, detail, diff/files viewer, Launch Agent dialog
+│   ├── scores/         # Score Explorer
+│   └── studio/         # Factory Studio editor & diagnostics panel
+└── app/                # Next.js 16 App Router entrypoints, ControlPlaneProvider, /docs, /api/search, /llms*.txt
+```
+
+Imports strictly flow downward: `app/` → `features/<feature>/` → shared (`components/ui`, `lib`, `types`).
+
+## Where to Go Next
+
+<Cards>
+  <Card
+    title="Contributing Guide"
+    href="/docs/developers/contributing"
+    description="Set up Bun + Node 22 locally and run the full verification suite."
+  />
+  <Card
+    title="Protocol Ports Deep Dive"
+    href="/docs/developers/protocol-ports"
+    description="Inspect all 7 pluggable interfaces and the NormalizedEvent stream contract."
+  />
+  <Card
+    title="Building Plugins & Adapters"
+    href="/docs/developers/plugins/overview"
+    description="Author custom harnesses, sandboxes, code forges, notifiers, and storage providers."
+  />
+  <Card
+    title="Extending the Control Plane"
+    href="/docs/developers/extending-control-plane"
+    description="Add API endpoints, Bulletproof React views, and Fumadocs documentation."
+  />
+</Cards>

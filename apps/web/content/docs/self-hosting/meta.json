@@ -3,5 +3,12 @@
   "description": "Deploy on Docker Compose, Dokploy, Coolify, and Azure ACA",
   "icon": "Server",
   "root": true,
-  "pages": ["index"]
+  "pages": [
+    "index",
+    "docker-compose",
+    "dokploy-and-coolify",
+    "azure-aca-hybrid",
+    "runtime-yaml",
+    "security-and-networking"
+  ]
 }

@@ -1,0 +1,77 @@
+---
+title: Runners & Sandboxes
+description: Configure execution environments in runners/*.yaml, cache derived Docker layers, enforce EgressProxy rules, and prebuild images.
+---
+
+Runners declare the OS, container image, hardware shape, and bootstrap commands used to run workers. Each runner lives at `runners/<name>.yaml`.
+
+## Runner Definition
+
+```yaml title="runners/linux-standard.yaml"
+description: Standard Linux x86_64 build and test sandbox.
+instanceShape:
+  vcpus: 4
+  memoryGb: 8
+platform:
+  os: linux
+  arch: x86_64
+  linux:
+    dockerImage: node:22-bookworm
+setupCommands:
+  - export PAGER=cat
+  - corepack enable
+x-azure-aca:
+  poolName: linux-standard
+```
+
+During compilation, `@specfoundry/spec` computes a deterministic SHA-256 `runnerHash` from `{ os, arch, dockerImage, setupCommands }`. That hash keys both local Docker image caches and remote Azure Container Registry tags.
+
+## Sandbox Providers
+
+Select the sandbox provider in `runtime.yaml` (`sandbox.provider`), via `SPECFOUNDRY_SANDBOX`, or with `--sandbox`:
+
+| Provider | Isolation | `networkPolicy` Enforcement | Best For |
+| --- | --- | --- | --- |
+| `docker` | Sibling or DinD Docker container per run | Strict (`--internal` network + `EgressProxy`) | Self-hosted VPS, Docker Compose, Dokploy, Coolify, local dev |
+| `local` | Temp directory on host OS | None (trusts host) | Fast smoke tests, CI unit tests, `mock` harness |
+| `azure-aca-sessions` | Hyper-V microVM session pool | Enforced by ACA environment | Hybrid Dokploy + Azure or full Azure ACA deployments |
+
+## Derived Image Caching & Prebuilding
+
+When using `DockerSandboxProvider`, runners with `setupCommands` are built into derived images tagged `specfoundry-runner-<name>:<runnerHash>` and reused across runs until `dockerImage` or `setupCommands` changes.
+
+To prebuild and push runner images in CI before deploying to Docker or Azure Container Apps:
+
+```bash
+# Preview generated Dockerfiles and tags without building
+specfoundry runners build examples/sample-factory \
+  --registry acme.azurecr.io \
+  --push \
+  --dry-run
+
+# Build and push to your container registry
+specfoundry runners build examples/sample-factory \
+  --registry acme.azurecr.io \
+  --push
+```
+
+```text title="Output"
+[PLAN] linux-standard -> acme.azurecr.io/specfoundry-runner-linux-standard:<runnerHash> (push)
+```
+
+## Bare Git Mirror Acceleration
+
+For local sandboxes, `RepoMirrorCache` maintains bare Git mirrors on disk (`sandbox.repoCacheDir` / `SPECFOUNDRY_REPO_CACHE_DIR`) and hydrates workspaces via `git clone --reference-if-able <mirrorPath>`.
+
+Containerized and remote sandboxes fall back automatically to direct `git clone` with ephemeral HTTP `Authorization` headers that are never written into `.git/config`.
+
+## `EgressProxy` Networking
+
+When a worker declares a `networkPolicy`, `DockerSandboxProvider`:
+
+1. Starts a per-run HTTP/HTTPS `CONNECT` `EgressProxy` on the Control Plane host.
+2. Attaches the sandbox container to a dedicated `--internal` Docker bridge network (`useInternalNetwork: true`, default) with zero direct internet route.
+3. Injects `HTTP_PROXY` / `HTTPS_PROXY` pointing at the Control Plane container (auto-detected via `controlPlaneContainer: auto` inside Docker Compose / Dokploy, or `containerProxyHost`).
+4. Records every allowed and blocked host in the proxy audit log.
+
+See [Security & Networking](/docs/self-hosting/security-and-networking) for Docker socket vs DinD and proxy topology details.

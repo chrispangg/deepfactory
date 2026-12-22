@@ -1,0 +1,91 @@
+---
+title: Environment Variables
+description: Every environment variable supported by the SpecFoundry Control Plane, CLI, runtime profiles, and Next.js Web UI.
+---
+
+Environment variables configure both the default runtime bootstrap (when no `runtime.yaml` is passed) and `${VAR:-default}` placeholders inside `runtime.yaml` and `docker-compose.yml`.
+
+## Server, Factory & Runtime Selection
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `SPECFOUNDRY_HOST` | `127.0.0.1` (`0.0.0.0` in Docker) | HTTP server bind address |
+| `SPECFOUNDRY_PORT` | `4310` | HTTP server listen port |
+| `SPECFOUNDRY_FACTORY_DIR` | `.` (`/factory` in Docker) | Default factory directory for `specfoundry serve` |
+| `SPECFOUNDRY_FACTORY_HOST_DIR` | `./examples/sample-factory` | Host directory mounted at `/factory:ro` by `docker-compose.yml` |
+| `SPECFOUNDRY_RUNTIME` | — | Path to a `runtime.yaml` profile |
+| `CONTROL_PLANE_URL` | `http://localhost:4310` | Public Control Plane URL embedded in gate notification links |
+| `SPECFOUNDRY_INTERNAL_URL` | `http://<host>:<port>` | Control Plane URL reachable from inside sandboxes for `/api/v1/mcp/multi-agent` |
+| `SPECFOUNDRY_MCP_SECRET` | Random per boot | Shared HMAC-SHA256 secret for signing run-scoped MCP tokens across replicas |
+
+## Authentication & CLI Remote Access
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `SPECFOUNDRY_API_KEYS` | — | Comma-separated API keys: `<key>` (defaults to `admin`) or `<user>:<role>:<key>` where role is `admin`, `operator`, or `viewer` |
+| `SPECFOUNDRY_AUTH_ENABLED` | Auto (`true` if keys exist) | Explicitly force authentication on (`true`) or off (`false`) |
+| `SPECFOUNDRY_SESSION_SECRET` | Derived from keys or random | HMAC secret for signing `sf_session` HttpOnly cookies |
+| `SPECFOUNDRY_SERVER_URL` | — | Default `--server` URL for remote `specfoundry agent` CLI commands |
+| `SPECFOUNDRY_API_TOKEN` | — | Default `--token` Bearer key for remote `specfoundry agent` CLI commands |
+
+## State, Artifacts & Secrets
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `DATABASE_URL` | — | PostgreSQL connection URL (switches default `StateStore` from SQLite to PostgreSQL) |
+| `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | `specfoundry` | PostgreSQL container credentials in `docker-compose.yml` |
+| `SPECFOUNDRY_STATE_DB` | `<factory>/.factory/state.db` | SQLite database path when `DATABASE_URL` is unset |
+| `SPECFOUNDRY_ARTIFACTS_DIR` | `<factory>/.factory/artifacts` | Local filesystem `ArtifactStore` root (`/data/artifacts` in Docker) |
+| `SPECFOUNDRY_SECRETS_FILE` | `<factory>/.env.secrets` | Dotenv secrets file read by `EnvSecretProvider` (`/data/.env.secrets` in Docker) |
+
+## Worker Pool, Harnesses & LLM Evaluators
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `SPECFOUNDRY_HARNESS` | `auto` (`mock` in Compose) | Override harness for all workers (`auto`, `mock`, `claude-code`, `codex`, `opencode`, `gemini-cli`, or custom type) |
+| `SPECFOUNDRY_LLM_PROVIDER` | Auto-detected | Evaluator & scorer judge provider (`anthropic`, `openai`, `heuristic`) |
+| `SPECFOUNDRY_WORKER_MODE` | `all` | Run mode: `all` (API + worker pool), `api` (enqueue only), or `worker` (poll & execute only) |
+| `SPECFOUNDRY_WORKER_CONCURRENCY` | `4` | Maximum concurrent runs executed per `RunWorkerPool` replica |
+| `SPECFOUNDRY_WORKER_LEASE_TTL_SEC` | `60` | Run lease duration in seconds |
+| `SPECFOUNDRY_WORKER_POLL_MS` | `500` | Worker pool polling interval in milliseconds |
+| `ANTHROPIC_API_KEY` | — | Anthropic API key for `claude-code` and Anthropic LLM evaluator/judge |
+| `OPENAI_API_KEY` | — | OpenAI API key for `codex` and OpenAI LLM evaluator/judge |
+
+## Sandboxes & Docker Networking
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `SPECFOUNDRY_SANDBOX` | `docker` (or profile value) | Sandbox provider override: `docker`, `local`, or `azure-aca-sessions` |
+| `SPECFOUNDRY_REPO_CACHE_DIR` | `/data/repo-cache` (Compose) | Bare Git mirror cache directory |
+| `SPECFOUNDRY_CONTROL_PLANE_CONTAINER` | `auto` | Control Plane container ID/name (or `auto`) for sibling Docker `EgressProxy` attachment |
+| `SPECFOUNDRY_DOCKER_PROXY_HOST` | `host.docker.internal` | Hostname sandboxes use to reach `EgressProxy` |
+| `SPECFOUNDRY_DOCKER_INTERNAL_NETWORK` | `true` | Attach sandboxes with `networkPolicy` to an `--internal` Docker network (`false` for DinD) |
+| `DOCKER_SOCKET_PATH` | `/var/run/docker.sock` | Host Docker socket path mounted in `docker-compose.yml` |
+| `DOCKER_HOST` | — | Remote Docker daemon endpoint (e.g. `tcp://dind:2375` when using `--profile dind`) |
+
+## Code Forges, Webhooks & Cloud Providers
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `GITHUB_TOKEN` / `GH_TOKEN` | — | GitHub PAT for private clones, PR creation, and PR comment replies |
+| `GITLAB_TOKEN` / `GITLAB_BASE_URL` | `https://gitlab.com` | GitLab access token and optional self-hosted instance URL |
+| `AZURE_DEVOPS_PAT` / `AZURE_DEVOPS_BASE_URL` / `AZURE_DEVOPS_PROJECT` | `https://dev.azure.com` | Azure DevOps PAT, base URL, and optional default project |
+| `GITHUB_WEBHOOK_SECRET` | — | HMAC-SHA256 secret for `POST /webhooks/github` |
+| `SLACK_SIGNING_SECRET` | — | Signing secret for `POST /webhooks/slack` |
+| `TEAMS_WEBHOOK_SECRET` | — | HMAC secret for `POST /webhooks/teams` |
+| `TEAMS_GATE_WEBHOOK_URL` | — | Incoming webhook URL for `TeamsGateNotifier` gate alerts |
+| `ACA_SESSION_POOL_ENDPOINT` | — | Azure Container Apps Dynamic Sessions pool management endpoint |
+| `AZURE_ACR_REGISTRY` | — | Azure Container Registry hostname for runner images |
+| `AZURE_TENANT_ID` / `AZURE_CLIENT_ID` / `AZURE_CLIENT_SECRET` | — | Entra ID Service Principal credentials for hybrid Azure ACA mode |
+| `IDENTITY_ENDPOINT` / `IDENTITY_HEADER` | Set by Azure ACA | Managed Identity endpoints auto-detected inside Azure Container Apps |
+| `AZURE_STORAGE_ACCOUNT` / `AZURE_ARTIFACTS_CONTAINER` | `factory-artifacts` | Azure Blob `ArtifactStore` settings in `examples/runtime.azure-aca.yaml` |
+| `AZURE_KEY_VAULT_NAME` | — | Azure Key Vault name in `examples/runtime.azure-aca.yaml` |
+
+## Web UI Build & Development (`apps/web`)
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `NEXT_OUTPUT` | `export` | Set `NEXT_OUTPUT=standalone` to build a standalone Next.js server instead of static `apps/web/out` |
+| `SPECFOUNDRY_API_URL` | `http://127.0.0.1:4310` | Backend API proxy target during `next dev` or `standalone` mode |
+| `NEXT_PUBLIC_SITE_URL` | `http://localhost:4310` | Canonical site URL for Next.js metadata |
+| `NEXT_PUBLIC_GITHUB_URL` | `https://github.com/specfoundry/specfoundry` | Repository link rendered in the Fumadocs navbar |

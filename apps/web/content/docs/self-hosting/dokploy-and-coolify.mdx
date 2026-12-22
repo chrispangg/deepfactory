@@ -1,0 +1,106 @@
+---
+title: Dokploy & Coolify
+description: Deploy SpecFoundry on your own VPS using Dokploy or Coolify with custom domains, TLS, persistent volumes, and GitOps factories.
+---
+
+SpecFoundry's single-port (`4310`) Compose stack drops directly into **Dokploy** and **Coolify** with zero custom nginx sidecars.
+
+## Deploying on Dokploy
+
+<Steps>
+<Step>
+### Create a Compose service
+
+In Dokploy, create a new **Compose** service inside your project:
+
+- **Source**: Git repository (`https://github.com/specfoundry/specfoundry.git` or your fork).
+- **Compose Path**:
+  - `docker-compose.yml` for all-in-one VPS Docker sandboxes.
+  - `deploy/dokploy/docker-compose.azure-aca.yml` for hybrid Azure ACA Dynamic Sessions (no Docker socket mount).
+</Step>
+
+<Step>
+### Configure environment variables
+
+Paste the production values into Dokploy's **Environment** tab:
+
+```bash title="Dokploy Environment"
+POSTGRES_USER=specfoundry
+POSTGRES_PASSWORD=<strong-random-password>
+POSTGRES_DB=specfoundry
+
+CONTROL_PLANE_URL=https://foundry.example.com
+SPECFOUNDRY_INTERNAL_URL=http://control-plane:4310
+
+# Enable native Control Plane auth + RBAC before exposing publicly
+SPECFOUNDRY_API_KEYS=admin:admin:<32-char-secret>,ops:operator:<32-char-secret>,ro:viewer:<32-char-secret>
+SPECFOUNDRY_SESSION_SECRET=<64-hex-random-secret>
+SPECFOUNDRY_MCP_SECRET=<64-hex-random-secret>
+
+# Harness & provider keys
+SPECFOUNDRY_HARNESS=auto
+ANTHROPIC_API_KEY=sk-ant-...
+OPENAI_API_KEY=sk-...
+GITHUB_TOKEN=ghp_...
+GITHUB_WEBHOOK_SECRET=<webhook-secret>
+
+# Optional: mount your factory repo on the VPS host
+SPECFOUNDRY_FACTORY_HOST_DIR=/srv/factories/acme-engineering
+```
+</Step>
+
+<Step>
+### Attach a domain & TLS
+
+In Dokploy's **Domains** tab for the `control-plane` service:
+
+- **Service Name**: `control-plane`
+- **Container Port**: `4310`
+- **Host**: `foundry.example.com`
+- **HTTPS**: Enabled (Let's Encrypt via Traefik)
+
+Because Dokploy's Traefik proxy streams responses without buffering `text/event-stream`, `/api/events/stream` and `/api/v1/runs/:id/stream` work live out of the box.
+</Step>
+
+<Step>
+### Deploy and verify
+
+Click **Deploy**. Once the container reports healthy, verify:
+
+```bash
+curl -s https://foundry.example.com/api/health
+```
+
+Open `https://foundry.example.com` — the **Sign In** gate appears automatically when `SPECFOUNDRY_API_KEYS` is configured.
+</Step>
+</Steps>
+
+## Deploying on Coolify
+
+<Steps>
+<Step>
+### Add a Docker Compose resource
+
+In Coolify, create a **Docker Compose** resource pointing to the SpecFoundry repository with Compose file `docker-compose.yml` (or `deploy/dokploy/docker-compose.azure-aca.yml`).
+</Step>
+
+<Step>
+### Set service domain & environment variables
+
+1. Assign your FQDN (`https://foundry.example.com:4310`) to the `control-plane` service in Coolify so Caddy/Traefik terminates TLS and forwards to container port `4310`.
+2. Add the same environment variables shown above (`POSTGRES_PASSWORD`, `SPECFOUNDRY_API_KEYS`, `SPECFOUNDRY_SESSION_SECRET`, `SPECFOUNDRY_HARNESS=auto`, and harness API keys).
+3. Ensure `specfoundry_pgdata` and `specfoundry_data` remain persistent volumes across redeployments.
+</Step>
+
+<Step>
+### Verify sibling Docker networking
+
+When using `docker-compose.yml` on Linux VPS hosts, verify `SPECFOUNDRY_CONTROL_PLANE_CONTAINER=auto` and `SPECFOUNDRY_DOCKER_INTERNAL_NETWORK=true` remain set so `DockerSandboxProvider` automatically attaches the Control Plane container to each run's `--internal` egress network.
+</Step>
+</Steps>
+
+## Upgrades & Rollbacks
+
+- **Schema safety** — `PgStateStore` runs idempotent DDL migrations automatically on startup (`autoMigrate: true`), so upgrading the container image upgrades PostgreSQL cleanly without manual migration commands.
+- **Factory updates** — Keep your factory directory in Git on the VPS (`git pull`) and restart `control-plane` (or mount writable and validate/save live in **Factory Studio** at `/studio`).
+- **Backups** — Back up the `specfoundry_pgdata` PostgreSQL volume and `specfoundry_data` (`/data/artifacts` for workspace snapshots and gate checkpoints).

@@ -1,0 +1,13 @@
+{
+  "title": "Foundry Config",
+  "pages": [
+    "factory-yaml",
+    "workers-and-harnesses",
+    "runners-and-sandboxes",
+    "blueprints",
+    "automations-and-webhooks",
+    "scorers-and-benchmarks",
+    "studio-and-analytics",
+    "validation-and-inspection"
+  ]
+}

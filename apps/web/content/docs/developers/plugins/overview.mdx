@@ -1,0 +1,97 @@
+---
+title: Plugins & Adapters Overview
+description: How workspace adapters are packaged, wired into runtime-config.ts and apps/cli/src/runtime.ts, and tested with conformance suites.
+---
+
+SpecFoundry supports two ways to add new providers:
+
+1. **Declarative custom CLI harnesses** — Zero TypeScript required; define `harnesses.custom` entries directly in `runtime.yaml` (`CustomCliHarnessAdapter`).
+2. **Workspace adapter packages** — Full TypeScript implementations of any of the 7 ports in `packages/protocol/src/ports.ts`, packaged under `packages/adapter-*` and wired at the composition root.
+
+## Adapter Packaging Convention
+
+First-party workspace adapters follow a uniform layout:
+
+```text
+packages/adapter-<category>-<name>/
+├── package.json         # name: "@specfoundry/adapter-<category>-<name>"
+├── src/
+│   └── index.ts         # Exports class implementing @specfoundry/protocol port
+└── test/
+    └── <name>.test.ts   # Unit tests + @specfoundry/protocol conformance suite
+```
+
+Because root `package.json` includes `"workspaces": ["packages/*", "apps/*"]`, adding a directory under `packages/` registers it automatically in the Bun workspace.
+
+## Wiring a New Adapter into the Runtime
+
+All provider selection happens in two files — `packages/core` engines never import concrete adapters directly:
+
+<Steps>
+<Step>
+### Extend `runtime.yaml` config types
+
+Add your provider's discriminated union member in `packages/core/src/runtime-config.ts`:
+
+```ts title="packages/core/src/runtime-config.ts"
+export type RuntimeArtifactConfig =
+  | { provider: "local-fs"; root?: string }
+  | { provider: "azure-blob"; accountUrl: string; containerName: string }
+  | { provider: "s3"; bucket: string; region: string; endpoint?: string }; // [!code ++]
+```
+
+If your config includes numeric or boolean fields that users may pass via `${ENV_VAR}`, coerce them in `normalizeInterpolatedProfile`.
+</Step>
+
+<Step>
+### Instantiate the adapter in `apps/cli/src/runtime.ts`
+
+Add the workspace dependency to `apps/cli/package.json` (and copy its `package.json` in `Dockerfile` Stage 2), then instantiate it inside `bootstrapRuntime` (or `createHarnessesFromConfig` for harnesses) in `apps/cli/src/runtime.ts`:
+
+```ts title="apps/cli/src/runtime.ts"
+if (profile.artifacts.provider === "s3") {
+  artifactStore = new S3ArtifactStore({
+    bucket: profile.artifacts.bucket,
+    region: profile.artifacts.region,
+    endpoint: profile.artifacts.endpoint,
+  });
+}
+```
+</Step>
+
+<Step>
+### Run protocol conformance tests
+
+Execute the matching conformance suite from `packages/protocol/src/conformance.ts` in your adapter's `test/` directory and verify with `bun run verify`.
+</Step>
+</Steps>
+
+## Guides by Port
+
+<Cards>
+  <Card
+    title="HarnessAdapter"
+    href="/docs/developers/plugins/harness-adapter"
+    description="Integrate a coding CLI (Cursor CLI, Aider, Goose, or custom agent runner)."
+  />
+  <Card
+    title="SandboxProvider"
+    href="/docs/developers/plugins/sandbox-provider"
+    description="Add execution backends like E2B, Modal, Kubernetes Jobs, or Firecracker."
+  />
+  <Card
+    title="CodeForgeAdapter & GateNotifier"
+    href="/docs/developers/plugins/code-forge-and-notifiers"
+    description="Support new Git forges (Bitbucket, Origin, Gitea) and alert channels (Slack, Linear)."
+  />
+  <Card
+    title="State, Artifacts & Secrets"
+    href="/docs/developers/plugins/state-artifact-secrets"
+    description="Implement S3/R2 artifact storage, Vault/AWS secrets, or custom state stores."
+  />
+  <Card
+    title="Conformance Testing"
+    href="/docs/developers/plugins/conformance-testing"
+    description="Validate adapters against the reusable test suites in packages/protocol."
+  />
+</Cards>

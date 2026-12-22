@@ -1,0 +1,80 @@
+---
+title: REST API, SSE & Webhooks
+description: Complete HTTP endpoint reference for Control Plane auth, Cloud Agent Runs, Blueprints, Benchmarks, Spend Analytics, Factory Studio, MCP, and Webhooks.
+---
+
+All Control Plane endpoints are served on port `4310` by default (`packages/core/src/server.ts` and `packages/core/src/platform-api.ts`).
+
+## Authentication & CSRF Rules
+
+- **Public endpoints** — `GET /api/health`, `GET /api/auth/me`, `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/search`, and static UI/docs routes.
+- **Protected `/api/*` & `/api/v1/*`** — When Control Plane auth is enabled (`auth.enabled: true` or `SPECFOUNDRY_API_KEYS` set), requests must supply `Authorization: Bearer <key>`, `X-API-Key: <key>`, a valid `sf_session` cookie, or `?token=<key>` on SSE `/stream` endpoints.
+- **RBAC** — `viewer` tokens are limited to read-only `GET` requests (`403` on `POST`/`PUT`/`PATCH`/`DELETE`). `operator` and `admin` tokens can perform mutations.
+- **CSRF protection** — Mutating browser requests with a cross-site `Sec-Fetch-Site` header (anything other than `same-origin` or `none`) are rejected with `403`.
+
+## Health & Authentication
+
+| Method | Path | Description |
+| --- | --- | --- |
+| `GET` | `/api/health` | Verifies `StateStore` connectivity; returns `factoryName`, `schemaVersion`, `authEnabled`, entity `counts`, and active `runtime` providers (`503` if DB unreachable) |
+| `GET` | `/api/auth/me` | Returns `{ authenticated, user, role, authEnabled }` for the current cookie or header credentials |
+| `POST` | `/api/auth/login` | Exchanges `{ apiKey }` (also accepts `key` or `token`) for a signed `HttpOnly` `sf_session` cookie (`SameSite=Lax`) |
+| `POST` | `/api/auth/logout` | Clears the `sf_session` cookie |
+
+## Factory, Blueprints, Gates & Scores
+
+| Method | Path | Description |
+| --- | --- | --- |
+| `GET` | `/api/factory` | Returns live `CompiledFactory` IR and React Flow `blueprintGraph` (`nodes`, `edges`) |
+| `GET` | `/api/events/stream` | Global SSE stream (`connected`, `task_updated`, `run_updated`, `message_updated`, `event`, `gate_opened`, `gate_answered`, `scores_updated`). Optional `?taskId=` and `?runId=` filters |
+| `GET` | `/api/tasks` | Lists Blueprint tasks (`?limit=50`) with active stage, open gate, and scores |
+| `POST` | `/api/tasks` | Starts a Blueprint task `{ prompt, startStage?, triggerSource?, repo? }`. Runs synchronously by default; pass `?sync=false` to run in background |
+| `GET` | `/api/tasks/:id` | Returns `{ task, runs, gates, events, scores }` for one task |
+| `GET` | `/api/gates` | Lists open human gates (pass `?all=true` to include answered/expired gates) |
+| `POST` | `/api/gates/:id/respond` | Answers a gate `{ answer, note?, answeredBy? }` and resumes the Blueprint task |
+| `GET` | `/api/automations` | Lists configured automations and webhooks |
+| `POST` | `/api/automations/:name/trigger` | Manually dispatches a named automation with optional JSON body payload |
+| `GET` | `/api/scores` | Lists persisted scorer evaluations and summary (`total`, `passed`, `failed`, `passRate`, `avgScore`). Optional `?taskId=` filter |
+
+## Cloud Agent Runs (`/api/v1/runs`)
+
+| Method | Path | Description |
+| --- | --- | --- |
+| `GET` | `/api/v1/runs` | Lists runs. Query params: `status` (CSV), `harness`, `parentRunId`, `standalone=true`, `limit` (default `50`) |
+| `POST` | `/api/v1/runs` | Enqueues a new run (`202`, or `?sync=true` for `201`). Body: `{ prompt, title?, worker?, harness?, model?, reasoningLevel?, runner?, repo?, triggerSource?, externalRef?, parentRunId?, author?, budget? }` |
+| `GET` | `/api/v1/runs/:id` | Returns `{ run, messages, eventsCount, scores, children, mailbox }` |
+| `GET` | `/api/v1/runs/:id/events` | Lists normalized events for a run. Optional `?afterSeq=<n>` |
+| `GET` | `/api/v1/runs/:id/stream` | Per-run SSE stream; replays backlog honoring `?afterSeq=` or `Last-Event-ID`, then streams live frames |
+| `GET` | `/api/v1/runs/:id/diff` | Returns `{ runId, snapshotKey, stats, unifiedDiff, untrackedFiles }` |
+| `GET` | `/api/v1/runs/:id/files` | **Snapshot File Browser** — unpacks `WorkspaceSnapshotBundle` v2 into `{ runId, snapshotKey, capturedAt, files[] }` with 16 KiB UTF-8 previews and binary detection |
+| `POST` | `/api/v1/runs/:id/followups` | Submits a follow-up turn `{ content, author? }` (`202`, or `?sync=true` for `200`). Returns `409` if paused on a gate |
+| `POST` | `/api/v1/runs/:id/cancel` | Requests cooperative cancellation (`202`) |
+| `POST` | `/api/v1/runs/:id/interrupt` | Interrupts an actively running turn (`202`, or `409` if not running) |
+| `GET` | `/api/v1/runs/:id/scores` | Lists scorer evaluations recorded for this run |
+| `POST` | `/api/v1/runs/:id/score` | Scores a run on demand (`201`). Optional body `{ scorerSlug? }` |
+| `GET` | `/api/v1/runs/:id/children` | Lists direct child runs (`parentRunId = :id`) |
+| `POST` | `/api/v1/runs/:id/children` | Spawns a child run (`202`, or `?sync=true` for `201`); enforces `spawnableBy` (`403` on violation) |
+| `GET` | `/api/v1/runs/:id/mailbox` | Lists durable inter-agent mailbox messages involving `:id` |
+| `POST` | `/api/v1/runs/:id/mailbox` | Posts a mailbox message `{ toRunId, body, kind? }` (`201`) |
+
+## Benchmarks, Analytics, Studio & Webhook Inspector
+
+| Method | Path | Description |
+| --- | --- | --- |
+| `GET` | `/api/v1/benchmarks` | Lists configured benchmark suites and the 25 most recent benchmark runs with `summaryByConfig` |
+| `GET` | `/api/v1/benchmarks/runs/:id` | Returns `{ benchmarkRun, trials, summaryByConfig }` for a benchmark run |
+| `POST` | `/api/v1/benchmarks/:slug/run` | Runs a benchmark suite (`201`). Optional body `{ configFilter?, taskFilter? }` |
+| `GET` | `/api/v1/analytics/spend` | Aggregates up to 500 recent runs into `{ totals, byWorker, byModel, byDay }` |
+| `GET` | `/api/v1/factory/files` | Lists all editable Open Factory Spec files under the factory root, or reads a single file with `?path=<relPath>` |
+| `PUT` | `/api/v1/factory/files` | Validates `{ path, content, validateOnly? }` against the full `v0.2.0` compiler in an isolated temp overlay; saves and hot-reloads when `validateOnly` is false |
+| `GET` | `/api/v1/webhooks/deliveries` | Lists configured custom webhooks and recent recorded webhook deliveries (`?limit=50`, max `500`) |
+
+## Multi-Agent MCP & External Webhooks
+
+| Method | Path | Authentication | Description |
+| --- | --- | --- | --- |
+| `POST` | `/api/v1/mcp/multi-agent` | Run-scoped HMAC `Bearer sf_run_...` | Streamable HTTP JSON-RPC 2.0 MCP server exposing `spawn_child_run`, `list_child_runs`, `get_child_run`, `wait_for_children`, `send_mailbox_message`, and `read_mailbox` |
+| `POST` | `/webhooks/github` | `X-Hub-Signature-256` (`GITHUB_WEBHOOK_SECRET`) | Dispatches GitHub automations and handles `/specfoundry` / `@specfoundry` PR comment triggers |
+| `POST` | `/webhooks/slack` | `X-Slack-Signature` + timestamp (`SLACK_SIGNING_SECRET`) | Handles `url_verification`, slash commands, and `app_mention` thread runs |
+| `POST` | `/webhooks/teams` | `Authorization: HMAC <base64>` (`TEAMS_WEBHOOK_SECRET`) | Handles Teams outgoing webhook mentions and returns an Adaptive Card |
+| `POST` | `/webhooks/:name` | Configured `authMode` (`token`, `url-token`, `signature`) | Custom webhook defined in `webhooks/<name>.yaml` with durable delivery-ID deduplication |

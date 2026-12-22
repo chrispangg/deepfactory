@@ -1,0 +1,175 @@
+---
+title: CLI Reference
+description: Complete command and flag reference for the specfoundry CLI (apps/cli/src/cli.ts).
+---
+
+Invoke the CLI via the installed `specfoundry` binary inside Docker images or `bun run apps/cli/src/index.ts <command>` during local development.
+
+## Global Runtime Override Flags
+
+Most commands that execute runs or query `StateStore` accept these overrides (which take precedence over `runtime.yaml` and environment variables):
+
+| Flag | Description |
+| --- | --- |
+| `--runtime <path>` | Path to a `runtime.yaml` profile (falls back to `SPECFOUNDRY_RUNTIME`) |
+| `--dir <path>` | Factory directory path (when not supplied positionally) |
+| `--db <path>` | Override SQLite database path |
+| `--artifacts <dir>` | Override local artifact storage directory |
+| `--secrets-file <path>` | Override `.env.secrets` file path |
+| `--harness <name>` | `auto`, `claude-code`, `codex`, `opencode`, `gemini-cli`, `mock`, or a custom harness type |
+| `--sandbox <kind>` | `docker`, `local`, or `azure-aca-sessions` |
+| `--json` | Emit machine-readable JSON output |
+
+## Factory Validation & Inspection
+
+### `specfoundry validate [dir]`
+
+Validate an Open Factory Spec `v0.2.0` tree against schemas and semantic rules. Exits `0` on success, `1` on errors.
+
+```bash
+specfoundry validate examples/sample-factory --json
+```
+
+### `specfoundry inspect [dir]`
+
+Print the compiled `CompiledFactory` IR after inheritance flattening and `runnerHash` calculation.
+
+| Flag | Description |
+| --- | --- |
+| `--worker <name>` | Inspect a single worker's effective configuration |
+| `--json` | Print the full compiled IR JSON |
+
+### `specfoundry doctor [dir]`
+
+Check `bun`, `git`, and `docker` availability, validate `factory.yaml`, verify required secrets in env / `.env.secrets`, and optionally validate `--runtime <runtime.yaml>`.
+
+```bash
+specfoundry doctor examples/sample-factory --runtime examples/runtime.local.yaml
+```
+
+## Cloud Agent Runs (`specfoundry agent`)
+
+Every `agent` subcommand works locally against `StateStore` **or** remotely against a running Control Plane when `--server <url>` (or `SPECFOUNDRY_SERVER_URL`) is set. Pass `--token <key>` (or `SPECFOUNDRY_API_TOKEN`) when Control Plane auth is enabled.
+
+### `specfoundry agent run <prompt> [dir]`
+
+| Flag | Description |
+| --- | --- |
+| `--repo <owner/name\|url\|path>` | Repository to clone into the sandbox |
+| `--branch <name>` | Base branch to clone (default `main`) |
+| `--working-branch <name>` | Working branch name (default `specfoundry/<runId>`) |
+| `--pr` | Opt in to pushing changes and opening/updating a draft pull request |
+| `--pr-ready` | Combine with `--pr` to open a ready-for-review PR instead of a draft |
+| `--title <text>` | Optional run title |
+| `--worker <name>` | Factory worker profile to run |
+| `--harness <name>` | Harness override |
+| `--model <id>` | Model override |
+| `--runner <name>` | Runner override |
+| `--detach` | Enqueue and return immediately without blocking |
+| `--server <url>` | Remote Control Plane URL |
+| `--token <key>` | Bearer API key for remote server |
+
+### `specfoundry agent list [dir]`
+
+List standalone Cloud Agent Runs. Supports `--status <csv>` (e.g. `running,queued`), `--limit <n>` (default `25`), `--server`, `--token`, and `--json`.
+
+### `specfoundry agent logs <run-id> [dir]`
+
+Print normalized events for a run. Supports `--server`, `--token`, and `--json`.
+
+### `specfoundry agent diff <run-id> [dir]`
+
+Print the captured unified git diff and list of untracked files for a run. Supports `--server`, `--token`, and `--json`.
+
+### `specfoundry agent followup <run-id> <message> [dir]`
+
+Submit a follow-up turn to a completed, failed, or cancelled run. Supports `--by <author>`, `--detach`, `--server`, `--token`, and `--json`.
+
+### `specfoundry agent cancel <run-id> [dir]`
+
+Request cooperative cancellation of a queued or running run. Supports `--server`, `--token`, and `--json`.
+
+### `specfoundry agent score <run-id> [dir]`
+
+Run factory scorers on demand against a run. Supports `--scorer <slug>`, `--server`, `--token`, and `--json`.
+
+### `specfoundry agent spawn <parent-run-id> <prompt> [dir]`
+
+Spawn a child Cloud Agent Run linked to `<parent-run-id>` (enforces `spawnableBy`). Supports `--title`, `--worker`, `--harness`, `--model`, `--detach`, `--server`, `--token`, and `--json`.
+
+### `specfoundry agent mailbox <run-id> [dir]`
+
+Read mailbox messages for `<run-id>`, or send a message with `--to <target-run-id> "<message>"`. Supports `--server`, `--token`, and `--json`.
+
+## Blueprints, Gates, Scores & Automations
+
+### `specfoundry run <prompt> [dir]`
+
+Start a durable Blueprint task (or direct single-worker execution when `--worker <name>` is passed).
+
+| Flag | Description |
+| --- | --- |
+| `--worker <name>` | Bypass Blueprint FSM and run a single worker directly (`docker` or `local` sandbox) |
+| `--start-stage <name>` | Start the Blueprint at a specific stage instead of `blueprint.start` |
+
+### `specfoundry gate list [dir]`
+
+List currently open human approval gates.
+
+### `specfoundry gate respond <gate-id> --answer <val>`
+
+Answer an open gate and resume the paused Blueprint task.
+
+| Flag | Description |
+| --- | --- |
+| `--answer <val>` | Required response value (e.g. `approved`, `revise`) |
+| `--note <text>` | Optional reviewer note injected into the resumed stage |
+| `--by <user>` | Reviewer identity (defaults to `$USER` or `cli-user`) |
+| `--no-resume` | Record the answer without immediately running the next stage |
+
+### `specfoundry runs [dir]`
+
+List persisted Blueprint tasks and stage runs. Filter to one task with `--task <task-id>`.
+
+### `specfoundry scores [dir]`
+
+List persisted scorer evaluations. Filter to one task with `--task <task-id>`.
+
+### `specfoundry trigger <automation> [dir]`
+
+Manually dispatch a named automation from `automations/<name>/automation.md`. Pass optional JSON payload via `--payload '<json>'`.
+
+## Benchmarks & Runners
+
+### `specfoundry benchmark list [dir]`
+
+List configured benchmark suites with configuration and task counts.
+
+### `specfoundry benchmark run <suite-slug> [dir]`
+
+Execute every configuration × task trial in `<suite-slug>` and print per-configuration pass rate, average score, and average latency.
+
+### `specfoundry runners build [dir]`
+
+Build derived Docker images (`specfoundry-runner-<name>:<runnerHash>`) for every Linux runner in `runners/*.yaml`.
+
+| Flag | Description |
+| --- | --- |
+| `--registry <host>` | Prefix tags with a registry (e.g. `acme.azurecr.io`) |
+| `--push` | Push built images to the registry after building |
+| `--dry-run` | Print planned Dockerfiles and image tags without invoking Docker |
+
+## Control Plane Server
+
+### `specfoundry serve [dir]`
+
+Start the Control Plane HTTP + SSE API, CronScheduler, RunWorkerPool, Multi-Agent MCP bridge, and static Web UI.
+
+| Flag | Description |
+| --- | --- |
+| `--host <addr>` | Bind address (default `127.0.0.1` locally, `0.0.0.0` in Docker) |
+| `--port <num>` | Listen port (default `4310`) |
+| `--web-dir <dir>` | Static Next.js export directory (defaults to `apps/web/out`) |
+| `--runtime <path>` | Path to `runtime.yaml` |
+| `--harness <name>` | Override default harness (`auto`, `mock`, `claude-code`, `codex`, `opencode`, `gemini-cli`) |
+| `--sandbox <kind>` | Override sandbox provider (`docker`, `local`, `azure-aca-sessions`) |

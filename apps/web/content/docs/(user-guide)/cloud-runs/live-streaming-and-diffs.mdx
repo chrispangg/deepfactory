@@ -1,0 +1,90 @@
+---
+title: Live Streaming, Diffs & Snapshot Files
+description: Stream real-time agent transcripts over SSE, inspect unified git diffs, browse files in the Snapshot File Browser, and track token spend.
+---
+
+Every Cloud Agent Run streams normalized events in real time and persists a `WorkspaceSnapshotBundle` v2 containing tracked git diffs and untracked files.
+
+## Live SSE Transcripts
+
+The Control Plane exposes two Server-Sent Events endpoints:
+
+- **`GET /api/v1/runs/:id/stream`** — Per-run stream that replays persisted events (honoring `?afterSeq=` or the `Last-Event-ID` header so reconnecting clients never miss tokens or tool calls) and pushes live `event`, `run_updated`, and `message_updated` frames.
+- **`GET /api/events/stream`** — Global Control Plane event stream (optional `?taskId=` and `?runId=` filters) powering live status badges across `/runs`, `/blueprints`, and `/gates`.
+
+When Control Plane authentication is enabled, browser `EventSource` clients can authenticate via the signed `sf_session` cookie or `?token=<api-key>` on SSE stream routes.
+
+### CLI Log Inspection
+
+```bash
+specfoundry agent logs <run-id> examples/sample-factory
+specfoundry agent logs <run-id> --server https://foundry.example.com --json
+```
+
+In the Web UI (`/runs`), the **Conversation** sub-tab supports filtering between `All`, `Messages + Tools`, and `Tools only`, with collapsible tool inputs and outputs.
+
+## Unified Git Diff Viewer
+
+When a run modifies a hydrated Git repository, `CloudAgentRunEngine` captures tracked changes relative to `baseSha` (including commits created inside the sandbox) plus any newly created untracked files.
+
+Inspect diffs via the **Diff** sub-tab in `/runs`, the CLI, or REST:
+
+```bash
+specfoundry agent diff <run-id> examples/sample-factory
+```
+
+```bash
+curl http://localhost:4310/api/v1/runs/<run-id>/diff
+```
+
+```json title="Response"
+{
+  "runId": "run-...",
+  "snapshotKey": "snapshots/run-.../msg-....json",
+  "stats": {
+    "filesChanged": 3,
+    "insertions": 84,
+    "deletions": 12
+  },
+  "unifiedDiff": "diff --git a/src/retry.ts b/src/retry.ts\n...",
+  "untrackedFiles": ["test/retry.test.ts"]
+}
+```
+
+## Snapshot File Browser
+
+The **Snapshot File Browser** (`GET /api/v1/runs/:id/files`) unpacks the persisted `WorkspaceSnapshotBundle` v2 so you can browse both modified and untracked files directly inside the `/runs` detail view without re-allocating a sandbox.
+
+```bash
+curl http://localhost:4310/api/v1/runs/<run-id>/files
+```
+
+```json title="Response"
+{
+  "runId": "run-...",
+  "snapshotKey": "snapshots/run-.../msg-....json",
+  "capturedAt": "2026-12-23T06:15:00.000Z",
+  "files": [
+    {
+      "path": "src/retry.ts",
+      "kind": "modified",
+      "sizeBytes": 1420,
+      "preview": "diff --git a/src/retry.ts b/src/retry.ts\n..."
+    },
+    {
+      "path": "test/retry.test.ts",
+      "kind": "untracked",
+      "sizeBytes": 980,
+      "preview": "import { describe, expect, test } from \"bun:test\";\n..."
+    }
+  ]
+}
+```
+
+- Text previews are UTF-8 safe and capped at **16 KiB** per file (`truncated: true` when larger).
+- Binary files are automatically detected and flagged (`isBinary: true`) without emitting garbled output.
+- Modified files expose their per-file unified patch; untracked files expose their decoded file contents.
+
+## Token & Cost Telemetry
+
+Harnesses emit `usage` events (`inputTokens`, `outputTokens`, `cachedInputTokens`, `costUsd`) that accumulate onto `run.usage` in real time. The `/runs` detail view shows live token counts, USD spend, and elapsed duration, and rolls every run into [Spend Analytics](/docs/foundry-config/studio-and-analytics).

@@ -1,0 +1,66 @@
+---
+title: Blueprints & Human Gates
+description: Durable database-backed multi-stage DAGs with nested scopes, conditional routing, and stateless human approval gates.
+---
+
+A **Blueprint** coordinates specialized workers across a directed graph of stages (`triage` → `spec` → `implement` → `handoff`).
+
+SpecFoundry persists every task as an explicit database finite-state machine in `StateStore` so tasks survive restarts and wait indefinitely on humans with zero idle sandboxes.
+
+## Durable DB FSM
+
+Every Blueprint task persists:
+
+- `snapshotId` — The immutable `CompiledFactory` IR captured when the task started.
+- `status` — `queued`, `running`, `waiting_on_gate`, `completed`, `failed`, or `cancelled`.
+- `scopeStack` — An array of `ScopeFrame` records tracking nested scopes, the active stage, the current scope worker, and resumable harness session checkpoints (`activeSessionId`, `activeCheckpointKey`).
+
+Because Blueprint stages run on top of `CloudAgentRunEngine`, every stage inherits git repo hydration, cross-stage diff snapshots, `/api/v1/runs/:id/diff` and `/files` inspection, budget guardrails, and cancellation.
+
+## Nested Scopes and Same-Worker Resume
+
+Stages in `factory.yaml` can be **leaf stages** (single worker prompt) or **scope stages** (containing their own `start` edges and child `stages`).
+
+When consecutive stages within the same scope use the **same worker**, SpecFoundry restores the worker's harness session checkpoint and resumes the existing CLI session (`--resume`), preserving conversation context and prompt-cache warmth across stages.
+
+## Conditional Routing
+
+Edges in `to:` can be unconditional or conditional (`when:`):
+
+```yaml title="factory.yaml"
+to:
+  - stage: spec
+    when: A spec is needed, or the change spans multiple services or modifies a schema.
+  - stage: implement
+    when: Well-defined single-service change with no schema or public API changes.
+  - stage: handoff
+    when: Simple question or unclear ask that should be answered directly.
+```
+
+SpecFoundry evaluates conditional edges using:
+
+- **`LlmBlueprintEvaluator`** — Automatically active when `llm.provider` is `anthropic` or `openai` (or when `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` is set and harness is not `mock`), with automatic fallback to deterministic matching.
+- **`DeterministicBlueprintEvaluator`** — Active in `mock` mode or when `llm.provider: heuristic` is configured; matches explicit keywords and structured outputs without external LLM calls.
+
+## Stateless Human Gates
+
+Any stage can declare one or more `gates:` that pause execution before transitioning out of the stage:
+
+```yaml title="factory.yaml"
+gates:
+  schema_signoff:
+    when: The proposed change modifies a database schema or public API contract.
+    prompt: Review the technical specification and confirm whether the schema or API change is safe to build.
+    outputs: "'approved' to proceed to implementation, or 'revise' with requested feedback."
+```
+
+When a gate opens:
+
+1. SpecFoundry captures the worker's session state into `ArtifactStore` and **releases the sandbox immediately** — you pay zero compute while waiting for human review.
+2. The task transitions to `waiting_on_gate`, the gate appears in the Control Plane **Gate Inbox** (`/gates`), and configured `GateNotifier`s (such as Microsoft Teams) send an alert.
+3. When a reviewer answers via the Web UI, `POST /api/gates/:id/respond`, or `specfoundry gate respond <gate-id> --answer approved`, SpecFoundry allocates a fresh sandbox, restores the checkpoint, injects the human response, and resumes the Blueprint.
+
+## Next Steps
+
+- Author Blueprint stages and gates in [Blueprints Configuration](/docs/foundry-config/blueprints).
+- Configure automated quality checks in [Scorers & Benchmarks](/docs/foundry-config/scorers-and-benchmarks).

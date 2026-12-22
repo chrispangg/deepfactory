@@ -1,0 +1,85 @@
+---
+title: Security & Networking
+description: Harden self-hosted SpecFoundry deployments with Control Plane Auth & RBAC, Secret Redaction, Budget Guardrails, EgressProxy, and TLS reverse proxies.
+---
+
+Before exposing a SpecFoundry Control Plane outside `127.0.0.1`, enable Control Plane authentication, set a shared session secret, and verify your sandbox isolation model.
+
+## Control Plane Authentication & RBAC
+
+SpecFoundry includes native API key and signed session-cookie authentication (`packages/core/src/auth-guardrails.ts`).
+
+### Enabling Auth
+
+Configure keys via `SPECFOUNDRY_API_KEYS` or the `auth:` block in `runtime.yaml`:
+
+```bash title=".env"
+# Format: <user>:<role>:<key> (comma-separated); bare <key> defaults to user=admin, role=admin
+SPECFOUNDRY_API_KEYS=alice:admin:sf_key_admin_...,ci-runner:operator:sf_key_ops_...,auditor:viewer:sf_key_ro_...
+SPECFOUNDRY_SESSION_SECRET=<64-hex-random-secret>
+```
+
+When at least one key is present (or `SPECFOUNDRY_AUTH_ENABLED=true` / `auth.enabled: true`), every `/api/*` and `/api/v1/*` endpoint (except `/api/health`, `/api/auth/*`, and the public `/api/search` docs index) requires authentication.
+
+### Supported Credential Methods
+
+1. `Authorization: Bearer <api-key>` (CLI `--token`, scripts, CI)
+2. `X-API-Key: <api-key>`
+3. Signed `HttpOnly` `sf_session` cookie (`SameSite=Lax`, `Secure` auto-detected on HTTPS / `X-Forwarded-Proto: https`) issued by `POST /api/auth/login` via the Web UI sign-in screen
+4. `?token=<api-key>` query parameter on `GET` SSE `/stream` endpoints only
+
+All key and cookie signature comparisons use constant-time `timingSafeEqual`.
+
+### Roles
+
+| Role | Allowed Operations |
+| --- | --- |
+| `admin` | Full read and write access across runs, blueprints, gates, studio, benchmarks, and analytics |
+| `operator` | Full read and write access (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`) |
+| `viewer` | Read-only `GET` access; mutating requests return `403 Forbidden` |
+
+### Built-In CSRF Protection
+
+Even when auth is disabled locally, `server.ts` rejects cross-site browser mutations (`POST`, `PUT`, `PATCH`, `DELETE`) whenever the `Sec-Fetch-Site` header is present and not `same-origin` or `none`.
+
+## Secret Redaction & Budget Guardrails
+
+- **Automatic Secret Redaction (`SecretRedactor`)** — Every secret resolved for a run (6+ characters) is compiled into a redaction matcher covering both literal values and base64 / base64url encodings. Matches are replaced with `[REDACTED]` across `assistant_text`, `tool_use`, `tool_result`, `error`, `run_completed`, and `run_status` events **before** database persistence or SSE broadcast.
+- **Ephemeral Git Auth** — `CodeForgeAdapter` tokens are passed via `-c http.extraHeader=Authorization: ...` and never persisted into `.git/config`.
+- **Run Budget Caps** — Configure `budgets.maxRunCostUsd` and `budgets.maxRunTokens` in `runtime.yaml` (or per run) to abort runaway turns automatically.
+
+## `EgressProxy` & `networkPolicy`
+
+When running with `DockerSandboxProvider`, SpecFoundry enforces `factory.yaml` / worker `networkPolicy` strictly:
+
+- Each run with a `networkPolicy` gets an ephemeral HTTP/HTTPS `CONNECT` `EgressProxy` listening on the Control Plane host.
+- When `useInternalNetwork: true` (default), the sandbox container connects **only** to a per-run `--internal` Docker bridge network with no default route to the internet. Outbound traffic must flow through `EgressProxy`, which allows only `allowedHosts` and always blocks `deniedHosts`.
+- Inside Docker Compose / Dokploy, set `controlPlaneContainer: auto` (default) so `DockerSandboxProvider` connects the Control Plane container to the run's `--internal` network automatically.
+
+## Docker Socket vs DinD vs Azure ACA
+
+| Isolation Model | Threat Profile | Recommendation |
+| --- | --- | --- |
+| **Host `/var/run/docker.sock`** | Control Plane has root-equivalent Docker access on the host; sandboxes are unprivileged sibling containers on `--internal` networks | Best for trusted single-tenant VPS deployments (default `docker-compose.yml`) |
+| **Isolated DinD (`--profile dind`)** | Keeps host Docker socket out of Control Plane; isolates sandbox daemon inside `dind` container | Good middle ground when sharing a host VPS with other workloads |
+| **Azure ACA Dynamic Sessions** | Zero Docker socket anywhere; each agent runs in a dedicated Hyper-V microVM | Strongest multi-tenant / enterprise sandbox isolation (`deploy/dokploy/docker-compose.azure-aca.yml`) |
+
+## Reverse Proxy & TLS Checklist
+
+When placing SpecFoundry behind Nginx, Caddy, Traefik (Dokploy/Coolify), or Cloudflare:
+
+1. Forward `X-Forwarded-Proto: https` so `sf_session` cookies automatically set the `Secure` attribute.
+2. **Disable response buffering on SSE routes** (`/api/events/stream` and `/api/v1/runs/*/stream`) and raise proxy read timeouts to at least `300s` (Control Plane sends `: keep-alive` comments every 15 seconds).
+3. If using Cloudflare Access or Traefik ForwardAuth in front of SpecFoundry, bypass external interactive login on `/webhooks/*` (which authenticate via provider HMAC signatures) and `/api/v1/mcp/multi-agent` (which authenticates via run-scoped HMAC Bearer tokens).
+
+```nginx title="Nginx SSE Location Snippet"
+location ~ ^/api/(events/stream|v1/runs/[^/]+/stream)$ {
+  proxy_pass http://127.0.0.1:4310;
+  proxy_http_version 1.1;
+  proxy_set_header Connection "";
+  proxy_set_header X-Forwarded-Proto $scheme;
+  proxy_buffering off;
+  proxy_cache off;
+  proxy_read_timeout 3600s;
+}
+```

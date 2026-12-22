@@ -1,0 +1,131 @@
+---
+title: Quickstart
+description: Boot SpecFoundry in under five minutes using Docker Compose or the local Bun CLI.
+---
+
+Start SpecFoundry with zero API keys using the built-in `mock` harness, then switch `SPECFOUNDRY_HARNESS=auto` when you are ready to run real coding harnesses.
+
+## Docker Compose (Recommended)
+
+Requires Docker Engine with Docker Compose v2.
+
+<Steps>
+<Step>
+### Clone and configure environment
+
+```bash
+git clone https://github.com/specfoundry/specfoundry.git
+cd specfoundry
+cp .env.example .env
+```
+
+`SPECFOUNDRY_HARNESS` defaults to `mock` and mounts `examples/sample-factory` read-only at `/factory`.
+</Step>
+
+<Step>
+### Start the stack
+
+```bash
+docker compose up --build
+```
+
+Docker starts PostgreSQL 16 and the single-port `control-plane` container on port `4310`. PostgreSQL schema migrations run automatically on startup.
+</Step>
+
+<Step>
+### Verify health and open the Control Plane
+
+```bash
+curl -s http://localhost:4310/api/health
+```
+
+```json title="Response"
+{
+  "ok": true,
+  "factoryName": "acme-engineering",
+  "schemaVersion": "0.2.0",
+  "authEnabled": false,
+  "counts": {
+    "workers": 3,
+    "runners": 1,
+    "stages": 4,
+    "scorers": 1
+  }
+}
+```
+
+Open `http://localhost:4310` to use the Control Plane (`/runs`, `/blueprints`, `/gates`, `/studio`, `/analytics`) or `http://localhost:4310/docs` for local documentation.
+</Step>
+
+<Step>
+### Enable real coding harnesses
+
+Edit `.env` to use each worker's configured harness (`claude-code`, `codex`, `opencode`, or `gemini-cli`) and restart:
+
+```bash title=".env"
+SPECFOUNDRY_HARNESS=auto
+ANTHROPIC_API_KEY=sk-ant-...
+OPENAI_API_KEY=sk-...
+```
+
+```bash
+docker compose up -d
+```
+</Step>
+</Steps>
+
+## Local Bun CLI
+
+Requires [Bun](https://bun.sh) `>= 1.2` and Node.js `>= 22` (for building the Next.js Web UI).
+
+<Steps>
+<Step>
+### Install dependencies and validate the sample factory
+
+```bash
+bun install
+bun run validate:sample
+```
+
+```text title="Output"
+Valid Open Factory Spec v0.2.0: acme-engineering (3 workers, 1 runners, 4 blueprint stages, 1 scorers)
+```
+</Step>
+
+<Step>
+### Launch your first Cloud Agent Run
+
+Run a standalone agent with the `mock` harness and local sandbox:
+
+```bash
+bun run apps/cli/src/index.ts agent run \
+  "Audit retry handling in payments-api" \
+  examples/sample-factory \
+  --harness mock \
+  --sandbox local
+```
+</Step>
+
+<Step>
+### Start the local Control Plane server
+
+Build the static web UI once, then serve the API and UI together on `http://127.0.0.1:4310`:
+
+```bash
+bun run build:web
+bun run serve:sample
+```
+
+To inspect active prerequisites and missing secrets at any time, run:
+
+```bash
+bun run apps/cli/src/index.ts doctor examples/sample-factory --runtime examples/runtime.local.yaml
+```
+</Step>
+</Steps>
+
+## Next Steps
+
+- Learn the split between [factory.yaml and runtime.yaml](/docs/concepts/open-factory-spec).
+- Launch runs against real repositories in [Launching Cloud Agent Runs](/docs/cloud-runs/launching-runs).
+- Deploy to a VPS with [Dokploy & Coolify](/docs/self-hosting/dokploy-and-coolify).

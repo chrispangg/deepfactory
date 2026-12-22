@@ -1,0 +1,71 @@
+---
+title: Factory Studio & Spend Analytics
+description: Edit and validate Open Factory Spec files in-browser with Factory Studio, and monitor token/USD spend, budgets, and webhook deliveries in Spend Analytics.
+---
+
+The Control Plane includes two dedicated operational workspaces: **Factory Studio** (`/studio`) for safe in-browser editing of Open Factory Spec files, and **Analytics** (`/analytics`) for token/USD spend reporting and webhook inspection.
+
+## Factory Studio (`/studio`)
+
+Factory Studio discovers every editable Open Factory Spec file under your factory root, grouped by category:
+
+| Category | Editable Paths | Language |
+| --- | --- | --- |
+| Manifest | `factory.yaml` | YAML |
+| Workers | `workers/<name>/worker.md` | Markdown |
+| Stages | `stages/**/*.md` | Markdown |
+| Scorers | `scorers/<slug>/scorer.md` | Markdown |
+| Runners | `runners/<name>.yaml` (`.yml`) | YAML |
+| Automations | `automations/<name>/automation.md` | Markdown |
+| Webhooks | `webhooks/<name>.yaml` (`.yml`) | YAML |
+| Skills | `skills/**/SKILL.md`, `workers/<name>/skills/**/SKILL.md` | Markdown |
+| Benchmarks | `benchmarks/<suite>/suite.yaml`, `benchmarks/<suite>/tasks/*.yaml` | YAML |
+
+### Isolated Overlay Validation & Hot Reload
+
+When you click **Validate** or **Save** in Factory Studio (or call `PUT /api/v1/factory/files`):
+
+1. SpecFoundry validates the path against the factory root boundary — path traversal (`..`), absolute paths, and symlinks are rejected with `403`.
+2. It copies the factory tree into an isolated temporary directory, applies your draft, and runs the full `@specfoundry/spec` `v0.2.0` compiler (`compileFactory`).
+3. If any schema or semantic error occurs, the API returns `400` with line-accurate `diagnostics[]` and **does not touch the file on disk**.
+4. When `validateOnly: false` (Save) passes validation, SpecFoundry writes the file and immediately hot-reloads the live `CompiledFactory` and Blueprint graph in the Control Plane server.
+
+<Callout type="info" title="Read-only GitOps mounts">
+In Docker Compose deployments that mount the factory directory read-only (`:ro`), Factory Studio can browse files and run `validateOnly: true` checks, while writes fail safely at the filesystem layer. Remove `:ro` only if you want direct in-browser editing on a mutable factory volume.
+</Callout>
+
+## Spend Analytics (`/analytics`)
+
+The **Analytics** view aggregates up to the latest 500 runs from `GET /api/v1/analytics/spend` and pairs them with the **Webhook Deliveries Inspector** (`GET /api/v1/webhooks/deliveries`).
+
+### Metrics Tracked
+
+- **Totals** — Total runs, succeeded, failed, cancelled, input tokens, output tokens, cached input tokens, and cumulative USD cost.
+- **By Worker** — Run count, pass/fail breakdown, token totals, and USD spend sorted by highest cost.
+- **By Model & Harness** — Spend grouped by `(model, harnessType)` so you can compare Claude Code, Codex, OpenCode, and Gemini CLI costs side by side.
+- **Daily Trend (`byDay`)** — Chronological daily run count, total tokens, and USD spend.
+- **Webhook Inspector** — Lists every configured custom webhook (auth mode, signature scheme, secret name, endpoint path, enabled status) alongside the latest recorded delivery IDs and timestamps.
+
+## Run Budget Guardrails
+
+Prevent runaway loops by setting default token or USD caps in `runtime.yaml`:
+
+```yaml title="runtime.yaml"
+budgets:
+  maxRunCostUsd: 2.50
+  maxRunTokens: 250000
+```
+
+You can also override caps per run in `POST /api/v1/runs`:
+
+```json
+{
+  "prompt": "Refactor checkout retry middleware",
+  "budget": {
+    "maxRunCostUsd": 1.0,
+    "maxRunTokens": 100000
+  }
+}
+```
+
+When cumulative `inputTokens + outputTokens` exceeds `maxRunTokens`, or `costUsd` exceeds `maxRunCostUsd`, `CloudAgentRunEngine` aborts the sandbox and records the budget error cleanly on the run.

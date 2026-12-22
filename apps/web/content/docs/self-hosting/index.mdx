@@ -1,18 +1,57 @@
 ---
 title: Self-Hosting SpecFoundry
-description: Deploy the single-port SpecFoundry Control Plane and sandbox infrastructure on Docker Compose, Dokploy, Coolify, or Azure ACA.
+description: Choose the right deployment topology for local development, VPS hosting on Dokploy or Coolify, hybrid Azure ACA sandboxes, or full cloud.
 ---
 
-SpecFoundry is built for single-command self-hosting. By default, the Control Plane API, Web UI, and documentation are served together on port `4310` with zero extra proxy containers.
+SpecFoundry is built for single-command self-hosting.
 
-## Deployment Topologies
+By default, the Bun Control Plane serves the REST API, SSE streams, Multi-Agent MCP bridge, Next.js Web UI (`apps/web/out`), and this documentation site together on **port `4310`** with zero extra proxy containers.
 
-- **Local Development & CLI** — Run `specfoundry serve examples/sample-factory --harness mock --sandbox local` with SQLite and local sandboxes.
-- **All-in-One VPS (Docker Compose, Dokploy, Coolify)** — Run `docker compose up --build` with PostgreSQL and isolated sibling Docker sandboxes routed through `EgressProxy`.
-- **Hybrid Cloud (Dokploy + Azure ACA Dynamic Sessions)** — Keep the Control Plane on your VPS while offloading sandboxes to Azure Container Apps Dynamic Sessions with zero Docker socket mount.
-- **Standalone Hosted Docs (`NEXT_OUTPUT=standalone`)** — Build `apps/web` in standalone Next.js mode when hosting a dedicated public documentation site.
+## Choosing a Deployment Topology
 
-## Next Steps
+| Topology | State & Artifacts | Sandboxes | Profile / Compose File | Best For |
+| --- | --- | --- | --- | --- |
+| **Local CLI** | SQLite + Local FS | `local` or `docker` | `examples/runtime.local.yaml` | Authoring factories, fast iteration, CI smoke tests |
+| **All-in-One VPS** | PostgreSQL 16 + Local FS | Sibling Docker (or `--profile dind`) | `docker-compose.yml` + `examples/runtime.docker-compose.yaml` | Small-to-medium teams on Dokploy, Coolify, or a single Linux VPS |
+| **Hybrid VPS + Azure ACA** | PostgreSQL 16 + Local FS | Azure ACA Dynamic Sessions (Hyper-V microVMs) | `deploy/dokploy/docker-compose.azure-aca.yml` + `examples/runtime.dokploy-azure-aca.yaml` | Self-hosted Control Plane on Dokploy/Coolify with zero Docker socket mount and elastic microVM isolation |
+| **Full Azure ACA Cloud** | Azure Postgres + Azure Blob + Key Vault | Azure ACA Dynamic Sessions | `deploy/azure-aca/main.bicep` + `examples/runtime.azure-aca.yaml` | Enterprise Azure deployments with Managed Identity and multi-replica HA |
+| **Standalone Docs / Web** | Connects to API via `SPECFOUNDRY_API_URL` | — | `NEXT_OUTPUT=standalone bun run build:web` | Hosting a dedicated public documentation or SSR site |
 
-- Return to [Foundry & Runs](/docs) to configure your Open Factory Spec repository.
-- Review [Developers & Plugins](/docs/developers) to build custom runtime adapters or deploy new providers.
+## Multi-Stage Production Image
+
+The root `Dockerfile` produces a lean Bun runtime image with zero Node.js bloat at runtime:
+
+1. `docker:28-cli` — Copies static `docker` + `buildx` CLI binaries for spawning sibling or remote sandbox containers.
+2. `oven/bun:1-debian` (`deps`) — Installs frozen workspace dependencies.
+3. `node:22-bookworm-slim` (`web-builder`) — Builds the Next.js 16 static export into `/app/apps/web/out`.
+4. `oven/bun:1-debian` (`runtime`) — Ships only Bun, `git`, `curl`, `tar`, the Docker CLI, workspace runtime packages, and `/app/apps/web/out` with `HEALTHCHECK` against `/api/health`.
+
+## Explore Self-Hosting Guides
+
+<Cards>
+  <Card
+    title="Docker Compose & DinD"
+    href="/docs/self-hosting/docker-compose"
+    description="Run the full stack locally or on any Docker host with optional isolated Docker-in-Docker."
+  />
+  <Card
+    title="Dokploy & Coolify Setup"
+    href="/docs/self-hosting/dokploy-and-coolify"
+    description="Step-by-step VPS deployment, TLS, factory mounting, and zero-downtime upgrades."
+  />
+  <Card
+    title="Azure ACA Hybrid & Cloud"
+    href="/docs/self-hosting/azure-aca-hybrid"
+    description="Offload sandboxes to Hyper-V microVMs via Azure Container Apps Dynamic Sessions."
+  />
+  <Card
+    title="runtime.yaml Reference"
+    href="/docs/self-hosting/runtime-yaml"
+    description="Every provider, worker pool, LLM, auth, and budget key in runtime.yaml."
+  />
+  <Card
+    title="Security & Networking"
+    href="/docs/self-hosting/security-and-networking"
+    description="Configure Control Plane Auth & RBAC, EgressProxy, Docker socket isolation, and reverse proxies."
+  />
+</Cards>

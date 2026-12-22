@@ -1,0 +1,49 @@
+---
+title: Extending the Control Plane & Docs
+description: Add new REST endpoints in packages/core, build Bulletproof React views in apps/web, and keep Fumadocs documentation synchronized.
+---
+
+This guide covers extending the Control Plane HTTP server, adding Web UI screens under Bulletproof React conventions, and authoring Fumadocs documentation pages.
+
+## Adding Control Plane API Endpoints
+
+The HTTP server is split into two modules in `packages/core/src/`:
+
+- **`server.ts`** — Core routes (`/api/health`, `/api/auth/*`, `/api/factory`, `/api/events/stream`, `/api/tasks/*`, `/api/gates/*`, `/api/v1/runs/*`, `/api/v1/benchmarks/*`, `/api/v1/mcp/multi-agent`, `/webhooks/*`, static file serving).
+- **`platform-api.ts`** — Platform operational endpoints (`/api/v1/analytics/spend`, `/api/v1/runs/:id/files`, `/api/v1/factory/files`, `/api/v1/webhooks/deliveries`).
+
+Every route under `/api/*` and `/api/v1/*` placed after the auth middleware in `server.ts` automatically inherits:
+- API key / `sf_session` cookie authentication (`authenticateRequest`).
+- RBAC enforcement (`viewer` read-only vs `operator`/`admin` mutations).
+- Cross-site `Sec-Fetch-Site` CSRF rejection on mutating methods.
+
+Add route tests in `packages/core/test/server.test.ts` or `packages/core/test/platform-api.test.ts` using `createControlPlaneHandler(deps)` directly without binding a port.
+
+## Adding a Control Plane Web Feature
+
+Follow the Bulletproof React conventions in `apps/web/src/`:
+
+1. Add any new response types in `apps/web/src/types/api.ts` and fetch helpers in `apps/web/src/lib/api-client.ts`.
+2. Create an isolated feature folder `apps/web/src/features/<feature>/components/<view>.tsx` (and optional `utils/`). Never import from another `features/<other>/` folder — promote shared code into `src/lib/`, `src/types/`, or `src/components/ui/`.
+3. Add a thin route page under `apps/web/src/app/(control-plane)/<route>/page.tsx` and wire a nav link in `apps/web/src/app/(control-plane)/_components/control-plane-shell.tsx`.
+4. Ensure static export compatibility (`NEXT_OUTPUT=export` is the default): use query parameters (like `/runs?runId=...`) rather than unenumerable dynamic path segments for client-side deep linking.
+
+## Authoring Fumadocs Documentation
+
+Documentation lives in `apps/web/content/docs/` across three Layout Tabs (`(user-guide)`, `self-hosting`, `developers`) loaded via `fumadocs-mdx/macro` in `apps/web/src/lib/source.ts`.
+
+### Rules for New Pages
+
+1. Include `title` and `description` in YAML frontmatter. Do **not** repeat `# Title` inside the body — Fumadocs renders it from frontmatter.
+2. Register every new MDX file in its directory's `meta.json` `pages` array (unlisted files fail `bun run docs:check`).
+3. Use relative-free root URLs for internal links (for example `/docs/reference/cli` or `/docs/self-hosting/runtime-yaml`).
+4. Wrap literal `<` or `{` in inline code (for example `/api/v1/runs/{id}` or `Array<string>`) so MDX does not parse them as JSX.
+5. Validate before committing:
+
+```bash
+bun run build:web
+bun run docs:check
+cd apps/web && npx @fumadocs/cli@latest agent
+```
+
+Both `/llms.txt` (`apps/web/src/app/llms.txt/route.ts`), `/llms-full.txt` (`apps/web/src/app/llms-full.txt/route.ts`), and the static search index (`/api/search`) regenerate automatically during `bun run build:web`.

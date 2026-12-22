@@ -1,0 +1,11 @@
+{
+  "title": "Plugins & Adapters",
+  "pages": [
+    "overview",
+    "harness-adapter",
+    "sandbox-provider",
+    "code-forge-and-notifiers",
+    "state-artifact-secrets",
+    "conformance-testing"
+  ]
+}

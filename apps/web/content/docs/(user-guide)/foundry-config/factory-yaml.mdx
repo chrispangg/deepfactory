@@ -1,0 +1,90 @@
+---
+title: factory.yaml
+description: Top-level Open Factory Spec v0.2.0 manifest covering repositories, secrets, MCP servers, network policy, defaults, and blueprint routing.
+---
+
+`factory.yaml` is the root manifest of an Open Factory Spec `v0.2.0` repository. It declares shared defaults, repositories, outbound network policies, and the optional Blueprint graph.
+
+## Minimal Manifest
+
+```yaml title="factory.yaml"
+schemaVersion: "0.2.0"
+name: acme-engineering
+description: Reference Open Factory Spec v0.2.0 factory.
+
+codeForges:
+  - github
+
+repositories:
+  - owner: acme-eng
+    name: storefront
+  - owner: acme-eng
+    name: payments-api
+  - owner: acme-eng
+    name: infra-terraform
+    deferred: true
+
+secrets:
+  - NPM_READ_TOKEN
+  - SENTRY_WEBHOOK_SECRET
+
+mcpServers:
+  linear:
+    url: https://mcp.linear.app/sse
+
+networkPolicy:
+  allowedHosts:
+    - api.anthropic.com
+    - api.openai.com
+    - github.com
+    - registry.npmjs.org
+
+integrations:
+  - type: microsoft-teams
+  - type: linear
+
+workerDefaults:
+  harness:
+    type: claude-code
+    model: claude-sonnet-4-6
+    reasoningLevel: medium
+    auth:
+      source: environment
+  runner: linux-standard
+  secrets:
+    - NPM_READ_TOKEN
+
+scorerDefaults:
+  model: claude-haiku-4-5
+  runner: linux-standard
+```
+
+## Top-Level Fields
+
+| Field | Required | Description |
+| --- | --- | --- |
+| `schemaVersion` | Yes | Must be `"0.2.0"`. |
+| `name` | Yes | Factory identifier surfaced in Control Plane headers, API responses, and secret scopes. |
+| `description` | No | Human-readable factory summary. |
+| `codeForges` | No | Code forge identifiers (`github`, `gitlab`, `azure-devops`, `origin`, `bitbucket`). |
+| `repositories` | No | List of `{ owner, name, codeForge?, deferred? }` repository declarations. Repositories marked `deferred: true` are not pre-cloned unless required. |
+| `secrets` | No | Secret names referenced across the factory. Checked by `specfoundry doctor`. |
+| `mcpServers` | No | Named MCP server entries (`{ url, headers? }` or `{ command, args?, env? }`) inherited by workers. |
+| `networkPolicy` | No | Outbound host policy enforced by `EgressProxy`. Supports `allowedHosts` and `deniedHosts`. |
+| `integrations` | No | Declared external integrations (for example `microsoft-teams`, `linear`). |
+| `workerDefaults` | No | Default `harness`, `model`, `runner`, `secrets`, `mcpServers`, `hooks`, and `networkPolicy` inherited by every worker under `workers/`. |
+| `scorerDefaults` | No | Default `model`, `runner`, `secrets`, and `mcpServers` inherited by scorers under `scorers/`. |
+| `blueprint` | No | Multi-stage Blueprint DAG (`worker`, `start`, `stages`). See [Blueprints](/docs/foundry-config/blueprints). |
+
+## Network Policy Semantics
+
+SpecFoundry evaluates `networkPolicy` per Open Factory Spec `v0.2.0` §5.1:
+
+- **Omitted or `null`** — Permits all outbound traffic.
+- **`{}` (empty object)** — Denies all non-platform egress.
+- **`allowedHosts`** — Denies every host not listed (case-insensitive hostname matching).
+- **`deniedHosts`** — Always overrides `allowedHosts`. If only `deniedHosts` is set, all non-denied hosts are allowed.
+
+<Callout type="info" title="Extension keys">
+SpecFoundry preserves `x-*` extension fields across manifests, runners, workers, stages, webhooks, and scorers so cloud-specific metadata (such as `x-azure-aca` pool names) compiles without validation errors.
+</Callout>

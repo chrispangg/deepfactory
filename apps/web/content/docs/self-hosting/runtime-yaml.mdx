@@ -1,0 +1,204 @@
+---
+title: runtime.yaml Reference
+description: Complete schema reference for runtime.yaml profiles covering state, artifacts, secrets, sandbox, harnesses, worker pool, LLM, notifiers, auth, budgets, and server.
+---
+
+A `runtime.yaml` file binds your portable Open Factory Spec directory to concrete infrastructure providers (`packages/core/src/runtime-config.ts`). Pass it via `--runtime <path>` or `SPECFOUNDRY_RUNTIME`.
+
+## Environment Variable Interpolation
+
+Every string value in `runtime.yaml` supports shell-style interpolation:
+
+- `${VAR}` — Fails immediately on load if `VAR` is unset or empty (`strictEnv: true` by default).
+- `${VAR:-fallback}` — Uses `fallback` when `VAR` is unset or empty.
+
+Numeric and boolean strings interpolated from environment variables (such as `${SPECFOUNDRY_PORT:-4310}` or `${SPECFOUNDRY_DOCKER_INTERNAL_NETWORK:-true}`) are automatically coerced to numbers and booleans.
+
+## Required Top-Level Sections
+
+Every `runtime.yaml` must define `state`, `artifacts`, `secrets`, and `sandbox`.
+
+### `state` (`StateStore`)
+
+```yaml tab="SQLite"
+state:
+  provider: sqlite
+  path: .factory/state.db # relative to factoryDir or absolute
+```
+
+```yaml tab="PostgreSQL"
+state:
+  provider: postgres
+  url: ${DATABASE_URL}
+  notifyChannel: specfoundry_events # default: specfoundry_events
+  maxConnections: 10
+```
+
+### `artifacts` (`ArtifactStore`)
+
+```yaml tab="Local Filesystem"
+artifacts:
+  provider: local-fs
+  root: ${SPECFOUNDRY_ARTIFACTS_DIR:-/data/artifacts}
+```
+
+```yaml tab="Azure Blob Storage"
+artifacts:
+  provider: azure-blob
+  accountUrl: https://${AZURE_STORAGE_ACCOUNT}.blob.core.windows.net
+  containerName: ${AZURE_ARTIFACTS_CONTAINER:-factory-artifacts}
+```
+
+### `secrets` (`SecretProvider`)
+
+```yaml tab="Environment & .env.secrets"
+secrets:
+  provider: env
+  dotenvPath: ${SPECFOUNDRY_SECRETS_FILE:-/data/.env.secrets}
+```
+
+```yaml tab="Azure Key Vault"
+secrets:
+  provider: azure-key-vault
+  vaultUrl: https://${AZURE_KEY_VAULT_NAME}.vault.azure.net
+```
+
+### `sandbox` (`SandboxProvider`)
+
+```yaml tab="Docker"
+sandbox:
+  provider: docker
+  repoCacheDir: ${SPECFOUNDRY_REPO_CACHE_DIR:-/data/repo-cache}
+  imagePrefix: specfoundry-runner
+  workspaceDir: /workspace
+  proxyListenHost: 0.0.0.0
+  containerProxyHost: ${SPECFOUNDRY_DOCKER_PROXY_HOST:-host.docker.internal}
+  controlPlaneContainer: ${SPECFOUNDRY_CONTROL_PLANE_CONTAINER:-auto}
+  useInternalNetwork: ${SPECFOUNDRY_DOCKER_INTERNAL_NETWORK:-true}
+```
+
+```yaml tab="Local"
+sandbox:
+  provider: local
+  baseTempDir: /tmp/specfoundry-sandboxes
+```
+
+```yaml tab="Azure ACA Dynamic Sessions"
+sandbox:
+  provider: azure-aca-sessions
+  poolManagementEndpoint: ${ACA_SESSION_POOL_ENDPOINT}
+  acrRegistry: ${AZURE_ACR_REGISTRY:-}
+  poolEndpointsByName:
+    linux-standard: ${ACA_SESSION_POOL_ENDPOINT}
+  tenantId: ${AZURE_TENANT_ID:-}
+  clientId: ${AZURE_CLIENT_ID:-}
+  clientSecret: ${AZURE_CLIENT_SECRET:-}
+```
+
+## Optional Sections
+
+### `harnesses`
+
+Configure default harness overrides, per-adapter binary/runtimeDir overrides, or declarative custom CLIs:
+
+```yaml title="runtime.yaml"
+harnesses:
+  defaultOverride: ${SPECFOUNDRY_HARNESS:-auto}
+  adapters:
+    claude-code:
+      binary: claude
+      runtimeDir: /run/factory/claude
+    codex:
+      binary: codex
+      runtimeDir: /run/factory/codex
+  custom:
+    - type: aider
+      binary: aider
+      argsTemplate: ["--yes-always", "--message", "{{prompt}}"]
+      modelFlag: "--model"
+      resumeFlag: "--restore-chat-history"
+      outputFormat: plain # "ndjson" | "plain"
+      sessionStatePaths: ["/root/.aider"]
+      env:
+        AIDER_NO_AUTO_COMMITS: "1"
+```
+
+### `worker`
+
+Control background `RunWorkerPool` behavior:
+
+```yaml title="runtime.yaml"
+worker:
+  mode: all # "all" | "api" | "worker"
+  concurrency: 4
+  leaseTtlSec: 60
+  pollIntervalMs: 500
+```
+
+### `llm`
+
+Configure the LLM client powering `LlmBlueprintEvaluator` and `LlmScorerJudge`:
+
+```yaml title="runtime.yaml"
+llm:
+  provider: anthropic # "anthropic" | "openai" | "heuristic"
+  model: claude-sonnet-4-6
+  apiKeySecret: ANTHROPIC_API_KEY
+  baseUrl: https://api.anthropic.com
+```
+
+When `llm` is omitted and harness is not `mock`, SpecFoundry auto-detects `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`.
+
+### `notifiers`
+
+Send human approval gate alerts to external channels:
+
+```yaml title="runtime.yaml"
+notifiers:
+  - provider: teams
+    webhookUrl: ${TEAMS_GATE_WEBHOOK_URL:-}
+    controlPlaneUrl: ${CONTROL_PLANE_URL:-http://localhost:4310}
+```
+
+Entries with an empty `webhookUrl` are automatically skipped.
+
+### `auth`
+
+Enable built-in Control Plane authentication and RBAC:
+
+```yaml title="runtime.yaml"
+auth:
+  enabled: true
+  sessionSecret: ${SPECFOUNDRY_SESSION_SECRET}
+  sessionTtlSec: 604800 # 7 days (default)
+  secureCookie: true    # auto-detects HTTPS when omitted
+  apiKeys:
+    - user: alice
+      role: admin       # "admin" | "operator" | "viewer"
+      key: ${ALICE_API_KEY}
+    - user: ci-bot
+      role: operator
+      key: ${CI_API_KEY}
+```
+
+### `budgets`
+
+Enforce default per-run token and USD cost caps:
+
+```yaml title="runtime.yaml"
+budgets:
+  maxRunCostUsd: 5.0
+  maxRunTokens: 500000
+```
+
+### `server`
+
+Configure the HTTP server and Multi-Agent MCP bridge:
+
+```yaml title="runtime.yaml"
+server:
+  host: 0.0.0.0
+  port: ${SPECFOUNDRY_PORT:-4310}
+  internalUrl: http://host.docker.internal:4310
+  mcpTokenSecret: ${SPECFOUNDRY_MCP_SECRET}
+```
