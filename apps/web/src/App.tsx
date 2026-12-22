@@ -1,6 +1,7 @@
 import {
   Activity,
   Award,
+  Bot,
   CheckCircle2,
   Cpu,
   GitBranch,
@@ -15,7 +16,9 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/api";
 import { BlueprintCanvas } from "@/components/BlueprintCanvas";
+import { CloudRunsView } from "@/components/CloudRunsView";
 import { GateInbox } from "@/components/GateInbox";
+import { LaunchAgentDialog } from "@/components/LaunchAgentDialog";
 import { RunTaskDialog } from "@/components/RunTaskDialog";
 import { ScoreExplorer } from "@/components/ScoreExplorer";
 import { StageInspector } from "@/components/StageInspector";
@@ -25,12 +28,14 @@ import { Separator } from "@/components/ui/separator";
 import type {
   EnrichedGate,
   FactoryResponse,
+  RunRecord,
+  RunRepoSpec,
   ScoresResponse,
   TaskDetailResponse,
   TaskListItem,
 } from "@/types";
 
-type ActiveTab = "blueprint" | "gates" | "scores";
+type ActiveTab = "runs" | "blueprint" | "gates" | "scores";
 
 function TaskStatusPill({ status }: { status: TaskListItem["task"]["status"] }) {
   switch (status) {
@@ -75,6 +80,8 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>("blueprint");
   const [factoryData, setFactoryData] = useState<FactoryResponse | null>(null);
   const [tasks, setTasks] = useState<TaskListItem[]>([]);
+  const [cloudRuns, setCloudRuns] = useState<RunRecord[]>([]);
+  const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [taskDetail, setTaskDetail] = useState<TaskDetailResponse | null>(null);
   const [selectedStageId, setSelectedStageId] = useState<string | null>(null);
@@ -82,6 +89,7 @@ export default function App() {
   const [showAllGates, setShowAllGates] = useState(false);
   const [scoresData, setScoresData] = useState<ScoresResponse | null>(null);
   const [runDialogOpen, setRunDialogOpen] = useState(false);
+  const [launchAgentOpen, setLaunchAgentOpen] = useState(false);
   const [submittingGateId, setSubmittingGateId] = useState<string | null>(null);
   const [sseConnected, setSseConnected] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -89,28 +97,50 @@ export default function App() {
   const [banner, setBanner] = useState<string | null>(null);
 
   const selectedTaskIdRef = useRef<string | null>(null);
+  const selectedRunIdRef = useRef<string | null>(null);
   const selectedStageIdRef = useRef<string | null>(null);
   const showAllGatesRef = useRef(false);
 
   selectedTaskIdRef.current = selectedTaskId;
+  selectedRunIdRef.current = selectedRunId;
   selectedStageIdRef.current = selectedStageId;
   showAllGatesRef.current = showAllGates;
+
+  const refreshCloudRuns = useCallback(async (preferredRunId?: string | null) => {
+    try {
+      const rRes = await api.listRuns({ standalone: true, limit: 50 });
+      setCloudRuns(rRes.runs);
+      const nextRunId =
+        preferredRunId !== undefined
+          ? preferredRunId
+          : selectedRunIdRef.current ?? rRes.runs[0]?.id ?? null;
+      if (nextRunId) setSelectedRunId(nextRunId);
+    } catch {
+      // Non-fatal if /api/v1/runs is unavailable
+    }
+  }, []);
 
   const loadSnapshot = useCallback(
     async (preferredTaskId?: string | null, allGatesFlag?: boolean) => {
       const effectiveAllGates = allGatesFlag ?? showAllGatesRef.current;
       try {
-        const [fRes, tRes, gRes, sRes] = await Promise.all([
+        const [fRes, tRes, gRes, sRes, rRes] = await Promise.all([
           api.getFactory(),
           api.listTasks(),
           api.listGates(effectiveAllGates),
           api.listScores(),
+          api.listRuns({ standalone: true, limit: 50 }).catch(() => ({ runs: [] as RunRecord[] })),
         ]);
         setFactoryData(fRes);
         setTasks(tRes.tasks);
         setGates(gRes.gates);
         setScoresData(sRes);
+        setCloudRuns(rRes.runs);
         setError(null);
+
+        if (!selectedRunIdRef.current && rRes.runs[0]) {
+          setSelectedRunId(rRes.runs[0].id);
+        }
 
         const nextTaskId =
           preferredTaskId !== undefined
@@ -152,6 +182,8 @@ export default function App() {
     };
     es.addEventListener("connected", () => setSseConnected(true));
     es.addEventListener("task_updated", refresh);
+    es.addEventListener("run_updated", () => void refreshCloudRuns());
+    es.addEventListener("message_updated", () => void refreshCloudRuns());
     es.addEventListener("gate_opened", refresh);
     es.addEventListener("gate_answered", refresh);
     es.addEventListener("scores_updated", refresh);
@@ -159,7 +191,7 @@ export default function App() {
     return () => {
       es.close();
     };
-  }, [loadSnapshot]);
+  }, [loadSnapshot, refreshCloudRuns]);
 
   const handleSelectTask = async (taskId: string) => {
     setSelectedTaskId(taskId);
@@ -213,6 +245,28 @@ export default function App() {
       setSubmittingGateId(null);
     }
   };
+
+  const handleCreateCloudRun = async (payload: {
+    prompt: string;
+    title?: string;
+    worker?: string;
+    harness?: string;
+    model?: string;
+    runner?: string;
+    repo?: RunRepoSpec;
+    triggerSource?: string;
+  }) => {
+    const result = await api.createRun(payload);
+    setSelectedRunId(result.run.id);
+    setActiveTab("runs");
+    setBanner(`Cloud Agent Run ${result.run.id} queued (${result.run.harnessType}).`);
+    await refreshCloudRuns(result.run.id);
+  };
+
+  const activeCloudRunCount = useMemo(
+    () => cloudRuns.filter((r) => r.status === "queued" || r.status === "running").length,
+    [cloudRuns],
+  );
 
   const openGateCount = useMemo(
     () => tasks.filter((t) => Boolean(t.openGate)).length,
@@ -287,6 +341,24 @@ export default function App() {
         <nav className="flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900/70 p-1">
           <Button
             size="sm"
+            variant={activeTab === "runs" ? "secondary" : "ghost"}
+            className="h-7 px-3 text-xs"
+            onClick={() => setActiveTab("runs")}
+          >
+            <Bot className="mr-1.5 h-3.5 w-3.5" />
+            Cloud Runs
+            {activeCloudRunCount > 0 ? (
+              <span className="ml-1.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-sky-400 px-1 font-mono text-[10px] font-bold text-zinc-950">
+                {activeCloudRunCount}
+              </span>
+            ) : cloudRuns.length > 0 ? (
+              <span className="ml-1.5 font-mono text-[10px] text-zinc-400">
+                ({cloudRuns.length})
+              </span>
+            ) : null}
+          </Button>
+          <Button
+            size="sm"
             variant={activeTab === "blueprint" ? "secondary" : "ghost"}
             className="h-7 px-3 text-xs"
             onClick={() => setActiveTab("blueprint")}
@@ -347,6 +419,15 @@ export default function App() {
           </Button>
           <Button
             size="sm"
+            variant="outline"
+            className="h-8 border-zinc-700 bg-zinc-900 text-xs text-zinc-100 hover:bg-zinc-800"
+            onClick={() => setLaunchAgentOpen(true)}
+          >
+            <Bot className="mr-1.5 h-3.5 w-3.5 text-emerald-400" />
+            Launch Agent
+          </Button>
+          <Button
+            size="sm"
             className="h-8 bg-emerald-600 text-xs text-white hover:bg-emerald-500"
             onClick={() => setRunDialogOpen(true)}
           >
@@ -385,6 +466,16 @@ export default function App() {
 
       {/* Main Content */}
       <main className="min-h-0 flex-1 lg:overflow-hidden">
+        {activeTab === "runs" && (
+          <CloudRunsView
+            runs={cloudRuns}
+            selectedRunId={selectedRunId}
+            onSelectRun={setSelectedRunId}
+            onOpenLaunch={() => setLaunchAgentOpen(true)}
+            onRefreshRuns={() => refreshCloudRuns()}
+          />
+        )}
+
         {activeTab === "blueprint" && (
           <div className="flex flex-col lg:grid lg:h-full lg:grid-cols-[270px_1fr_370px]">
             {/* Left Sidebar: Tasks & Factory Topology */}
@@ -542,6 +633,13 @@ export default function App() {
         onOpenChange={setRunDialogOpen}
         stageNames={stageNames}
         onSubmit={handleCreateTask}
+      />
+
+      <LaunchAgentDialog
+        open={launchAgentOpen}
+        onOpenChange={setLaunchAgentOpen}
+        factory={factory}
+        onSubmit={handleCreateCloudRun}
       />
     </div>
   );

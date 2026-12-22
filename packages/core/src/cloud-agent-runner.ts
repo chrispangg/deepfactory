@@ -1,0 +1,861 @@
+import { randomUUID } from "node:crypto";
+import type {
+  ArtifactStore,
+  CodeForgeAdapter,
+  HarnessAdapter,
+  NormalizedEvent,
+  RunGitOutcome,
+  RunMessageRecord,
+  RunRecord,
+  RunRepoSpec,
+  SandboxProvider,
+  SecretProvider,
+  StateStore,
+  UsageMetrics,
+} from "@specfoundry/protocol";
+import {
+  computeRunnerHash,
+  type CompiledFactory,
+  type ResolvedRunner,
+  type ResolvedWorker,
+} from "@specfoundry/spec";
+import {
+  captureWorkspaceSnapshot,
+  hydrateWorkspaceRepo,
+  pushBranchAndOpenPr,
+  restoreWorkspaceSnapshot,
+  type HydrateRepoResult,
+  type WorkspaceSnapshotBundle,
+} from "./workspace-snapshot.ts";
+
+export interface CreateCloudRunRequest {
+  prompt: string;
+  title?: string;
+  worker?: string;
+  harness?: string;
+  model?: string;
+  reasoningLevel?: string;
+  runner?: string;
+  repo?: RunRepoSpec;
+  triggerSource?: string;
+  externalRef?: string;
+  parentRunId?: string;
+  author?: string;
+}
+
+export interface RunDiffPayload {
+  runId: string;
+  snapshotKey: string;
+  capturedAt: string;
+  branchName?: string;
+  baseSha?: string;
+  headSha?: string;
+  stats: { filesChanged: number; insertions: number; deletions: number };
+  unifiedDiff: string;
+  untrackedFiles: string[];
+}
+
+export interface CloudAgentRunEngineOptions {
+  factory?: CompiledFactory;
+  stateStore: StateStore;
+  artifactStore: ArtifactStore;
+  sandboxProvider: SandboxProvider;
+  secretProvider: SecretProvider;
+  harnesses: Record<string, HarnessAdapter>;
+  codeForges?: Record<string, CodeForgeAdapter>;
+  /** Optional global harness override (e.g. "mock"). */
+  forceHarnessType?: string;
+  /** Lease duration in ms for worker heartbeats (default 60_000). */
+  leaseTtlMs?: number;
+  onRunEvent?: (runId: string, event: NormalizedEvent, meta: { taskId?: string; seq?: number }) => void;
+  onRunUpdated?: (run: RunRecord) => void;
+  onMessageUpdated?: (message: RunMessageRecord) => void;
+}
+
+function mergeUsage(prev: UsageMetrics | undefined, next: UsageMetrics | undefined): UsageMetrics | undefined {
+  if (!prev) return next;
+  if (!next) return prev;
+  return {
+    inputTokens: prev.inputTokens + next.inputTokens,
+    outputTokens: prev.outputTokens + next.outputTokens,
+    ...((prev.cachedInputTokens ?? 0) + (next.cachedInputTokens ?? 0) > 0
+      ? { cachedInputTokens: (prev.cachedInputTokens ?? 0) + (next.cachedInputTokens ?? 0) }
+      : {}),
+    ...(prev.costUsd !== undefined || next.costUsd !== undefined
+      ? { costUsd: (prev.costUsd ?? 0) + (next.costUsd ?? 0) }
+      : {}),
+  };
+}
+
+function deriveTitle(prompt: string): string {
+  const firstLine = prompt.trim().split(/\r?\n/)[0] ?? prompt.trim();
+  return firstLine.length <= 72 ? firstLine : `${firstLine.slice(0, 69)}...`;
+}
+
+function resolveRunner(factory: CompiledFactory | undefined, runnerName?: string): ResolvedRunner {
+  if (runnerName && factory?.runners[runnerName]) {
+    return factory.runners[runnerName]!;
+  }
+  const firstFactoryRunner = factory ? Object.values(factory.runners)[0] : undefined;
+  if (!runnerName && firstFactoryRunner) {
+    return firstFactoryRunner;
+  }
+  const dockerImage = runnerName?.includes(":") || runnerName?.includes("/")
+    ? runnerName
+    : "node:22-bookworm";
+  return {
+    name: runnerName ?? "default",
+    os: "linux",
+    linux: { dockerImage },
+    capabilities: { computerUse: false },
+    setupCommands: [],
+    runnerHash: computeRunnerHash({
+      os: "linux",
+      dockerImage,
+      setupCommands: [],
+    }),
+  };
+}
+
+interface ActiveExecutionControl {
+  runAbort: AbortController;
+  turnAbort: AbortController;
+}
+
+export class CloudAgentRunEngine {
+  private readonly factory?: CompiledFactory;
+  private readonly stateStore: StateStore;
+  private readonly artifactStore: ArtifactStore;
+  private readonly sandboxProvider: SandboxProvider;
+  private readonly secretProvider: SecretProvider;
+  private readonly harnesses: Record<string, HarnessAdapter>;
+  private readonly codeForges: Record<string, CodeForgeAdapter>;
+  private readonly forceHarnessType?: string;
+  private readonly leaseTtlMs: number;
+  private readonly onRunEvent?: CloudAgentRunEngineOptions["onRunEvent"];
+  private readonly onRunUpdated?: CloudAgentRunEngineOptions["onRunUpdated"];
+  private readonly onMessageUpdated?: CloudAgentRunEngineOptions["onMessageUpdated"];
+  private readonly activeControllers = new Map<string, ActiveExecutionControl>();
+  private wakeCallback?: () => void;
+
+  constructor(options: CloudAgentRunEngineOptions) {
+    this.factory = options.factory;
+    this.stateStore = options.stateStore;
+    this.artifactStore = options.artifactStore;
+    this.sandboxProvider = options.sandboxProvider;
+    this.secretProvider = options.secretProvider;
+    this.harnesses = options.harnesses;
+    this.codeForges = options.codeForges ?? {};
+    this.forceHarnessType = options.forceHarnessType;
+    this.leaseTtlMs = options.leaseTtlMs ?? 60_000;
+    this.onRunEvent = options.onRunEvent;
+    this.onRunUpdated = options.onRunUpdated;
+    this.onMessageUpdated = options.onMessageUpdated;
+  }
+
+  setWakeCallback(fn: () => void): void {
+    this.wakeCallback = fn;
+  }
+
+  async enqueueRun(
+    req: CreateCloudRunRequest,
+    opts?: { deferWake?: boolean },
+  ): Promise<{
+    run: RunRecord;
+    message: RunMessageRecord;
+  }> {
+    const prompt = req.prompt.trim();
+    if (!prompt) {
+      throw new Error("Field 'prompt' is required.");
+    }
+
+    const worker: ResolvedWorker | undefined =
+      req.worker && this.factory?.workers[req.worker]
+        ? this.factory.workers[req.worker]
+        : this.factory
+          ? this.factory.workers[this.factory.foreman]
+          : undefined;
+
+    const harnessType =
+      req.harness?.trim() ||
+      this.forceHarnessType ||
+      (worker?.execution.kind === "harness" ? worker.execution.harness.type : undefined) ||
+      "claude-code";
+
+    if (!this.harnesses[harnessType]) {
+      throw new Error(
+        `Unsupported harness '${harnessType}'. Available: ${Object.keys(this.harnesses).join(", ")}`,
+      );
+    }
+
+    const model =
+      req.model?.trim() ||
+      (worker?.execution.kind === "model"
+        ? worker.execution.model
+        : worker?.execution.harness.model);
+
+    const reasoningLevel =
+      req.reasoningLevel?.trim() ||
+      (worker?.execution.kind === "harness"
+        ? worker.execution.harness.reasoningLevel ?? undefined
+        : undefined);
+
+    const runnerName = req.runner?.trim() || worker?.runner || undefined;
+    const runId = `run-${randomUUID().slice(0, 8)}`;
+    const now = new Date().toISOString();
+
+    const repoSpec: RunRepoSpec | undefined = req.repo
+      ? {
+          ...req.repo,
+          baseBranch: req.repo.baseBranch?.trim() || "main",
+          workingBranch:
+            req.repo.workingBranch?.trim() ||
+            `specfoundry/${runId}`,
+          autoCreatePr: req.repo.autoCreatePr ?? false,
+          prDraft: req.repo.prDraft ?? true,
+        }
+      : undefined;
+
+    const run: RunRecord = {
+      id: runId,
+      ...(req.parentRunId ? { parentRunId: req.parentRunId } : {}),
+      scopePath: [],
+      title: req.title?.trim() || deriveTitle(prompt),
+      triggerSource: req.triggerSource ?? "api",
+      ...(req.externalRef ? { externalRef: req.externalRef } : {}),
+      ...(this.factory ? { factoryName: this.factory.name } : {}),
+      workerName: req.worker?.trim() || worker?.name || "adhoc",
+      harnessType,
+      ...(model ? { model } : {}),
+      ...(reasoningLevel ? { reasoningLevel } : {}),
+      ...(runnerName ? { runnerName } : {}),
+      ...(repoSpec ? { repoSpec } : {}),
+      status: "queued",
+      inputs: { prompt },
+      createdAt: now,
+      startedAt: now,
+      updatedAt: now,
+    };
+
+    await this.stateStore.createRun(run);
+    const message = await this.stateStore.appendRunMessage({
+      runId,
+      role: "user",
+      ...(req.author ? { author: req.author } : {}),
+      content: prompt,
+      status: "queued",
+      createdAt: now,
+    });
+
+    await this.emit(runId, {
+      kind: "user_message",
+      messageId: message.id,
+      content: message.content,
+      ...(message.author ? { author: message.author } : {}),
+    });
+    await this.emit(runId, { kind: "run_status", status: "queued" });
+
+    this.onRunUpdated?.(run);
+    this.onMessageUpdated?.(message);
+    if (!opts?.deferWake) {
+      this.wakeCallback?.();
+    }
+
+    return { run, message };
+  }
+
+  async submitFollowUp(
+    runId: string,
+    req: { content: string; author?: string },
+    opts?: { deferWake?: boolean },
+  ): Promise<{ run: RunRecord; message: RunMessageRecord }> {
+    const content = req.content.trim();
+    if (!content) {
+      throw new Error("Field 'content' is required.");
+    }
+
+    const existing = await this.stateStore.getRun(runId);
+    if (!existing) {
+      throw new Error(`Run '${runId}' not found.`);
+    }
+    if (existing.status === "paused_on_gate") {
+      throw new Error(
+        `Run '${runId}' is waiting on a human gate; respond to the open gate instead of sending a follow-up.`,
+      );
+    }
+
+    const now = new Date().toISOString();
+    const message = await this.stateStore.appendRunMessage({
+      runId,
+      role: "user",
+      ...(req.author ? { author: req.author } : {}),
+      content,
+      status: "queued",
+      createdAt: now,
+    });
+
+    await this.emit(runId, {
+      kind: "user_message",
+      messageId: message.id,
+      content: message.content,
+      ...(message.author ? { author: message.author } : {}),
+    });
+
+    let updatedRun = existing;
+    if (
+      existing.status === "succeeded" ||
+      existing.status === "failed" ||
+      existing.status === "cancelled"
+    ) {
+      await this.stateStore.updateRun(runId, {
+        status: "queued",
+        cancelRequestedAt: undefined,
+        errorCode: undefined,
+        errorMessage: undefined,
+        finishedAt: undefined,
+        updatedAt: now,
+      });
+      updatedRun = (await this.stateStore.getRun(runId)) ?? { ...existing, status: "queued" };
+      await this.emit(runId, {
+        kind: "run_status",
+        status: "queued",
+        reason: "Follow-up queued; resuming run from latest workspace snapshot.",
+      });
+      this.onRunUpdated?.(updatedRun);
+    }
+
+    this.onMessageUpdated?.(message);
+    if (!opts?.deferWake) {
+      this.wakeCallback?.();
+    }
+    return { run: updatedRun, message };
+  }
+
+  async cancelRun(runId: string): Promise<RunRecord> {
+    const now = new Date().toISOString();
+    const updated = await this.stateStore.requestRunCancel(runId, now);
+    if (!updated) {
+      throw new Error(`Run '${runId}' not found.`);
+    }
+
+    // Mark any queued messages as cancelled when run is immediately cancelled
+    if (updated.status === "cancelled") {
+      const messages = await this.stateStore.listRunMessages(runId);
+      for (const m of messages) {
+        if (m.status === "queued") {
+          await this.stateStore.updateRunMessage(m.id, { status: "cancelled", finishedAt: now });
+        }
+      }
+    }
+
+    const ctrl = this.activeControllers.get(runId);
+    if (ctrl) {
+      ctrl.runAbort.abort();
+      ctrl.turnAbort.abort();
+    }
+
+    await this.emit(runId, {
+      kind: "run_status",
+      status: updated.status,
+      reason: "Cancellation requested by user.",
+    });
+    this.onRunUpdated?.(updated);
+    return updated;
+  }
+
+  async interruptRun(runId: string): Promise<RunRecord> {
+    const run = await this.stateStore.getRun(runId);
+    if (!run) throw new Error(`Run '${runId}' not found.`);
+    if (run.status !== "running") {
+      throw new Error(`Run '${runId}' is not currently running (status='${run.status}').`);
+    }
+
+    const ctrl = this.activeControllers.get(runId);
+    if (ctrl) {
+      ctrl.turnAbort.abort();
+    }
+    return run;
+  }
+
+  async getRunDiff(runId: string): Promise<RunDiffPayload | null> {
+    const run = await this.stateStore.getRun(runId);
+    if (!run?.workspaceSnapshotKey) return null;
+
+    const raw = await this.artifactStore.get(run.workspaceSnapshotKey);
+    if (!raw) return null;
+
+    const bundle = JSON.parse(new TextDecoder().decode(raw)) as WorkspaceSnapshotBundle;
+    if (!bundle.git) {
+      return {
+        runId,
+        snapshotKey: run.workspaceSnapshotKey,
+        capturedAt: bundle.capturedAt,
+        stats: { filesChanged: 0, insertions: 0, deletions: 0 },
+        unifiedDiff: "",
+        untrackedFiles: [],
+      };
+    }
+
+    return {
+      runId,
+      snapshotKey: run.workspaceSnapshotKey,
+      capturedAt: bundle.capturedAt,
+      branchName: bundle.git.workingBranch,
+      baseSha: bundle.git.baseSha,
+      headSha: bundle.git.headSha,
+      stats: bundle.git.stats,
+      unifiedDiff: bundle.git.uncommittedDiff,
+      untrackedFiles: Object.keys(bundle.git.untrackedFiles),
+    };
+  }
+
+  /**
+   * Executes all currently queued messages for a standalone run inside a sandbox,
+   * supporting repo hydration, snapshot restore/capture, live follow-up chaining,
+   * lease heartbeats, cancellation, and opt-in GitHub PR delivery.
+   */
+  async executeRun(runId: string, leaseOwner = "local-worker"): Promise<RunRecord> {
+    const initialRun = await this.stateStore.getRun(runId);
+    if (!initialRun) throw new Error(`Run '${runId}' not found.`);
+
+    const worker = this.factory?.workers[initialRun.workerName];
+    const harness = this.harnesses[initialRun.harnessType];
+    if (!harness) {
+      const failedAt = new Date().toISOString();
+      await this.stateStore.updateRun(runId, {
+        status: "failed",
+        errorCode: "UNSUPPORTED_HARNESS",
+        errorMessage: `No HarnessAdapter registered for '${initialRun.harnessType}'.`,
+        finishedAt: failedAt,
+      });
+      const failed = (await this.stateStore.getRun(runId))!;
+      this.onRunUpdated?.(failed);
+      return failed;
+    }
+
+    const runner = resolveRunner(this.factory, initialRun.runnerName);
+    const runAbort = new AbortController();
+    const control: ActiveExecutionControl = {
+      runAbort,
+      turnAbort: new AbortController(),
+    };
+    this.activeControllers.set(runId, control);
+
+    const startIso = new Date().toISOString();
+    await this.stateStore.updateRun(runId, {
+      status: "running",
+      startedAt: initialRun.startedAt || startIso,
+      updatedAt: startIso,
+    });
+    await this.emit(runId, { kind: "run_status", status: "running" });
+    this.onRunUpdated?.((await this.stateStore.getRun(runId))!);
+
+    // Background lease heartbeat + cross-replica cancel polling
+    const heartbeatMs = Math.max(1_000, Math.floor(this.leaseTtlMs / 3));
+    const heartbeat = setInterval(() => {
+      void (async () => {
+        try {
+          await this.stateStore.renewRunLease(runId, leaseOwner, this.leaseTtlMs);
+          const fresh = await this.stateStore.getRun(runId);
+          if (fresh?.cancelRequestedAt && !runAbort.signal.aborted) {
+            runAbort.abort();
+            control.turnAbort.abort();
+          }
+        } catch {
+          // Best-effort heartbeat
+        }
+      })();
+    }, heartbeatMs);
+
+    const secretScope = {
+      factoryName: this.factory?.name ?? "specfoundry",
+      workerName: initialRun.workerName,
+      purpose: "worker" as const,
+    };
+
+    let resolvedSecrets: Record<string, string> = {};
+    if (harness.type !== "mock" && worker) {
+      const secretNames = new Set<string>(worker.secrets);
+      if (
+        worker.execution.kind === "harness" &&
+        worker.execution.harness.auth?.source === "secret" &&
+        worker.execution.harness.auth.secretName
+      ) {
+        secretNames.add(worker.execution.harness.auth.secretName);
+      }
+      if (secretNames.size > 0) {
+        resolvedSecrets = await this.secretProvider.resolve([...secretNames], secretScope);
+      }
+    }
+
+    let handle: Awaited<ReturnType<SandboxProvider["allocate"]>> | null = null;
+    let sessionId = initialRun.harnessSessionId;
+    let latestSnapshotKey = initialRun.workspaceSnapshotKey;
+    let latestGitOutcome: RunGitOutcome | undefined = initialRun.gitOutcome;
+    let cumulativeUsage: UsageMetrics | undefined = initialRun.usage;
+    let lastSummary =
+      typeof initialRun.outputs?.summary === "string" ? initialRun.outputs.summary : "";
+    let finalStatus: RunRecord["status"] = "succeeded";
+    let errorCode: string | undefined;
+    let errorMessage: string | undefined;
+
+    try {
+      const target = await this.sandboxProvider.resolveRunner(runner);
+      await this.stateStore.updateRun(runId, { sandboxTarget: target.targetRef });
+
+      handle = await this.sandboxProvider.allocate({
+        taskId: initialRun.taskId,
+        runId,
+        target,
+        env: resolvedSecrets,
+        networkPolicy: worker?.networkPolicy,
+      });
+
+      // Phase A: Hydrate repository if configured
+      let repoMeta: HydrateRepoResult | undefined;
+      if (initialRun.repoSpec) {
+        const forgeName = initialRun.repoSpec.codeForge ?? "github";
+        const codeForge = this.codeForges[forgeName];
+        repoMeta = await hydrateWorkspaceRepo({
+          sandbox: this.sandboxProvider,
+          handle,
+          runId,
+          repoSpec: initialRun.repoSpec,
+          codeForge,
+          secretScope,
+          signal: runAbort.signal,
+        });
+      }
+
+      // Restore prior snapshot for cloud-to-cloud follow-up continuation
+      if (latestSnapshotKey) {
+        await restoreWorkspaceSnapshot({
+          artifacts: this.artifactStore,
+          sandbox: this.sandboxProvider,
+          handle,
+          snapshotKey: latestSnapshotKey,
+          signal: runAbort.signal,
+        });
+      }
+
+      // Stage harness system prompt, skills, and MCP servers
+      const stagedFiles = harness.buildStagedFiles({
+        systemPrompt:
+          worker?.prompt ??
+          "You are a SpecFoundry cloud software engineering agent. Inspect the workspace, make requested changes carefully, verify with tests, and summarize your work clearly.",
+        skills: worker?.skills ?? [],
+        mcpServers: worker?.mcpServers ?? {},
+      });
+      await this.sandboxProvider.putFiles(handle, stagedFiles);
+
+      // Phase B: Execute all queued turns inside this live sandbox
+      while (true) {
+        if (runAbort.signal.aborted) {
+          finalStatus = "cancelled";
+          break;
+        }
+
+        const freshRun = await this.stateStore.getRun(runId);
+        if (freshRun?.cancelRequestedAt) {
+          finalStatus = "cancelled";
+          break;
+        }
+
+        const messages = await this.stateStore.listRunMessages(runId);
+        const nextMsg = messages.find((m) => m.status === "queued");
+        if (!nextMsg) break;
+
+        control.turnAbort = new AbortController();
+        const combinedAbort = AbortSignal.any([runAbort.signal, control.turnAbort.signal]);
+
+        const msgStartIso = new Date().toISOString();
+        await this.stateStore.updateRunMessage(nextMsg.id, {
+          status: "running",
+          startedAt: msgStartIso,
+        });
+        this.onMessageUpdated?.({ ...nextMsg, status: "running", startedAt: msgStartIso });
+
+        const cmdSpec = harness.buildCommand({
+          prompt: nextMsg.content,
+          model: initialRun.model,
+          reasoningLevel: initialRun.reasoningLevel,
+          resumeSessionId: sessionId,
+          authEnv: resolvedSecrets,
+        });
+
+        let lineBuf = "";
+        let exitCode = 0;
+
+        for await (const chunk of this.sandboxProvider.execStream(handle, {
+          cmd: cmdSpec.cmd,
+          env: cmdSpec.env,
+          signal: combinedAbort,
+        })) {
+          if (chunk.stream === "stdout") {
+            lineBuf += chunk.data;
+            const lines = lineBuf.split("\n");
+            lineBuf = lines.pop() ?? "";
+            for (const line of lines) {
+              const event = harness.parseOutputLine(line);
+              if (!event) continue;
+              await this.emit(runId, event);
+              if (event.kind === "session_init") sessionId = event.sessionId;
+              if (event.kind === "assistant_text") lastSummary = event.text;
+              if (event.kind === "run_completed" && event.summary) lastSummary = event.summary;
+              if (event.kind === "usage") cumulativeUsage = mergeUsage(cumulativeUsage, event.usage);
+            }
+          } else if (chunk.stream === "exit") {
+            exitCode = chunk.code;
+          }
+        }
+
+        if (lineBuf.trim()) {
+          const event = harness.parseOutputLine(lineBuf);
+          if (event) {
+            await this.emit(runId, event);
+            if (event.kind === "session_init") sessionId = event.sessionId;
+            if (event.kind === "assistant_text") lastSummary = event.text;
+            if (event.kind === "run_completed" && event.summary) lastSummary = event.summary;
+            if (event.kind === "usage") cumulativeUsage = mergeUsage(cumulativeUsage, event.usage);
+          }
+        }
+
+        // Capture workspace snapshot after every turn for seamless continuation & diff inspection
+        const captured = await captureWorkspaceSnapshot({
+          artifacts: this.artifactStore,
+          sandbox: this.sandboxProvider,
+          handle,
+          runId,
+          messageId: nextMsg.id,
+          harnessType: harness.type,
+          harnessSessionId: sessionId,
+          sessionStatePaths: harness.sessionStatePaths,
+          repoMeta,
+        });
+        latestSnapshotKey = captured.snapshotKey;
+        if (captured.gitOutcome) {
+          latestGitOutcome = {
+            ...latestGitOutcome,
+            ...captured.gitOutcome,
+          };
+        }
+
+        const msgEndIso = new Date().toISOString();
+        const turnInterrupted = control.turnAbort.signal.aborted && !runAbort.signal.aborted;
+        const turnCancelled = runAbort.signal.aborted;
+        const turnStatus: RunMessageRecord["status"] = turnCancelled
+          ? "cancelled"
+          : turnInterrupted
+            ? "cancelled"
+            : exitCode === 0
+              ? "completed"
+              : "failed";
+
+        await this.stateStore.updateRunMessage(nextMsg.id, {
+          status: turnStatus,
+          snapshotKey: latestSnapshotKey,
+          finishedAt: msgEndIso,
+        });
+        this.onMessageUpdated?.({
+          ...nextMsg,
+          status: turnStatus,
+          snapshotKey: latestSnapshotKey,
+          finishedAt: msgEndIso,
+        });
+
+        await this.stateStore.updateRun(runId, {
+          ...(sessionId ? { harnessSessionId: sessionId } : {}),
+          workspaceSnapshotKey: latestSnapshotKey,
+          ...(latestGitOutcome ? { gitOutcome: latestGitOutcome } : {}),
+          ...(cumulativeUsage ? { usage: cumulativeUsage } : {}),
+          outputs: { summary: lastSummary },
+        });
+
+        if (turnCancelled) {
+          finalStatus = "cancelled";
+          break;
+        }
+        if (turnInterrupted) {
+          // Interrupt ends current turn cleanly and loops to check for next follow-up
+          continue;
+        }
+        if (exitCode !== 0) {
+          finalStatus = "failed";
+          errorCode = "HARNESS_EXIT_NONZERO";
+          errorMessage = `Harness '${harness.type}' exited with code ${exitCode}.`;
+          break;
+        }
+      }
+
+      // Phase C: Opt-in branch push & PR creation on success
+      if (
+        finalStatus === "succeeded" &&
+        initialRun.repoSpec?.autoCreatePr &&
+        repoMeta &&
+        latestGitOutcome
+      ) {
+        const forgeName = initialRun.repoSpec.codeForge ?? "github";
+        latestGitOutcome = await pushBranchAndOpenPr({
+          sandbox: this.sandboxProvider,
+          handle,
+          runId,
+          title: initialRun.title ?? deriveTitle(String(initialRun.inputs?.prompt ?? runId)),
+          summary: lastSummary,
+          repoSpec: initialRun.repoSpec,
+          repoMeta,
+          gitOutcome: latestGitOutcome,
+          codeForge: this.codeForges[forgeName],
+          secretScope,
+        });
+      }
+    } catch (err) {
+      if (runAbort.signal.aborted) {
+        finalStatus = "cancelled";
+      } else {
+        finalStatus = "failed";
+        errorCode = "RUN_EXECUTION_ERROR";
+        errorMessage = err instanceof Error ? err.message : String(err);
+        await this.emit(runId, {
+          kind: "error",
+          code: errorCode,
+          message: errorMessage,
+          fatal: true,
+        });
+      }
+    } finally {
+      clearInterval(heartbeat);
+      this.activeControllers.delete(runId);
+      if (handle) {
+        await this.sandboxProvider.release(handle).catch(() => {});
+      }
+    }
+
+    const finishedAt = new Date().toISOString();
+    if (finalStatus === "cancelled") {
+      const remaining = await this.stateStore.listRunMessages(runId);
+      for (const m of remaining) {
+        if (m.status === "queued" || m.status === "running") {
+          await this.stateStore.updateRunMessage(m.id, { status: "cancelled", finishedAt });
+        }
+      }
+    }
+
+    await this.stateStore.updateRun(runId, {
+      status: finalStatus,
+      ...(sessionId ? { harnessSessionId: sessionId } : {}),
+      ...(latestSnapshotKey ? { workspaceSnapshotKey: latestSnapshotKey } : {}),
+      ...(latestGitOutcome ? { gitOutcome: latestGitOutcome } : {}),
+      ...(cumulativeUsage ? { usage: cumulativeUsage } : {}),
+      outputs: { summary: lastSummary },
+      ...(errorCode ? { errorCode } : {}),
+      ...(errorMessage ? { errorMessage } : {}),
+      finishedAt,
+    });
+
+    await this.emit(runId, {
+      kind: "run_status",
+      status: finalStatus,
+      ...(errorMessage ? { reason: errorMessage } : {}),
+    });
+
+    const finalRun = (await this.stateStore.getRun(runId))!;
+    this.onRunUpdated?.(finalRun);
+    return finalRun;
+  }
+
+  private async emit(runId: string, event: NormalizedEvent): Promise<void> {
+    const rec = await this.stateStore.appendEvent({
+      runId,
+      event,
+      ts: new Date().toISOString(),
+    });
+    this.onRunEvent?.(runId, event, { seq: rec.seq });
+  }
+}
+
+export interface RunWorkerPoolOptions {
+  engine: CloudAgentRunEngine;
+  stateStore: StateStore;
+  workerId?: string;
+  concurrency?: number;
+  pollIntervalMs?: number;
+  leaseTtlMs?: number;
+}
+
+/**
+ * Durable background worker pool that claims queued Cloud Agent Runs via
+ * `StateStore.claimNextRunnableRun` (`FOR UPDATE SKIP LOCKED` on Postgres,
+ * transactional claim on SQLite) and executes them concurrently.
+ */
+export class RunWorkerPool {
+  private readonly engine: CloudAgentRunEngine;
+  private readonly stateStore: StateStore;
+  private readonly workerId: string;
+  private readonly concurrency: number;
+  private readonly pollIntervalMs: number;
+  private readonly leaseTtlMs: number;
+  private readonly active = new Set<string>();
+  private timer: ReturnType<typeof setInterval> | null = null;
+  private polling = false;
+  private running = false;
+
+  constructor(options: RunWorkerPoolOptions) {
+    this.engine = options.engine;
+    this.stateStore = options.stateStore;
+    this.workerId = options.workerId ?? `worker-${randomUUID().slice(0, 8)}`;
+    this.concurrency = Math.max(1, options.concurrency ?? 4);
+    this.pollIntervalMs = options.pollIntervalMs ?? 500;
+    this.leaseTtlMs = options.leaseTtlMs ?? 60_000;
+    this.engine.setWakeCallback(() => this.wake());
+  }
+
+  start(): void {
+    if (this.running) return;
+    this.running = true;
+    this.timer = setInterval(() => {
+      void this.tick();
+    }, this.pollIntervalMs);
+    void this.tick();
+  }
+
+  stop(): void {
+    this.running = false;
+    if (this.timer) {
+      clearInterval(this.timer);
+      this.timer = null;
+    }
+  }
+
+  wake(): void {
+    if (!this.running) return;
+    void this.tick();
+  }
+
+  get activeCount(): number {
+    return this.active.size;
+  }
+
+  async tick(): Promise<void> {
+    if (!this.running || this.polling) return;
+    this.polling = true;
+    try {
+      while (this.running && this.active.size < this.concurrency) {
+        const claimed = await this.stateStore.claimNextRunnableRun(this.workerId, this.leaseTtlMs);
+        if (!claimed) break;
+
+        this.active.add(claimed.id);
+        void this.engine
+          .executeRun(claimed.id, this.workerId)
+          .catch(() => {
+            // Errors are recorded on the RunRecord inside executeRun
+          })
+          .finally(() => {
+            this.active.delete(claimed.id);
+            if (this.running) void this.tick();
+          });
+      }
+    } finally {
+      this.polling = false;
+    }
+  }
+}

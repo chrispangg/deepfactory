@@ -5,6 +5,8 @@ import type {
   IncomingHttpRequest,
   NormalizedEvent,
   RunRecord,
+  RunRepoSpec,
+  RunStatus,
   ScoreRecord,
   SecretProvider,
   StateStore,
@@ -12,6 +14,7 @@ import type {
 } from "@specfoundry/protocol";
 import type { CompiledFactory, ResolvedBlueprintStage } from "@specfoundry/spec";
 import { AutomationDispatcher } from "./automation-dispatcher.ts";
+import type { CloudAgentRunEngine, RunWorkerPool } from "./cloud-agent-runner.ts";
 import { CronScheduler } from "./cron.ts";
 import type { BlueprintOrchestrator } from "./orchestrator.ts";
 import { verifyAndNormalizeGitHubWebhook, verifyCustomWebhook } from "./webhook-ingress.ts";
@@ -43,8 +46,18 @@ export interface BlueprintGraphPayload {
 }
 
 export interface LiveStreamMessage {
-  type: "connected" | "task_updated" | "event" | "gate_opened" | "gate_answered" | "scores_updated";
+  type:
+    | "connected"
+    | "task_updated"
+    | "run_updated"
+    | "message_updated"
+    | "event"
+    | "gate_opened"
+    | "gate_answered"
+    | "scores_updated";
   taskId?: string;
+  runId?: string;
+  seq?: number;
   payload: unknown;
   ts: string;
 }
@@ -196,6 +209,12 @@ export interface ControlPlaneDeps {
   factory: CompiledFactory;
   stateStore: StateStore;
   orchestrator: BlueprintOrchestrator;
+  /** Optional Cloud Agent Run Engine powering /api/v1/runs. */
+  runEngine?: CloudAgentRunEngine;
+  /** Optional background RunWorkerPool managed by startControlPlaneServer. */
+  workerPool?: RunWorkerPool;
+  /** Whether startControlPlaneServer starts workerPool when provided. Defaults to true. */
+  enableWorker?: boolean;
   secretProvider?: SecretProvider;
   eventBus?: ControlPlaneEventBus;
   /** Optional built web UI directory (e.g. apps/web/dist) for single-binary `specfoundry serve`. */
@@ -446,6 +465,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
 
     if (pathname === "/api/events/stream" && req.method === "GET") {
       const taskFilter = url.searchParams.get("taskId");
+      const runFilter = url.searchParams.get("runId");
       const encoder = new TextEncoder();
       let unsubscribe: (() => void) | undefined;
       let heartbeat: ReturnType<typeof setInterval> | undefined;
@@ -454,7 +474,9 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         start(controller) {
           const send = (msg: LiveStreamMessage) => {
             if (taskFilter && msg.taskId && msg.taskId !== taskFilter) return;
-            const payload = `event: ${msg.type}\ndata: ${JSON.stringify(msg)}\n\n`;
+            if (runFilter && msg.runId && msg.runId !== runFilter) return;
+            const idLine = msg.seq !== undefined ? `id: ${msg.seq}\n` : "";
+            const payload = `${idLine}event: ${msg.type}\ndata: ${JSON.stringify(msg)}\n\n`;
             controller.enqueue(encoder.encode(payload));
           };
 
@@ -710,6 +732,300 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       });
     }
 
+    // === Cloud Agent Runs API (/api/v1/runs) ===
+    if (pathname === "/api/v1/runs" && req.method === "GET") {
+      const statusParam = url.searchParams.get("status");
+      const harnessParam = url.searchParams.get("harness");
+      const parentRunIdParam = url.searchParams.get("parentRunId");
+      const standaloneParam = url.searchParams.get("standalone");
+      const limitParam = Number(url.searchParams.get("limit") ?? 50);
+
+      const runs = await deps.stateStore.listRuns({
+        ...(statusParam
+          ? { status: statusParam.split(",").map((s) => s.trim()).filter(Boolean) as RunStatus[] }
+          : {}),
+        ...(harnessParam ? { harnessType: harnessParam } : {}),
+        ...(parentRunIdParam ? { parentRunId: parentRunIdParam } : {}),
+        ...(standaloneParam === "true" ? { standaloneOnly: true } : {}),
+        limit: Number.isFinite(limitParam) ? limitParam : 50,
+      });
+
+      return jsonResponse({ runs });
+    }
+
+    if (pathname === "/api/v1/runs" && req.method === "POST") {
+      if (!deps.runEngine) {
+        return jsonResponse(
+          { error: "CloudAgentRunEngine is not configured on this server." },
+          501,
+        );
+      }
+      let body: {
+        prompt?: string;
+        title?: string;
+        worker?: string;
+        harness?: string;
+        model?: string;
+        reasoningLevel?: string;
+        runner?: string;
+        repo?: RunRepoSpec;
+        triggerSource?: string;
+        externalRef?: string;
+        parentRunId?: string;
+        author?: string;
+      };
+      try {
+        body = (await req.json()) as typeof body;
+      } catch {
+        return jsonResponse({ error: "Invalid JSON body." }, 400);
+      }
+
+      if (!body.prompt?.trim()) {
+        return jsonResponse({ error: "Field 'prompt' is required." }, 400);
+      }
+
+      const sync = url.searchParams.get("sync") === "true";
+      try {
+        const created = await deps.runEngine.enqueueRun(
+          {
+            prompt: body.prompt,
+            title: body.title,
+            worker: body.worker,
+            harness: body.harness,
+            model: body.model,
+            reasoningLevel: body.reasoningLevel,
+            runner: body.runner,
+            repo: body.repo,
+            triggerSource: body.triggerSource ?? "api",
+            externalRef: body.externalRef,
+            parentRunId: body.parentRunId,
+            author: body.author,
+          },
+          { deferWake: sync },
+        );
+
+        if (sync) {
+          const finalRun = await deps.runEngine.executeRun(created.run.id);
+          const messages = await deps.stateStore.listRunMessages(created.run.id);
+          return jsonResponse({ run: finalRun, messages }, 201);
+        }
+
+        return jsonResponse(created, 202);
+      } catch (err) {
+        return jsonResponse(
+          { error: err instanceof Error ? err.message : String(err) },
+          400,
+        );
+      }
+    }
+
+    const runDetailMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)$/);
+    if (runDetailMatch && req.method === "GET") {
+      const runId = decodeURIComponent(runDetailMatch[1]!);
+      const run = await deps.stateStore.getRun(runId);
+      if (!run) return jsonResponse({ error: `Run '${runId}' not found.` }, 404);
+
+      const [messages, events] = await Promise.all([
+        deps.stateStore.listRunMessages(runId),
+        deps.stateStore.listEvents({ runId }),
+      ]);
+      return jsonResponse({ run, messages, eventsCount: events.length });
+    }
+
+    const runEventsMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/events$/);
+    if (runEventsMatch && req.method === "GET") {
+      const runId = decodeURIComponent(runEventsMatch[1]!);
+      const run = await deps.stateStore.getRun(runId);
+      if (!run) return jsonResponse({ error: `Run '${runId}' not found.` }, 404);
+
+      const afterSeqParam = url.searchParams.get("afterSeq");
+      const afterSeq = afterSeqParam !== null ? Number(afterSeqParam) : undefined;
+      const events = await deps.stateStore.listEvents({
+        runId,
+        ...(afterSeq !== undefined && Number.isFinite(afterSeq) ? { afterSeq } : {}),
+      });
+      return jsonResponse({ events });
+    }
+
+    const runStreamMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/stream$/);
+    if (runStreamMatch && req.method === "GET") {
+      const runId = decodeURIComponent(runStreamMatch[1]!);
+      const run = await deps.stateStore.getRun(runId);
+      if (!run) return jsonResponse({ error: `Run '${runId}' not found.` }, 404);
+
+      const headerLastId = req.headers.get("last-event-id");
+      const afterSeqRaw = url.searchParams.get("afterSeq") ?? headerLastId;
+      const afterSeq = afterSeqRaw !== null ? Number(afterSeqRaw) : undefined;
+      const backlog = await deps.stateStore.listEvents({
+        runId,
+        ...(afterSeq !== undefined && Number.isFinite(afterSeq) ? { afterSeq } : {}),
+      });
+
+      const encoder = new TextEncoder();
+      let unsubscribe: (() => void) | undefined;
+      let heartbeat: ReturnType<typeof setInterval> | undefined;
+
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          const send = (msg: LiveStreamMessage) => {
+            if (msg.runId && msg.runId !== runId) return;
+            const idLine = msg.seq !== undefined ? `id: ${msg.seq}\n` : "";
+            const payload = `${idLine}event: ${msg.type}\ndata: ${JSON.stringify(msg)}\n\n`;
+            controller.enqueue(encoder.encode(payload));
+          };
+
+          send({
+            type: "connected",
+            runId,
+            payload: { runId, status: run.status },
+            ts: new Date().toISOString(),
+          });
+
+          // Replay persisted events so clients never miss tokens/tool calls
+          for (const ev of backlog) {
+            send({
+              type: "event",
+              runId,
+              seq: ev.seq,
+              payload: ev.event,
+              ts: ev.ts,
+            });
+          }
+
+          unsubscribe = eventBus.subscribe((msg) => {
+            if (msg.runId !== runId) return;
+            send(msg);
+          });
+          heartbeat = setInterval(() => {
+            try {
+              controller.enqueue(encoder.encode(": keep-alive\n\n"));
+            } catch {
+              if (heartbeat) clearInterval(heartbeat);
+            }
+          }, 15_000);
+        },
+        cancel() {
+          unsubscribe?.();
+          if (heartbeat) clearInterval(heartbeat);
+        },
+      });
+
+      return new Response(stream, {
+        status: 200,
+        headers: {
+          "content-type": "text/event-stream; charset=utf-8",
+          "cache-control": "no-cache, no-transform",
+          connection: "keep-alive",
+        },
+      });
+    }
+
+    const runDiffMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/diff$/);
+    if (runDiffMatch && req.method === "GET") {
+      if (!deps.runEngine) {
+        return jsonResponse(
+          { error: "CloudAgentRunEngine is not configured on this server." },
+          501,
+        );
+      }
+      const runId = decodeURIComponent(runDiffMatch[1]!);
+      const run = await deps.stateStore.getRun(runId);
+      if (!run) return jsonResponse({ error: `Run '${runId}' not found.` }, 404);
+
+      const diff = await deps.runEngine.getRunDiff(runId);
+      if (!diff) {
+        return jsonResponse({
+          runId,
+          snapshotKey: null,
+          stats: { filesChanged: 0, insertions: 0, deletions: 0 },
+          unifiedDiff: "",
+          untrackedFiles: [],
+        });
+      }
+      return jsonResponse(diff);
+    }
+
+    const runFollowUpMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/followups$/);
+    if (runFollowUpMatch && req.method === "POST") {
+      if (!deps.runEngine) {
+        return jsonResponse(
+          { error: "CloudAgentRunEngine is not configured on this server." },
+          501,
+        );
+      }
+      const runId = decodeURIComponent(runFollowUpMatch[1]!);
+      let body: { content?: string; author?: string };
+      try {
+        body = (await req.json()) as typeof body;
+      } catch {
+        return jsonResponse({ error: "Invalid JSON body." }, 400);
+      }
+
+      if (!body.content?.trim()) {
+        return jsonResponse({ error: "Field 'content' is required." }, 400);
+      }
+
+      const sync = url.searchParams.get("sync") === "true";
+      try {
+        const result = await deps.runEngine.submitFollowUp(
+          runId,
+          { content: body.content, author: body.author },
+          { deferWake: sync },
+        );
+        if (sync) {
+          const finalRun = await deps.runEngine.executeRun(runId);
+          const messages = await deps.stateStore.listRunMessages(runId);
+          return jsonResponse({ run: finalRun, message: result.message, messages }, 200);
+        }
+        return jsonResponse(result, 202);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        const status = msg.includes("not found")
+          ? 404
+          : msg.includes("waiting on a human gate")
+            ? 409
+            : 400;
+        return jsonResponse({ error: msg }, status);
+      }
+    }
+
+    const runCancelMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/cancel$/);
+    if (runCancelMatch && req.method === "POST") {
+      if (!deps.runEngine) {
+        return jsonResponse(
+          { error: "CloudAgentRunEngine is not configured on this server." },
+          501,
+        );
+      }
+      const runId = decodeURIComponent(runCancelMatch[1]!);
+      try {
+        const run = await deps.runEngine.cancelRun(runId);
+        return jsonResponse({ run }, 202);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        return jsonResponse({ error: msg }, msg.includes("not found") ? 404 : 400);
+      }
+    }
+
+    const runInterruptMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/interrupt$/);
+    if (runInterruptMatch && req.method === "POST") {
+      if (!deps.runEngine) {
+        return jsonResponse(
+          { error: "CloudAgentRunEngine is not configured on this server." },
+          501,
+        );
+      }
+      const runId = decodeURIComponent(runInterruptMatch[1]!);
+      try {
+        const run = await deps.runEngine.interruptRun(runId);
+        return jsonResponse({ run }, 202);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        const status = msg.includes("not found") ? 404 : 409;
+        return jsonResponse({ error: msg }, status);
+      }
+    }
+
     if (pathname.startsWith("/api/")) {
       return jsonResponse({ error: `Not found: ${req.method} ${pathname}` }, 404);
     }
@@ -763,6 +1079,11 @@ export function startControlPlaneServer(options: StartServerOptions) {
     cronScheduler.start();
   }
 
+  const workerPool = options.workerPool;
+  if (workerPool && options.enableWorker !== false) {
+    workerPool.start();
+  }
+
   const server = Bun.serve({
     hostname: host,
     port,
@@ -773,6 +1094,7 @@ export function startControlPlaneServer(options: StartServerOptions) {
   const origStop = server.stop.bind(server);
   server.stop = (closeActiveConnections?: boolean) => {
     cronScheduler?.stop();
+    workerPool?.stop();
     return origStop(closeActiveConnections);
   };
 

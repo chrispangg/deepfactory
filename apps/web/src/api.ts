@@ -1,7 +1,13 @@
 import type {
   EnrichedGate,
+  EventRecord,
   FactoryResponse,
   GateRecord,
+  RunDetailResponse,
+  RunDiffResponse,
+  RunMessageRecord,
+  RunRecord,
+  RunRepoSpec,
   ScoreRecord,
   ScoresResponse,
   TaskDetailResponse,
@@ -55,4 +61,54 @@ export const api = {
       body: JSON.stringify(body),
     }),
   listScores: () => requestJson<ScoresResponse>("/api/scores"),
+
+  // Cloud Agent Runs (/api/v1/runs)
+  listRuns: (params?: { status?: string; standalone?: boolean; limit?: number }) => {
+    const qs = new URLSearchParams();
+    if (params?.status) qs.set("status", params.status);
+    if (params?.standalone !== false) qs.set("standalone", "true");
+    if (params?.limit) qs.set("limit", String(params.limit));
+    const query = qs.toString();
+    return requestJson<{ runs: RunRecord[] }>(`/api/v1/runs${query ? `?${query}` : ""}`);
+  },
+  createRun: (body: {
+    prompt: string;
+    title?: string;
+    worker?: string;
+    harness?: string;
+    model?: string;
+    runner?: string;
+    repo?: RunRepoSpec;
+    triggerSource?: string;
+  }) =>
+    requestJson<{ run: RunRecord; message: RunMessageRecord }>("/api/v1/runs", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  getRunDetail: (runId: string) =>
+    requestJson<RunDetailResponse>(`/api/v1/runs/${encodeURIComponent(runId)}`),
+  getRunEvents: (runId: string, afterSeq?: number) => {
+    const qs = afterSeq !== undefined ? `?afterSeq=${afterSeq}` : "";
+    return requestJson<{ events: EventRecord[] }>(
+      `/api/v1/runs/${encodeURIComponent(runId)}/events${qs}`,
+    );
+  },
+  getRunDiff: (runId: string) =>
+    requestJson<RunDiffResponse>(`/api/v1/runs/${encodeURIComponent(runId)}/diff`),
+  sendRunFollowUp: (runId: string, body: { content: string; author?: string }) =>
+    requestJson<{ run: RunRecord; message: RunMessageRecord }>(
+      `/api/v1/runs/${encodeURIComponent(runId)}/followups`,
+      {
+        method: "POST",
+        body: JSON.stringify(body),
+      },
+    ),
+  cancelRun: (runId: string) =>
+    requestJson<{ run: RunRecord }>(`/api/v1/runs/${encodeURIComponent(runId)}/cancel`, {
+      method: "POST",
+    }),
+  interruptRun: (runId: string) =>
+    requestJson<{ run: RunRecord }>(`/api/v1/runs/${encodeURIComponent(runId)}/interrupt`, {
+      method: "POST",
+    }),
 };

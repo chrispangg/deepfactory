@@ -8,11 +8,19 @@ import { EnvSecretProvider } from "@specfoundry/adapter-secrets-env";
 import {
   AutomationDispatcher,
   BlueprintOrchestrator,
+  CloudAgentRunEngine,
   ControlPlaneEventBus,
   loadRuntimeProfile,
+  RunWorkerPool,
   startControlPlaneServer,
 } from "@specfoundry/core";
-import type { HarnessAdapter, NormalizedEvent, SandboxProvider } from "@specfoundry/protocol";
+import type {
+  HarnessAdapter,
+  NormalizedEvent,
+  RunRepoSpec,
+  RunStatus,
+  SandboxProvider,
+} from "@specfoundry/protocol";
 import {
   compileFactory,
   computeRunnerHash,
@@ -53,6 +61,15 @@ const VALUE_FLAGS = new Set([
   "payload",
   "registry",
   "runtime",
+  "repo",
+  "branch",
+  "working-branch",
+  "model",
+  "runner",
+  "title",
+  "server",
+  "status",
+  "limit",
 ]);
 
 function formatExecution(exec: ExecutionModel): string {
@@ -99,6 +116,10 @@ function formatNormalizedEvent(event: NormalizedEvent): string {
       return `[gate:open] ${event.gateId} (${event.gateName}): ${event.prompt}`;
     case "gate_answered":
       return `[gate:answered] ${event.gateId} (${event.gateName}): ${event.answer}${event.note ? ` — ${event.note}` : ""}`;
+    case "user_message":
+      return `[user${event.author ? `:${event.author}` : ""}] ${event.content}`;
+    case "run_status":
+      return `[status:${event.status}]${event.reason ? ` ${event.reason}` : ""}`;
   }
 }
 
@@ -173,6 +194,7 @@ function printHelp(io: CliIo): void {
       "  specfoundry validate [dir] [--json]                    Validate a Factory tree against v0.2.0 schemas & SPEC.md",
       "  specfoundry inspect  [dir] [--worker <name>] [--json]  Print resolved effective Factory IR",
       "  specfoundry run      <prompt> [dir] [--worker <name>] [--start-stage <name>] [--runtime <runtime.yaml>] [--harness auto|claude-code|codex|mock] [--sandbox docker|local|azure-aca-sessions] [--db <path>] [--artifacts <dir>] [--json]",
+      "  specfoundry agent    <run|list|logs|diff|followup|cancel> ...  Launch & manage standalone Cloud Agent Runs",
       "  specfoundry gate list [dir] [--runtime <runtime.yaml>] [--db <path>] [--json]     List open human gates",
       "  specfoundry gate respond <gate-id> --answer <val> [--note <text>] [--by <user>] [--no-resume] [--runtime <runtime.yaml>] [--harness ...] [--sandbox ...] [--dir <dir>] [--db <path>] [--artifacts <dir>] [--json]",
       "  specfoundry runs     [dir] [--task <id>] [--runtime <runtime.yaml>] [--db <path>] [--json]  Inspect persisted tasks and stage runs",
@@ -320,6 +342,485 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
   if (flags.help || flags.h) {
     printHelp(io);
     return 0;
+  }
+
+  // === agent <run|list|logs|diff|followup|cancel> ===
+  if (command === "agent") {
+    const subcommand = positional[0];
+    const serverUrl =
+      (typeof flags.server === "string" ? flags.server : process.env.SPECFOUNDRY_SERVER_URL)
+        ?.trim()
+        .replace(/\/+$/, "");
+
+    const parseRepoFlag = (raw: string): RunRepoSpec => {
+      const baseBranch = typeof flags.branch === "string" ? flags.branch : undefined;
+      const workingBranch =
+        typeof flags["working-branch"] === "string" ? flags["working-branch"] : undefined;
+      const autoCreatePr = Boolean(flags.pr);
+      const prDraft = !flags["pr-ready"];
+      const trimmed = raw.trim();
+      const ownerRepoMatch = trimmed.match(/^([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)$/);
+      if (ownerRepoMatch && !existsSync(trimmed)) {
+        return {
+          codeForge: "github",
+          owner: ownerRepoMatch[1]!,
+          name: ownerRepoMatch[2]!,
+          ...(baseBranch ? { baseBranch } : {}),
+          ...(workingBranch ? { workingBranch } : {}),
+          autoCreatePr,
+          prDraft,
+        };
+      }
+      return {
+        codeForge: "github",
+        cloneUrl: trimmed.startsWith("http://") || trimmed.startsWith("https://") || trimmed.startsWith("file://")
+          ? trimmed
+          : resolve(trimmed),
+        ...(baseBranch ? { baseBranch } : {}),
+        ...(workingBranch ? { workingBranch } : {}),
+        autoCreatePr,
+        prDraft,
+      };
+    };
+
+    const loadOptionalFactory = (dir: string): CompiledFactory | undefined => {
+      if (!existsSync(join(dir, "factory.yaml"))) return undefined;
+      const compiled = compileFactory(dir);
+      return compiled.ok ? compiled.factory : undefined;
+    };
+
+    if (subcommand === "run") {
+      const prompt = positional[1];
+      if (!prompt) {
+        io.stderr(
+          'Usage: specfoundry agent run "<prompt>" [dir] [--repo owner/name|url|path] [--branch main] [--pr] [--harness claude-code|codex|mock] [--sandbox local|docker] [--server <url>] [--detach] [--json]\n',
+        );
+        return 1;
+      }
+
+      const repoSpec = typeof flags.repo === "string" ? parseRepoFlag(flags.repo) : undefined;
+      const payload = {
+        prompt,
+        ...(typeof flags.title === "string" ? { title: flags.title } : {}),
+        ...(typeof flags.worker === "string" ? { worker: flags.worker } : {}),
+        ...(typeof flags.harness === "string" ? { harness: flags.harness } : {}),
+        ...(typeof flags.model === "string" ? { model: flags.model } : {}),
+        ...(typeof flags.runner === "string" ? { runner: flags.runner } : {}),
+        ...(repoSpec ? { repo: repoSpec } : {}),
+        triggerSource: "cli",
+      };
+
+      if (serverUrl) {
+        try {
+          const syncQuery = flags.detach ? "" : "?sync=true";
+          const res = await fetch(`${serverUrl}/api/v1/runs${syncQuery}`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(payload),
+          });
+          const data = (await res.json()) as { run?: { id: string; status: string; title?: string; gitOutcome?: { prUrl?: string } }; error?: string };
+          if (!res.ok) {
+            io.stderr(`${data.error ?? `HTTP ${res.status}`}\n`);
+            return 1;
+          }
+          if (flags.json) {
+            io.stdout(JSON.stringify(data, null, 2) + "\n");
+          } else if (data.run) {
+            io.stdout(`Run ${data.run.id} [${data.run.status}] — ${data.run.title ?? prompt}\n`);
+            if (data.run.gitOutcome?.prUrl) {
+              io.stdout(`  PR: ${data.run.gitOutcome.prUrl}\n`);
+            }
+          }
+          return data.run?.status === "failed" ? 1 : 0;
+        } catch (err) {
+          io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
+          return 1;
+        }
+      }
+
+      const factoryDir = resolve(typeof flags.dir === "string" ? flags.dir : (positional[2] ?? "."));
+      const factory = loadOptionalFactory(factoryDir);
+      let rt: Awaited<ReturnType<typeof bootstrapRuntime>>;
+      try {
+        rt = await bootstrapRuntime({
+          factoryDir,
+          runtimePath: resolveRuntimeFlag(flags),
+          defaultSandbox: "local",
+          overrides: buildRuntimeOverrides(flags),
+        });
+      } catch (err) {
+        io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
+        return 1;
+      }
+
+      try {
+        const engine = new CloudAgentRunEngine({
+          factory,
+          stateStore: rt.stateStore,
+          artifactStore: rt.artifactStore,
+          sandboxProvider: rt.sandboxProvider,
+          secretProvider: rt.secretProvider,
+          harnesses: rt.harnesses,
+          codeForges: rt.codeForges,
+          forceHarnessType: rt.forceHarnessType,
+          onRunEvent: (_runId, event) => {
+            if (!flags.json) io.stdout(`${formatNormalizedEvent(event)}\n`);
+          },
+        });
+
+        const created = await engine.enqueueRun(payload, { deferWake: true });
+        if (flags.detach) {
+          if (flags.json) {
+            io.stdout(JSON.stringify(created, null, 2) + "\n");
+          } else {
+            io.stdout(`Queued run ${created.run.id} (${created.run.status})\n`);
+          }
+          return 0;
+        }
+
+        const finalRun = await engine.executeRun(created.run.id);
+        const messages = await rt.stateStore.listRunMessages(finalRun.id);
+        if (flags.json) {
+          io.stdout(JSON.stringify({ run: finalRun, messages }, null, 2) + "\n");
+        } else {
+          io.stdout(`\nRun ${finalRun.id} finished with status=${finalRun.status}\n`);
+          if (finalRun.gitOutcome) {
+            io.stdout(
+              `  Git: branch=${finalRun.gitOutcome.branchName ?? "-"} files=${finalRun.gitOutcome.filesChanged} +${finalRun.gitOutcome.insertions}/-${finalRun.gitOutcome.deletions}${
+                finalRun.gitOutcome.prUrl ? ` pr=${finalRun.gitOutcome.prUrl}` : ""
+              }\n`,
+            );
+          }
+        }
+        return finalRun.status === "failed" ? 1 : 0;
+      } catch (err) {
+        io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
+        return 1;
+      } finally {
+        await rt.close();
+      }
+    }
+
+    if (subcommand === "list") {
+      const limit = typeof flags.limit === "string" ? Number(flags.limit) : 25;
+      const statusFilter =
+        typeof flags.status === "string"
+          ? (flags.status.split(",").map((s) => s.trim()).filter(Boolean) as RunStatus[])
+          : undefined;
+
+      if (serverUrl) {
+        const qs = new URLSearchParams({ standalone: "true", limit: String(limit) });
+        if (statusFilter?.length) qs.set("status", statusFilter.join(","));
+        const res = await fetch(`${serverUrl}/api/v1/runs?${qs.toString()}`);
+        const data = (await res.json()) as { runs?: Array<{ id: string; status: string; harnessType: string; title?: string; createdAt?: string }>; error?: string };
+        if (!res.ok) {
+          io.stderr(`${data.error ?? `HTTP ${res.status}`}\n`);
+          return 1;
+        }
+        if (flags.json) {
+          io.stdout(JSON.stringify(data.runs ?? [], null, 2) + "\n");
+        } else if (!data.runs?.length) {
+          io.stdout("No cloud agent runs found.\n");
+        } else {
+          for (const r of data.runs) {
+            io.stdout(`${r.id} [${r.status}] harness=${r.harnessType} — ${r.title ?? ""}\n`);
+          }
+        }
+        return 0;
+      }
+
+      const factoryDir = resolve(typeof flags.dir === "string" ? flags.dir : (positional[1] ?? "."));
+      let rt: Awaited<ReturnType<typeof bootstrapRuntime>>;
+      try {
+        rt = await bootstrapRuntime({
+          factoryDir,
+          runtimePath: resolveRuntimeFlag(flags),
+          defaultSandbox: "local",
+          overrides: buildRuntimeOverrides(flags),
+        });
+      } catch (err) {
+        io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
+        return 1;
+      }
+      try {
+        const runs = await rt.stateStore.listRuns({
+          standaloneOnly: true,
+          ...(statusFilter ? { status: statusFilter } : {}),
+          limit,
+        });
+        if (flags.json) {
+          io.stdout(JSON.stringify(runs, null, 2) + "\n");
+        } else if (runs.length === 0) {
+          io.stdout("No cloud agent runs found.\n");
+        } else {
+          for (const r of runs) {
+            io.stdout(`${r.id} [${r.status}] harness=${r.harnessType} — ${r.title ?? ""}\n`);
+          }
+        }
+        return 0;
+      } finally {
+        await rt.close();
+      }
+    }
+
+    if (subcommand === "logs") {
+      const runId = positional[1];
+      if (!runId) {
+        io.stderr("Usage: specfoundry agent logs <run-id> [dir] [--server <url>] [--json]\n");
+        return 1;
+      }
+      if (serverUrl) {
+        const res = await fetch(`${serverUrl}/api/v1/runs/${encodeURIComponent(runId)}/events`);
+        const data = (await res.json()) as { events?: Array<{ seq: number; event: NormalizedEvent }>; error?: string };
+        if (!res.ok) {
+          io.stderr(`${data.error ?? `HTTP ${res.status}`}\n`);
+          return 1;
+        }
+        if (flags.json) {
+          io.stdout(JSON.stringify(data.events ?? [], null, 2) + "\n");
+        } else {
+          for (const ev of data.events ?? []) {
+            io.stdout(`${formatNormalizedEvent(ev.event)}\n`);
+          }
+        }
+        return 0;
+      }
+
+      const factoryDir = resolve(typeof flags.dir === "string" ? flags.dir : (positional[2] ?? "."));
+      let rt: Awaited<ReturnType<typeof bootstrapRuntime>>;
+      try {
+        rt = await bootstrapRuntime({
+          factoryDir,
+          runtimePath: resolveRuntimeFlag(flags),
+          defaultSandbox: "local",
+          overrides: buildRuntimeOverrides(flags),
+        });
+      } catch (err) {
+        io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
+        return 1;
+      }
+      try {
+        const run = await rt.stateStore.getRun(runId);
+        if (!run) {
+          io.stderr(`Run '${runId}' not found.\n`);
+          return 1;
+        }
+        const events = await rt.stateStore.listEvents({ runId });
+        if (flags.json) {
+          io.stdout(JSON.stringify(events, null, 2) + "\n");
+        } else {
+          for (const ev of events) {
+            io.stdout(`${formatNormalizedEvent(ev.event)}\n`);
+          }
+        }
+        return 0;
+      } finally {
+        await rt.close();
+      }
+    }
+
+    if (subcommand === "diff") {
+      const runId = positional[1];
+      if (!runId) {
+        io.stderr("Usage: specfoundry agent diff <run-id> [dir] [--server <url>] [--json]\n");
+        return 1;
+      }
+      if (serverUrl) {
+        const res = await fetch(`${serverUrl}/api/v1/runs/${encodeURIComponent(runId)}/diff`);
+        const data = (await res.json()) as { unifiedDiff?: string; untrackedFiles?: string[]; error?: string };
+        if (!res.ok) {
+          io.stderr(`${data.error ?? `HTTP ${res.status}`}\n`);
+          return 1;
+        }
+        if (flags.json) {
+          io.stdout(JSON.stringify(data, null, 2) + "\n");
+        } else {
+          io.stdout(data.unifiedDiff || "(no tracked diff)\n");
+          if (data.untrackedFiles?.length) {
+            io.stdout(`\nUntracked files:\n${data.untrackedFiles.map((f) => `  + ${f}`).join("\n")}\n`);
+          }
+        }
+        return 0;
+      }
+
+      const factoryDir = resolve(typeof flags.dir === "string" ? flags.dir : (positional[2] ?? "."));
+      let rt: Awaited<ReturnType<typeof bootstrapRuntime>>;
+      try {
+        rt = await bootstrapRuntime({
+          factoryDir,
+          runtimePath: resolveRuntimeFlag(flags),
+          defaultSandbox: "local",
+          overrides: buildRuntimeOverrides(flags),
+        });
+      } catch (err) {
+        io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
+        return 1;
+      }
+      try {
+        const engine = new CloudAgentRunEngine({
+          stateStore: rt.stateStore,
+          artifactStore: rt.artifactStore,
+          sandboxProvider: rt.sandboxProvider,
+          secretProvider: rt.secretProvider,
+          harnesses: rt.harnesses,
+          codeForges: rt.codeForges,
+        });
+        const diff = await engine.getRunDiff(runId);
+        if (!diff) {
+          io.stderr(`No workspace diff snapshot available for run '${runId}'.\n`);
+          return 1;
+        }
+        if (flags.json) {
+          io.stdout(JSON.stringify(diff, null, 2) + "\n");
+        } else {
+          io.stdout(diff.unifiedDiff || "(no tracked diff)\n");
+          if (diff.untrackedFiles.length > 0) {
+            io.stdout(`\nUntracked files:\n${diff.untrackedFiles.map((f) => `  + ${f}`).join("\n")}\n`);
+          }
+        }
+        return 0;
+      } finally {
+        await rt.close();
+      }
+    }
+
+    if (subcommand === "followup") {
+      const runId = positional[1];
+      const content = positional[2];
+      if (!runId || !content) {
+        io.stderr('Usage: specfoundry agent followup <run-id> "<message>" [dir] [--server <url>] [--detach] [--json]\n');
+        return 1;
+      }
+
+      if (serverUrl) {
+        const syncQuery = flags.detach ? "" : "?sync=true";
+        const res = await fetch(`${serverUrl}/api/v1/runs/${encodeURIComponent(runId)}/followups${syncQuery}`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ content, author: typeof flags.by === "string" ? flags.by : undefined }),
+        });
+        const data = (await res.json()) as { run?: { id: string; status: string }; error?: string };
+        if (!res.ok) {
+          io.stderr(`${data.error ?? `HTTP ${res.status}`}\n`);
+          return 1;
+        }
+        if (flags.json) {
+          io.stdout(JSON.stringify(data, null, 2) + "\n");
+        } else {
+          io.stdout(`Follow-up submitted to ${runId} (status=${data.run?.status ?? "queued"})\n`);
+        }
+        return data.run?.status === "failed" ? 1 : 0;
+      }
+
+      const factoryDir = resolve(typeof flags.dir === "string" ? flags.dir : (positional[3] ?? "."));
+      const factory = loadOptionalFactory(factoryDir);
+      let rt: Awaited<ReturnType<typeof bootstrapRuntime>>;
+      try {
+        rt = await bootstrapRuntime({
+          factoryDir,
+          runtimePath: resolveRuntimeFlag(flags),
+          defaultSandbox: "local",
+          overrides: buildRuntimeOverrides(flags),
+        });
+      } catch (err) {
+        io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
+        return 1;
+      }
+      try {
+        const engine = new CloudAgentRunEngine({
+          factory,
+          stateStore: rt.stateStore,
+          artifactStore: rt.artifactStore,
+          sandboxProvider: rt.sandboxProvider,
+          secretProvider: rt.secretProvider,
+          harnesses: rt.harnesses,
+          codeForges: rt.codeForges,
+          forceHarnessType: rt.forceHarnessType,
+          onRunEvent: (_runId, event) => {
+            if (!flags.json) io.stdout(`${formatNormalizedEvent(event)}\n`);
+          },
+        });
+        const res = await engine.submitFollowUp(
+          runId,
+          { content, author: typeof flags.by === "string" ? flags.by : undefined },
+          { deferWake: !flags.detach },
+        );
+        if (flags.detach) {
+          if (flags.json) io.stdout(JSON.stringify(res, null, 2) + "\n");
+          else io.stdout(`Follow-up queued for ${runId} (message=${res.message.id})\n`);
+          return 0;
+        }
+        const finalRun = await engine.executeRun(runId);
+        if (flags.json) {
+          io.stdout(JSON.stringify({ run: finalRun, message: res.message }, null, 2) + "\n");
+        } else {
+          io.stdout(`\nRun ${finalRun.id} finished follow-up with status=${finalRun.status}\n`);
+        }
+        return finalRun.status === "failed" ? 1 : 0;
+      } catch (err) {
+        io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
+        return 1;
+      } finally {
+        await rt.close();
+      }
+    }
+
+    if (subcommand === "cancel") {
+      const runId = positional[1];
+      if (!runId) {
+        io.stderr("Usage: specfoundry agent cancel <run-id> [dir] [--server <url>] [--json]\n");
+        return 1;
+      }
+      if (serverUrl) {
+        const res = await fetch(`${serverUrl}/api/v1/runs/${encodeURIComponent(runId)}/cancel`, {
+          method: "POST",
+        });
+        const data = (await res.json()) as { run?: { id: string; status: string }; error?: string };
+        if (!res.ok) {
+          io.stderr(`${data.error ?? `HTTP ${res.status}`}\n`);
+          return 1;
+        }
+        if (flags.json) io.stdout(JSON.stringify(data, null, 2) + "\n");
+        else io.stdout(`Run ${runId} cancellation recorded (status=${data.run?.status ?? "cancelled"})\n`);
+        return 0;
+      }
+
+      const factoryDir = resolve(typeof flags.dir === "string" ? flags.dir : (positional[2] ?? "."));
+      let rt: Awaited<ReturnType<typeof bootstrapRuntime>>;
+      try {
+        rt = await bootstrapRuntime({
+          factoryDir,
+          runtimePath: resolveRuntimeFlag(flags),
+          defaultSandbox: "local",
+          overrides: buildRuntimeOverrides(flags),
+        });
+      } catch (err) {
+        io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
+        return 1;
+      }
+      try {
+        const engine = new CloudAgentRunEngine({
+          stateStore: rt.stateStore,
+          artifactStore: rt.artifactStore,
+          sandboxProvider: rt.sandboxProvider,
+          secretProvider: rt.secretProvider,
+          harnesses: rt.harnesses,
+          codeForges: rt.codeForges,
+        });
+        const run = await engine.cancelRun(runId);
+        if (flags.json) io.stdout(JSON.stringify({ run }, null, 2) + "\n");
+        else io.stdout(`Run ${run.id} status=${run.status}\n`);
+        return 0;
+      } catch (err) {
+        io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
+        return 1;
+      } finally {
+        await rt.close();
+      }
+    }
+
+    io.stderr("Usage: specfoundry agent <run|list|logs|diff|followup|cancel> ...\n");
+    return 1;
   }
 
   // === run (Blueprint durable mode by default; single-worker mode when --worker is specified) ===
@@ -960,14 +1461,53 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       forceHarnessType: rt.forceHarnessType,
       notifiers: rt.notifiers,
       onEvent: (taskId, event, meta) => {
-        eventBus.publish({ type: "event", taskId, payload: { event, ...meta } });
+        eventBus.publish({ type: "event", taskId, runId: meta.runId, payload: { event, ...meta } });
       },
     });
+
+    const runEngine = new CloudAgentRunEngine({
+      factory: compiled.factory,
+      stateStore: rt.stateStore,
+      artifactStore: rt.artifactStore,
+      sandboxProvider: rt.sandboxProvider,
+      secretProvider: rt.secretProvider,
+      harnesses: rt.harnesses,
+      codeForges: rt.codeForges,
+      forceHarnessType: rt.forceHarnessType,
+      leaseTtlMs: rt.workerConfig.leaseTtlMs,
+      onRunEvent: (runId, event, meta) => {
+        eventBus.publish({
+          type: "event",
+          runId,
+          seq: meta.seq,
+          payload: event,
+        });
+      },
+      onRunUpdated: (run) => {
+        eventBus.publish({ type: "run_updated", runId: run.id, payload: run });
+      },
+      onMessageUpdated: (message) => {
+        eventBus.publish({ type: "message_updated", runId: message.runId, payload: message });
+      },
+    });
+
+    const workerPool = new RunWorkerPool({
+      engine: runEngine,
+      stateStore: rt.stateStore,
+      concurrency: rt.workerConfig.concurrency,
+      leaseTtlMs: rt.workerConfig.leaseTtlMs,
+      pollIntervalMs: rt.workerConfig.pollIntervalMs,
+    });
+
+    const enableWorker = rt.workerConfig.mode !== "api";
 
     const server = startControlPlaneServer({
       factory: compiled.factory,
       stateStore: rt.stateStore,
       orchestrator,
+      runEngine,
+      workerPool,
+      enableWorker,
       secretProvider: rt.secretProvider,
       eventBus,
       staticDir,
@@ -981,9 +1521,11 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
         `SpecFoundry Control Plane serving '${compiled.factory.name}'`,
         `  URL:       http://${server.hostname}:${server.port}`,
         `  API:       http://${server.hostname}:${server.port}/api/health`,
+        `  Runs API:  http://${server.hostname}:${server.port}/api/v1/runs`,
         `  State:     ${rt.stateSummary}`,
         `  Artifacts: ${rt.artifactStore.id} | Secrets: ${rt.secretProvider.id}`,
         `  Sandbox:   ${rt.sandboxProvider.id} | Harness: ${rt.forceHarnessType ?? "auto (per-worker spec)"}`,
+        `  Worker:    mode=${rt.workerConfig.mode} concurrency=${rt.workerConfig.concurrency}`,
         ...(staticDir ? [`  Web UI:    ${staticDir}`] : ["  Web UI:    API-only (run apps/web dev or build apps/web)"]),
         "",
       ].join("\n"),

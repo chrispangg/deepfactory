@@ -1,0 +1,146 @@
+import type {
+  CodeForgeAdapter,
+  CreatePullRequestInput,
+  PullRequestResult,
+  SecretProvider,
+  SecretScope,
+} from "@specfoundry/protocol";
+
+export type ForgeFetchLike = (input: string | URL, init?: RequestInit) => Promise<Response>;
+
+export interface GitHubForgeOptions {
+  secretProvider: SecretProvider;
+  /** Secret name(s) to try in order (defaults to ["GITHUB_TOKEN", "GH_TOKEN"]). */
+  tokenSecretNames?: string[];
+  /** Override GitHub API base URL (defaults to https://api.github.com). */
+  apiBaseUrl?: string;
+  /** Override GitHub web/clone base URL (defaults to https://github.com). */
+  webBaseUrl?: string;
+  fetchImpl?: ForgeFetchLike;
+}
+
+/**
+ * Pluggable GitHub CodeForgeAdapter supporting authenticated HTTPS clones/pushes
+ * (via ephemeral Authorization headers, never written into `.git/config`) and
+ * idempotent pull request creation/updates.
+ */
+export class GitHubCodeForgeAdapter implements CodeForgeAdapter {
+  readonly forge = "github" as const;
+  private readonly secretProvider: SecretProvider;
+  private readonly tokenSecretNames: string[];
+  private readonly apiBaseUrl: string;
+  private readonly webBaseUrl: string;
+  private readonly fetchImpl: ForgeFetchLike;
+
+  constructor(options: GitHubForgeOptions) {
+    this.secretProvider = options.secretProvider;
+    this.tokenSecretNames = options.tokenSecretNames ?? ["GITHUB_TOKEN", "GH_TOKEN"];
+    this.apiBaseUrl = (options.apiBaseUrl ?? "https://api.github.com").replace(/\/+$/, "");
+    this.webBaseUrl = (options.webBaseUrl ?? "https://github.com").replace(/\/+$/, "");
+    this.fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init));
+  }
+
+  getCloneUrl(owner: string, repo: string): string {
+    return `${this.webBaseUrl}/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}.git`;
+  }
+
+  private async resolveToken(scope: SecretScope): Promise<string | null> {
+    for (const name of this.tokenSecretNames) {
+      try {
+        const resolved = await this.secretProvider.resolve([name], scope);
+        const val = resolved[name]?.trim();
+        if (val) return val;
+      } catch {
+        // Try next candidate secret name
+      }
+    }
+    return null;
+  }
+
+  async resolveGitAuthHeaders(scope: SecretScope): Promise<Record<string, string>> {
+    const token = await this.resolveToken(scope);
+    if (!token) return {};
+    const basic = Buffer.from(`x-access-token:${token}`, "utf8").toString("base64");
+    return { Authorization: `Basic ${basic}` };
+  }
+
+  async createOrUpdatePullRequest(
+    input: CreatePullRequestInput,
+    scope: SecretScope,
+  ): Promise<PullRequestResult> {
+    const token = await this.resolveToken(scope);
+    if (!token) {
+      throw new Error(
+        `GitHub PR creation requires one of [${this.tokenSecretNames.join(", ")}] to be configured in SecretProvider.`,
+      );
+    }
+
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${token}`,
+      Accept: "application/vnd.github+json",
+      "X-GitHub-Api-Version": "2022-11-28",
+      "content-type": "application/json",
+      "user-agent": "specfoundry",
+    };
+
+    const owner = encodeURIComponent(input.owner);
+    const repo = encodeURIComponent(input.repo);
+    const headQuery = encodeURIComponent(`${input.owner}:${input.headBranch}`);
+
+    // Check if an open PR already exists for this branch
+    const listRes = await this.fetchImpl(
+      `${this.apiBaseUrl}/repos/${owner}/${repo}/pulls?head=${headQuery}&state=open`,
+      { method: "GET", headers },
+    );
+
+    if (listRes.ok) {
+      const existing = (await listRes.json()) as Array<{
+        number: number;
+        html_url: string;
+        draft?: boolean;
+        state?: string;
+      }>;
+      if (existing.length > 0) {
+        const pr = existing[0]!;
+        await this.fetchImpl(`${this.apiBaseUrl}/repos/${owner}/${repo}/pulls/${pr.number}`, {
+          method: "PATCH",
+          headers,
+          body: JSON.stringify({ title: input.title, body: input.body }),
+        });
+        return {
+          number: pr.number,
+          url: pr.html_url,
+          state: pr.draft ? "draft" : "open",
+        };
+      }
+    }
+
+    const createRes = await this.fetchImpl(`${this.apiBaseUrl}/repos/${owner}/${repo}/pulls`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        title: input.title,
+        body: input.body,
+        head: input.headBranch,
+        base: input.baseBranch,
+        draft: input.draft ?? true,
+      }),
+    });
+
+    if (!createRes.ok) {
+      const errText = await createRes.text();
+      throw new Error(`GitHub createPullRequest failed (${createRes.status}): ${errText}`);
+    }
+
+    const created = (await createRes.json()) as {
+      number: number;
+      html_url: string;
+      draft?: boolean;
+    };
+    return {
+      number: created.number,
+      url: created.html_url,
+      state: created.draft ? "draft" : "open",
+    };
+  }
+}

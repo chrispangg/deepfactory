@@ -76,16 +76,58 @@ export interface TaskRecord {
   updatedAt: string;
 }
 
+export interface RunRepoSpec {
+  codeForge?: "github" | "gitlab" | "azure-devops" | "bitbucket";
+  owner?: string;
+  name?: string;
+  cloneUrl?: string;
+  baseBranch?: string;
+  workingBranch?: string;
+  autoCreatePr?: boolean;
+  prDraft?: boolean;
+}
+
+export interface RunGitOutcome {
+  baseSha?: string;
+  headSha?: string;
+  branchName?: string;
+  filesChanged: number;
+  insertions: number;
+  deletions: number;
+  pushed: boolean;
+  prUrl?: string;
+  prNumber?: number;
+}
+
+export type RunStatus =
+  | "queued"
+  | "running"
+  | "paused_on_gate"
+  | "succeeded"
+  | "failed"
+  | "cancelled";
+
 export interface RunRecord {
   id: string;
-  taskId: string;
+  taskId?: string;
+  parentRunId?: string;
   scopePath: string[];
   stageName?: string;
+  title?: string;
+  triggerSource?: string;
+  externalRef?: string;
+  factoryName?: string;
   workerName: string;
   harnessType: string;
   harnessSessionId?: string;
+  model?: string;
+  reasoningLevel?: string;
+  runnerName?: string;
   sandboxTarget?: string;
-  status: "running" | "paused_on_gate" | "succeeded" | "failed" | "cancelled";
+  repoSpec?: RunRepoSpec;
+  workspaceSnapshotKey?: string;
+  gitOutcome?: RunGitOutcome;
+  status: RunStatus;
   inputs?: Record<string, unknown>;
   outputs?: Record<string, unknown>;
   usage?: {
@@ -94,8 +136,45 @@ export interface RunRecord {
     cachedInputTokens?: number;
     costUsd?: number;
   };
+  cancelRequestedAt?: string;
+  errorCode?: string;
+  errorMessage?: string;
+  createdAt?: string;
   startedAt: string;
   finishedAt?: string;
+  updatedAt?: string;
+}
+
+export interface RunMessageRecord {
+  id: string;
+  runId: string;
+  seq: number;
+  role: "user" | "system";
+  author?: string;
+  content: string;
+  status: "queued" | "running" | "completed" | "failed" | "cancelled";
+  snapshotKey?: string;
+  createdAt: string;
+  startedAt?: string;
+  finishedAt?: string;
+}
+
+export interface RunDetailResponse {
+  run: RunRecord;
+  messages: RunMessageRecord[];
+  eventsCount: number;
+}
+
+export interface RunDiffResponse {
+  runId: string;
+  snapshotKey: string | null;
+  capturedAt?: string;
+  branchName?: string;
+  baseSha?: string;
+  headSha?: string;
+  stats: { filesChanged: number; insertions: number; deletions: number };
+  unifiedDiff: string;
+  untrackedFiles: string[];
 }
 
 export interface GateRecord {
@@ -117,7 +196,7 @@ export interface GateRecord {
 
 export interface EventRecord {
   seq: number;
-  taskId: string;
+  taskId?: string;
   runId?: string;
   stageName?: string;
   event: Record<string, unknown> & { kind: string };

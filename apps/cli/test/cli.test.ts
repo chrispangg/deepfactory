@@ -380,4 +380,119 @@ describe("apps/cli", () => {
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  test("agent subcommands run, list, logs, followup, and cancel standalone Cloud Agent Runs", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "specfoundry-cli-agent-"));
+    const dbPath = join(tmp, "state.db");
+    const artifactsDir = join(tmp, "artifacts");
+    try {
+      // 1. agent run executes synchronously in local mode and persists run + snapshot
+      const runRes = await captureCli([
+        "agent",
+        "run",
+        "Write unit tests for parser",
+        SAMPLE_FACTORY,
+        "--harness",
+        "mock",
+        "--sandbox",
+        "local",
+        "--db",
+        dbPath,
+        "--artifacts",
+        artifactsDir,
+        "--json",
+      ]);
+      expect(runRes.code).toBe(0);
+      const created = JSON.parse(runRes.stdout) as {
+        run: { id: string; status: string; workspaceSnapshotKey?: string };
+        messages: Array<{ seq: number }>;
+      };
+      expect(created.run.status).toBe("succeeded");
+      expect(created.run.workspaceSnapshotKey).toBeDefined();
+      expect(created.messages).toHaveLength(1);
+
+      // 2. agent list shows the run
+      const listRes = await captureCli([
+        "agent",
+        "list",
+        SAMPLE_FACTORY,
+        "--db",
+        dbPath,
+        "--json",
+      ]);
+      expect(listRes.code).toBe(0);
+      const runs = JSON.parse(listRes.stdout) as Array<{ id: string }>;
+      expect(runs.map((r) => r.id)).toContain(created.run.id);
+
+      // 3. agent logs returns persisted events
+      const logsRes = await captureCli([
+        "agent",
+        "logs",
+        created.run.id,
+        SAMPLE_FACTORY,
+        "--db",
+        dbPath,
+      ]);
+      expect(logsRes.code).toBe(0);
+      expect(logsRes.stdout).toContain("[user] Write unit tests for parser");
+      expect(logsRes.stdout).toContain("[assistant] [mock] Completed: Write unit tests for parser");
+
+      // 4. agent followup transparently resumes the completed run
+      const followRes = await captureCli([
+        "agent",
+        "followup",
+        created.run.id,
+        "Add edge case coverage",
+        SAMPLE_FACTORY,
+        "--harness",
+        "mock",
+        "--sandbox",
+        "local",
+        "--db",
+        dbPath,
+        "--artifacts",
+        artifactsDir,
+        "--json",
+      ]);
+      expect(followRes.code).toBe(0);
+      const followed = JSON.parse(followRes.stdout) as { run: { status: string } };
+      expect(followed.run.status).toBe("succeeded");
+
+      // 5. agent run --detach + agent cancel
+      const detachedRes = await captureCli([
+        "agent",
+        "run",
+        "Detached run to cancel",
+        SAMPLE_FACTORY,
+        "--harness",
+        "mock",
+        "--sandbox",
+        "local",
+        "--db",
+        dbPath,
+        "--artifacts",
+        artifactsDir,
+        "--detach",
+        "--json",
+      ]);
+      expect(detachedRes.code).toBe(0);
+      const detached = JSON.parse(detachedRes.stdout) as { run: { id: string; status: string } };
+      expect(detached.run.status).toBe("queued");
+
+      const cancelRes = await captureCli([
+        "agent",
+        "cancel",
+        detached.run.id,
+        SAMPLE_FACTORY,
+        "--db",
+        dbPath,
+        "--json",
+      ]);
+      expect(cancelRes.code).toBe(0);
+      const cancelled = JSON.parse(cancelRes.stdout) as { run: { status: string } };
+      expect(cancelled.run.status).toBe("cancelled");
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

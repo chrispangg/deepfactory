@@ -17,12 +17,14 @@ import {
   SqliteStateStore,
 } from "@specfoundry/adapter-store-drizzle";
 import {
+  GitHubCodeForgeAdapter,
   loadRuntimeProfile,
   type ControlPlaneRuntimeInfo,
   type RuntimeProfileConfig,
 } from "@specfoundry/core";
 import type {
   ArtifactStore,
+  CodeForgeAdapter,
   GateNotifier,
   HarnessAdapter,
   SandboxProvider,
@@ -57,6 +59,13 @@ export interface BootstrappedRuntime {
   sandboxProvider: SandboxProvider;
   notifiers: GateNotifier[];
   harnesses: Record<string, HarnessAdapter>;
+  codeForges: Record<string, CodeForgeAdapter>;
+  workerConfig: {
+    mode: "all" | "api" | "worker";
+    concurrency: number;
+    leaseTtlMs: number;
+    pollIntervalMs: number;
+  };
   forceHarnessType?: string;
   host: string;
   port: number;
@@ -399,6 +408,23 @@ export async function bootstrapRuntime(
     profile.server?.port ??
     (env.SPECFOUNDRY_PORT ? Number(env.SPECFOUNDRY_PORT) : 4310);
 
+  const codeForges: Record<string, CodeForgeAdapter> = {
+    github: new GitHubCodeForgeAdapter({ secretProvider }),
+  };
+
+  const workerModeRaw = (env.SPECFOUNDRY_WORKER_MODE ?? profile.worker?.mode ?? "all").trim();
+  const workerMode: "all" | "api" | "worker" =
+    workerModeRaw === "api" || workerModeRaw === "worker" ? workerModeRaw : "all";
+  const workerConfig = {
+    mode: workerMode,
+    concurrency:
+      Number(env.SPECFOUNDRY_WORKER_CONCURRENCY) || profile.worker?.concurrency || 4,
+    leaseTtlMs:
+      (Number(env.SPECFOUNDRY_WORKER_LEASE_TTL_SEC) || profile.worker?.leaseTtlSec || 60) * 1000,
+    pollIntervalMs:
+      Number(env.SPECFOUNDRY_WORKER_POLL_MS) || profile.worker?.pollIntervalMs || 500,
+  };
+
   const runtimeInfo: ControlPlaneRuntimeInfo = {
     state: stateStore.id,
     artifacts: artifactStore.id,
@@ -416,6 +442,8 @@ export async function bootstrapRuntime(
     sandboxProvider,
     notifiers,
     harnesses,
+    codeForges,
+    workerConfig,
     forceHarnessType,
     host,
     port,

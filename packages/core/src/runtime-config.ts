@@ -49,12 +49,21 @@ export interface RuntimeHarnessesConfig {
   adapters?: Record<string, { binary?: string; runtimeDir?: string }>;
 }
 
+export interface RuntimeWorkerConfig {
+  /** "all" (default: API + background worker pool), "api" (enqueue only), or "worker" (poll & execute only). */
+  mode?: "all" | "api" | "worker";
+  concurrency?: number;
+  leaseTtlSec?: number;
+  pollIntervalMs?: number;
+}
+
 export interface RuntimeProfileConfig {
   state: RuntimeStateConfig;
   artifacts: RuntimeArtifactConfig;
   secrets: RuntimeSecretConfig;
   sandbox: RuntimeSandboxConfig;
   harnesses?: RuntimeHarnessesConfig;
+  worker?: RuntimeWorkerConfig;
   notifiers?: RuntimeNotifierConfig[];
   server?: {
     host?: string;
@@ -140,6 +149,15 @@ function normalizeInterpolatedProfile(raw: Record<string, unknown>): RuntimeProf
     profile.notifiers = profile.notifiers.filter(
       (n) => typeof n?.webhookUrl === "string" && n.webhookUrl.trim().length > 0,
     );
+  }
+
+  if (profile.worker && typeof profile.worker === "object") {
+    const conc = coerceNumber((profile.worker as { concurrency?: unknown }).concurrency);
+    if (conc !== undefined) profile.worker.concurrency = conc;
+    const ttl = coerceNumber((profile.worker as { leaseTtlSec?: unknown }).leaseTtlSec);
+    if (ttl !== undefined) profile.worker.leaseTtlSec = ttl;
+    const poll = coerceNumber((profile.worker as { pollIntervalMs?: unknown }).pollIntervalMs);
+    if (poll !== undefined) profile.worker.pollIntervalMs = poll;
   }
 
   return profile;

@@ -11,6 +11,29 @@ export {
   type CheckpointBundle,
 } from "./checkpoint.ts";
 export {
+  CloudAgentRunEngine,
+  RunWorkerPool,
+  type CloudAgentRunEngineOptions,
+  type CreateCloudRunRequest,
+  type RunDiffPayload,
+  type RunWorkerPoolOptions,
+} from "./cloud-agent-runner.ts";
+export {
+  GitHubCodeForgeAdapter,
+  type ForgeFetchLike,
+  type GitHubForgeOptions,
+} from "./code-forge.ts";
+export {
+  captureWorkspaceSnapshot,
+  execInSandbox,
+  hydrateWorkspaceRepo,
+  pushBranchAndOpenPr,
+  restoreWorkspaceSnapshot,
+  type HydrateRepoResult,
+  type SandboxCmdResult,
+  type WorkspaceSnapshotBundle,
+} from "./workspace-snapshot.ts";
+export {
   CronScheduler,
   formatUtcMinuteKey,
   matchesCron,
@@ -50,6 +73,7 @@ export {
   type RuntimeSandboxConfig,
   type RuntimeSecretConfig,
   type RuntimeStateConfig,
+  type RuntimeWorkerConfig,
 } from "./runtime-config.ts";
 export {
   HeuristicScorerJudge,
