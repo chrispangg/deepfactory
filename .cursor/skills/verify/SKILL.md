@@ -1,6 +1,6 @@
 ---
 name: verify
-description: Verify SpecFoundry builds, types, tests, protocol conformance, and sample Open Factory Spec v0.2.0 validation. Use after completing a slice, after modifying packages/ or apps/, or before committing and pushing.
+description: Verify SpecFoundry builds, types, tests, protocol conformance, sandbox egress proxy, harness adapters, and Open Factory Spec v0.2.0 CLI commands. Use after completing a slice, after modifying packages/ or apps/, or before committing and pushing.
 ---
 
 # Verify SpecFoundry
@@ -13,7 +13,11 @@ Run the full verification loop from the repository root (`bun` on `PATH`) and co
    ```bash
    bun run verify
    ```
-   Completion criterion: exit code `0` with zero TypeScript errors (`tsc --noEmit`), zero failing `bun test` cases across all workspaces (`packages/spec`, `packages/protocol`, `apps/cli`), and `examples/sample-factory` reporting `Valid Open Factory Spec v0.2.0`.
+   Completion criterion: exit code `0` with:
+   - zero TypeScript errors (`tsc --noEmit`)
+   - zero failing `bun test` cases across all workspaces (`packages/spec`, `packages/protocol`, `packages/adapter-secrets-env`, `packages/adapter-harness-*`, `packages/adapter-sandbox-docker`, `apps/cli`)
+   - `examples/sample-factory` reporting `Valid Open Factory Spec v0.2.0`
+   - `run:sample:mock` emitting `[session]`, `[assistant]`, and `[done:succeeded]`
 
 2. **Spot-check CLI inspection output:**
    ```bash
@@ -29,10 +33,10 @@ Run the full verification loop from the repository root (`bun` on `PATH`) and co
 
 ## Slice Verification Registry
 
-Update this table and the root `verify` script in `package.json` whenever a new slice lands:
+Update this list and the root `verify` script in `package.json` whenever a new slice lands:
 
-- **Slice 1 (active):** `typecheck`, `packages/spec` v0.2.0 schema + semantic tests, `packages/protocol` conformance tests, `apps/cli` tests, and `validate:sample`.
-- **Slice 2 (upcoming):** Add Docker `SandboxProvider` & `HarnessAdapter` conformance tests plus `networkPolicy: {}` egress-blocking check.
+- **Slice 1 (active):** `typecheck`, `packages/spec` v0.2.0 schema + semantic tests, `packages/protocol` conformance tests, `apps/cli` validate/inspect/doctor tests.
+- **Slice 2 (active):** `adapter-secrets-env`, `adapter-harness-{claude,codex,mock}` conformance tests, `adapter-sandbox-docker` (`EgressProxy` `networkPolicy: {}` 403 check, `RepoMirrorCache` git mirror check, `LocalSandboxProvider` & `DockerSandboxProvider` conformance tests), and `run:sample:mock` end-to-end CLI smoke check.
 - **Slice 3 (upcoming):** Add Drizzle SQLite/Postgres FSM + Gate pause/resume + Scorer integration tests.
 - **Slice 4 (upcoming):** Add `apps/web` build/typecheck and headless UI smoke check.
 - **Slice 5 (upcoming):** Add webhook signature + delivery-ID idempotency + cron dispatch tests.
