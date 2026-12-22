@@ -152,9 +152,7 @@ export const pgScores = pgTable(
   "scores",
   {
     id: text("id").primaryKey(),
-    taskId: text("task_id")
-      .notNull()
-      .references(() => pgTasks.id),
+    taskId: text("task_id").references(() => pgTasks.id),
     runId: text("run_id"),
     stageName: text("stage_name"),
     scorerName: text("scorer_name").notNull(),
@@ -165,7 +163,57 @@ export const pgScores = pgTable(
     modelUsed: text("model_used"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("pg_idx_scores_task").on(t.taskId)],
+  (t) => [index("pg_idx_scores_task").on(t.taskId), index("pg_idx_scores_run").on(t.runId)],
+);
+
+export const pgRunMailbox = pgTable(
+  "run_mailbox",
+  {
+    id: text("id").primaryKey(),
+    fromRunId: text("from_run_id").notNull(),
+    toRunId: text("to_run_id").notNull(),
+    kind: text("kind").notNull(),
+    body: text("body").notNull(),
+    readAt: timestamp("read_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("pg_idx_run_mailbox_to").on(t.toRunId), index("pg_idx_run_mailbox_from").on(t.fromRunId)],
+);
+
+export const pgBenchmarkRuns = pgTable(
+  "benchmark_runs",
+  {
+    id: text("id").primaryKey(),
+    suiteSlug: text("suite_slug").notNull(),
+    suiteName: text("suite_name").notNull(),
+    factoryName: text("factory_name").notNull(),
+    status: text("status").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+  },
+  (t) => [index("pg_idx_benchmark_runs_suite").on(t.suiteSlug, t.createdAt)],
+);
+
+export const pgBenchmarkTrials = pgTable(
+  "benchmark_trials",
+  {
+    id: text("id").primaryKey(),
+    benchmarkRunId: text("benchmark_run_id")
+      .notNull()
+      .references(() => pgBenchmarkRuns.id),
+    suiteSlug: text("suite_slug").notNull(),
+    configName: text("config_name").notNull(),
+    taskSlug: text("task_slug").notNull(),
+    runId: text("run_id"),
+    status: text("status").notNull(),
+    score: doublePrecision("score").notNull(),
+    passed: boolean("passed").notNull(),
+    rationale: text("rationale").notNull(),
+    durationMs: integer("duration_ms").notNull(),
+    usage: jsonb("usage"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("pg_idx_benchmark_trials_run").on(t.benchmarkRunId)],
 );
 
 export const pgWebhookDeliveries = pgTable(

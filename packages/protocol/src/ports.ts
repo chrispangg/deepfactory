@@ -296,7 +296,7 @@ export interface EventRecord {
 
 export interface ScoreRecord {
   id: string;
-  taskId: string;
+  taskId?: string;
   runId?: string;
   stageName?: string;
   scorerName: string;
@@ -305,6 +305,46 @@ export interface ScoreRecord {
   passed: boolean;
   rationale: string;
   modelUsed?: string;
+  createdAt: string;
+}
+
+export type RunMailboxKind = "message" | "result" | "question" | "status";
+
+export interface RunMailboxMessage {
+  id: string;
+  fromRunId: string;
+  toRunId: string;
+  kind: RunMailboxKind;
+  body: string;
+  readAt?: string;
+  createdAt: string;
+}
+
+export type BenchmarkRunStatus = "running" | "completed" | "failed";
+
+export interface BenchmarkRunRecord {
+  id: string;
+  suiteSlug: string;
+  suiteName: string;
+  factoryName: string;
+  status: BenchmarkRunStatus;
+  createdAt: string;
+  finishedAt?: string;
+}
+
+export interface BenchmarkTrialRecord {
+  id: string;
+  benchmarkRunId: string;
+  suiteSlug: string;
+  configName: string;
+  taskSlug: string;
+  runId?: string;
+  status: "succeeded" | "failed";
+  score: number;
+  passed: boolean;
+  rationale: string;
+  durationMs: number;
+  usage?: UsageMetrics;
   createdAt: string;
 }
 
@@ -346,6 +386,18 @@ export interface StateStore {
 
   saveScore(score: ScoreRecord): Promise<void>;
   listScoresForTask(taskId: string): Promise<ScoreRecord[]>;
+  listScoresForRun(runId: string): Promise<ScoreRecord[]>;
+
+  postMailboxMessage(msg: Omit<RunMailboxMessage, "id">): Promise<RunMailboxMessage>;
+  listMailboxMessages(runId: string): Promise<RunMailboxMessage[]>;
+  markMailboxRead(id: string, readAt: string): Promise<void>;
+
+  createBenchmarkRun(run: BenchmarkRunRecord): Promise<void>;
+  updateBenchmarkRun(id: string, patch: Partial<BenchmarkRunRecord>): Promise<void>;
+  getBenchmarkRun(id: string): Promise<BenchmarkRunRecord | null>;
+  listBenchmarkRuns(limit?: number): Promise<BenchmarkRunRecord[]>;
+  saveBenchmarkTrial(trial: BenchmarkTrialRecord): Promise<void>;
+  listBenchmarkTrials(benchmarkRunId: string): Promise<BenchmarkTrialRecord[]>;
 
   /**
    * Atomically records a webhook/schedule delivery ID for idempotency.

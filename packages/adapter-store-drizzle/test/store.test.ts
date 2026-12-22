@@ -228,6 +228,9 @@ describe("packages/adapter-store-drizzle", () => {
     expect(executed.some((s) => s.includes("CREATE TABLE IF NOT EXISTS tasks"))).toBe(true);
     expect(executed.some((s) => s.includes("CREATE TABLE IF NOT EXISTS webhook_deliveries"))).toBe(true);
     expect(executed.some((s) => s.includes("CREATE TABLE IF NOT EXISTS run_messages"))).toBe(true);
+    expect(executed.some((s) => s.includes("CREATE TABLE IF NOT EXISTS run_mailbox"))).toBe(true);
+    expect(executed.some((s) => s.includes("CREATE TABLE IF NOT EXISTS benchmark_runs"))).toBe(true);
+    expect(executed.some((s) => s.includes("CREATE TABLE IF NOT EXISTS benchmark_trials"))).toBe(true);
 
     const store = new PgStateStore(fakePg);
     await store.close();
@@ -320,6 +323,60 @@ describe("packages/adapter-store-drizzle", () => {
       const msgs = await store.listRunMessages("run-cloud-1");
       expect(msgs[0]?.status).toBe("completed");
       expect(msgs[0]?.snapshotKey).toBe("snapshots/run-cloud-1/1.json");
+
+      // Slice 9 & 10: standalone run scores, run_mailbox, and benchmark tables
+      await store.saveScore({
+        id: "score-standalone-1",
+        runId: "run-cloud-1",
+        scorerName: "Implementation Code Quality",
+        label: "approve",
+        score: 1.0,
+        passed: true,
+        rationale: "Verified standalone diff",
+        modelUsed: "claude-haiku-4-5",
+        createdAt: now,
+      });
+      const runScores = await store.listScoresForRun("run-cloud-1");
+      expect(runScores).toHaveLength(1);
+      expect(runScores[0]?.taskId).toBeUndefined();
+
+      const mbx = await store.postMailboxMessage({
+        fromRunId: "run-cloud-1",
+        toRunId: "run-child-1",
+        kind: "message",
+        body: "Please inspect module B",
+        createdAt: now,
+      });
+      await store.markMailboxRead(mbx.id, now);
+      const mailbox = await store.listMailboxMessages("run-cloud-1");
+      expect(mailbox).toHaveLength(1);
+      expect(mailbox[0]?.readAt).toBe(now);
+
+      await store.createBenchmarkRun({
+        id: "bench-1",
+        suiteSlug: "core-bench",
+        suiteName: "Core Bench",
+        factoryName: "acme-engineering",
+        status: "completed",
+        createdAt: now,
+        finishedAt: now,
+      });
+      await store.saveBenchmarkTrial({
+        id: "trial-1",
+        benchmarkRunId: "bench-1",
+        suiteSlug: "core-bench",
+        configName: "opus",
+        taskSlug: "task-a",
+        runId: "run-cloud-1",
+        status: "succeeded",
+        score: 1.0,
+        passed: true,
+        rationale: "Passed all checks",
+        durationMs: 120,
+        createdAt: now,
+      });
+      expect((await store.listBenchmarkRuns())).toHaveLength(1);
+      expect((await store.listBenchmarkTrials("bench-1"))[0]?.passed).toBe(true);
     } finally {
       store.close();
     }

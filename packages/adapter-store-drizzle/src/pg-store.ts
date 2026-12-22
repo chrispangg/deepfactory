@@ -1,11 +1,16 @@
 import { randomUUID } from "node:crypto";
 import type {
+  BenchmarkRunRecord,
+  BenchmarkRunStatus,
+  BenchmarkTrialRecord,
   EventRecord,
   FactorySnapshotRecord,
   GateRecord,
   NormalizedEvent,
   RunGitOutcome,
   RunListFilter,
+  RunMailboxKind,
+  RunMailboxMessage,
   RunMessageRecord,
   RunRecord,
   RunRepoSpec,
@@ -718,7 +723,7 @@ export class PgStateStore implements StateStore {
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::timestamptz)`,
       [
         score.id,
-        score.taskId,
+        score.taskId ?? null,
         score.runId ?? null,
         score.stageName ?? null,
         score.scorerName,
@@ -739,7 +744,7 @@ export class PgStateStore implements StateStore {
     );
     return res.rows.map((row) => ({
       id: String(row.id),
-      taskId: String(row.task_id),
+      ...(row.task_id ? { taskId: String(row.task_id) } : {}),
       ...(row.run_id ? { runId: String(row.run_id) } : {}),
       ...(row.stage_name ? { stageName: String(row.stage_name) } : {}),
       scorerName: String(row.scorer_name),
@@ -748,6 +753,168 @@ export class PgStateStore implements StateStore {
       passed: Boolean(row.passed),
       rationale: String(row.rationale),
       ...(row.model_used ? { modelUsed: String(row.model_used) } : {}),
+      createdAt: asIso(row.created_at),
+    }));
+  }
+
+  async listScoresForRun(runId: string): Promise<ScoreRecord[]> {
+    const res = await this.pg.query(
+      `SELECT * FROM scores WHERE run_id = $1 ORDER BY created_at ASC`,
+      [runId],
+    );
+    return res.rows.map((row) => ({
+      id: String(row.id),
+      ...(row.task_id ? { taskId: String(row.task_id) } : {}),
+      ...(row.run_id ? { runId: String(row.run_id) } : {}),
+      ...(row.stage_name ? { stageName: String(row.stage_name) } : {}),
+      scorerName: String(row.scorer_name),
+      label: String(row.label),
+      score: Number(row.score),
+      passed: Boolean(row.passed),
+      rationale: String(row.rationale),
+      ...(row.model_used ? { modelUsed: String(row.model_used) } : {}),
+      createdAt: asIso(row.created_at),
+    }));
+  }
+
+  async postMailboxMessage(msg: Omit<RunMailboxMessage, "id">): Promise<RunMailboxMessage> {
+    const id = `mbx-${randomUUID().slice(0, 8)}`;
+    await this.pg.query(
+      `INSERT INTO run_mailbox (id, from_run_id, to_run_id, kind, body, read_at, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6::timestamptz, $7::timestamptz)`,
+      [id, msg.fromRunId, msg.toRunId, msg.kind, msg.body, msg.readAt ?? null, msg.createdAt],
+    );
+    return { id, ...msg };
+  }
+
+  async listMailboxMessages(runId: string): Promise<RunMailboxMessage[]> {
+    const res = await this.pg.query(
+      `SELECT * FROM run_mailbox WHERE to_run_id = $1 OR from_run_id = $1 ORDER BY created_at ASC`,
+      [runId],
+    );
+    return res.rows.map((row) => ({
+      id: String(row.id),
+      fromRunId: String(row.from_run_id),
+      toRunId: String(row.to_run_id),
+      kind: String(row.kind) as RunMailboxKind,
+      body: String(row.body),
+      ...(row.read_at ? { readAt: asIso(row.read_at) } : {}),
+      createdAt: asIso(row.created_at),
+    }));
+  }
+
+  async markMailboxRead(id: string, readAt: string): Promise<void> {
+    await this.pg.query(
+      `UPDATE run_mailbox SET read_at = $1::timestamptz WHERE id = $2`,
+      [readAt, id],
+    );
+  }
+
+  async createBenchmarkRun(run: BenchmarkRunRecord): Promise<void> {
+    await this.pg.query(
+      `INSERT INTO benchmark_runs (id, suite_slug, suite_name, factory_name, status, created_at, finished_at)
+       VALUES ($1, $2, $3, $4, $5, $6::timestamptz, $7::timestamptz)`,
+      [
+        run.id,
+        run.suiteSlug,
+        run.suiteName,
+        run.factoryName,
+        run.status,
+        run.createdAt,
+        run.finishedAt ?? null,
+      ],
+    );
+  }
+
+  async updateBenchmarkRun(id: string, patch: Partial<BenchmarkRunRecord>): Promise<void> {
+    const sets: string[] = [];
+    const params: unknown[] = [];
+    let idx = 1;
+    if (patch.status !== undefined) {
+      sets.push(`status = $${idx++}`);
+      params.push(patch.status);
+    }
+    if (patch.finishedAt !== undefined) {
+      sets.push(`finished_at = $${idx++}::timestamptz`);
+      params.push(patch.finishedAt);
+    }
+    if (sets.length === 0) return;
+    params.push(id);
+    await this.pg.query(`UPDATE benchmark_runs SET ${sets.join(", ")} WHERE id = $${idx}`, params);
+  }
+
+  async getBenchmarkRun(id: string): Promise<BenchmarkRunRecord | null> {
+    const res = await this.pg.query(`SELECT * FROM benchmark_runs WHERE id = $1 LIMIT 1`, [id]);
+    const row = res.rows[0];
+    if (!row) return null;
+    return {
+      id: String(row.id),
+      suiteSlug: String(row.suite_slug),
+      suiteName: String(row.suite_name),
+      factoryName: String(row.factory_name),
+      status: String(row.status) as BenchmarkRunStatus,
+      createdAt: asIso(row.created_at),
+      ...(row.finished_at ? { finishedAt: asIso(row.finished_at) } : {}),
+    };
+  }
+
+  async listBenchmarkRuns(limit = 50): Promise<BenchmarkRunRecord[]> {
+    const res = await this.pg.query(
+      `SELECT * FROM benchmark_runs ORDER BY created_at DESC LIMIT $1`,
+      [limit],
+    );
+    return res.rows.map((row) => ({
+      id: String(row.id),
+      suiteSlug: String(row.suite_slug),
+      suiteName: String(row.suite_name),
+      factoryName: String(row.factory_name),
+      status: String(row.status) as BenchmarkRunStatus,
+      createdAt: asIso(row.created_at),
+      ...(row.finished_at ? { finishedAt: asIso(row.finished_at) } : {}),
+    }));
+  }
+
+  async saveBenchmarkTrial(trial: BenchmarkTrialRecord): Promise<void> {
+    await this.pg.query(
+      `INSERT INTO benchmark_trials
+       (id, benchmark_run_id, suite_slug, config_name, task_slug, run_id, status, score, passed, rationale, duration_ms, usage, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13::timestamptz)`,
+      [
+        trial.id,
+        trial.benchmarkRunId,
+        trial.suiteSlug,
+        trial.configName,
+        trial.taskSlug,
+        trial.runId ?? null,
+        trial.status,
+        trial.score,
+        trial.passed,
+        trial.rationale,
+        trial.durationMs,
+        trial.usage ? JSON.stringify(trial.usage) : null,
+        trial.createdAt,
+      ],
+    );
+  }
+
+  async listBenchmarkTrials(benchmarkRunId: string): Promise<BenchmarkTrialRecord[]> {
+    const res = await this.pg.query(
+      `SELECT * FROM benchmark_trials WHERE benchmark_run_id = $1 ORDER BY created_at ASC`,
+      [benchmarkRunId],
+    );
+    return res.rows.map((row) => ({
+      id: String(row.id),
+      benchmarkRunId: String(row.benchmark_run_id),
+      suiteSlug: String(row.suite_slug),
+      configName: String(row.config_name),
+      taskSlug: String(row.task_slug),
+      ...(row.run_id ? { runId: String(row.run_id) } : {}),
+      status: String(row.status) as "succeeded" | "failed",
+      score: Number(row.score),
+      passed: Boolean(row.passed),
+      rationale: String(row.rationale),
+      durationMs: Number(row.duration_ms),
+      ...(row.usage ? { usage: parseJson<UsageMetrics>(row.usage) } : {}),
       createdAt: asIso(row.created_at),
     }));
   }

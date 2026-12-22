@@ -138,9 +138,7 @@ export const scores = sqliteTable(
   "scores",
   {
     id: text("id").primaryKey(),
-    taskId: text("task_id")
-      .notNull()
-      .references(() => tasks.id),
+    taskId: text("task_id").references(() => tasks.id),
     runId: text("run_id"),
     stageName: text("stage_name"),
     scorerName: text("scorer_name").notNull(),
@@ -151,7 +149,57 @@ export const scores = sqliteTable(
     modelUsed: text("model_used"),
     createdAt: text("created_at").notNull(),
   },
-  (t) => [index("idx_scores_task").on(t.taskId)],
+  (t) => [index("idx_scores_task").on(t.taskId), index("idx_scores_run").on(t.runId)],
+);
+
+export const runMailbox = sqliteTable(
+  "run_mailbox",
+  {
+    id: text("id").primaryKey(),
+    fromRunId: text("from_run_id").notNull(),
+    toRunId: text("to_run_id").notNull(),
+    kind: text("kind").notNull(),
+    body: text("body").notNull(),
+    readAt: text("read_at"),
+    createdAt: text("created_at").notNull(),
+  },
+  (t) => [index("idx_run_mailbox_to").on(t.toRunId), index("idx_run_mailbox_from").on(t.fromRunId)],
+);
+
+export const benchmarkRuns = sqliteTable(
+  "benchmark_runs",
+  {
+    id: text("id").primaryKey(),
+    suiteSlug: text("suite_slug").notNull(),
+    suiteName: text("suite_name").notNull(),
+    factoryName: text("factory_name").notNull(),
+    status: text("status").notNull(),
+    createdAt: text("created_at").notNull(),
+    finishedAt: text("finished_at"),
+  },
+  (t) => [index("idx_benchmark_runs_suite").on(t.suiteSlug, t.createdAt)],
+);
+
+export const benchmarkTrials = sqliteTable(
+  "benchmark_trials",
+  {
+    id: text("id").primaryKey(),
+    benchmarkRunId: text("benchmark_run_id")
+      .notNull()
+      .references(() => benchmarkRuns.id),
+    suiteSlug: text("suite_slug").notNull(),
+    configName: text("config_name").notNull(),
+    taskSlug: text("task_slug").notNull(),
+    runId: text("run_id"),
+    status: text("status").notNull(),
+    score: real("score").notNull(),
+    passed: integer("passed").notNull(),
+    rationale: text("rationale").notNull(),
+    durationMs: integer("duration_ms").notNull(),
+    usageJson: text("usage_json"),
+    createdAt: text("created_at").notNull(),
+  },
+  (t) => [index("idx_benchmark_trials_run").on(t.benchmarkRunId)],
 );
 
 export const webhookDeliveries = sqliteTable(

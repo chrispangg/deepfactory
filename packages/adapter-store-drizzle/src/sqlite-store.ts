@@ -2,15 +2,20 @@ import { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { and, asc, desc, eq, gt, inArray, isNull, max } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNull, max, or } from "drizzle-orm";
 import { drizzle, type BunSQLiteDatabase } from "drizzle-orm/bun-sqlite";
 import type {
+  BenchmarkRunRecord,
+  BenchmarkRunStatus,
+  BenchmarkTrialRecord,
   EventRecord,
   FactorySnapshotRecord,
   GateRecord,
   NormalizedEvent,
   RunGitOutcome,
   RunListFilter,
+  RunMailboxKind,
+  RunMailboxMessage,
   RunMessageRecord,
   RunRecord,
   RunRepoSpec,
@@ -139,7 +144,7 @@ CREATE INDEX IF NOT EXISTS idx_events_run_seq ON events (run_id, seq);
 
 CREATE TABLE IF NOT EXISTS scores (
   id TEXT PRIMARY KEY,
-  task_id TEXT NOT NULL REFERENCES tasks(id),
+  task_id TEXT REFERENCES tasks(id),
   run_id TEXT,
   stage_name TEXT,
   scorer_name TEXT NOT NULL,
@@ -151,6 +156,47 @@ CREATE TABLE IF NOT EXISTS scores (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_scores_task ON scores (task_id);
+CREATE INDEX IF NOT EXISTS idx_scores_run ON scores (run_id);
+
+CREATE TABLE IF NOT EXISTS run_mailbox (
+  id TEXT PRIMARY KEY,
+  from_run_id TEXT NOT NULL,
+  to_run_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  body TEXT NOT NULL,
+  read_at TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_run_mailbox_to ON run_mailbox (to_run_id);
+CREATE INDEX IF NOT EXISTS idx_run_mailbox_from ON run_mailbox (from_run_id);
+
+CREATE TABLE IF NOT EXISTS benchmark_runs (
+  id TEXT PRIMARY KEY,
+  suite_slug TEXT NOT NULL,
+  suite_name TEXT NOT NULL,
+  factory_name TEXT NOT NULL,
+  status TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  finished_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_benchmark_runs_suite ON benchmark_runs (suite_slug, created_at);
+
+CREATE TABLE IF NOT EXISTS benchmark_trials (
+  id TEXT PRIMARY KEY,
+  benchmark_run_id TEXT NOT NULL REFERENCES benchmark_runs(id),
+  suite_slug TEXT NOT NULL,
+  config_name TEXT NOT NULL,
+  task_slug TEXT NOT NULL,
+  run_id TEXT,
+  status TEXT NOT NULL,
+  score REAL NOT NULL,
+  passed INTEGER NOT NULL,
+  rationale TEXT NOT NULL,
+  duration_ms INTEGER NOT NULL,
+  usage_json TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_benchmark_trials_run ON benchmark_trials (benchmark_run_id);
 
 CREATE TABLE IF NOT EXISTS webhook_deliveries (
   webhook_name TEXT NOT NULL,
@@ -793,7 +839,7 @@ export class SqliteStateStore implements StateStore {
       .insert(schema.scores)
       .values({
         id: score.id,
-        taskId: score.taskId,
+        taskId: score.taskId ?? null,
         runId: score.runId ?? null,
         stageName: score.stageName ?? null,
         scorerName: score.scorerName,
@@ -817,7 +863,7 @@ export class SqliteStateStore implements StateStore {
 
     return rows.map((row) => ({
       id: row.id,
-      taskId: row.taskId,
+      ...(row.taskId ? { taskId: row.taskId } : {}),
       ...(row.runId ? { runId: row.runId } : {}),
       ...(row.stageName ? { stageName: row.stageName } : {}),
       scorerName: row.scorerName,
@@ -826,6 +872,182 @@ export class SqliteStateStore implements StateStore {
       passed: row.passed === 1,
       rationale: row.rationale,
       ...(row.modelUsed ? { modelUsed: row.modelUsed } : {}),
+      createdAt: row.createdAt,
+    }));
+  }
+
+  async listScoresForRun(runId: string): Promise<ScoreRecord[]> {
+    const rows = this.db
+      .select()
+      .from(schema.scores)
+      .where(eq(schema.scores.runId, runId))
+      .orderBy(asc(schema.scores.createdAt))
+      .all();
+
+    return rows.map((row) => ({
+      id: row.id,
+      ...(row.taskId ? { taskId: row.taskId } : {}),
+      ...(row.runId ? { runId: row.runId } : {}),
+      ...(row.stageName ? { stageName: row.stageName } : {}),
+      scorerName: row.scorerName,
+      label: row.label,
+      score: row.score,
+      passed: row.passed === 1,
+      rationale: row.rationale,
+      ...(row.modelUsed ? { modelUsed: row.modelUsed } : {}),
+      createdAt: row.createdAt,
+    }));
+  }
+
+  async postMailboxMessage(msg: Omit<RunMailboxMessage, "id">): Promise<RunMailboxMessage> {
+    const id = `mbx-${randomUUID().slice(0, 8)}`;
+    this.db
+      .insert(schema.runMailbox)
+      .values({
+        id,
+        fromRunId: msg.fromRunId,
+        toRunId: msg.toRunId,
+        kind: msg.kind,
+        body: msg.body,
+        readAt: msg.readAt ?? null,
+        createdAt: msg.createdAt,
+      })
+      .run();
+    return { id, ...msg };
+  }
+
+  async listMailboxMessages(runId: string): Promise<RunMailboxMessage[]> {
+    const rows = this.db
+      .select()
+      .from(schema.runMailbox)
+      .where(or(eq(schema.runMailbox.toRunId, runId), eq(schema.runMailbox.fromRunId, runId)))
+      .orderBy(asc(schema.runMailbox.createdAt))
+      .all();
+
+    return rows.map((row) => ({
+      id: row.id,
+      fromRunId: row.fromRunId,
+      toRunId: row.toRunId,
+      kind: row.kind as RunMailboxKind,
+      body: row.body,
+      ...(row.readAt ? { readAt: row.readAt } : {}),
+      createdAt: row.createdAt,
+    }));
+  }
+
+  async markMailboxRead(id: string, readAt: string): Promise<void> {
+    this.db
+      .update(schema.runMailbox)
+      .set({ readAt })
+      .where(eq(schema.runMailbox.id, id))
+      .run();
+  }
+
+  async createBenchmarkRun(run: BenchmarkRunRecord): Promise<void> {
+    this.db
+      .insert(schema.benchmarkRuns)
+      .values({
+        id: run.id,
+        suiteSlug: run.suiteSlug,
+        suiteName: run.suiteName,
+        factoryName: run.factoryName,
+        status: run.status,
+        createdAt: run.createdAt,
+        finishedAt: run.finishedAt ?? null,
+      })
+      .run();
+  }
+
+  async updateBenchmarkRun(id: string, patch: Partial<BenchmarkRunRecord>): Promise<void> {
+    const values: Partial<typeof schema.benchmarkRuns.$inferInsert> = {};
+    if (patch.status !== undefined) values.status = patch.status;
+    if (patch.finishedAt !== undefined) values.finishedAt = patch.finishedAt;
+    if (Object.keys(values).length === 0) return;
+    this.db
+      .update(schema.benchmarkRuns)
+      .set(values)
+      .where(eq(schema.benchmarkRuns.id, id))
+      .run();
+  }
+
+  async getBenchmarkRun(id: string): Promise<BenchmarkRunRecord | null> {
+    const row = this.db
+      .select()
+      .from(schema.benchmarkRuns)
+      .where(eq(schema.benchmarkRuns.id, id))
+      .get();
+    if (!row) return null;
+    return {
+      id: row.id,
+      suiteSlug: row.suiteSlug,
+      suiteName: row.suiteName,
+      factoryName: row.factoryName,
+      status: row.status as BenchmarkRunStatus,
+      createdAt: row.createdAt,
+      ...(row.finishedAt ? { finishedAt: row.finishedAt } : {}),
+    };
+  }
+
+  async listBenchmarkRuns(limit = 50): Promise<BenchmarkRunRecord[]> {
+    const rows = this.db
+      .select()
+      .from(schema.benchmarkRuns)
+      .orderBy(desc(schema.benchmarkRuns.createdAt))
+      .limit(limit)
+      .all();
+    return rows.map((row) => ({
+      id: row.id,
+      suiteSlug: row.suiteSlug,
+      suiteName: row.suiteName,
+      factoryName: row.factoryName,
+      status: row.status as BenchmarkRunStatus,
+      createdAt: row.createdAt,
+      ...(row.finishedAt ? { finishedAt: row.finishedAt } : {}),
+    }));
+  }
+
+  async saveBenchmarkTrial(trial: BenchmarkTrialRecord): Promise<void> {
+    this.db
+      .insert(schema.benchmarkTrials)
+      .values({
+        id: trial.id,
+        benchmarkRunId: trial.benchmarkRunId,
+        suiteSlug: trial.suiteSlug,
+        configName: trial.configName,
+        taskSlug: trial.taskSlug,
+        runId: trial.runId ?? null,
+        status: trial.status,
+        score: trial.score,
+        passed: trial.passed ? 1 : 0,
+        rationale: trial.rationale,
+        durationMs: trial.durationMs,
+        usageJson: trial.usage ? JSON.stringify(trial.usage) : null,
+        createdAt: trial.createdAt,
+      })
+      .run();
+  }
+
+  async listBenchmarkTrials(benchmarkRunId: string): Promise<BenchmarkTrialRecord[]> {
+    const rows = this.db
+      .select()
+      .from(schema.benchmarkTrials)
+      .where(eq(schema.benchmarkTrials.benchmarkRunId, benchmarkRunId))
+      .orderBy(asc(schema.benchmarkTrials.createdAt))
+      .all();
+
+    return rows.map((row) => ({
+      id: row.id,
+      benchmarkRunId: row.benchmarkRunId,
+      suiteSlug: row.suiteSlug,
+      configName: row.configName,
+      taskSlug: row.taskSlug,
+      ...(row.runId ? { runId: row.runId } : {}),
+      status: row.status as "succeeded" | "failed",
+      score: row.score,
+      passed: row.passed === 1,
+      rationale: row.rationale,
+      durationMs: row.durationMs,
+      ...(row.usageJson ? { usage: JSON.parse(row.usageJson) as UsageMetrics } : {}),
       createdAt: row.createdAt,
     }));
   }
