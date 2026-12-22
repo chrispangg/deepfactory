@@ -77,6 +77,10 @@ export interface RuntimeProfileConfig {
   server?: {
     host?: string;
     port?: number;
+    /** Base URL reachable from inside sandboxes for the Multi-Agent MCP bridge (e.g. http://host.docker.internal:4310). */
+    internalUrl?: string;
+    /** Shared HMAC secret for signing run-scoped MCP tokens across replicas. */
+    mcpTokenSecret?: string;
   };
 }
 

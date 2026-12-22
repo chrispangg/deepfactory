@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { extname, join, resolve } from "node:path";
 import type {
@@ -18,6 +19,7 @@ import { AutomationDispatcher } from "./automation-dispatcher.ts";
 import { summarizeBenchmarkTrials, type BenchmarkEngine } from "./benchmark-engine.ts";
 import type { CloudAgentRunEngine, RunWorkerPool } from "./cloud-agent-runner.ts";
 import { CronScheduler } from "./cron.ts";
+import { MULTI_AGENT_MCP_PATH, MultiAgentMcpServer } from "./multi-agent-mcp.ts";
 import type { BlueprintOrchestrator } from "./orchestrator.ts";
 import { ScorerEngine } from "./scorer-engine.ts";
 import { verifyAndNormalizeGitHubWebhook, verifyCustomWebhook } from "./webhook-ingress.ts";
@@ -222,6 +224,10 @@ export interface ControlPlaneDeps {
   workerPool?: RunWorkerPool;
   /** Whether startControlPlaneServer starts workerPool when provided. Defaults to true. */
   enableWorker?: boolean;
+  /** Shared HMAC secret for /api/v1/mcp/multi-agent run-scoped bearer tokens. */
+  mcpTokenSecret?: string;
+  /** Control plane base URL reachable from inside sandboxes for /api/v1/mcp/multi-agent. */
+  mcpControlPlaneUrl?: string;
   secretProvider?: SecretProvider;
   eventBus?: ControlPlaneEventBus;
   /** Optional built web UI directory (e.g. apps/web/dist) for single-binary `specfoundry serve`. */
@@ -337,9 +343,34 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
     return { method: req.method, path: pathname, headers, rawBody };
   };
 
+  const mcpTokenSecret =
+    deps.mcpTokenSecret ??
+    deps.runEngine?.getMultiAgentMcpConfig()?.tokenSecret ??
+    process.env.SPECFOUNDRY_MCP_SECRET ??
+    randomBytes(32).toString("hex");
+
+  const multiAgentMcp = deps.runEngine
+    ? new MultiAgentMcpServer({
+        stateStore: deps.stateStore,
+        runEngine: deps.runEngine,
+        tokenSecret: mcpTokenSecret,
+      })
+    : null;
+
   return async (req: Request): Promise<Response> => {
     const url = new URL(req.url);
     const { pathname } = url;
+
+    // === In-Sandbox Multi-Agent MCP Bridge (authenticated via HMAC run-scoped Bearer token) ===
+    if (pathname === MULTI_AGENT_MCP_PATH) {
+      if (!multiAgentMcp) {
+        return jsonResponse(
+          { error: "CloudAgentRunEngine is not configured for Multi-Agent MCP." },
+          501,
+        );
+      }
+      return multiAgentMcp.handleHttpRequest(req);
+    }
 
     // === External Webhook Ingress (authenticated via HMAC signature / secret token) ===
     if (pathname === "/webhooks/github" && req.method === "POST") {
@@ -544,7 +575,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
     }
 
     if (pathname === "/api/tasks" && req.method === "POST") {
-      let body: { prompt?: string; startStage?: string; triggerSource?: string };
+      let body: { prompt?: string; startStage?: string; triggerSource?: string; repo?: RunRepoSpec };
       try {
         body = (await req.json()) as typeof body;
       } catch {
@@ -561,6 +592,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           prompt,
           triggerSource: body.triggerSource ?? "web",
           ...(body.startStage ? { startStage: body.startStage } : {}),
+          ...(body.repo ? { repo: body.repo } : {}),
         });
         eventBus.publish({ type: "task_updated", taskId: task.id, payload: task });
 
@@ -1254,7 +1286,12 @@ export function startControlPlaneServer(options: StartServerOptions) {
   const host = options.host ?? "127.0.0.1";
   const port = options.port ?? 4310;
   const eventBus = options.eventBus ?? new ControlPlaneEventBus();
-  const handler = createControlPlaneHandler({ ...options, eventBus });
+  const mcpTokenSecret =
+    options.mcpTokenSecret ??
+    options.runEngine?.getMultiAgentMcpConfig()?.tokenSecret ??
+    process.env.SPECFOUNDRY_MCP_SECRET ??
+    randomBytes(32).toString("hex");
+  const handler = createControlPlaneHandler({ ...options, eventBus, mcpTokenSecret });
 
   let cronScheduler: CronScheduler | null = null;
   if (options.enableCron !== false) {
@@ -1282,17 +1319,32 @@ export function startControlPlaneServer(options: StartServerOptions) {
     cronScheduler.start();
   }
 
-  const workerPool = options.workerPool;
-  if (workerPool && options.enableWorker !== false) {
-    workerPool.start();
-  }
-
   const server = Bun.serve({
     hostname: host,
     port,
     idleTimeout: 120,
     fetch: handler,
   });
+
+  // Automatically wire the bound Control Plane URL + HMAC secret into CloudAgentRunEngine
+  // so every sandboxed run receives the specfoundry-agents MCP bridge out of the box
+  if (options.runEngine && !options.runEngine.getMultiAgentMcpConfig()) {
+    const loopbackHost = server.hostname === "0.0.0.0" ? "127.0.0.1" : server.hostname;
+    const controlPlaneUrl =
+      options.mcpControlPlaneUrl ??
+      process.env.SPECFOUNDRY_INTERNAL_URL ??
+      `http://${loopbackHost}:${server.port}`;
+    options.runEngine.setMultiAgentMcpConfig({
+      controlPlaneUrl,
+      tokenSecret: mcpTokenSecret,
+      enabled: true,
+    });
+  }
+
+  const workerPool = options.workerPool;
+  if (workerPool && options.enableWorker !== false) {
+    workerPool.start();
+  }
 
   const origStop = server.stop.bind(server);
   server.stop = (closeActiveConnections?: boolean) => {

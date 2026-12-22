@@ -37,9 +37,22 @@ export {
   RunWorkerPool,
   type CloudAgentRunEngineOptions,
   type CreateCloudRunRequest,
+  type MultiAgentMcpConfig,
   type RunDiffPayload,
   type RunWorkerPoolOptions,
 } from "./cloud-agent-runner.ts";
+export {
+  buildMultiAgentSystemPromptHint,
+  createRunScopedToken,
+  MULTI_AGENT_MCP_PATH,
+  MULTI_AGENT_MCP_SERVER_NAME,
+  MULTI_AGENT_MCP_TOOLS,
+  MultiAgentMcpServer,
+  verifyRunScopedToken,
+  type MultiAgentMcpServerOptions,
+  type MultiAgentMcpToolDef,
+  type RunScopedTokenPayload,
+} from "./multi-agent-mcp.ts";
 export {
   GitHubCodeForgeAdapter,
   type ForgeFetchLike,

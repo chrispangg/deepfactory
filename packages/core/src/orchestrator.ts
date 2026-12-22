@@ -1,28 +1,26 @@
 import { randomUUID } from "node:crypto";
 import type {
   ArtifactStore,
+  CodeForgeAdapter,
   GateNotifier,
   GateRecord,
   HarnessAdapter,
   NormalizedEvent,
-  RunRecord,
+  RunRepoSpec,
   SandboxProvider,
   ScopeFrame,
   ScoreRecord,
   SecretProvider,
   StateStore,
   TaskRecord,
-  UsageMetrics,
 } from "@specfoundry/protocol";
-import {
-  computeRunnerHash,
-  type CompiledFactory,
-  type ResolvedBlueprint,
-  type ResolvedBlueprintStage,
-  type ResolvedRunner,
-  type ResolvedWorker,
+import type {
+  CompiledFactory,
+  ResolvedBlueprint,
+  ResolvedBlueprintStage,
+  ResolvedWorker,
 } from "@specfoundry/spec";
-import { restoreRunCheckpoint, saveRunCheckpoint } from "./checkpoint.ts";
+import { CloudAgentRunEngine } from "./cloud-agent-runner.ts";
 import { DeterministicBlueprintEvaluator, type BlueprintEvaluator } from "./evaluator.ts";
 import { ScorerEngine } from "./scorer-engine.ts";
 
@@ -32,6 +30,9 @@ export interface OrchestratorOptions {
   sandboxProvider: SandboxProvider;
   secretProvider: SecretProvider;
   harnesses: Record<string, HarnessAdapter>;
+  codeForges?: Record<string, CodeForgeAdapter>;
+  /** Optional shared CloudAgentRunEngine to execute Blueprint stages on the unified primitive. */
+  runEngine?: CloudAgentRunEngine;
   /** Optional default harness override (e.g. "mock" for local dry-runs). */
   forceHarnessType?: string;
   evaluator?: BlueprintEvaluator;
@@ -48,6 +49,8 @@ export interface StartTaskRequest {
   triggerPayload?: Record<string, unknown>;
   startStage?: string;
   gitSha?: string;
+  /** Optional repository context hydrated across every Blueprint stage run. */
+  repo?: RunRepoSpec;
 }
 
 export interface RunTaskOutcome {
@@ -70,31 +73,15 @@ function resolveStageAtScope(
   return stagesMap[stageName] ?? null;
 }
 
-function resolveRunnerForWorker(factory: CompiledFactory, worker: ResolvedWorker): ResolvedRunner {
-  if (worker.runner && factory.runners[worker.runner]) {
-    return factory.runners[worker.runner]!;
-  }
-  return {
-    name: "default",
-    os: "linux",
-    linux: { dockerImage: "node:22-bookworm" },
-    capabilities: { computerUse: false },
-    setupCommands: [],
-    runnerHash: computeRunnerHash({
-      os: "linux",
-      dockerImage: "node:22-bookworm",
-      setupCommands: [],
-    }),
-  };
+function extractTaskRepoSpec(task: TaskRecord): RunRepoSpec | undefined {
+  const raw = task.triggerPayload?._repo;
+  if (!raw || typeof raw !== "object") return undefined;
+  return raw as RunRepoSpec;
 }
 
 export class BlueprintOrchestrator {
   private readonly stateStore: StateStore;
-  private readonly artifactStore: ArtifactStore;
-  private readonly sandboxProvider: SandboxProvider;
-  private readonly secretProvider: SecretProvider;
-  private readonly harnesses: Record<string, HarnessAdapter>;
-  private readonly forceHarnessType?: string;
+  private readonly runEngine: CloudAgentRunEngine;
   private readonly evaluator: BlueprintEvaluator;
   private readonly scorerEngine: ScorerEngine;
   private readonly notifiers: GateNotifier[];
@@ -103,16 +90,30 @@ export class BlueprintOrchestrator {
 
   constructor(options: OrchestratorOptions) {
     this.stateStore = options.stateStore;
-    this.artifactStore = options.artifactStore;
-    this.sandboxProvider = options.sandboxProvider;
-    this.secretProvider = options.secretProvider;
-    this.harnesses = options.harnesses;
-    this.forceHarnessType = options.forceHarnessType;
     this.evaluator = options.evaluator ?? new DeterministicBlueprintEvaluator();
     this.scorerEngine = options.scorerEngine ?? new ScorerEngine({ stateStore: options.stateStore });
     this.notifiers = options.notifiers ?? [];
     this.onEvent = options.onEvent;
     this.maxSteps = options.maxSteps ?? 32;
+    this.runEngine =
+      options.runEngine ??
+      new CloudAgentRunEngine({
+        stateStore: options.stateStore,
+        artifactStore: options.artifactStore,
+        sandboxProvider: options.sandboxProvider,
+        secretProvider: options.secretProvider,
+        harnesses: options.harnesses,
+        codeForges: options.codeForges,
+        forceHarnessType: options.forceHarnessType,
+        onRunEvent: (runId, event, meta) => {
+          if (meta.taskId) {
+            this.onEvent?.(meta.taskId, event, {
+              runId,
+              ...(meta.stageName ? { stageName: meta.stageName } : {}),
+            });
+          }
+        },
+      });
   }
 
   async startTask(factory: CompiledFactory, req: StartTaskRequest): Promise<TaskRecord> {
@@ -157,11 +158,27 @@ export class BlueprintOrchestrator {
       });
     }
 
+    const taskId = `task-${randomUUID().slice(0, 8)}`;
+    const triggerPayload =
+      req.repo || req.triggerPayload
+        ? {
+            ...(req.triggerPayload ?? {}),
+            ...(req.repo
+              ? {
+                  _repo: {
+                    ...req.repo,
+                    workingBranch: req.repo.workingBranch ?? `specfoundry/${taskId}`,
+                  },
+                }
+              : {}),
+          }
+        : undefined;
+
     const task: TaskRecord = {
-      id: `task-${randomUUID().slice(0, 8)}`,
+      id: taskId,
       snapshotId,
       triggerSource: req.triggerSource ?? "cli",
-      ...(req.triggerPayload ? { triggerPayload: req.triggerPayload } : {}),
+      ...(triggerPayload ? { triggerPayload } : {}),
       prompt: req.prompt,
       status: "queued",
       scopeStack,
@@ -258,6 +275,7 @@ export class BlueprintOrchestrator {
         scopePath: [],
         stageName: undefined,
         prompt: task.prompt,
+        repo: extractTaskRepoSpec(task),
       });
 
       const finalStatus = runResult.succeeded ? "completed" : "failed";
@@ -279,6 +297,7 @@ export class BlueprintOrchestrator {
     const allGates = await this.stateStore.listGatesForTask(taskId);
     const allRuns = await this.stateStore.listRunsForTask(taskId);
     const lastRun = allRuns[allRuns.length - 1];
+    let latestWorkspaceSnapshotKey = lastRun?.workspaceSnapshotKey;
     if (lastRun?.outputs && typeof lastRun.outputs.summary === "string") {
       lastStageOutputs = lastRun.outputs.summary;
     }
@@ -381,7 +400,23 @@ export class BlueprintOrchestrator {
 
       const sameWorkerAsFrame = top.scopeWorker === worker.name || top.activeSessionId !== undefined;
       const resumeSessionId = sameWorkerAsFrame ? top.activeSessionId : undefined;
-      const restoreCheckpointKey = sameWorkerAsFrame ? top.activeCheckpointKey : undefined;
+      const taskRepo = extractTaskRepoSpec(task);
+      // Carry git workspace snapshots across all stages of a repo-backed task;
+      // otherwise restore session checkpoint only on same-worker continuation
+      const restoreCheckpointKey = taskRepo
+        ? (latestWorkspaceSnapshotKey ?? top.activeCheckpointKey)
+        : sameWorkerAsFrame
+          ? top.activeCheckpointKey
+          : undefined;
+
+      const isTerminalLeafStage =
+        stage.gates.length === 0 && stage.to.every((e) => e.stage === "end");
+      const stageRepo: RunRepoSpec | undefined = taskRepo
+        ? {
+            ...taskRepo,
+            autoCreatePr: isTerminalLeafStage ? Boolean(taskRepo.autoCreatePr) : false,
+          }
+        : undefined;
 
       const stagePrompt = [
         `Task: ${task.prompt}`,
@@ -402,10 +437,13 @@ export class BlueprintOrchestrator {
         prompt: stagePrompt,
         resumeSessionId,
         restoreCheckpointKey,
-        preserveCheckpoint: stage.gates.length > 0 || stage.to.some((e) => e.stage !== "end"),
+        repo: stageRepo,
       });
 
       lastStageOutputs = runResult.summary;
+      if (runResult.checkpointKey) {
+        latestWorkspaceSnapshotKey = runResult.checkpointKey;
+      }
 
       if (!runResult.succeeded) {
         await this.stateStore.updateTask(taskId, { status: "failed", scopeStack });
@@ -568,7 +606,7 @@ export class BlueprintOrchestrator {
     prompt: string;
     resumeSessionId?: string;
     restoreCheckpointKey?: string;
-    preserveCheckpoint?: boolean;
+    repo?: RunRepoSpec;
   }): Promise<{
     runId: string;
     succeeded: boolean;
@@ -577,161 +615,37 @@ export class BlueprintOrchestrator {
     checkpointKey?: string;
   }> {
     const { factory, task, worker, scopePath, stageName, prompt } = params;
-    const harnessType =
-      this.forceHarnessType ??
-      (worker.execution.kind === "harness" ? worker.execution.harness.type : "claude-code");
-    const harness = this.harnesses[harnessType];
-    if (!harness) {
-      throw new Error(
-        `No HarnessAdapter registered for '${harnessType}'. Registered: ${Object.keys(this.harnesses).join(", ")}`,
-      );
-    }
-
-    const runner = resolveRunnerForWorker(factory, worker);
-    const target = await this.sandboxProvider.resolveRunner(runner);
-
-    const secretNames = new Set<string>(worker.secrets);
-    if (
-      worker.execution.kind === "harness" &&
-      worker.execution.harness.auth?.source === "secret" &&
-      worker.execution.harness.auth.secretName
-    ) {
-      secretNames.add(worker.execution.harness.auth.secretName);
-    }
-
-    const resolvedSecrets =
-      secretNames.size > 0 && harness.type !== "mock"
-        ? await this.secretProvider.resolve([...secretNames], {
-            factoryName: factory.name,
-            workerName: worker.name,
-            purpose: "worker",
-          })
-        : {};
-
-    const runId = `run-${randomUUID().slice(0, 8)}`;
-    const startedAt = new Date().toISOString();
-    const runRecord: RunRecord = {
-      id: runId,
-      taskId: task.id,
-      scopePath,
-      ...(stageName ? { stageName } : {}),
-      workerName: worker.name,
-      harnessType: harness.type,
-      ...(params.resumeSessionId ? { harnessSessionId: params.resumeSessionId } : {}),
-      sandboxTarget: target.targetRef,
-      status: "running",
-      inputs: { prompt, resumed: Boolean(params.resumeSessionId) },
-      startedAt,
-    };
-    await this.stateStore.createRun(runRecord);
-
-    const handle = await this.sandboxProvider.allocate({
-      taskId: task.id,
-      runId,
-      target,
-      env: resolvedSecrets,
-      networkPolicy: worker.networkPolicy,
-    });
-
-    let sessionId = params.resumeSessionId;
-    let summary = "";
-    let usage: UsageMetrics | undefined;
-    let exitCode = 0;
-    let checkpointKey: string | undefined;
-
-    try {
-      const stagedFiles = harness.buildStagedFiles({
-        systemPrompt: worker.prompt,
-        skills: worker.skills,
-        mcpServers: worker.mcpServers,
-      });
-      await this.sandboxProvider.putFiles(handle, stagedFiles);
-
-      if (params.restoreCheckpointKey) {
-        await restoreRunCheckpoint(
-          this.artifactStore,
-          this.sandboxProvider,
-          handle,
-          params.restoreCheckpointKey,
-        );
-      }
-
-      const model =
-        worker.execution.kind === "model" ? worker.execution.model : worker.execution.harness.model;
-      const reasoningLevel =
-        worker.execution.kind === "harness" ? worker.execution.harness.reasoningLevel : undefined;
-
-      const cmdSpec = harness.buildCommand({
+    const { run } = await this.runEngine.enqueueRun(
+      {
         prompt,
-        model,
-        reasoningLevel,
-        resumeSessionId: params.resumeSessionId,
-        authEnv: resolvedSecrets,
-      });
+        title: stageName ? `[${stageName}] ${task.prompt.slice(0, 56)}` : task.prompt.slice(0, 72),
+        worker: worker.name,
+        taskId: task.id,
+        ...(stageName ? { stageName } : {}),
+        scopePath,
+        triggerSource: task.triggerSource || "blueprint",
+        ...(params.resumeSessionId ? { resumeSessionId: params.resumeSessionId } : {}),
+        ...(params.restoreCheckpointKey ? { restoreSnapshotKey: params.restoreCheckpointKey } : {}),
+        ...(params.repo ? { repo: params.repo } : {}),
+        factory,
+      },
+      {
+        deferWake: true,
+        claimImmediately: { leaseOwner: `blueprint:${task.id}` },
+      },
+    );
 
-      let lineBuf = "";
-      for await (const chunk of this.sandboxProvider.execStream(handle, {
-        cmd: cmdSpec.cmd,
-        env: cmdSpec.env,
-      })) {
-        if (chunk.stream === "stdout") {
-          lineBuf += chunk.data;
-          const lines = lineBuf.split("\n");
-          lineBuf = lines.pop() ?? "";
-          for (const line of lines) {
-            const event = harness.parseOutputLine(line);
-            if (!event) continue;
-            await this.emitEvent(task.id, event, { runId, stageName });
-            if (event.kind === "session_init") sessionId = event.sessionId;
-            if (event.kind === "assistant_text") summary = event.text;
-            if (event.kind === "run_completed" && event.summary) summary = event.summary;
-            if (event.kind === "usage") usage = event.usage;
-          }
-        } else if (chunk.stream === "exit") {
-          exitCode = chunk.code;
-        }
-      }
-
-      if (lineBuf.trim()) {
-        const event = harness.parseOutputLine(lineBuf);
-        if (event) {
-          await this.emitEvent(task.id, event, { runId, stageName });
-          if (event.kind === "session_init") sessionId = event.sessionId;
-          if (event.kind === "assistant_text") summary = event.text;
-          if (event.kind === "run_completed" && event.summary) summary = event.summary;
-          if (event.kind === "usage") usage = event.usage;
-        }
-      }
-
-      if (exitCode === 0 && params.preserveCheckpoint) {
-        checkpointKey = await saveRunCheckpoint(
-          this.artifactStore,
-          this.sandboxProvider,
-          handle,
-          harness.sessionStatePaths,
-          {
-            taskId: task.id,
-            runId,
-            workerName: worker.name,
-            stageName,
-            sessionId,
-          },
-        );
-      }
-    } finally {
-      await this.sandboxProvider.release(handle);
-    }
-
-    const succeeded = exitCode === 0;
-    await this.stateStore.updateRun(runId, {
-      ...(sessionId ? { harnessSessionId: sessionId } : {}),
-      status: succeeded ? "succeeded" : "failed",
-      outputs: { summary },
-      ...(usage ? { usage } : {}),
-      finishedAt: new Date().toISOString(),
+    const finalRun = await this.runEngine.executeRun(run.id, `blueprint:${task.id}`, {
+      factoryOverride: factory,
     });
 
-    return { runId, succeeded, summary, sessionId, checkpointKey };
+    return {
+      runId: finalRun.id,
+      succeeded: finalRun.status === "succeeded",
+      summary: typeof finalRun.outputs?.summary === "string" ? finalRun.outputs.summary : "",
+      sessionId: finalRun.harnessSessionId,
+      checkpointKey: finalRun.workspaceSnapshotKey,
+    };
   }
 
   private async emitEvent(

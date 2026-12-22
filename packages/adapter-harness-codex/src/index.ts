@@ -54,6 +54,13 @@ export class CodexHarnessAdapter implements HarnessAdapter {
       tomlLines.push("", `[mcp_servers.${tomlString(name)}]`);
       if (entry.url) {
         tomlLines.push(`url = ${tomlString(entry.url)}`);
+        if (entry.headers && Object.keys(entry.headers).length > 0) {
+          const pairs = Object.keys(entry.headers)
+            .sort()
+            .map((k) => `${tomlString(k)} = ${tomlString(entry.headers![k]!)}`)
+            .join(", ");
+          tomlLines.push(`http_headers = { ${pairs} }`);
+        }
       } else if (entry.command) {
         tomlLines.push(`command = ${tomlString(entry.command)}`);
         if (entry.args && entry.args.length > 0) {

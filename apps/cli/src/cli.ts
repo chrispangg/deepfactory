@@ -1757,21 +1757,6 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
     }
 
     const eventBus = new ControlPlaneEventBus();
-    const orchestrator = new BlueprintOrchestrator({
-      stateStore: rt.stateStore,
-      artifactStore: rt.artifactStore,
-      sandboxProvider: rt.sandboxProvider,
-      secretProvider: rt.secretProvider,
-      harnesses: rt.harnesses,
-      forceHarnessType: rt.forceHarnessType,
-      evaluator: rt.evaluator,
-      scorerEngine: rt.scorerEngine,
-      notifiers: rt.notifiers,
-      onEvent: (taskId, event, meta) => {
-        eventBus.publish({ type: "event", taskId, runId: meta.runId, payload: { event, ...meta } });
-      },
-    });
-
     const runEngine = new CloudAgentRunEngine({
       factory: compiled.factory,
       stateStore: rt.stateStore,
@@ -1785,9 +1770,10 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       onRunEvent: (runId, event, meta) => {
         eventBus.publish({
           type: "event",
+          ...(meta.taskId ? { taskId: meta.taskId } : {}),
           runId,
           seq: meta.seq,
-          payload: event,
+          payload: meta.taskId ? { event, runId, stageName: meta.stageName } : event,
         });
       },
       onRunUpdated: (run) => {
@@ -1795,6 +1781,23 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       },
       onMessageUpdated: (message) => {
         eventBus.publish({ type: "message_updated", runId: message.runId, payload: message });
+      },
+    });
+
+    const orchestrator = new BlueprintOrchestrator({
+      stateStore: rt.stateStore,
+      artifactStore: rt.artifactStore,
+      sandboxProvider: rt.sandboxProvider,
+      secretProvider: rt.secretProvider,
+      harnesses: rt.harnesses,
+      codeForges: rt.codeForges,
+      runEngine,
+      forceHarnessType: rt.forceHarnessType,
+      evaluator: rt.evaluator,
+      scorerEngine: rt.scorerEngine,
+      notifiers: rt.notifiers,
+      onEvent: (taskId, event, meta) => {
+        eventBus.publish({ type: "event", taskId, runId: meta.runId, payload: { event, ...meta } });
       },
     });
 
@@ -1824,6 +1827,8 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       benchmarkEngine,
       workerPool,
       enableWorker,
+      mcpTokenSecret: rt.profile.server?.mcpTokenSecret ?? process.env.SPECFOUNDRY_MCP_SECRET,
+      mcpControlPlaneUrl: rt.profile.server?.internalUrl ?? process.env.SPECFOUNDRY_INTERNAL_URL,
       secretProvider: rt.secretProvider,
       eventBus,
       staticDir,
@@ -1838,6 +1843,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
         `  URL:       http://${server.hostname}:${server.port}`,
         `  API:       http://${server.hostname}:${server.port}/api/health`,
         `  Runs API:  http://${server.hostname}:${server.port}/api/v1/runs`,
+        `  MCP URL:   http://${server.hostname}:${server.port}/api/v1/mcp/multi-agent`,
         `  State:     ${rt.stateSummary}`,
         `  Artifacts: ${rt.artifactStore.id} | Secrets: ${rt.secretProvider.id}`,
         `  Sandbox:   ${rt.sandboxProvider.id} | Harness: ${rt.forceHarnessType ?? "auto (per-worker spec)"}`,

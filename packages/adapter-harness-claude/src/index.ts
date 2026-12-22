@@ -51,7 +51,7 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
       const entry = ctx.mcpServers[name]!;
       if (entry.url) {
         mcpServers[name] = {
-          type: "sse",
+          type: entry.url.includes("/mcp/") ? "http" : "sse",
           url: entry.url,
           ...(entry.headers ? { headers: entry.headers } : {}),
         };

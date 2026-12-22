@@ -18,9 +18,17 @@ import type {
 import {
   computeRunnerHash,
   type CompiledFactory,
+  type McpServerEntry,
+  type NetworkPolicy,
   type ResolvedRunner,
   type ResolvedWorker,
 } from "@specfoundry/spec";
+import {
+  buildMultiAgentSystemPromptHint,
+  createRunScopedToken,
+  MULTI_AGENT_MCP_PATH,
+  MULTI_AGENT_MCP_SERVER_NAME,
+} from "./multi-agent-mcp.ts";
 import {
   captureWorkspaceSnapshot,
   hydrateWorkspaceRepo,
@@ -29,6 +37,15 @@ import {
   type HydrateRepoResult,
   type WorkspaceSnapshotBundle,
 } from "./workspace-snapshot.ts";
+
+export interface MultiAgentMcpConfig {
+  /** Base URL reachable from inside sandboxes (e.g. http://127.0.0.1:3000 or http://host.docker.internal:3000). */
+  controlPlaneUrl: string;
+  /** Shared HMAC secret used to sign run-scoped MCP bearer tokens. */
+  tokenSecret: string;
+  /** Enable automatic injection of specfoundry-agents MCP server into runs (default true). */
+  enabled?: boolean;
+}
 
 export interface CreateCloudRunRequest {
   prompt: string;
@@ -43,6 +60,14 @@ export interface CreateCloudRunRequest {
   externalRef?: string;
   parentRunId?: string;
   author?: string;
+  /** Optional Blueprint task ownership fields (set by BlueprintOrchestrator). */
+  taskId?: string;
+  stageName?: string;
+  scopePath?: string[];
+  resumeSessionId?: string;
+  restoreSnapshotKey?: string;
+  /** Optional factory snapshot override for Blueprint runs. */
+  factory?: CompiledFactory;
 }
 
 export interface RunDiffPayload {
@@ -69,7 +94,13 @@ export interface CloudAgentRunEngineOptions {
   forceHarnessType?: string;
   /** Lease duration in ms for worker heartbeats (default 60_000). */
   leaseTtlMs?: number;
-  onRunEvent?: (runId: string, event: NormalizedEvent, meta: { taskId?: string; seq?: number }) => void;
+  /** Optional in-sandbox Multi-Agent MCP bridge configuration. */
+  multiAgentMcp?: MultiAgentMcpConfig;
+  onRunEvent?: (
+    runId: string,
+    event: NormalizedEvent,
+    meta: { taskId?: string; stageName?: string; seq?: number },
+  ) => void;
   onRunUpdated?: (run: RunRecord) => void;
   onMessageUpdated?: (message: RunMessageRecord) => void;
 }
@@ -134,6 +165,7 @@ export class CloudAgentRunEngine {
   private readonly codeForges: Record<string, CodeForgeAdapter>;
   private readonly forceHarnessType?: string;
   private readonly leaseTtlMs: number;
+  private multiAgentMcp?: MultiAgentMcpConfig;
   private readonly onRunEvent?: CloudAgentRunEngineOptions["onRunEvent"];
   private readonly onRunUpdated?: CloudAgentRunEngineOptions["onRunUpdated"];
   private readonly onMessageUpdated?: CloudAgentRunEngineOptions["onMessageUpdated"];
@@ -150,9 +182,18 @@ export class CloudAgentRunEngine {
     this.codeForges = options.codeForges ?? {};
     this.forceHarnessType = options.forceHarnessType;
     this.leaseTtlMs = options.leaseTtlMs ?? 60_000;
+    this.multiAgentMcp = options.multiAgentMcp;
     this.onRunEvent = options.onRunEvent;
     this.onRunUpdated = options.onRunUpdated;
     this.onMessageUpdated = options.onMessageUpdated;
+  }
+
+  setMultiAgentMcpConfig(config: MultiAgentMcpConfig | undefined): void {
+    this.multiAgentMcp = config;
+  }
+
+  getMultiAgentMcpConfig(): MultiAgentMcpConfig | undefined {
+    return this.multiAgentMcp;
   }
 
   setWakeCallback(fn: () => void): void {
@@ -161,7 +202,7 @@ export class CloudAgentRunEngine {
 
   async enqueueRun(
     req: CreateCloudRunRequest,
-    opts?: { deferWake?: boolean },
+    opts?: { deferWake?: boolean; claimImmediately?: { leaseOwner: string } },
   ): Promise<{
     run: RunRecord;
     message: RunMessageRecord;
@@ -171,11 +212,12 @@ export class CloudAgentRunEngine {
       throw new Error("Field 'prompt' is required.");
     }
 
+    const effectiveFactory = req.factory ?? this.factory;
     const worker: ResolvedWorker | undefined =
-      req.worker && this.factory?.workers[req.worker]
-        ? this.factory.workers[req.worker]
-        : this.factory
-          ? this.factory.workers[this.factory.foreman]
+      req.worker && effectiveFactory?.workers[req.worker]
+        ? effectiveFactory.workers[req.worker]
+        : effectiveFactory
+          ? effectiveFactory.workers[effectiveFactory.foreman]
           : undefined;
 
     const harnessType =
@@ -220,20 +262,30 @@ export class CloudAgentRunEngine {
 
     const run: RunRecord = {
       id: runId,
+      ...(req.taskId ? { taskId: req.taskId } : {}),
       ...(req.parentRunId ? { parentRunId: req.parentRunId } : {}),
-      scopePath: [],
+      scopePath: req.scopePath ?? [],
+      ...(req.stageName ? { stageName: req.stageName } : {}),
       title: req.title?.trim() || deriveTitle(prompt),
-      triggerSource: req.triggerSource ?? "api",
+      triggerSource: req.triggerSource ?? (req.taskId ? "blueprint" : "api"),
       ...(req.externalRef ? { externalRef: req.externalRef } : {}),
-      ...(this.factory ? { factoryName: this.factory.name } : {}),
+      ...(effectiveFactory ? { factoryName: effectiveFactory.name } : {}),
       workerName: req.worker?.trim() || worker?.name || "adhoc",
       harnessType,
       ...(model ? { model } : {}),
       ...(reasoningLevel ? { reasoningLevel } : {}),
       ...(runnerName ? { runnerName } : {}),
+      ...(req.resumeSessionId ? { harnessSessionId: req.resumeSessionId } : {}),
+      ...(req.restoreSnapshotKey ? { workspaceSnapshotKey: req.restoreSnapshotKey } : {}),
       ...(repoSpec ? { repoSpec } : {}),
-      status: "queued",
-      inputs: { prompt },
+      status: opts?.claimImmediately ? "running" : "queued",
+      ...(opts?.claimImmediately
+        ? {
+            leaseOwner: opts.claimImmediately.leaseOwner,
+            leaseExpiresAt: new Date(Date.now() + this.leaseTtlMs).toISOString(),
+          }
+        : {}),
+      inputs: { prompt, ...(req.resumeSessionId ? { resumed: true } : {}) },
       createdAt: now,
       startedAt: now,
       updatedAt: now,
@@ -249,13 +301,20 @@ export class CloudAgentRunEngine {
       createdAt: now,
     });
 
-    await this.emit(runId, {
-      kind: "user_message",
-      messageId: message.id,
-      content: message.content,
-      ...(message.author ? { author: message.author } : {}),
-    });
-    await this.emit(runId, { kind: "run_status", status: "queued" });
+    const emitMeta = { taskId: run.taskId, stageName: run.stageName };
+    await this.emit(
+      runId,
+      {
+        kind: "user_message",
+        messageId: message.id,
+        content: message.content,
+        ...(message.author ? { author: message.author } : {}),
+      },
+      emitMeta,
+    );
+    if (!opts?.claimImmediately) {
+      await this.emit(runId, { kind: "run_status", status: "queued" }, emitMeta);
+    }
 
     this.onRunUpdated?.(run);
     this.onMessageUpdated?.(message);
@@ -484,15 +543,21 @@ export class CloudAgentRunEngine {
   }
 
   /**
-   * Executes all currently queued messages for a standalone run inside a sandbox,
+   * Executes all currently queued messages for a run (standalone or Blueprint stage) inside a sandbox,
    * supporting repo hydration, snapshot restore/capture, live follow-up chaining,
-   * lease heartbeats, cancellation, and opt-in GitHub PR delivery.
+   * in-sandbox Multi-Agent MCP bridge injection, lease heartbeats, cancellation, and opt-in GitHub PR delivery.
    */
-  async executeRun(runId: string, leaseOwner = "local-worker"): Promise<RunRecord> {
+  async executeRun(
+    runId: string,
+    leaseOwner = "local-worker",
+    opts?: { factoryOverride?: CompiledFactory },
+  ): Promise<RunRecord> {
     const initialRun = await this.stateStore.getRun(runId);
     if (!initialRun) throw new Error(`Run '${runId}' not found.`);
 
-    const worker = this.factory?.workers[initialRun.workerName];
+    const emitMeta = { taskId: initialRun.taskId, stageName: initialRun.stageName };
+    const effectiveFactory = opts?.factoryOverride ?? this.factory;
+    const worker = effectiveFactory?.workers[initialRun.workerName];
     const harness = this.harnesses[initialRun.harnessType];
     if (!harness) {
       const failedAt = new Date().toISOString();
@@ -507,7 +572,7 @@ export class CloudAgentRunEngine {
       return failed;
     }
 
-    const runner = resolveRunner(this.factory, initialRun.runnerName);
+    const runner = resolveRunner(effectiveFactory, initialRun.runnerName);
     const runAbort = new AbortController();
     const control: ActiveExecutionControl = {
       runAbort,
@@ -521,7 +586,7 @@ export class CloudAgentRunEngine {
       startedAt: initialRun.startedAt || startIso,
       updatedAt: startIso,
     });
-    await this.emit(runId, { kind: "run_status", status: "running" });
+    await this.emit(runId, { kind: "run_status", status: "running" }, emitMeta);
     this.onRunUpdated?.((await this.stateStore.getRun(runId))!);
 
     // Background lease heartbeat + cross-replica cancel polling
@@ -542,7 +607,7 @@ export class CloudAgentRunEngine {
     }, heartbeatMs);
 
     const secretScope = {
-      factoryName: this.factory?.name ?? "specfoundry",
+      factoryName: effectiveFactory?.name ?? "specfoundry",
       workerName: initialRun.workerName,
       purpose: "worker" as const,
     };
@@ -559,6 +624,35 @@ export class CloudAgentRunEngine {
       }
       if (secretNames.size > 0) {
         resolvedSecrets = await this.secretProvider.resolve([...secretNames], secretScope);
+      }
+    }
+
+    // Prepare optional in-sandbox Multi-Agent MCP bridge (scoped strictly to this runId)
+    const mcpEnabled =
+      Boolean(this.multiAgentMcp?.controlPlaneUrl && this.multiAgentMcp?.tokenSecret) &&
+      this.multiAgentMcp?.enabled !== false;
+    const mcpUrl = mcpEnabled
+      ? `${this.multiAgentMcp!.controlPlaneUrl.replace(/\/+$/, "")}${MULTI_AGENT_MCP_PATH}`
+      : undefined;
+    const sandboxEnv: Record<string, string> = {
+      ...resolvedSecrets,
+      SPECFOUNDRY_RUN_ID: runId,
+      ...(mcpUrl ? { SPECFOUNDRY_MCP_URL: mcpUrl } : {}),
+    };
+
+    // If worker has an explicit egress allowlist, permit the Control Plane host for the MCP bridge
+    let effectiveNetworkPolicy: NetworkPolicy | null | undefined = worker?.networkPolicy;
+    if (mcpUrl && effectiveNetworkPolicy?.allowedHosts) {
+      try {
+        const host = new URL(mcpUrl).hostname;
+        if (host && !effectiveNetworkPolicy.allowedHosts.includes(host)) {
+          effectiveNetworkPolicy = {
+            ...effectiveNetworkPolicy,
+            allowedHosts: [...effectiveNetworkPolicy.allowedHosts, host],
+          };
+        }
+      } catch {
+        // Ignore invalid URL formatting
       }
     }
 
@@ -581,8 +675,8 @@ export class CloudAgentRunEngine {
         taskId: initialRun.taskId,
         runId,
         target,
-        env: resolvedSecrets,
-        networkPolicy: worker?.networkPolicy,
+        env: sandboxEnv,
+        networkPolicy: effectiveNetworkPolicy,
       });
 
       // Phase A: Hydrate repository if configured
@@ -601,7 +695,7 @@ export class CloudAgentRunEngine {
         });
       }
 
-      // Restore prior snapshot for cloud-to-cloud follow-up continuation
+      // Restore prior snapshot for cloud-to-cloud follow-up or Blueprint stage continuation
       if (latestSnapshotKey) {
         await restoreWorkspaceSnapshot({
           artifacts: this.artifactStore,
@@ -612,13 +706,27 @@ export class CloudAgentRunEngine {
         });
       }
 
-      // Stage harness system prompt, skills, and MCP servers
+      // Stage harness system prompt, skills, and MCP servers (including specfoundry-agents bridge)
+      const stagedMcpServers: Record<string, McpServerEntry> = {
+        ...(worker?.mcpServers ?? {}),
+      };
+      let stagedSystemPrompt =
+        worker?.prompt ??
+        "You are a SpecFoundry cloud software engineering agent. Inspect the workspace, make requested changes carefully, verify with tests, and summarize your work clearly.";
+
+      if (mcpEnabled && mcpUrl) {
+        const runToken = createRunScopedToken(runId, this.multiAgentMcp!.tokenSecret);
+        stagedMcpServers[MULTI_AGENT_MCP_SERVER_NAME] = {
+          url: mcpUrl,
+          headers: { Authorization: `Bearer ${runToken}` },
+        };
+        stagedSystemPrompt = `${stagedSystemPrompt.trim()}${buildMultiAgentSystemPromptHint(runId)}`;
+      }
+
       const stagedFiles = harness.buildStagedFiles({
-        systemPrompt:
-          worker?.prompt ??
-          "You are a SpecFoundry cloud software engineering agent. Inspect the workspace, make requested changes carefully, verify with tests, and summarize your work clearly.",
+        systemPrompt: stagedSystemPrompt,
         skills: worker?.skills ?? [],
-        mcpServers: worker?.mcpServers ?? {},
+        mcpServers: stagedMcpServers,
       });
       await this.sandboxProvider.putFiles(handle, stagedFiles);
 
@@ -672,7 +780,7 @@ export class CloudAgentRunEngine {
             for (const line of lines) {
               const event = harness.parseOutputLine(line);
               if (!event) continue;
-              await this.emit(runId, event);
+              await this.emit(runId, event, emitMeta);
               if (event.kind === "session_init") sessionId = event.sessionId;
               if (event.kind === "assistant_text") lastSummary = event.text;
               if (event.kind === "run_completed" && event.summary) lastSummary = event.summary;
@@ -686,7 +794,7 @@ export class CloudAgentRunEngine {
         if (lineBuf.trim()) {
           const event = harness.parseOutputLine(lineBuf);
           if (event) {
-            await this.emit(runId, event);
+            await this.emit(runId, event, emitMeta);
             if (event.kind === "session_init") sessionId = event.sessionId;
             if (event.kind === "assistant_text") lastSummary = event.text;
             if (event.kind === "run_completed" && event.summary) lastSummary = event.summary;
@@ -789,12 +897,16 @@ export class CloudAgentRunEngine {
         finalStatus = "failed";
         errorCode = "RUN_EXECUTION_ERROR";
         errorMessage = err instanceof Error ? err.message : String(err);
-        await this.emit(runId, {
-          kind: "error",
-          code: errorCode,
-          message: errorMessage,
-          fatal: true,
-        });
+        await this.emit(
+          runId,
+          {
+            kind: "error",
+            code: errorCode,
+            message: errorMessage,
+            fatal: true,
+          },
+          emitMeta,
+        );
       }
     } finally {
       clearInterval(heartbeat);
@@ -826,11 +938,15 @@ export class CloudAgentRunEngine {
       finishedAt,
     });
 
-    await this.emit(runId, {
-      kind: "run_status",
-      status: finalStatus,
-      ...(errorMessage ? { reason: errorMessage } : {}),
-    });
+    await this.emit(
+      runId,
+      {
+        kind: "run_status",
+        status: finalStatus,
+        ...(errorMessage ? { reason: errorMessage } : {}),
+      },
+      emitMeta,
+    );
 
     // Notify parent run via durable mailbox when a child run finishes
     if (initialRun.parentRunId) {
@@ -851,13 +967,23 @@ export class CloudAgentRunEngine {
     return finalRun;
   }
 
-  private async emit(runId: string, event: NormalizedEvent): Promise<void> {
+  private async emit(
+    runId: string,
+    event: NormalizedEvent,
+    meta?: { taskId?: string; stageName?: string },
+  ): Promise<void> {
     const rec = await this.stateStore.appendEvent({
+      ...(meta?.taskId ? { taskId: meta.taskId } : {}),
       runId,
+      ...(meta?.stageName ? { stageName: meta.stageName } : {}),
       event,
       ts: new Date().toISOString(),
     });
-    this.onRunEvent?.(runId, event, { seq: rec.seq });
+    this.onRunEvent?.(runId, event, {
+      ...(meta?.taskId ? { taskId: meta.taskId } : {}),
+      ...(meta?.stageName ? { stageName: meta.stageName } : {}),
+      seq: rec.seq,
+    });
   }
 }
 

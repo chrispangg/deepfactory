@@ -201,7 +201,23 @@ export async function restoreWorkspaceSnapshot(params: {
   const raw = await artifacts.get(snapshotKey);
   if (!raw) return null;
 
-  const bundle = JSON.parse(new TextDecoder().decode(raw)) as WorkspaceSnapshotBundle;
+  const parsed = JSON.parse(new TextDecoder().decode(raw)) as
+    | WorkspaceSnapshotBundle
+    | { version: 1; files?: Record<string, string> };
+
+  // Support legacy v1 CheckpointBundle transparently so BlueprintOrchestrator gate resumes work seamlessly
+  if (parsed.version === 1) {
+    const filesToPut: Record<string, Uint8Array> = {};
+    for (const [path, b64] of Object.entries(parsed.files ?? {})) {
+      filesToPut[path] = new Uint8Array(Buffer.from(b64, "base64"));
+    }
+    if (Object.keys(filesToPut).length > 0) {
+      await sandbox.putFiles(handle, filesToPut);
+    }
+    return null;
+  }
+
+  const bundle = parsed;
 
   // 1. Restore harness session files & untracked workspace files
   const filesToPut: Record<string, Uint8Array> = {};
