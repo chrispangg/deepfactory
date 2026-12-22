@@ -1,0 +1,12 @@
+{
+  "name": "@specfoundry/spec",
+  "version": "0.1.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "ajv": "^8.17.1",
+    "yaml": "^2.7.1"
+  }
+}

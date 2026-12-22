@@ -1,0 +1,21 @@
+{
+  "name": "specfoundry",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "typecheck": "bunx tsc --noEmit -p tsconfig.json",
+    "test": "bun test",
+    "validate:sample": "bun run apps/cli/src/index.ts validate examples/sample-factory",
+    "inspect:sample": "bun run apps/cli/src/index.ts inspect examples/sample-factory",
+    "verify": "bun run typecheck && bun test && bun run validate:sample"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.2.15",
+    "typescript": "^5.8.3"
+  }
+}

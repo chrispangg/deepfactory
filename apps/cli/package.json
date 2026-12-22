@@ -1,0 +1,13 @@
+{
+  "name": "@specfoundry/cli",
+  "version": "0.1.0",
+  "type": "module",
+  "bin": {
+    "specfoundry": "./src/index.ts",
+    "factory": "./src/index.ts"
+  },
+  "dependencies": {
+    "@specfoundry/spec": "workspace:*",
+    "@specfoundry/protocol": "workspace:*"
+  }
+}

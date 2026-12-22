@@ -1,28 +1,44 @@
-# Open Factory Runtime
+# SpecFoundry — Open Factory Runtime
 
 An open-source, pluggable runtime and control plane for the [Open Factory Spec (`v0.2.0`)](https://github.com/warpdotdev/open-factory-spec).
 
 Run the exact same declarative software factory (`factory.yaml`, `workers/`, `runners/`, `automations/`, `scorers/`) **locally with Docker and SQLite**, or deploy it to cloud infrastructure such as **Azure Container Apps + ACA Dynamic Sessions (Sandboxes)**, Kubernetes, or custom self-hosted microVM fleets — with pluggable coding harnesses (`claude-code`, `codex`, and community adapters).
 
-## Status
+## Quickstart (Local)
 
-This project is currently in the **architecture & design phase**. We are building sequentially toward **v1** using the master design document as our single source of truth:
+Requires [Bun](https://bun.sh) `>= 1.2`.
 
-- **[Master Architecture & v1 Implementation Plan (`docs/DESIGN.md`)](./docs/DESIGN.md)** — Covers UX journeys, C4 diagrams, Open Factory Spec `v0.2.0` compliance rules, the 6 pluggable provider interfaces, explicit DB Blueprint FSM, caching architecture, Azure Container Apps reference profile, Rust `runnerd` extraction seam, and the Slice 1–6 build sequence.
+```bash
+bun install
+bun run verify
+bun run inspect:sample
+```
 
-## Core Architecture at a Glance
+CLI usage against any Open Factory Spec `v0.2.0` directory:
 
-- **Spec vs. Runtime separation:** Your factory repository stays 100% pure Open Factory Spec `v0.2.0`; an operator-owned `runtime.yaml` binds the runtime's 6 pluggable ports (`SandboxProvider`, `HarnessAdapter`, `StateStore`, `ArtifactStore`, `SecretProvider`, `GateNotifier` / `TriggerIngress`).
-- **Stack (v1):** Pure **TypeScript + Bun** monorepo (Drizzle ORM on SQLite locally -> PostgreSQL in cloud; React + Vite + React Flow for the control plane UI), with a serializable `packages/protocol` seam so compute runner nodes (`runnerd`) can later be extracted to Rust / Firecracker without modifying the control plane.
-- **Durability model:** Explicit DB-backed Blueprint state machine for **task durability** across long-running stages and multi-hour human gates, paired with `ArtifactStore` workspace/session checkpoints and CLI `--resume` for **run continuity** across ephemeral sandboxes.
+```bash
+bun run apps/cli/src/index.ts validate examples/sample-factory
+bun run apps/cli/src/index.ts inspect examples/sample-factory --worker implementer
+bun run apps/cli/src/index.ts doctor examples/sample-factory
+```
+
+## Architecture & Master Plan
+
+- **[Master Architecture & v1 Design Document (`docs/DESIGN.md`)](./docs/DESIGN.md)** — UX journeys, C4 diagrams, Open Factory Spec `v0.2.0` compliance matrix, the 6 pluggable provider interfaces, explicit DB Blueprint FSM, caching strategy, Azure Container Apps reference profile, Rust `runnerd` extraction seam, and Slice 1–6 build plan.
+- **[Verification Skill (`.cursor/skills/verify/SKILL.md`)](./.cursor/skills/verify/SKILL.md)** — Living verification checklist updated with each slice.
+
+## Current Workspace Packages
+
+- `packages/spec` (`@specfoundry/spec`) — Bundled Open Factory Spec `v0.2.0` JSON Schemas, YAML/frontmatter parser, semantic validator, inheritance flattener, and deterministic `CompiledFactory` IR compiler.
+- `packages/protocol` (`@specfoundry/protocol`) — The 6 pluggable provider ports (`SandboxProvider`, `HarnessAdapter`, `ArtifactStore`, `StateStore`, `SecretProvider`, `GateNotifier` / `TriggerIngress`), `NormalizedEvent` schema, and reusable provider conformance test suites.
+- `apps/cli` (`@specfoundry/cli`) — `validate`, `inspect`, and `doctor` commands.
+- `examples/sample-factory` — Complete valid `v0.2.0` reference factory (Blueprint, human gate, specialist workers, Linux runner with `x-azure-aca` hint, skills, automation, webhook, and scorer).
 
 ## v1 Build Sequence
 
-1. **Slice 1:** Bun monorepo, `packages/spec` (`v0.2.0` parser, JSON Schema + semantic validator, IR compiler), `packages/protocol` interfaces, and `factory validate` / `factory inspect` CLI.
-2. **Slice 2:** Local Docker `SandboxProvider` (cached runner layers, bare-repo mirror, `networkPolicy` egress proxy) + `claude-code`, `codex`, and `mock` `HarnessAdapter`s.
-3. **Slice 3:** Explicit DB Blueprint FSM, nested scopes, same-worker `--resume`, child worker dispatch, `ArtifactStore` human gate checkpoint/resume, and post-run LLM `scorers`.
-4. **Slice 4:** Local Web Control Plane (`factory serve`) with React Flow live Blueprint visualizer, Stage Inspector, Gate Inbox, and Score explorer.
-5. **Slice 5:** `webhooks/<name>.yaml` authentication, GitHub event ingress, UTC cron scheduler, and `automations/<name>/automation.md` dispatch.
-6. **Slice 6:** Cloud & Azure Container Apps reference profile (`adapter-sandbox-azure-aca`, Azure Key Vault, Azure Blob `ArtifactStore`, PostgreSQL multi-replica mode, Teams gate notifier) and v1 open-source release.
-
-See [`docs/DESIGN.md`](./docs/DESIGN.md) for full specifications, diagrams, interfaces, and per-slice Definitions of Done.
+- [x] **Slice 1:** Bun monorepo, `packages/spec`, `packages/protocol` + conformance suites, `examples/sample-factory`, `apps/cli`, and `.cursor/skills/verify/SKILL.md`.
+- [ ] **Slice 2:** Local Docker `SandboxProvider` (cached runner layers, bare-repo mirror, `networkPolicy` egress proxy) + `claude-code`, `codex`, and `mock` `HarnessAdapter`s.
+- [ ] **Slice 3:** Explicit DB Blueprint FSM, nested scopes, same-worker `--resume`, child worker dispatch, `ArtifactStore` human gate checkpoint/resume, and post-run LLM `scorers`.
+- [ ] **Slice 4:** Local Web Control Plane (`factory serve`) with React Flow live Blueprint visualizer, Stage Inspector, Gate Inbox, and Score explorer.
+- [ ] **Slice 5:** `webhooks/<name>.yaml` authentication, GitHub event ingress, UTC cron scheduler, and `automations/<name>/automation.md` dispatch.
+- [ ] **Slice 6:** Cloud & Azure Container Apps reference profile (`adapter-sandbox-azure-aca`, Azure Key Vault, Azure Blob `ArtifactStore`, PostgreSQL multi-replica mode, Teams gate notifier) and v1 open-source release.

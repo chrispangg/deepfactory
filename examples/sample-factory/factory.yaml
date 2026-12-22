@@ -1,0 +1,94 @@
+schemaVersion: "0.2.0"
+name: acme-engineering
+description: Reference Open Factory Spec v0.2.0 factory for SpecFoundry development and verification.
+
+codeForges:
+  - github
+
+repositories:
+  - owner: acme-eng
+    name: storefront
+  - owner: acme-eng
+    name: payments-api
+  - owner: acme-eng
+    name: infra-terraform
+    deferred: true
+
+secrets:
+  - NPM_READ_TOKEN
+  - SENTRY_WEBHOOK_SECRET
+
+mcpServers:
+  linear:
+    url: https://mcp.linear.app/sse
+
+networkPolicy:
+  allowedHosts:
+    - api.anthropic.com
+    - api.openai.com
+    - github.com
+    - registry.npmjs.org
+
+integrations:
+  - type: microsoft-teams
+  - type: linear
+
+workerDefaults:
+  harness:
+    type: claude-code
+    model: claude-sonnet-4-6
+    reasoningLevel: medium
+    auth:
+      source: environment
+  runner: linux-standard
+  secrets:
+    - NPM_READ_TOKEN
+
+scorerDefaults:
+  model: claude-haiku-4-5
+  runner: linux-standard
+
+blueprint:
+  worker: foreman
+  start:
+    to: triage
+  stages:
+    triage:
+      worker: task-worker
+      outputs: Scope assessment, affected repositories, and whether a technical spec is needed.
+      prompt: Research the incoming task, inspect affected repositories, and classify scope.
+      to:
+        - stage: spec
+          when: A spec is needed, or the change spans multiple services or modifies a schema.
+        - stage: implement
+          when: Well-defined single-service change with no schema or public API changes.
+        - stage: handoff
+          when: Simple question or unclear ask that should be answered directly.
+
+    spec:
+      worker: task-worker
+      outputs: Technical specification summary and verification plan.
+      prompt:
+        file: stages/spec.md
+      gates:
+        schema_signoff:
+          when: The proposed change modifies a database schema or public API contract.
+          prompt: Review the technical specification and confirm whether the schema or API change is safe to build.
+          outputs: "'approved' to proceed to implementation, or 'revise' with requested feedback."
+      to:
+        - stage: implement
+          when: The spec is approved and ready to build.
+        - stage: spec
+          when: The gate or requester returned 'revise' with feedback.
+
+    implement:
+      worker: implementer
+      inputs: Triage findings and approved technical specification (if one was produced).
+      outputs: Pull request URL and passing test verification output.
+      prompt: Implement the requested change, run tests and linters, and open a pull request with verification evidence.
+      to: handoff
+
+    handoff:
+      worker: foreman
+      prompt: Summarize the outcome clearly and link all pull requests or artifacts.
+      to: end

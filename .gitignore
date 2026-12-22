@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.factory/
+.env
+.env.secrets
+*.db
+*.db-wal
+*.db-shm
+.DS_Store

@@ -1,0 +1,295 @@
+import type {
+  CompiledFactory,
+  McpServerEntry,
+  NetworkPolicy,
+  ResolvedRunner,
+  ResolvedSkill,
+} from "@specfoundry/spec";
+import type { ExecStreamChunk, NormalizedEvent, UsageMetrics } from "./events.ts";
+
+// ---------------------------------------------------------------------------
+// 1. SandboxProvider (Docker, Azure Container Apps Dynamic Sessions, K8s, Rust runnerd)
+// ---------------------------------------------------------------------------
+
+export interface SandboxCapabilities {
+  supportedOs: Array<"linux" | "macos" | "windows">;
+  networkPolicyEnforcement: "strict" | "best-effort" | "none";
+  supportsLiveExec: boolean;
+  maxSessionDurationSec?: number;
+}
+
+export interface ResolvedRuntimeTarget {
+  providerId: string;
+  runnerName: string;
+  runnerHash: string;
+  /** Image ref (Docker/K8s) or pre-warmed session pool endpoint/name (Azure ACA Sandboxes). */
+  targetRef: string;
+  metadata?: Record<string, unknown>;
+}
+
+export interface SandboxHandle {
+  sandboxId: string;
+  providerId: string;
+  taskId: string;
+  runId: string;
+  workspaceDir: string;
+  metadata?: Record<string, unknown>;
+}
+
+export interface SandboxAllocateRequest {
+  taskId: string;
+  runId: string;
+  target: ResolvedRuntimeTarget;
+  env: Record<string, string>;
+  networkPolicy?: NetworkPolicy | null;
+}
+
+export interface SandboxExecRequest {
+  cmd: string[];
+  cwd?: string;
+  env?: Record<string, string>;
+  timeoutSec?: number;
+}
+
+export interface SandboxProvider {
+  readonly id: string;
+  readonly capabilities: SandboxCapabilities;
+
+  resolveRunner(runner: ResolvedRunner): Promise<ResolvedRuntimeTarget>;
+  allocate(req: SandboxAllocateRequest): Promise<SandboxHandle>;
+  putFiles(handle: SandboxHandle, files: Record<string, Uint8Array | string>): Promise<void>;
+  getFiles(handle: SandboxHandle, paths: string[]): Promise<Record<string, Uint8Array>>;
+  execStream(handle: SandboxHandle, req: SandboxExecRequest): AsyncIterable<ExecStreamChunk>;
+  release(handle: SandboxHandle): Promise<void>;
+}
+
+// ---------------------------------------------------------------------------
+// 2. HarnessAdapter (claude-code, codex, cursor-cli, mock)
+// ---------------------------------------------------------------------------
+
+export interface HarnessStageContext {
+  systemPrompt: string;
+  skills: ResolvedSkill[];
+  mcpServers: Record<string, McpServerEntry>;
+}
+
+export interface HarnessCommandRequest {
+  prompt: string;
+  model?: string;
+  reasoningLevel?: string | null;
+  resumeSessionId?: string;
+  authEnv: Record<string, string>;
+}
+
+export interface HarnessCommandSpec {
+  cmd: string[];
+  env: Record<string, string>;
+}
+
+export interface HarnessAdapter {
+  readonly type: string;
+  /** Sandbox paths storing resumable session state for ArtifactStore gate checkpoints. */
+  readonly sessionStatePaths: string[];
+
+  buildStagedFiles(ctx: HarnessStageContext): Record<string, string>;
+  buildCommand(req: HarnessCommandRequest): HarnessCommandSpec;
+  parseOutputLine(line: string): NormalizedEvent | null;
+}
+
+// ---------------------------------------------------------------------------
+// 3. ArtifactStore (Local FS, Azure Blob Storage, S3)
+// ---------------------------------------------------------------------------
+
+export interface ArtifactRef {
+  key: string;
+  sizeBytes: number;
+  contentType?: string;
+  etag?: string;
+}
+
+export interface ArtifactStore {
+  readonly id: string;
+  put(key: string, data: Uint8Array, meta?: Record<string, string>): Promise<ArtifactRef>;
+  get(key: string): Promise<Uint8Array | null>;
+  exists(key: string): Promise<boolean>;
+  delete(key: string): Promise<void>;
+}
+
+// ---------------------------------------------------------------------------
+// 4. SecretProvider (dotenv, Azure Key Vault, AWS Secrets Manager, Vault)
+// ---------------------------------------------------------------------------
+
+export interface SecretScope {
+  factoryName: string;
+  workerName?: string;
+  purpose: "worker" | "webhook" | "scorer";
+}
+
+export interface SecretProvider {
+  readonly id: string;
+  resolve(names: string[], scope: SecretScope): Promise<Record<string, string>>;
+}
+
+// ---------------------------------------------------------------------------
+// 5. StateStore (Explicit DB Blueprint FSM: SQLite locally -> Postgres in cloud)
+// ---------------------------------------------------------------------------
+
+export type TaskStatus =
+  | "queued"
+  | "running"
+  | "waiting_on_gate"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export interface ScopeFrame {
+  scopePath: string[];
+  currentStage: string;
+  scopeWorker: string;
+  activeSessionId?: string;
+  activeCheckpointKey?: string;
+}
+
+export interface FactorySnapshotRecord {
+  id: string;
+  factoryName: string;
+  gitSha?: string;
+  compiledIr: CompiledFactory;
+  createdAt: string;
+}
+
+export interface TaskRecord {
+  id: string;
+  snapshotId: string;
+  triggerSource: string;
+  triggerPayload?: Record<string, unknown>;
+  prompt: string;
+  status: TaskStatus;
+  scopeStack: ScopeFrame[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RunRecord {
+  id: string;
+  taskId: string;
+  parentRunId?: string;
+  scopePath: string[];
+  stageName?: string;
+  workerName: string;
+  harnessType: string;
+  harnessSessionId?: string;
+  sandboxTarget?: string;
+  status: "running" | "succeeded" | "failed" | "paused_on_gate";
+  inputs?: Record<string, unknown>;
+  outputs?: Record<string, unknown>;
+  usage?: UsageMetrics;
+  startedAt: string;
+  finishedAt?: string;
+}
+
+export interface GateRecord {
+  id: string;
+  taskId: string;
+  runId: string;
+  stageName: string;
+  gateName: string;
+  prompt: string;
+  expectedOutputs: string;
+  status: "open" | "answered" | "expired";
+  responseAnswer?: string;
+  responseNote?: string;
+  answeredBy?: string;
+  checkpointKey?: string;
+  createdAt: string;
+  answeredAt?: string;
+}
+
+export interface EventRecord {
+  id: string;
+  taskId: string;
+  runId?: string;
+  stageName?: string;
+  seq: number;
+  event: NormalizedEvent;
+  ts: string;
+}
+
+export interface ScoreRecord {
+  id: string;
+  taskId: string;
+  runId?: string;
+  stageName?: string;
+  scorerName: string;
+  label: string;
+  score: number;
+  passed: boolean;
+  rationale: string;
+  modelUsed?: string;
+  createdAt: string;
+}
+
+export interface StateStore {
+  readonly id: string;
+  saveSnapshot(snapshot: FactorySnapshotRecord): Promise<void>;
+  getSnapshot(id: string): Promise<FactorySnapshotRecord | null>;
+
+  createTask(task: TaskRecord): Promise<void>;
+  getTask(id: string): Promise<TaskRecord | null>;
+  updateTask(id: string, patch: Partial<Pick<TaskRecord, "status" | "scopeStack" | "updatedAt">>): Promise<void>;
+  claimNextRunnableTask(leaseOwner: string, leaseTtlMs: number): Promise<TaskRecord | null>;
+
+  createRun(run: RunRecord): Promise<void>;
+  updateRun(id: string, patch: Partial<RunRecord>): Promise<void>;
+  listRunsForTask(taskId: string): Promise<RunRecord[]>;
+
+  createGate(gate: GateRecord): Promise<void>;
+  getGate(id: string): Promise<GateRecord | null>;
+  listOpenGates(): Promise<GateRecord[]>;
+  answerGate(
+    id: string,
+    answer: { responseAnswer: string; responseNote?: string; answeredBy?: string; answeredAt: string },
+  ): Promise<void>;
+
+  appendEvent(event: Omit<EventRecord, "id" | "seq">): Promise<EventRecord>;
+  listEvents(filter: { taskId: string; runId?: string; stageName?: string; afterSeq?: number }): Promise<EventRecord[]>;
+
+  saveScore(score: ScoreRecord): Promise<void>;
+  listScoresForTask(taskId: string): Promise<ScoreRecord[]>;
+}
+
+// ---------------------------------------------------------------------------
+// 6. GateNotifier & TriggerIngress
+// ---------------------------------------------------------------------------
+
+export interface TaskSummary {
+  id: string;
+  factoryName: string;
+  prompt: string;
+  status: TaskStatus;
+}
+
+export interface GateNotifier {
+  readonly id: string;
+  notifyGateOpened(gate: GateRecord, task: TaskSummary): Promise<void>;
+  notifyGateResolved?(gate: GateRecord, task: TaskSummary): Promise<void>;
+}
+
+export interface IncomingHttpRequest {
+  method: string;
+  path: string;
+  headers: Record<string, string | undefined>;
+  rawBody: Uint8Array;
+}
+
+export interface NormalizedTriggerEvent {
+  provider: string;
+  event: string;
+  deliveryId?: string;
+  payload: Record<string, unknown>;
+}
+
+export interface TriggerIngress {
+  readonly provider: string;
+  verifyAndNormalize(req: IncomingHttpRequest): Promise<NormalizedTriggerEvent | null>;
+}
