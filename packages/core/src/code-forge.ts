@@ -143,4 +143,43 @@ export class GitHubCodeForgeAdapter implements CodeForgeAdapter {
       state: created.draft ? "draft" : "open",
     };
   }
+
+  async postPullRequestComment(
+    input: { owner: string; repo: string; prNumber: number; body: string },
+    scope: SecretScope = { factoryName: "specfoundry", purpose: "webhook" },
+  ): Promise<{ url?: string }> {
+    const token = await this.resolveToken(scope);
+    if (!token) {
+      throw new Error(
+        `GitHub PR comment requires one of [${this.tokenSecretNames.join(", ")}] to be configured in SecretProvider.`,
+      );
+    }
+
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${token}`,
+      Accept: "application/vnd.github+json",
+      "X-GitHub-Api-Version": "2022-11-28",
+      "content-type": "application/json",
+      "user-agent": "specfoundry",
+    };
+
+    const owner = encodeURIComponent(input.owner);
+    const repo = encodeURIComponent(input.repo);
+    const res = await this.fetchImpl(
+      `${this.apiBaseUrl}/repos/${owner}/${repo}/issues/${input.prNumber}/comments`,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ body: input.body }),
+      },
+    );
+
+    if (!res.ok) {
+      const errText = await res.text();
+      throw new Error(`GitHub postPullRequestComment failed (${res.status}): ${errText}`);
+    }
+
+    const created = (await res.json()) as { html_url?: string };
+    return { ...(created.html_url ? { url: created.html_url } : {}) };
+  }
 }

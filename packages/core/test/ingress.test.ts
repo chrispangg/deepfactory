@@ -386,7 +386,9 @@ describe("Slice 5: Webhooks, Filters, Cron & Automation Dispatch", () => {
       stateStore: store,
       onTrigger: async (event) => {
         const res = await dispatcher.dispatch(event);
-        for (const r of res) dispatchedTasks.push(r.task.id);
+        for (const r of res) {
+          if (r.task) dispatchedTasks.push(r.task.id);
+        }
       },
     });
 

@@ -475,4 +475,10 @@ export interface CodeForgeAdapter {
     input: CreatePullRequestInput,
     scope: SecretScope,
   ): Promise<PullRequestResult>;
+  postPullRequestComment?(input: {
+    owner: string;
+    repo: string;
+    prNumber: number;
+    body: string;
+  }): Promise<{ url?: string }>;
 }

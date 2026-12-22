@@ -296,6 +296,43 @@ export async function verifyAndNormalizeGitHubWebhook(params: {
     if (pr?.head?.ref) normalizedPayload.headBranch = pr.head.ref;
   } else if (ghEvent === "issue_comment" && action === "created") {
     normalizedEvent = "comment_created";
+    const issue = payload.issue as
+      | { number?: number; pull_request?: unknown }
+      | undefined;
+    const comment = payload.comment as
+      | { body?: string; user?: { login?: string; type?: string } }
+      | undefined;
+    const isPullRequest = Boolean(issue?.pull_request);
+    normalizedPayload.isPullRequest = isPullRequest;
+    if (isPullRequest && typeof issue?.number === "number") {
+      normalizedPayload.prNumber = issue.number;
+    }
+    if (typeof comment?.body === "string") {
+      normalizedPayload.commentBody = comment.body;
+    }
+    if (typeof comment?.user?.login === "string") {
+      normalizedPayload.commentAuthor = comment.user.login;
+    }
+  } else if (ghEvent === "pull_request_review_comment" && action === "created") {
+    normalizedEvent = "review_comment_created";
+    const pr = payload.pull_request as
+      | { number?: number; base?: { ref?: string }; head?: { ref?: string } }
+      | undefined;
+    const comment = payload.comment as
+      | { body?: string; user?: { login?: string; type?: string } }
+      | undefined;
+    normalizedPayload.isPullRequest = true;
+    if (typeof pr?.number === "number") {
+      normalizedPayload.prNumber = pr.number;
+    }
+    if (typeof comment?.body === "string") {
+      normalizedPayload.commentBody = comment.body;
+    }
+    if (typeof comment?.user?.login === "string") {
+      normalizedPayload.commentAuthor = comment.user.login;
+    }
+    if (pr?.base?.ref) normalizedPayload.baseBranch = pr.base.ref;
+    if (pr?.head?.ref) normalizedPayload.headBranch = pr.head.ref;
   } else if (ghEvent === "push") {
     normalizedEvent = "push";
     const ref = typeof payload.ref === "string" ? payload.ref : "";
