@@ -8,14 +8,17 @@ import {
   GitBranch,
   Inbox,
   Loader2,
+  LogOut,
   Play,
   RefreshCw,
   ShieldAlert,
+  User,
   Workflow,
   XCircle,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api } from "@/api";
+import { api, type AuthMeResponse } from "@/api";
+import { AuthGate } from "@/components/AuthGate";
 import { BenchmarksView } from "@/components/BenchmarksView";
 import { BlueprintCanvas } from "@/components/BlueprintCanvas";
 import { CloudRunsView } from "@/components/CloudRunsView";
@@ -130,6 +133,9 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [banner, setBanner] = useState<string | null>(null);
+  const [authState, setAuthState] = useState<AuthMeResponse | null>(null);
+  const [authChecked, setAuthChecked] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
 
   const selectedTaskIdRef = useRef<string | null>(null);
   const selectedRunIdRef = useRef<string | null>(null);
@@ -207,9 +213,32 @@ export default function App() {
     [],
   );
 
+  const requiresLogin = Boolean(authState?.authEnabled && !authState.authenticated);
+
   useEffect(() => {
+    let active = true;
+    void api
+      .getAuthMe()
+      .then((me) => {
+        if (!active) return;
+        setAuthState(me);
+      })
+      .catch(() => {
+        if (!active) return;
+        setAuthState(null);
+      })
+      .finally(() => {
+        if (active) setAuthChecked(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!authChecked || requiresLogin) return;
     void loadSnapshot();
-  }, [loadSnapshot]);
+  }, [authChecked, requiresLogin, loadSnapshot]);
 
   // Keep URL query params in sync so views and run details are deep-linkable
   useEffect(() => {
@@ -242,6 +271,7 @@ export default function App() {
 
   // Live SSE event stream (single stable connection)
   useEffect(() => {
+    if (!authChecked || requiresLogin) return;
     const es = new EventSource("/api/events/stream");
     const refresh = () => {
       void loadSnapshot();
@@ -257,7 +287,26 @@ export default function App() {
     return () => {
       es.close();
     };
-  }, [loadSnapshot, refreshCloudRuns]);
+  }, [authChecked, requiresLogin, loadSnapshot, refreshCloudRuns]);
+
+  const handleLogout = async () => {
+    setLoggingOut(true);
+    try {
+      await api.logout();
+      setSseConnected(false);
+      setFactoryData(null);
+      setAuthState({
+        authenticated: false,
+        user: null,
+        role: null,
+        authEnabled: true,
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoggingOut(false);
+    }
+  };
 
   const handleSelectTask = async (taskId: string) => {
     setSelectedTaskId(taskId);
@@ -376,6 +425,29 @@ export default function App() {
         .map((n) => n.id),
     [factoryData],
   );
+
+  if (!authChecked) {
+    return (
+      <div className="flex h-screen items-center justify-center bg-zinc-950 text-zinc-300">
+        <div className="flex items-center gap-2.5 text-sm">
+          <Loader2 className="h-4 w-4 animate-spin text-emerald-400" />
+          Connecting to SpecFoundry Control Plane...
+        </div>
+      </div>
+    );
+  }
+
+  if (requiresLogin) {
+    return (
+      <AuthGate
+        onAuthenticated={(me) => {
+          setAuthState(me);
+          setError(null);
+          setLoading(true);
+        }}
+      />
+    );
+  }
 
   if (loading && !factoryData) {
     return (
@@ -539,6 +611,34 @@ export default function App() {
             <Play className="mr-1.5 h-3.5 w-3.5" />
             Run Task
           </Button>
+          {authState?.authEnabled && authState.authenticated && authState.user && (
+            <>
+              <Separator orientation="vertical" className="h-5 bg-zinc-800" />
+              <div className="flex items-center gap-1.5">
+                <Badge
+                  variant="outline"
+                  className="h-7 gap-1.5 border-zinc-700/80 bg-zinc-900/80 px-2 font-mono text-[11px] text-zinc-200"
+                >
+                  <User className="h-3 w-3 text-emerald-400" />
+                  <span>{authState.user}</span>
+                  {authState.role && (
+                    <span className="text-[10px] text-zinc-400">({authState.role})</span>
+                  )}
+                </Badge>
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  className="h-8 w-8 text-zinc-400 hover:text-zinc-100"
+                  aria-label="Sign out"
+                  title="Sign out"
+                  disabled={loggingOut}
+                  onClick={() => void handleLogout()}
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                </Button>
+              </div>
+            </>
+          )}
         </div>
       </header>
 

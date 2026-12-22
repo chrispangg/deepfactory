@@ -561,4 +561,106 @@ describe("apps/cli", () => {
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  test("agent --server sends Authorization Bearer token via --token and SPECFOUNDRY_API_TOKEN", async () => {
+    const {
+      BlueprintOrchestrator,
+      CloudAgentRunEngine,
+      startControlPlaneServer,
+    } = await import("@specfoundry/core");
+    const { MockHarnessAdapter } = await import("@specfoundry/adapter-harness-mock");
+    const { LocalSandboxProvider } = await import("@specfoundry/adapter-sandbox-docker");
+    const { EnvSecretProvider } = await import("@specfoundry/adapter-secrets-env");
+    const { LocalFsArtifactStore, SqliteStateStore } = await import("@specfoundry/adapter-store-drizzle");
+    const { compileFactory } = await import("@specfoundry/spec");
+
+    const tmp = mkdtempSync(join(tmpdir(), "specfoundry-cli-token-"));
+    const compiled = compileFactory(SAMPLE_FACTORY);
+    if (!compiled.ok) throw new Error("Expected sample-factory to compile");
+
+    const stateStore = new SqliteStateStore(join(tmp, "state.db"));
+    const artifactStore = new LocalFsArtifactStore(join(tmp, "artifacts"));
+    const sandboxProvider = new LocalSandboxProvider({ baseTempDir: join(tmp, "sandboxes") });
+    const secretProvider = new EnvSecretProvider({ env: {} });
+    const harnesses = { mock: new MockHarnessAdapter() };
+    const runEngine = new CloudAgentRunEngine({
+      factory: compiled.factory,
+      stateStore,
+      artifactStore,
+      sandboxProvider,
+      secretProvider,
+      harnesses,
+      forceHarnessType: "mock",
+    });
+    const orchestrator = new BlueprintOrchestrator({
+      stateStore,
+      artifactStore,
+      sandboxProvider,
+      secretProvider,
+      harnesses,
+      runEngine,
+      forceHarnessType: "mock",
+    });
+
+    const server = startControlPlaneServer({
+      factory: compiled.factory,
+      stateStore,
+      orchestrator,
+      runEngine,
+      secretProvider,
+      enableCron: false,
+      enableWorker: false,
+      host: "127.0.0.1",
+      port: 0,
+      auth: {
+        enabled: true,
+        apiKeys: [{ key: "sk-cli-remote-token", user: "cli-ops", role: "operator" }],
+      },
+    });
+
+    const baseUrl = `http://127.0.0.1:${server.port}`;
+    const prevEnvToken = process.env.SPECFOUNDRY_API_TOKEN;
+    try {
+      delete process.env.SPECFOUNDRY_API_TOKEN;
+
+      // Without token -> fails with 401
+      const unauth = await captureCli(["agent", "list", "--server", baseUrl]);
+      expect(unauth.code).toBe(1);
+      expect(unauth.stderr).toContain("Authentication required");
+
+      // With --token -> succeeds on run & list, auto-populating author
+      const created = await captureCli([
+        "agent",
+        "run",
+        "Remote authenticated run",
+        "--server",
+        baseUrl,
+        "--token",
+        "sk-cli-remote-token",
+        "--harness",
+        "mock",
+        "--json",
+      ]);
+      expect(created.code).toBe(0);
+      const runPayload = JSON.parse(created.stdout) as {
+        run: { id: string; status: string };
+        messages: Array<{ author?: string }>;
+      };
+      expect(runPayload.run.status).toBe("succeeded");
+      expect(runPayload.messages[0]?.author).toBe("cli-ops");
+
+      // With SPECFOUNDRY_API_TOKEN env var -> list succeeds without --token flag
+      process.env.SPECFOUNDRY_API_TOKEN = "sk-cli-remote-token";
+      const listed = await captureCli(["agent", "list", "--server", baseUrl, "--json"]);
+      expect(listed.code).toBe(0);
+      const runs = JSON.parse(listed.stdout) as Array<{ id: string }>;
+      expect(runs.some((r) => r.id === runPayload.run.id)).toBe(true);
+    } finally {
+      if (prevEnvToken === undefined) delete process.env.SPECFOUNDRY_API_TOKEN;
+      else process.env.SPECFOUNDRY_API_TOKEN = prevEnvToken;
+      server.stop(true);
+      stateStore.close();
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

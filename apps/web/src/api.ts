@@ -18,8 +18,16 @@ import type {
   TaskRecord,
 } from "./types";
 
+export interface AuthMeResponse {
+  authenticated: boolean;
+  user: string | null;
+  role: "admin" | "operator" | "viewer" | null;
+  authEnabled: boolean;
+}
+
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
+    credentials: "same-origin",
     ...init,
     headers: {
       "content-type": "application/json",
@@ -39,6 +47,17 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  getAuthMe: () => requestJson<AuthMeResponse>("/api/auth/me"),
+  login: (apiKey: string) =>
+    requestJson<AuthMeResponse>("/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ apiKey }),
+    }),
+  logout: () =>
+    requestJson<{ ok: boolean; authenticated: boolean }>("/api/auth/logout", {
+      method: "POST",
+      body: JSON.stringify({}),
+    }),
   getFactory: () => requestJson<FactoryResponse>("/api/factory"),
   listTasks: () => requestJson<{ tasks: TaskListItem[] }>("/api/tasks"),
   getTaskDetail: (taskId: string) =>

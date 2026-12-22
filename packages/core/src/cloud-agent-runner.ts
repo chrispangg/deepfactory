@@ -24,6 +24,12 @@ import {
   type ResolvedWorker,
 } from "@specfoundry/spec";
 import {
+  checkRunBudget,
+  resolveEffectiveBudget,
+  SecretRedactor,
+  type RunBudgetConfig,
+} from "./auth-guardrails.ts";
+import {
   buildHookStagedFiles,
   resolveDefaultHarnessRuntimeDir,
 } from "./hooks-staging.ts";
@@ -73,6 +79,8 @@ export interface CreateCloudRunRequest {
   restoreSnapshotKey?: string;
   /** Optional factory snapshot override for Blueprint runs. */
   factory?: CompiledFactory;
+  /** Optional per-run token / USD cost budget override. */
+  budget?: RunBudgetConfig;
 }
 
 export interface RunDiffPayload {
@@ -103,6 +111,8 @@ export interface CloudAgentRunEngineOptions {
   leaseTtlMs?: number;
   /** Optional in-sandbox Multi-Agent MCP bridge configuration. */
   multiAgentMcp?: MultiAgentMcpConfig;
+  /** Optional default per-run token / USD cost budget guardrails. */
+  budgets?: RunBudgetConfig;
   onRunEvent?: (
     runId: string,
     event: NormalizedEvent,
@@ -130,6 +140,25 @@ function mergeUsage(prev: UsageMetrics | undefined, next: UsageMetrics | undefin
 function deriveTitle(prompt: string): string {
   const firstLine = prompt.trim().split(/\r?\n/)[0] ?? prompt.trim();
   return firstLine.length <= 72 ? firstLine : `${firstLine.slice(0, 69)}...`;
+}
+
+function extractRunBudget(inputs: Record<string, unknown> | undefined): RunBudgetConfig | undefined {
+  const raw = inputs?.budget;
+  if (!raw || typeof raw !== "object") return undefined;
+  const obj = raw as { maxRunCostUsd?: unknown; maxRunTokens?: unknown };
+  const maxRunCostUsd =
+    typeof obj.maxRunCostUsd === "number" && Number.isFinite(obj.maxRunCostUsd)
+      ? obj.maxRunCostUsd
+      : undefined;
+  const maxRunTokens =
+    typeof obj.maxRunTokens === "number" && Number.isFinite(obj.maxRunTokens)
+      ? obj.maxRunTokens
+      : undefined;
+  if (maxRunCostUsd === undefined && maxRunTokens === undefined) return undefined;
+  return {
+    ...(maxRunCostUsd !== undefined ? { maxRunCostUsd } : {}),
+    ...(maxRunTokens !== undefined ? { maxRunTokens } : {}),
+  };
 }
 
 function resolveRunner(factory: CompiledFactory | undefined, runnerName?: string): ResolvedRunner {
@@ -173,11 +202,13 @@ export class CloudAgentRunEngine {
   private readonly repoCache?: RepoCacheAdapter;
   private readonly forceHarnessType?: string;
   private readonly leaseTtlMs: number;
+  private readonly budgets?: RunBudgetConfig;
   private multiAgentMcp?: MultiAgentMcpConfig;
   private readonly onRunEvent?: CloudAgentRunEngineOptions["onRunEvent"];
   private readonly onRunUpdated?: CloudAgentRunEngineOptions["onRunUpdated"];
   private readonly onMessageUpdated?: CloudAgentRunEngineOptions["onMessageUpdated"];
   private readonly activeControllers = new Map<string, ActiveExecutionControl>();
+  private readonly activeRedactors = new Map<string, SecretRedactor>();
   private wakeCallback?: () => void;
 
   constructor(options: CloudAgentRunEngineOptions) {
@@ -191,6 +222,7 @@ export class CloudAgentRunEngine {
     this.repoCache = options.repoCache;
     this.forceHarnessType = options.forceHarnessType;
     this.leaseTtlMs = options.leaseTtlMs ?? 60_000;
+    this.budgets = options.budgets;
     this.multiAgentMcp = options.multiAgentMcp;
     this.onRunEvent = options.onRunEvent;
     this.onRunUpdated = options.onRunUpdated;
@@ -298,7 +330,11 @@ export class CloudAgentRunEngine {
             leaseExpiresAt: new Date(Date.now() + this.leaseTtlMs).toISOString(),
           }
         : {}),
-      inputs: { prompt, ...(req.resumeSessionId ? { resumed: true } : {}) },
+      inputs: {
+        prompt,
+        ...(req.resumeSessionId ? { resumed: true } : {}),
+        ...(req.budget ? { budget: req.budget } : {}),
+      },
       createdAt: now,
       startedAt: now,
       updatedAt: now,
@@ -647,6 +683,19 @@ export class CloudAgentRunEngine {
     const mcpUrl = mcpEnabled
       ? `${this.multiAgentMcp!.controlPlaneUrl.replace(/\/+$/, "")}${MULTI_AGENT_MCP_PATH}`
       : undefined;
+    const mcpRunToken =
+      mcpEnabled && mcpUrl
+        ? createRunScopedToken(runId, this.multiAgentMcp!.tokenSecret)
+        : undefined;
+    const redactor = new SecretRedactor({
+      ...resolvedSecrets,
+      ...(mcpRunToken ? { __SF_MCP_TOKEN__: mcpRunToken } : {}),
+    });
+    this.activeRedactors.set(runId, redactor);
+    const effectiveBudget = resolveEffectiveBudget(
+      this.budgets,
+      extractRunBudget(initialRun.inputs),
+    );
     const sandboxEnv: Record<string, string> = {
       ...resolvedSecrets,
       SPECFOUNDRY_RUN_ID: runId,
@@ -679,6 +728,7 @@ export class CloudAgentRunEngine {
     let finalStatus: RunRecord["status"] = "succeeded";
     let errorCode: string | undefined;
     let errorMessage: string | undefined;
+    let budgetExceededReason: string | undefined;
 
     try {
       const target = await this.sandboxProvider.resolveRunner(runner);
@@ -728,11 +778,10 @@ export class CloudAgentRunEngine {
         worker?.prompt ??
         "You are a SpecFoundry cloud software engineering agent. Inspect the workspace, make requested changes carefully, verify with tests, and summarize your work clearly.";
 
-      if (mcpEnabled && mcpUrl) {
-        const runToken = createRunScopedToken(runId, this.multiAgentMcp!.tokenSecret);
+      if (mcpEnabled && mcpUrl && mcpRunToken) {
         stagedMcpServers[MULTI_AGENT_MCP_SERVER_NAME] = {
           url: mcpUrl,
-          headers: { Authorization: `Bearer ${runToken}` },
+          headers: { Authorization: `Bearer ${mcpRunToken}` },
         };
         stagedSystemPrompt = `${stagedSystemPrompt.trim()}${buildMultiAgentSystemPromptHint(runId)}`;
       }
@@ -759,6 +808,12 @@ export class CloudAgentRunEngine {
 
       // Phase B: Execute all queued turns inside this live sandbox
       while (true) {
+        if (budgetExceededReason) {
+          finalStatus = "failed";
+          errorCode = "BUDGET_EXCEEDED";
+          errorMessage = budgetExceededReason;
+          break;
+        }
         if (runAbort.signal.aborted) {
           finalStatus = "cancelled";
           break;
@@ -795,6 +850,38 @@ export class CloudAgentRunEngine {
         let lineBuf = "";
         let exitCode = 0;
 
+        const processParsedEvent = async (event: NormalizedEvent): Promise<boolean> => {
+          await this.emit(runId, event, emitMeta);
+          if (event.kind === "session_init") sessionId = event.sessionId;
+          if (event.kind === "assistant_text") lastSummary = redactor.redactString(event.text);
+          if (event.kind === "run_completed" && event.summary) {
+            lastSummary = redactor.redactString(event.summary);
+          }
+          if (event.kind === "usage") {
+            cumulativeUsage = mergeUsage(cumulativeUsage, event.usage);
+            const budgetCheck = checkRunBudget(cumulativeUsage, effectiveBudget);
+            if (budgetCheck.exceeded && !budgetExceededReason) {
+              budgetExceededReason = budgetCheck.reason;
+              errorCode = "BUDGET_EXCEEDED";
+              errorMessage = budgetCheck.reason;
+              await this.emit(
+                runId,
+                {
+                  kind: "error",
+                  code: "BUDGET_EXCEEDED",
+                  message: budgetCheck.reason,
+                  fatal: true,
+                },
+                emitMeta,
+              );
+              runAbort.abort();
+              control.turnAbort.abort();
+              return false;
+            }
+          }
+          return true;
+        };
+
         for await (const chunk of this.sandboxProvider.execStream(handle, {
           cmd: cmdSpec.cmd,
           env: cmdSpec.env,
@@ -807,25 +894,19 @@ export class CloudAgentRunEngine {
             for (const line of lines) {
               const event = harness.parseOutputLine(line);
               if (!event) continue;
-              await this.emit(runId, event, emitMeta);
-              if (event.kind === "session_init") sessionId = event.sessionId;
-              if (event.kind === "assistant_text") lastSummary = event.text;
-              if (event.kind === "run_completed" && event.summary) lastSummary = event.summary;
-              if (event.kind === "usage") cumulativeUsage = mergeUsage(cumulativeUsage, event.usage);
+              const ok = await processParsedEvent(event);
+              if (!ok) break;
             }
+            if (budgetExceededReason) break;
           } else if (chunk.stream === "exit") {
             exitCode = chunk.code;
           }
         }
 
-        if (lineBuf.trim()) {
+        if (!budgetExceededReason && lineBuf.trim()) {
           const event = harness.parseOutputLine(lineBuf);
           if (event) {
-            await this.emit(runId, event, emitMeta);
-            if (event.kind === "session_init") sessionId = event.sessionId;
-            if (event.kind === "assistant_text") lastSummary = event.text;
-            if (event.kind === "run_completed" && event.summary) lastSummary = event.summary;
-            if (event.kind === "usage") cumulativeUsage = mergeUsage(cumulativeUsage, event.usage);
+            await processParsedEvent(event);
           }
         }
 
@@ -851,14 +932,16 @@ export class CloudAgentRunEngine {
 
         const msgEndIso = new Date().toISOString();
         const turnInterrupted = control.turnAbort.signal.aborted && !runAbort.signal.aborted;
-        const turnCancelled = runAbort.signal.aborted;
-        const turnStatus: RunMessageRecord["status"] = turnCancelled
-          ? "cancelled"
-          : turnInterrupted
+        const turnCancelled = runAbort.signal.aborted && !budgetExceededReason;
+        const turnStatus: RunMessageRecord["status"] = budgetExceededReason
+          ? "failed"
+          : turnCancelled
             ? "cancelled"
-            : exitCode === 0
-              ? "completed"
-              : "failed";
+            : turnInterrupted
+              ? "cancelled"
+              : exitCode === 0
+                ? "completed"
+                : "failed";
 
         await this.stateStore.updateRunMessage(nextMsg.id, {
           status: turnStatus,
@@ -880,6 +963,12 @@ export class CloudAgentRunEngine {
           outputs: { summary: lastSummary },
         });
 
+        if (budgetExceededReason) {
+          finalStatus = "failed";
+          errorCode = "BUDGET_EXCEEDED";
+          errorMessage = budgetExceededReason;
+          break;
+        }
         if (turnCancelled) {
           finalStatus = "cancelled";
           break;
@@ -918,12 +1007,16 @@ export class CloudAgentRunEngine {
         });
       }
     } catch (err) {
-      if (runAbort.signal.aborted) {
+      if (budgetExceededReason) {
+        finalStatus = "failed";
+        errorCode = "BUDGET_EXCEEDED";
+        errorMessage = budgetExceededReason;
+      } else if (runAbort.signal.aborted) {
         finalStatus = "cancelled";
       } else {
         finalStatus = "failed";
         errorCode = "RUN_EXECUTION_ERROR";
-        errorMessage = err instanceof Error ? err.message : String(err);
+        errorMessage = redactor.redactString(err instanceof Error ? err.message : String(err));
         await this.emit(
           runId,
           {
@@ -943,37 +1036,43 @@ export class CloudAgentRunEngine {
       }
     }
 
+    const safeErrorMessage = errorMessage ? redactor.redactString(errorMessage) : undefined;
+    const safeSummary = redactor.redactString(lastSummary);
     const finishedAt = new Date().toISOString();
-    if (finalStatus === "cancelled") {
-      const remaining = await this.stateStore.listRunMessages(runId);
-      for (const m of remaining) {
-        if (m.status === "queued" || m.status === "running") {
-          await this.stateStore.updateRunMessage(m.id, { status: "cancelled", finishedAt });
+    try {
+      if (finalStatus === "cancelled") {
+        const remaining = await this.stateStore.listRunMessages(runId);
+        for (const m of remaining) {
+          if (m.status === "queued" || m.status === "running") {
+            await this.stateStore.updateRunMessage(m.id, { status: "cancelled", finishedAt });
+          }
         }
       }
-    }
 
-    await this.stateStore.updateRun(runId, {
-      status: finalStatus,
-      ...(sessionId ? { harnessSessionId: sessionId } : {}),
-      ...(latestSnapshotKey ? { workspaceSnapshotKey: latestSnapshotKey } : {}),
-      ...(latestGitOutcome ? { gitOutcome: latestGitOutcome } : {}),
-      ...(cumulativeUsage ? { usage: cumulativeUsage } : {}),
-      outputs: { summary: lastSummary },
-      ...(errorCode ? { errorCode } : {}),
-      ...(errorMessage ? { errorMessage } : {}),
-      finishedAt,
-    });
-
-    await this.emit(
-      runId,
-      {
-        kind: "run_status",
+      await this.stateStore.updateRun(runId, {
         status: finalStatus,
-        ...(errorMessage ? { reason: errorMessage } : {}),
-      },
-      emitMeta,
-    );
+        ...(sessionId ? { harnessSessionId: sessionId } : {}),
+        ...(latestSnapshotKey ? { workspaceSnapshotKey: latestSnapshotKey } : {}),
+        ...(latestGitOutcome ? { gitOutcome: latestGitOutcome } : {}),
+        ...(cumulativeUsage ? { usage: cumulativeUsage } : {}),
+        outputs: { summary: safeSummary },
+        ...(errorCode ? { errorCode } : {}),
+        ...(safeErrorMessage ? { errorMessage: safeErrorMessage } : {}),
+        finishedAt,
+      });
+
+      await this.emit(
+        runId,
+        {
+          kind: "run_status",
+          status: finalStatus,
+          ...(safeErrorMessage ? { reason: safeErrorMessage } : {}),
+        },
+        emitMeta,
+      );
+    } finally {
+      this.activeRedactors.delete(runId);
+    }
 
     // Notify parent run via durable mailbox when a child run finishes
     if (initialRun.parentRunId) {
@@ -983,8 +1082,8 @@ export class CloudAgentRunEngine {
         kind: "result",
         body:
           finalStatus === "succeeded"
-            ? lastSummary || `Child run ${runId} completed successfully.`
-            : `Child run ${runId} ended with status=${finalStatus}${errorMessage ? `: ${errorMessage}` : ""}`,
+            ? safeSummary || `Child run ${runId} completed successfully.`
+            : `Child run ${runId} ended with status=${finalStatus}${safeErrorMessage ? `: ${safeErrorMessage}` : ""}`,
         createdAt: finishedAt,
       });
     }
@@ -999,14 +1098,16 @@ export class CloudAgentRunEngine {
     event: NormalizedEvent,
     meta?: { taskId?: string; stageName?: string },
   ): Promise<void> {
+    const redactor = this.activeRedactors.get(runId);
+    const safeEvent = redactor ? redactor.redactEvent(event) : event;
     const rec = await this.stateStore.appendEvent({
       ...(meta?.taskId ? { taskId: meta.taskId } : {}),
       runId,
       ...(meta?.stageName ? { stageName: meta.stageName } : {}),
-      event,
+      event: safeEvent,
       ts: new Date().toISOString(),
     });
-    this.onRunEvent?.(runId, event, {
+    this.onRunEvent?.(runId, safeEvent, {
       ...(meta?.taskId ? { taskId: meta.taskId } : {}),
       ...(meta?.stageName ? { stageName: meta.stageName } : {}),
       seq: rec.seq,
