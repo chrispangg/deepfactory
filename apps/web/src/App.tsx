@@ -22,6 +22,7 @@ import { CloudRunsView } from "@/components/CloudRunsView";
 import { GateInbox } from "@/components/GateInbox";
 import { LaunchAgentDialog } from "@/components/LaunchAgentDialog";
 import { RunTaskDialog } from "@/components/RunTaskDialog";
+import type { RunsViewMode } from "@/components/runs/run-utils";
 import { ScoreExplorer } from "@/components/ScoreExplorer";
 import { StageInspector } from "@/components/StageInspector";
 import { Badge } from "@/components/ui/badge";
@@ -39,6 +40,33 @@ import type {
 } from "@/types";
 
 type ActiveTab = "runs" | "blueprint" | "gates" | "scores" | "benchmarks";
+
+function readInitialRouteState(): {
+  tab: ActiveTab;
+  viewMode: RunsViewMode;
+  runId: string | null;
+} {
+  if (typeof window === "undefined") {
+    return { tab: "runs", viewMode: "list", runId: null };
+  }
+  const params = new URLSearchParams(window.location.search);
+  const rawTab = params.get("tab");
+  const validTabs: ActiveTab[] = ["runs", "blueprint", "gates", "scores", "benchmarks"];
+  const tab: ActiveTab =
+    rawTab && validTabs.includes(rawTab as ActiveTab) ? (rawTab as ActiveTab) : "runs";
+
+  const rawView = params.get("view");
+  const validViews: RunsViewMode[] = ["list", "kanban", "detail"];
+  const runId = params.get("run") || null;
+  const viewMode: RunsViewMode =
+    rawView && validViews.includes(rawView as RunsViewMode)
+      ? (rawView as RunsViewMode)
+      : runId
+        ? "detail"
+        : "list";
+
+  return { tab, viewMode, runId };
+}
 
 function TaskStatusPill({ status }: { status: TaskListItem["task"]["status"] }) {
   switch (status) {
@@ -80,11 +108,13 @@ function TaskStatusPill({ status }: { status: TaskListItem["task"]["status"] }) 
 }
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<ActiveTab>("blueprint");
+  const initialRoute = useMemo(() => readInitialRouteState(), []);
+  const [activeTab, setActiveTab] = useState<ActiveTab>(initialRoute.tab);
+  const [runsViewMode, setRunsViewMode] = useState<RunsViewMode>(initialRoute.viewMode);
   const [factoryData, setFactoryData] = useState<FactoryResponse | null>(null);
   const [tasks, setTasks] = useState<TaskListItem[]>([]);
   const [cloudRuns, setCloudRuns] = useState<RunRecord[]>([]);
-  const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
+  const [selectedRunId, setSelectedRunId] = useState<string | null>(initialRoute.runId);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [taskDetail, setTaskDetail] = useState<TaskDetailResponse | null>(null);
   const [selectedStageId, setSelectedStageId] = useState<string | null>(null);
@@ -113,7 +143,7 @@ export default function App() {
 
   const refreshCloudRuns = useCallback(async (preferredRunId?: string | null) => {
     try {
-      const rRes = await api.listRuns({ standalone: true, limit: 50 });
+      const rRes = await api.listRuns({ limit: 100 });
       setCloudRuns(rRes.runs);
       const nextRunId =
         preferredRunId !== undefined
@@ -134,7 +164,7 @@ export default function App() {
           api.listTasks(),
           api.listGates(effectiveAllGates),
           api.listScores(),
-          api.listRuns({ standalone: true, limit: 50 }).catch(() => ({ runs: [] as RunRecord[] })),
+          api.listRuns({ limit: 100 }).catch(() => ({ runs: [] as RunRecord[] })),
           api.listBenchmarks().catch(() => ({ suites: [], runs: [] }) as BenchmarksResponse),
         ]);
         setFactoryData(fRes);
@@ -180,6 +210,35 @@ export default function App() {
   useEffect(() => {
     void loadSnapshot();
   }, [loadSnapshot]);
+
+  // Keep URL query params in sync so views and run details are deep-linkable
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams();
+    params.set("tab", activeTab);
+    if (activeTab === "runs") {
+      params.set("view", runsViewMode);
+      if (runsViewMode === "detail" && selectedRunId) {
+        params.set("run", selectedRunId);
+      }
+    }
+    const nextUrl = `${window.location.pathname}?${params.toString()}`;
+    if (`${window.location.pathname}${window.location.search}` !== nextUrl) {
+      window.history.replaceState(null, "", nextUrl);
+    }
+  }, [activeTab, runsViewMode, selectedRunId]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onPopState = () => {
+      const next = readInitialRouteState();
+      setActiveTab(next.tab);
+      setRunsViewMode(next.viewMode);
+      if (next.runId) setSelectedRunId(next.runId);
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
 
   // Live SSE event stream (single stable connection)
   useEffect(() => {
@@ -265,10 +324,17 @@ export default function App() {
   }) => {
     const result = await api.createRun(payload);
     setSelectedRunId(result.run.id);
+    setRunsViewMode("detail");
     setActiveTab("runs");
     setBanner(`Cloud Agent Run ${result.run.id} queued (${result.run.harnessType}).`);
     await refreshCloudRuns(result.run.id);
   };
+
+  const handleOpenRunDetail = useCallback((runId: string) => {
+    setSelectedRunId(runId);
+    setRunsViewMode("detail");
+    setActiveTab("runs");
+  }, []);
 
   const handleRunBenchmarkSuite = async (suiteSlug: string) => {
     setRunningBenchmarkSlug(suiteSlug);
@@ -286,7 +352,10 @@ export default function App() {
   };
 
   const activeCloudRunCount = useMemo(
-    () => cloudRuns.filter((r) => r.status === "queued" || r.status === "running").length,
+    () =>
+      cloudRuns.filter(
+        (r) => r.status === "queued" || r.status === "running" || r.status === "cancelling",
+      ).length,
     [cloudRuns],
   );
 
@@ -340,31 +409,31 @@ export default function App() {
   const factory = factoryData!.factory;
 
   return (
-    <div className="flex min-h-screen flex-col bg-zinc-950 text-zinc-100 lg:h-screen lg:overflow-hidden">
+    <div className="flex min-h-screen flex-col overflow-x-hidden bg-zinc-950 text-zinc-100 lg:h-screen lg:overflow-hidden">
       {/* Top Bar */}
-      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-zinc-800/90 bg-zinc-950 px-4 py-2.5">
-        <div className="flex items-center gap-3">
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-zinc-800/90 bg-zinc-950 px-3 py-2.5 sm:px-4">
+        <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
           <div className="flex items-center gap-2">
-            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-emerald-500/15 border border-emerald-500/35 text-emerald-400">
+            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-emerald-500/15 border border-emerald-500/35 text-emerald-400">
               <Workflow className="h-4 w-4" />
             </div>
             <span className="font-semibold tracking-tight text-sm text-zinc-100">SpecFoundry</span>
           </div>
           <Separator orientation="vertical" className="h-5 bg-zinc-800" />
-          <div className="flex items-center gap-2">
-            <span className="font-mono text-xs font-medium text-zinc-200">{factory.name}</span>
-            <Badge variant="outline" className="font-mono text-[10px] text-zinc-400 border-zinc-800">
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="truncate font-mono text-xs font-medium text-zinc-200">{factory.name}</span>
+            <Badge variant="outline" className="hidden sm:inline-flex font-mono text-[10px] text-zinc-400 border-zinc-800">
               spec v{factory.schemaVersion}
             </Badge>
           </div>
         </div>
 
         {/* Navigation Tabs */}
-        <nav className="flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900/70 p-1">
+        <nav className="order-3 flex w-full max-w-full items-center gap-1 overflow-x-auto rounded-lg border border-zinc-800 bg-zinc-900/70 p-1 sm:order-none sm:w-auto">
           <Button
             size="sm"
             variant={activeTab === "runs" ? "secondary" : "ghost"}
-            className="h-7 px-3 text-xs"
+            className="h-7 shrink-0 px-3 text-xs"
             onClick={() => setActiveTab("runs")}
           >
             <Bot className="mr-1.5 h-3.5 w-3.5" />
@@ -382,7 +451,7 @@ export default function App() {
           <Button
             size="sm"
             variant={activeTab === "blueprint" ? "secondary" : "ghost"}
-            className="h-7 px-3 text-xs"
+            className="h-7 shrink-0 px-3 text-xs"
             onClick={() => setActiveTab("blueprint")}
           >
             <GitBranch className="mr-1.5 h-3.5 w-3.5" />
@@ -391,7 +460,7 @@ export default function App() {
           <Button
             size="sm"
             variant={activeTab === "gates" ? "secondary" : "ghost"}
-            className="h-7 px-3 text-xs"
+            className="h-7 shrink-0 px-3 text-xs"
             onClick={() => setActiveTab("gates")}
           >
             <Inbox className="mr-1.5 h-3.5 w-3.5" />
@@ -405,7 +474,7 @@ export default function App() {
           <Button
             size="sm"
             variant={activeTab === "scores" ? "secondary" : "ghost"}
-            className="h-7 px-3 text-xs"
+            className="h-7 shrink-0 px-3 text-xs"
             onClick={() => setActiveTab("scores")}
           >
             <Award className="mr-1.5 h-3.5 w-3.5" />
@@ -419,7 +488,7 @@ export default function App() {
           <Button
             size="sm"
             variant={activeTab === "benchmarks" ? "secondary" : "ghost"}
-            className="h-7 px-3 text-xs"
+            className="h-7 shrink-0 px-3 text-xs"
             onClick={() => setActiveTab("benchmarks")}
           >
             <FlaskConical className="mr-1.5 h-3.5 w-3.5" />
@@ -505,10 +574,17 @@ export default function App() {
         {activeTab === "runs" && (
           <CloudRunsView
             runs={cloudRuns}
+            viewMode={runsViewMode}
             selectedRunId={selectedRunId}
+            onChangeViewMode={setRunsViewMode}
             onSelectRun={setSelectedRunId}
             onOpenLaunch={() => setLaunchAgentOpen(true)}
-            onRefreshRuns={() => refreshCloudRuns()}
+            onRefreshRuns={refreshCloudRuns}
+            onInspectTask={(taskId, stageName) => {
+              setActiveTab("blueprint");
+              void handleSelectTask(taskId);
+              if (stageName) setSelectedStageId(stageName);
+            }}
           />
         )}
 
@@ -624,6 +700,7 @@ export default function App() {
                 factory={factory}
                 taskDetail={taskDetail}
                 onRespondGate={handleRespondGate}
+                onInspectRun={handleOpenRunDetail}
                 submittingGateId={submittingGateId}
               />
             </aside>
@@ -669,10 +746,7 @@ export default function App() {
               data={benchmarksData}
               runningSuiteSlug={runningBenchmarkSlug}
               onRunSuite={handleRunBenchmarkSuite}
-              onInspectRun={(runId) => {
-                setSelectedRunId(runId);
-                setActiveTab("runs");
-              }}
+              onInspectRun={handleOpenRunDetail}
             />
           </div>
         )}

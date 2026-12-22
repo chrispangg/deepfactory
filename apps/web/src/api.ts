@@ -66,10 +66,11 @@ export const api = {
   listScores: () => requestJson<ScoresResponse>("/api/scores"),
 
   // Cloud Agent Runs (/api/v1/runs)
-  listRuns: (params?: { status?: string; standalone?: boolean; limit?: number }) => {
+  listRuns: (params?: { status?: string; standalone?: boolean; harness?: string; limit?: number }) => {
     const qs = new URLSearchParams();
     if (params?.status) qs.set("status", params.status);
-    if (params?.standalone !== false) qs.set("standalone", "true");
+    if (params?.standalone === true) qs.set("standalone", "true");
+    if (params?.harness) qs.set("harness", params.harness);
     if (params?.limit) qs.set("limit", String(params.limit));
     const query = qs.toString();
     return requestJson<{ runs: RunRecord[] }>(`/api/v1/runs${query ? `?${query}` : ""}`);

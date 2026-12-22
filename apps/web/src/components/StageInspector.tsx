@@ -1,4 +1,5 @@
 import {
+  ArrowUpRight,
   CheckCircle2,
   Cpu,
   KeyRound,
@@ -26,6 +27,7 @@ interface StageInspectorProps {
   factory: FactoryInfo;
   taskDetail: TaskDetailResponse | null;
   onRespondGate: (gateId: string, answer: string, note?: string) => Promise<void>;
+  onInspectRun?: (runId: string) => void;
   submittingGateId: string | null;
 }
 
@@ -102,6 +104,7 @@ export function StageInspector({
   factory,
   taskDetail,
   onRespondGate,
+  onInspectRun,
   submittingGateId,
 }: StageInspectorProps) {
   const [note, setNote] = useState("");
@@ -284,6 +287,17 @@ export function StageInspector({
                       >
                         {run.status}
                       </Badge>
+                      {onInspectRun && (
+                        <button
+                          type="button"
+                          onClick={() => onInspectRun(run.id)}
+                          className="inline-flex items-center gap-0.5 rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300 hover:border-zinc-600 hover:text-white"
+                          title="Open run detail"
+                        >
+                          detail
+                          <ArrowUpRight className="h-2.5 w-2.5" />
+                        </button>
+                      )}
                     </div>
                   </div>
                   <div className="flex flex-wrap gap-x-3 gap-y-1 font-mono text-[10px] text-zinc-400">

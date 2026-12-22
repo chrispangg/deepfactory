@@ -77,7 +77,7 @@ export interface TaskRecord {
 }
 
 export interface RunRepoSpec {
-  codeForge?: "github" | "gitlab" | "azure-devops" | "bitbucket";
+  codeForge?: "github" | "gitlab" | "origin" | "azure-devops" | "bitbucket";
   owner?: string;
   name?: string;
   cloneUrl?: string;
@@ -94,7 +94,7 @@ export interface RunGitOutcome {
   filesChanged: number;
   insertions: number;
   deletions: number;
-  pushed: boolean;
+  pushed?: boolean;
   prUrl?: string;
   prNumber?: number;
 }
@@ -105,6 +105,7 @@ export type RunStatus =
   | "paused_on_gate"
   | "succeeded"
   | "failed"
+  | "cancelling"
   | "cancelled";
 
 export interface RunRecord {
@@ -136,6 +137,8 @@ export interface RunRecord {
     cachedInputTokens?: number;
     costUsd?: number;
   };
+  leaseOwner?: string;
+  leaseExpiresAt?: string;
   cancelRequestedAt?: string;
   errorCode?: string;
   errorMessage?: string;
