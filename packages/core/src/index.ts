@@ -59,12 +59,27 @@ export {
   type GitHubForgeOptions,
 } from "./code-forge.ts";
 export {
+  AzureDevOpsCodeForgeAdapter,
+  GitLabCodeForgeAdapter,
+  type AzureDevOpsForgeOptions,
+  type GitLabForgeOptions,
+} from "./code-forges-enterprise.ts";
+export {
+  PgEventBusBridge,
+  type BridgeableStreamEventType,
+  type PgEventBusBridgeOptions,
+  type PgEventBusEnvelope,
+  type PgNotifyTransport,
+  type RunCancelHandler,
+} from "./pg-event-bus.ts";
+export {
   captureWorkspaceSnapshot,
   execInSandbox,
   hydrateWorkspaceRepo,
   pushBranchAndOpenPr,
   restoreWorkspaceSnapshot,
   type HydrateRepoResult,
+  type RepoCacheAdapter,
   type SandboxCmdResult,
   type WorkspaceSnapshotBundle,
 } from "./workspace-snapshot.ts";

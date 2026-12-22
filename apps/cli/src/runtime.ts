@@ -18,8 +18,10 @@ import {
 } from "@specfoundry/adapter-store-drizzle";
 import {
   AnthropicMessagesClient,
+  AzureDevOpsCodeForgeAdapter,
   DeterministicBlueprintEvaluator,
   GitHubCodeForgeAdapter,
+  GitLabCodeForgeAdapter,
   HeuristicScorerJudge,
   LlmBlueprintEvaluator,
   LlmScorerJudge,
@@ -421,6 +423,15 @@ export async function bootstrapRuntime(
 
   const codeForges: Record<string, CodeForgeAdapter> = {
     github: new GitHubCodeForgeAdapter({ secretProvider }),
+    gitlab: new GitLabCodeForgeAdapter({
+      secretProvider,
+      ...(env.GITLAB_BASE_URL ? { baseUrl: env.GITLAB_BASE_URL } : {}),
+    }),
+    "azure-devops": new AzureDevOpsCodeForgeAdapter({
+      secretProvider,
+      ...(env.AZURE_DEVOPS_BASE_URL ? { baseUrl: env.AZURE_DEVOPS_BASE_URL } : {}),
+      ...(env.AZURE_DEVOPS_PROJECT ? { project: env.AZURE_DEVOPS_PROJECT } : {}),
+    }),
   };
 
   // Wire LLM-backed BlueprintEvaluator & ScorerJudge when configured (or auto-detected outside mock mode)

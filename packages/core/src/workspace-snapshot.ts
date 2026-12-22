@@ -89,16 +89,30 @@ function parseNumstat(numstat: string): { filesChanged: number; insertions: numb
   return { filesChanged, insertions, deletions };
 }
 
+/**
+ * Optional host-side bare Git mirror cache adapter used to accelerate workspace cold starts
+ * via `git clone --reference-if-able <mirrorPath>`.
+ */
+export interface RepoCacheAdapter {
+  ensureMirror(cloneUrl: string, authHeaders?: Record<string, string>): Promise<string>;
+}
+
 export interface HydrateRepoResult {
   baseBranch: string;
   workingBranch: string;
   baseSha?: string;
+  /** Host mirror path used via `--reference-if-able` when accelerated by `RepoCacheAdapter`. */
+  mirrorPath?: string;
 }
 
 /**
  * Clones the configured repository into `handle.workspaceDir` and checks out a dedicated
  * working branch (`specfoundry/<runId>` by default). Auth headers are passed ephemerally
  * via `-c http.extraHeader=...` and never persisted into `.git/config`.
+ *
+ * When `repoCache` is provided and the sandbox runs locally (`sandbox.id === "local"`),
+ * accelerates cloning with `git clone --reference-if-able <mirrorPath>`, falling back
+ * cleanly to direct `git clone` for remote/ACA sandboxes or on cache misses.
  */
 export async function hydrateWorkspaceRepo(params: {
   sandbox: SandboxProvider;
@@ -106,10 +120,11 @@ export async function hydrateWorkspaceRepo(params: {
   runId: string;
   repoSpec: RunRepoSpec;
   codeForge?: CodeForgeAdapter;
+  repoCache?: RepoCacheAdapter;
   secretScope: SecretScope;
   signal?: AbortSignal;
 }): Promise<HydrateRepoResult> {
-  const { sandbox, handle, runId, repoSpec, codeForge, secretScope, signal } = params;
+  const { sandbox, handle, runId, repoSpec, codeForge, repoCache, secretScope, signal } = params;
 
   const cloneUrl =
     repoSpec.cloneUrl?.trim() ||
@@ -131,33 +146,56 @@ export async function hydrateWorkspaceRepo(params: {
   const authHeaders = codeForge ? await codeForge.resolveGitAuthHeaders(secretScope) : {};
   const authArgs = buildGitAuthArgs(authHeaders);
 
-  // Clone into the workspace root directory (handling pre-existing workspaceDir cleanly)
-  const cloneArgs = [
-    "git",
-    ...authArgs,
-    "clone",
-    "--branch",
-    baseBranch,
-    cloneUrl,
-    ".",
-  ];
-  let cloneRes = await execInSandbox(sandbox, handle, cloneArgs, {
-    cwd: handle.workspaceDir,
-    signal,
-  });
+  // Only pass host-filesystem --reference-if-able mirrors to local sandboxes;
+  // remote/containerized sandboxes (e.g. Docker without bind mounts, Azure ACA) clone directly.
+  let mirrorPath: string | undefined;
+  if (repoCache && sandbox.id === "local") {
+    try {
+      mirrorPath = await repoCache.ensureMirror(cloneUrl, authHeaders);
+    } catch {
+      mirrorPath = undefined;
+    }
+  }
 
-  if (cloneRes.exitCode !== 0) {
-    // Fallback to repository default branch if explicit baseBranch wasn't found
-    const fallbackArgs = ["git", ...authArgs, "clone", cloneUrl, "."];
-    cloneRes = await execInSandbox(sandbox, handle, fallbackArgs, {
+  const runCloneAttempt = async (refPath?: string): Promise<SandboxCmdResult> => {
+    const refArgs = refPath ? ["--reference-if-able", refPath] : [];
+    const branchArgs = [
+      "git",
+      ...authArgs,
+      "clone",
+      ...refArgs,
+      "--branch",
+      baseBranch,
+      cloneUrl,
+      ".",
+    ];
+    let res = await execInSandbox(sandbox, handle, branchArgs, {
       cwd: handle.workspaceDir,
       signal,
     });
-    if (cloneRes.exitCode !== 0) {
-      throw new Error(
-        `Failed to clone repository '${cloneUrl}': ${cloneRes.stderr.trim() || cloneRes.stdout.trim()}`,
-      );
+
+    if (res.exitCode !== 0) {
+      // Fallback to repository default branch if explicit baseBranch wasn't found
+      const defaultBranchArgs = ["git", ...authArgs, "clone", ...refArgs, cloneUrl, "."];
+      res = await execInSandbox(sandbox, handle, defaultBranchArgs, {
+        cwd: handle.workspaceDir,
+        signal,
+      });
     }
+    return res;
+  };
+
+  let cloneRes = await runCloneAttempt(mirrorPath);
+  if (cloneRes.exitCode !== 0 && mirrorPath) {
+    // Fall back cleanly to direct git clone if mirror-assisted clone fails
+    mirrorPath = undefined;
+    cloneRes = await runCloneAttempt(undefined);
+  }
+
+  if (cloneRes.exitCode !== 0) {
+    throw new Error(
+      `Failed to clone repository '${cloneUrl}': ${cloneRes.stderr.trim() || cloneRes.stdout.trim()}`,
+    );
   }
 
   const shaRes = await execInSandbox(sandbox, handle, ["git", "rev-parse", "HEAD"], {
@@ -187,7 +225,7 @@ export async function hydrateWorkspaceRepo(params: {
     }
   }
 
-  return { baseBranch, workingBranch, baseSha };
+  return { baseBranch, workingBranch, baseSha, ...(mirrorPath ? { mirrorPath } : {}) };
 }
 
 export async function restoreWorkspaceSnapshot(params: {

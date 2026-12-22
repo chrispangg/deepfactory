@@ -182,7 +182,7 @@ export type RunStatus =
   | "cancelled";
 
 export interface RunRepoSpec {
-  codeForge?: "github" | "gitlab" | "origin" | "bitbucket";
+  codeForge?: "github" | "gitlab" | "azure-devops" | "origin" | "bitbucket";
   owner?: string;
   name?: string;
   /** Explicit git clone URL or local repo path (overrides forge/owner/name when set). */
@@ -443,7 +443,7 @@ export interface TriggerIngress {
 }
 
 // ---------------------------------------------------------------------------
-// 7. CodeForgeAdapter (GitHub, GitLab, Origin, Bitbucket)
+// 7. CodeForgeAdapter (GitHub, GitLab, Azure DevOps, Origin, Bitbucket)
 // ---------------------------------------------------------------------------
 
 export interface CreatePullRequestInput {
@@ -463,7 +463,7 @@ export interface PullRequestResult {
 }
 
 export interface CodeForgeAdapter {
-  readonly forge: "github" | "gitlab" | "origin" | "bitbucket";
+  readonly forge: "github" | "gitlab" | "azure-devops" | "origin" | "bitbucket";
   getCloneUrl(owner: string, repo: string): string;
   resolveGitAuthHeaders(scope: SecretScope): Promise<Record<string, string>>;
   createOrUpdatePullRequest(
