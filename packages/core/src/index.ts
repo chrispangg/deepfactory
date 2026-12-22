@@ -84,6 +84,23 @@ export {
   type WebhookVerifyResult,
 } from "./webhook-ingress.ts";
 export {
+  handleGitHubPrCommentTrigger,
+  parseAgentMentionCommand,
+  parseSlashCommandArgs,
+  SPECFOUNDRY_COMMENT_ACK_MARKER,
+  stripTeamsMentions,
+  verifyAndHandleSlackWebhook,
+  verifyAndHandleTeamsWebhook,
+  type HandleGitHubPrCommentOptions,
+  type InteractiveTriggerResult,
+  type ParsedAgentMentionCommand,
+  type ParsedChatCommandArgs,
+  type SlackWebhookResult,
+  type TeamsWebhookResult,
+  type VerifyAndHandleSlackOptions,
+  type VerifyAndHandleTeamsOptions,
+} from "./interactive-triggers.ts";
+export {
   DeterministicBlueprintEvaluator,
   type BlueprintEvaluator,
   type DeterministicEvaluatorOptions,

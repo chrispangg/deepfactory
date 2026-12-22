@@ -1,5 +1,11 @@
-import type { NormalizedTriggerEvent, TaskRecord } from "@specfoundry/protocol";
+import type {
+  NormalizedTriggerEvent,
+  RunRecord,
+  RunRepoSpec,
+  TaskRecord,
+} from "@specfoundry/protocol";
 import type { CompiledFactory, ResolvedAutomation } from "@specfoundry/spec";
+import type { CloudAgentRunEngine } from "./cloud-agent-runner.ts";
 import type { BlueprintOrchestrator, RunTaskOutcome } from "./orchestrator.ts";
 
 function getPayloadValue(payload: Record<string, unknown>, key: string): unknown {
@@ -105,29 +111,147 @@ export function formatTriggerPrompt(
 
 export interface DispatchedAutomationResult {
   automationName: string;
-  task: TaskRecord;
+  mode?: "task" | "run";
+  task?: TaskRecord;
   outcome?: RunTaskOutcome;
+  run?: RunRecord;
 }
 
 export interface AutomationDispatcherOptions {
   factory: CompiledFactory;
   orchestrator: BlueprintOrchestrator;
-  /** Run tasks synchronously during dispatch (useful for tests & CLI). Default true. */
+  /** Optional CloudAgentRunEngine for automations configured with `extensions["x-mode"] === "run"`. */
+  runEngine?: CloudAgentRunEngine;
+  /** Run tasks/runs synchronously during dispatch (useful for tests & CLI). Default true. */
   runSync?: boolean;
   onTaskUpdated?: (outcome: RunTaskOutcome) => void;
+  onRunUpdated?: (run: RunRecord) => void;
+}
+
+function isRunModeAutomation(automation: ResolvedAutomation): boolean {
+  const ext = automation.extensions;
+  if (!ext) return false;
+  return ext["x-mode"] === "run" || ext.mode === "run";
+}
+
+function parseOwnerRepoPair(value: unknown): { owner: string; name: string } | null {
+  const candidate = Array.isArray(value) ? value[0] : value;
+  if (typeof candidate !== "string") return null;
+  const parts = candidate.trim().replace(/^\/+|\/+$/g, "").split("/");
+  if (parts.length !== 2 || !parts[0] || !parts[1]) return null;
+  return { owner: parts[0], name: parts[1] };
+}
+
+function resolveAutomationRepoSpec(
+  automation: ResolvedAutomation,
+  event: NormalizedTriggerEvent,
+): RunRepoSpec | undefined {
+  const ext = automation.extensions ?? {};
+  const autoCreatePr = Boolean(ext["x-auto-pr"] ?? ext.autoCreatePr ?? false);
+  const prDraft = ext["x-pr-draft"] !== undefined ? Boolean(ext["x-pr-draft"]) : true;
+
+  const payload = event.payload;
+  const repository = payload.repository as
+    | {
+        full_name?: string;
+        owner?: { login?: string };
+        name?: string;
+        default_branch?: string;
+      }
+    | undefined;
+  const pr = payload.pull_request as
+    | { base?: { ref?: string }; head?: { ref?: string } }
+    | undefined;
+
+  const payloadPair =
+    parseOwnerRepoPair(repository?.full_name) ??
+    (repository?.owner?.login && repository?.name
+      ? { owner: repository.owner.login, name: repository.name }
+      : null) ??
+    parseOwnerRepoPair(payload.repo) ??
+    parseOwnerRepoPair(payload.repos);
+
+  const explicitCloneUrl =
+    typeof payload.cloneUrl === "string" && payload.cloneUrl.trim()
+      ? payload.cloneUrl.trim()
+      : undefined;
+
+  const baseBranch =
+    (typeof payload.baseBranch === "string" ? payload.baseBranch : undefined) ??
+    pr?.base?.ref ??
+    repository?.default_branch ??
+    (typeof payload.branch === "string" ? payload.branch : undefined);
+
+  const workingBranch =
+    (typeof payload.headBranch === "string" ? payload.headBranch : undefined) ??
+    pr?.head?.ref;
+
+  if (payloadPair || explicitCloneUrl) {
+    return {
+      codeForge: "github",
+      ...(payloadPair ? { owner: payloadPair.owner, name: payloadPair.name } : {}),
+      ...(explicitCloneUrl ? { cloneUrl: explicitCloneUrl } : {}),
+      ...(baseBranch ? { baseBranch } : {}),
+      ...(workingBranch ? { workingBranch } : {}),
+      autoCreatePr,
+      prDraft,
+    };
+  }
+
+  const fallback =
+    automation.target.kind === "worker" ? automation.target.requiredRepos[0] : undefined;
+  if (fallback) {
+    const forge = fallback.codeForge as RunRepoSpec["codeForge"];
+    return {
+      codeForge: forge === "gitlab" || forge === "origin" || forge === "bitbucket" ? forge : "github",
+      owner: fallback.owner,
+      name: fallback.name,
+      ...(baseBranch ? { baseBranch } : {}),
+      ...(workingBranch ? { workingBranch } : {}),
+      autoCreatePr,
+      prDraft,
+    };
+  }
+
+  return undefined;
+}
+
+function deriveAutomationExternalRef(event: NormalizedTriggerEvent): string | undefined {
+  const payload = event.payload;
+  const repo =
+    typeof payload.repo === "string"
+      ? payload.repo
+      : (payload.repository as { full_name?: string } | undefined)?.full_name;
+  const prNum =
+    typeof payload.prNumber === "number"
+      ? payload.prNumber
+      : (payload.pull_request as { number?: number } | undefined)?.number;
+  const issueNum = (payload.issue as { number?: number } | undefined)?.number;
+
+  if (event.provider === "github" && repo && typeof prNum === "number") {
+    return `github:${repo}#${prNum}`;
+  }
+  if (event.provider === "github" && repo && typeof issueNum === "number") {
+    return `github:${repo}#${issueNum}`;
+  }
+  return event.deliveryId ? `${event.provider}:${event.deliveryId}` : undefined;
 }
 
 export class AutomationDispatcher {
   private readonly factory: CompiledFactory;
   private readonly orchestrator: BlueprintOrchestrator;
+  private readonly runEngine?: CloudAgentRunEngine;
   private readonly runSync: boolean;
   private readonly onTaskUpdated?: (outcome: RunTaskOutcome) => void;
+  private readonly onRunUpdated?: (run: RunRecord) => void;
 
   constructor(options: AutomationDispatcherOptions) {
     this.factory = options.factory;
     this.orchestrator = options.orchestrator;
+    this.runEngine = options.runEngine;
     this.runSync = options.runSync ?? true;
     this.onTaskUpdated = options.onTaskUpdated;
+    this.onRunUpdated = options.onRunUpdated;
   }
 
   findMatchingAutomations(event: NormalizedTriggerEvent): ResolvedAutomation[] {
@@ -190,6 +314,49 @@ export class AutomationDispatcher {
     event: NormalizedTriggerEvent,
   ): Promise<DispatchedAutomationResult> {
     const prompt = formatTriggerPrompt(automation, event);
+
+    if (isRunModeAutomation(automation)) {
+      if (!this.runEngine) {
+        throw new Error(
+          `Automation '${automation.name}' uses run mode (x-mode: run), but no CloudAgentRunEngine is configured.`,
+        );
+      }
+      const repo = resolveAutomationRepoSpec(automation, event);
+      const externalRef = deriveAutomationExternalRef(event);
+      const workerName = automation.target.kind === "worker" ? automation.target.worker : undefined;
+      const runnerName = automation.target.kind === "worker" ? automation.target.runner : undefined;
+      const model =
+        automation.target.kind === "worker"
+          ? automation.target.execution.kind === "model"
+            ? automation.target.execution.model
+            : automation.target.execution.harness.model
+          : undefined;
+
+      const created = await this.runEngine.enqueueRun(
+        {
+          prompt,
+          title: automation.displayName
+            ? `${automation.displayName}: ${event.event}`
+            : `${automation.name}: ${event.event}`,
+          ...(workerName ? { worker: workerName } : {}),
+          ...(runnerName ? { runner: runnerName } : {}),
+          ...(model ? { model } : {}),
+          ...(repo ? { repo } : {}),
+          triggerSource: `automation:${automation.name}:${event.provider}:${event.event}`,
+          ...(externalRef ? { externalRef } : {}),
+        },
+        { deferWake: this.runSync },
+      );
+
+      if (!this.runSync) {
+        return { automationName: automation.name, mode: "run", run: created.run };
+      }
+
+      const finalRun = await this.runEngine.executeRun(created.run.id);
+      this.onRunUpdated?.(finalRun);
+      return { automationName: automation.name, mode: "run", run: finalRun };
+    }
+
     const task = await this.orchestrator.startTask(this.factory, {
       prompt,
       triggerSource: `automation:${automation.name}:${event.provider}:${event.event}`,
@@ -201,11 +368,11 @@ export class AutomationDispatcher {
       void this.orchestrator.runUntilBlocked(task.id).then((outcome) => {
         this.onTaskUpdated?.(outcome);
       });
-      return { automationName: automation.name, task };
+      return { automationName: automation.name, mode: "task", task };
     }
 
     const outcome = await this.orchestrator.runUntilBlocked(task.id);
     this.onTaskUpdated?.(outcome);
-    return { automationName: automation.name, task: outcome.task, outcome };
+    return { automationName: automation.name, mode: "task", task: outcome.task, outcome };
   }
 }

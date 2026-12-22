@@ -196,6 +196,10 @@ export class CloudAgentRunEngine {
     return this.multiAgentMcp;
   }
 
+  getCodeForge(forge: string): CodeForgeAdapter | undefined {
+    return this.codeForges[forge];
+  }
+
   setWakeCallback(fn: () => void): void {
     this.wakeCallback = fn;
   }

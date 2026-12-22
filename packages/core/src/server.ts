@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { extname, join, resolve } from "node:path";
 import type {
+  CodeForgeAdapter,
   GateRecord,
   IncomingHttpRequest,
   NormalizedEvent,
@@ -19,6 +20,12 @@ import { AutomationDispatcher } from "./automation-dispatcher.ts";
 import { summarizeBenchmarkTrials, type BenchmarkEngine } from "./benchmark-engine.ts";
 import type { CloudAgentRunEngine, RunWorkerPool } from "./cloud-agent-runner.ts";
 import { CronScheduler } from "./cron.ts";
+import {
+  handleGitHubPrCommentTrigger,
+  parseAgentMentionCommand,
+  verifyAndHandleSlackWebhook,
+  verifyAndHandleTeamsWebhook,
+} from "./interactive-triggers.ts";
 import { MULTI_AGENT_MCP_PATH, MultiAgentMcpServer } from "./multi-agent-mcp.ts";
 import type { BlueprintOrchestrator } from "./orchestrator.ts";
 import { ScorerEngine } from "./scorer-engine.ts";
@@ -228,6 +235,8 @@ export interface ControlPlaneDeps {
   mcpTokenSecret?: string;
   /** Control plane base URL reachable from inside sandboxes for /api/v1/mcp/multi-agent. */
   mcpControlPlaneUrl?: string;
+  /** Optional CodeForge adapters (e.g. GitHub PR comment replies). */
+  codeForges?: Record<string, CodeForgeAdapter>;
   secretProvider?: SecretProvider;
   eventBus?: ControlPlaneEventBus;
   /** Optional built web UI directory (e.g. apps/web/dist) for single-binary `specfoundry serve`. */
@@ -330,8 +339,12 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
   const dispatcher = new AutomationDispatcher({
     factory: deps.factory,
     orchestrator: deps.orchestrator,
+    runEngine: deps.runEngine,
     runSync: true,
     onTaskUpdated: broadcastOutcome,
+    onRunUpdated: (run) => {
+      eventBus.publish({ type: "run_updated", runId: run.id, payload: run });
+    },
   });
 
   const toIncomingRequest = async (req: Request, pathname: string): Promise<IncomingHttpRequest> => {
@@ -396,18 +409,85 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           dispatched: [],
         });
       }
+      const prCommand = deps.runEngine ? parseAgentMentionCommand(verified.event) : null;
+      const prTrigger =
+        prCommand && deps.runEngine
+          ? await handleGitHubPrCommentTrigger({
+              command: prCommand,
+              stateStore: deps.stateStore,
+              runEngine: deps.runEngine,
+              codeForge: deps.codeForges?.github ?? deps.runEngine.getCodeForge("github"),
+              sync: url.searchParams.get("sync") === "true",
+            })
+          : null;
+
       const dispatched = await dispatcher.dispatch(verified.event);
       return jsonResponse({
         accepted: true,
         duplicate: false,
         deliveryId: verified.event.deliveryId,
         event: verified.event.event,
+        ...(prTrigger
+          ? {
+              ok: true,
+              action: prTrigger.action,
+              runId: prTrigger.runId,
+              externalRef: prTrigger.externalRef,
+              replyPosted: prTrigger.replyPosted,
+              ...(prTrigger.replyUrl ? { replyUrl: prTrigger.replyUrl } : {}),
+            }
+          : {}),
         dispatched: dispatched.map((d) => ({
           automation: d.automationName,
-          taskId: d.task.id,
-          status: d.task.status,
+          ...(d.mode ? { mode: d.mode } : {}),
+          ...(d.task ? { taskId: d.task.id, status: d.task.status } : {}),
+          ...(d.run ? { runId: d.run.id, status: d.run.status } : {}),
         })),
       });
+    }
+
+    if (pathname === "/webhooks/slack" && req.method === "POST") {
+      if (!deps.secretProvider) {
+        return jsonResponse({ error: "No SecretProvider configured for webhook ingress." }, 500);
+      }
+      const incoming = await toIncomingRequest(req, pathname);
+      const result = await verifyAndHandleSlackWebhook({
+        factoryName: deps.factory.name,
+        req: incoming,
+        secretProvider: deps.secretProvider,
+        stateStore: deps.stateStore,
+        runEngine: deps.runEngine,
+        sync: url.searchParams.get("sync") === "true",
+      });
+      if (!result.ok) {
+        return jsonResponse({ error: result.error }, result.status);
+      }
+      return jsonResponse(result.body, result.status);
+    }
+
+    if (pathname === "/webhooks/teams" && req.method === "POST") {
+      if (!deps.secretProvider) {
+        return jsonResponse({ error: "No SecretProvider configured for webhook ingress." }, 500);
+      }
+      if (!deps.runEngine) {
+        return jsonResponse(
+          { error: "CloudAgentRunEngine is not configured on this server." },
+          501,
+        );
+      }
+      const incoming = await toIncomingRequest(req, pathname);
+      const result = await verifyAndHandleTeamsWebhook({
+        factoryName: deps.factory.name,
+        req: incoming,
+        secretProvider: deps.secretProvider,
+        stateStore: deps.stateStore,
+        runEngine: deps.runEngine,
+        sync: url.searchParams.get("sync") === "true",
+      });
+      if (!result.ok) {
+        return jsonResponse({ error: result.error }, result.status);
+      }
+      return jsonResponse(result.body, result.status);
     }
 
     const customWebhookMatch = pathname.match(/^\/webhooks\/([^/]+)$/);
@@ -449,8 +529,9 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         event: verified.event.event,
         dispatched: dispatched.map((d) => ({
           automation: d.automationName,
-          taskId: d.task.id,
-          status: d.task.status,
+          ...(d.mode ? { mode: d.mode } : {}),
+          ...(d.task ? { taskId: d.task.id, status: d.task.status } : {}),
+          ...(d.run ? { runId: d.run.id, status: d.run.status } : {}),
         })),
       });
     }
@@ -1298,6 +1379,7 @@ export function startControlPlaneServer(options: StartServerOptions) {
     const dispatcher = new AutomationDispatcher({
       factory: options.factory,
       orchestrator: options.orchestrator,
+      runEngine: options.runEngine,
       runSync: true,
       onTaskUpdated: (outcome) => {
         eventBus.publish({ type: "task_updated", taskId: outcome.task.id, payload: outcome.task });
@@ -1307,6 +1389,9 @@ export function startControlPlaneServer(options: StartServerOptions) {
         if (outcome.scores.length > 0) {
           eventBus.publish({ type: "scores_updated", taskId: outcome.task.id, payload: outcome.scores });
         }
+      },
+      onRunUpdated: (run) => {
+        eventBus.publish({ type: "run_updated", runId: run.id, payload: run });
       },
     });
     cronScheduler = new CronScheduler({

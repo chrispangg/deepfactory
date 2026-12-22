@@ -1705,12 +1705,17 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       const result = await dispatcher.triggerByName(automationName, payload);
       if (flags.json) {
         io.stdout(JSON.stringify(result, null, 2) + "\n");
-      } else {
+      } else if (result.run) {
+        io.stdout(
+          `Triggered automation '${automationName}' -> run ${result.run.id} (${result.run.status})\n`,
+        );
+      } else if (result.task) {
         io.stdout(
           `Triggered automation '${automationName}' -> task ${result.task.id} (${result.task.status})\n`,
         );
       }
-      return result.task.status === "failed" ? 1 : 0;
+      const status = result.run?.status ?? result.task?.status;
+      return status === "failed" ? 1 : 0;
     } catch (err) {
       io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
       return 1;
