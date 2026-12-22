@@ -14,16 +14,24 @@ const nextConfig = {
   ...(isDev || isStandalone
     ? {
         async rewrites() {
-          return [
-            {
-              source: "/api/:path*",
-              destination: `${apiTarget}/api/:path*`,
-            },
-            {
-              source: "/webhooks/:path*",
-              destination: `${apiTarget}/webhooks/:path*`,
-            },
-          ];
+          return {
+            beforeFiles: [
+              {
+                source: "/api/health",
+                destination: `${apiTarget}/api/health`,
+              },
+            ],
+            afterFiles: [
+              {
+                source: "/api/:path*",
+                destination: `${apiTarget}/api/:path*`,
+              },
+              {
+                source: "/webhooks/:path*",
+                destination: `${apiTarget}/webhooks/:path*`,
+              },
+            ],
+          };
         },
       }
     : {}),

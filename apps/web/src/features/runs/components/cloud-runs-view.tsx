@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
 import { api } from "@/lib/api-client";
+import { SAMPLE_MODE_WRITE_NOTICE } from "@/lib/sample-data";
 import { Button } from "@/components/ui/button";
 import type { RunRecord } from "@/types/api";
 import { CloudRunDetailView } from "./cloud-run-detail-view";
@@ -35,6 +36,7 @@ interface CloudRunsViewProps {
   runs: RunRecord[];
   viewMode: RunsViewMode;
   selectedRunId: string | null;
+  isSampleMode?: boolean;
   onChangeViewMode: (mode: RunsViewMode) => void;
   onSelectRun: (runId: string) => void;
   onOpenLaunch: () => void;
@@ -46,6 +48,7 @@ export function CloudRunsView({
   runs,
   viewMode,
   selectedRunId,
+  isSampleMode = false,
   onChangeViewMode,
   onSelectRun,
   onOpenLaunch,
@@ -222,6 +225,10 @@ export function CloudRunsView({
 
   const handleCancelRun = useCallback(
     async (runId: string) => {
+      if (isSampleMode) {
+        setCancelError(SAMPLE_MODE_WRITE_NOTICE);
+        return;
+      }
       setCancellingRunId(runId);
       setCancelError(null);
       try {
@@ -233,7 +240,7 @@ export function CloudRunsView({
         setCancellingRunId(null);
       }
     },
-    [onRefreshRuns],
+    [isSampleMode, onRefreshRuns],
   );
 
   const toggleStatusPill = (next: RunStatusFilter) => {
@@ -541,6 +548,7 @@ export function CloudRunsView({
             runs={filteredAndSortedRuns.length > 0 ? filteredAndSortedRuns : runs}
             nowMs={nowMs}
             returnMode={lastOverviewMode}
+            isSampleMode={isSampleMode}
             onBack={handleBackFromDetail}
             onSelectRun={onSelectRun}
             onRefreshRuns={onRefreshRuns}

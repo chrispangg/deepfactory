@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "@/lib/api-client";
+import { SAMPLE_FACTORY_FILES, SAMPLE_MODE_WRITE_NOTICE } from "@/lib/sample-data";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -35,6 +36,7 @@ import type {
 } from "@/types/api";
 
 interface FactoryStudioViewProps {
+  isSampleMode?: boolean;
   onFactorySaved?: () => void;
 }
 
@@ -70,7 +72,10 @@ function formatBytes(bytes: number): string {
   return `${(bytes / 1024).toFixed(1)} KiB`;
 }
 
-export function FactoryStudioView({ onFactorySaved }: FactoryStudioViewProps) {
+export function FactoryStudioView({
+  isSampleMode = false,
+  onFactorySaved,
+}: FactoryStudioViewProps) {
   const [factoryName, setFactoryName] = useState<string>("");
   const [files, setFiles] = useState<FactoryEditableFile[]>([]);
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
@@ -83,26 +88,43 @@ export function FactoryStudioView({ onFactorySaved }: FactoryStudioViewProps) {
   const [lastCheckState, setLastCheckState] = useState<
     { ok: boolean; saved: boolean; path: string; checkedAt: string } | null
   >(null);
+  const [sampleNotice, setSampleNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const loadFiles = useCallback(async (preserveSelection = true) => {
-    try {
-      const res = await api.listFactoryFiles();
-      setFactoryName(res.factoryName);
-      setFiles(res.files);
-      setSelectedPath((prev) => {
-        if (preserveSelection && prev && res.files.some((f) => f.path === prev)) {
-          return prev;
-        }
-        return res.files[0]?.path ?? null;
-      });
-      setError(null);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const loadFiles = useCallback(
+    async (preserveSelection = true) => {
+      if (isSampleMode) {
+        setFactoryName(SAMPLE_FACTORY_FILES.factoryName);
+        setFiles(SAMPLE_FACTORY_FILES.files);
+        setSelectedPath((prev) => {
+          if (preserveSelection && prev && SAMPLE_FACTORY_FILES.files.some((f) => f.path === prev)) {
+            return prev;
+          }
+          return SAMPLE_FACTORY_FILES.files[0]?.path ?? null;
+        });
+        setError(null);
+        setLoading(false);
+        return;
+      }
+      try {
+        const res = await api.listFactoryFiles();
+        setFactoryName(res.factoryName);
+        setFiles(res.files);
+        setSelectedPath((prev) => {
+          if (preserveSelection && prev && res.files.some((f) => f.path === prev)) {
+            return prev;
+          }
+          return res.files[0]?.path ?? null;
+        });
+        setError(null);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setLoading(false);
+      }
+    },
+    [isSampleMode],
+  );
 
   useEffect(() => {
     void loadFiles(false);
@@ -147,9 +169,39 @@ export function FactoryStudioView({ onFactorySaved }: FactoryStudioViewProps) {
   const handleValidateOrSave = useCallback(
     async (validateOnly: boolean) => {
       if (!activeFile) return;
+      if (isSampleMode) {
+        setError(null);
+        const isEmpty = activeContent.trim().length === 0;
+        const previewDiagnostics: SpecDiagnostic[] = isEmpty
+          ? [
+              {
+                severity: "error",
+                code: "EMPTY_SPEC_FILE",
+                message: "Spec file cannot be empty.",
+                file: activeFile.path,
+                line: 1,
+              },
+            ]
+          : [];
+        setDiagnostics(previewDiagnostics);
+        setLastCheckState({
+          ok: !isEmpty,
+          saved: false,
+          path: activeFile.path,
+          checkedAt: new Date().toLocaleTimeString(),
+        });
+        setSampleNotice(
+          validateOnly
+            ? "Preview syntax check completed locally. Full Open Factory Spec v0.2.0 overlay compilation runs on a live `specfoundry serve` backend."
+            : SAMPLE_MODE_WRITE_NOTICE,
+        );
+        return;
+      }
+
       if (validateOnly) setValidating(true);
       else setSaving(true);
       setError(null);
+      setSampleNotice(null);
 
       try {
         const res = await api.saveFactoryFile({
@@ -191,7 +243,7 @@ export function FactoryStudioView({ onFactorySaved }: FactoryStudioViewProps) {
         setSaving(false);
       }
     },
-    [activeFile, activeContent, onFactorySaved],
+    [activeFile, activeContent, isSampleMode, onFactorySaved],
   );
 
   const handleRevert = () => {
@@ -411,6 +463,19 @@ export function FactoryStudioView({ onFactorySaved }: FactoryStudioViewProps) {
                 </Button>
               </div>
             </div>
+
+            {sampleNotice && (
+              <div className="flex shrink-0 items-center justify-between border-b border-amber-500/30 bg-amber-950/35 px-4 py-1.5 text-xs text-amber-100">
+                <span>{sampleNotice}</span>
+                <button
+                  type="button"
+                  onClick={() => setSampleNotice(null)}
+                  className="font-mono text-[10px] text-amber-300 hover:text-white"
+                >
+                  dismiss
+                </button>
+              </div>
+            )}
 
             {error && (
               <div className="shrink-0 border-b border-rose-500/30 bg-rose-950/40 px-4 py-1.5 text-xs text-rose-200">

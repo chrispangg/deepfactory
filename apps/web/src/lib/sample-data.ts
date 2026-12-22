@@ -1,0 +1,2116 @@
+import type {
+  BenchmarksResponse,
+  EnrichedGate,
+  EventRecord,
+  FactoryFilesResponse,
+  FactoryResponse,
+  GateRecord,
+  HealthResponse,
+  RunDetailResponse,
+  RunDiffResponse,
+  RunFilesResponse,
+  RunMailboxMessage,
+  RunMessageRecord,
+  RunRecord,
+  ScoreRecord,
+  ScoresResponse,
+  SpendAnalyticsResponse,
+  TaskDetailResponse,
+  TaskListItem,
+  WebhookDeliveriesResponse,
+} from "@/types/api";
+
+export const SAMPLE_MODE_WRITE_NOTICE =
+  "Sample Data Preview is read-only. Self-host SpecFoundry (`specfoundry serve`) to run live agents, answer gates, or save factory specs.";
+
+export const SAMPLE_HEALTH: HealthResponse = {
+  ok: true,
+  factoryName: "acme-engineering",
+  schemaVersion: "0.2.0",
+  authEnabled: false,
+  counts: {
+    workers: 3,
+    runners: 2,
+    stages: 4,
+    scorers: 3,
+  },
+  runtime: {
+    state: "postgres",
+    artifacts: "azure-blob",
+    secrets: "env",
+    sandbox: "docker",
+    harnesses: ["claude-code", "codex", "opencode", "gemini-cli", "mock"],
+  },
+};
+
+export const SAMPLE_FACTORY: FactoryResponse = {
+  factory: {
+    name: "acme-engineering",
+    schemaVersion: "0.2.0",
+    description:
+      "Reference Open Factory Spec v0.2.0 software factory demonstrating Cloud Agent Runs, Blueprints, Human Gates, Scorers, and Benchmarks.",
+    foreman: "foreman",
+    repositories: [
+      { codeForge: "github", owner: "acme-eng", name: "payments-api" },
+      { codeForge: "github", owner: "acme-eng", name: "storefront" },
+      { codeForge: "github", owner: "acme-eng", name: "infra-terraform", deferred: true },
+    ],
+    runners: {
+      "linux-standard": {
+        name: "linux-standard",
+        os: "linux",
+        arch: "x86_64",
+        runnerHash: "sha256:9d4a7c1f82b0",
+      },
+      "linux-arm64": {
+        name: "linux-arm64",
+        os: "linux",
+        arch: "arm64",
+        runnerHash: "sha256:3e81b4a0c19d",
+      },
+    },
+    workers: {
+      foreman: {
+        name: "foreman",
+        role: "orchestrator",
+        runner: "linux-standard",
+        secrets: ["GITHUB_TOKEN"],
+        mcpServers: { linear: { url: "https://mcp.linear.app/sse" } },
+        skills: [
+          { name: "release-handoff", scope: "factory" },
+          { name: "pr-review-checklist", scope: "factory" },
+        ],
+        execution: {
+          kind: "harness",
+          harness: {
+            type: "claude-code",
+            model: "claude-sonnet-4-6",
+            reasoningLevel: "medium",
+          },
+        },
+      },
+      "task-worker": {
+        name: "task-worker",
+        role: "architect",
+        runner: "linux-standard",
+        secrets: ["NPM_READ_TOKEN"],
+        mcpServers: { linear: { url: "https://mcp.linear.app/sse" } },
+        skills: [{ name: "rfc-authoring", scope: "factory" }],
+        execution: {
+          kind: "harness",
+          harness: {
+            type: "claude-code",
+            model: "claude-sonnet-4-6",
+            reasoningLevel: "high",
+          },
+        },
+      },
+      implementer: {
+        name: "implementer",
+        role: "engineer",
+        runner: "linux-standard",
+        secrets: ["NPM_READ_TOKEN", "GITHUB_TOKEN"],
+        mcpServers: {},
+        skills: [
+          { name: "tdd-verification", scope: "factory" },
+          { name: "migration-safety", scope: "factory" },
+        ],
+        execution: {
+          kind: "harness",
+          harness: {
+            type: "codex",
+            model: "gpt-5-codex",
+            reasoningLevel: "medium",
+          },
+        },
+      },
+    },
+    scorers: {
+      "implementation-code-quality": {
+        name: "Implementation Code Quality",
+        slug: "implementation-code-quality",
+        passingScore: 0.8,
+        samplingRate: 1,
+        model: "claude-haiku-4-5",
+      },
+      "spec-completeness": {
+        name: "Spec Completeness",
+        slug: "spec-completeness",
+        passingScore: 0.85,
+        samplingRate: 1,
+        model: "claude-haiku-4-5",
+      },
+      "security-guardrail-audit": {
+        name: "Security Guardrail Audit",
+        slug: "security-guardrail-audit",
+        passingScore: 0.9,
+        samplingRate: 0.5,
+        model: "claude-sonnet-4-6",
+      },
+    },
+  },
+  blueprintGraph: {
+    rootWorker: "foreman",
+    nodes: [
+      { id: "__start__", label: "Start", kind: "start", scopePath: [], gates: [] },
+      {
+        id: "triage",
+        label: "triage",
+        kind: "leaf",
+        worker: "task-worker",
+        scopePath: [],
+        gates: [],
+        prompt: "Research the incoming task, inspect affected repositories, and classify scope.",
+        outputs: "Scope assessment, affected repositories, and whether a technical spec is needed.",
+      },
+      {
+        id: "spec",
+        label: "spec",
+        kind: "leaf",
+        worker: "task-worker",
+        scopePath: [],
+        gates: [
+          {
+            name: "schema_signoff",
+            when: "The proposed change modifies a database schema or public API contract.",
+            prompt:
+              "Review the technical specification and confirm whether the schema or API change is safe to build.",
+            outputs: "'approved' to proceed to implementation, or 'revise' with requested feedback.",
+          },
+        ],
+        prompt: "Produce a concise technical specification, migration rollback plan, and test matrix.",
+        outputs: "Technical specification summary and verification plan.",
+      },
+      {
+        id: "implement",
+        label: "implement",
+        kind: "leaf",
+        worker: "implementer",
+        scopePath: [],
+        gates: [],
+        inputs: "Triage findings and approved technical specification (if one was produced).",
+        outputs: "Pull request URL and passing test verification output.",
+        prompt:
+          "Implement the requested change, run tests and linters, and open a pull request with verification evidence.",
+      },
+      {
+        id: "handoff",
+        label: "handoff",
+        kind: "leaf",
+        worker: "foreman",
+        scopePath: [],
+        gates: [],
+        prompt: "Summarize the outcome clearly and link all pull requests or artifacts.",
+      },
+      { id: "__end__", label: "End", kind: "end", scopePath: [], gates: [] },
+    ],
+    edges: [
+      { id: "e-start-triage", source: "__start__", target: "triage", conditional: false },
+      {
+        id: "e-triage-spec",
+        source: "triage",
+        target: "spec",
+        when: "A spec is needed, or the change spans multiple services or modifies a schema.",
+        conditional: true,
+      },
+      {
+        id: "e-triage-implement",
+        source: "triage",
+        target: "implement",
+        when: "Well-defined single-service change with no schema or public API changes.",
+        conditional: true,
+      },
+      {
+        id: "e-triage-handoff",
+        source: "triage",
+        target: "handoff",
+        when: "Simple question or unclear ask that should be answered directly.",
+        conditional: true,
+      },
+      {
+        id: "e-spec-implement",
+        source: "spec",
+        target: "implement",
+        when: "The spec is approved and ready to build.",
+        conditional: true,
+      },
+      {
+        id: "e-spec-revise",
+        source: "spec",
+        target: "spec",
+        when: "The gate or requester returned 'revise' with feedback.",
+        conditional: true,
+      },
+      { id: "e-implement-handoff", source: "implement", target: "handoff", conditional: false },
+      { id: "e-handoff-end", source: "handoff", target: "__end__", conditional: false },
+    ],
+  },
+};
+
+const GATE_OPEN_SCHEMA: GateRecord = {
+  id: "gate_01j9schema_signoff",
+  taskId: "task_01j9spec_checkout",
+  runId: "run_01j9spec_002",
+  stageName: "spec",
+  gateName: "schema_signoff",
+  prompt:
+    "Approve adding `idempotency_keys` and `webhook_retry_ledger` tables (with composite unique index on `(provider, delivery_id)` and 30-day TTL retention job) to `payments-api`?",
+  expectedOutputs: "'approved' to proceed to implementation, or 'revise' with requested feedback.",
+  status: "open",
+  checkpointKey: "chk_spec_checkout_v1",
+  createdAt: "2026-12-22T21:42:00.000Z",
+};
+
+const GATE_ANSWERED_OAUTH: GateRecord = {
+  id: "gate_01j9oauth_signoff",
+  taskId: "task_01j9done_oauth",
+  runId: "run_01j9oauth_spec",
+  stageName: "spec",
+  gateName: "schema_signoff",
+  prompt:
+    "Confirm rotating OAuth PKCE state into encrypted HttpOnly `sf_pkce_state` cookies with `SameSite=Lax` and 10-minute expiry.",
+  expectedOutputs: "'approved' to proceed to implementation, or 'revise' with requested feedback.",
+  status: "answered",
+  checkpointKey: "chk_spec_oauth_v2",
+  responseAnswer: "approved",
+  responseNote: "Verified rollback compatibility with active storefront sessions.",
+  answeredBy: "maya.chen@acme.dev",
+  createdAt: "2026-12-22T17:10:00.000Z",
+  answeredAt: "2026-12-22T17:18:00.000Z",
+};
+
+const GATE_ANSWERED_EGRESS: GateRecord = {
+  id: "gate_01j9egress_review",
+  taskId: "task_01j9run_egress",
+  runId: "run_01j9egress_spec",
+  stageName: "spec",
+  gateName: "schema_signoff",
+  prompt:
+    "Confirm emitting structured `egress_blocked` audit events into `run_events` with host redaction for non-allowlisted domains.",
+  expectedOutputs: "'approved' to proceed to implementation, or 'revise' with requested feedback.",
+  status: "answered",
+  checkpointKey: "chk_spec_egress_v1",
+  responseAnswer: "approved",
+  responseNote: "Approved — keep query strings redacted before storing event payloads.",
+  answeredBy: "alex.rivera@acme.dev",
+  createdAt: "2026-12-22T20:05:00.000Z",
+  answeredAt: "2026-12-22T20:11:00.000Z",
+};
+
+const ALL_ENRICHED_GATES: EnrichedGate[] = [
+  {
+    gate: GATE_OPEN_SCHEMA,
+    taskPrompt: "Add idempotency keys and webhook retry ledger to checkout payments API",
+    taskStatus: "waiting_on_gate",
+    stageOutput:
+      "Proposed migration 0014_idempotency_ledger.sql adds `idempotency_keys` (PK: key_hash) and `webhook_retry_ledger` with zero-downtime `CREATE INDEX CONCURRENTLY` and full down-migration script.",
+  },
+  {
+    gate: GATE_ANSWERED_EGRESS,
+    taskPrompt: "Enforce EgressProxy domain allowlist telemetry for Docker sandboxes",
+    taskStatus: "running",
+    stageOutput:
+      "Added structured `egress_blocked` telemetry event contract with domain-only host logging and zero query-parameter retention.",
+  },
+  {
+    gate: GATE_ANSWERED_OAUTH,
+    taskPrompt: "Migrate storefront OAuth callback to PKCE with encrypted cookie state",
+    taskStatus: "completed",
+    stageOutput:
+      "Designed AES-256-GCM encrypted HttpOnly cookie handshake for PKCE `code_verifier` with automatic key rotation.",
+  },
+];
+
+const ALL_SAMPLE_SCORES: Array<{ score: ScoreRecord; taskPrompt: string }> = [
+  {
+    score: {
+      id: "scr_01j9oauth_quality",
+      taskId: "task_01j9done_oauth",
+      runId: "run_01j9cloud_001",
+      stageName: "implement",
+      scorerName: "Implementation Code Quality",
+      label: "implementation-code-quality",
+      score: 0.94,
+      passed: true,
+      rationale:
+        "Clean constant-time state comparison, complete PKCE verifier unit tests, and zero regressions across 48 storefront auth tests.",
+      modelUsed: "claude-haiku-4-5",
+      createdAt: "2026-12-22T18:04:00.000Z",
+    },
+    taskPrompt: "Migrate storefront OAuth callback to PKCE with encrypted cookie state",
+  },
+  {
+    score: {
+      id: "scr_01j9oauth_sec",
+      taskId: "task_01j9done_oauth",
+      runId: "run_01j9cloud_001",
+      stageName: "implement",
+      scorerName: "Security Guardrail Audit",
+      label: "security-guardrail-audit",
+      score: 0.96,
+      passed: true,
+      rationale:
+        "Verified HttpOnly, Secure, SameSite=Lax cookie flags, nonce uniqueness, and open-redirect rejection on returnTo URLs.",
+      modelUsed: "claude-sonnet-4-6",
+      createdAt: "2026-12-22T18:05:00.000Z",
+    },
+    taskPrompt: "Migrate storefront OAuth callback to PKCE with encrypted cookie state",
+  },
+  {
+    score: {
+      id: "scr_01j9spec_complete",
+      taskId: "task_01j9spec_checkout",
+      runId: "run_01j9spec_002",
+      stageName: "spec",
+      scorerName: "Spec Completeness",
+      label: "spec-completeness",
+      score: 0.91,
+      passed: true,
+      rationale:
+        "Includes zero-downtime migration SQL, explicit rollback steps, dead-letter retry bounds, and integration test scenarios.",
+      modelUsed: "claude-haiku-4-5",
+      createdAt: "2026-12-22T21:41:30.000Z",
+    },
+    taskPrompt: "Add idempotency keys and webhook retry ledger to checkout payments API",
+  },
+  {
+    score: {
+      id: "scr_01j9stripe_fail",
+      runId: "run_01j9cloud_004",
+      scorerName: "Implementation Code Quality",
+      label: "implementation-code-quality",
+      score: 0.62,
+      passed: false,
+      rationale:
+        "Retry backoff test flaked under simulated clock skew; missing assertion on idempotency replay status code 200 vs 409.",
+      modelUsed: "claude-haiku-4-5",
+      createdAt: "2026-12-22T16:40:00.000Z",
+    },
+    taskPrompt: "Harden Stripe invoice.payment_failed webhook deduplication",
+  },
+  {
+    score: {
+      id: "scr_01j9child_tests",
+      runId: "run_01j9child_003",
+      scorerName: "Implementation Code Quality",
+      label: "implementation-code-quality",
+      score: 0.92,
+      passed: true,
+      rationale:
+        "Expanded EgressProxy unit suite with IPv6 loopback, wildcard subdomain, and CONNECT tunnel denial cases.",
+      modelUsed: "claude-haiku-4-5",
+      createdAt: "2026-12-22T21:19:00.000Z",
+    },
+    taskPrompt: "Write EgressProxy CONNECT denial & IPv6 regression tests",
+  },
+];
+
+export const SAMPLE_SCORES: ScoresResponse = {
+  scores: ALL_SAMPLE_SCORES,
+  summary: {
+    total: ALL_SAMPLE_SCORES.length,
+    passed: ALL_SAMPLE_SCORES.filter((item) => item.score.passed).length,
+    failed: ALL_SAMPLE_SCORES.filter((item) => !item.score.passed).length,
+    passRate:
+      ALL_SAMPLE_SCORES.filter((item) => item.score.passed).length / ALL_SAMPLE_SCORES.length,
+    avgScore:
+      ALL_SAMPLE_SCORES.reduce((sum, item) => sum + item.score.score, 0) /
+      ALL_SAMPLE_SCORES.length,
+  },
+};
+
+export const SAMPLE_CLOUD_RUNS: RunRecord[] = [
+  {
+    id: "run_01j9cloud_002",
+    taskId: "task_01j9run_egress",
+    scopePath: [],
+    stageName: "implement",
+    title: "Enforce EgressProxy domain allowlist telemetry in Docker sandbox",
+    triggerSource: "blueprint",
+    factoryName: "acme-engineering",
+    workerName: "implementer",
+    harnessType: "claude-code",
+    harnessSessionId: "sess_cc_8f21a9",
+    model: "claude-sonnet-4-6",
+    reasoningLevel: "medium",
+    runnerName: "linux-standard",
+    sandboxTarget: "docker://specfoundry-runner:latest",
+    repoSpec: {
+      codeForge: "github",
+      owner: "acme-eng",
+      name: "payments-api",
+      baseBranch: "main",
+      workingBranch: "sf/egress-telemetry",
+      autoCreatePr: true,
+      prDraft: false,
+    },
+    workspaceSnapshotKey: "snap_01j9cloud_002_v2",
+    gitOutcome: {
+      baseSha: "a4d91c08ef42",
+      headSha: "f28e71a9bc10",
+      branchName: "sf/egress-telemetry",
+      filesChanged: 4,
+      insertions: 168,
+      deletions: 24,
+      pushed: false,
+    },
+    status: "running",
+    usage: {
+      inputTokens: 48200,
+      outputTokens: 6940,
+      cachedInputTokens: 29400,
+      costUsd: 0.248,
+    },
+    createdAt: "2026-12-22T21:12:00.000Z",
+    startedAt: "2026-12-22T21:12:08.000Z",
+    updatedAt: "2026-12-22T21:54:00.000Z",
+  },
+  {
+    id: "run_01j9spec_002",
+    taskId: "task_01j9spec_checkout",
+    scopePath: [],
+    stageName: "spec",
+    title: "Design idempotency keys & webhook retry ledger migration",
+    triggerSource: "github-webhook",
+    externalRef: "acme-eng/payments-api#412",
+    factoryName: "acme-engineering",
+    workerName: "task-worker",
+    harnessType: "claude-code",
+    harnessSessionId: "sess_cc_3c90e1",
+    model: "claude-sonnet-4-6",
+    reasoningLevel: "high",
+    runnerName: "linux-standard",
+    sandboxTarget: "docker://specfoundry-runner:latest",
+    repoSpec: {
+      codeForge: "github",
+      owner: "acme-eng",
+      name: "payments-api",
+      baseBranch: "main",
+      workingBranch: "sf/idempotency-spec",
+    },
+    workspaceSnapshotKey: "snap_01j9spec_002_v1",
+    gitOutcome: {
+      baseSha: "a4d91c08ef42",
+      headSha: "c91b2201d4aa",
+      branchName: "sf/idempotency-spec",
+      filesChanged: 2,
+      insertions: 142,
+      deletions: 0,
+      pushed: false,
+    },
+    status: "paused_on_gate",
+    usage: {
+      inputTokens: 34100,
+      outputTokens: 5120,
+      cachedInputTokens: 18500,
+      costUsd: 0.179,
+    },
+    createdAt: "2026-12-22T21:35:00.000Z",
+    startedAt: "2026-12-22T21:35:05.000Z",
+    updatedAt: "2026-12-22T21:42:00.000Z",
+  },
+  {
+    id: "run_01j9child_003",
+    parentRunId: "run_01j9cloud_002",
+    scopePath: [],
+    title: "Write EgressProxy CONNECT denial & IPv6 regression tests",
+    triggerSource: "mcp-child",
+    factoryName: "acme-engineering",
+    workerName: "implementer",
+    harnessType: "codex",
+    harnessSessionId: "sess_cdx_7b119d",
+    model: "gpt-5-codex",
+    reasoningLevel: "medium",
+    runnerName: "linux-arm64",
+    sandboxTarget: "docker://specfoundry-runner:arm64",
+    repoSpec: {
+      codeForge: "github",
+      owner: "acme-eng",
+      name: "payments-api",
+      baseBranch: "sf/egress-telemetry",
+      workingBranch: "sf/egress-telemetry-tests",
+    },
+    workspaceSnapshotKey: "snap_01j9child_003_v1",
+    gitOutcome: {
+      baseSha: "f28e71a9bc10",
+      headSha: "d80214be0f91",
+      branchName: "sf/egress-telemetry-tests",
+      filesChanged: 1,
+      insertions: 94,
+      deletions: 6,
+      pushed: false,
+    },
+    status: "succeeded",
+    usage: {
+      inputTokens: 19400,
+      outputTokens: 3280,
+      cachedInputTokens: 9800,
+      costUsd: 0.094,
+    },
+    createdAt: "2026-12-22T21:14:00.000Z",
+    startedAt: "2026-12-22T21:14:04.000Z",
+    finishedAt: "2026-12-22T21:18:45.000Z",
+    updatedAt: "2026-12-22T21:18:45.000Z",
+  },
+  {
+    id: "run_01j9cloud_001",
+    taskId: "task_01j9done_oauth",
+    scopePath: [],
+    stageName: "implement",
+    title: "Migrate storefront OAuth callback to PKCE with encrypted cookie state",
+    triggerSource: "web",
+    externalRef: "acme-eng/storefront#189",
+    factoryName: "acme-engineering",
+    workerName: "implementer",
+    harnessType: "codex",
+    harnessSessionId: "sess_cdx_5a40f2",
+    model: "gpt-5-codex",
+    reasoningLevel: "high",
+    runnerName: "linux-standard",
+    sandboxTarget: "docker://specfoundry-runner:latest",
+    repoSpec: {
+      codeForge: "github",
+      owner: "acme-eng",
+      name: "storefront",
+      baseBranch: "main",
+      workingBranch: "sf/oauth-pkce-cookies",
+      autoCreatePr: true,
+      prDraft: false,
+    },
+    workspaceSnapshotKey: "snap_01j9cloud_001_v3",
+    gitOutcome: {
+      baseSha: "71c44b29e013",
+      headSha: "b509a7d31e44",
+      branchName: "sf/oauth-pkce-cookies",
+      filesChanged: 6,
+      insertions: 284,
+      deletions: 97,
+      pushed: true,
+      prUrl: "https://github.com/acme-eng/storefront/pull/194",
+      prNumber: 194,
+    },
+    status: "succeeded",
+    usage: {
+      inputTokens: 64800,
+      outputTokens: 11200,
+      cachedInputTokens: 41000,
+      costUsd: 0.342,
+    },
+    createdAt: "2026-12-22T17:20:00.000Z",
+    startedAt: "2026-12-22T17:20:05.000Z",
+    finishedAt: "2026-12-22T18:03:20.000Z",
+    updatedAt: "2026-12-22T18:03:20.000Z",
+  },
+  {
+    id: "run_01j9cloud_005",
+    scopePath: [],
+    title: "Generate OpenAPI 3.1 client types from payments-api schema",
+    triggerSource: "slack",
+    factoryName: "acme-engineering",
+    workerName: "task-worker",
+    harnessType: "gemini-cli",
+    model: "gemini-2.5-pro",
+    runnerName: "linux-arm64",
+    repoSpec: {
+      codeForge: "github",
+      owner: "acme-eng",
+      name: "storefront",
+      baseBranch: "main",
+      workingBranch: "sf/openapi-types",
+      autoCreatePr: true,
+      prDraft: true,
+    },
+    status: "queued",
+    createdAt: "2026-12-22T21:52:00.000Z",
+    startedAt: "2026-12-22T21:52:00.000Z",
+    updatedAt: "2026-12-22T21:52:00.000Z",
+  },
+  {
+    id: "run_01j9cloud_004",
+    scopePath: [],
+    title: "Harden Stripe invoice.payment_failed webhook deduplication",
+    triggerSource: "cron",
+    factoryName: "acme-engineering",
+    workerName: "implementer",
+    harnessType: "opencode",
+    harnessSessionId: "sess_oc_9102d8",
+    model: "claude-sonnet-4-6",
+    runnerName: "linux-standard",
+    sandboxTarget: "docker://specfoundry-runner:latest",
+    repoSpec: {
+      codeForge: "github",
+      owner: "acme-eng",
+      name: "payments-api",
+      baseBranch: "main",
+      workingBranch: "sf/stripe-dedupe-fix",
+    },
+    workspaceSnapshotKey: "snap_01j9cloud_004_v1",
+    gitOutcome: {
+      baseSha: "a4d91c08ef42",
+      headSha: "e1984c52ab07",
+      branchName: "sf/stripe-dedupe-fix",
+      filesChanged: 2,
+      insertions: 53,
+      deletions: 11,
+      pushed: false,
+    },
+    status: "failed",
+    errorCode: "TEST_SUITE_FAILED",
+    errorMessage:
+      "Expected replay status 200 on duplicate webhook delivery ID, received 409 in tests/webhooks/stripe.test.ts:84.",
+    usage: {
+      inputTokens: 28900,
+      outputTokens: 4310,
+      cachedInputTokens: 12000,
+      costUsd: 0.146,
+    },
+    createdAt: "2026-12-22T16:15:00.000Z",
+    startedAt: "2026-12-22T16:15:09.000Z",
+    finishedAt: "2026-12-22T16:38:40.000Z",
+    updatedAt: "2026-12-22T16:38:40.000Z",
+  },
+];
+
+const RUN_MESSAGES_BY_ID: Record<string, RunMessageRecord[]> = {
+  run_01j9cloud_002: [
+    {
+      id: "msg_01j9c2_1",
+      runId: "run_01j9cloud_002",
+      seq: 1,
+      role: "user",
+      author: "blueprint:implement",
+      content:
+        "Implement structured `egress_blocked` audit telemetry in `EgressProxy` for Docker sandboxes and add regression tests covering IPv6 loopback and CONNECT tunnels.",
+      status: "running",
+      snapshotKey: "snap_01j9cloud_002_v2",
+      createdAt: "2026-12-22T21:12:08.000Z",
+      startedAt: "2026-12-22T21:12:09.000Z",
+    },
+  ],
+  run_01j9spec_002: [
+    {
+      id: "msg_01j9s2_1",
+      runId: "run_01j9spec_002",
+      seq: 1,
+      role: "user",
+      author: "github-webhook",
+      content:
+        "Draft the technical specification and PostgreSQL migration plan for `idempotency_keys` and `webhook_retry_ledger` in `acme-eng/payments-api`.",
+      status: "completed",
+      snapshotKey: "snap_01j9spec_002_v1",
+      createdAt: "2026-12-22T21:35:05.000Z",
+      startedAt: "2026-12-22T21:35:06.000Z",
+      finishedAt: "2026-12-22T21:41:55.000Z",
+    },
+  ],
+  run_01j9child_003: [
+    {
+      id: "msg_01j9ch3_1",
+      runId: "run_01j9child_003",
+      seq: 1,
+      role: "user",
+      author: "run_01j9cloud_002",
+      content:
+        "Write focused unit tests for EgressProxy CONNECT tunnel denials, IPv6 loopback blocks, and redacted telemetry payloads.",
+      status: "completed",
+      snapshotKey: "snap_01j9child_003_v1",
+      createdAt: "2026-12-22T21:14:04.000Z",
+      startedAt: "2026-12-22T21:14:05.000Z",
+      finishedAt: "2026-12-22T21:18:45.000Z",
+    },
+  ],
+  run_01j9cloud_001: [
+    {
+      id: "msg_01j9c1_1",
+      runId: "run_01j9cloud_001",
+      seq: 1,
+      role: "user",
+      author: "maya.chen",
+      content:
+        "Migrate the storefront OAuth callback from unsigned session storage to PKCE with AES-256-GCM encrypted HttpOnly cookie state and open a PR.",
+      status: "completed",
+      snapshotKey: "snap_01j9cloud_001_v3",
+      createdAt: "2026-12-22T17:20:05.000Z",
+      startedAt: "2026-12-22T17:20:06.000Z",
+      finishedAt: "2026-12-22T18:03:20.000Z",
+    },
+  ],
+  run_01j9cloud_005: [
+    {
+      id: "msg_01j9c5_1",
+      runId: "run_01j9cloud_005",
+      seq: 1,
+      role: "user",
+      author: "slack:/specfoundry",
+      content:
+        "Regenerate TypeScript client types from `payments-api/openapi.yaml` and verify storefront typecheck passes.",
+      status: "queued",
+      createdAt: "2026-12-22T21:52:00.000Z",
+    },
+  ],
+  run_01j9cloud_004: [
+    {
+      id: "msg_01j9c4_1",
+      runId: "run_01j9cloud_004",
+      seq: 1,
+      role: "user",
+      author: "cron:nightly-hardening",
+      content:
+        "Ensure duplicate Stripe `invoice.payment_failed` webhook deliveries return idempotent 200 OK instead of 409 conflict.",
+      status: "failed",
+      snapshotKey: "snap_01j9cloud_004_v1",
+      createdAt: "2026-12-22T16:15:09.000Z",
+      startedAt: "2026-12-22T16:15:10.000Z",
+      finishedAt: "2026-12-22T16:38:40.000Z",
+    },
+  ],
+};
+
+const MAILBOX_BY_RUN_ID: Record<string, RunMailboxMessage[]> = {
+  run_01j9cloud_002: [
+    {
+      id: "mbx_01",
+      fromRunId: "run_01j9cloud_002",
+      toRunId: "run_01j9child_003",
+      kind: "message",
+      body: "Telemetry emitter is wired in `src/egress-proxy.ts`. Please cover IPv6 `[::1]` and CONNECT denials in `test/egress-telemetry.test.ts`.",
+      readAt: "2026-12-22T21:14:20.000Z",
+      createdAt: "2026-12-22T21:14:06.000Z",
+    },
+    {
+      id: "mbx_02",
+      fromRunId: "run_01j9child_003",
+      toRunId: "run_01j9cloud_002",
+      kind: "result",
+      body: "Added 9 regression cases in `test/egress-telemetry.test.ts` (all passing in 142ms). Ready to merge into `sf/egress-telemetry`.",
+      readAt: "2026-12-22T21:19:02.000Z",
+      createdAt: "2026-12-22T21:18:40.000Z",
+    },
+  ],
+  run_01j9child_003: [
+    {
+      id: "mbx_01",
+      fromRunId: "run_01j9cloud_002",
+      toRunId: "run_01j9child_003",
+      kind: "message",
+      body: "Telemetry emitter is wired in `src/egress-proxy.ts`. Please cover IPv6 `[::1]` and CONNECT denials in `test/egress-telemetry.test.ts`.",
+      readAt: "2026-12-22T21:14:20.000Z",
+      createdAt: "2026-12-22T21:14:06.000Z",
+    },
+    {
+      id: "mbx_02",
+      fromRunId: "run_01j9child_003",
+      toRunId: "run_01j9cloud_002",
+      kind: "result",
+      body: "Added 9 regression cases in `test/egress-telemetry.test.ts` (all passing in 142ms). Ready to merge into `sf/egress-telemetry`.",
+      readAt: "2026-12-22T21:19:02.000Z",
+      createdAt: "2026-12-22T21:18:40.000Z",
+    },
+  ],
+};
+
+const RUN_EVENTS_BY_ID: Record<string, EventRecord[]> = {
+  run_01j9cloud_002: [
+    {
+      seq: 1,
+      taskId: "task_01j9run_egress",
+      runId: "run_01j9cloud_002",
+      stageName: "implement",
+      event: {
+        kind: "session_init",
+        harnessType: "claude-code",
+        sessionId: "sess_cc_8f21a9",
+        model: "claude-sonnet-4-6",
+      },
+      ts: "2026-12-22T21:12:09.000Z",
+    },
+    {
+      seq: 2,
+      taskId: "task_01j9run_egress",
+      runId: "run_01j9cloud_002",
+      stageName: "implement",
+      event: {
+        kind: "user_message",
+        author: "blueprint:implement",
+        content:
+          "Implement structured `egress_blocked` audit telemetry in `EgressProxy` for Docker sandboxes and add regression tests covering IPv6 loopback and CONNECT tunnels.",
+      },
+      ts: "2026-12-22T21:12:10.000Z",
+    },
+    {
+      seq: 3,
+      taskId: "task_01j9run_egress",
+      runId: "run_01j9cloud_002",
+      stageName: "implement",
+      event: {
+        kind: "tool_use",
+        callId: "call_01",
+        name: "Read",
+        input: { path: "src/sandbox/egress-proxy.ts" },
+      },
+      ts: "2026-12-22T21:12:14.000Z",
+    },
+    {
+      seq: 4,
+      taskId: "task_01j9run_egress",
+      runId: "run_01j9cloud_002",
+      stageName: "implement",
+      event: {
+        kind: "tool_result",
+        callId: "call_01",
+        output: "Read 246 lines from src/sandbox/egress-proxy.ts (allowlist matcher at line 94).",
+      },
+      ts: "2026-12-22T21:12:15.000Z",
+    },
+    {
+      seq: 5,
+      taskId: "task_01j9run_egress",
+      runId: "run_01j9cloud_002",
+      stageName: "implement",
+      event: {
+        kind: "assistant_text",
+        text: "I added a redacted `egress_blocked` event emitter that strips query strings and auth headers before recording blocked domains. Spawning a child run via the multi-agent MCP bridge to build the IPv6 & CONNECT regression test matrix in parallel.",
+      },
+      ts: "2026-12-22T21:13:58.000Z",
+    },
+    {
+      seq: 6,
+      taskId: "task_01j9run_egress",
+      runId: "run_01j9cloud_002",
+      stageName: "implement",
+      event: {
+        kind: "tool_use",
+        callId: "call_02",
+        name: "spawn_child_run",
+        input: {
+          worker: "implementer",
+          harness: "codex",
+          title: "Write EgressProxy CONNECT denial & IPv6 regression tests",
+        },
+      },
+      ts: "2026-12-22T21:14:03.000Z",
+    },
+    {
+      seq: 7,
+      taskId: "task_01j9run_egress",
+      runId: "run_01j9cloud_002",
+      stageName: "implement",
+      event: {
+        kind: "tool_result",
+        callId: "call_02",
+        output: "Spawned child run run_01j9child_003 (codex / linux-arm64). Mailbox active.",
+      },
+      ts: "2026-12-22T21:14:05.000Z",
+    },
+    {
+      seq: 8,
+      taskId: "task_01j9run_egress",
+      runId: "run_01j9cloud_002",
+      stageName: "implement",
+      event: {
+        kind: "tool_use",
+        callId: "call_03",
+        name: "Bash",
+        input: { command: "bun test packages/adapter-sandbox-docker" },
+      },
+      ts: "2026-12-22T21:19:15.000Z",
+    },
+    {
+      seq: 9,
+      taskId: "task_01j9run_egress",
+      runId: "run_01j9cloud_002",
+      stageName: "implement",
+      event: {
+        kind: "tool_result",
+        callId: "call_03",
+        output: "27 pass, 0 fail [382ms]\nAll EgressProxy allowlist and telemetry assertions green.",
+      },
+      ts: "2026-12-22T21:19:18.000Z",
+    },
+    {
+      seq: 10,
+      taskId: "task_01j9run_egress",
+      runId: "run_01j9cloud_002",
+      stageName: "implement",
+      event: {
+        kind: "usage",
+        usage: { inputTokens: 48200, outputTokens: 6940, costUsd: 0.248 },
+      },
+      ts: "2026-12-22T21:19:19.000Z",
+    },
+  ],
+  run_01j9spec_002: [
+    {
+      seq: 1,
+      taskId: "task_01j9spec_checkout",
+      runId: "run_01j9spec_002",
+      stageName: "spec",
+      event: {
+        kind: "session_init",
+        harnessType: "claude-code",
+        sessionId: "sess_cc_3c90e1",
+        model: "claude-sonnet-4-6",
+      },
+      ts: "2026-12-22T21:35:06.000Z",
+    },
+    {
+      seq: 2,
+      taskId: "task_01j9spec_checkout",
+      runId: "run_01j9spec_002",
+      stageName: "spec",
+      event: {
+        kind: "assistant_text",
+        text: "Drafted `docs/specs/0014-idempotency-ledger.md` and `migrations/0014_idempotency_ledger.sql` with zero-downtime concurrent indexing and deterministic rollback SQL. Because this modifies the production Postgres schema, pausing on the `schema_signoff` human gate.",
+      },
+      ts: "2026-12-22T21:41:50.000Z",
+    },
+    {
+      seq: 3,
+      taskId: "task_01j9spec_checkout",
+      runId: "run_01j9spec_002",
+      stageName: "spec",
+      event: {
+        kind: "gate_opened",
+        gateName: "schema_signoff",
+        prompt: GATE_OPEN_SCHEMA.prompt,
+      },
+      ts: "2026-12-22T21:42:00.000Z",
+    },
+  ],
+  run_01j9child_003: [
+    {
+      seq: 1,
+      runId: "run_01j9child_003",
+      event: {
+        kind: "session_init",
+        harnessType: "codex",
+        sessionId: "sess_cdx_7b119d",
+        model: "gpt-5-codex",
+      },
+      ts: "2026-12-22T21:14:05.000Z",
+    },
+    {
+      seq: 2,
+      runId: "run_01j9child_003",
+      event: {
+        kind: "assistant_text",
+        text: "Added 9 focused regression cases covering IPv6 `[::1]`, HTTP CONNECT tunneling denials, and query-string stripping on `egress_blocked` audit records.",
+      },
+      ts: "2026-12-22T21:18:35.000Z",
+    },
+    {
+      seq: 3,
+      runId: "run_01j9child_003",
+      event: {
+        kind: "run_completed",
+        status: "succeeded",
+        summary: "9/9 EgressProxy regression tests passed in 142ms.",
+      },
+      ts: "2026-12-22T21:18:45.000Z",
+    },
+  ],
+  run_01j9cloud_001: [
+    {
+      seq: 1,
+      taskId: "task_01j9done_oauth",
+      runId: "run_01j9cloud_001",
+      stageName: "implement",
+      event: {
+        kind: "session_init",
+        harnessType: "codex",
+        sessionId: "sess_cdx_5a40f2",
+        model: "gpt-5-codex",
+      },
+      ts: "2026-12-22T17:20:06.000Z",
+    },
+    {
+      seq: 2,
+      taskId: "task_01j9done_oauth",
+      runId: "run_01j9cloud_001",
+      stageName: "implement",
+      event: {
+        kind: "user_message",
+        author: "maya.chen",
+        content:
+          "Migrate the storefront OAuth callback from unsigned session storage to PKCE with AES-256-GCM encrypted HttpOnly cookie state and open a PR.",
+      },
+      ts: "2026-12-22T17:20:07.000Z",
+    },
+    {
+      seq: 3,
+      taskId: "task_01j9done_oauth",
+      runId: "run_01j9cloud_001",
+      stageName: "implement",
+      event: {
+        kind: "tool_use",
+        callId: "call_pkce_1",
+        name: "Bash",
+        input: { command: "bun test tests/auth/oauth-pkce.test.ts" },
+      },
+      ts: "2026-12-22T18:01:40.000Z",
+    },
+    {
+      seq: 4,
+      taskId: "task_01j9done_oauth",
+      runId: "run_01j9cloud_001",
+      stageName: "implement",
+      event: {
+        kind: "tool_result",
+        callId: "call_pkce_1",
+        output: "48 pass, 0 fail [612ms]\nPR #194 opened on acme-eng/storefront.",
+      },
+      ts: "2026-12-22T18:01:43.000Z",
+    },
+    {
+      seq: 5,
+      taskId: "task_01j9done_oauth",
+      runId: "run_01j9cloud_001",
+      stageName: "implement",
+      event: {
+        kind: "run_completed",
+        status: "succeeded",
+        summary: "Merged PKCE cookie state refactor and opened PR #194.",
+      },
+      ts: "2026-12-22T18:03:20.000Z",
+    },
+  ],
+  run_01j9cloud_005: [
+    {
+      seq: 1,
+      runId: "run_01j9cloud_005",
+      event: {
+        kind: "run_status",
+        status: "queued",
+        reason: "Waiting for linux-arm64 runner slot",
+      },
+      ts: "2026-12-22T21:52:00.000Z",
+    },
+  ],
+  run_01j9cloud_004: [
+    {
+      seq: 1,
+      runId: "run_01j9cloud_004",
+      event: {
+        kind: "session_init",
+        harnessType: "opencode",
+        sessionId: "sess_oc_9102d8",
+        model: "claude-sonnet-4-6",
+      },
+      ts: "2026-12-22T16:15:10.000Z",
+    },
+    {
+      seq: 2,
+      runId: "run_01j9cloud_004",
+      event: {
+        kind: "error",
+        code: "TEST_SUITE_FAILED",
+        message:
+          "Expected replay status 200 on duplicate webhook delivery ID, received 409 in tests/webhooks/stripe.test.ts:84.",
+      },
+      ts: "2026-12-22T16:38:38.000Z",
+    },
+    {
+      seq: 3,
+      runId: "run_01j9cloud_004",
+      event: {
+        kind: "run_completed",
+        status: "failed",
+        summary: "1 failing integration assertion in stripe.test.ts.",
+      },
+      ts: "2026-12-22T16:38:40.000Z",
+    },
+  ],
+};
+
+const RUN_DIFFS_BY_ID: Record<string, RunDiffResponse> = {
+  run_01j9cloud_002: {
+    runId: "run_01j9cloud_002",
+    snapshotKey: "snap_01j9cloud_002_v2",
+    capturedAt: "2026-12-22T21:19:20.000Z",
+    branchName: "sf/egress-telemetry",
+    baseSha: "a4d91c08ef42",
+    headSha: "f28e71a9bc10",
+    stats: { filesChanged: 4, insertions: 168, deletions: 24 },
+    untrackedFiles: ["test/egress-telemetry.test.ts"],
+    unifiedDiff: `diff --git a/src/sandbox/egress-proxy.ts b/src/sandbox/egress-proxy.ts
+index 4d8e1a2..91c7b30 100644
+--- a/src/sandbox/egress-proxy.ts
++++ b/src/sandbox/egress-proxy.ts
+@@ -91,9 +91,18 @@ export class EgressProxy {
+   private handleBlockedHost(host: string, method: string): Response {
+-    this.logger.warn(\`Blocked egress to \${host}\`);
++    const sanitizedHost = stripHostPortAndQuery(host);
++    this.onAuditEvent?.({
++      kind: "egress_blocked",
++      method,
++      host: sanitizedHost,
++      ts: new Date().toISOString(),
++    });
++    this.logger.warn(\`Blocked egress (\${method}) to \${sanitizedHost}\`);
+     return new Response("Forbidden by SpecFoundry EgressProxy", { status: 403 });
+   }
+ }`,
+  },
+  run_01j9cloud_001: {
+    runId: "run_01j9cloud_001",
+    snapshotKey: "snap_01j9cloud_001_v3",
+    capturedAt: "2026-12-22T18:03:18.000Z",
+    branchName: "sf/oauth-pkce-cookies",
+    baseSha: "71c44b29e013",
+    headSha: "b509a7d31e44",
+    stats: { filesChanged: 6, insertions: 284, deletions: 97 },
+    untrackedFiles: ["src/auth/pkce-cookie.ts", "tests/auth/oauth-pkce.test.ts"],
+    unifiedDiff: `diff --git a/src/auth/oauth-callback.ts b/src/auth/oauth-callback.ts
+index 8e2a004..3c91df2 100644
+--- a/src/auth/oauth-callback.ts
++++ b/src/auth/oauth-callback.ts
+@@ -28,11 +28,16 @@ export async function handleOAuthCallback(req: Request): Promise<Response> {
+-  const verifier = session.get("oauth_verifier");
+-  if (!verifier) return new Response("Missing state", { status: 400 });
++  const statePayload = await readEncryptedPkceCookie(req);
++  if (!statePayload || !timingSafeEqual(statePayload.state, queryState)) {
++    return new Response("Invalid OAuth state", { status: 400 });
++  }
++  const safeReturnTo = sanitizeRelativeRedirect(statePayload.returnTo);
++  const token = await exchangeCodeWithPkce(code, statePayload.codeVerifier);
+   return redirectWithSession(token, safeReturnTo);
+ }`,
+  },
+  run_01j9spec_002: {
+    runId: "run_01j9spec_002",
+    snapshotKey: "snap_01j9spec_002_v1",
+    capturedAt: "2026-12-22T21:41:55.000Z",
+    branchName: "sf/idempotency-spec",
+    baseSha: "a4d91c08ef42",
+    headSha: "c91b2201d4aa",
+    stats: { filesChanged: 2, insertions: 142, deletions: 0 },
+    untrackedFiles: [
+      "docs/specs/0014-idempotency-ledger.md",
+      "migrations/0014_idempotency_ledger.sql",
+    ],
+    unifiedDiff: `diff --git a/migrations/0014_idempotency_ledger.sql b/migrations/0014_idempotency_ledger.sql
+new file mode 100644
+--- /dev/null
++++ b/migrations/0014_idempotency_ledger.sql
+@@ -0,0 +1,16 @@
++CREATE TABLE IF NOT EXISTS idempotency_keys (
++  key_hash TEXT PRIMARY KEY,
++  endpoint TEXT NOT NULL,
++  status_code INTEGER NOT NULL,
++  response_body JSONB NOT NULL,
++  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
++  expires_at TIMESTAMPTZ NOT NULL
++);
++
++CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS idx_webhook_retry_provider_delivery
++  ON webhook_retry_ledger (provider, delivery_id);`,
+  },
+  run_01j9child_003: {
+    runId: "run_01j9child_003",
+    snapshotKey: "snap_01j9child_003_v1",
+    capturedAt: "2026-12-22T21:18:45.000Z",
+    branchName: "sf/egress-telemetry-tests",
+    baseSha: "f28e71a9bc10",
+    headSha: "d80214be0f91",
+    stats: { filesChanged: 1, insertions: 94, deletions: 6 },
+    untrackedFiles: ["test/egress-telemetry.test.ts"],
+    unifiedDiff: `diff --git a/test/egress-telemetry.test.ts b/test/egress-telemetry.test.ts
+new file mode 100644
+--- /dev/null
++++ b/test/egress-telemetry.test.ts
+@@ -0,0 +1,12 @@
++import { describe, expect, it } from "bun:test";
++import { EgressProxy } from "../src/sandbox/egress-proxy";
++
++describe("EgressProxy audit telemetry", () => {
++  it("strips query params and blocks non-allowlisted CONNECT targets", async () => {
++    const events: Array<{ host: string }> = [];
++    const proxy = new EgressProxy({ allowedHosts: ["api.anthropic.com"], onAuditEvent: (e) => events.push(e) });
++    const res = await proxy.evaluate("CONNECT", "evil.example.com:443/secret?token=abc");
++    expect(res.status).toBe(403);
++    expect(events[0]?.host).toBe("evil.example.com");
++  });
++});`,
+  },
+  run_01j9cloud_004: {
+    runId: "run_01j9cloud_004",
+    snapshotKey: "snap_01j9cloud_004_v1",
+    capturedAt: "2026-12-22T16:38:40.000Z",
+    branchName: "sf/stripe-dedupe-fix",
+    baseSha: "a4d91c08ef42",
+    headSha: "e1984c52ab07",
+    stats: { filesChanged: 2, insertions: 53, deletions: 11 },
+    untrackedFiles: [],
+    unifiedDiff: `diff --git a/src/webhooks/stripe.ts b/src/webhooks/stripe.ts
+index 9912bc1..f02ac4e 100644
+--- a/src/webhooks/stripe.ts
++++ b/src/webhooks/stripe.ts
+@@ -42,5 +42,7 @@ export async function handleStripeWebhook(deliveryId: string): Promise<Response>
+   const inserted = await ledger.recordDelivery("stripe", deliveryId);
+   if (!inserted) {
+-    return new Response("Duplicate delivery", { status: 409 });
++    return Response.json({ ok: true, deduplicated: true }, { status: 200 });
+   }`,
+  },
+};
+
+const RUN_FILES_BY_ID: Record<string, RunFilesResponse> = {
+  run_01j9cloud_002: {
+    runId: "run_01j9cloud_002",
+    snapshotKey: "snap_01j9cloud_002_v2",
+    capturedAt: "2026-12-22T21:19:20.000Z",
+    files: [
+      {
+        path: "src/sandbox/egress-proxy.ts",
+        kind: "modified",
+        sizeBytes: 6420,
+        preview: `export function stripHostPortAndQuery(rawTarget: string): string {
+  const withoutQuery = rawTarget.split("?")[0] ?? rawTarget;
+  return withoutQuery.replace(/^https?:\\/\\//i, "").split("/")[0]?.split(":")[0] ?? "unknown";
+}`,
+      },
+      {
+        path: "test/egress-telemetry.test.ts",
+        kind: "untracked",
+        sizeBytes: 2840,
+        preview: `describe("EgressProxy audit telemetry", () => {
+  it("strips query params and blocks non-allowlisted CONNECT targets", async () => {
+    // Verified 403 + domain-only audit emission
+  });
+});`,
+      },
+    ],
+  },
+  run_01j9cloud_001: {
+    runId: "run_01j9cloud_001",
+    snapshotKey: "snap_01j9cloud_001_v3",
+    capturedAt: "2026-12-22T18:03:18.000Z",
+    files: [
+      {
+        path: "src/auth/pkce-cookie.ts",
+        kind: "untracked",
+        sizeBytes: 3180,
+        preview: `export const PKCE_COOKIE_NAME = "sf_pkce_state";
+export const PKCE_COOKIE_TTL_SECONDS = 600;
+// AES-256-GCM authenticated encryption with HttpOnly + SameSite=Lax`,
+      },
+      {
+        path: "src/auth/oauth-callback.ts",
+        kind: "modified",
+        sizeBytes: 4120,
+        preview: `const statePayload = await readEncryptedPkceCookie(req);
+const safeReturnTo = sanitizeRelativeRedirect(statePayload.returnTo);`,
+      },
+    ],
+  },
+  run_01j9spec_002: {
+    runId: "run_01j9spec_002",
+    snapshotKey: "snap_01j9spec_002_v1",
+    capturedAt: "2026-12-22T21:41:55.000Z",
+    files: [
+      {
+        path: "migrations/0014_idempotency_ledger.sql",
+        kind: "untracked",
+        sizeBytes: 1240,
+        preview: `CREATE TABLE IF NOT EXISTS idempotency_keys (
+  key_hash TEXT PRIMARY KEY,
+  endpoint TEXT NOT NULL,
+  status_code INTEGER NOT NULL,
+  response_body JSONB NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  expires_at TIMESTAMPTZ NOT NULL
+);`,
+      },
+      {
+        path: "docs/specs/0014-idempotency-ledger.md",
+        kind: "untracked",
+        sizeBytes: 4920,
+        preview: `# RFC 0014 — Checkout Idempotency Keys & Webhook Retry Ledger
+- Zero-downtime additive schema migration
+- 30-day TTL purge job using bounded batch deletes`,
+      },
+    ],
+  },
+};
+
+export const SAMPLE_TASKS: TaskListItem[] = [
+  {
+    task: {
+      id: "task_01j9spec_checkout",
+      snapshotId: "snap_factory_020_a",
+      triggerSource: "github-webhook",
+      prompt: "Add idempotency keys and webhook retry ledger to checkout payments API",
+      status: "waiting_on_gate",
+      scopeStack: [{ scopePath: [], currentStage: "spec", scopeWorker: "task-worker" }],
+      createdAt: "2026-12-22T21:30:00.000Z",
+      updatedAt: "2026-12-22T21:42:00.000Z",
+    },
+    runsCount: 2,
+    activeStage: "spec",
+    openGate: GATE_OPEN_SCHEMA,
+    scores: ALL_SAMPLE_SCORES.filter((s) => s.score.taskId === "task_01j9spec_checkout").map(
+      (s) => s.score,
+    ),
+  },
+  {
+    task: {
+      id: "task_01j9run_egress",
+      snapshotId: "snap_factory_020_a",
+      triggerSource: "web",
+      prompt: "Enforce EgressProxy domain allowlist telemetry for Docker sandboxes",
+      status: "running",
+      scopeStack: [{ scopePath: [], currentStage: "implement", scopeWorker: "implementer" }],
+      createdAt: "2026-12-22T20:00:00.000Z",
+      updatedAt: "2026-12-22T21:54:00.000Z",
+    },
+    runsCount: 3,
+    activeStage: "implement",
+    scores: [],
+  },
+  {
+    task: {
+      id: "task_01j9done_oauth",
+      snapshotId: "snap_factory_020_a",
+      triggerSource: "web",
+      prompt: "Migrate storefront OAuth callback to PKCE with encrypted cookie state",
+      status: "completed",
+      scopeStack: [],
+      createdAt: "2026-12-22T16:55:00.000Z",
+      updatedAt: "2026-12-22T18:06:00.000Z",
+    },
+    runsCount: 4,
+    activeStage: "handoff",
+    scores: ALL_SAMPLE_SCORES.filter((s) => s.score.taskId === "task_01j9done_oauth").map(
+      (s) => s.score,
+    ),
+  },
+];
+
+const TASK_DETAILS_BY_ID: Record<string, TaskDetailResponse> = {
+  task_01j9spec_checkout: {
+    task: SAMPLE_TASKS[0]!.task,
+    runs: [
+      {
+        id: "run_01j9spec_001",
+        taskId: "task_01j9spec_checkout",
+        scopePath: [],
+        stageName: "triage",
+        title: "Triage checkout idempotency scope",
+        workerName: "task-worker",
+        harnessType: "claude-code",
+        model: "claude-sonnet-4-6",
+        status: "succeeded",
+        startedAt: "2026-12-22T21:30:05.000Z",
+        finishedAt: "2026-12-22T21:34:40.000Z",
+      },
+      SAMPLE_CLOUD_RUNS.find((r) => r.id === "run_01j9spec_002")!,
+    ],
+    gates: [GATE_OPEN_SCHEMA],
+    events: [
+      {
+        seq: 1,
+        taskId: "task_01j9spec_checkout",
+        runId: "run_01j9spec_001",
+        stageName: "triage",
+        event: {
+          kind: "assistant_text",
+          text: "Classified as schema-modifying change in `acme-eng/payments-api`. Routing to `spec` stage with `schema_signoff` gate.",
+        },
+        ts: "2026-12-22T21:34:35.000Z",
+      },
+      {
+        seq: 2,
+        taskId: "task_01j9spec_checkout",
+        stageName: "triage",
+        event: {
+          kind: "stage_transition",
+          fromStage: "triage",
+          toStage: "spec",
+          reason: "Requires PostgreSQL schema migration for idempotency ledger.",
+        },
+        ts: "2026-12-22T21:34:45.000Z",
+      },
+      ...RUN_EVENTS_BY_ID.run_01j9spec_002!,
+    ],
+    scores: SAMPLE_TASKS[0]!.scores,
+  },
+  task_01j9run_egress: {
+    task: SAMPLE_TASKS[1]!.task,
+    runs: [
+      {
+        id: "run_01j9egress_triage",
+        taskId: "task_01j9run_egress",
+        scopePath: [],
+        stageName: "triage",
+        workerName: "task-worker",
+        harnessType: "claude-code",
+        model: "claude-sonnet-4-6",
+        status: "succeeded",
+        startedAt: "2026-12-22T20:00:05.000Z",
+        finishedAt: "2026-12-22T20:04:00.000Z",
+      },
+      {
+        id: "run_01j9egress_spec",
+        taskId: "task_01j9run_egress",
+        scopePath: [],
+        stageName: "spec",
+        workerName: "task-worker",
+        harnessType: "claude-code",
+        model: "claude-sonnet-4-6",
+        status: "succeeded",
+        startedAt: "2026-12-22T20:04:10.000Z",
+        finishedAt: "2026-12-22T20:11:30.000Z",
+      },
+      SAMPLE_CLOUD_RUNS.find((r) => r.id === "run_01j9cloud_002")!,
+    ],
+    gates: [GATE_ANSWERED_EGRESS],
+    events: [
+      {
+        seq: 1,
+        taskId: "task_01j9run_egress",
+        runId: "run_01j9egress_spec",
+        stageName: "spec",
+        event: {
+          kind: "gate_answered",
+          gateName: "schema_signoff",
+          answer: "approved",
+          note: GATE_ANSWERED_EGRESS.responseNote,
+        },
+        ts: "2026-12-22T20:11:00.000Z",
+      },
+      ...RUN_EVENTS_BY_ID.run_01j9cloud_002!,
+    ],
+    scores: [],
+  },
+  task_01j9done_oauth: {
+    task: SAMPLE_TASKS[2]!.task,
+    runs: [
+      {
+        id: "run_01j9oauth_triage",
+        taskId: "task_01j9done_oauth",
+        scopePath: [],
+        stageName: "triage",
+        workerName: "task-worker",
+        harnessType: "claude-code",
+        model: "claude-sonnet-4-6",
+        status: "succeeded",
+        startedAt: "2026-12-22T16:55:05.000Z",
+        finishedAt: "2026-12-22T17:01:00.000Z",
+      },
+      {
+        id: "run_01j9oauth_spec",
+        taskId: "task_01j9done_oauth",
+        scopePath: [],
+        stageName: "spec",
+        workerName: "task-worker",
+        harnessType: "claude-code",
+        model: "claude-sonnet-4-6",
+        status: "succeeded",
+        startedAt: "2026-12-22T17:01:10.000Z",
+        finishedAt: "2026-12-22T17:18:30.000Z",
+      },
+      SAMPLE_CLOUD_RUNS.find((r) => r.id === "run_01j9cloud_001")!,
+      {
+        id: "run_01j9oauth_handoff",
+        taskId: "task_01j9done_oauth",
+        scopePath: [],
+        stageName: "handoff",
+        workerName: "foreman",
+        harnessType: "claude-code",
+        model: "claude-sonnet-4-6",
+        status: "succeeded",
+        startedAt: "2026-12-22T18:03:25.000Z",
+        finishedAt: "2026-12-22T18:05:50.000Z",
+      },
+    ],
+    gates: [GATE_ANSWERED_OAUTH],
+    events: [
+      ...RUN_EVENTS_BY_ID.run_01j9cloud_001!,
+      {
+        seq: 6,
+        taskId: "task_01j9done_oauth",
+        runId: "run_01j9oauth_handoff",
+        stageName: "handoff",
+        event: {
+          kind: "assistant_text",
+          text: "Completed OAuth PKCE migration. PR #194 is ready for review with 48/48 passing auth tests and both LLM scorers passing (0.94 / 0.96).",
+        },
+        ts: "2026-12-22T18:05:45.000Z",
+      },
+    ],
+    scores: SAMPLE_TASKS[2]!.scores,
+  },
+};
+
+export const SAMPLE_BENCHMARKS: BenchmarksResponse = {
+  suites: [
+    {
+      slug: "payments-api-reliability",
+      name: "Payments API Reliability Suite",
+      description:
+        "Evaluates coding harnesses on webhook idempotency, retry backoff, and Postgres migration safety.",
+      configurations: [
+        { name: "claude-sonnet-4-6" },
+        { name: "codex-gpt-5" },
+        { name: "gemini-2.5-pro" },
+      ],
+      tasks: [
+        {
+          slug: "stripe-dedupe",
+          title: "Stripe Webhook Deduplication",
+          prompt: "Make webhook ingestion idempotent under concurrent retries.",
+          successCriteria: "All concurrency tests pass with zero duplicate ledger rows.",
+        },
+        {
+          slug: "refund-rollback",
+          title: "Partial Refund Ledger Rollback",
+          prompt: "Ensure failed gateway calls leave ledger balances unchanged.",
+          successCriteria: "Transaction isolation tests pass under injected faults.",
+        },
+        {
+          slug: "egress-allowlist",
+          title: "EgressProxy Domain Telemetry",
+          prompt: "Emit redacted audit events for blocked outbound domains.",
+          successCriteria: "No query parameters leaked; CONNECT denials return 403.",
+        },
+      ],
+    },
+    {
+      slug: "storefront-auth-suite",
+      name: "Storefront Auth & Security Suite",
+      description: "Verifies PKCE state cookies, CSRF protections, and open-redirect sanitization.",
+      configurations: [{ name: "claude-sonnet-4-6" }, { name: "codex-gpt-5" }],
+      tasks: [
+        {
+          slug: "pkce-cookie",
+          title: "Encrypted PKCE State Cookie",
+          prompt: "Store OAuth verifier in AES-256-GCM HttpOnly cookie.",
+          successCriteria: "Tampered cookies rejected with 400 and clean error message.",
+        },
+      ],
+    },
+  ],
+  runs: [
+    {
+      benchmarkRun: {
+        id: "bmr_01j9pay_001",
+        suiteSlug: "payments-api-reliability",
+        suiteName: "Payments API Reliability Suite",
+        factoryName: "acme-engineering",
+        status: "completed",
+        createdAt: "2026-12-22T15:00:00.000Z",
+        finishedAt: "2026-12-22T15:14:22.000Z",
+      },
+      trials: [
+        {
+          id: "tr_1",
+          benchmarkRunId: "bmr_01j9pay_001",
+          suiteSlug: "payments-api-reliability",
+          configName: "claude-sonnet-4-6",
+          taskSlug: "stripe-dedupe",
+          runId: "run_01j9cloud_002",
+          status: "succeeded",
+          score: 0.94,
+          passed: true,
+          rationale: "Passed concurrent duplicate delivery tests on first pass.",
+          durationMs: 41200,
+          usage: { inputTokens: 32400, outputTokens: 4800 },
+          createdAt: "2026-12-22T15:01:00.000Z",
+        },
+        {
+          id: "tr_2",
+          benchmarkRunId: "bmr_01j9pay_001",
+          suiteSlug: "payments-api-reliability",
+          configName: "claude-sonnet-4-6",
+          taskSlug: "refund-rollback",
+          status: "succeeded",
+          score: 0.91,
+          passed: true,
+          rationale: "Clean savepoint rollback and deterministic error classification.",
+          durationMs: 46800,
+          usage: { inputTokens: 36100, outputTokens: 5200 },
+          createdAt: "2026-12-22T15:02:00.000Z",
+        },
+        {
+          id: "tr_3",
+          benchmarkRunId: "bmr_01j9pay_001",
+          suiteSlug: "payments-api-reliability",
+          configName: "claude-sonnet-4-6",
+          taskSlug: "egress-allowlist",
+          runId: "run_01j9cloud_002",
+          status: "succeeded",
+          score: 0.96,
+          passed: true,
+          rationale: "Zero PII/query leakage; 27/27 sandbox tests green.",
+          durationMs: 38900,
+          usage: { inputTokens: 29800, outputTokens: 4100 },
+          createdAt: "2026-12-22T15:03:00.000Z",
+        },
+        {
+          id: "tr_4",
+          benchmarkRunId: "bmr_01j9pay_001",
+          suiteSlug: "payments-api-reliability",
+          configName: "codex-gpt-5",
+          taskSlug: "stripe-dedupe",
+          runId: "run_01j9cloud_001",
+          status: "succeeded",
+          score: 0.92,
+          passed: true,
+          rationale: "Idempotent UPSERT with clean 200 replay behavior.",
+          durationMs: 35400,
+          usage: { inputTokens: 28100, outputTokens: 4400 },
+          createdAt: "2026-12-22T15:05:00.000Z",
+        },
+        {
+          id: "tr_5",
+          benchmarkRunId: "bmr_01j9pay_001",
+          suiteSlug: "payments-api-reliability",
+          configName: "codex-gpt-5",
+          taskSlug: "refund-rollback",
+          status: "succeeded",
+          score: 0.88,
+          passed: true,
+          rationale: "Passed rollback suite; minor extra logging left in handler.",
+          durationMs: 39200,
+          usage: { inputTokens: 31200, outputTokens: 4650 },
+          createdAt: "2026-12-22T15:06:00.000Z",
+        },
+        {
+          id: "tr_6",
+          benchmarkRunId: "bmr_01j9pay_001",
+          suiteSlug: "payments-api-reliability",
+          configName: "codex-gpt-5",
+          taskSlug: "egress-allowlist",
+          runId: "run_01j9child_003",
+          status: "succeeded",
+          score: 0.93,
+          passed: true,
+          rationale: "Covered IPv6 loopback and CONNECT proxy edge cases.",
+          durationMs: 33800,
+          usage: { inputTokens: 26400, outputTokens: 3900 },
+          createdAt: "2026-12-22T15:07:00.000Z",
+        },
+        {
+          id: "tr_7",
+          benchmarkRunId: "bmr_01j9pay_001",
+          suiteSlug: "payments-api-reliability",
+          configName: "gemini-2.5-pro",
+          taskSlug: "stripe-dedupe",
+          status: "succeeded",
+          score: 0.86,
+          passed: true,
+          rationale: "Correct deduplication logic with minor test verbosity.",
+          durationMs: 44100,
+          usage: { inputTokens: 34500, outputTokens: 5100 },
+          createdAt: "2026-12-22T15:09:00.000Z",
+        },
+        {
+          id: "tr_8",
+          benchmarkRunId: "bmr_01j9pay_001",
+          suiteSlug: "payments-api-reliability",
+          configName: "gemini-2.5-pro",
+          taskSlug: "refund-rollback",
+          status: "failed",
+          score: 0.64,
+          passed: false,
+          rationale: "Missed partial-retry idempotency lock timeout case.",
+          durationMs: 51200,
+          usage: { inputTokens: 39000, outputTokens: 5900 },
+          createdAt: "2026-12-22T15:11:00.000Z",
+        },
+        {
+          id: "tr_9",
+          benchmarkRunId: "bmr_01j9pay_001",
+          suiteSlug: "payments-api-reliability",
+          configName: "gemini-2.5-pro",
+          taskSlug: "egress-allowlist",
+          status: "succeeded",
+          score: 0.89,
+          passed: true,
+          rationale: "Clean domain allowlist telemetry implementation.",
+          durationMs: 42300,
+          usage: { inputTokens: 31800, outputTokens: 4300 },
+          createdAt: "2026-12-22T15:13:00.000Z",
+        },
+      ],
+      summaryByConfig: [
+        {
+          configName: "claude-sonnet-4-6",
+          total: 3,
+          passed: 3,
+          failed: 0,
+          passRate: 1,
+          avgScore: 0.937,
+          avgDurationMs: 42300,
+          totalInputTokens: 98300,
+          totalOutputTokens: 14100,
+        },
+        {
+          configName: "codex-gpt-5",
+          total: 3,
+          passed: 3,
+          failed: 0,
+          passRate: 1,
+          avgScore: 0.91,
+          avgDurationMs: 36133,
+          totalInputTokens: 85700,
+          totalOutputTokens: 12950,
+        },
+        {
+          configName: "gemini-2.5-pro",
+          total: 3,
+          passed: 2,
+          failed: 1,
+          passRate: 0.667,
+          avgScore: 0.797,
+          avgDurationMs: 45867,
+          totalInputTokens: 105300,
+          totalOutputTokens: 15300,
+        },
+      ],
+    },
+  ],
+};
+
+export const SAMPLE_SPEND_ANALYTICS: SpendAnalyticsResponse = {
+  totals: {
+    totalRuns: 42,
+    succeeded: 36,
+    failed: 4,
+    cancelled: 2,
+    inputTokens: 1_842_600,
+    outputTokens: 294_180,
+    cachedInputTokens: 1_018_400,
+    totalCostUsd: 9.84,
+  },
+  byWorker: [
+    {
+      workerName: "implementer",
+      runs: 22,
+      succeeded: 19,
+      failed: 3,
+      inputTokens: 1_084_200,
+      outputTokens: 182_400,
+      costUsd: 5.92,
+    },
+    {
+      workerName: "task-worker",
+      runs: 14,
+      succeeded: 13,
+      failed: 1,
+      inputTokens: 548_100,
+      outputTokens: 82_980,
+      costUsd: 2.86,
+    },
+    {
+      workerName: "foreman",
+      runs: 6,
+      succeeded: 4,
+      failed: 0,
+      inputTokens: 210_300,
+      outputTokens: 28_800,
+      costUsd: 1.06,
+    },
+  ],
+  byModel: [
+    {
+      model: "claude-sonnet-4-6",
+      harnessType: "claude-code",
+      runs: 19,
+      inputTokens: 862_400,
+      outputTokens: 138_200,
+      costUsd: 4.74,
+    },
+    {
+      model: "gpt-5-codex",
+      harnessType: "codex",
+      runs: 15,
+      inputTokens: 694_100,
+      outputTokens: 112_880,
+      costUsd: 3.68,
+    },
+    {
+      model: "gemini-2.5-pro",
+      harnessType: "gemini-cli",
+      runs: 5,
+      inputTokens: 198_400,
+      outputTokens: 29_100,
+      costUsd: 0.96,
+    },
+    {
+      model: "claude-sonnet-4-6",
+      harnessType: "opencode",
+      runs: 3,
+      inputTokens: 87_700,
+      outputTokens: 14_000,
+      costUsd: 0.46,
+    },
+  ],
+  byDay: [
+    { date: "2026-12-16", runs: 4, tokens: 184_200, costUsd: 0.88 },
+    { date: "2026-12-17", runs: 6, tokens: 292_400, costUsd: 1.36 },
+    { date: "2026-12-18", runs: 5, tokens: 248_900, costUsd: 1.18 },
+    { date: "2026-12-19", runs: 8, tokens: 412_600, costUsd: 1.94 },
+    { date: "2026-12-20", runs: 4, tokens: 196_100, costUsd: 0.92 },
+    { date: "2026-12-21", runs: 7, tokens: 358_780, costUsd: 1.64 },
+    { date: "2026-12-22", runs: 8, tokens: 443_800, costUsd: 1.92 },
+  ],
+};
+
+export const SAMPLE_WEBHOOK_DELIVERIES: WebhookDeliveriesResponse = {
+  webhooks: [
+    {
+      name: "sentry-alerts",
+      authMode: "signature",
+      signatureScheme: "sentry",
+      secretName: "SENTRY_WEBHOOK_SECRET",
+      deliveryIdHeader: "sentry-hook-request-id",
+      enabled: true,
+      endpointPath: "/webhooks/sentry-alerts",
+    },
+    {
+      name: "linear-triage",
+      authMode: "signature",
+      signatureScheme: "linear",
+      secretName: "LINEAR_WEBHOOK_SECRET",
+      deliveryIdHeader: "linear-delivery",
+      enabled: true,
+      endpointPath: "/webhooks/linear-triage",
+    },
+    {
+      name: "release-dispatch",
+      authMode: "token",
+      secretName: "RELEASE_HOOK_TOKEN",
+      deliveryIdHeader: "x-request-id",
+      enabled: false,
+      endpointPath: "/webhooks/release-dispatch",
+    },
+  ],
+  deliveries: [
+    {
+      webhookName: "github",
+      deliveryId: "gh_deliv_98f2a104c8b1",
+      receivedAt: "2026-12-22T21:30:02.000Z",
+    },
+    {
+      webhookName: "sentry-alerts",
+      deliveryId: "sentry_req_44c9e2170a",
+      receivedAt: "2026-12-22T19:48:11.000Z",
+    },
+    {
+      webhookName: "linear-triage",
+      deliveryId: "lin_deliv_7b031f22e9",
+      receivedAt: "2026-12-22T18:14:50.000Z",
+    },
+    {
+      webhookName: "github",
+      deliveryId: "gh_deliv_51d08e64fa20",
+      receivedAt: "2026-12-22T16:54:59.000Z",
+    },
+  ],
+  totalDeliveries: 4,
+};
+
+const SAMPLE_FACTORY_YAML = `schemaVersion: "0.2.0"
+name: acme-engineering
+description: Reference Open Factory Spec v0.2.0 factory for SpecFoundry.
+
+codeForges:
+  - github
+
+repositories:
+  - owner: acme-eng
+    name: payments-api
+  - owner: acme-eng
+    name: storefront
+  - owner: acme-eng
+    name: infra-terraform
+    deferred: true
+
+networkPolicy:
+  allowedHosts:
+    - api.anthropic.com
+    - api.openai.com
+    - github.com
+    - registry.npmjs.org
+
+workerDefaults:
+  harness:
+    type: claude-code
+    model: claude-sonnet-4-6
+    reasoningLevel: medium
+    auth:
+      source: environment
+  runner: linux-standard
+
+blueprint:
+  worker: foreman
+  start:
+    to: triage
+  stages:
+    triage:
+      worker: task-worker
+      to:
+        - stage: spec
+          when: Change spans multiple services or modifies a schema.
+        - stage: implement
+          when: Well-defined single-service change.
+    spec:
+      worker: task-worker
+      prompt:
+        file: stages/spec.md
+      gates:
+        schema_signoff:
+          when: Modifies a database schema or public API contract.
+          prompt: Review technical spec and confirm schema/API safety.
+          outputs: "'approved' or 'revise' with feedback."
+      to:
+        - stage: implement
+          when: Approved.
+    implement:
+      worker: implementer
+      to: handoff
+    handoff:
+      worker: foreman
+      to: end
+`;
+
+const SAMPLE_IMPLEMENTER_YAML = `name: implementer
+role: engineer
+runner: linux-standard
+harness:
+  type: codex
+  model: gpt-5-codex
+  reasoningLevel: medium
+  auth:
+    source: environment
+secrets:
+  - NPM_READ_TOKEN
+  - GITHUB_TOKEN
+skills:
+  - tdd-verification
+  - migration-safety
+`;
+
+const SAMPLE_SPEC_STAGE_MD = `# Technical Specification Stage
+
+Produce a concise RFC before implementation begins:
+
+1. **Problem & Constraints** — Scope impacted repos, schemas, and invariants.
+2. **Migration Plan** — Include zero-downtime DDL and explicit rollback SQL.
+3. **Verification Matrix** — Enumerate unit, integration, and security tests.
+`;
+
+const SAMPLE_SCORER_YAML = `name: Implementation Code Quality
+slug: implementation-code-quality
+model: claude-haiku-4-5
+passingScore: 0.8
+samplingRate: 1.0
+rubric: |
+  Verify tests cover edge cases, changes stay scoped to the task, and no secrets or unsafe URL schemes are introduced.
+`;
+
+const SAMPLE_WEBHOOK_YAML = `name: sentry-alerts
+enabled: true
+auth:
+  mode: signature
+  scheme: sentry
+  secret: SENTRY_WEBHOOK_SECRET
+  deliveryIdHeader: sentry-hook-request-id
+`;
+
+export const SAMPLE_FACTORY_FILES: FactoryFilesResponse = {
+  factoryName: "acme-engineering",
+  rootDir: "/factory/acme-engineering",
+  files: [
+    {
+      path: "factory.yaml",
+      category: "manifest",
+      language: "yaml",
+      sizeBytes: SAMPLE_FACTORY_YAML.length,
+      content: SAMPLE_FACTORY_YAML,
+    },
+    {
+      path: "workers/implementer.yaml",
+      category: "worker",
+      language: "yaml",
+      sizeBytes: SAMPLE_IMPLEMENTER_YAML.length,
+      content: SAMPLE_IMPLEMENTER_YAML,
+    },
+    {
+      path: "stages/spec.md",
+      category: "stage",
+      language: "markdown",
+      sizeBytes: SAMPLE_SPEC_STAGE_MD.length,
+      content: SAMPLE_SPEC_STAGE_MD,
+    },
+    {
+      path: "scorers/implementation-code-quality.yaml",
+      category: "scorer",
+      language: "yaml",
+      sizeBytes: SAMPLE_SCORER_YAML.length,
+      content: SAMPLE_SCORER_YAML,
+    },
+    {
+      path: "webhooks/sentry-alerts.yaml",
+      category: "webhook",
+      language: "yaml",
+      sizeBytes: SAMPLE_WEBHOOK_YAML.length,
+      content: SAMPLE_WEBHOOK_YAML,
+    },
+  ],
+};
+
+export function getSampleTaskDetail(taskId: string): TaskDetailResponse | null {
+  return TASK_DETAILS_BY_ID[taskId] ?? null;
+}
+
+export function getSampleGates(all: boolean): EnrichedGate[] {
+  return all ? ALL_ENRICHED_GATES : ALL_ENRICHED_GATES.filter((g) => g.gate.status === "open");
+}
+
+export function getSampleRunDetail(runId: string): RunDetailResponse | null {
+  const run = SAMPLE_CLOUD_RUNS.find((r) => r.id === runId);
+  if (!run) return null;
+  const messages = RUN_MESSAGES_BY_ID[runId] ?? [];
+  const events = RUN_EVENTS_BY_ID[runId] ?? [];
+  const scores = ALL_SAMPLE_SCORES.filter((item) => item.score.runId === runId).map(
+    (item) => item.score,
+  );
+  const children = SAMPLE_CLOUD_RUNS.filter((r) => r.parentRunId === runId);
+  const mailbox = MAILBOX_BY_RUN_ID[runId] ?? [];
+  return {
+    run,
+    messages,
+    eventsCount: events.length,
+    scores,
+    children,
+    mailbox,
+  };
+}
+
+export function getSampleRunEvents(runId: string): EventRecord[] {
+  return RUN_EVENTS_BY_ID[runId] ?? [];
+}
+
+export function getSampleRunDiff(runId: string): RunDiffResponse {
+  return (
+    RUN_DIFFS_BY_ID[runId] ?? {
+      runId,
+      snapshotKey: null,
+      stats: { filesChanged: 0, insertions: 0, deletions: 0 },
+      unifiedDiff: "",
+      untrackedFiles: [],
+    }
+  );
+}
+
+export function getSampleRunFiles(runId: string): RunFilesResponse {
+  return (
+    RUN_FILES_BY_ID[runId] ?? {
+      runId,
+      snapshotKey: null,
+      files: [],
+    }
+  );
+}

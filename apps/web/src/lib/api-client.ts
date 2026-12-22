@@ -7,7 +7,7 @@ import type {
   FactoryFilesResponse,
   FactoryResponse,
   GateRecord,
-  HealthResponse,
+  HealthProbeResponse,
   RunDetailResponse,
   RunDiffResponse,
   RunFilesResponse,
@@ -31,25 +31,92 @@ export interface AuthMeResponse {
   authEnabled: boolean;
 }
 
-async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, {
-    credentials: "same-origin",
-    ...init,
-    headers: {
-      "content-type": "application/json",
-      ...(init?.headers ?? {}),
-    },
-  });
-  const text = await res.text();
-  const data = text ? (JSON.parse(text) as unknown) : {};
-  if (!res.ok) {
-    const errMsg =
-      typeof data === "object" && data !== null && "error" in data && typeof data.error === "string"
-        ? data.error
-        : `Request failed (${res.status})`;
-    throw new Error(errMsg);
+export class ApiError extends Error {
+  readonly status?: number;
+  readonly unavailable: boolean;
+
+  constructor(message: string, options?: { status?: number; unavailable?: boolean }) {
+    super(message);
+    this.name = "ApiError";
+    this.status = options?.status;
+    this.unavailable = Boolean(options?.unavailable);
   }
-  return data as T;
+}
+
+export function isApiUnavailableError(err: unknown): boolean {
+  return err instanceof ApiError && err.unavailable;
+}
+
+function tryParseJson(text: string): { ok: true; value: unknown } | { ok: false } {
+  if (!text.trim()) return { ok: true, value: {} };
+  try {
+    return { ok: true, value: JSON.parse(text) as unknown };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function isHtmlPayload(contentType: string, text: string): boolean {
+  const lowerType = contentType.toLowerCase();
+  if (lowerType.includes("text/html") || lowerType.includes("application/xhtml")) {
+    return true;
+  }
+  const trimmed = text.trimStart();
+  return trimmed.startsWith("<!DOCTYPE") || trimmed.startsWith("<!doctype") || trimmed.startsWith("<html");
+}
+
+function extractErrorMessage(parsed: unknown, fallbackStatus: number): string {
+  if (
+    typeof parsed === "object" &&
+    parsed !== null &&
+    "error" in parsed &&
+    typeof (parsed as { error?: unknown }).error === "string"
+  ) {
+    return (parsed as { error: string }).error;
+  }
+  return `Request failed (${fallbackStatus})`;
+}
+
+async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      credentials: "same-origin",
+      ...init,
+      headers: {
+        "content-type": "application/json",
+        ...(init?.headers ?? {}),
+      },
+    });
+  } catch (err) {
+    throw new ApiError(
+      err instanceof Error ? err.message : "Control Plane API unreachable.",
+      { unavailable: true },
+    );
+  }
+
+  const contentType = res.headers.get("content-type") ?? "";
+  const text = await res.text();
+  const html = isHtmlPayload(contentType, text);
+  const parsed = html ? { ok: false as const } : tryParseJson(text);
+
+  if (!res.ok) {
+    const unavailable =
+      !parsed.ok && (res.status === 404 || res.status === 405 || res.status === 502 || res.status === 503 || res.status === 504);
+    const errMsg = parsed.ok
+      ? extractErrorMessage(parsed.value, res.status)
+      : `Request failed (${res.status})`;
+    throw new ApiError(errMsg, { status: res.status, unavailable });
+  }
+
+  if (html || !parsed.ok) {
+    throw new ApiError("Control Plane API returned a non-JSON response.", {
+      status: res.status,
+      unavailable: true,
+    });
+  }
+
+  return parsed.value as T;
 }
 
 export const api = {
@@ -64,7 +131,7 @@ export const api = {
       method: "POST",
       body: JSON.stringify({}),
     }),
-  getHealth: () => requestJson<HealthResponse>("/api/health"),
+  getHealth: () => requestJson<HealthProbeResponse>("/api/health"),
   getFactory: () => requestJson<FactoryResponse>("/api/factory"),
   listTasks: () => requestJson<{ tasks: TaskListItem[] }>("/api/tasks"),
   getTaskDetail: (taskId: string) =>
@@ -187,20 +254,44 @@ export const api = {
     content: string;
     validateOnly?: boolean;
   }): Promise<FactoryFileSaveResponse> => {
-    const res = await fetch("/api/v1/factory/files", {
-      method: "PUT",
-      credentials: "same-origin",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    const text = await res.text();
-    const data = text ? (JSON.parse(text) as Record<string, unknown>) : {};
-    if (res.ok || (res.status === 400 && Array.isArray(data.diagnostics))) {
-      return data as unknown as FactoryFileSaveResponse;
+    let res: Response;
+    try {
+      res = await fetch("/api/v1/factory/files", {
+        method: "PUT",
+        credentials: "same-origin",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    } catch (err) {
+      throw new ApiError(
+        err instanceof Error ? err.message : "Control Plane API unreachable.",
+        { unavailable: true },
+      );
     }
-    const errMsg =
-      typeof data.error === "string" ? data.error : `Request failed (${res.status})`;
-    throw new Error(errMsg);
+
+    const contentType = res.headers.get("content-type") ?? "";
+    const text = await res.text();
+    const html = isHtmlPayload(contentType, text);
+    const parsed = html ? { ok: false as const } : tryParseJson(text);
+
+    if (
+      parsed.ok &&
+      typeof parsed.value === "object" &&
+      parsed.value !== null &&
+      (res.ok ||
+        (res.status === 400 &&
+          Array.isArray((parsed.value as { diagnostics?: unknown }).diagnostics)))
+    ) {
+      return parsed.value as FactoryFileSaveResponse;
+    }
+
+    const errMsg = parsed.ok
+      ? extractErrorMessage(parsed.value, res.status)
+      : `Request failed (${res.status})`;
+    throw new ApiError(errMsg, {
+      status: res.status,
+      unavailable: html || !parsed.ok,
+    });
   },
   listWebhookDeliveries: (limit = 50) =>
     requestJson<WebhookDeliveriesResponse>(`/api/v1/webhooks/deliveries?limit=${limit}`),

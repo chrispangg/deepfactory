@@ -2,6 +2,7 @@
 
 import {
   Activity,
+  ArrowUpRight,
   Award,
   BarChart3,
   BookOpen,
@@ -14,6 +15,7 @@ import {
   LogOut,
   Play,
   RefreshCw,
+  Sparkles,
   User,
   Workflow,
   XCircle,
@@ -32,6 +34,7 @@ import { LaunchAgentDialog } from "@/features/runs/components/launch-agent-dialo
 export function ControlPlaneShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const {
+    isSampleMode,
     authState,
     authChecked,
     requiresLogin,
@@ -98,10 +101,18 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
             Control Plane API unreachable
           </div>
           <p className="text-xs text-rose-200/90 leading-relaxed">{error}</p>
-          <Button size="sm" variant="outline" onClick={() => void loadSnapshot()}>
-            <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
-            Retry Connection
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button size="sm" variant="outline" onClick={() => void loadSnapshot()}>
+              <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
+              Retry Connection
+            </Button>
+            <Button asChild size="sm" variant="ghost" className="text-zinc-200 hover:text-white">
+              <Link href="/docs">
+                <BookOpen className="mr-1.5 h-3.5 w-3.5 text-emerald-400" />
+                Open Docs
+              </Link>
+            </Button>
+          </div>
         </div>
       </div>
     );
@@ -254,16 +265,23 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
 
         {/* Right Controls */}
         <div className="flex items-center gap-2">
-          <span
-            className={`hidden sm:inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-[10px] ${
-              sseConnected
-                ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
-                : "border-zinc-800 bg-zinc-900 text-zinc-400"
-            }`}
-          >
-            <Activity className="h-3 w-3" />
-            {sseConnected ? "SSE Live" : "Polling"}
-          </span>
+          {isSampleMode ? (
+            <span className="hidden sm:inline-flex items-center gap-1.5 rounded-full border border-amber-500/35 bg-amber-500/10 px-2.5 py-1 font-mono text-[10px] text-amber-200">
+              <Sparkles className="h-3 w-3 text-amber-300" />
+              Sample Preview
+            </span>
+          ) : (
+            <span
+              className={`hidden sm:inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-[10px] ${
+                sseConnected
+                  ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+                  : "border-zinc-800 bg-zinc-900 text-zinc-400"
+              }`}
+            >
+              <Activity className="h-3 w-3" />
+              {sseConnected ? "SSE Live" : "Polling"}
+            </span>
+          )}
           <Button
             asChild
             size="sm"
@@ -331,6 +349,32 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
           )}
         </div>
       </header>
+
+      {/* Sample Data Preview Banner */}
+      {isSampleMode && (
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-amber-500/25 bg-amber-950/25 px-4 py-2 text-xs text-amber-100">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <Badge
+              variant="outline"
+              className="border-amber-400/40 bg-amber-500/15 font-mono text-[10px] text-amber-200"
+            >
+              Sample Data Preview
+            </Badge>
+            <span className="text-zinc-200">
+              Exploring interactive sample data with no live Control Plane backend connected.
+              Self-host with <code className="rounded bg-zinc-900/90 px-1 py-0.5 font-mono text-[11px] text-emerald-300">specfoundry serve</code> to run live agents.
+            </span>
+          </div>
+          <Link
+            href="/docs"
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-xs font-medium text-emerald-200 transition-colors hover:bg-emerald-500/25 hover:text-white"
+          >
+            <BookOpen className="h-3.5 w-3.5" />
+            Read Docs
+            <ArrowUpRight className="h-3 w-3" />
+          </Link>
+        </div>
+      )}
 
       {/* Status Banner */}
       {banner && (

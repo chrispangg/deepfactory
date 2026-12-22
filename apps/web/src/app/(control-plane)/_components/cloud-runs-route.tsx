@@ -13,6 +13,7 @@ export function CloudRunsPageClient() {
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const {
+    isSampleMode,
     cloudRuns,
     selectedRunId,
     setSelectedRunId,
@@ -92,6 +93,7 @@ export function CloudRunsPageClient() {
       runs={cloudRuns}
       viewMode={viewMode}
       selectedRunId={runParam ?? selectedRunId}
+      isSampleMode={isSampleMode}
       onChangeViewMode={handleChangeViewMode}
       onSelectRun={handleSelectRun}
       onOpenLaunch={() => setLaunchAgentOpen(true)}

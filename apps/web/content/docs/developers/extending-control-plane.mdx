@@ -27,6 +27,7 @@ Follow the Bulletproof React conventions in `apps/web/src/`:
 2. Create an isolated feature folder `apps/web/src/features/<feature>/components/<view>.tsx` (and optional `utils/`). Never import from another `features/<other>/` folder — promote shared code into `src/lib/`, `src/types/`, or `src/components/ui/`.
 3. Add a thin route page under `apps/web/src/app/(control-plane)/<route>/page.tsx` and wire a nav link in `apps/web/src/app/(control-plane)/_components/control-plane-shell.tsx`.
 4. Ensure static export compatibility (`NEXT_OUTPUT=export` is the default): use query parameters (like `/runs?runId=...`) rather than unenumerable dynamic path segments for client-side deep linking.
+5. Keep interactive sample-data preview parity in `apps/web/src/lib/sample-data.ts` so static hosting without a live `specfoundry serve` backend (detected via the static `/api/health` probe in `apps/web/src/app/api/health/route.ts`) renders populated read-only views with zero console errors while preserving full live backend behavior.
 
 ## Authoring Fumadocs Documentation
 

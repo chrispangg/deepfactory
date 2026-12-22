@@ -59,6 +59,7 @@
         "next-validate-link": "^1.6.7",
         "postcss": "^8.5.3",
         "tailwindcss": "^4.1.4",
+        "typescript": "^5.8.3",
       },
     },
     "packages/adapter-azure": {

@@ -11,7 +11,18 @@ import {
   useRef,
   useState,
 } from "react";
-import { api, type AuthMeResponse } from "@/lib/api-client";
+import { api, isApiUnavailableError, type AuthMeResponse } from "@/lib/api-client";
+import {
+  getSampleGates,
+  getSampleTaskDetail,
+  SAMPLE_BENCHMARKS,
+  SAMPLE_CLOUD_RUNS,
+  SAMPLE_FACTORY,
+  SAMPLE_HEALTH,
+  SAMPLE_MODE_WRITE_NOTICE,
+  SAMPLE_SCORES,
+  SAMPLE_TASKS,
+} from "@/lib/sample-data";
 import type {
   BenchmarksResponse,
   BlueprintGraphNode,
@@ -49,6 +60,7 @@ function formatStateStoreLabels(provider?: string): { badge: string; name: strin
 }
 
 interface ControlPlaneContextValue {
+  isSampleMode: boolean;
   authState: AuthMeResponse | null;
   authChecked: boolean;
   requiresLogin: boolean;
@@ -103,6 +115,7 @@ const ControlPlaneContext = createContext<ControlPlaneContextValue | null>(null)
 
 export function ControlPlaneProvider({ children }: { children: ReactNode }) {
   const router = useRouter();
+  const [isSampleMode, setIsSampleMode] = useState(false);
   const [healthData, setHealthData] = useState<HealthResponse | null>(null);
   const [factoryData, setFactoryData] = useState<FactoryResponse | null>(null);
   const [tasks, setTasks] = useState<TaskListItem[]>([]);
@@ -127,17 +140,71 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
   const [authChecked, setAuthChecked] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
 
+  const isSampleModeRef = useRef(false);
   const selectedTaskIdRef = useRef<string | null>(null);
   const selectedRunIdRef = useRef<string | null>(null);
   const selectedStageIdRef = useRef<string | null>(null);
   const showAllGatesRef = useRef(false);
 
+  isSampleModeRef.current = isSampleMode;
   selectedTaskIdRef.current = selectedTaskId;
   selectedRunIdRef.current = selectedRunId;
   selectedStageIdRef.current = selectedStageId;
   showAllGatesRef.current = showAllGates;
 
+  const applySampleSnapshot = useCallback(
+    (preferredTaskId?: string | null, allGatesFlag?: boolean) => {
+      const effectiveAllGates = allGatesFlag ?? showAllGatesRef.current;
+      setHealthData(SAMPLE_HEALTH);
+      setFactoryData(SAMPLE_FACTORY);
+      setTasks(SAMPLE_TASKS);
+      setGates(getSampleGates(effectiveAllGates));
+      setScoresData(SAMPLE_SCORES);
+      setCloudRuns(SAMPLE_CLOUD_RUNS);
+      setBenchmarksData(SAMPLE_BENCHMARKS);
+      setError(null);
+
+      if (!selectedRunIdRef.current && SAMPLE_CLOUD_RUNS[0]) {
+        setSelectedRunId(SAMPLE_CLOUD_RUNS[0].id);
+      }
+
+      const nextTaskId =
+        preferredTaskId !== undefined
+          ? preferredTaskId
+          : selectedTaskIdRef.current ?? SAMPLE_TASKS[0]?.task.id ?? null;
+
+      if (nextTaskId) {
+        setSelectedTaskId(nextTaskId);
+        setTaskDetail(getSampleTaskDetail(nextTaskId));
+      } else {
+        setTaskDetail(null);
+      }
+
+      if (!selectedStageIdRef.current) {
+        const defaultStage =
+          SAMPLE_TASKS[0]?.activeStage ??
+          SAMPLE_FACTORY.blueprintGraph.nodes.find((n) => n.kind === "leaf" || n.kind === "scope")
+            ?.id ??
+          null;
+        if (defaultStage) setSelectedStageId(defaultStage);
+      }
+
+      setLoading(false);
+    },
+    [],
+  );
+
   const refreshCloudRuns = useCallback(async (preferredRunId?: string | null) => {
+    if (isSampleModeRef.current) {
+      setCloudRuns(SAMPLE_CLOUD_RUNS);
+      const nextRunId =
+        preferredRunId !== undefined
+          ? preferredRunId
+          : selectedRunIdRef.current ?? SAMPLE_CLOUD_RUNS[0]?.id ?? null;
+      if (nextRunId) setSelectedRunId(nextRunId);
+      return;
+    }
+
     try {
       const rRes = await api.listRuns({ limit: 100 });
       setCloudRuns(rRes.runs);
@@ -153,6 +220,11 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
 
   const loadSnapshot = useCallback(
     async (preferredTaskId?: string | null, allGatesFlag?: boolean) => {
+      if (isSampleModeRef.current) {
+        applySampleSnapshot(preferredTaskId, allGatesFlag);
+        return;
+      }
+
       const effectiveAllGates = allGatesFlag ?? showAllGatesRef.current;
       try {
         const [hRes, fRes, tRes, gRes, sRes, rRes, bRes] = await Promise.all([
@@ -164,7 +236,7 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
           api.listRuns({ limit: 100 }).catch(() => ({ runs: [] as RunRecord[] })),
           api.listBenchmarks().catch(() => ({ suites: [], runs: [] }) as BenchmarksResponse),
         ]);
-        if (hRes) setHealthData(hRes);
+        if (hRes && !("mode" in hRes)) setHealthData(hRes);
         setFactoryData(fRes);
         setTasks(tRes.tasks);
         setGates(gRes.gates);
@@ -197,44 +269,75 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
           if (firstStage) setSelectedStageId(firstStage.id);
         }
       } catch (err) {
+        if (isApiUnavailableError(err)) {
+          setIsSampleMode(true);
+          applySampleSnapshot(preferredTaskId, allGatesFlag);
+          return;
+        }
         setError(err instanceof Error ? err.message : String(err));
       } finally {
         setLoading(false);
       }
     },
-    [],
+    [applySampleSnapshot],
   );
 
-  const requiresLogin = Boolean(authState?.authEnabled && !authState.authenticated);
+  const requiresLogin = Boolean(!isSampleMode && authState?.authEnabled && !authState.authenticated);
 
   useEffect(() => {
     let active = true;
-    void api
-      .getAuthMe()
-      .then((me) => {
+    void (async () => {
+      try {
+        const health = await api.getHealth();
+        if (!active) return;
+        if ("mode" in health) {
+          setIsSampleMode(true);
+          applySampleSnapshot();
+          setAuthChecked(true);
+          return;
+        }
+        setHealthData(health);
+      } catch (err) {
+        if (!active) return;
+        if (isApiUnavailableError(err)) {
+          setIsSampleMode(true);
+          applySampleSnapshot();
+          setAuthChecked(true);
+          return;
+        }
+      }
+
+      try {
+        const me = await api.getAuthMe();
         if (!active) return;
         setAuthState(me);
-      })
-      .catch(() => {
+      } catch (err) {
         if (!active) return;
+        if (isApiUnavailableError(err)) {
+          setIsSampleMode(true);
+          applySampleSnapshot();
+          setAuthChecked(true);
+          return;
+        }
         setAuthState(null);
-      })
-      .finally(() => {
+      } finally {
         if (active) setAuthChecked(true);
-      });
+      }
+    })();
+
     return () => {
       active = false;
     };
-  }, []);
+  }, [applySampleSnapshot]);
 
   useEffect(() => {
-    if (!authChecked || requiresLogin) return;
+    if (!authChecked || requiresLogin || isSampleMode) return;
     void loadSnapshot();
-  }, [authChecked, requiresLogin, loadSnapshot]);
+  }, [authChecked, requiresLogin, isSampleMode, loadSnapshot]);
 
-  // Single stable SSE connection shared across all Control Plane routes
+  // Single stable SSE connection shared across all Control Plane routes (live backend only)
   useEffect(() => {
-    if (!authChecked || requiresLogin) return;
+    if (!authChecked || requiresLogin || isSampleMode) return;
     const es = new EventSource("/api/events/stream");
     const refresh = () => {
       void loadSnapshot();
@@ -250,7 +353,7 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
     return () => {
       es.close();
     };
-  }, [authChecked, requiresLogin, loadSnapshot, refreshCloudRuns]);
+  }, [authChecked, requiresLogin, isSampleMode, loadSnapshot, refreshCloudRuns]);
 
   const handleAuthenticated = useCallback((me: AuthMeResponse) => {
     setAuthState(me);
@@ -259,6 +362,7 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const handleLogout = useCallback(async () => {
+    if (isSampleModeRef.current) return;
     setLoggingOut(true);
     try {
       await api.logout();
@@ -279,6 +383,16 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
 
   const handleSelectTask = useCallback(async (taskId: string) => {
     setSelectedTaskId(taskId);
+    if (isSampleModeRef.current) {
+      const detail = getSampleTaskDetail(taskId);
+      setTaskDetail(detail);
+      const openGate = detail?.gates.find((g) => g.status === "open");
+      if (openGate) {
+        setSelectedStageId(openGate.stageName);
+      }
+      return;
+    }
+
     try {
       const detail = await api.getTaskDetail(taskId);
       setTaskDetail(detail);
@@ -293,6 +407,10 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
 
   const handleCreateTask = useCallback(
     async (prompt: string, startStage?: string) => {
+      if (isSampleModeRef.current) {
+        setBanner(SAMPLE_MODE_WRITE_NOTICE);
+        return;
+      }
       const result = await api.createTask({ prompt, startStage });
       setSelectedTaskId(result.task.id);
       const params = new URLSearchParams({ task: result.task.id });
@@ -313,6 +431,10 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
 
   const handleRespondGate = useCallback(
     async (gateId: string, answer: string, note?: string) => {
+      if (isSampleModeRef.current) {
+        setBanner(SAMPLE_MODE_WRITE_NOTICE);
+        return;
+      }
       setSubmittingGateId(gateId);
       try {
         const result = await api.respondToGate(gateId, { answer, note });
@@ -340,6 +462,10 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
 
   const handleCreateCloudRun = useCallback(
     async (payload: CreateCloudRunPayload) => {
+      if (isSampleModeRef.current) {
+        setBanner(SAMPLE_MODE_WRITE_NOTICE);
+        return;
+      }
       const result = await api.createRun(payload);
       setSelectedRunId(result.run.id);
       setBanner(`Cloud Agent Run ${result.run.id} queued (${result.run.harnessType}).`);
@@ -351,6 +477,10 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
 
   const handleRunBenchmarkSuite = useCallback(
     async (suiteSlug: string) => {
+      if (isSampleModeRef.current) {
+        setBanner(SAMPLE_MODE_WRITE_NOTICE);
+        return;
+      }
       setRunningBenchmarkSlug(suiteSlug);
       try {
         const result = await api.runBenchmarkSuite(suiteSlug);
@@ -419,6 +549,7 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo<ControlPlaneContextValue>(
     () => ({
+      isSampleMode,
       authState,
       authChecked,
       requiresLogin,
@@ -469,6 +600,7 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
       inspectTask,
     }),
     [
+      isSampleMode,
       authState,
       authChecked,
       requiresLogin,

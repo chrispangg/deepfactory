@@ -39,6 +39,14 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/lib/api-client";
+import {
+  getSampleRunDetail,
+  getSampleRunDiff,
+  getSampleRunEvents,
+  getSampleRunFiles,
+  SAMPLE_MODE_WRITE_NOTICE,
+} from "@/lib/sample-data";
+import { isSafeHttpUrl } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -71,6 +79,7 @@ interface CloudRunDetailViewProps {
   runs: RunRecord[];
   nowMs: number;
   returnMode: RunsOverviewMode;
+  isSampleMode?: boolean;
   onBack: () => void;
   onSelectRun: (runId: string) => void;
   onRefreshRuns: () => Promise<void>;
@@ -375,6 +384,7 @@ export function CloudRunDetailView({
   runs,
   nowMs,
   returnMode,
+  isSampleMode = false,
   onBack,
   onSelectRun,
   onRefreshRuns,
@@ -399,31 +409,44 @@ export function CloudRunDetailView({
   const [childPrompt, setChildPrompt] = useState("");
   const [spawningChild, setSpawningChild] = useState(false);
   const [copiedId, setCopiedId] = useState(false);
+  const [sampleNotice, setSampleNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const onRefreshRunsRef = useRef(onRefreshRuns);
   onRefreshRunsRef.current = onRefreshRuns;
 
-  const loadSelectedRun = useCallback(async (targetId: string) => {
-    try {
-      const [d, ev, df, fl] = await Promise.all([
-        api.getRunDetail(targetId),
-        api.getRunEvents(targetId),
-        api.getRunDiff(targetId),
-        api.getRunFiles(targetId).catch(() => null),
-      ]);
-      setDetail(d);
-      setEvents(ev.events);
-      setDiff(df);
-      setSnapshotFiles(fl);
-      setActionError(null);
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const loadSelectedRun = useCallback(
+    async (targetId: string) => {
+      if (isSampleMode) {
+        setDetail(getSampleRunDetail(targetId));
+        setEvents(getSampleRunEvents(targetId));
+        setDiff(getSampleRunDiff(targetId));
+        setSnapshotFiles(getSampleRunFiles(targetId));
+        setActionError(null);
+        setLoading(false);
+        return;
+      }
+      try {
+        const [d, ev, df, fl] = await Promise.all([
+          api.getRunDetail(targetId),
+          api.getRunEvents(targetId),
+          api.getRunDiff(targetId),
+          api.getRunFiles(targetId).catch(() => null),
+        ]);
+        setDetail(d);
+        setEvents(ev.events);
+        setDiff(df);
+        setSnapshotFiles(fl);
+        setActionError(null);
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setLoading(false);
+      }
+    },
+    [isSampleMode],
+  );
 
   useEffect(() => {
     setLoading(true);
@@ -432,11 +455,16 @@ export function CloudRunDetailView({
     setDiff(null);
     setSnapshotFiles(null);
     setSelectedSnapshotPath(null);
+    setSampleNotice(null);
     void loadSelectedRun(runId);
   }, [runId, loadSelectedRun]);
 
-  // Per-run SSE stream for real-time events, tool calls, and status updates
+  // Per-run SSE stream for real-time events, tool calls, and status updates (live backend only)
   useEffect(() => {
+    if (isSampleMode) {
+      setStreamConnected(false);
+      return;
+    }
     const es = new EventSource(`/api/v1/runs/${encodeURIComponent(runId)}/stream`);
     const reload = () => {
       void loadSelectedRun(runId);
@@ -470,7 +498,7 @@ export function CloudRunDetailView({
       setStreamConnected(false);
       es.close();
     };
-  }, [runId, loadSelectedRun]);
+  }, [isSampleMode, runId, loadSelectedRun]);
 
   useEffect(() => {
     if (autoScroll && subTab === "conversation") {
@@ -518,6 +546,10 @@ export function CloudRunDetailView({
   const handleFollowUp = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeRun || !followUpText.trim()) return;
+    if (isSampleMode) {
+      setSampleNotice(SAMPLE_MODE_WRITE_NOTICE);
+      return;
+    }
     setSendingFollowUp(true);
     setActionError(null);
     try {
@@ -536,6 +568,10 @@ export function CloudRunDetailView({
 
   const handleCancel = async () => {
     if (!activeRun) return;
+    if (isSampleMode) {
+      setSampleNotice(SAMPLE_MODE_WRITE_NOTICE);
+      return;
+    }
     setCancelling(true);
     setActionError(null);
     try {
@@ -550,6 +586,10 @@ export function CloudRunDetailView({
 
   const handleInterrupt = async () => {
     if (!activeRun) return;
+    if (isSampleMode) {
+      setSampleNotice(SAMPLE_MODE_WRITE_NOTICE);
+      return;
+    }
     setInterrupting(true);
     setActionError(null);
     try {
@@ -564,6 +604,10 @@ export function CloudRunDetailView({
 
   const handleScoreRun = async () => {
     if (!activeRun) return;
+    if (isSampleMode) {
+      setSampleNotice(SAMPLE_MODE_WRITE_NOTICE);
+      return;
+    }
     setScoring(true);
     setActionError(null);
     try {
@@ -579,6 +623,10 @@ export function CloudRunDetailView({
   const handleSpawnChild = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeRun || !childPrompt.trim()) return;
+    if (isSampleMode) {
+      setSampleNotice(SAMPLE_MODE_WRITE_NOTICE);
+      return;
+    }
     setSpawningChild(true);
     setActionError(null);
     try {
@@ -689,13 +737,15 @@ export function CloudRunDetailView({
             </button>
             <span
               className={`hidden sm:inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] ${
-                streamConnected
-                  ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
-                  : "border-zinc-800 bg-zinc-900 text-zinc-500"
+                isSampleMode
+                  ? "border-amber-500/35 bg-amber-500/10 text-amber-200"
+                  : streamConnected
+                    ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+                    : "border-zinc-800 bg-zinc-900 text-zinc-500"
               }`}
             >
               <Activity className="h-2.5 w-2.5" />
-              {streamConnected ? "Stream live" : "Syncing"}
+              {isSampleMode ? "Sample snapshot" : streamConnected ? "Stream live" : "Syncing"}
             </span>
           </div>
 
@@ -799,7 +849,7 @@ export function CloudRunDetailView({
 
                 {/* Action Buttons */}
                 <div className="flex flex-wrap items-center gap-2">
-                  {activeRun.gitOutcome?.prUrl && (
+                  {isSafeHttpUrl(activeRun.gitOutcome?.prUrl) && (
                     <a
                       href={activeRun.gitOutcome.prUrl}
                       target="_blank"
@@ -1087,6 +1137,19 @@ export function CloudRunDetailView({
                 </div>
               )}
             </div>
+
+            {sampleNotice && (
+              <div className="flex shrink-0 items-center justify-between border-b border-amber-500/30 bg-amber-950/35 px-4 py-1.5 text-xs text-amber-100">
+                <span>{sampleNotice}</span>
+                <button
+                  type="button"
+                  onClick={() => setSampleNotice(null)}
+                  className="font-mono text-[10px] text-amber-300 hover:text-white"
+                >
+                  dismiss
+                </button>
+              </div>
+            )}
 
             {actionError && (
               <div className="shrink-0 border-b border-rose-500/30 bg-rose-950/40 px-4 py-1.5 text-xs text-rose-200">

@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "@/lib/api-client";
+import { SAMPLE_SPEND_ANALYTICS, SAMPLE_WEBHOOK_DELIVERIES } from "@/lib/sample-data";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -46,30 +47,45 @@ function formatTimestamp(iso: string): string {
   });
 }
 
-export function SpendAnalyticsView() {
+interface SpendAnalyticsViewProps {
+  isSampleMode?: boolean;
+}
+
+export function SpendAnalyticsView({ isSampleMode = false }: SpendAnalyticsViewProps) {
   const [analytics, setAnalytics] = useState<SpendAnalyticsResponse | null>(null);
   const [webhookData, setWebhookData] = useState<WebhookDeliveriesResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const loadData = useCallback(async (isManual = false) => {
-    if (isManual) setRefreshing(true);
-    try {
-      const [spendRes, webhooksRes] = await Promise.all([
-        api.getSpendAnalytics(),
-        api.listWebhookDeliveries(50),
-      ]);
-      setAnalytics(spendRes);
-      setWebhookData(webhooksRes);
-      setError(null);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  }, []);
+  const loadData = useCallback(
+    async (isManual = false) => {
+      if (isManual) setRefreshing(true);
+      if (isSampleMode) {
+        setAnalytics(SAMPLE_SPEND_ANALYTICS);
+        setWebhookData(SAMPLE_WEBHOOK_DELIVERIES);
+        setError(null);
+        setLoading(false);
+        setRefreshing(false);
+        return;
+      }
+      try {
+        const [spendRes, webhooksRes] = await Promise.all([
+          api.getSpendAnalytics(),
+          api.listWebhookDeliveries(50),
+        ]);
+        setAnalytics(spendRes);
+        setWebhookData(webhooksRes);
+        setError(null);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [isSampleMode],
+  );
 
   useEffect(() => {
     void loadData();

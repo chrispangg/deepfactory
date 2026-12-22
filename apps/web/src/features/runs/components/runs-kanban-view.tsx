@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { isSafeHttpUrl } from "@/lib/utils";
 import type { RunRecord } from "@/types/api";
 import {
   formatCompactTokens,
@@ -312,7 +313,7 @@ export function RunsKanbanView({
                                   </span>
                                 </span>
                               )}
-                              {run.gitOutcome?.prUrl && (
+                              {isSafeHttpUrl(run.gitOutcome?.prUrl) && (
                                 <a
                                   href={run.gitOutcome.prUrl}
                                   target="_blank"

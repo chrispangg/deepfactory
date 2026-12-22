@@ -66,6 +66,7 @@ export interface HealthResponse {
   ok: boolean;
   factoryName: string;
   schemaVersion: string;
+  authEnabled?: boolean;
   counts: {
     workers: number;
     runners: number;
@@ -74,6 +75,13 @@ export interface HealthResponse {
   };
   runtime?: ControlPlaneRuntimeInfo;
 }
+
+export interface StaticPreviewHealthResponse {
+  ok: false;
+  mode: "static-preview";
+}
+
+export type HealthProbeResponse = HealthResponse | StaticPreviewHealthResponse;
 
 export interface FactoryResponse {
   factory: FactoryInfo;
