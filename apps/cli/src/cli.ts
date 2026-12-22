@@ -6,7 +6,11 @@ import { MockHarnessAdapter } from "@specfoundry/adapter-harness-mock";
 import { DockerSandboxProvider, LocalSandboxProvider } from "@specfoundry/adapter-sandbox-docker";
 import { EnvSecretProvider } from "@specfoundry/adapter-secrets-env";
 import { LocalFsArtifactStore, SqliteStateStore } from "@specfoundry/adapter-store-drizzle";
-import { BlueprintOrchestrator } from "@specfoundry/core";
+import {
+  BlueprintOrchestrator,
+  ControlPlaneEventBus,
+  startControlPlaneServer,
+} from "@specfoundry/core";
 import type { HarnessAdapter, NormalizedEvent, SandboxProvider } from "@specfoundry/protocol";
 import {
   compileFactory,
@@ -41,6 +45,9 @@ const VALUE_FLAGS = new Set([
   "note",
   "by",
   "start-stage",
+  "port",
+  "host",
+  "web-dir",
 ]);
 
 function formatExecution(exec: ExecutionModel): string {
@@ -166,6 +173,7 @@ function printHelp(io: CliIo): void {
       "  specfoundry gate respond <gate-id> --answer <val> [--note <text>] [--by <user>] [--no-resume] [--harness ...] [--sandbox ...] [--dir <dir>] [--db <path>] [--artifacts <dir>] [--json]",
       "  specfoundry runs     [dir] [--task <id>] [--db <path>] [--json]  Inspect persisted tasks and stage runs",
       "  specfoundry scores   [dir] [--task <id>] [--db <path>] [--json]  Inspect persisted scorer evaluations",
+      "  specfoundry serve    [dir] [--port 4310] [--host 127.0.0.1] [--harness mock|claude-code|codex] [--sandbox local|docker] [--web-dir <dir>]",
       "  specfoundry doctor   [dir]                             Check local prerequisites (Bun, Git, Docker, secrets)",
       "",
     ].join("\n"),
@@ -700,6 +708,88 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
     } finally {
       store.close();
     }
+  }
+
+  // === serve ===
+  if (command === "serve") {
+    const factoryDir = resolve(typeof flags.dir === "string" ? flags.dir : (positional[0] ?? "."));
+    const compiled = compileFactory(factoryDir);
+    if (!compiled.ok) {
+      io.stderr(`Cannot serve invalid factory at ${factoryDir}:\n`);
+      for (const d of compiled.diagnostics) {
+        io.stderr(`${formatDiagnostic(d)}\n`);
+      }
+      return 1;
+    }
+
+    const host = typeof flags.host === "string" ? flags.host : "127.0.0.1";
+    const port = typeof flags.port === "string" ? Number(flags.port) : 4310;
+    const sandboxKind = typeof flags.sandbox === "string" ? flags.sandbox : "local";
+    const { dbPath, artifactsDir, secretsFile } = resolveStatePaths(factoryDir, flags);
+
+    const defaultWebDir = resolve(import.meta.dir, "../../web/dist");
+    const staticDir =
+      typeof flags["web-dir"] === "string"
+        ? resolve(flags["web-dir"])
+        : existsSync(defaultWebDir)
+          ? defaultWebDir
+          : undefined;
+
+    let sandbox: SandboxProvider;
+    try {
+      sandbox = createSandboxProvider(sandboxKind);
+    } catch (err) {
+      io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
+      return 1;
+    }
+
+    const store = new SqliteStateStore(dbPath);
+    const artifacts = new LocalFsArtifactStore(artifactsDir);
+    const eventBus = new ControlPlaneEventBus();
+    const orchestrator = new BlueprintOrchestrator({
+      stateStore: store,
+      artifactStore: artifacts,
+      sandboxProvider: sandbox,
+      secretProvider: new EnvSecretProvider({ dotenvPath: secretsFile }),
+      harnesses: createAllHarnesses(),
+      forceHarnessType: typeof flags.harness === "string" ? flags.harness : "mock",
+      onEvent: (taskId, event, meta) => {
+        eventBus.publish({ type: "event", taskId, payload: { event, ...meta } });
+      },
+    });
+
+    const server = startControlPlaneServer({
+      factory: compiled.factory,
+      stateStore: store,
+      orchestrator,
+      eventBus,
+      staticDir,
+      host,
+      port,
+    });
+
+    io.stdout(
+      [
+        `SpecFoundry Control Plane serving '${compiled.factory.name}'`,
+        `  URL:       http://${server.hostname}:${server.port}`,
+        `  API:       http://${server.hostname}:${server.port}/api/health`,
+        `  State DB:  ${dbPath}`,
+        `  Sandbox:   ${sandboxKind} | Harness: ${typeof flags.harness === "string" ? flags.harness : "mock"}`,
+        ...(staticDir ? [`  Web UI:    ${staticDir}`] : ["  Web UI:    API-only (run apps/web dev or build apps/web)"]),
+        "",
+      ].join("\n"),
+    );
+
+    await new Promise<void>((resolveStop) => {
+      const stop = () => {
+        server.stop(true);
+        store.close();
+        resolveStop();
+      };
+      process.once("SIGINT", stop);
+      process.once("SIGTERM", stop);
+    });
+    return 0;
   }
 
   // === scores ===

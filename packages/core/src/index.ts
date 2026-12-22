@@ -25,3 +25,16 @@ export {
   type ScorerGradeResult,
   type ScorerJudge,
 } from "./scorer-engine.ts";
+export {
+  buildBlueprintGraph,
+  ControlPlaneEventBus,
+  createControlPlaneHandler,
+  startControlPlaneServer,
+  type BlueprintGraphEdge,
+  type BlueprintGraphNode,
+  type BlueprintGraphPayload,
+  type ControlPlaneDeps,
+  type LiveStreamMessage,
+  type StartServerOptions,
+  type TaskListItem,
+} from "./server.ts";
