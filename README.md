@@ -25,8 +25,9 @@ bun run apps/cli/src/index.ts gate respond <gate-id> --answer approved --dir exa
 bun run apps/cli/src/index.ts runs examples/sample-factory
 bun run apps/cli/src/index.ts scores examples/sample-factory
 bun run apps/cli/src/index.ts trigger issue-intake examples/sample-factory --harness mock --sandbox local
+bun run apps/cli/src/index.ts runners build examples/sample-factory --registry acme.azurecr.io --push --dry-run
 bun run apps/cli/src/index.ts serve examples/sample-factory --harness mock --sandbox local
-bun run apps/cli/src/index.ts doctor examples/sample-factory
+bun run apps/cli/src/index.ts doctor examples/sample-factory --runtime examples/runtime.local.yaml
 ```
 
 ## Architecture & Master Plan
@@ -41,11 +42,13 @@ bun run apps/cli/src/index.ts doctor examples/sample-factory
 - `packages/adapter-sandbox-docker` (`@specfoundry/adapter-sandbox-docker`) — `DockerSandboxProvider` (derived runner image caching, `--internal` network + HTTP/HTTPS `CONNECT` `EgressProxy`, `RepoMirrorCache` bare Git mirror, tar file staging) and `LocalSandboxProvider`.
 - `packages/adapter-harness-{claude,codex,mock}` — Pluggable coding CLI `HarnessAdapter`s with deterministic file staging and `NormalizedEvent` NDJSON parsing.
 - `packages/adapter-secrets-env` (`@specfoundry/adapter-secrets-env`) — Environment & `.env.secrets` `SecretProvider`.
-- `packages/adapter-store-drizzle` (`@specfoundry/adapter-store-drizzle`) — 6-table Drizzle SQLite (`SqliteStateStore`) & PostgreSQL schema/DDL migration + `LocalFsArtifactStore`.
-- `packages/core` (`@specfoundry/core`) — Pure-domain `BlueprintOrchestrator` FSM, stateless `ArtifactStore` gate checkpoint/resume, `DeterministicBlueprintEvaluator`, `ScorerEngine`, Webhook/GitHub ingress authenticator, UTC `CronScheduler`, `AutomationDispatcher`, and Control Plane HTTP + SSE server.
-- `apps/cli` (`@specfoundry/cli`) — `validate`, `inspect`, `run`, `gate list`, `gate respond`, `runs`, `scores`, `trigger`, `serve`, and `doctor` commands.
+- `packages/adapter-store-drizzle` (`@specfoundry/adapter-store-drizzle`) — Drizzle SQLite (`SqliteStateStore`) & multi-replica PostgreSQL (`PgStateStore` with `FOR UPDATE SKIP LOCKED` + `NOTIFY`, DDL migrations) + `LocalFsArtifactStore`.
+- `packages/adapter-azure` (`@specfoundry/adapter-azure`) — Azure Container Apps cloud profile (`AcaDynamicSessionsSandboxProvider`, `AzureKeyVaultSecretProvider`, `AzureBlobArtifactStore`, `TeamsGateNotifier`, `ManagedIdentityTokenProvider`).
+- `packages/core` (`@specfoundry/core`) — Pure-domain `BlueprintOrchestrator` FSM, stateless `ArtifactStore` gate checkpoint/resume, `DeterministicBlueprintEvaluator`, `ScorerEngine`, Webhook/GitHub ingress authenticator, UTC `CronScheduler`, `AutomationDispatcher`, `runtime.yaml` loader, and Control Plane HTTP + SSE server.
+- `apps/cli` (`@specfoundry/cli`) — `validate`, `inspect`, `run`, `gate list`, `gate respond`, `runs`, `scores`, `trigger`, `runners build`, `serve`, and `doctor` commands.
 - `apps/web` (`@specfoundry/web`) — React + Vite + Tailwind + shadcn/ui + React Flow Web Control Plane (interactive Blueprint DAG, Stage Inspector & transcript stream, Human Gate Inbox, Score Explorer).
-- `examples/sample-factory` — Complete valid `v0.2.0` reference factory (Blueprint, human gate, specialist workers, Linux runner with `x-azure-aca` hint, skills, automation, webhook, and scorer).
+- `examples/` — Complete valid `v0.2.0` reference factory (`examples/sample-factory`) plus swappable `runtime.local.yaml` and `runtime.azure-aca.yaml` deployment profiles.
+- `deploy/azure-aca/main.bicep` — Reference Azure Container Apps + ACA Dynamic Sessions + PostgreSQL Flexible Server + Key Vault + Blob Storage Bicep template.
 
 ## v1 Build Sequence
 
@@ -54,4 +57,4 @@ bun run apps/cli/src/index.ts doctor examples/sample-factory
 - [x] **Slice 3:** Explicit DB Blueprint FSM (`packages/core`), SQLite + Postgres Drizzle schemas & `LocalFsArtifactStore` (`packages/adapter-store-drizzle`), nested scopes, same-worker `--resume`, stateless human gate checkpoint/resume, post-run `ScorerEngine`, and CLI `run` / `gate` / `runs` / `scores`.
 - [x] **Slice 4:** Local Web Control Plane (`specfoundry serve` + `apps/web`) with Control Plane HTTP + SSE API, React Flow Blueprint visualizer, Stage Inspector, Gate Inbox, and Score Explorer.
 - [x] **Slice 5:** `webhooks/<name>.yaml` authentication (`token`, `url-token`, `signature`), durable delivery-ID idempotency, GitHub event ingress (`POST /webhooks/github`), AND-combined filter predicates, 5-field UTC `CronScheduler`, `AutomationDispatcher`, and CLI `trigger`.
-- [ ] **Slice 6:** Cloud & Azure Container Apps reference profile (`adapter-sandbox-azure-aca`, Azure Key Vault, Azure Blob `ArtifactStore`, PostgreSQL multi-replica mode, Teams gate notifier) and v1 open-source release.
+- [x] **Slice 6:** Cloud & Azure Container Apps reference profile (`PgStateStore` with `FOR UPDATE SKIP LOCKED`, `packages/adapter-azure`, `runtime.yaml` profiles, `deploy/azure-aca/main.bicep`, `specfoundry runners build`) — **v1 complete**.
