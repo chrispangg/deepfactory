@@ -22,7 +22,7 @@ export function docsLayoutOptions(): BaseLayoutProps {
       {
         icon: <Bot className="h-4 w-4" />,
         text: "Control Plane",
-        url: "/runs",
+        url: "/",
         active: "none",
       },
     ],

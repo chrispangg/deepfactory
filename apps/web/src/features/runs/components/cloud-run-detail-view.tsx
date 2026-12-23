@@ -71,14 +71,12 @@ import {
   isRunLive,
   RunSourceBadge,
   RunStatusPill,
-  type RunsOverviewMode,
 } from "../utils/run-utils";
 
 interface CloudRunDetailViewProps {
   runId: string;
   runs: RunRecord[];
   nowMs: number;
-  returnMode: RunsOverviewMode;
   isSampleMode?: boolean;
   onBack: () => void;
   onSelectRun: (runId: string) => void;
@@ -383,7 +381,6 @@ export function CloudRunDetailView({
   runId,
   runs,
   nowMs,
-  returnMode,
   isSampleMode = false,
   onBack,
   onSelectRun,
@@ -719,7 +716,7 @@ export function CloudRunDetailView({
               onClick={onBack}
             >
               <ArrowLeft className="mr-1.5 h-3.5 w-3.5" />
-              Back to {returnMode === "kanban" ? "Kanban" : "List"}
+              All runs
             </Button>
             <span className="text-zinc-700">/</span>
             <button
@@ -801,7 +798,7 @@ export function CloudRunDetailView({
             <AlertCircle className="h-8 w-8 text-zinc-600" />
             <p className="text-sm font-medium text-zinc-200">Run {runId} could not be loaded</p>
             <Button size="sm" variant="outline" onClick={onBack}>
-              Return to {returnMode === "kanban" ? "Kanban" : "List"}
+              All runs
             </Button>
           </div>
         ) : (

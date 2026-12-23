@@ -1,0 +1,204 @@
+import type { APIRequestContext, Route } from "@playwright/test";
+import { expect, type Page, signIn, test, useSampleData } from "./fixtures";
+import { AUTH_URL, OPERATOR_KEY, VIEWER_KEY } from "./servers";
+
+let title: string;
+
+test.beforeEach(({}, testInfo) => {
+  title = `Add a database schema migration ${testInfo.project.name}-${testInfo.testId.slice(-6)}-${testInfo.retry}`;
+});
+
+const row = (page: Page, text = title) => page.getByRole("listitem").filter({ hasText: text });
+const section = (page: Page, name: string) => page.getByRole("region", { name });
+const promptBox = (page: Page) => page.getByRole("textbox", { name: "What needs doing?" });
+const searchFor = (text: string) => `/?${new URLSearchParams({ q: text }).toString()}`;
+
+async function createWaitingTask(request: APIRequestContext, headers = {}) {
+  const response = await request.post("/api/tasks", { data: { prompt: title }, headers });
+  const { openGate } = (await response.json()) as { openGate?: { id: string } };
+  expect(openGate, "the sample factory pauses schema changes for approval").toBeTruthy();
+}
+
+/** Lets a test decide when an approve request reaches the server and when its reply comes back. */
+async function holdApproval(page: Page, reply: (route: Route) => Promise<void>) {
+  let release = () => {};
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route("**/api/gates/*/respond", async (route) => {
+    await released;
+    await reply(route);
+  });
+  return release;
+}
+
+test("starting a run sends the choices and remembers them", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.getByRole("button", { name: "Start run" })).toBeDisabled();
+  await expect(page.getByLabel("Open a draft PR")).toBeDisabled();
+
+  await promptBox(page).fill(title);
+  await page.getByRole("button", { name: "Options" }).click();
+  await page.getByLabel("Agent").selectOption("mock");
+  await page.getByLabel("Worker").selectOption("implementer");
+  const sent = page.waitForRequest(
+    (request) => request.method() === "POST" && request.url().endsWith("/api/v1/runs"),
+  );
+  await promptBox(page).press("Control+Enter");
+  expect((await sent).postDataJSON()).toEqual({
+    prompt: title,
+    worker: "implementer",
+    harness: "mock",
+    triggerSource: "web",
+  });
+
+  await page.waitForURL("**/runs?run=*");
+  await expect(page.getByRole("heading", { name: title.slice(0, 60) })).toBeVisible();
+  await page.getByRole("button", { name: "All runs" }).first().click();
+  await expect(promptBox(page)).toHaveValue("");
+  await expect(page.getByRole("button", { name: "Options 2 changed" })).toBeVisible();
+  await page.goto(searchFor(title.slice(0, 60)));
+  await expect(row(page, title.slice(0, 60)).first()).toBeVisible();
+});
+
+test("a run that can't start keeps the prompt", async ({ page, consoleErrors }) => {
+  await page.route("**/api/v1/runs", (route) =>
+    route.request().method() === "POST"
+      ? route.fulfill({ status: 400, json: { error: "Repository not found." } })
+      : route.fallback(),
+  );
+  await page.goto("/");
+  await page.getByLabel("Repository", { exact: true }).selectOption("other");
+  await page.getByLabel("GitHub repository or clone URL").fill("acme-eng/missing");
+  await page.getByLabel("Open a draft PR").check();
+  await page.getByRole("button", { name: "Options" }).click();
+  await page.getByLabel("Open the PR as").selectOption("Ready for review");
+  await expect(page.getByLabel("Open a PR", { exact: true })).toBeChecked();
+  await promptBox(page).fill(title);
+  const sent = page.waitForRequest((request) => request.method() === "POST");
+  await page.getByRole("button", { name: "Start run" }).click();
+  expect((await sent).postDataJSON().repo).toEqual({
+    codeForge: "github",
+    owner: "acme-eng",
+    name: "missing",
+    baseBranch: "main",
+    autoCreatePr: true,
+    prDraft: false,
+  });
+  await expect(page.getByRole("form").getByRole("alert")).toContainText("Repository not found.");
+  await expect(promptBox(page)).toHaveValue(title);
+  expect(consoleErrors.filter((text) => !text.includes("400"))).toEqual([]);
+  consoleErrors.length = 0;
+});
+
+test("a slow approval moves on before the server replies", async ({ page, request }) => {
+  let replied = false;
+  let sendReply = () => {};
+  const replyAllowed = new Promise<void>((resolve) => {
+    sendReply = resolve;
+  });
+  const release = await holdApproval(page, async (route) => {
+    const response = await route.fetch();
+    await replyAllowed;
+    replied = true;
+    await route.fulfill({ response });
+  });
+
+  await createWaitingTask(request);
+  await page.goto(searchFor(title));
+  await expect(section(page, "Needs you")).toContainText(title);
+  await page.getByRole("button", { name: `Approve: ${title}` }).click();
+  await expect(row(page)).toContainText("Approving");
+  await expect(page.getByRole("button", { name: `Approve: ${title}` })).toBeHidden();
+
+  release();
+  await expect(section(page, "Done")).toContainText(title);
+  expect(replied).toBe(false);
+  sendReply();
+  await expect(section(page, "Done")).toContainText(title);
+});
+
+test("a dropped connection after approving is not an error", async ({
+  page,
+  request,
+  consoleErrors,
+}) => {
+  const release = await holdApproval(page, async (route) => {
+    await route.fetch();
+    await route.abort();
+  });
+  await createWaitingTask(request);
+  await page.goto(searchFor(title));
+  await page.getByRole("button", { name: `Approve: ${title}` }).click();
+  release();
+  await expect(section(page, "Done")).toContainText(title);
+  await expect(page.getByText("That approval didn't go through.")).toBeHidden();
+  expect(consoleErrors.filter((text) => !text.includes("ERR_FAILED"))).toEqual([]);
+  consoleErrors.length = 0;
+});
+
+test("an approval that never arrived can be tried again", async ({
+  page,
+  request,
+  consoleErrors,
+}) => {
+  await page.route("**/api/gates/*/respond", (route) => route.abort(), { times: 1 });
+  await createWaitingTask(request);
+  await page.goto(searchFor(title));
+  const approve = page.getByRole("button", { name: `Approve: ${title}` });
+  await approve.click();
+  await expect(page.getByText("That approval didn't go through.")).toBeVisible();
+  await approve.click();
+  await expect(section(page, "Done")).toContainText(title);
+  expect(consoleErrors.filter((text) => !text.includes("ERR_FAILED"))).toEqual([]);
+  consoleErrors.length = 0;
+});
+
+test("search filters as you type and closes", async ({ page }) => {
+  await useSampleData(page);
+  await page.goto("/");
+  await page.getByRole("link", { name: "Search runs" }).click();
+  await page.getByRole("textbox", { name: "Search runs" }).fill("#191");
+  await expect(page.getByRole("listitem")).toHaveCount(1);
+  await expect(section(page, "Done")).toContainText("Bump the storefront base image");
+  await page.getByRole("textbox", { name: "Search runs" }).fill("nothing like this");
+  await expect(page.getByText('No recent runs match "nothing like this".')).toBeVisible();
+  await page.getByRole("button", { name: "Close search" }).click();
+  await expect(section(page, "Needs you")).toBeVisible();
+});
+
+test("sample data shows every group and never pretends to approve", async ({ page }) => {
+  await useSampleData(page);
+  await page.goto("/");
+  await expect(section(page, "Needs you").getByRole("listitem")).toHaveCount(3);
+  await expect(section(page, "Working").getByRole("listitem")).toHaveCount(2);
+  await expect(section(page, "Done").getByRole("listitem")).toHaveCount(1);
+
+  await promptBox(page).fill("Try it out");
+  await page.getByRole("button", { name: "Start run" }).click();
+  await expect(promptBox(page)).toHaveValue("Try it out");
+  await page.getByRole("button", { name: /^Approve: / }).click();
+  await expect(section(page, "Needs you").getByRole("listitem")).toHaveCount(3);
+
+  const failed = "Harden Stripe invoice.payment_failed webhook deduplication";
+  await page.getByRole("link", { name: failed, exact: true }).click();
+  await page.waitForURL("**/runs?run=run_01j9cloud_004");
+  await page.getByRole("button", { name: "All runs" }).first().click();
+  await expect(section(page, "Done").filter({ hasText: failed })).toContainText("Failed");
+});
+
+test.describe("with sign-in on", () => {
+  test.use({ baseURL: AUTH_URL });
+
+  test("viewers can look but not start or approve", async ({ page, request, consoleErrors }) => {
+    await createWaitingTask(request, { authorization: `Bearer ${OPERATOR_KEY}` });
+    await signIn(page, VIEWER_KEY);
+    await expect(row(page)).toBeVisible();
+    await expect(page.getByRole("link", { name: `Open: ${title}` })).toBeVisible();
+    await expect(page.getByRole("button", { name: /^Approve: / })).toHaveCount(0);
+    await expect(promptBox(page)).toBeHidden();
+    await expect(page.getByText("Your account can view runs, but not start or approve them.")).toBeVisible();
+    expect(consoleErrors.filter((text) => !text.includes("401"))).toEqual([]);
+    consoleErrors.length = 0;
+  });
+});

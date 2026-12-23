@@ -35,7 +35,7 @@ curl -X POST http://localhost:4310/api/v1/runs/<run-id>/followups \
 ```
 
 <Callout type="warn" title="Runs paused on a human gate">
-Follow-ups are rejected with `409 Conflict` while a Blueprint run is `paused_on_gate`. Answer the open gate in `/gates` or via `specfoundry gate respond` instead.
+Follow-ups are rejected with `409 Conflict` while a Blueprint run is `paused_on_gate`. Answer the open gate from **Needs you** on the home page or via `specfoundry gate respond` instead.
 </Callout>
 
 ## Cancellation vs Interrupt

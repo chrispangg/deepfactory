@@ -141,8 +141,7 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
-  listGates: (all = false) =>
-    requestJson<{ gates: EnrichedGate[] }>(`/api/gates${all ? "?all=true" : ""}`),
+  listOpenGates: () => requestJson<{ gates: EnrichedGate[] }>("/api/gates"),
   respondToGate: (
     gateId: string,
     body: { answer: string; note?: string; answeredBy?: string },

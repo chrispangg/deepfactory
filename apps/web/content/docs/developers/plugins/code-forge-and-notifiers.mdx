@@ -82,7 +82,7 @@ export class SlackGateNotifier implements GateNotifier {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
-        text: `Gate *${gate.gateName}* opened on stage \`${gate.stageName}\` (${task.factoryName}): ${gate.prompt}\nReview: ${this.controlPlaneUrl}/gates`,
+        text: `Gate *${gate.gateName}* opened on stage \`${gate.stageName}\` (${task.factoryName}): ${gate.prompt}\nReview: ${this.controlPlaneUrl}`,
       }),
     });
   }
