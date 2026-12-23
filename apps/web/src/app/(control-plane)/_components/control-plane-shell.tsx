@@ -5,6 +5,7 @@ import {
   BookOpen,
   Loader2,
   RefreshCw,
+  Search,
   Settings,
   Workflow,
   XCircle,
@@ -16,8 +17,7 @@ import { useControlPlane } from "@/app/provider";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { AuthGate } from "@/features/auth/components/auth-gate";
-import { LaunchAgentDialog } from "@/features/runs/components/launch-agent-dialog";
-import { SETTINGS_ROUTE } from "@/lib/control-plane-routes";
+import { HOME_ROUTE, SETTINGS_ROUTE } from "@/lib/control-plane-routes";
 
 function TopBarLink({
   href,
@@ -34,6 +34,7 @@ function TopBarLink({
     <Link
       href={href}
       aria-label={label}
+      title={label}
       aria-current={active ? "page" : undefined}
       className={`flex h-8 items-center gap-1.5 rounded-md px-2.5 text-[13px] transition-colors ${
         active ? "bg-zinc-900 text-zinc-100" : "text-zinc-400 hover:text-zinc-100"
@@ -53,16 +54,12 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
     requiresLogin,
     handleAuthenticated,
     factoryData,
-    launchAgentOpen,
-    setLaunchAgentOpen,
     loading,
     error,
     setError,
     banner,
     setBanner,
-    openGateCount,
     loadSnapshot,
-    handleCreateCloudRun,
   } = useControlPlane();
 
   if (!authChecked) {
@@ -117,49 +114,32 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
     );
   }
 
-  const factory = factoryData!.factory;
   const user = authState?.authenticated ? authState.user : null;
 
   return (
     <div className="flex min-h-screen flex-col overflow-x-hidden bg-zinc-950 text-zinc-100 lg:h-screen lg:overflow-hidden">
       <header className="flex h-13 shrink-0 items-center gap-1 border-b border-zinc-800/90 bg-zinc-950 px-2 sm:px-4">
         <Link
-          href="/runs"
-          aria-label="SpecFoundry"
-          className="mr-1 flex items-center gap-2 rounded-md px-1 py-1 sm:mr-4"
+          href={HOME_ROUTE}
+          className="flex items-center gap-2 rounded-md px-1 py-1"
         >
           <Workflow className="h-4.5 w-4.5 text-emerald-400" />
-          <span className="hidden text-sm font-semibold tracking-tight text-zinc-100 sm:inline">
+          <span className="text-sm font-semibold tracking-tight text-zinc-100">
             SpecFoundry
           </span>
         </Link>
 
-        <nav aria-label="Main" className="flex items-center gap-0.5">
-          <TopBarLink href="/runs" active={pathname === "/" || pathname.startsWith("/runs")}>
-            Runs
-          </TopBarLink>
-          <TopBarLink href="/gates" active={pathname.startsWith("/gates")}>
-            Approvals
-            {openGateCount > 0 && (
-              <span
-                aria-label={`${openGateCount} waiting`}
-                className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-400 px-1 text-[10px] font-semibold text-zinc-950 tabular-nums"
-              >
-                {openGateCount}
-              </span>
-            )}
-          </TopBarLink>
-        </nav>
-
         <div className="ml-auto flex items-center gap-0.5">
           <TopBarLink href="/docs">Docs</TopBarLink>
+          <TopBarLink href="/?q=" label="Search runs">
+            <Search className="h-4 w-4" />
+          </TopBarLink>
           <TopBarLink
             href={SETTINGS_ROUTE}
             active={pathname.startsWith(SETTINGS_ROUTE)}
             label="Settings"
           >
             <Settings className="h-4 w-4" />
-            <span className="hidden sm:inline">Settings</span>
           </TopBarLink>
           {user && (
             <Link
@@ -229,13 +209,6 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
 
       {/* Main Content */}
       <main className="min-h-0 flex-1 lg:overflow-hidden">{children}</main>
-
-      <LaunchAgentDialog
-        open={launchAgentOpen}
-        onOpenChange={setLaunchAgentOpen}
-        factory={factory}
-        onSubmit={handleCreateCloudRun}
-      />
     </div>
   );
 }

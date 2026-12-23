@@ -4,7 +4,7 @@ import { useControlPlane } from "@/app/provider";
 import { FactoryStudioView } from "@/features/studio/components/factory-studio-view";
 
 export default function StudioPage() {
-  const { isSampleMode, setBanner, loadSnapshot, selectedTaskId, showAllGates } = useControlPlane();
+  const { isSampleMode, setBanner, loadSnapshot, selectedTaskId } = useControlPlane();
 
   return (
     <div className="h-full lg:overflow-hidden">
@@ -12,7 +12,7 @@ export default function StudioPage() {
         isSampleMode={isSampleMode}
         onFactorySaved={() => {
           setBanner("Factory specification saved & reloaded cleanly.");
-          void loadSnapshot(selectedTaskId, showAllGates);
+          void loadSnapshot(selectedTaskId);
         }}
       />
     </div>

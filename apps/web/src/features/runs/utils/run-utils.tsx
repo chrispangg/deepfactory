@@ -11,88 +11,8 @@ import {
   Square,
   XCircle,
 } from "lucide-react";
-import { useEffect, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import type { RunRecord, RunStatus } from "@/types/api";
-
-export type RunsViewMode = "list" | "kanban" | "detail";
-export type RunsOverviewMode = "list" | "kanban";
-export type RunStatusFilter =
-  | "all"
-  | "active"
-  | "running"
-  | "queued"
-  | "waiting"
-  | "succeeded"
-  | "failed";
-export type RunSourceFilter = "all" | "standalone" | "factory" | "children";
-export type RunSortBy = "active_first" | "updated" | "duration" | "tokens";
-
-export type KanbanColumnId = "queued" | "running" | "waiting" | "succeeded" | "attention";
-
-export interface KanbanColumnDef {
-  id: KanbanColumnId;
-  title: string;
-  subtitle: string;
-  statuses: RunStatus[];
-  dotClass: string;
-  headerAccentClass: string;
-  countBadgeClass: string;
-  cardRingClass: string;
-}
-
-export const KANBAN_COLUMNS: KanbanColumnDef[] = [
-  {
-    id: "queued",
-    title: "Queued",
-    subtitle: "Waiting for worker slot",
-    statuses: ["queued"],
-    dotClass: "bg-zinc-400",
-    headerAccentClass: "border-t-zinc-500/70",
-    countBadgeClass: "bg-zinc-800 text-zinc-300",
-    cardRingClass: "hover:border-zinc-600",
-  },
-  {
-    id: "running",
-    title: "Running",
-    subtitle: "Active coding agents",
-    statuses: ["running", "cancelling"],
-    dotClass: "bg-sky-400 animate-pulse",
-    headerAccentClass: "border-t-sky-500/80",
-    countBadgeClass: "bg-sky-500/15 text-sky-300 border border-sky-500/30",
-    cardRingClass: "border-sky-500/30 hover:border-sky-400/60",
-  },
-  {
-    id: "waiting",
-    title: "Waiting on Gate",
-    subtitle: "Needs human review",
-    statuses: ["paused_on_gate"],
-    dotClass: "bg-amber-400",
-    headerAccentClass: "border-t-amber-500/80",
-    countBadgeClass: "bg-amber-500/15 text-amber-300 border border-amber-500/30",
-    cardRingClass: "border-amber-500/30 hover:border-amber-400/60",
-  },
-  {
-    id: "succeeded",
-    title: "Completed",
-    subtitle: "Ready to review or follow up",
-    statuses: ["succeeded"],
-    dotClass: "bg-emerald-400",
-    headerAccentClass: "border-t-emerald-500/80",
-    countBadgeClass: "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30",
-    cardRingClass: "hover:border-emerald-500/40",
-  },
-  {
-    id: "attention",
-    title: "Failed / Cancelled",
-    subtitle: "Inspect diagnostics or resume",
-    statuses: ["failed", "cancelled"],
-    dotClass: "bg-rose-400",
-    headerAccentClass: "border-t-rose-500/80",
-    countBadgeClass: "bg-rose-500/15 text-rose-300 border border-rose-500/30",
-    cardRingClass: "hover:border-rose-500/40",
-  },
-];
 
 export function isRunActive(status: RunStatus): boolean {
   return status === "running" || status === "queued" || status === "cancelling";
@@ -111,11 +31,6 @@ export function getRunTitle(run: RunRecord): string {
   }
   if (run.stageName) return `Stage: ${run.stageName}`;
   return run.id;
-}
-
-export function getRunPrompt(run: RunRecord): string | null {
-  const prompt = typeof run.inputs?.prompt === "string" ? run.inputs.prompt.trim() : "";
-  return prompt || null;
 }
 
 export function getRepoLabel(run: RunRecord): string | null {
@@ -192,17 +107,6 @@ export function formatCostUsd(costUsd: number | undefined): string | null {
 export function getTotalTokens(run: RunRecord): number {
   if (!run.usage) return 0;
   return (run.usage.inputTokens ?? 0) + (run.usage.outputTokens ?? 0);
-}
-
-export function useLiveClock(enabled: boolean, intervalMs = 1000): number {
-  const [nowMs, setNowMs] = useState(() => Date.now());
-  useEffect(() => {
-    setNowMs(Date.now());
-    if (!enabled) return;
-    const id = window.setInterval(() => setNowMs(Date.now()), intervalMs);
-    return () => window.clearInterval(id);
-  }, [enabled, intervalMs]);
-  return nowMs;
 }
 
 export function RunStatusPill({

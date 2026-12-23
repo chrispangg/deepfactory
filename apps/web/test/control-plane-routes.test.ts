@@ -15,7 +15,13 @@ describe("resolveLegacyRoute", () => {
     ["/", "tab=scores", "/settings/admin/scores"],
     ["/", "tab=benchmarks", "/settings/admin/benchmarks"],
     ["/", "tab=analytics", "/settings/admin/analytics"],
-    ["/", "tab=gates", "/gates"],
+    ["/gates", "", "/"],
+    ["/", "tab=gates", "/"],
+    ["/", "tab=runs", "/"],
+    ["/runs", "", "/"],
+    ["/runs", "view=kanban", "/"],
+    ["/", "run=r1", "/runs?run=r1"],
+    ["/", "view=detail&runId=r1", "/runs?runId=r1"],
     ["/runs", "tab=scores", "/settings/admin/scores"],
   ])("%s?%s goes to %s", (path, search, expected) => {
     expect(resolveLegacyRoute(path, search)).toBe(expected);
@@ -32,10 +38,10 @@ describe("resolveLegacyRoute", () => {
 
   test.each([
     ["/", ""],
-    ["/", "tab=runs"],
+    ["/", "q=oauth"],
     ["/", "tab=constructor"],
     ["/runs", "run=r1"],
-    ["/gates", ""],
+    ["/runs", "runId=r1"],
     ["/settings/admin/studio", ""],
     ["/constructor", ""],
   ])("leaves %s?%s alone", (path, search) => {

@@ -1,0 +1,270 @@
+"use client";
+
+import { ChevronDown, FolderGit2, Loader2, SlidersHorizontal } from "lucide-react";
+import { type FormEvent, type ReactNode, useId, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { browserStorage } from "@/lib/browser-storage";
+import type { FactoryInfo } from "@/types/api";
+import {
+  buildStartPayload,
+  countChangedOptions,
+  HARNESSES,
+  NO_REPO,
+  OTHER_REPO,
+  parseRunOptions,
+  type RunOptions,
+  type StartRunPayload,
+} from "../utils/run-options";
+
+const STORAGE_KEY = "specfoundry:run-options";
+const FIELD_CLASS =
+  "h-9 w-full rounded-md border border-zinc-800 bg-zinc-950 px-2.5 text-[13px] text-zinc-100 placeholder:text-zinc-500 focus-visible:border-zinc-500 focus-visible:outline-none disabled:opacity-50";
+
+function Field({
+  label,
+  children,
+}: {
+  label: string;
+  children: (id: string) => ReactNode;
+}) {
+  const id = useId();
+  return (
+    <div className="space-y-1.5">
+      <label htmlFor={id} className="block text-xs text-zinc-400">
+        {label}
+      </label>
+      {children(id)}
+    </div>
+  );
+}
+
+export function PromptBox({
+  factory,
+  onStart,
+}: {
+  factory: FactoryInfo;
+  onStart: (payload: StartRunPayload) => Promise<void>;
+}) {
+  const [prompt, setPrompt] = useState("");
+  const [options, setOptions] = useState<RunOptions>(() =>
+    parseRunOptions(browserStorage.get(STORAGE_KEY), factory),
+  );
+  const [showOptions, setShowOptions] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const optionsId = useId();
+
+  const set = <K extends keyof RunOptions>(key: K, value: RunOptions[K]) =>
+    setOptions((current) => ({ ...current, [key]: value }));
+  const hasRepo = options.repo !== NO_REPO;
+  const changedCount = countChangedOptions(options);
+
+  const handleSubmit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!prompt.trim() || starting) return;
+    setStarting(true);
+    setError(null);
+    try {
+      await onStart(buildStartPayload(prompt, options, factory));
+      browserStorage.set(STORAGE_KEY, JSON.stringify(options));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setStarting(false);
+    }
+  };
+
+  return (
+    <form
+      onSubmit={handleSubmit}
+      aria-label="New run"
+      className="rounded-xl border border-zinc-800 bg-zinc-900/60 focus-within:border-zinc-600"
+    >
+      <textarea
+        aria-label="What needs doing?"
+        placeholder="What needs doing?"
+        value={prompt}
+        onChange={(e) => setPrompt(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+            e.preventDefault();
+            e.currentTarget.form?.requestSubmit();
+          }
+        }}
+        className="block field-sizing-content max-h-80 min-h-16 w-full resize-none bg-transparent px-4 pt-3.5 text-[15px] leading-relaxed text-zinc-100 placeholder:text-zinc-500 focus:outline-none sm:text-sm"
+      />
+
+      <div className="flex flex-wrap items-center gap-x-1 gap-y-2 px-2.5 pt-1 pb-2.5">
+        <div className="relative flex min-w-0 items-center text-zinc-300 hover:text-zinc-100">
+          <FolderGit2 className="pointer-events-none absolute left-2 h-4 w-4 text-zinc-400" />
+          <select
+            aria-label="Repository"
+            value={options.repo}
+            onChange={(e) => set("repo", e.target.value)}
+            className="h-8 field-sizing-content max-w-52 cursor-pointer appearance-none truncate rounded-md bg-transparent pr-7 pl-8 text-[13px] focus-visible:ring-1 focus-visible:ring-zinc-500 focus-visible:outline-none [&>option]:bg-zinc-900"
+          >
+            <option value={NO_REPO}>No repository</option>
+            {factory.repositories.map((r) => (
+              <option key={`${r.owner}/${r.name}`} value={`${r.owner}/${r.name}`}>
+                {r.owner}/{r.name}
+              </option>
+            ))}
+            <option value={OTHER_REPO}>Other repository</option>
+          </select>
+          <ChevronDown className="pointer-events-none absolute right-2 h-3.5 w-3.5 text-zinc-500" />
+        </div>
+
+        <label
+          title={hasRepo ? undefined : "Choose a repository first"}
+          className={`flex h-8 items-center gap-2 rounded-md px-2 text-[13px] ${
+            hasRepo ? "cursor-pointer text-zinc-300 hover:text-zinc-100" : "text-zinc-500"
+          }`}
+        >
+          <input
+            type="checkbox"
+            checked={hasRepo && options.openPr}
+            disabled={!hasRepo}
+            onChange={(e) => set("openPr", e.target.checked)}
+            className="h-3.5 w-3.5 accent-emerald-500"
+          />
+          Open a draft PR
+        </label>
+
+        <button
+          type="button"
+          aria-expanded={showOptions}
+          aria-controls={optionsId}
+          onClick={() => setShowOptions((shown) => !shown)}
+          className="flex h-8 items-center gap-2 rounded-md px-2 text-[13px] text-zinc-300 hover:text-zinc-100 focus-visible:ring-1 focus-visible:ring-zinc-500 focus-visible:outline-none"
+        >
+          <SlidersHorizontal className="h-3.5 w-3.5 text-zinc-400" />
+          Options
+          {changedCount > 0 && (
+            <span className="text-zinc-400 tabular-nums">
+              {changedCount}
+              <span className="sr-only"> changed</span>
+            </span>
+          )}
+        </button>
+
+        <Button
+          type="submit"
+          variant={prompt.trim() ? "default" : "outline"}
+          disabled={!prompt.trim() || starting}
+          title="Start run (Ctrl or ⌘ + Enter)"
+          className="ml-auto px-3 text-[13px]"
+        >
+          {starting && <Loader2 className="animate-spin" />}
+          {starting ? "Starting" : "Start run"}
+        </Button>
+      </div>
+
+      {options.repo === OTHER_REPO && (
+        <div className="px-4 pb-3.5">
+          <Field label="GitHub repository or clone URL">
+            {(id) => (
+              <input
+                id={id}
+                required
+                value={options.otherRepo}
+                onChange={(e) => set("otherRepo", e.target.value)}
+                placeholder="owner/name"
+                className={FIELD_CLASS}
+              />
+            )}
+          </Field>
+        </div>
+      )}
+
+      <div
+        id={optionsId}
+        hidden={!showOptions}
+        className="border-t border-zinc-800 px-4 pt-3.5 pb-4"
+      >
+        <div className="grid gap-3.5 sm:grid-cols-2">
+          <Field label="Agent">
+            {(id) => (
+              <select
+                id={id}
+                value={options.harness}
+                onChange={(e) => set("harness", e.target.value)}
+                className={FIELD_CLASS}
+              >
+                <option value="">Default</option>
+                {HARNESSES.map((h) => (
+                  <option key={h} value={h}>
+                    {h === "mock" ? "mock (dry run)" : h}
+                  </option>
+                ))}
+              </select>
+            )}
+          </Field>
+          <Field label="Model">
+            {(id) => (
+              <input
+                id={id}
+                value={options.model}
+                onChange={(e) => set("model", e.target.value)}
+                placeholder="Default"
+                className={FIELD_CLASS}
+              />
+            )}
+          </Field>
+          <Field label="Worker">
+            {(id) => (
+              <select
+                id={id}
+                value={options.worker}
+                onChange={(e) => set("worker", e.target.value)}
+                className={FIELD_CLASS}
+              >
+                <option value="">Default ({factory.foreman})</option>
+                {Object.keys(factory.workers).map((w) => (
+                  <option key={w} value={w}>
+                    {w}
+                  </option>
+                ))}
+              </select>
+            )}
+          </Field>
+          <Field label="Runner">
+            {(id) => (
+              <select
+                id={id}
+                value={options.runner}
+                onChange={(e) => set("runner", e.target.value)}
+                className={FIELD_CLASS}
+              >
+                <option value="">Default</option>
+                {Object.keys(factory.runners).map((r) => (
+                  <option key={r} value={r}>
+                    {r}
+                  </option>
+                ))}
+              </select>
+            )}
+          </Field>
+          {hasRepo && (
+            <Field label="Start from branch">
+              {(id) => (
+                <input
+                  id={id}
+                  value={options.branch}
+                  onChange={(e) => set("branch", e.target.value)}
+                  placeholder="main"
+                  className={FIELD_CLASS}
+                />
+              )}
+            </Field>
+          )}
+        </div>
+      </div>
+
+      {error && (
+        <p role="alert" className="border-t border-zinc-800 px-4 py-3 text-[13px] text-rose-300">
+          {error}
+        </p>
+      )}
+    </form>
+  );
+}

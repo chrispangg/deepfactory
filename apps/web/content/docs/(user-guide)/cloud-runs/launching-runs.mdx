@@ -5,15 +5,33 @@ description: Launch standalone Cloud Agent Runs from the Web UI, CLI, REST API, 
 
 You can launch Cloud Agent Runs from four surfaces: the Web Control Plane, the `specfoundry` CLI, the REST API, or interactive chat and PR comments.
 
-## Web Control Plane (`/runs`)
+## Web Control Plane
 
-Click **New Agent Run** on the **Runs** page (`/runs`) to open the launch dialog:
+Describe the change in the prompt box on the home page (`/`), then select **Start run** or press `Ctrl` or `⌘` + `Enter`. The new run opens straight away.
 
-- Enter a prompt and optional short title.
-- Pick a factory worker profile (or override `harness`, `model`, or `runner`).
-- Optionally attach a Git repository (`codeForge`, `owner/name`, or explicit `cloneUrl`), base branch, working branch, and toggle **Auto-create PR** (draft or ready).
+| Choice | Default | What it does |
+| --- | --- | --- |
+| Repository | No repository | One of the factory's repositories, or **Other repository** for a GitHub `owner/name` or a clone URL |
+| Open a draft PR | Off | Opens a [draft pull request](/docs/cloud-runs/pull-request-delivery) when the run finishes. Needs a repository |
+| Options → Agent | Default | Overrides the `harness` |
+| Options → Model | Default | Overrides the `model` |
+| Options → Worker | The factory's foreman | Picks a factory worker profile |
+| Options → Runner | Default | Overrides the `runner` |
+| Options → Start from branch | `main` | The base branch. Shown once you choose a repository |
 
-The `/runs` view supports both list and Kanban overview modes and opens the live detail workspace immediately after launch.
+Your browser remembers these choices for next time, but not the prompt. The number beside **Options** counts the ones that differ from the defaults. To set a title, a working branch or a budget, or to open a PR that isn't a draft, use the CLI or REST API.
+
+### Your Runs
+
+Below the prompt box, each request has one row, however many Blueprint stages it goes through:
+
+- **Needs you** — Waiting for approval, failed, or has a new pull request. Approvals stay until someone answers them. Failed runs and pull requests stay until you open them.
+- **Working** — Running, stopping, or waiting to start.
+- **Done** — Everything else.
+
+What you have opened is remembered in your browser, not shared with your team. Anything that finished before your first visit starts in **Done**.
+
+The home page covers the latest 100 runs and 50 Blueprint tasks, and search looks through the same set. Sub-agent runs appear inside their parent run, and benchmark runs stay on the [Benchmarks](/docs/foundry-config/scorers-and-benchmarks) page. For older runs, use `specfoundry agent list` or the [REST API](/docs/reference/rest-api).
 
 ## CLI (`specfoundry agent run`)
 

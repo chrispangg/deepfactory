@@ -12,14 +12,14 @@ import {
   useState,
 } from "react";
 import { api, isApiUnavailableError, type AuthMeResponse } from "@/lib/api-client";
-import { ADMIN_ROUTES } from "@/lib/control-plane-routes";
+import { ADMIN_ROUTES, runRoute } from "@/lib/control-plane-routes";
 import {
-  getSampleGates,
   getSampleTaskDetail,
   SAMPLE_CLOUD_RUNS,
   SAMPLE_FACTORY,
   SAMPLE_HEALTH,
   SAMPLE_MODE_WRITE_NOTICE,
+  SAMPLE_OPEN_GATES,
   SAMPLE_TASKS,
 } from "@/lib/sample-data";
 import type {
@@ -70,22 +70,17 @@ interface ControlPlaneContextValue {
   stateStoreName: string;
   tasks: TaskListItem[];
   cloudRuns: RunRecord[];
-  selectedRunId: string | null;
-  setSelectedRunId: (runId: string | null) => void;
   selectedTaskId: string | null;
   taskDetail: TaskDetailResponse | null;
   selectedStageId: string | null;
   setSelectedStageId: (stageId: string | null) => void;
   selectedStageNode: BlueprintGraphNode | null;
   stageNames: string[];
+  /** Every open approval, including ones on tasks too old to be in `tasks`. */
   gates: EnrichedGate[];
-  showAllGates: boolean;
-  setShowAllGates: (all: boolean) => void;
   /** Changes after every snapshot load; Admin pages refetch their own data when it does. */
   snapshotRevision: number;
   runningBenchmarkSlug: string | null;
-  launchAgentOpen: boolean;
-  setLaunchAgentOpen: (open: boolean) => void;
   submittingGateId: string | null;
   sseConnected: boolean;
   loading: boolean;
@@ -93,9 +88,8 @@ interface ControlPlaneContextValue {
   setError: (error: string | null) => void;
   banner: string | null;
   setBanner: (banner: string | null) => void;
-  openGateCount: number;
-  loadSnapshot: (preferredTaskId?: string | null, allGatesFlag?: boolean) => Promise<void>;
-  refreshCloudRuns: (preferredRunId?: string | null) => Promise<void>;
+  loadSnapshot: (preferredTaskId?: string | null) => Promise<void>;
+  refreshCloudRuns: () => Promise<void>;
   handleSelectTask: (taskId: string) => Promise<void>;
   handleCreateTask: (prompt: string, startStage?: string) => Promise<void>;
   handleRespondGate: (gateId: string, answer: string, note?: string) => Promise<void>;
@@ -114,15 +108,12 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
   const [factoryData, setFactoryData] = useState<FactoryResponse | null>(null);
   const [tasks, setTasks] = useState<TaskListItem[]>([]);
   const [cloudRuns, setCloudRuns] = useState<RunRecord[]>([]);
-  const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [taskDetail, setTaskDetail] = useState<TaskDetailResponse | null>(null);
   const [selectedStageId, setSelectedStageId] = useState<string | null>(null);
   const [gates, setGates] = useState<EnrichedGate[]>([]);
-  const [showAllGates, setShowAllGates] = useState(false);
   const [snapshotRevision, setSnapshotRevision] = useState(0);
   const [runningBenchmarkSlug, setRunningBenchmarkSlug] = useState<string | null>(null);
-  const [launchAgentOpen, setLaunchAgentOpen] = useState(false);
   const [submittingGateId, setSubmittingGateId] = useState<string | null>(null);
   const [sseConnected, setSseConnected] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -133,31 +124,24 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
   const [loggingOut, setLoggingOut] = useState(false);
 
   const isSampleModeRef = useRef(false);
+  const tasksRef = useRef<TaskListItem[]>([]);
   const selectedTaskIdRef = useRef<string | null>(null);
-  const selectedRunIdRef = useRef<string | null>(null);
   const selectedStageIdRef = useRef<string | null>(null);
-  const showAllGatesRef = useRef(false);
 
   isSampleModeRef.current = isSampleMode;
+  tasksRef.current = tasks;
   selectedTaskIdRef.current = selectedTaskId;
-  selectedRunIdRef.current = selectedRunId;
   selectedStageIdRef.current = selectedStageId;
-  showAllGatesRef.current = showAllGates;
 
   const applySampleSnapshot = useCallback(
-    (preferredTaskId?: string | null, allGatesFlag?: boolean) => {
-      const effectiveAllGates = allGatesFlag ?? showAllGatesRef.current;
+    (preferredTaskId?: string | null) => {
       setHealthData(SAMPLE_HEALTH);
       setFactoryData(SAMPLE_FACTORY);
       setTasks(SAMPLE_TASKS);
-      setGates(getSampleGates(effectiveAllGates));
+      setGates(SAMPLE_OPEN_GATES);
       setCloudRuns(SAMPLE_CLOUD_RUNS);
       setSnapshotRevision((n) => n + 1);
       setError(null);
-
-      if (!selectedRunIdRef.current && SAMPLE_CLOUD_RUNS[0]) {
-        setSelectedRunId(SAMPLE_CLOUD_RUNS[0].id);
-      }
 
       const nextTaskId =
         preferredTaskId !== undefined
@@ -185,44 +169,29 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
     [],
   );
 
-  const refreshCloudRuns = useCallback(async (preferredRunId?: string | null) => {
-    if (isSampleModeRef.current) {
-      setCloudRuns(SAMPLE_CLOUD_RUNS);
-      const nextRunId =
-        preferredRunId !== undefined
-          ? preferredRunId
-          : selectedRunIdRef.current ?? SAMPLE_CLOUD_RUNS[0]?.id ?? null;
-      if (nextRunId) setSelectedRunId(nextRunId);
-      return;
-    }
-
+  const refreshCloudRuns = useCallback(async () => {
+    if (isSampleModeRef.current) return;
     try {
-      const rRes = await api.listRuns({ limit: 100 });
-      setCloudRuns(rRes.runs);
-      const nextRunId =
-        preferredRunId !== undefined
-          ? preferredRunId
-          : selectedRunIdRef.current ?? rRes.runs[0]?.id ?? null;
-      if (nextRunId) setSelectedRunId(nextRunId);
+      const { runs } = await api.listRuns({ limit: 100 });
+      setCloudRuns(runs);
     } catch {
       // Non-fatal if /api/v1/runs is unavailable
     }
   }, []);
 
   const loadSnapshot = useCallback(
-    async (preferredTaskId?: string | null, allGatesFlag?: boolean) => {
+    async (preferredTaskId?: string | null) => {
       if (isSampleModeRef.current) {
-        applySampleSnapshot(preferredTaskId, allGatesFlag);
+        applySampleSnapshot(preferredTaskId);
         return;
       }
 
-      const effectiveAllGates = allGatesFlag ?? showAllGatesRef.current;
       try {
         const [hRes, fRes, tRes, gRes, rRes] = await Promise.all([
           api.getHealth().catch(() => null),
           api.getFactory(),
           api.listTasks(),
-          api.listGates(effectiveAllGates),
+          api.listOpenGates(),
           api.listRuns({ limit: 100 }).catch(() => ({ runs: [] as RunRecord[] })),
         ]);
         if (hRes && !("mode" in hRes)) setHealthData(hRes);
@@ -232,10 +201,6 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
         setCloudRuns(rRes.runs);
         setSnapshotRevision((n) => n + 1);
         setError(null);
-
-        if (!selectedRunIdRef.current && rRes.runs[0]) {
-          setSelectedRunId(rRes.runs[0].id);
-        }
 
         const nextTaskId =
           preferredTaskId !== undefined
@@ -259,7 +224,7 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
       } catch (err) {
         if (isApiUnavailableError(err)) {
           setIsSampleMode(true);
-          applySampleSnapshot(preferredTaskId, allGatesFlag);
+          applySampleSnapshot(preferredTaskId);
           return;
         }
         setError(err instanceof Error ? err.message : String(err));
@@ -330,14 +295,28 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
     const refresh = () => {
       void loadSnapshot();
     };
-    es.addEventListener("connected", () => setSseConnected(true));
+    let missedEvents = false;
+    es.addEventListener("connected", () => {
+      setSseConnected(true);
+      if (missedEvents) refresh();
+      missedEvents = false;
+    });
     es.addEventListener("task_updated", refresh);
-    es.addEventListener("run_updated", () => void refreshCloudRuns());
+    es.addEventListener("run_updated", (event) => {
+      const { payload } = JSON.parse((event as MessageEvent<string>).data) as { payload: RunRecord };
+      const isNewTask =
+        payload.taskId && !tasksRef.current.some(({ task }) => task.id === payload.taskId);
+      if (isNewTask) refresh();
+      else void refreshCloudRuns();
+    });
     es.addEventListener("message_updated", () => void refreshCloudRuns());
     es.addEventListener("gate_opened", refresh);
     es.addEventListener("gate_answered", refresh);
     es.addEventListener("scores_updated", refresh);
-    es.onerror = () => setSseConnected(false);
+    es.onerror = () => {
+      setSseConnected(false);
+      missedEvents = true;
+    };
     return () => {
       es.close();
     };
@@ -406,13 +385,13 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
         setSelectedStageId(result.openGate.stageName);
         params.set("stage", result.openGate.stageName);
         setBanner(
-          `Task ${result.task.id} paused at human gate '${result.openGate.gateName}'. Review it in Approvals.`,
+          `Task ${result.task.id} paused at human gate '${result.openGate.gateName}'. Approve it here or on the home page.`,
         );
       } else {
         setBanner(`Task ${result.task.id} finished with status '${result.task.status}'.`);
       }
       router.push(`${ADMIN_ROUTES.blueprint}?${params.toString()}`);
-      await loadSnapshot(result.task.id, showAllGatesRef.current);
+      await loadSnapshot(result.task.id);
     },
     [loadSnapshot, router],
   );
@@ -438,7 +417,7 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
             }).`,
           );
         }
-        await loadSnapshot(result.task.id, showAllGatesRef.current);
+        await loadSnapshot(result.task.id);
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
       } finally {
@@ -455,10 +434,8 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
         return;
       }
       const result = await api.createRun(payload);
-      setSelectedRunId(result.run.id);
-      setBanner(`Cloud Agent Run ${result.run.id} queued (${result.run.harnessType}).`);
-      router.push(`/runs?view=detail&run=${encodeURIComponent(result.run.id)}`);
-      await refreshCloudRuns(result.run.id);
+      router.push(runRoute(result.run.id));
+      await refreshCloudRuns();
     },
     [refreshCloudRuns, router],
   );
@@ -475,7 +452,7 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
         setBanner(
           `Benchmark '${result.benchmarkRun.suiteName}' completed (${result.trials.length} trials).`,
         );
-        await loadSnapshot(selectedTaskIdRef.current, showAllGatesRef.current);
+        await loadSnapshot(selectedTaskIdRef.current);
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
       } finally {
@@ -487,8 +464,7 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
 
   const openRunDetail = useCallback(
     (runId: string) => {
-      setSelectedRunId(runId);
-      router.push(`/runs?view=detail&run=${encodeURIComponent(runId)}`);
+      router.push(runRoute(runId));
     },
     [router],
   );
@@ -507,11 +483,6 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
   const { badge: stateStoreBadge, name: stateStoreName } = useMemo(
     () => formatStateStoreLabels(healthData?.runtime?.state),
     [healthData?.runtime?.state],
-  );
-
-  const openGateCount = useMemo(
-    () => tasks.filter((t) => Boolean(t.openGate)).length,
-    [tasks],
   );
 
   const selectedStageNode = useMemo(
@@ -542,8 +513,6 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
       stateStoreName,
       tasks,
       cloudRuns,
-      selectedRunId,
-      setSelectedRunId,
       selectedTaskId,
       taskDetail,
       selectedStageId,
@@ -551,12 +520,8 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
       selectedStageNode,
       stageNames,
       gates,
-      showAllGates,
-      setShowAllGates,
       snapshotRevision,
       runningBenchmarkSlug,
-      launchAgentOpen,
-      setLaunchAgentOpen,
       submittingGateId,
       sseConnected,
       loading,
@@ -564,7 +529,6 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
       setError,
       banner,
       setBanner,
-      openGateCount,
       loadSnapshot,
       refreshCloudRuns,
       handleSelectTask,
@@ -589,23 +553,19 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
       stateStoreName,
       tasks,
       cloudRuns,
-      selectedRunId,
       selectedTaskId,
       taskDetail,
       selectedStageId,
       selectedStageNode,
       stageNames,
       gates,
-      showAllGates,
       snapshotRevision,
       runningBenchmarkSlug,
-      launchAgentOpen,
       submittingGateId,
       sseConnected,
       loading,
       error,
       banner,
-      openGateCount,
       loadSnapshot,
       refreshCloudRuns,
       handleSelectTask,

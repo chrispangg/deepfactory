@@ -23,6 +23,9 @@ import type {
 export const SAMPLE_MODE_WRITE_NOTICE =
   "Sample Data Preview is read-only. Self-host SpecFoundry (`specfoundry serve`) to run live agents, answer gates, or save factory specs.";
 
+/** Sample runs that finished by this time show in Done rather than Needs you. */
+export const SAMPLE_OPENED_BASELINE = "2026-12-22T00:00:00.000Z";
+
 export const SAMPLE_HEALTH: HealthResponse = {
   ok: true,
   factoryName: "acme-engineering",
@@ -297,27 +300,13 @@ const GATE_ANSWERED_EGRESS: GateRecord = {
   answeredAt: "2026-12-22T20:11:00.000Z",
 };
 
-const ALL_ENRICHED_GATES: EnrichedGate[] = [
+export const SAMPLE_OPEN_GATES: EnrichedGate[] = [
   {
     gate: GATE_OPEN_SCHEMA,
     taskPrompt: "Add idempotency keys and webhook retry ledger to checkout payments API",
     taskStatus: "waiting_on_gate",
     stageOutput:
       "Proposed migration 0014_idempotency_ledger.sql adds `idempotency_keys` (PK: key_hash) and `webhook_retry_ledger` with zero-downtime `CREATE INDEX CONCURRENTLY` and full down-migration script.",
-  },
-  {
-    gate: GATE_ANSWERED_EGRESS,
-    taskPrompt: "Enforce EgressProxy domain allowlist telemetry for Docker sandboxes",
-    taskStatus: "running",
-    stageOutput:
-      "Added structured `egress_blocked` telemetry event contract with domain-only host logging and zero query-parameter retention.",
-  },
-  {
-    gate: GATE_ANSWERED_OAUTH,
-    taskPrompt: "Migrate storefront OAuth callback to PKCE with encrypted cookie state",
-    taskStatus: "completed",
-    stageOutput:
-      "Designed AES-256-GCM encrypted HttpOnly cookie handshake for PKCE `code_verifier` with automatic key rotation.",
   },
 ];
 
@@ -669,9 +658,69 @@ export const SAMPLE_CLOUD_RUNS: RunRecord[] = [
     finishedAt: "2026-12-22T16:38:40.000Z",
     updatedAt: "2026-12-22T16:38:40.000Z",
   },
+  {
+    id: "run_01j9cloud_000",
+    scopePath: [],
+    title: "Bump the storefront base image to Node 22",
+    triggerSource: "web",
+    factoryName: "acme-engineering",
+    workerName: "implementer",
+    harnessType: "codex",
+    harnessSessionId: "sess_cdx_1c77e0",
+    model: "gpt-5-codex",
+    runnerName: "linux-standard",
+    sandboxTarget: "docker://specfoundry-runner:latest",
+    repoSpec: {
+      codeForge: "github",
+      owner: "acme-eng",
+      name: "storefront",
+      baseBranch: "main",
+      workingBranch: "sf/node-22-base-image",
+      autoCreatePr: true,
+      prDraft: true,
+    },
+    workspaceSnapshotKey: "snap_01j9cloud_000_v1",
+    gitOutcome: {
+      baseSha: "5e0b7719ac31",
+      headSha: "71c44b29e013",
+      branchName: "sf/node-22-base-image",
+      filesChanged: 1,
+      insertions: 1,
+      deletions: 1,
+      pushed: true,
+      prUrl: "https://github.com/acme-eng/storefront/pull/191",
+      prNumber: 191,
+    },
+    status: "succeeded",
+    usage: {
+      inputTokens: 9800,
+      outputTokens: 1240,
+      cachedInputTokens: 5200,
+      costUsd: 0.041,
+    },
+    createdAt: "2026-12-21T22:40:00.000Z",
+    startedAt: "2026-12-21T22:40:06.000Z",
+    finishedAt: "2026-12-21T22:47:30.000Z",
+    updatedAt: "2026-12-21T22:47:30.000Z",
+  },
 ];
 
 const RUN_MESSAGES_BY_ID: Record<string, RunMessageRecord[]> = {
+  run_01j9cloud_000: [
+    {
+      id: "msg_01j9c0_1",
+      runId: "run_01j9cloud_000",
+      seq: 1,
+      role: "user",
+      author: "maya.chen",
+      content: "Bump the storefront base image to Node 22 and check the build still passes.",
+      status: "completed",
+      snapshotKey: "snap_01j9cloud_000_v1",
+      createdAt: "2026-12-21T22:40:06.000Z",
+      startedAt: "2026-12-21T22:40:07.000Z",
+      finishedAt: "2026-12-21T22:47:30.000Z",
+    },
+  ],
   run_01j9cloud_002: [
     {
       id: "msg_01j9c2_1",
@@ -810,6 +859,27 @@ const MAILBOX_BY_RUN_ID: Record<string, RunMailboxMessage[]> = {
 };
 
 const RUN_EVENTS_BY_ID: Record<string, EventRecord[]> = {
+  run_01j9cloud_000: [
+    {
+      seq: 1,
+      runId: "run_01j9cloud_000",
+      event: {
+        kind: "user_message",
+        author: "maya.chen",
+        content: "Bump the storefront base image to Node 22 and check the build still passes.",
+      },
+      ts: "2026-12-21T22:40:07.000Z",
+    },
+    {
+      seq: 2,
+      runId: "run_01j9cloud_000",
+      event: {
+        kind: "assistant_text",
+        text: "The base image is now `node:22-bookworm-slim`. The build passes, and I opened PR #191.",
+      },
+      ts: "2026-12-21T22:47:25.000Z",
+    },
+  ],
   run_01j9cloud_002: [
     {
       seq: 1,
@@ -1123,6 +1193,26 @@ const RUN_EVENTS_BY_ID: Record<string, EventRecord[]> = {
 };
 
 const RUN_DIFFS_BY_ID: Record<string, RunDiffResponse> = {
+  run_01j9cloud_000: {
+    runId: "run_01j9cloud_000",
+    snapshotKey: "snap_01j9cloud_000_v1",
+    capturedAt: "2026-12-21T22:47:20.000Z",
+    branchName: "sf/node-22-base-image",
+    baseSha: "5e0b7719ac31",
+    headSha: "71c44b29e013",
+    stats: { filesChanged: 1, insertions: 1, deletions: 1 },
+    untrackedFiles: [],
+    unifiedDiff: `diff --git a/Dockerfile b/Dockerfile
+index 0f3c1d2..b81e6aa 100644
+--- a/Dockerfile
++++ b/Dockerfile
+@@ -1,3 +1,3 @@
+-FROM node:20-bookworm-slim AS base
++FROM node:22-bookworm-slim AS base
+ WORKDIR /app
+ COPY package.json ./
+`,
+  },
   run_01j9cloud_002: {
     runId: "run_01j9cloud_002",
     snapshotKey: "snap_01j9cloud_002_v2",
@@ -2063,10 +2153,6 @@ export const SAMPLE_FACTORY_FILES: FactoryFilesResponse = {
 
 export function getSampleTaskDetail(taskId: string): TaskDetailResponse | null {
   return TASK_DETAILS_BY_ID[taskId] ?? null;
-}
-
-export function getSampleGates(all: boolean): EnrichedGate[] {
-  return all ? ALL_ENRICHED_GATES : ALL_ENRICHED_GATES.filter((g) => g.gate.status === "open");
 }
 
 export function getSampleRunDetail(runId: string): RunDetailResponse | null {

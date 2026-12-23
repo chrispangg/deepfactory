@@ -26,10 +26,10 @@ shared (src/components/, src/lib/, src/types/)  -->  features (src/features/<fea
 ```
 
 - **Shared layer** (`src/components/`, `src/lib/`, `src/types/`): reusable UI primitives, API client, Fumadocs loader, shared types. Import only from other shared modules or external packages.
-- **Feature layer** (`src/features/<feature>/`): self-contained domain UI and utils (`analytics`, `auth`, `benchmarks`, `blueprints`, `docs`, `gates`, `runs`, `scores`, `studio`). Import only from the same feature or `shared`. Never import across features (`src/features/<other>/`) or from `src/app/`; promote cross-cutting code to `shared`.
+- **Feature layer** (`src/features/<feature>/`): self-contained domain UI and utils (`analytics`, `auth`, `benchmarks`, `blueprints`, `docs`, `requests`, `runs`, `scores`, `studio`). Import only from the same feature or `shared`. Never import across features (`src/features/<other>/`) or from `src/app/`; promote cross-cutting code to `shared`.
 - **App layer** (`src/app/`): Next.js App Router layouts, routes, route-group `_components/`, and `provider.tsx`. Composes `features` and `shared`.
 - **Direct imports only:** Keep zero barrel files (`index.ts` / `index.tsx`) inside `apps/web/src/`.
-- **Static-export routing:** Use query parameters (e.g., `/runs?runId=...`) rather than unenumerable dynamic route segments for Control Plane deep links.
+- **Static-export routing:** Use query parameters (e.g., `/runs?run=...`) rather than unenumerable dynamic route segments for Control Plane deep links.
 
 ## Skills
 

@@ -12,7 +12,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { ADMIN_ROUTES, SETTINGS_ROUTE } from "@/lib/control-plane-routes";
+import { ADMIN_ROUTES, HOME_ROUTE, SETTINGS_ROUTE } from "@/lib/control-plane-routes";
 
 const SECTIONS: { title: string; items: { href: string; label: string; icon: LucideIcon }[] }[] = [
   { title: "Settings", items: [{ href: SETTINGS_ROUTE, label: "Account", icon: User }] },
@@ -37,7 +37,7 @@ export function SettingsNav() {
       className="flex shrink-0 flex-wrap items-center gap-x-1 gap-y-1 border-b border-zinc-800/90 px-2 py-2 sm:px-3 xl:w-52 xl:flex-col xl:flex-nowrap xl:items-stretch xl:overflow-y-auto xl:border-r xl:border-b-0 xl:py-4"
     >
       <Link
-        href="/runs"
+        href={HOME_ROUTE}
         className="hidden items-center gap-2.5 rounded-md px-2.5 py-1.5 text-[13px] text-zinc-400 transition-colors hover:text-zinc-100 xl:flex"
       >
         <ArrowLeft className="h-4 w-4" />

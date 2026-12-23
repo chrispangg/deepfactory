@@ -10,7 +10,7 @@ Every Cloud Agent Run streams normalized events in real time and persists a `Wor
 The Control Plane exposes two Server-Sent Events endpoints:
 
 - **`GET /api/v1/runs/:id/stream`** — Per-run stream that replays persisted events (honoring `?afterSeq=` or the `Last-Event-ID` header so reconnecting clients never miss tokens or tool calls) and pushes live `event`, `run_updated`, and `message_updated` frames.
-- **`GET /api/events/stream`** — Global Control Plane event stream (optional `?taskId=` and `?runId=` filters) powering live status badges across `/runs`, `/gates`, and `/settings/admin/blueprint`.
+- **`GET /api/events/stream`** — Global Control Plane event stream (optional `?taskId=` and `?runId=` filters) powering live status badges across the home page, `/runs`, and `/settings/admin/blueprint`.
 
 When Control Plane authentication is enabled, browser `EventSource` clients can authenticate via the signed `sf_session` cookie or `?token=<api-key>` on SSE stream routes.
 

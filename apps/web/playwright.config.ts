@@ -2,7 +2,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { defineConfig, devices } from "@playwright/test";
-import { AUTH_URL, OPEN_URL, VIEWER_KEY } from "./e2e/servers";
+import { AUTH_URL, OPEN_URL, OPERATOR_KEY, VIEWER_KEY } from "./e2e/servers";
 
 const repoRoot = resolve(import.meta.dirname, "../..");
 
@@ -39,5 +39,5 @@ export default defineConfig({
     },
     { name: "phone", use: { ...devices["Pixel 7"], viewport: { width: 390, height: 844 } } },
   ],
-  webServer: [serve(OPEN_URL, ""), serve(AUTH_URL, `vera:viewer:${VIEWER_KEY}`)],
+  webServer: [serve(OPEN_URL, ""), serve(AUTH_URL, `vera:viewer:${VIEWER_KEY},omar:operator:${OPERATOR_KEY}`)],
 });
