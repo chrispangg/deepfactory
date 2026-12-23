@@ -2,6 +2,7 @@ import {
   type HarnessAdapter,
   type HarnessCommandRequest,
   type HarnessCommandSpec,
+  type HarnessSessionRequest,
   type HarnessStageContext,
   type NormalizedEvent,
   resolveInSandbox,
@@ -88,17 +89,18 @@ export interface OpenCodeAdapterOptions {
 
 export class OpenCodeHarnessAdapter implements HarnessAdapter {
   readonly type = "opencode";
-  readonly sessionStatePaths = [
-    "/root/.local/share/opencode",
-    "/home/agent/.local/share/opencode",
-  ];
+  readonly sessionStatePaths: string[];
 
   private readonly runtimeDir: string;
+  private readonly sessionFile: string;
   private readonly binary: string;
 
   constructor(options: OpenCodeAdapterOptions = {}) {
     this.runtimeDir = (options.runtimeDir ?? "/run/factory/opencode").replace(/\/+$/, "");
     this.binary = options.binary ?? "opencode";
+    // OpenCode's own data folder also holds its logins, so save an export of the session instead.
+    this.sessionFile = `${this.runtimeDir}/session.json`;
+    this.sessionStatePaths = [this.sessionFile];
   }
 
   buildStagedFiles(ctx: HarnessStageContext): Record<string, string> {
@@ -175,6 +177,23 @@ export class OpenCodeHarnessAdapter implements HarnessAdapter {
     return { cmd, env };
   }
 
+  buildSessionExport({ sessionId, rootDir }: HarnessSessionRequest): HarnessCommandSpec {
+    const file = resolveInSandbox(rootDir, this.sessionFile);
+    // Leave no file behind on failure: an older export would quietly drop the latest messages.
+    const script =
+      '"$1" export "$2" > "$3.new" && mv "$3.new" "$3" || { rm -f "$3.new" "$3"; exit 1; }';
+    return { cmd: ["sh", "-c", script, "sh", this.binary, sessionId, file], env: {} };
+  }
+
+  buildSessionImport({ rootDir }: HarnessSessionRequest): HarnessCommandSpec {
+    const file = resolveInSandbox(rootDir, this.sessionFile);
+    return { cmd: [this.binary, "import", file], env: {} };
+  }
+
+  isResumeFailure(output: string): boolean {
+    return output.includes("Session not found");
+  }
+
   parseOutputLine(line: string): NormalizedEvent | null {
     const obj = parseJsonObject(line);
     if (!obj) return null;
@@ -189,6 +208,7 @@ export class OpenCodeHarnessAdapter implements HarnessAdapter {
       eventType === "session" ||
       eventType === "session.created" ||
       eventType === "session_start" ||
+      eventType === "step_start" ||
       eventType === "init"
     ) {
       const sessionId =
@@ -463,6 +483,10 @@ export class GeminiCliHarnessAdapter implements HarnessAdapter {
     }
 
     return { cmd, env };
+  }
+
+  isResumeFailure(output: string): boolean {
+    return output.includes("Error resuming session");
   }
 
   parseOutputLine(line: string): NormalizedEvent | null {

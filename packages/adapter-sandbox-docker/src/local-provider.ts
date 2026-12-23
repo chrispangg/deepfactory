@@ -1,6 +1,6 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { isAbsolute, join, posix, resolve, sep } from "node:path";
 import type {
   ExecStreamChunk,
   ResolvedRuntimeTarget,
@@ -12,6 +12,7 @@ import type {
 } from "@specfoundry/protocol";
 import type { ResolvedRunner } from "@specfoundry/spec";
 import { EgressProxy } from "./egress-proxy.ts";
+import { readFilesInside, writeFileInside } from "./local-files.ts";
 
 export interface LocalSandboxOptions {
   baseTempDir?: string;
@@ -109,8 +110,7 @@ export class LocalSandboxProvider implements SandboxProvider {
 
     for (const [path, content] of Object.entries(files)) {
       const target = this.resolveSandboxPath(state, path);
-      mkdirSync(dirname(target), { recursive: true });
-      writeFileSync(target, typeof content === "string" ? content : content);
+      writeFileInside(state.sandboxDir, target, content);
     }
   }
 
@@ -122,9 +122,11 @@ export class LocalSandboxProvider implements SandboxProvider {
     for (const p of paths) {
       const target = this.resolveSandboxPath(state, p);
       try {
-        result[p] = new Uint8Array(readFileSync(target));
+        for (const [name, bytes] of readFilesInside(state.sandboxDir, target)) {
+          result[name ? posix.join(p, name) : p] = bytes;
+        }
       } catch {
-        // Omit missing paths
+        // Omit files that can't be read
       }
     }
     return result;

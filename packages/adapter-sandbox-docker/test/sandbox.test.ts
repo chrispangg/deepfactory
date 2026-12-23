@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { createServer, request as httpRequest } from "node:http";
 import { connect as netConnect } from "node:net";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import {
   assertSandboxProviderConformance,
   type ExecStreamChunk,
@@ -232,6 +232,18 @@ describe("LocalSandboxProvider", () => {
   });
 });
 
+/** Answers `docker cp <container>:<path> -` from a folder that stands in for the container. */
+function copyOut(root: string, path: string): CommandResult {
+  const target = join(root, path);
+  const tar = Bun.spawnSync(["tar", "-cf", "-", "-C", dirname(target), basename(target)]);
+  return {
+    exitCode: tar.exitCode ?? 1,
+    stdout: "",
+    stderr: tar.stderr.toString(),
+    stdoutBytes: new Uint8Array(tar.stdout),
+  };
+}
+
 describe("DockerSandboxProvider", () => {
   test("passes SandboxProvider conformance suite, caches derived image, and enforces internal network", async () => {
     const calls: string[][] = [];
@@ -241,14 +253,6 @@ describe("DockerSandboxProvider", () => {
     const fakeExecutor: ProcessExecutor = {
       async run(cmd, opts): Promise<CommandResult> {
         calls.push(cmd);
-        if (cmd[0] === "tar") {
-          const proc = Bun.spawnSync(cmd, { stdout: "pipe", stderr: "pipe" });
-          return {
-            exitCode: proc.exitCode ?? 1,
-            stdout: new TextDecoder().decode(proc.stdout),
-            stderr: new TextDecoder().decode(proc.stderr),
-          };
-        }
         if (cmd[1] === "image" && cmd[2] === "inspect") {
           return { exitCode: builtImages.has(cmd[3]!) ? 0 : 1, stdout: "", stderr: "not found" };
         }
@@ -275,13 +279,9 @@ describe("DockerSandboxProvider", () => {
             Bun.spawnSync(["tar", "-xf", tarPath, "-C", root]);
             return { exitCode: 0, stdout: "", stderr: "" };
           }
-          // getFiles: docker cp <cid>:<path> <dest>
-          const [cid, relPath] = cmd[2]!.split(":");
-          const root = containerFs.get(cid!)!;
-          const src = join(root, relPath!.replace(/^\/+/, ""));
-          mkdirSync(dirname(cmd[3]!), { recursive: true });
-          writeFileSync(cmd[3]!, readFileSync(src));
-          return { exitCode: 0, stdout: "", stderr: "" };
+          // getFiles: docker cp <cid>:<path> -
+          const [cid, path] = cmd[2]!.split(":");
+          return copyOut(containerFs.get(cid!)!, path!);
         }
         if (cmd[1] === "rm") {
           return { exitCode: 0, stdout: "", stderr: "" };
@@ -348,14 +348,6 @@ describe("DockerSandboxProvider", () => {
     const fakeExecutor: ProcessExecutor = {
       async run(cmd, opts): Promise<CommandResult> {
         calls.push(cmd);
-        if (cmd[0] === "tar") {
-          const proc = Bun.spawnSync(cmd, { stdout: "pipe", stderr: "pipe" });
-          return {
-            exitCode: proc.exitCode ?? 1,
-            stdout: new TextDecoder().decode(proc.stdout),
-            stderr: new TextDecoder().decode(proc.stderr),
-          };
-        }
         if (cmd[1] === "image" && cmd[2] === "inspect") {
           return { exitCode: 0, stdout: "cached", stderr: "" };
         }
@@ -373,12 +365,8 @@ describe("DockerSandboxProvider", () => {
             Bun.spawnSync(["tar", "-xf", tarPath, "-C", root]);
             return { exitCode: 0, stdout: "", stderr: "" };
           }
-          const [cid, relPath] = cmd[2]!.split(":");
-          const root = containerFs.get(cid!)!;
-          const src = join(root, relPath!.replace(/^\/+/, ""));
-          mkdirSync(dirname(cmd[3]!), { recursive: true });
-          writeFileSync(cmd[3]!, readFileSync(src));
-          return { exitCode: 0, stdout: "", stderr: "" };
+          const [cid, path] = cmd[2]!.split(":");
+          return copyOut(containerFs.get(cid!)!, path!);
         }
         return { exitCode: 0, stdout: "", stderr: "" };
       },

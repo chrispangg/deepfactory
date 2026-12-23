@@ -38,6 +38,10 @@ Select the sandbox provider in `runtime.yaml` (`sandbox.provider`), via `SPECFOU
 
 The `local` provider gives each run a temp directory. The agent works in `workspace/`. Prompts, MCP settings, and the run's access token go in `root/` beside it, where the agent won't commit them by accident.
 
+Files leave a sandbox only as regular files. Links are never followed on the host, so an agent can't use one to read or overwrite files outside its sandbox.
+
+An agent in the `local` sandbox still runs as your user and can open host files directly.
+
 ## Derived Image Caching & Prebuilding
 
 When using `DockerSandboxProvider`, runners with `setupCommands` are built into derived images tagged `specfoundry-runner-<name>:<runnerHash>` and reused across runs until `dockerImage` or `setupCommands` changes.

@@ -109,6 +109,10 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
     return { cmd, env };
   }
 
+  isResumeFailure(output: string): boolean {
+    return output.includes("No conversation found with session ID");
+  }
+
   parseOutputLine(line: string): NormalizedEvent | null {
     const trimmed = line.trim();
     if (!trimmed || !trimmed.startsWith("{")) return null;

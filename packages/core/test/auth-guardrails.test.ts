@@ -535,6 +535,22 @@ budgets:
 });
 
 describe("Secret Redaction", () => {
+  test("redacts secrets in files, however many times JSON escaped them", () => {
+    const secret = 'key-"a"\\b\nsecond-line';
+    const redactor = new SecretRedactor({ KEY: secret });
+    const redact = (bytes: Uint8Array) => redactor.redactBytes(bytes);
+
+    let text = `before ${secret} after`;
+    for (let depth = 0; depth < 4; depth++) {
+      expect(new TextDecoder().decode(redact(Buffer.from(text))!)).toBe("before [REDACTED] after");
+      text = JSON.stringify(text).slice(1, -1);
+    }
+
+    const binary = new Uint8Array([0xff, 0x00, 0xfe]);
+    expect(redact(binary)).toEqual(binary);
+    expect(redact(Buffer.concat([binary, Buffer.from(secret)]))).toBeNull();
+  });
+
   test("redacts literal and base64 secrets across all NormalizedEvent types and ignores short strings", () => {
     const secret = "sk-live-supersecret-987654";
     const secretB64 = Buffer.from(secret, "utf8").toString("base64");

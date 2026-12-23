@@ -118,7 +118,7 @@ harnesses:
       modelFlag: "--model"
       resumeFlag: "--restore-chat-history"
       outputFormat: plain # "ndjson" | "plain"
-      sessionStatePaths: ["/root/.aider"]
+      sessionStatePaths: [".aider.chat.history.md"] # leave out anything that holds a login
       env:
         AIDER_NO_AUTO_COMMITS: "1"
 ```

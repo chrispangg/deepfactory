@@ -71,6 +71,12 @@ export interface SandboxProvider {
   resolveRunner(runner: ResolvedRunner): Promise<ResolvedRuntimeTarget>;
   allocate(req: SandboxAllocateRequest): Promise<SandboxHandle>;
   putFiles(handle: SandboxHandle, files: Record<string, Uint8Array | string>): Promise<void>;
+  /**
+   * Returns the contents of each path, leaving out missing ones. For a folder, returns every file
+   * below it, keyed by the folder's path plus the file's path inside it.
+   *
+   * The agent controls these files. Never follow a link outside the sandbox.
+   */
   getFiles(handle: SandboxHandle, paths: string[]): Promise<Record<string, Uint8Array>>;
   execStream(handle: SandboxHandle, req: SandboxExecRequest): AsyncIterable<ExecStreamChunk>;
   release(handle: SandboxHandle): Promise<void>;
@@ -102,6 +108,12 @@ export interface HarnessCommandRequest {
   rootDir?: string;
 }
 
+export interface HarnessSessionRequest {
+  sessionId: string;
+  /** `SandboxHandle.rootDir`. Pass absolute paths through `resolveInSandbox`, as in `buildStagedFiles`. */
+  rootDir?: string;
+}
+
 export interface HarnessCommandSpec {
   cmd: string[];
   env: Record<string, string>;
@@ -109,12 +121,29 @@ export interface HarnessCommandSpec {
 
 export interface HarnessAdapter {
   readonly type: string;
-  /** Sandbox paths storing resumable session state for ArtifactStore gate checkpoints. */
+  /**
+   * Files and folders in the sandbox that hold the conversation, saved so that a later sandbox can
+   * resume it. Leave out anything that holds credentials.
+   */
   readonly sessionStatePaths: string[];
 
   buildStagedFiles(ctx: HarnessStageContext): Record<string, string>;
   buildCommand(req: HarnessCommandRequest): HarnessCommandSpec;
   parseOutputLine(line: string): NormalizedEvent | null;
+
+  /**
+   * For CLIs that don't keep each conversation in its own files: a command that writes one to
+   * `sessionStatePaths`, run after every turn.
+   */
+  buildSessionExport?(req: HarnessSessionRequest): HarnessCommandSpec;
+  /** Loads what `buildSessionExport` wrote, once it's back in place in a new sandbox. */
+  buildSessionImport?(req: HarnessSessionRequest): HarnessCommandSpec;
+  /**
+   * Whether the CLI's output says it couldn't resume the session, because it's missing or damaged.
+   * The turn then runs again in a new session. Without this method, that happens when no session
+   * files were saved.
+   */
+  isResumeFailure?(output: string): boolean;
 }
 
 // ---------------------------------------------------------------------------

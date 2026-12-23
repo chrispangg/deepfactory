@@ -78,6 +78,10 @@ export class ExampleHarnessAdapter implements HarnessAdapter {
     };
   }
 
+  isResumeFailure(output: string): boolean {
+    return output.includes("Session not found");
+  }
+
   parseOutputLine(line: string): NormalizedEvent | null {
     const trimmed = line.trim();
     if (!trimmed.startsWith("{")) return null;
@@ -107,10 +111,19 @@ export class ExampleHarnessAdapter implements HarnessAdapter {
 }
 ```
 
+## Resumable Sessions
+
+A follow-up often runs in a new sandbox, so the conversation has to travel in the snapshot:
+
+- **Report the session ID.** Return a `session_init` event from `parseOutputLine`. Without it, `resumeSessionId` is never set. Repeats of the same ID within a turn are ignored.
+- **List only the conversation in `sessionStatePaths`.** Point at the folder the CLI really writes to, which can depend on an environment variable you set in `buildCommand`. Don't list a folder that also holds a login.
+- **Export the session if it isn't in its own files.** `buildSessionExport` returns a command that runs after every turn and writes the session to a path in `sessionStatePaths`. `buildSessionImport` returns one that loads it in a new sandbox. `OpenCodeHarnessAdapter` does this because its data folder also holds logins.
+- **Recognize a failed resume.** Return `true` from `isResumeFailure` when the CLI's output says it couldn't resume the session. The turn then runs again in a new session with a `SESSION_NOT_RESTORED` event, instead of failing with the CLI's own error. It's only asked when the CLI failed before the agent did anything.
+
 ## Critical Invariants
 
 - **Deterministic staging** — Sort `ctx.skills` by `name` and `Object.keys(ctx.mcpServers)` alphabetically. `assertHarnessAdapterConformance` verifies identical inputs produce identical JSON output so provider prompt caches stay hot.
 - **Stage outside the workspace** — Stage prompts, MCP configs, and skills under `/run/factory/<harness>`. They hold the run's access token, and an agent may commit anything in its workspace. A run fails before the agent starts if a staged file is inside it.
-- **Resolve absolute paths with `resolveInSandbox`** — The `local` sandbox has no filesystem of its own, so `rootDir` names the directory that stands in for `/`. Use it in both methods, and for paths written inside files.
+- **Resolve absolute paths with `resolveInSandbox`** — The `local` sandbox has no filesystem of its own, so `rootDir` names the directory that stands in for `/`. Use it in every method that builds a path, and for paths written inside files.
 - **Non-interactive execution** — Include whatever flag disables interactive confirmation prompts (for example `--dangerously-skip-permissions` in Claude Code or `--yolo` in Gemini CLI) because sandboxes have no TTY.
 - **Wire in `createHarnessesFromConfig`** — Register your adapter in `apps/cli/src/runtime.ts` so `--harness <type>`, `runtime.yaml`, and `worker.md` all resolve it automatically.

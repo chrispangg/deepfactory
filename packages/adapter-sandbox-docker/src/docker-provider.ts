@@ -1,6 +1,6 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, posix } from "node:path";
+import { join, posix } from "node:path";
 import type {
   ExecStreamChunk,
   ResolvedRuntimeTarget,
@@ -13,10 +13,34 @@ import type {
 import type { ResolvedRunner } from "@specfoundry/spec";
 import { EgressProxy } from "./egress-proxy.ts";
 
+const EXEC_ID_ENV = "SPECFOUNDRY_EXEC_ID";
+
+/**
+ * Stops every process that inherited the exec ID in `$1`, and waits until they're gone. Gives them
+ * four seconds to save their work before killing them.
+ */
+const STOP_EXEC_SCRIPT = `
+for signal in TERM KILL; do
+  for attempt in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    found=$(grep -ls "${EXEC_ID_ENV}=$1" /proc/[0-9]*/environ 2>/dev/null)
+    [ -n "$found" ] || exit 0
+    if [ "$attempt" = 1 ]; then
+      for file in $found; do
+        pid=\${file#/proc/}
+        kill -s "$signal" "\${pid%/environ}" 2>/dev/null
+      done
+    fi
+    sleep 0.2
+  done
+done
+`;
+
 export interface CommandResult {
   exitCode: number;
   stdout: string;
   stderr: string;
+  /** Exact output bytes. `DockerSandboxProvider.getFiles` needs them, because `stdout` is decoded as text. */
+  stdoutBytes?: Uint8Array;
 }
 
 export interface ProcessExecutor {
@@ -35,12 +59,19 @@ export class BunProcessExecutor implements ProcessExecutor {
       stdout: "pipe",
       stderr: "pipe",
     });
-    const [stdout, stderr, exitCode] = await Promise.all([
-      new Response(proc.stdout).text(),
+    const [stdoutBytes, stderr, exitCode] = await Promise.all([
+      new Response(proc.stdout).bytes(),
       new Response(proc.stderr).text(),
       proc.exited,
     ]);
-    return { exitCode, stdout, stderr };
+    return {
+      exitCode,
+      get stdout() {
+        return new TextDecoder().decode(stdoutBytes);
+      },
+      stderr,
+      stdoutBytes,
+    };
   }
 
   async *stream(cmd: string[], opts: { signal?: AbortSignal } = {}): AsyncIterable<ExecStreamChunk> {
@@ -424,36 +455,19 @@ export class DockerSandboxProvider implements SandboxProvider {
     const entries = Object.entries(files);
     if (entries.length === 0) return;
 
-    const stageDir = mkdtempSync(join(tmpdir(), "specfoundry-put-"));
-    try {
-      for (const [destPath, content] of entries) {
-        const resolvedPath = resolveContainerPath(handle.workspaceDir, destPath);
-        const cleanRel = resolvedPath.replace(/^\/+/, "");
-        const absLocal = join(stageDir, cleanRel);
-        mkdirSync(dirname(absLocal), { recursive: true });
-        writeFileSync(absLocal, content);
-      }
-
-      const tarFile = join(stageDir, "..", `put-${Date.now()}.tar`);
-      const tarProc = await this.executor.run(["tar", "-cf", tarFile, "-C", stageDir, "."]);
-      if (tarProc.exitCode !== 0) {
-        throw new Error(`Failed to build tar archive for putFiles: ${tarProc.stderr.trim()}`);
-      }
-
-      try {
-        const tarBytes = new Uint8Array(readFileSync(tarFile));
-        const cpRes = await this.executor.run(
-          [this.docker, "cp", "-", `${handle.sandboxId}:/`],
-          { stdin: tarBytes },
-        );
-        if (cpRes.exitCode !== 0) {
-          throw new Error(`docker cp putFiles failed: ${cpRes.stderr.trim()}`);
-        }
-      } finally {
-        rmSync(tarFile, { force: true });
-      }
-    } finally {
-      rmSync(stageDir, { recursive: true, force: true });
+    const archive = new Bun.Archive(
+      Object.fromEntries(
+        entries.map(([path, content]) => [
+          resolveContainerPath(handle.workspaceDir, path).replace(/^\/+/, ""),
+          content,
+        ]),
+      ),
+    );
+    const res = await this.executor.run([this.docker, "cp", "-", `${handle.sandboxId}:/`], {
+      stdin: await archive.bytes(),
+    });
+    if (res.exitCode !== 0) {
+      throw new Error(`docker cp putFiles failed: ${res.stderr.trim()}`);
     }
   }
 
@@ -462,32 +476,31 @@ export class DockerSandboxProvider implements SandboxProvider {
       throw new Error(`Unknown Docker sandbox handle: ${handle.sandboxId}`);
     }
 
+    // Read as an archive in memory, never unpacked on this machine: the agent controls these files,
+    // and a link among them could point at anything the Control Plane can read.
     const out: Record<string, Uint8Array> = {};
-    const extractRoot = mkdtempSync(join(tmpdir(), "specfoundry-get-"));
-    try {
-      for (const filePath of paths) {
-        const resolvedPath = resolveContainerPath(handle.workspaceDir, filePath);
-        const destFile = join(extractRoot, "item");
-        const res = await this.executor.run([
-          this.docker,
-          "cp",
-          `${handle.sandboxId}:${resolvedPath}`,
-          destFile,
-        ]);
-        if (res.exitCode === 0 && existsSync(destFile)) {
-          if (statSync(destFile).isFile()) {
-            out[filePath] = new Uint8Array(readFileSync(destFile));
-          }
-          rmSync(destFile, { recursive: true, force: true });
-        }
+    for (const path of paths) {
+      const containerPath = resolveContainerPath(handle.workspaceDir, path);
+      const res = await this.executor.run([
+        this.docker,
+        "cp",
+        `${handle.sandboxId}:${containerPath}`,
+        "-",
+      ]);
+      if (res.exitCode !== 0) continue;
+      if (!res.stdoutBytes) throw new Error("The ProcessExecutor didn't return stdoutBytes.");
+
+      // `files()` leaves out links. Names start with the last part of the path that was asked for.
+      const root = posix.basename(containerPath);
+      for (const [name, file] of await new Bun.Archive(res.stdoutBytes).files()) {
+        const key = name === root ? path : posix.join(path, name.slice(root.length + 1));
+        out[key] = await file.bytes();
       }
-    } finally {
-      rmSync(extractRoot, { recursive: true, force: true });
     }
     return out;
   }
 
-  execStream(handle: SandboxHandle, req: SandboxExecRequest): AsyncIterable<ExecStreamChunk> {
+  async *execStream(handle: SandboxHandle, req: SandboxExecRequest): AsyncIterable<ExecStreamChunk> {
     if (!this.active.has(handle.sandboxId)) {
       throw new Error(`Unknown Docker sandbox handle: ${handle.sandboxId}`);
     }
@@ -499,8 +512,23 @@ export class DockerSandboxProvider implements SandboxProvider {
         args.push("-e", `${k}=${v}`);
       }
     }
-    args.push(handle.sandboxId, ...req.cmd);
-    return this.executor.stream(args, { signal: req.signal });
+    if (!req.signal) {
+      yield* this.executor.stream([...args, handle.sandboxId, ...req.cmd]);
+      return;
+    }
+
+    const execId = crypto.randomUUID();
+    args.push("-e", `${EXEC_ID_ENV}=${execId}`, handle.sandboxId, ...req.cmd);
+    try {
+      yield* this.executor.stream(args, { signal: req.signal });
+    } finally {
+      // Aborting only ends the `docker exec` client. The command itself keeps running in the
+      // container, where it would edit files and hold locks while the next turn runs.
+      if (req.signal.aborted) {
+        const stop = ["sh", "-c", STOP_EXEC_SCRIPT, "sh", execId];
+        await this.executor.run([this.docker, "exec", handle.sandboxId, ...stop]);
+      }
+    }
   }
 
   async release(handle: SandboxHandle): Promise<void> {

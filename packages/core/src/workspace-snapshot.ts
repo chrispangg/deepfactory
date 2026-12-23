@@ -7,6 +7,7 @@ import type {
   SandboxProvider,
   SecretScope,
 } from "@specfoundry/protocol";
+import { SecretRedactor } from "./auth-guardrails.ts";
 
 export interface WorkspaceSnapshotBundle {
   version: 2;
@@ -38,7 +39,7 @@ export interface WorkspaceSnapshotBundle {
       deletions: number;
     };
   };
-  /** Base64-encoded harness session state files. */
+  /** Base64-encoded harness session state files, with the run's secrets removed. */
   sessionFiles: Record<string, string>;
 }
 
@@ -338,7 +339,8 @@ async function restoreGitChanges(
 
 /**
  * Restores a snapshot into a freshly allocated workspace. Throws if the saved work can't be put
- * back, so an agent never starts without it. Returns the files the snapshot had left out.
+ * back, so an agent never starts without it. Returns the files the snapshot had left out, and
+ * whether it had any session files.
  */
 export async function restoreWorkspaceSnapshot(params: {
   artifacts: ArtifactStore;
@@ -346,7 +348,7 @@ export async function restoreWorkspaceSnapshot(params: {
   handle: SandboxHandle;
   snapshotKey: string;
   signal?: AbortSignal;
-}): Promise<{ missingFiles: string[] }> {
+}): Promise<{ missingFiles: string[]; hasSession: boolean }> {
   const { artifacts, sandbox, handle, snapshotKey, signal } = params;
   const raw = await artifacts.get(snapshotKey);
   if (!raw) {
@@ -371,8 +373,9 @@ export async function restoreWorkspaceSnapshot(params: {
 
   // Support legacy v1 CheckpointBundle transparently so BlueprintOrchestrator gate resumes work seamlessly
   if (bundle.version === 1) {
-    await putBase64Files(bundle.files ?? {});
-    return { missingFiles: [] };
+    const files = bundle.files ?? {};
+    await putBase64Files(files);
+    return { missingFiles: [], hasSession: Object.keys(files).length > 0 };
   }
 
   let missingFiles: string[] = [];
@@ -406,11 +409,13 @@ export async function restoreWorkspaceSnapshot(params: {
 
   // After the git changes: some sandboxes keep session files inside the workspace, where a merge
   // would refuse to overwrite them.
-  await putBase64Files(bundle.sessionFiles ?? {});
-  return { missingFiles };
+  const sessionFiles = bundle.sessionFiles ?? {};
+  await putBase64Files(sessionFiles);
+  return { missingFiles, hasSession: Object.keys(sessionFiles).length > 0 };
 }
 
 const DEFAULT_MAX_SNAPSHOT_BYTES = 25 * 1024 * 1024; // 25 MiB
+const MAX_SESSION_BYTES = 100 * 1024 * 1024;
 
 /**
  * Writes a patch from `base` to the workspace as it is now, including the given new files. Built
@@ -473,6 +478,30 @@ async function captureRestorePatch(params: {
   }
 }
 
+/**
+ * Reads the harness's session files. Returns none if they can't be read or are too large, because
+ * the code changes matter more: the next reply starts a new conversation and says so.
+ */
+async function captureSessionFiles(
+  sandbox: SandboxProvider,
+  handle: SandboxHandle,
+  paths: string[],
+  redactor: SecretRedactor,
+): Promise<Record<string, string>> {
+  if (paths.length === 0) return {};
+  const files = await sandbox.getFiles(handle, paths).catch(() => ({}));
+
+  const encoded: Record<string, string> = {};
+  let totalBytes = 0;
+  for (const [path, bytes] of Object.entries<Uint8Array>(files)) {
+    totalBytes += bytes.byteLength;
+    if (totalBytes > MAX_SESSION_BYTES) return {};
+    const safe = redactor.redactBytes(bytes);
+    if (safe) encoded[path] = Buffer.from(safe).toString("base64");
+  }
+  return encoded;
+}
+
 export async function captureWorkspaceSnapshot(params: {
   artifacts: ArtifactStore;
   sandbox: SandboxProvider;
@@ -482,6 +511,8 @@ export async function captureWorkspaceSnapshot(params: {
   harnessType: string;
   harnessSessionId?: string;
   sessionStatePaths: string[];
+  /** Removes the run's secrets from the session files. */
+  redactor?: SecretRedactor;
   repoMeta?: HydrateRepoResult;
   maxSnapshotBytes?: number;
 }): Promise<{
@@ -503,12 +534,12 @@ export async function captureWorkspaceSnapshot(params: {
   const maxBytes = params.maxSnapshotBytes ?? DEFAULT_MAX_SNAPSHOT_BYTES;
 
   // 1. Capture harness session state files
-  const extractedSession =
-    sessionStatePaths.length > 0 ? await sandbox.getFiles(handle, sessionStatePaths) : {};
-  const sessionFiles: Record<string, string> = {};
-  for (const [p, bytes] of Object.entries(extractedSession)) {
-    sessionFiles[p] = Buffer.from(bytes).toString("base64");
-  }
+  const sessionFiles = await captureSessionFiles(
+    sandbox,
+    handle,
+    sessionStatePaths,
+    params.redactor ?? new SecretRedactor(),
+  );
 
   // 2. Capture git state if workspace is a git repository
   let gitSection: WorkspaceSnapshotBundle["git"] | undefined;

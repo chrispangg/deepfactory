@@ -19,7 +19,7 @@ function tomlString(value: string): string {
 
 export class CodexHarnessAdapter implements HarnessAdapter {
   readonly type = "codex";
-  readonly sessionStatePaths = ["/root/.codex/sessions", "/home/agent/.codex/sessions"];
+  readonly sessionStatePaths: string[];
 
   private readonly runtimeDir: string;
   private readonly binary: string;
@@ -27,6 +27,8 @@ export class CodexHarnessAdapter implements HarnessAdapter {
 
   constructor(options: CodexAdapterOptions = {}) {
     this.runtimeDir = (options.runtimeDir ?? "/run/factory/codex").replace(/\/+$/, "");
+    // Codex keeps its login in `auth.json` next to this folder, so don't save the whole directory.
+    this.sessionStatePaths = [`${this.runtimeDir}/sessions`];
     this.binary = options.binary ?? "codex";
     this.fullAuto = options.fullAuto ?? true;
   }
@@ -107,6 +109,10 @@ export class CodexHarnessAdapter implements HarnessAdapter {
         CODEX_HOME: runtimeDir,
       },
     };
+  }
+
+  isResumeFailure(output: string): boolean {
+    return /thread\/resume failed|no rollout found/.test(output);
   }
 
   parseOutputLine(line: string): NormalizedEvent | null {

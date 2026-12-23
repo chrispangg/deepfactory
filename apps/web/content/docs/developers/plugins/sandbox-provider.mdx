@@ -80,3 +80,5 @@ export class ExampleSandboxProvider implements SandboxProvider {
 4. **Always clean up in `release`** — `CloudAgentRunEngine` calls `release(handle)` in a `finally` block even on cancellation or errors; make `release` idempotent.
 5. **Wire in `runtime-config.ts` and `apps/cli/src/runtime.ts`** — Add your provider variant to `RuntimeSandboxConfig` and instantiate it in `bootstrapRuntime`.
 6. **Return exact bytes from `getFiles`** — Snapshots read a binary patch back through it. Decoding file contents as text corrupts the agent's saved work.
+7. **Return whole folders from `getFiles`** — Harnesses list folders in `sessionStatePaths`. Return every regular file below them, keyed by the folder's path plus the file's path inside it. Otherwise follow-ups lose the conversation.
+8. **Never follow links on the host** — The agent can leave a link to any path in its sandbox. Read files as a stream or archive, as `DockerSandboxProvider` does, instead of unpacking them on the Control Plane's disk.

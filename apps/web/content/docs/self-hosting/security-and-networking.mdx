@@ -44,7 +44,7 @@ Even when auth is disabled locally, `server.ts` rejects cross-site browser mutat
 
 ## Secret Redaction & Budget Guardrails
 
-- **Automatic Secret Redaction (`SecretRedactor`)** — Every secret resolved for a run (6+ characters) is compiled into a redaction matcher covering both literal values and base64 / base64url encodings. Matches are replaced with `[REDACTED]` across `assistant_text`, `tool_use`, `tool_result`, `error`, `run_completed`, and `run_status` events **before** database persistence or SSE broadcast.
+- **Automatic Secret Redaction (`SecretRedactor`)** — Every secret resolved for a run (6+ characters) is compiled into a redaction matcher covering both literal values and base64 / base64url encodings. Matches are replaced with `[REDACTED]` across `assistant_text`, `tool_use`, `tool_result`, `error`, `run_completed`, and `run_status` events **before** database persistence or SSE broadcast, and in the agent's session files before they're saved in a snapshot.
 - **Ephemeral Git Auth** — `CodeForgeAdapter` tokens are passed via `-c http.extraHeader=Authorization: ...` and never persisted into `.git/config`.
 - **Run Budget Caps** — Configure `budgets.maxRunCostUsd` and `budgets.maxRunTokens` in `runtime.yaml` (or per run) to abort runaway turns automatically.
 

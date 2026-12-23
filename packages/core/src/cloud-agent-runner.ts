@@ -4,6 +4,7 @@ import type {
   ArtifactStore,
   CodeForgeAdapter,
   HarnessAdapter,
+  HarnessCommandSpec,
   NormalizedEvent,
   RunGitOutcome,
   RunMailboxKind,
@@ -150,6 +151,17 @@ function describeMissingFiles(paths: string[]): string {
   const rest = paths.length > 5 ? ` and ${paths.length - 5} more` : "";
   return `Some files from the last turn weren't saved, so they're missing from the workspace: ${named}${rest}. Snapshots leave out new files past 25 MiB in total, and files in nested git repositories.`;
 }
+
+const SESSION_NOT_RESTORED_MESSAGE =
+  "The earlier conversation couldn't be restored, so the agent started a new one. It has the code changes made so far, but it can't see the earlier messages. Repeat anything from them that it still needs.";
+
+/** Events that show the agent got to work, unlike the ones a CLI can send before it gives up. */
+const AGENT_ACTIVITY: ReadonlySet<NormalizedEvent["kind"]> = new Set([
+  "assistant_text",
+  "tool_use",
+  "tool_result",
+  "usage",
+]);
 
 function extractRunBudget(inputs: Record<string, unknown> | undefined): RunBudgetConfig | undefined {
   const raw = inputs?.budget;
@@ -704,10 +716,25 @@ export class CloudAgentRunEngine {
     let repoMeta: HydrateRepoResult | undefined;
     let activeTurn: { message: RunMessageRecord; saved: boolean } | undefined;
 
+    // Never fails the turn. If the session is lost, the next reply that needs it says so.
+    const runSessionCommand = async (
+      sandbox: NonNullable<typeof handle>,
+      { cmd, env }: HarnessCommandSpec,
+    ) => {
+      await execInSandbox(this.sandboxProvider, sandbox, cmd, {
+        cwd: sandbox.workspaceDir,
+        env,
+      }).catch(() => {});
+    };
+
     const saveTurn = async (
       sandbox: NonNullable<typeof handle>,
       turn: NonNullable<typeof activeTurn>,
     ) => {
+      if (sessionId && harness.buildSessionExport) {
+        const { rootDir } = sandbox;
+        await runSessionCommand(sandbox, harness.buildSessionExport({ sessionId, rootDir }));
+      }
       const captured = await captureWorkspaceSnapshot({
         artifacts: this.artifactStore,
         sandbox: this.sandboxProvider,
@@ -717,6 +744,7 @@ export class CloudAgentRunEngine {
         harnessType: harness.type,
         harnessSessionId: sessionId,
         sessionStatePaths: harness.sessionStatePaths,
+        redactor,
         repoMeta,
       });
       turn.saved = true;
@@ -824,14 +852,16 @@ export class CloudAgentRunEngine {
       }
 
       // Restore prior snapshot for cloud-to-cloud follow-up or Blueprint stage continuation
+      let hasSavedSession = false;
       if (latestSnapshotKey) {
-        const { missingFiles } = await restoreWorkspaceSnapshot({
+        const { missingFiles, hasSession } = await restoreWorkspaceSnapshot({
           artifacts: this.artifactStore,
           sandbox: this.sandboxProvider,
           handle,
           snapshotKey: latestSnapshotKey,
           signal: runAbort.signal,
         });
+        hasSavedSession = hasSession;
         if (missingFiles.length > 0) {
           await this.emit(
             runId,
@@ -894,6 +924,24 @@ export class CloudAgentRunEngine {
       }
       await this.sandboxProvider.putFiles(handle, stagedFiles);
 
+      if (sessionId && hasSavedSession && harness.buildSessionImport) {
+        const { rootDir } = handle;
+        await runSessionCommand(handle, harness.buildSessionImport({ sessionId, rootDir }));
+      }
+
+      const reportLostSession = () =>
+        this.emit(
+          runId,
+          {
+            kind: "error",
+            code: "SESSION_NOT_RESTORED",
+            message: SESSION_NOT_RESTORED_MESSAGE,
+            fatal: false,
+          },
+          emitMeta,
+        );
+      let isFirstTurn = true;
+
       // Phase B: Execute all queued turns inside this live sandbox
       while (true) {
         if (budgetExceededReason) {
@@ -932,6 +980,18 @@ export class CloudAgentRunEngine {
         activeTurn = turn;
         this.onMessageUpdated?.(turn.message);
 
+        if (
+          isFirstTurn &&
+          !sessionId &&
+          !hasSavedSession &&
+          harness.sessionStatePaths.length > 0 &&
+          messages.some((m) => m.snapshotKey)
+        ) {
+          await reportLostSession();
+        }
+        const expectsSession = !isFirstTurn || hasSavedSession;
+        isFirstTurn = false;
+
         const cmdSpec = harness.buildCommand({
           prompt: nextMsg.content,
           model: initialRun.model,
@@ -944,7 +1004,12 @@ export class CloudAgentRunEngine {
         let lineBuf = "";
         let exitCode = 0;
 
+        let announcedSessionId: string | undefined;
         const processParsedEvent = async (event: NormalizedEvent): Promise<boolean> => {
+          if (event.kind === "session_init") {
+            if (event.sessionId === announcedSessionId) return true;
+            announcedSessionId = event.sessionId;
+          }
           await this.emit(runId, event, emitMeta);
           if (event.kind === "session_init") sessionId = event.sessionId;
           if (event.kind === "assistant_text") lastSummary = redactor.redactString(event.text);
@@ -976,11 +1041,31 @@ export class CloudAgentRunEngine {
           return true;
         };
 
+        // Until the agent gets to work, hold its events back: if the session can't be
+        // resumed, the turn starts over and they'd only confuse people.
+        const heldEvents: NormalizedEvent[] = [];
+        let agentStarted = !sessionId;
+        let earlyOutput = "";
+        const flushHeldEvents = async (): Promise<boolean> => {
+          for (const event of heldEvents.splice(0)) {
+            if (!(await processParsedEvent(event))) return false;
+          }
+          return true;
+        };
+        const receiveEvent = async (event: NormalizedEvent): Promise<boolean> => {
+          heldEvents.push(event);
+          agentStarted ||= AGENT_ACTIVITY.has(event.kind);
+          return agentStarted ? flushHeldEvents() : true;
+        };
+
         for await (const chunk of this.sandboxProvider.execStream(handle, {
           cmd: cmdSpec.cmd,
           env: cmdSpec.env,
           signal: combinedAbort,
         })) {
+          if (!agentStarted && chunk.stream !== "exit") {
+            earlyOutput = (earlyOutput + chunk.data).slice(-20_000);
+          }
           if (chunk.stream === "stdout") {
             lineBuf += chunk.data;
             const lines = lineBuf.split("\n");
@@ -988,7 +1073,7 @@ export class CloudAgentRunEngine {
             for (const line of lines) {
               const event = harness.parseOutputLine(line);
               if (!event) continue;
-              const ok = await processParsedEvent(event);
+              const ok = await receiveEvent(event);
               if (!ok) break;
             }
             if (budgetExceededReason) break;
@@ -1000,9 +1085,24 @@ export class CloudAgentRunEngine {
         if (!budgetExceededReason && lineBuf.trim()) {
           const event = harness.parseOutputLine(lineBuf);
           if (event) {
-            await processParsedEvent(event);
+            await receiveEvent(event);
           }
         }
+
+        if (!agentStarted && exitCode !== 0 && !combinedAbort.aborted) {
+          const sessionLost = harness.isResumeFailure
+            ? harness.isResumeFailure(earlyOutput)
+            : !expectsSession;
+          if (sessionLost) {
+            // Queued again, so the next pass picks up this message and starts a new session.
+            sessionId = undefined;
+            await reportLostSession();
+            await this.stateStore.updateRunMessage(nextMsg.id, { status: "queued" });
+            activeTurn = undefined;
+            continue;
+          }
+        }
+        await flushHeldEvents();
 
         // Capture workspace snapshot after every turn for seamless continuation & diff inspection
         await saveTurn(handle, turn);

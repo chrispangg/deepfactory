@@ -55,8 +55,8 @@ SpecFoundry ships five built-in `HarnessAdapter`s wired automatically by `bootst
 | Harness `type` | CLI Binary | Default Staged Dir | Resumable Session Paths |
 | --- | --- | --- | --- |
 | `claude-code` | `claude` | `/run/factory/claude` | `/root/.claude/projects`, `/home/agent/.claude/projects` |
-| `codex` | `codex` | `/run/factory/codex` | `/root/.codex/sessions`, `/home/agent/.codex/sessions` |
-| `opencode` | `opencode` | `/run/factory/opencode` | `/root/.local/share/opencode`, `/home/agent/.local/share/opencode` |
+| `codex` | `codex` | `/run/factory/codex` | `/run/factory/codex/sessions` |
+| `opencode` | `opencode` | `/run/factory/opencode` | `/run/factory/opencode/session.json` (exported after each turn) |
 | `gemini-cli` | `gemini` | `/run/factory/gemini` | `/root/.gemini/tmp`, `/home/agent/.gemini/tmp` |
 | `mock` | Built-in | `/run/factory/mock` | Zero-key deterministic smoke testing |
 
@@ -86,6 +86,10 @@ harnesses:
 Supported template placeholders in `argsTemplate`: `{{prompt}}`, `{{model}}`, `{{resumeSessionId}}`, `{{reasoningLevel}}`, `{{runtimeDir}}`, `{{systemPromptFile}}`, and `{{mcpConfigFile}}`. With `outputFormat: ndjson`, SpecFoundry accepts either direct `NormalizedEvent` JSON lines or generic `type`-based NDJSON lines (`init`, `text`, `tool_use`, `tool_result`, `usage`, `result`, `error`).
 
 `runtimeDir` defaults to `/run/factory/<type>`. If you set it, use an absolute path outside the workspace. Otherwise the run fails before the agent starts, because the agent could commit the run's access token.
+
+List the files or folders that hold the CLI's conversation in `sessionStatePaths`, so that follow-ups in a new sandbox can resume it.
+
+Leave out anything that holds a login: everything listed is saved in the snapshot, and SpecFoundry only removes the secrets it passed to the run.
 
 ## Skills Inheritance
 

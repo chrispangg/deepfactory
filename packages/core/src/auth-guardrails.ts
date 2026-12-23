@@ -430,6 +430,18 @@ function collectSecretPatterns(secrets: Record<string, string>): string[] {
   return [...unique].sort((a, b) => b.length - a.length);
 }
 
+/** Also matches the secret inside JSON strings, however many times they were escaped. */
+function toSecretPattern(secret: string): string {
+  return secret.replace(/\\+|["\n\r\t]|[^\\"\n\r\t]+/g, (part) => {
+    if (part.startsWith("\\")) return "\\\\+";
+    if (part === '"') return '\\\\*"';
+    if (part === "\n") return "(?:\\n|\\\\+n)";
+    if (part === "\r") return "(?:\\r|\\\\+r)";
+    if (part === "\t") return "(?:\\t|\\\\+t)";
+    return escapeRegExp(part);
+  });
+}
+
 /**
  * Redacts resolved secret values (both literal and base64-encoded forms) from strings,
  * nested objects, and NormalizedEvent payloads before persistence or SSE broadcast.
@@ -440,7 +452,7 @@ export class SecretRedactor {
   constructor(secrets: Record<string, string> = {}) {
     const patterns = collectSecretPatterns(secrets);
     this.pattern =
-      patterns.length > 0 ? new RegExp(patterns.map(escapeRegExp).join("|"), "g") : null;
+      patterns.length > 0 ? new RegExp(patterns.map(toSecretPattern).join("|"), "g") : null;
   }
 
   get hasSecrets(): boolean {
@@ -450,6 +462,17 @@ export class SecretRedactor {
   redactString(text: string): string {
     if (!this.pattern || !text) return text;
     return text.replace(this.pattern, REDACTED_PLACEHOLDER);
+  }
+
+  /** Redacts a file. Returns null for one that isn't text and holds a secret, since editing it could break it. */
+  redactBytes(bytes: Uint8Array): Uint8Array | null {
+    if (!this.pattern) return bytes;
+    try {
+      const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+      return new TextEncoder().encode(this.redactString(text));
+    } catch {
+      return new TextDecoder().decode(bytes).search(this.pattern) === -1 ? bytes : null;
+    }
   }
 
   redactUnknown(value: unknown, seen = new WeakSet<object>()): unknown {

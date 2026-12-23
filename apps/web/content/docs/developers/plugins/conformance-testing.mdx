@@ -14,6 +14,8 @@ description: Verify custom adapters against the reusable protocol conformance su
 | `assertArtifactStoreConformance(store)` | `ArtifactStore` | Missing key returns `false`/`null`, `put` preserves exact bytes and `sizeBytes`, `exists`/`get` round-trip, `delete` removes key |
 | `assertSecretProviderConformance(provider, knownSecretName)` | `SecretProvider` | Non-empty `id`, resolves known secret with `SecretScope`, returns `{}` without throwing on `resolve([])` |
 
+The sandbox suite doesn't check folders or links. For a provider that touches the host's disk, copy the cases in `packages/adapter-sandbox-docker/test/links.test.ts`.
+
 ## Example Conformance Test
 
 ```ts title="packages/adapter-example/test/conformance.test.ts"
