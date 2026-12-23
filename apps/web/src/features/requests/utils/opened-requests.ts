@@ -1,4 +1,4 @@
-import { needsOpening, type RequestItem } from "./requests";
+import { needsOpening, type RequestItem } from "@/lib/requests";
 
 export interface OpenedRequests {
   /** Anything that finished by this time was already there on first use, so it starts in Done. */

@@ -8,7 +8,7 @@ import {
   parseOpenedRequests,
   withOpened,
 } from "../utils/opened-requests";
-import { needsOpening, type RequestItem } from "../utils/requests";
+import { needsOpening, type RequestItem } from "@/lib/requests";
 
 const STORAGE_KEY = "specfoundry:opened-requests";
 
@@ -21,9 +21,16 @@ function read(isSampleMode: boolean): OpenedRequests {
   return isSampleMode ? { ...stored, baseline: SAMPLE_OPENED_BASELINE } : stored;
 }
 
-/** Tells the home which finished requests this browser has already opened. */
-export function useOpenedRequests(requests: RequestItem[], isSampleMode: boolean) {
-  const [stored] = useState(() => read(isSampleMode));
+/**
+ * Tells a list which finished requests this browser has already opened. It reads the record again
+ * only when `viewingId` changes, so the one on screen keeps its place until you leave it.
+ */
+export function useOpenedRequests(
+  requests: RequestItem[],
+  isSampleMode: boolean,
+  viewingId?: string | null,
+) {
+  const stored = useMemo(() => read(isSampleMode), [isSampleMode, viewingId]);
   const [firstBaseline] = useState(() => baselineFrom(requests));
 
   useEffect(() => {

@@ -98,7 +98,7 @@ test("a failed scores request can be retried", async ({ page, consoleErrors }) =
   consoleErrors.length = 0;
 });
 
-test("a Blueprint can be started by hand, and old task links still open it", async ({ page }) => {
+test("a Blueprint can be started by hand, and old task links open its chat", async ({ page }) => {
   await page.goto("/settings/admin/blueprint");
   await page.getByRole("button", { name: "Run Task" }).click();
   const dialog = page.getByRole("dialog");
@@ -108,10 +108,10 @@ test("a Blueprint can be started by hand, and old task links still open it", asy
   await page.waitForURL(/\/settings\/admin\/blueprint\?.*task=/);
   await expect(page.getByText("Add a health check endpoint").first()).toBeVisible();
 
-  const { search } = new URL(page.url());
-  await page.goto(`/blueprints${search}`);
-  await page.waitForURL(`**/settings/admin/blueprint${search}`);
-  await expect(page.getByText("Add a health check endpoint").first()).toBeVisible();
+  const taskId = new URL(page.url()).searchParams.get("task")!;
+  await page.goto(`/blueprints?task=${taskId}`);
+  await page.waitForURL(`**/chat?id=${taskId}`);
+  await expect(page.getByRole("heading", { name: "Add a health check endpoint" })).toBeVisible();
 });
 
 test.describe("with sign-in on", () => {

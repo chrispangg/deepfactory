@@ -1,10 +1,10 @@
 import { Suspense } from "react";
-import { RunPageClient } from "../_components/run-route";
+import { LegacyRedirect } from "../_components/legacy-redirect";
 
-export default function RunsPage() {
+export default function LegacyRunsPage() {
   return (
-    <Suspense fallback={<div className="h-full bg-zinc-950" />}>
-      <RunPageClient />
+    <Suspense>
+      <LegacyRedirect />
     </Suspense>
   );
 }

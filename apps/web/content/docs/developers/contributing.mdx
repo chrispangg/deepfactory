@@ -57,7 +57,7 @@ bun run build:web
 
 ### Browser Smoke Tests
 
-`bun run test:web` opens the built web app in Chromium at desktop and phone width. It checks every Control Plane page, the old-link redirects, starting and approving runs, sample-data mode, and sign-in, and fails on any console error. It starts its own `specfoundry serve` processes with the `mock` harness and temporary databases.
+`bun run test:web` opens the built web app in Chromium at desktop and phone width. It checks every Control Plane page, the old-link redirects, starting, approving and chatting with runs, sample-data mode, and sign-in, and fails on any console error. It starts its own `specfoundry serve` processes with temporary databases. Most use the `mock` harness, and one uses a stand-in agent (`apps/web/e2e/scripted-agent.ts`) that can keep working, fail or finish on request.
 
 Run it after changing anything under `apps/web/src/`. It is separate from `bun run verify` because it needs a browser:
 

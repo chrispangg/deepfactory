@@ -187,6 +187,24 @@ export function buildFileChanges(
 const OPEN_ROW_BUDGET = 400;
 
 /** Opens the files that fit in a comfortable read, skipping long ones. Deleted files stay closed. */
+export interface ChangeTotals {
+  files: number;
+  additions: number;
+  deletions: number;
+  /** Files too large to load in full, so their lines aren't in the totals. */
+  uncounted: number;
+}
+
+export function countChanges(files: FileChange[]): ChangeTotals {
+  const counted = files.filter((f) => f.shownBytes === undefined);
+  return {
+    files: files.length,
+    additions: counted.reduce((sum, f) => sum + f.additions, 0),
+    deletions: counted.reduce((sum, f) => sum + f.deletions, 0),
+    uncounted: files.length - counted.length,
+  };
+}
+
 export function getInitiallyOpenPaths(files: FileChange[]): Set<string> {
   const open = new Set<string>();
   const readable = files.filter((f) => f.rows.length > 0 && f.status !== "deleted");

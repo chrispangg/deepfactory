@@ -10,10 +10,10 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
-import { ADMIN_ROUTES, runRoute } from "@/lib/control-plane-routes";
-import { formatAge, type RequestItem, type RequestState } from "../utils/requests";
+import { chatRoute } from "@/lib/control-plane-routes";
+import { formatAge, type RequestItem, type RequestState } from "@/lib/requests";
 
-const ICONS: Record<RequestState, { icon: LucideIcon; className: string }> = {
+export const REQUEST_ICONS: Record<RequestState, { icon: LucideIcon; className: string }> = {
   approval: { icon: CircleDot, className: "text-amber-400" },
   failed: { icon: CircleX, className: "text-rose-400" },
   pr: { icon: GitPullRequest, className: "text-emerald-400" },
@@ -50,12 +50,6 @@ function describe(request: RequestItem, isApproving: boolean): string {
   }
 }
 
-export function requestHref(request: RequestItem): string {
-  return request.runId
-    ? runRoute(request.runId)
-    : `${ADMIN_ROUTES.blueprint}?task=${encodeURIComponent(request.id)}`;
-}
-
 function DoneNote({ request }: { request: RequestItem }) {
   if (request.state === "failed") return <span className="text-rose-300">Failed</span>;
   if (request.state === "stopped") return <span>Stopped</span>;
@@ -88,8 +82,10 @@ export function RequestRow({
   isApproving: boolean;
   onApprove: (request: RequestItem) => void;
 }) {
-  const { icon: Icon, className } = isApproving ? ICONS.working : ICONS[request.state];
-  const href = requestHref(request);
+  const { icon: Icon, className } = isApproving
+    ? REQUEST_ICONS.working
+    : REQUEST_ICONS[request.state];
+  const href = chatRoute(request.id);
   // Agents write these in Markdown, and a row shows plain text.
   const description = isDone ? "" : describe(request, isApproving).replaceAll("`", "");
   const action = isDone ? undefined : ACTIONS[request.state];

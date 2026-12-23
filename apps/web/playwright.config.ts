@@ -1,22 +1,45 @@
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { defineConfig, devices } from "@playwright/test";
-import { AUTH_URL, OPEN_URL, OPERATOR_KEY, VIEWER_KEY } from "./e2e/servers";
+import { AUTH_URL, OPEN_URL, OPERATOR_KEY, SCRIPTED_URL, VIEWER_KEY } from "./e2e/servers";
 
 const repoRoot = resolve(import.meta.dirname, "../..");
 
-function serve(url: string, apiKeys: string) {
+function serve(url: string, { apiKeys = "", agent = "mock" } = {}) {
   const state = mkdtempSync(join(tmpdir(), "specfoundry-e2e-"));
+  const runtime = join(state, "runtime.yaml");
+  writeFileSync(
+    runtime,
+    JSON.stringify({
+      state: { provider: "sqlite", path: join(state, "state.db") },
+      artifacts: { provider: "local-fs", root: join(state, "artifacts") },
+      secrets: { provider: "env" },
+      sandbox: { provider: "local" },
+      harnesses: {
+        custom: [
+          {
+            type: "scripted",
+            binary: "bun",
+            argsTemplate: [resolve(import.meta.dirname, "e2e/scripted-agent.ts"), "{{prompt}}"],
+          },
+        ],
+      },
+    }),
+  );
   return {
     command: [
       "bun run apps/cli/src/index.ts serve examples/sample-factory",
-      `--host 127.0.0.1 --port ${new URL(url).port}`,
-      "--harness mock --sandbox local --web-dir apps/web/out",
-      `--db "${join(state, "state.db")}" --artifacts "${join(state, "artifacts")}"`,
+      `--host 127.0.0.1 --port ${new URL(url).port} --runtime "${runtime}"`,
+      `--harness ${agent} --web-dir apps/web/out`,
     ].join(" "),
     cwd: repoRoot,
-    env: { SPECFOUNDRY_API_KEYS: apiKeys },
+    env: {
+      SPECFOUNDRY_API_KEYS: apiKeys,
+      // The sample factory's workers declare these, and only the mock agent runs without them.
+      NPM_READ_TOKEN: "e2e",
+      SENTRY_WEBHOOK_SECRET: "e2e",
+    },
     url: `${url}/api/health`,
     reuseExistingServer: false,
   };
@@ -39,5 +62,9 @@ export default defineConfig({
     },
     { name: "phone", use: { ...devices["Pixel 7"], viewport: { width: 390, height: 844 } } },
   ],
-  webServer: [serve(OPEN_URL, ""), serve(AUTH_URL, `vera:viewer:${VIEWER_KEY},omar:operator:${OPERATOR_KEY}`)],
+  webServer: [
+    serve(OPEN_URL),
+    serve(AUTH_URL, { apiKeys: `vera:viewer:${VIEWER_KEY},omar:operator:${OPERATOR_KEY}` }),
+    serve(SCRIPTED_URL, { agent: "scripted" }),
+  ],
 });

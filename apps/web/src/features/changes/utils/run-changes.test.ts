@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { RunDiffResponse, RunFilesResponse } from "@/types/api";
 import {
   buildFileChanges,
+  countChanges,
   type FileChange,
   getInitiallyOpenPaths,
   parseUnifiedDiff,
@@ -177,6 +178,12 @@ describe("buildFileChanges", () => {
   test("returns nothing without a diff", () => {
     expect(buildFileChanges(null, null)).toEqual([]);
   });
+});
+
+test("countChanges leaves files that were cut short out of the line totals", () => {
+  const file = { path: "a", status: "added", binary: false, additions: 3, deletions: 1, rows: [] };
+  const files = [file, { ...file, shownBytes: 4, sizeBytes: 50_000 }] as FileChange[];
+  expect(countChanges(files)).toEqual({ files: 2, additions: 3, deletions: 1, uncounted: 1 });
 });
 
 describe("getInitiallyOpenPaths", () => {

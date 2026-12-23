@@ -1,16 +1,31 @@
 ---
 title: Live Streaming, Diffs & Snapshot Files
-description: Stream real-time agent transcripts over SSE, review a run's changes file by file, and track token spend.
+description: Follow a run in its chat, stream events over SSE, review changes file by file, and track token spend.
 ---
 
 Every Cloud Agent Run streams normalized events in real time and persists a `WorkspaceSnapshotBundle` v2 containing tracked git diffs and untracked files.
+
+## The Chat Page
+
+Each request opens as one chat at `/chat?id=<id>`, where the ID is a run or a Blueprint task. A Blueprint's stages read as one conversation, so you don't open each stage separately. The ID of any run in a Blueprint opens the whole Blueprint.
+
+- **Conversation** — Your messages, the agent's replies and what it did, updated live. Similar steps are grouped into one line, such as "Read 6 files". Select it to see each step's input and output. When the agent finishes, its steps fold into a "Worked for" line.
+- **Message box** — Reply, stop the agent, or [answer an approval](/docs/concepts/blueprints-and-gates#answering-an-approval). See [Follow-Ups & Cancellation](/docs/cloud-runs/followups-and-cancellation).
+- **Changes** — [Every file the run changed](#changes-by-file). The button shows the lines added and removed.
+- **Details** (the info button) — Run ID, status, tokens, cost, agent, branch, scores, sub-agents, messages between agents and raw events. For a Blueprint, choose a stage at the top. You can also [score a run](/docs/foundry-config/scorers-and-benchmarks) or interrupt a turn here.
+
+The sidebar lists the same runs as the [home page](/docs/cloud-runs/launching-runs#your-runs). On a phone, use the back arrow to return to the list. Changes and Details fill the screen.
+
+The page follows new output while you're at the bottom. If you scroll up it stays put, and an arrow takes you back to the latest message.
+
+If the server can't be reached, the page keeps what it has, says it may be out of date, and catches up when the server is back.
 
 ## Live SSE Transcripts
 
 The Control Plane exposes two Server-Sent Events endpoints:
 
 - **`GET /api/v1/runs/:id/stream`** — Per-run stream that replays persisted events (honoring `?afterSeq=` or the `Last-Event-ID` header so reconnecting clients never miss tokens or tool calls) and pushes live `event`, `run_updated`, and `message_updated` frames.
-- **`GET /api/events/stream`** — Global Control Plane event stream (optional `?taskId=` and `?runId=` filters) powering live status badges across the home page, `/runs`, and `/settings/admin/blueprint`.
+- **`GET /api/events/stream`** — Global Control Plane event stream (optional `?taskId=` and `?runId=` filters) powering live status badges across the home page, `/chat`, and `/settings/admin/blueprint`.
 
 When Control Plane authentication is enabled, browser `EventSource` clients can authenticate via the signed `sf_session` cookie or `?token=<api-key>` on SSE stream routes.
 
@@ -21,11 +36,9 @@ specfoundry agent logs <run-id> examples/sample-factory
 specfoundry agent logs <run-id> --server https://foundry.example.com --json
 ```
 
-In the Web UI (`/runs`), the **Conversation** sub-tab supports filtering between `All`, `Messages + Tools`, and `Tools only`, with collapsible tool inputs and outputs.
-
 ## Changes by File
 
-The **Diff** sub-tab in `/runs` lists everything the run changed, one section per file, with line counts for each file and for the run. New files show their contents beside the edits to existing files.
+**Changes** in the chat lists everything the run changed, one section per file, with line counts for each file and for the run. New files show their contents beside the edits to existing files.
 
 | File | What you see |
 | --- | --- |
@@ -37,7 +50,7 @@ The **Diff** sub-tab in `/runs` lists everything the run changed, one section pe
 
 Short files start open and long ones start closed. Use the buttons at the top to expand or collapse every file, or to copy the patch. The copied patch leaves out new files that haven't been committed.
 
-The list updates each time the agent finishes a turn.
+The list updates each time the agent finishes a turn. For a Blueprint, it shows the latest stage that changed files, which includes the work of the stages before it.
 
 ### What a run is compared with
 
@@ -69,11 +82,11 @@ curl http://localhost:4310/api/v1/runs/<run-id>/diff
 }
 ```
 
-The `insertions` and `deletions` in `stats` don't include lines in `untrackedFiles`, so they can be lower than the totals in the Diff sub-tab.
+The `insertions` and `deletions` in `stats` don't include lines in `untrackedFiles`, so they can be lower than the totals in the chat.
 
 ## Snapshot Files
 
-`GET /api/v1/runs/:id/files` returns the files in the run's latest `WorkspaceSnapshotBundle` v2 without starting a sandbox. The Diff sub-tab uses it for the contents of new files.
+`GET /api/v1/runs/:id/files` returns the files in the run's latest `WorkspaceSnapshotBundle` v2 without starting a sandbox. The chat uses it for the contents of new files.
 
 ```bash
 curl http://localhost:4310/api/v1/runs/<run-id>/files
@@ -107,4 +120,4 @@ curl http://localhost:4310/api/v1/runs/<run-id>/files
 
 ## Token & Cost Telemetry
 
-Harnesses emit `usage` events (`inputTokens`, `outputTokens`, `cachedInputTokens`, `costUsd`) that accumulate onto `run.usage` in real time. The `/runs` detail view shows live token counts, USD spend, and elapsed duration, and rolls every run into [Spend Analytics](/docs/foundry-config/studio-and-analytics).
+Harnesses emit `usage` events (`inputTokens`, `outputTokens`, `cachedInputTokens`, `costUsd`) that accumulate onto `run.usage` in real time. **Details** in the chat shows token counts, USD spend, and elapsed time, and every run counts towards [Spend Analytics](/docs/foundry-config/studio-and-analytics).

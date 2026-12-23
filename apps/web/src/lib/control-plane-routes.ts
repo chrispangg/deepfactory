@@ -10,8 +10,17 @@ export const ADMIN_ROUTES = {
   analytics: "/settings/admin/analytics",
 } as const;
 
-export function runRoute(runId: string): string {
-  return `/runs?${new URLSearchParams({ run: runId }).toString()}`;
+export const CHAT_PATH = "/chat";
+
+/** The chat for a task or a run. A run that belongs to a task opens the whole task. */
+export function chatRoute(id: string): string {
+  return `${CHAT_PATH}?${new URLSearchParams({ id }).toString()}`;
+}
+
+export function blueprintRoute(taskId: string, stageName?: string): string {
+  const params = new URLSearchParams({ task: taskId });
+  if (stageName) params.set("stage", stageName);
+  return `${ADMIN_ROUTES.blueprint}?${params.toString()}`;
 }
 
 const LEGACY_PATHS: Record<string, string> = {
@@ -42,6 +51,8 @@ const LEGACY_TABS: Record<string, string> = {
 export function resolveLegacyRoute(pathname: string, search: string): string | null {
   const path = pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
   const params = new URLSearchParams(search);
+  const runId = params.get("run") || params.get("runId");
+  const taskId = params.get("task") || params.get("taskId");
 
   let target = Object.hasOwn(LEGACY_PATHS, path) ? LEGACY_PATHS[path] : undefined;
   if (!target && (path === "/" || path === "/runs")) {
@@ -51,13 +62,13 @@ export function resolveLegacyRoute(pathname: string, search: string): string | n
       params.delete("tab");
     }
   }
-  // The run list and board used to live at /runs, and / used to accept run links.
-  if (!target) {
-    const hasRun = Boolean(params.get("run") || params.get("runId"));
-    if (path === "/runs" && !hasRun) target = HOME_ROUTE;
-    if (path === HOME_ROUTE && hasRun) target = "/runs";
-    if (target) params.delete("view");
+  // The run list, board and run page used to live at /runs, and / used to accept run links.
+  if (!target && (path === "/runs" || (path === HOME_ROUTE && runId))) {
+    if (runId) return chatRoute(runId);
+    target = HOME_ROUTE;
+    params.delete("view");
   }
+  if (target === ADMIN_ROUTES.blueprint && taskId) return chatRoute(taskId);
   if (!target) return null;
 
   const query = params.toString();

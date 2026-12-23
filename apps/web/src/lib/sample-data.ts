@@ -736,6 +736,16 @@ const RUN_MESSAGES_BY_ID: Record<string, RunMessageRecord[]> = {
       createdAt: "2026-12-22T21:12:08.000Z",
       startedAt: "2026-12-22T21:12:09.000Z",
     },
+    {
+      id: "msg_01j9c2_2",
+      runId: "run_01j9cloud_002",
+      seq: 2,
+      role: "user",
+      author: "maya.chen",
+      content: "Record the port too, not only the host.",
+      status: "queued",
+      createdAt: "2026-12-22T21:20:00.000Z",
+    },
   ],
   run_01j9spec_002: [
     {
@@ -859,338 +869,422 @@ const MAILBOX_BY_RUN_ID: Record<string, RunMailboxMessage[]> = {
   ],
 };
 
+type SampleEvent = EventRecord["event"];
+
+/** Numbers a run's events, given as [time, event] pairs. */
+function sampleEvents(
+  run: Pick<EventRecord, "runId" | "taskId" | "stageName">,
+  entries: Array<[ts: string, ...events: SampleEvent[]]>,
+): EventRecord[] {
+  return entries
+    .flatMap(([ts, ...events]) => events.map((event) => ({ ts, event })))
+    .map(({ ts, event }, i) => ({ seq: i + 1, ...run, event, ts }));
+}
+
+/** A tool call and its result. */
+function sampleTool(
+  callId: string,
+  name: string,
+  input: Record<string, unknown>,
+  output: string,
+): SampleEvent[] {
+  return [
+    { kind: "tool_use", callId, name, input },
+    { kind: "tool_result", callId, output },
+  ];
+}
+
+const say = (text: string): SampleEvent => ({ kind: "assistant_text", text });
+
 const RUN_EVENTS_BY_ID: Record<string, EventRecord[]> = {
-  run_01j9cloud_000: [
-    {
-      seq: 1,
-      runId: "run_01j9cloud_000",
-      event: {
+  run_01j9cloud_000: sampleEvents({ runId: "run_01j9cloud_000" }, [
+    [
+      "2026-12-21T22:40:07.000Z",
+      {
         kind: "user_message",
         author: "maya.chen",
         content: "Bump the storefront base image to Node 22 and check the build still passes.",
       },
-      ts: "2026-12-21T22:40:07.000Z",
-    },
-    {
-      seq: 2,
-      runId: "run_01j9cloud_000",
-      event: {
-        kind: "assistant_text",
-        text: "The base image is now `node:22-bookworm-slim`. The build passes, and I opened PR #191.",
-      },
-      ts: "2026-12-21T22:47:25.000Z",
-    },
-  ],
-  run_01j9cloud_002: [
-    {
-      seq: 1,
-      taskId: "task_01j9run_egress",
-      runId: "run_01j9cloud_002",
-      stageName: "implement",
-      event: {
-        kind: "session_init",
-        harnessType: "claude-code",
-        sessionId: "sess_cc_8f21a9",
-        model: "claude-sonnet-4-6",
-      },
-      ts: "2026-12-22T21:12:09.000Z",
-    },
-    {
-      seq: 2,
-      taskId: "task_01j9run_egress",
-      runId: "run_01j9cloud_002",
-      stageName: "implement",
-      event: {
-        kind: "user_message",
-        author: "blueprint:implement",
-        content:
-          "Implement structured `egress_blocked` audit telemetry in `EgressProxy` for Docker sandboxes and add regression tests covering IPv6 loopback and CONNECT tunnels.",
-      },
-      ts: "2026-12-22T21:12:10.000Z",
-    },
-    {
-      seq: 3,
-      taskId: "task_01j9run_egress",
-      runId: "run_01j9cloud_002",
-      stageName: "implement",
-      event: {
-        kind: "tool_use",
-        callId: "call_01",
-        name: "Read",
-        input: { path: "src/sandbox/egress-proxy.ts" },
-      },
-      ts: "2026-12-22T21:12:14.000Z",
-    },
-    {
-      seq: 4,
-      taskId: "task_01j9run_egress",
-      runId: "run_01j9cloud_002",
-      stageName: "implement",
-      event: {
-        kind: "tool_result",
-        callId: "call_01",
-        output: "Read 246 lines from src/sandbox/egress-proxy.ts (allowlist matcher at line 94).",
-      },
-      ts: "2026-12-22T21:12:15.000Z",
-    },
-    {
-      seq: 5,
-      taskId: "task_01j9run_egress",
-      runId: "run_01j9cloud_002",
-      stageName: "implement",
-      event: {
-        kind: "assistant_text",
-        text: "I added a redacted `egress_blocked` event emitter that strips query strings and auth headers before recording blocked domains. Spawning a child run via the multi-agent MCP bridge to build the IPv6 & CONNECT regression test matrix in parallel.",
-      },
-      ts: "2026-12-22T21:13:58.000Z",
-    },
-    {
-      seq: 6,
-      taskId: "task_01j9run_egress",
-      runId: "run_01j9cloud_002",
-      stageName: "implement",
-      event: {
-        kind: "tool_use",
-        callId: "call_02",
-        name: "spawn_child_run",
-        input: {
-          worker: "implementer",
-          harness: "codex",
-          title: "Write EgressProxy CONNECT denial & IPv6 regression tests",
+    ],
+    [
+      "2026-12-21T22:40:20.000Z",
+      ...sampleTool("c0_1", "Read", { path: "Dockerfile" }, "FROM node:20-bookworm-slim AS base"),
+      ...sampleTool("c0_2", "Edit", { path: "Dockerfile" }, "Changed 1 line."),
+    ],
+    [
+      "2026-12-21T22:41:05.000Z",
+      ...sampleTool("c0_3", "Bash", { command: "docker build ." }, "Built in 5m 48s."),
+    ],
+    [
+      "2026-12-21T22:47:25.000Z",
+      say("The base image is now `node:22-bookworm-slim`. The build passes, and I opened PR #191."),
+    ],
+  ]),
+  run_01j9egress_triage: sampleEvents(
+    { runId: "run_01j9egress_triage", taskId: "task_01j9run_egress", stageName: "triage" },
+    [
+      [
+        "2026-12-22T20:01:10.000Z",
+        ...sampleTool(
+          "et_1",
+          "Grep",
+          { pattern: "EgressProxy" },
+          "src/sandbox/egress-proxy.ts\nsrc/sandbox/docker-provider.ts\nsrc/telemetry/audit-events.ts",
+        ),
+        ...sampleTool("et_2", "Read", { path: "src/telemetry/audit-events.ts" }, "88 lines"),
+      ],
+      [
+        "2026-12-22T20:03:50.000Z",
+        say(
+          "Blocked requests are dropped without a record today. This adds a new audit event, so I'm writing a short spec first.",
+        ),
+      ],
+    ],
+  ),
+  run_01j9egress_spec: sampleEvents(
+    { runId: "run_01j9egress_spec", taskId: "task_01j9run_egress", stageName: "spec" },
+    [
+      [
+        "2026-12-22T20:04:40.000Z",
+        ...sampleTool("es_1", "Read", { path: "src/sandbox/egress-proxy.ts" }, "246 lines"),
+        ...sampleTool("es_2", "Read", { path: "docs/telemetry.md" }, "61 lines"),
+        ...sampleTool("es_3", "Write", { path: "docs/specs/egress-audit.md" }, "Wrote 74 lines."),
+      ],
+      [
+        "2026-12-22T20:04:58.000Z",
+        say(
+          "Each blocked request would add an `egress_blocked` event with the host, port and matching rule. Query strings and auth headers are never stored.",
+        ),
+      ],
+      [
+        "2026-12-22T20:05:00.000Z",
+        {
+          kind: "gate_opened",
+          gateName: "schema_signoff",
+          prompt: GATE_ANSWERED_EGRESS.prompt,
         },
-      },
-      ts: "2026-12-22T21:14:03.000Z",
-    },
-    {
-      seq: 7,
-      taskId: "task_01j9run_egress",
-      runId: "run_01j9cloud_002",
-      stageName: "implement",
-      event: {
-        kind: "tool_result",
-        callId: "call_02",
-        output: "Spawned child run run_01j9child_003 (codex / linux-arm64). Mailbox active.",
-      },
-      ts: "2026-12-22T21:14:05.000Z",
-    },
-    {
-      seq: 8,
-      taskId: "task_01j9run_egress",
-      runId: "run_01j9cloud_002",
-      stageName: "implement",
-      event: {
-        kind: "tool_use",
-        callId: "call_03",
-        name: "Bash",
-        input: { command: "bun test packages/adapter-sandbox-docker" },
-      },
-      ts: "2026-12-22T21:19:15.000Z",
-    },
-    {
-      seq: 9,
-      taskId: "task_01j9run_egress",
-      runId: "run_01j9cloud_002",
-      stageName: "implement",
-      event: {
-        kind: "tool_result",
-        callId: "call_03",
-        output: "27 pass, 0 fail [382ms]\nAll EgressProxy allowlist and telemetry assertions green.",
-      },
-      ts: "2026-12-22T21:19:18.000Z",
-    },
-    {
-      seq: 10,
-      taskId: "task_01j9run_egress",
-      runId: "run_01j9cloud_002",
-      stageName: "implement",
-      event: {
-        kind: "usage",
-        usage: { inputTokens: 48200, outputTokens: 6940, costUsd: 0.248 },
-      },
-      ts: "2026-12-22T21:19:19.000Z",
-    },
-  ],
-  run_01j9spec_002: [
-    {
-      seq: 1,
-      taskId: "task_01j9spec_checkout",
-      runId: "run_01j9spec_002",
-      stageName: "spec",
-      event: {
-        kind: "session_init",
-        harnessType: "claude-code",
-        sessionId: "sess_cc_3c90e1",
-        model: "claude-sonnet-4-6",
-      },
-      ts: "2026-12-22T21:35:06.000Z",
-    },
-    {
-      seq: 2,
-      taskId: "task_01j9spec_checkout",
-      runId: "run_01j9spec_002",
-      stageName: "spec",
-      event: {
-        kind: "assistant_text",
-        text: "Drafted `docs/specs/0014-idempotency-ledger.md` and `migrations/0014_idempotency_ledger.sql` with zero-downtime concurrent indexing and deterministic rollback SQL. Because this modifies the production Postgres schema, pausing on the `schema_signoff` human gate.",
-      },
-      ts: "2026-12-22T21:41:50.000Z",
-    },
-    {
-      seq: 3,
-      taskId: "task_01j9spec_checkout",
-      runId: "run_01j9spec_002",
-      stageName: "spec",
-      event: {
-        kind: "gate_opened",
-        gateName: "schema_signoff",
-        prompt: GATE_OPEN_SCHEMA.prompt,
-      },
-      ts: "2026-12-22T21:42:00.000Z",
-    },
-  ],
-  run_01j9child_003: [
-    {
-      seq: 1,
-      runId: "run_01j9child_003",
-      event: {
+      ],
+      [
+        "2026-12-22T20:11:00.000Z",
+        {
+          kind: "gate_answered",
+          gateId: GATE_ANSWERED_EGRESS.id,
+          gateName: "schema_signoff",
+          answer: "approved",
+          note: GATE_ANSWERED_EGRESS.responseNote,
+          answeredBy: GATE_ANSWERED_EGRESS.answeredBy,
+        },
+      ],
+    ],
+  ),
+  run_01j9cloud_002: sampleEvents(
+    { runId: "run_01j9cloud_002", taskId: "task_01j9run_egress", stageName: "implement" },
+    [
+      [
+        "2026-12-22T21:12:09.000Z",
+        {
+          kind: "session_init",
+          harnessType: "claude-code",
+          sessionId: "sess_cc_8f21a9",
+          model: "claude-sonnet-4-6",
+        },
+      ],
+      [
+        "2026-12-22T21:12:14.000Z",
+        ...sampleTool(
+          "call_01",
+          "Read",
+          { path: "src/sandbox/egress-proxy.ts" },
+          "Read 246 lines from src/sandbox/egress-proxy.ts (allowlist matcher at line 94).",
+        ),
+        ...sampleTool("call_02", "Read", { path: "src/telemetry/audit-events.ts" }, "88 lines"),
+        ...sampleTool("call_03", "Grep", { pattern: "isAllowed\\(" }, "3 matches in 2 files"),
+      ],
+      [
+        "2026-12-22T21:12:50.000Z",
+        say(
+          "The proxy rejects a request in two places: plain HTTP and `CONNECT` tunnels. I'll record both from one helper so they can't drift apart.",
+        ),
+      ],
+      [
+        "2026-12-22T21:13:30.000Z",
+        ...sampleTool("call_04", "Edit", { path: "src/sandbox/egress-proxy.ts" }, "Edited 2 places."),
+        ...sampleTool("call_05", "Edit", { path: "src/telemetry/audit-events.ts" }, "Edited 1 place."),
+        ...sampleTool("call_06", "Edit", { path: "docs/telemetry.md" }, "Edited 1 place."),
+      ],
+      [
+        "2026-12-22T21:13:58.000Z",
+        say(
+          "Blocked requests now add an `egress_blocked` event, with query strings and auth headers removed. A sub-agent is writing the IPv6 and `CONNECT` tests.",
+        ),
+      ],
+      [
+        "2026-12-22T21:14:03.000Z",
+        ...sampleTool(
+          "call_07",
+          "spawn_child_run",
+          {
+            worker: "implementer",
+            harness: "codex",
+            title: "Write EgressProxy CONNECT denial & IPv6 regression tests",
+          },
+          "Spawned child run run_01j9child_003 (codex / linux-arm64). Mailbox active.",
+        ),
+      ],
+      [
+        "2026-12-22T21:19:15.000Z",
+        { kind: "usage", usage: { inputTokens: 48200, outputTokens: 6940, costUsd: 0.248 } },
+        {
+          kind: "tool_use",
+          callId: "call_08",
+          name: "Bash",
+          input: { command: "bun test packages/adapter-sandbox-docker" },
+        },
+      ],
+    ],
+  ),
+  run_01j9spec_001: sampleEvents(
+    { runId: "run_01j9spec_001", taskId: "task_01j9spec_checkout", stageName: "triage" },
+    [
+      [
+        "2026-12-22T21:31:00.000Z",
+        ...sampleTool("st_1", "Read", { path: "src/checkout/payments.ts" }, "312 lines"),
+        ...sampleTool("st_2", "Read", { path: "src/webhooks/stripe.ts" }, "190 lines"),
+        ...sampleTool("st_3", "Grep", { pattern: "deliveryId" }, "7 matches in 4 files"),
+      ],
+      [
+        "2026-12-22T21:34:35.000Z",
+        say(
+          "Retried checkouts can charge twice today. The fix needs two new tables, so I'm planning the migration first.",
+        ),
+      ],
+      [
+        "2026-12-22T21:34:45.000Z",
+        {
+          kind: "stage_transition",
+          fromStage: "triage",
+          toStage: "spec",
+          reason: "Requires PostgreSQL schema migration for idempotency ledger.",
+        },
+      ],
+    ],
+  ),
+  run_01j9spec_002: sampleEvents(
+    { runId: "run_01j9spec_002", taskId: "task_01j9spec_checkout", stageName: "spec" },
+    [
+      [
+        "2026-12-22T21:35:06.000Z",
+        {
+          kind: "session_init",
+          harnessType: "claude-code",
+          sessionId: "sess_cc_3c90e1",
+          model: "claude-sonnet-4-6",
+        },
+      ],
+      [
+        "2026-12-22T21:36:10.000Z",
+        ...sampleTool("sp_1", "Read", { path: "migrations/0013_refunds.sql" }, "42 lines"),
+        ...sampleTool("sp_2", "Read", { path: "src/db/schema.ts" }, "504 lines"),
+        ...sampleTool(
+          "sp_3",
+          "Write",
+          { path: "migrations/0014_idempotency_ledger.sql" },
+          "Wrote 31 lines.",
+        ),
+        ...sampleTool(
+          "sp_4",
+          "Write",
+          { path: "docs/specs/0014-idempotency-ledger.md" },
+          "Wrote 58 lines.",
+        ),
+      ],
+      [
+        "2026-12-22T21:41:50.000Z",
+        say(
+          [
+            "The migration and spec are ready to review. It adds two tables:",
+            "",
+            "- `idempotency_keys` returns the first result when a checkout is retried",
+            "- `webhook_retry_ledger` records each delivery once, by provider and delivery ID",
+            "",
+            "Indexes build without locking writes, and there's a rollback script.",
+          ].join("\n"),
+        ),
+      ],
+      [
+        "2026-12-22T21:42:00.000Z",
+        { kind: "gate_opened", gateName: "schema_signoff", prompt: GATE_OPEN_SCHEMA.prompt },
+      ],
+    ],
+  ),
+  run_01j9child_003: sampleEvents({ runId: "run_01j9child_003" }, [
+    [
+      "2026-12-22T21:14:05.000Z",
+      {
         kind: "session_init",
         harnessType: "codex",
         sessionId: "sess_cdx_7b119d",
         model: "gpt-5-codex",
       },
-      ts: "2026-12-22T21:14:05.000Z",
-    },
-    {
-      seq: 2,
-      runId: "run_01j9child_003",
-      event: {
-        kind: "assistant_text",
-        text: "Added 9 focused regression cases covering IPv6 `[::1]`, HTTP CONNECT tunneling denials, and query-string stripping on `egress_blocked` audit records.",
-      },
-      ts: "2026-12-22T21:18:35.000Z",
-    },
-    {
-      seq: 3,
-      runId: "run_01j9child_003",
-      event: {
+    ],
+    [
+      "2026-12-22T21:15:00.000Z",
+      ...sampleTool(
+        "ch_1",
+        "Write",
+        { path: "test/egress-telemetry.test.ts" },
+        "Wrote 9 test cases.",
+      ),
+      ...sampleTool("ch_2", "Bash", { command: "bun test egress-telemetry" }, "9 pass, 0 fail"),
+    ],
+    [
+      "2026-12-22T21:18:35.000Z",
+      say(
+        "Added 9 tests for IPv6 `[::1]`, blocked `CONNECT` tunnels and query strings being removed from `egress_blocked` events.",
+      ),
+    ],
+    [
+      "2026-12-22T21:18:45.000Z",
+      {
         kind: "run_completed",
         status: "succeeded",
         summary: "9/9 EgressProxy regression tests passed in 142ms.",
       },
-      ts: "2026-12-22T21:18:45.000Z",
-    },
-  ],
-  run_01j9cloud_001: [
-    {
-      seq: 1,
-      taskId: "task_01j9done_oauth",
-      runId: "run_01j9cloud_001",
-      stageName: "implement",
-      event: {
-        kind: "session_init",
-        harnessType: "codex",
-        sessionId: "sess_cdx_5a40f2",
-        model: "gpt-5-codex",
-      },
-      ts: "2026-12-22T17:20:06.000Z",
-    },
-    {
-      seq: 2,
-      taskId: "task_01j9done_oauth",
-      runId: "run_01j9cloud_001",
-      stageName: "implement",
-      event: {
-        kind: "user_message",
-        author: "maya.chen",
-        content:
-          "Migrate the storefront OAuth callback from unsigned session storage to PKCE with AES-256-GCM encrypted HttpOnly cookie state and open a PR.",
-      },
-      ts: "2026-12-22T17:20:07.000Z",
-    },
-    {
-      seq: 3,
-      taskId: "task_01j9done_oauth",
-      runId: "run_01j9cloud_001",
-      stageName: "implement",
-      event: {
-        kind: "tool_use",
-        callId: "call_pkce_1",
-        name: "Bash",
-        input: { command: "bun test tests/auth/oauth-pkce.test.ts" },
-      },
-      ts: "2026-12-22T18:01:40.000Z",
-    },
-    {
-      seq: 4,
-      taskId: "task_01j9done_oauth",
-      runId: "run_01j9cloud_001",
-      stageName: "implement",
-      event: {
-        kind: "tool_result",
-        callId: "call_pkce_1",
-        output: "48 pass, 0 fail [612ms]\nPR #194 opened on acme-eng/storefront.",
-      },
-      ts: "2026-12-22T18:01:43.000Z",
-    },
-    {
-      seq: 5,
-      taskId: "task_01j9done_oauth",
-      runId: "run_01j9cloud_001",
-      stageName: "implement",
-      event: {
-        kind: "run_completed",
-        status: "succeeded",
-        summary: "Merged PKCE cookie state refactor and opened PR #194.",
-      },
-      ts: "2026-12-22T18:03:20.000Z",
-    },
-  ],
-  run_01j9cloud_005: [
-    {
-      seq: 1,
-      runId: "run_01j9cloud_005",
-      event: {
-        kind: "run_status",
-        status: "queued",
-        reason: "Waiting for linux-arm64 runner slot",
-      },
-      ts: "2026-12-22T21:52:00.000Z",
-    },
-  ],
-  run_01j9cloud_004: [
-    {
-      seq: 1,
-      runId: "run_01j9cloud_004",
-      event: {
+    ],
+  ]),
+  run_01j9oauth_spec: sampleEvents(
+    { runId: "run_01j9oauth_spec", taskId: "task_01j9done_oauth", stageName: "spec" },
+    [
+      [
+        "2026-12-22T17:02:00.000Z",
+        ...sampleTool("os_1", "Read", { path: "src/auth/callback.ts" }, "164 lines"),
+        ...sampleTool("os_2", "Read", { path: "src/auth/session.ts" }, "97 lines"),
+        ...sampleTool("os_3", "Write", { path: "docs/specs/oauth-pkce.md" }, "Wrote 49 lines."),
+      ],
+      [
+        "2026-12-22T17:09:50.000Z",
+        say(
+          "The callback trusts an unsigned `state` value today. I'd move it to an encrypted cookie that expires after 10 minutes. People who are already signed in stay signed in.",
+        ),
+      ],
+      [
+        "2026-12-22T17:10:00.000Z",
+        { kind: "gate_opened", gateName: "schema_signoff", prompt: GATE_ANSWERED_OAUTH.prompt },
+      ],
+      [
+        "2026-12-22T17:18:00.000Z",
+        {
+          kind: "gate_answered",
+          gateId: GATE_ANSWERED_OAUTH.id,
+          gateName: "schema_signoff",
+          answer: "approved",
+          note: GATE_ANSWERED_OAUTH.responseNote,
+          answeredBy: GATE_ANSWERED_OAUTH.answeredBy,
+        },
+      ],
+    ],
+  ),
+  run_01j9cloud_001: sampleEvents(
+    { runId: "run_01j9cloud_001", taskId: "task_01j9done_oauth", stageName: "implement" },
+    [
+      [
+        "2026-12-22T17:20:06.000Z",
+        {
+          kind: "session_init",
+          harnessType: "codex",
+          sessionId: "sess_cdx_5a40f2",
+          model: "gpt-5-codex",
+        },
+      ],
+      [
+        "2026-12-22T17:24:00.000Z",
+        ...sampleTool("call_pkce_1", "Edit", { path: "src/auth/callback.ts" }, "Edited 4 places."),
+        ...sampleTool("call_pkce_2", "Edit", { path: "src/auth/session.ts" }, "Edited 2 places."),
+        ...sampleTool("call_pkce_3", "Write", { path: "src/auth/pkce.ts" }, "Wrote 63 lines."),
+      ],
+      [
+        "2026-12-22T18:01:40.000Z",
+        ...sampleTool(
+          "call_pkce_4",
+          "Bash",
+          { command: "bun test tests/auth/oauth-pkce.test.ts" },
+          "48 pass, 0 fail [612ms]",
+        ),
+      ],
+      [
+        "2026-12-22T18:03:20.000Z",
+        {
+          kind: "run_completed",
+          status: "succeeded",
+          summary: "Moved the OAuth state into an encrypted cookie and opened PR #194.",
+        },
+      ],
+    ],
+  ),
+  run_01j9oauth_handoff: sampleEvents(
+    { runId: "run_01j9oauth_handoff", taskId: "task_01j9done_oauth", stageName: "handoff" },
+    [
+      [
+        "2026-12-22T18:05:45.000Z",
+        say(
+          [
+            "Sign-in now uses PKCE, and the callback state lives in an encrypted cookie instead of the session.",
+            "",
+            "- A tampered or expired cookie sends people back to sign in",
+            "- Existing sessions keep working",
+            "- All 48 auth tests pass",
+          ].join("\n"),
+        ),
+      ],
+    ],
+  ),
+  run_01j9cloud_005: sampleEvents({ runId: "run_01j9cloud_005" }, [
+    [
+      "2026-12-22T21:52:00.000Z",
+      { kind: "run_status", status: "queued", reason: "Waiting for linux-arm64 runner slot" },
+    ],
+  ]),
+  run_01j9cloud_004: sampleEvents({ runId: "run_01j9cloud_004" }, [
+    [
+      "2026-12-22T16:15:10.000Z",
+      {
         kind: "session_init",
         harnessType: "opencode",
         sessionId: "sess_oc_9102d8",
         model: "claude-sonnet-4-6",
       },
-      ts: "2026-12-22T16:15:10.000Z",
-    },
-    {
-      seq: 2,
-      runId: "run_01j9cloud_004",
-      event: {
+    ],
+    [
+      "2026-12-22T16:16:30.000Z",
+      ...sampleTool("c4_1", "Read", { path: "src/webhooks/stripe.ts" }, "190 lines"),
+      ...sampleTool("c4_2", "Edit", { path: "src/webhooks/stripe.ts" }, "Edited 1 place."),
+      ...sampleTool("c4_3", "Edit", { path: "tests/webhooks/stripe.test.ts" }, "Edited 1 place."),
+      ...sampleTool("c4_4", "Bash", { command: "bun test tests/webhooks" }, "11 pass, 1 fail"),
+    ],
+    [
+      "2026-12-22T16:38:30.000Z",
+      say(
+        "Duplicate deliveries still get a 409. The unique index rejects the second insert before my new check runs.",
+      ),
+    ],
+    [
+      "2026-12-22T16:38:38.000Z",
+      {
         kind: "error",
         code: "TEST_SUITE_FAILED",
         message:
           "Expected replay status 200 on duplicate webhook delivery ID, received 409 in tests/webhooks/stripe.test.ts:84.",
       },
-      ts: "2026-12-22T16:38:38.000Z",
-    },
-    {
-      seq: 3,
-      runId: "run_01j9cloud_004",
-      event: {
+    ],
+    [
+      "2026-12-22T16:38:40.000Z",
+      {
         kind: "run_completed",
         status: "failed",
         summary: "1 failing integration assertion in stripe.test.ts.",
       },
-      ts: "2026-12-22T16:38:40.000Z",
-    },
-  ],
+    ],
+  ]),
 };
 
 const RUN_DIFFS_BY_ID: Record<string, RunDiffResponse> = {
@@ -1652,7 +1746,8 @@ export const SAMPLE_TASKS: TaskListItem[] = [
       id: "task_01j9spec_checkout",
       snapshotId: "snap_factory_020_a",
       triggerSource: "github-webhook",
-      prompt: "Add idempotency keys and webhook retry ledger to checkout payments API",
+      prompt:
+        "Add idempotency keys and webhook retry ledger to checkout payments API\n\nRetried checkouts shouldn't charge twice, and a webhook sent again should be ignored.",
       status: "waiting_on_gate",
       scopeStack: [{ scopePath: [], currentStage: "spec", scopeWorker: "task-worker" }],
       createdAt: "2026-12-22T21:30:00.000Z",
@@ -1670,7 +1765,8 @@ export const SAMPLE_TASKS: TaskListItem[] = [
       id: "task_01j9run_egress",
       snapshotId: "snap_factory_020_a",
       triggerSource: "web",
-      prompt: "Enforce EgressProxy domain allowlist telemetry for Docker sandboxes",
+      prompt:
+        "Enforce EgressProxy domain allowlist telemetry for Docker sandboxes\n\nRecord every blocked request so we can see what agents try to reach. Don't log query strings or auth headers.",
       status: "running",
       scopeStack: [{ scopePath: [], currentStage: "implement", scopeWorker: "implementer" }],
       createdAt: "2026-12-22T20:00:00.000Z",
@@ -1685,7 +1781,8 @@ export const SAMPLE_TASKS: TaskListItem[] = [
       id: "task_01j9done_oauth",
       snapshotId: "snap_factory_020_a",
       triggerSource: "web",
-      prompt: "Migrate storefront OAuth callback to PKCE with encrypted cookie state",
+      prompt:
+        "Migrate storefront OAuth callback to PKCE with encrypted cookie state\n\nKeep people signed in, and open a PR when the auth tests pass.",
       status: "completed",
       scopeStack: [],
       createdAt: "2026-12-22T16:55:00.000Z",
@@ -1719,32 +1816,7 @@ const TASK_DETAILS_BY_ID: Record<string, TaskDetailResponse> = {
       SAMPLE_CLOUD_RUNS.find((r) => r.id === "run_01j9spec_002")!,
     ],
     gates: [GATE_OPEN_SCHEMA],
-    events: [
-      {
-        seq: 1,
-        taskId: "task_01j9spec_checkout",
-        runId: "run_01j9spec_001",
-        stageName: "triage",
-        event: {
-          kind: "assistant_text",
-          text: "Classified as schema-modifying change in `acme-eng/payments-api`. Routing to `spec` stage with `schema_signoff` gate.",
-        },
-        ts: "2026-12-22T21:34:35.000Z",
-      },
-      {
-        seq: 2,
-        taskId: "task_01j9spec_checkout",
-        stageName: "triage",
-        event: {
-          kind: "stage_transition",
-          fromStage: "triage",
-          toStage: "spec",
-          reason: "Requires PostgreSQL schema migration for idempotency ledger.",
-        },
-        ts: "2026-12-22T21:34:45.000Z",
-      },
-      ...RUN_EVENTS_BY_ID.run_01j9spec_002!,
-    ],
+    events: [...RUN_EVENTS_BY_ID.run_01j9spec_001!, ...RUN_EVENTS_BY_ID.run_01j9spec_002!],
     scores: SAMPLE_TASKS[0]!.scores,
   },
   task_01j9run_egress: {
@@ -1777,22 +1849,7 @@ const TASK_DETAILS_BY_ID: Record<string, TaskDetailResponse> = {
       SAMPLE_CLOUD_RUNS.find((r) => r.id === "run_01j9cloud_002")!,
     ],
     gates: [GATE_ANSWERED_EGRESS],
-    events: [
-      {
-        seq: 1,
-        taskId: "task_01j9run_egress",
-        runId: "run_01j9egress_spec",
-        stageName: "spec",
-        event: {
-          kind: "gate_answered",
-          gateName: "schema_signoff",
-          answer: "approved",
-          note: GATE_ANSWERED_EGRESS.responseNote,
-        },
-        ts: "2026-12-22T20:11:00.000Z",
-      },
-      ...RUN_EVENTS_BY_ID.run_01j9cloud_002!,
-    ],
+    events: [...RUN_EVENTS_BY_ID.run_01j9egress_triage!, ...RUN_EVENTS_BY_ID.run_01j9egress_spec!, ...RUN_EVENTS_BY_ID.run_01j9cloud_002!],
     scores: [],
   },
   task_01j9done_oauth: {
@@ -1837,20 +1894,7 @@ const TASK_DETAILS_BY_ID: Record<string, TaskDetailResponse> = {
       },
     ],
     gates: [GATE_ANSWERED_OAUTH],
-    events: [
-      ...RUN_EVENTS_BY_ID.run_01j9cloud_001!,
-      {
-        seq: 6,
-        taskId: "task_01j9done_oauth",
-        runId: "run_01j9oauth_handoff",
-        stageName: "handoff",
-        event: {
-          kind: "assistant_text",
-          text: "Completed OAuth PKCE migration. PR #194 is ready for review with 48/48 passing auth tests and both LLM scorers passing (0.94 / 0.96).",
-        },
-        ts: "2026-12-22T18:05:45.000Z",
-      },
-    ],
+    events: [...RUN_EVENTS_BY_ID.run_01j9oauth_spec!, ...RUN_EVENTS_BY_ID.run_01j9cloud_001!, ...RUN_EVENTS_BY_ID.run_01j9oauth_handoff!],
     scores: SAMPLE_TASKS[2]!.scores,
   },
 };

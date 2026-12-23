@@ -42,7 +42,7 @@ When a run finishes with `autoCreatePr: true`:
 3. The configured `CodeForgeAdapter` checks for an existing open PR/MR for that branch:
    - If one exists, it updates the PR title and description in place (idempotent across follow-up turns).
    - Otherwise, it opens a new PR/MR targeting `baseBranch`.
-4. The resulting `prUrl`, `prNumber`, `branchName`, `headSha`, and diff stats are persisted on `run.gitOutcome` and linked directly in the `/runs` UI.
+4. The resulting `prUrl`, `prNumber`, `branchName`, `headSha`, and diff stats are persisted on `run.gitOutcome` and the chat links to the pull request beside **Review changes**.
 
 ## Supported Code Forges
 

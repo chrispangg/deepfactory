@@ -25,7 +25,27 @@ If the changes can't be restored, the follow-up ends as `failed` before the agen
 
 A snapshot leaves out new files past the 25 MiB limit and files inside nested git repositories. When a follow-up starts without them, the run shows an error event with the code `SNAPSHOT_FILES_MISSING` that lists them, and the turn continues.
 
-### Submit via Web UI, CLI, or REST
+### In the Chat
+
+Type in the message box and press `Ctrl` or `⌘` + `Enter`. What happens depends on the run:
+
+| The run is | Your message |
+| --- | --- |
+| Working | Waits until the current turn finishes. Select **Send now** to interrupt the turn and send it straight away |
+| Waiting for approval | [Asks for changes](/docs/concepts/blueprints-and-gates#answering-an-approval) instead of approving |
+| Finished, failed or stopped | Continues the run. After a failure, **Try again** asks the agent to diagnose and fix the error |
+| A Blueprint that has ended | Starts a new run, as described below |
+
+The square button stops the run.
+
+A Blueprint that has ended can't take replies, so your message starts a new run and its chat opens:
+
+- **With a pull request** — The new run works on the same branch and updates that pull request.
+- **Without one** — The new run starts from the repository's base branch.
+
+Either way the agent doesn't see the earlier chat, so say what you need in full.
+
+### From the CLI or REST
 
 ```bash tab="CLI"
 specfoundry agent followup <run-id> "Add regression tests for 429 responses" examples/sample-factory
@@ -45,7 +65,7 @@ curl -X POST http://localhost:4310/api/v1/runs/<run-id>/followups \
 ```
 
 <Callout type="warn" title="Runs paused on a human gate">
-Follow-ups are rejected with `409 Conflict` while a Blueprint run is `paused_on_gate`. Answer the open gate from **Needs you** on the home page or via `specfoundry gate respond` instead.
+Follow-ups are rejected with `409 Conflict` while a Blueprint run is `paused_on_gate`. Answer the open gate in the chat, from **Needs you** on the home page, or via `specfoundry gate respond` instead.
 </Callout>
 
 ## Cancellation vs Interrupt
@@ -55,7 +75,7 @@ SpecFoundry propagates cooperative `AbortSignal` cancellation down into `Sandbox
 | Action | Endpoint | CLI | Behavior |
 | --- | --- | --- | --- |
 | **Cancel** | `POST /api/v1/runs/:id/cancel` | `specfoundry agent cancel <run-id>` | Marks the run `cancelling` (or immediately `cancelled` if still `queued`), aborts the active sandbox turn, records `cancelRequestedAt`, and transitions the run to `cancelled` |
-| **Interrupt** | `POST /api/v1/runs/:id/interrupt` | REST / UI | Interrupts an actively running turn (`409` if not currently `running`) so you can immediately steer the agent with a follow-up message |
+| **Interrupt** | `POST /api/v1/runs/:id/interrupt` | REST, or **Send now** in the chat | Interrupts an actively running turn (`409` if not currently `running`) so you can immediately steer the agent with a follow-up message |
 
 ```bash
 specfoundry agent cancel <run-id> --server https://foundry.example.com

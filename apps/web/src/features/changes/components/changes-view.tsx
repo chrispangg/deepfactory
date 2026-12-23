@@ -15,6 +15,7 @@ import { cn } from "@/lib/utils";
 import type { RunDiffResponse, RunFilesResponse } from "@/types/api";
 import {
   buildFileChanges,
+  countChanges,
   type DiffRow,
   type FileChange,
   formatBytes,
@@ -243,10 +244,7 @@ export const ChangesView = memo(function ChangesView({
   const expandable = changes.filter((f) => f.rows.length > 0);
   const anyOpen = expandable.some((f) => isOpen(f.path));
 
-  const counted = changes.filter((f) => f.shownBytes === undefined);
-  const uncounted = changes.length - counted.length;
-  const additions = counted.reduce((sum, f) => sum + f.additions, 0);
-  const deletions = counted.reduce((sum, f) => sum + f.deletions, 0);
+  const { additions, deletions, uncounted } = countChanges(changes);
 
   let body: ReactNode;
   if (changes.length > 0) {

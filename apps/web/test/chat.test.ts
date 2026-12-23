@@ -1,0 +1,382 @@
+import { describe, expect, test } from "bun:test";
+import { buildChat, splitTurn } from "../src/features/chat/utils/build-chat";
+import { type ChatSource, loadSampleChat, withLiveEvents } from "../src/features/chat/utils/chat-source";
+import { buildContinuePayload, describeContinue } from "../src/features/chat/utils/continue-run";
+import {
+  describeRunningStep,
+  describeSteps,
+  formatDuration,
+  type ToolStep,
+} from "../src/features/chat/utils/describe-steps";
+import { SAMPLE_CLOUD_RUNS, SAMPLE_TASKS } from "../src/lib/sample-data";
+import type { EventRecord, GateRecord, RunMessageRecord, RunRecord, TaskRecord } from "../src/types/api";
+
+const at = (second: number) => new Date(Date.UTC(2026, 11, 22, 10, 0, second)).toISOString();
+
+function run(id: string, patch: Partial<RunRecord> = {}): RunRecord {
+  return {
+    id,
+    scopePath: [],
+    title: `Run ${id}`,
+    workerName: "implementer",
+    harnessType: "mock",
+    status: "succeeded",
+    startedAt: at(0),
+    ...patch,
+  };
+}
+
+function message(runId: string, seq: number, second: number, patch: Partial<RunMessageRecord> = {}) {
+  return {
+    id: `${runId}-m${seq}`,
+    runId,
+    seq,
+    role: "user",
+    content: `${runId} message ${seq}`,
+    status: "completed",
+    createdAt: at(second),
+    startedAt: at(second),
+    ...patch,
+  } as RunMessageRecord;
+}
+
+const event = (
+  runId: string,
+  seq: number,
+  second: number,
+  payload: EventRecord["event"],
+): EventRecord => ({ runId, seq, ts: at(second), event: payload });
+const say = (text: string) => ({ kind: "assistant_text", text });
+const use = (callId: string, name = "Read", input: unknown = { path: "a.ts" }) => ({
+  kind: "tool_use",
+  callId,
+  name,
+  input,
+});
+const result = (callId: string, output = "ok") => ({ kind: "tool_result", callId, output });
+
+const standalone = (
+  record: RunRecord,
+  messages: RunMessageRecord[],
+  events: EventRecord[] = [],
+): ChatSource => ({
+  kind: "run",
+  detail: { run: record, messages, eventsCount: events.length },
+  events,
+});
+
+function blueprint(
+  status: TaskRecord["status"],
+  steps: Array<{ run: RunRecord; messages?: RunMessageRecord[] }>,
+  events: EventRecord[] = [],
+  gates: GateRecord[] = [],
+): ChatSource {
+  const task: TaskRecord = {
+    id: "t1",
+    snapshotId: "s1",
+    triggerSource: "web",
+    prompt: "Add saved carts",
+    status,
+    scopeStack: [],
+    createdAt: at(0),
+    updatedAt: at(50),
+  };
+  return {
+    kind: "task",
+    detail: { task, runs: steps.map((s) => s.run), gates, events, scores: [] },
+    steps: new Map(
+      steps.map((s) => [s.run.id, { run: s.run, messages: s.messages ?? [], eventsCount: 0 }]),
+    ),
+  };
+}
+
+const gate: GateRecord = {
+  id: "g1",
+  taskId: "t1",
+  runId: "r2",
+  stageName: "spec",
+  gateName: "signoff",
+  prompt: "Is the schema safe?",
+  expectedOutputs: "",
+  status: "open",
+  createdAt: at(20),
+};
+
+const leads = (source: ChatSource) =>
+  buildChat(source).turns.map(({ lead }) =>
+    lead?.kind === "message" ? lead.text : lead ? `${lead.answer}: ${lead.note ?? ""}` : null,
+  );
+
+describe("a run on its own", () => {
+  test("puts each message above what the agent did about it", () => {
+    const chat = buildChat(
+      standalone(
+        run("r1"),
+        [message("r1", 1, 1), message("r1", 2, 5)],
+        [event("r1", 1, 2, say("First")), event("r1", 2, 6, say("Second"))],
+      ),
+    );
+    expect(chat.turns.map((t) => [t.lead, t.activity])).toMatchObject([
+      [{ text: "r1 message 1" }, [{ text: "First" }]],
+      [{ text: "r1 message 2" }, [{ text: "Second" }]],
+    ]);
+  });
+
+  test("keeps messages the agent hasn't read apart from the first one", () => {
+    const waiting = { status: "queued", startedAt: undefined } as const;
+    const chat = buildChat(
+      standalone(run("r1", { status: "running" }), [
+        message("r1", 1, 1, waiting),
+        message("r1", 2, 2, waiting),
+      ]),
+    );
+    expect(chat.turns).toHaveLength(1);
+    expect(chat.queued.map((m) => m.id)).toEqual(["r1-m2"]);
+  });
+
+  test("marks a message cancelled before the agent read it", () => {
+    const chat = buildChat(
+      standalone(run("r1", { status: "cancelled" }), [
+        message("r1", 1, 1, { status: "cancelled" }),
+        message("r1", 2, 2, { status: "cancelled", startedAt: undefined }),
+      ]),
+    );
+    expect(chat.turns.map((t) => t.lead)).toMatchObject([{ unsent: false }, { unsent: true }]);
+  });
+
+  test("groups tool calls and matches results to the latest call with that ID", () => {
+    const { turns } = buildChat(
+      standalone(
+        run("r1"),
+        [message("r1", 1, 1)],
+        [
+          event("r1", 1, 2, use("same")),
+          event("r1", 2, 2, result("same", "one")),
+          event("r1", 3, 3, use("same")),
+          event("r1", 4, 3, result("same", "two")),
+          event("r1", 5, 4, say("Done")),
+        ],
+      ),
+    );
+    const [tools] = turns[0]!.activity;
+    expect(tools).toMatchObject({ kind: "tools", steps: [{ output: "one" }, { output: "two" }] });
+    expect(new Set(tools?.kind === "tools" ? tools.steps.map((s) => s.id) : []).size).toBe(2);
+  });
+
+  test("shows an unfinished tool call as running only while the run works", () => {
+    const events = [event("r1", 1, 2, use("c1", "Bash", { command: "bun test" }))];
+    const working = buildChat(standalone(run("r1", { status: "running" }), [], events));
+    expect(working.turns[0]).toMatchObject({ running: { name: "Bash" }, activity: [] });
+    const stopped = buildChat(standalone(run("r1", { status: "cancelled" }), [], events));
+    expect(stopped.turns[0]!.running).toBeUndefined();
+    expect(stopped.turns[0]!.activity).toHaveLength(1);
+  });
+
+  test("uses the closing summary only when the agent said nothing", () => {
+    const completed = { kind: "run_completed", status: "succeeded", summary: "All done" };
+    const texts = (events: EventRecord[]) =>
+      buildChat(standalone(run("r1"), [], events)).turns.flatMap((t) => t.activity);
+    expect(texts([event("r1", 1, 2, completed)])).toMatchObject([{ text: "All done" }]);
+    expect(texts([event("r1", 1, 2, say("Hi")), event("r1", 2, 3, completed)])).toMatchObject([
+      { text: "Hi" },
+    ]);
+  });
+
+  test("leaves out an error the failure card already shows", () => {
+    const record = run("r1", { status: "failed", errorMessage: "Boom" });
+    const { turns } = buildChat(
+      standalone(record, [], [
+        event("r1", 1, 2, { kind: "error", message: "Rate limited" }),
+        event("r1", 2, 3, { kind: "error", message: "Boom" }),
+      ]),
+    );
+    expect(turns[0]!.activity).toMatchObject([{ kind: "error", text: "Rate limited" }]);
+  });
+});
+
+describe("a Blueprint task", () => {
+  test("shows the request once, hides step prompts and keeps later messages", () => {
+    const source = blueprint(
+      "running",
+      [
+        { run: run("r1", { taskId: "t1" }), messages: [message("r1", 1, 1)] },
+        {
+          run: run("r2", { taskId: "t1", status: "running" }),
+          messages: [message("r2", 1, 4), message("r2", 2, 6)],
+        },
+      ],
+      // Both steps number their events from 1.
+      [event("r2", 1, 5, say("Building")), event("r1", 1, 2, say("Looking"))],
+    );
+    expect(leads(source)).toEqual(["Add saved carts", "r2 message 2"]);
+    expect(buildChat(source).turns[0]!.activity).toMatchObject([
+      { text: "Looking" },
+      { text: "Building" },
+    ]);
+    expect(buildChat(source).activeRun?.id).toBe("r2");
+  });
+
+  test("turns an answered approval into a reply", () => {
+    const answered = (answer: string, note?: string, answeredBy = "web-reviewer") =>
+      event("r2", 1, 30, { kind: "gate_answered", gateId: "g1", answer, note, answeredBy });
+    const source = blueprint(
+      "waiting_on_gate",
+      [{ run: run("r2", { taskId: "t1", status: "paused_on_gate" }) }],
+      [answered("revise", "Smaller"), { ...answered("approved", undefined, "maya"), ts: at(40) }],
+      [gate],
+    );
+    expect(leads(source)).toEqual(["Add saved carts", "revise: Smaller", "approved: "]);
+    const chat = buildChat(source);
+    expect(chat.gate?.id).toBe("g1");
+    expect(chat.request.state).toBe("approval");
+    expect(chat.turns.map((t) => t.lead)).toMatchObject([
+      {},
+      { question: "Is the schema safe?", by: undefined },
+      { by: "maya" },
+    ]);
+  });
+
+  test("a stopped step reads as stopped, though the server saves the task as failed", () => {
+    const source = blueprint("failed", [{ run: run("r1", { taskId: "t1", status: "cancelled" }) }]);
+    expect(buildChat(source).request.state).toBe("stopped");
+  });
+
+  test("reads changes from the newest step that changed the repository", () => {
+    const outcome = { filesChanged: 1, insertions: 1, deletions: 0 };
+    const source = blueprint("completed", [
+      { run: run("r1", { workspaceSnapshotKey: "k1", gitOutcome: outcome }) },
+      { run: run("r2", { workspaceSnapshotKey: "k2", gitOutcome: outcome }) },
+      { run: run("r3") },
+    ]);
+    expect(buildChat(source).changesRun?.id).toBe("r2");
+  });
+});
+
+describe("splitTurn", () => {
+  const split = (events: EventRecord[]) => {
+    const { work, closing } = splitTurn(buildChat(standalone(run("r1"), [], events)).turns[0]!);
+    return [work.map((a) => a.kind), closing.map((a) => a.kind)];
+  };
+
+  test("folds the work and keeps the agent's last words", () => {
+    expect(
+      split([
+        event("r1", 1, 1, say("Looking")),
+        event("r1", 2, 2, use("c1")),
+        event("r1", 3, 3, say("Done")),
+      ]),
+    ).toEqual([["text", "tools"], ["text"]]);
+  });
+
+  test("never folds a turn that was only talk", () => {
+    expect(split([event("r1", 1, 1, say("One")), event("r1", 2, 2, say("Two"))])).toEqual([
+      [],
+      ["text", "text"],
+    ]);
+  });
+});
+
+test("live events are added once", () => {
+  const known = event("r1", 1, 1, say("One"));
+  const source = standalone(run("r1"), [], [known]);
+  expect(withLiveEvents(source, [known])).toBe(source);
+  const next = withLiveEvents(source, [known, event("r1", 2, 2, say("Two"))]);
+  expect(next.kind === "run" && next.events).toHaveLength(2);
+});
+
+describe("continuing a finished Blueprint", () => {
+  const repoSpec = {
+    owner: "acme",
+    name: "shop",
+    baseBranch: "main",
+    workingBranch: "sf/t1",
+    autoCreatePr: true,
+    prDraft: false,
+  };
+
+  test("updates the PR's branch and keeps its title, without the step name", () => {
+    const chat = buildChat(
+      blueprint("completed", [
+        {
+          run: run("r1", {
+            stageName: "implement",
+            title: "[implement] Add saved carts",
+            repoSpec,
+            gitOutcome: {
+              filesChanged: 1,
+              insertions: 1,
+              deletions: 0,
+              branchName: "sf/t1",
+              prUrl: "https://github.com/acme/shop/pull/7",
+              prNumber: 7,
+            },
+          }),
+        },
+        { run: run("r2", { repoSpec }) },
+      ]),
+    );
+    expect(buildContinuePayload(chat, "Rename it")).toEqual({
+      prompt: "Rename it",
+      title: "Add saved carts",
+      triggerSource: "web",
+      repo: repoSpec,
+    });
+    expect(describeContinue(chat)).toContain("updates PR #7");
+  });
+
+  test("without a PR, starts from the repository's base branch", () => {
+    const chat = buildChat(blueprint("completed", [{ run: run("r1", { repoSpec }) }]));
+    const { workingBranch: _, ...repo } = repoSpec;
+    expect(buildContinuePayload(chat, "Go on")).toEqual({
+      prompt: "Go on",
+      triggerSource: "web",
+      repo,
+    });
+  });
+});
+
+describe("describing steps", () => {
+  const step = (name: string, input: unknown): ToolStep => ({
+    id: `${name}${JSON.stringify(input)}`,
+    name,
+    input,
+    startedAt: at(0),
+  });
+
+  test("names one thing and counts several", () => {
+    expect(describeSteps([step("Read", { path: "src/a.ts" })])).toBe("Read `a.ts`");
+    expect(
+      describeSteps([
+        step("Read", { path: "a.ts" }),
+        step("Read", { path: "a.ts" }),
+        step("Read", { file_path: "b.ts" }),
+        step("Grep", { pattern: "x" }),
+        step("command_execution", { command: "bun test\nbun lint" }),
+      ]),
+    ).toBe("Read 2 files, ran a search, ran `bun test`");
+    expect(describeSteps([step("workspace_check", {})])).toBe("Used `workspace_check`");
+  });
+
+  test("says what is running", () => {
+    expect(describeRunningStep(step("Bash", { command: "echo `date`" }))).toBe("Running `echo 'date'`");
+    expect(describeRunningStep(step("Edit", { path: "src/a.ts" }))).toBe("Editing `a.ts`");
+  });
+
+  test.each([
+    [400, "0 s"],
+    [59_000, "59 s"],
+    [52 * 60_000, "52 min"],
+    [60 * 60_000, "1 h"],
+    [95 * 60_000, "1 h 35 min"],
+  ])("formats %d ms", (ms, expected) => {
+    expect(formatDuration(ms)).toBe(expected);
+  });
+});
+
+test("every sample run and task opens as a chat", () => {
+  for (const id of [...SAMPLE_CLOUD_RUNS.map((r) => r.id), ...SAMPLE_TASKS.map((t) => t.task.id)]) {
+    const chat = buildChat(loadSampleChat(id)!);
+    expect(chat.turns.length, id).toBeGreaterThan(0);
+  }
+  expect(loadSampleChat("run_missing")).toBeNull();
+});

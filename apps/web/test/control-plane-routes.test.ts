@@ -20,19 +20,21 @@ describe("resolveLegacyRoute", () => {
     ["/", "tab=runs", "/"],
     ["/runs", "", "/"],
     ["/runs", "view=kanban", "/"],
-    ["/", "run=r1", "/runs?run=r1"],
-    ["/", "view=detail&runId=r1", "/runs?runId=r1"],
+    ["/", "run=r1", "/chat?id=r1"],
+    ["/", "view=detail&runId=r1", "/chat?id=r1"],
+    ["/runs", "run=r1", "/chat?id=r1"],
+    ["/runs", "runId=r1", "/chat?id=r1"],
+    ["/blueprints", "task=t1&stage=spec", "/chat?id=t1"],
+    ["/blueprints", "taskId=t1", "/chat?id=t1"],
+    ["/", "tab=blueprint&task=t1", "/chat?id=t1"],
     ["/runs", "tab=scores", "/settings/admin/scores"],
   ])("%s?%s goes to %s", (path, search, expected) => {
     expect(resolveLegacyRoute(path, search)).toBe(expected);
   });
 
   test("keeps the rest of the query string", () => {
-    expect(resolveLegacyRoute("/blueprints", "task=t1&stage=spec")).toBe(
-      "/settings/admin/blueprint?task=t1&stage=spec",
-    );
-    expect(resolveLegacyRoute("/", "tab=blueprint&task=t1")).toBe(
-      "/settings/admin/blueprint?task=t1",
+    expect(resolveLegacyRoute("/blueprints", "stage=spec")).toBe(
+      "/settings/admin/blueprint?stage=spec",
     );
   });
 
@@ -40,9 +42,9 @@ describe("resolveLegacyRoute", () => {
     ["/", ""],
     ["/", "q=oauth"],
     ["/", "tab=constructor"],
-    ["/runs", "run=r1"],
-    ["/runs", "runId=r1"],
+    ["/chat", "id=r1"],
     ["/settings/admin/studio", ""],
+    ["/settings/admin/blueprint", "task=t1"],
     ["/constructor", ""],
   ])("leaves %s?%s alone", (path, search) => {
     expect(resolveLegacyRoute(path, search)).toBeNull();

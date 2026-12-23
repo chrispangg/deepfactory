@@ -1,0 +1,534 @@
+import {
+  ArrowDown,
+  ArrowLeft,
+  CircleX,
+  ExternalLink,
+  FileDiff,
+  GitPullRequest,
+  Info,
+  Maximize2,
+  Minimize2,
+  X,
+} from "lucide-react";
+import Link from "next/link";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { chatRoute, HOME_ROUTE } from "@/lib/control-plane-routes";
+import type { RequestState } from "@/lib/requests";
+import { cn } from "@/lib/utils";
+import type { GateRecord } from "@/types/api";
+import type { ChatActions } from "../hooks/use-chat-actions";
+import { useFollowOutput } from "../hooks/use-follow-output";
+import { type Chat, repoName } from "../utils/build-chat";
+import type { ChatSource } from "../utils/chat-source";
+import { describeContinue } from "../utils/continue-run";
+import { Composer } from "./composer";
+import { DetailsPanel } from "./details-panel";
+import { Markdown } from "./markdown";
+import { LiveLine, TurnList, UserBubble } from "./turn-list";
+
+const STATE_LABELS: Record<RequestState, string> = {
+  approval: "Waiting for your approval",
+  failed: "The run failed",
+  pr: "The PR is ready",
+  working: "Working",
+  stopping: "Stopping",
+  queued: "Waiting to start",
+  stopped: "Stopped",
+  done: "Finished",
+};
+
+const APPROVE_CLASS = "bg-emerald-500 px-3 text-[13px] text-zinc-950 hover:bg-emerald-400";
+
+export interface ChatAnswer {
+  answer: "approved" | "revise";
+  note?: string;
+}
+
+interface ChatViewProps {
+  chat: Chat;
+  source: ChatSource;
+  /** The step to show first under Details, when the address names one. */
+  linkedRunId?: string;
+  isSampleMode: boolean;
+  /** False for viewers, who can read a chat but not act on it. */
+  canWrite: boolean;
+  /** An answer on its way to the server. */
+  pendingAnswer?: ChatAnswer;
+  changes: { files: number; additions: number; deletions: number };
+  renderChanges: (actions: ReactNode) => ReactNode;
+  /** Shown first in the header, such as a button that brings the sidebar back. */
+  headerStart?: ReactNode;
+  error: string | null;
+  /** The last reload failed, so what's shown may be out of date. */
+  isStale: boolean;
+  onDismissError: () => void;
+  actions: ChatActions;
+  onAnswer: (gate: GateRecord, answer: ChatAnswer) => Promise<boolean>;
+  /** Starts a new run that carries on from a finished Blueprint. */
+  onContinue: (text: string) => Promise<boolean>;
+}
+
+function retryMessage(chat: Chat): string {
+  const { errorMessage } = chat.request;
+  return errorMessage
+    ? `The previous turn failed with: "${errorMessage}". Please diagnose the root cause and fix it.`
+    : "Please retry the previous step, verify all checks pass, and summarize the result.";
+}
+
+function isGitHub(url: string): boolean {
+  return new URL(url).hostname === "github.com";
+}
+
+export function ChatView({
+  chat,
+  source,
+  linkedRunId,
+  isSampleMode,
+  canWrite,
+  pendingAnswer,
+  changes,
+  renderChanges,
+  headerStart,
+  error,
+  isStale,
+  onDismissError,
+  actions,
+  onAnswer,
+  onContinue,
+}: ChatViewProps) {
+  const [panel, setPanel] = useState<"changes" | "details" | null>(null);
+  const [isExpanded, setIsExpanded] = useState(false);
+  const [detailsRunId, setDetailsRunId] = useState(linkedRunId);
+  const [isRetrying, setIsRetrying] = useState(false);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const panelRef = useRef<HTMLElement>(null);
+  const openerRef = useRef<HTMLElement | null>(null);
+
+  const { request, activeRun, gate } = chat;
+  const { state, pr } = request;
+  const isActive = state === "working" || state === "stopping" || state === "queued";
+  const isWaiting = state === "approval" && !pendingAnswer;
+  const { isBehind, jumpToLatest, onScroll } = useFollowOutput(scrollRef, chat, pendingAnswer);
+
+  const togglePanel = (next: "changes" | "details") => {
+    if (panel === null) openerRef.current = document.activeElement as HTMLElement | null;
+    setPanel((current) => (current === next ? null : next));
+  };
+  const closePanel = useCallback(() => {
+    setPanel(null);
+    // The opener is hidden behind the panel on a phone until this render lands.
+    window.requestAnimationFrame(() => openerRef.current?.focus());
+  }, []);
+
+  useEffect(() => {
+    if (!panel) return;
+    panelRef.current?.focus();
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.defaultPrevented) closePanel();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [panel, closePanel]);
+
+  const panelButtons = useMemo(
+    () => (
+      <>
+        {pr && (
+          <Button asChild variant="ghost" size="sm" className="text-zinc-300">
+            <a href={pr.url} target="_blank" rel="noreferrer">
+              {pr.number ? `PR #${pr.number}` : "PR"}
+              <ExternalLink />
+              <span className="sr-only"> (opens in a new tab)</span>
+            </a>
+          </Button>
+        )}
+        <Button
+          size="icon"
+          variant="ghost"
+          className="hidden text-zinc-400 lg:inline-flex"
+          aria-label={isExpanded ? "Show the chat" : "Use the full width"}
+          title={isExpanded ? "Show the chat" : "Use the full width"}
+          onClick={() => setIsExpanded((expanded) => !expanded)}
+        >
+          {isExpanded ? <Minimize2 /> : <Maximize2 />}
+        </Button>
+        <Button
+          size="icon"
+          variant="ghost"
+          className="text-zinc-400"
+          aria-label="Close"
+          title="Close (Esc)"
+          onClick={closePanel}
+        >
+          <X />
+        </Button>
+      </>
+    ),
+    // The PR object is rebuilt on every event, and new buttons would redraw the whole diff.
+    [pr?.url, pr?.number, isExpanded, closePanel],
+  );
+
+  const approve = () => {
+    if (gate) void onAnswer(gate, { answer: "approved" });
+  };
+  const retry = async () => {
+    setIsRetrying(true);
+    await actions.send(chat.id, retryMessage(chat));
+    setIsRetrying(false);
+  };
+
+  const changesToggle = (label: string, className?: string, variant?: "outline") => (
+    <Button
+      variant={variant}
+      className={cn("px-3 text-[13px]", className)}
+      aria-expanded={panel === "changes"}
+      onClick={() => togglePanel("changes")}
+    >
+      {panel === "changes" ? "Hide changes" : label}
+    </Button>
+  );
+
+  const composer = ((): ReactNode => {
+    if (!canWrite) {
+      return isWaiting && gate ? (
+        <div className="rounded-2xl border border-amber-500/50 bg-zinc-900 px-4 py-3.5">
+          <Markdown text={gate.prompt} />
+          <p className="mt-2 text-xs text-zinc-400">Your account can&apos;t approve this.</p>
+        </div>
+      ) : null;
+    }
+    const shared = { chatId: chat.id, inputRef };
+    if (pendingAnswer || (state === "approval" && !gate)) {
+      return (
+        <Composer
+          {...shared}
+          placeholder={pendingAnswer ? "Sending your answer" : "Loading the question"}
+          disabled
+          onSend={async () => false}
+        />
+      );
+    }
+    if (gate && isWaiting) {
+      return (
+        <Composer
+          {...shared}
+          placeholder="Or say what to change"
+          approval={
+            <div className="flex flex-col gap-3 px-4 py-3.5">
+              <div className="max-h-[35dvh] overflow-y-auto">
+                <Markdown text={gate.prompt} />
+              </div>
+              <div className="flex justify-end gap-2 max-sm:[&>*]:flex-1">
+                {changesToggle("See changes", undefined, "outline")}
+                <Button className={APPROVE_CLASS} onClick={approve}>
+                  Approve
+                </Button>
+              </div>
+            </div>
+          }
+          onSend={(note) => onAnswer(gate, { answer: "revise", note })}
+        />
+      );
+    }
+    if (isActive) {
+      const canStop = activeRun && activeRun.status !== "cancelling";
+      return (
+        <Composer
+          {...shared}
+          placeholder={canStop ? "Send a follow-up" : STATE_LABELS[state]}
+          disabled={!canStop}
+          onSend={(text) => (canStop ? actions.send(activeRun.id, text) : Promise.resolve(false))}
+          onStop={canStop ? () => void actions.stop(activeRun.id) : undefined}
+        />
+      );
+    }
+    if (chat.taskId) {
+      return (
+        <Composer
+          {...shared}
+          placeholder="Start a new run to continue"
+          hint={describeContinue(chat)}
+          onSend={onContinue}
+        />
+      );
+    }
+    return (
+      <Composer
+        {...shared}
+        placeholder={state === "failed" ? "Tell the agent what to do" : "Ask for a change"}
+        onSend={(text) => actions.send(chat.id, text)}
+      />
+    );
+  })();
+
+  const liveLabel = pendingAnswer
+    ? pendingAnswer.answer === "approved"
+      ? "Approving"
+      : "Sending your changes"
+    : isActive
+      ? STATE_LABELS[state]
+      : null;
+  const repo = repoName(chat.repoSpec);
+  const fileCount = `${changes.files} ${changes.files === 1 ? "file" : "files"}`;
+
+  return (
+    <div className="relative flex h-full min-w-0 flex-1 text-sm leading-relaxed text-zinc-200">
+      <section
+        aria-label="Chat"
+        className={cn(
+          "flex min-w-0 flex-1 flex-col",
+          panel && "max-lg:invisible",
+          panel && isExpanded && "lg:hidden",
+        )}
+      >
+        <header className="flex h-12 shrink-0 items-center gap-2 border-b border-zinc-800 px-2 sm:px-3">
+          {headerStart}
+          <Button asChild size="icon" variant="ghost" className="text-zinc-300 lg:hidden">
+            <Link href={HOME_ROUTE} aria-label="All runs">
+              <ArrowLeft />
+            </Link>
+          </Button>
+          <h1 className="min-w-0 truncate font-medium text-zinc-100 lg:pl-1" title={request.title}>
+            {request.title}
+          </h1>
+          {repo && <span className="hidden shrink-0 text-[13px] text-zinc-400 sm:inline">{repo}</span>}
+          <div className="ml-auto flex shrink-0 items-center gap-1">
+            <Button
+              variant="ghost"
+              className={cn("text-[13px]", changes.files > 0 ? "text-zinc-200" : "text-zinc-400")}
+              aria-expanded={panel === "changes"}
+              onClick={() => togglePanel("changes")}
+            >
+              <FileDiff className="sm:hidden" />
+              <span className="max-sm:sr-only">Changes</span>
+              {changes.additions > 0 && (
+                <span className="font-mono text-xs text-emerald-400 max-sm:sr-only">
+                  +{changes.additions.toLocaleString()}
+                </span>
+              )}
+              {changes.deletions > 0 && (
+                <span className="font-mono text-xs text-rose-400 max-sm:sr-only">
+                  −{changes.deletions.toLocaleString()}
+                </span>
+              )}
+            </Button>
+            <Button
+              size="icon"
+              variant="ghost"
+              className="text-zinc-400"
+              aria-label="Details"
+              title="Details"
+              aria-expanded={panel === "details"}
+              onClick={() => togglePanel("details")}
+            >
+              <Info />
+            </Button>
+          </div>
+        </header>
+
+        <div className="relative min-h-0 flex-1">
+          <div
+            ref={scrollRef}
+            onScroll={onScroll}
+            tabIndex={0}
+            role="region"
+            aria-label="Messages"
+            className="h-full overflow-y-auto outline-none focus-visible:ring-1 focus-visible:ring-zinc-600 focus-visible:ring-inset"
+          >
+            <div className="mx-auto max-w-[44rem] space-y-6 px-4 py-6">
+              {chat.parentRunId && (
+                <p className="text-[13px] text-zinc-400">
+                  Another run started this one.{" "}
+                  <Link
+                    href={chatRoute(chat.parentRunId)}
+                    className="text-emerald-300 underline-offset-4 hover:underline"
+                  >
+                    Open it
+                  </Link>
+                </p>
+              )}
+              <TurnList turns={chat.turns} isOpen={state !== "pr" && state !== "done"} />
+
+              {pendingAnswer?.note && <UserBubble text={pendingAnswer.note} pending />}
+              {liveLabel && (
+                <LiveLine
+                  label={liveLabel}
+                  step={pendingAnswer ? undefined : chat.turns.at(-1)?.running}
+                  isTimed={!isSampleMode}
+                />
+              )}
+              {chat.queued.map((message) => (
+                <UserBubble
+                  key={message.id}
+                  text={message.content}
+                  pending
+                  note={
+                    activeRun?.status === "running"
+                      ? "Sends when this step finishes"
+                      : "Waiting to start"
+                  }
+                >
+                  {canWrite && activeRun?.status === "running" && (
+                    <button
+                      type="button"
+                      title="Interrupts what the agent is doing now"
+                      onClick={() => void actions.interrupt(activeRun.id)}
+                      className="rounded text-zinc-200 underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-zinc-500"
+                    >
+                      Send now
+                    </button>
+                  )}
+                </UserBubble>
+              ))}
+
+              {state === "stopped" && <p className="text-[13px] text-zinc-400">Stopped</p>}
+              {state === "failed" && (
+                <section
+                  aria-label="Failure"
+                  className="space-y-2.5 rounded-xl border border-rose-500/40 px-4 py-3.5"
+                >
+                  <h2 className="flex items-center gap-2 font-medium text-zinc-100">
+                    <CircleX className="size-4 shrink-0 text-rose-400" aria-hidden />
+                    The run failed
+                  </h2>
+                  {request.errorMessage && (
+                    <p className="max-h-60 overflow-y-auto font-mono text-xs leading-5 break-words whitespace-pre-wrap text-zinc-300">
+                      {request.errorMessage}
+                    </p>
+                  )}
+                  <div className="flex flex-wrap gap-2 empty:hidden">
+                    {canWrite && !chat.taskId && (
+                      <Button
+                        className="px-3 text-[13px]"
+                        disabled={isRetrying}
+                        onClick={() => void retry()}
+                      >
+                        Try again
+                      </Button>
+                    )}
+                    {changes.files > 0 &&
+                      changesToggle(`See changes in ${fileCount}`, undefined, "outline")}
+                  </div>
+                </section>
+              )}
+              {state === "pr" && pr && (
+                <section
+                  aria-label="Pull request"
+                  className="flex flex-wrap items-center gap-x-4 gap-y-3 rounded-xl border border-zinc-700 px-4 py-3.5"
+                >
+                  <h2 className="flex items-center gap-2 font-medium text-zinc-100">
+                    <GitPullRequest className="size-4 shrink-0 text-emerald-400" aria-hidden />
+                    {pr.number ? `PR #${pr.number}` : "The PR"} is ready
+                  </h2>
+                  <div className="flex flex-wrap gap-2 sm:ml-auto">
+                    <Button asChild variant="outline" className="px-3 text-[13px]">
+                      <a href={pr.url} target="_blank" rel="noreferrer">
+                        {isGitHub(pr.url) ? "Open on GitHub" : "Open PR"}
+                      </a>
+                    </Button>
+                    {changesToggle("Review changes", APPROVE_CLASS)}
+                  </div>
+                </section>
+              )}
+              <p role="status" className="sr-only">
+                {liveLabel ?? STATE_LABELS[state]}
+              </p>
+            </div>
+          </div>
+          {isBehind && (
+            <Button
+              size="icon"
+              variant="outline"
+              aria-label="Jump to latest"
+              title="Jump to latest"
+              className="absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full dark:bg-zinc-900"
+              onClick={jumpToLatest}
+            >
+              <ArrowDown />
+            </Button>
+          )}
+        </div>
+
+        {(composer || error || isStale) && (
+          <div className="mx-auto w-full max-w-[44rem] shrink-0 space-y-2 px-3 pt-1 pb-3 sm:px-4 sm:pb-4">
+            {isStale && !error && (
+              <p role="alert" className="text-[13px] text-zinc-400">
+                Can&apos;t reach the server, so this chat may be out of date. Trying again.
+              </p>
+            )}
+            {error && (
+              <div
+                role="alert"
+                className="flex items-start justify-between gap-3 rounded-lg border border-rose-500/40 px-3 py-2 text-[13px] text-rose-200"
+              >
+                <span className="min-w-0 break-words">{error}</span>
+                <button
+                  type="button"
+                  aria-label="Dismiss"
+                  onClick={onDismissError}
+                  className="mt-0.5 shrink-0 text-rose-300 hover:text-rose-100"
+                >
+                  <X className="size-4" />
+                </button>
+              </div>
+            )}
+            {composer}
+          </div>
+        )}
+      </section>
+
+      {panel && (
+        <aside
+          ref={panelRef}
+          tabIndex={-1}
+          aria-label={panel === "changes" ? "Changes panel" : "Details panel"}
+          className={cn(
+            "absolute inset-0 z-20 flex min-w-0 flex-col bg-zinc-950 outline-none lg:static",
+            isExpanded ? "lg:flex-1" : "lg:w-[43%] lg:shrink-0 lg:border-l lg:border-zinc-800",
+          )}
+        >
+          <div className="min-h-0 flex-1">
+            {panel === "changes" ? (
+              renderChanges(panelButtons)
+            ) : (
+              <section aria-label="Details" className="flex h-full flex-col">
+                <div className="flex h-12 shrink-0 items-center gap-1 border-b border-zinc-800 pr-2 pl-4">
+                  <h2 className="mr-auto text-sm font-medium text-zinc-100">Details</h2>
+                  {panelButtons}
+                </div>
+                <div className="min-h-0 flex-1 overflow-y-auto">
+                  <DetailsPanel
+                    source={source}
+                    runId={detailsRunId}
+                    onSelectRun={setDetailsRunId}
+                    canWrite={canWrite}
+                    isSampleMode={isSampleMode}
+                    actions={actions}
+                  />
+                </div>
+              </section>
+            )}
+          </div>
+          <div className="flex shrink-0 gap-2 border-t border-zinc-800 p-3 lg:hidden [&>*]:flex-1">
+            <Button variant="outline" onClick={closePanel}>
+              Back to chat
+            </Button>
+            {canWrite && isWaiting && gate && (
+              <Button
+                className={APPROVE_CLASS}
+                onClick={() => {
+                  approve();
+                  closePanel();
+                }}
+              >
+                Approve
+              </Button>
+            )}
+          </div>
+        </aside>
+      )}
+    </div>
+  );
+}

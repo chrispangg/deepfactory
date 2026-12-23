@@ -11,7 +11,7 @@ import {
   formatAge,
   groupRequests,
   matchesSearch,
-} from "../src/features/requests/utils/requests";
+} from "../src/lib/requests";
 import {
   buildStartPayload,
   countChangedOptions,
@@ -95,7 +95,6 @@ describe("buildRequests", () => {
       title: "Task t1",
       state: "working",
       stageName: "spec",
-      runId: "r2",
       runIds: ["r2", "r1"],
     });
   });
@@ -112,7 +111,7 @@ describe("buildRequests", () => {
   test("opens the run that is waiting for approval", () => {
     const runs = [run("r2", { taskId: "t1" }), run("r3", { taskId: "t1", createdAt: at(9) })];
     const request = only(runs, [task("t1", "waiting_on_gate", { openGate: gate })]);
-    expect(request).toMatchObject({ state: "approval", runId: "r2", since: at(8) });
+    expect(request).toMatchObject({ state: "approval", since: at(8) });
   });
 
   test("keeps an approval whose task is no longer in the loaded list", () => {
@@ -133,7 +132,7 @@ describe("buildRequests", () => {
         [run("r1", { taskId: "t1", status: "failed", errorMessage: "Boom" })],
         [task("t1", "failed")],
       ),
-    ).toMatchObject({ state: "failed", errorMessage: "Boom", runId: "r1" });
+    ).toMatchObject({ state: "failed", errorMessage: "Boom" });
   });
 
   test("shows a finished task as working while a follow-up runs", () => {

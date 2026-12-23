@@ -52,9 +52,9 @@ test("starting a run sends the choices and remembers them", async ({ page }) => 
     triggerSource: "web",
   });
 
-  await page.waitForURL("**/runs?run=*");
+  await page.waitForURL("**/chat?id=*");
   await expect(page.getByRole("heading", { name: title.slice(0, 60) })).toBeVisible();
-  await page.getByRole("button", { name: "All runs" }).first().click();
+  await page.goBack();
   await expect(promptBox(page)).toHaveValue("");
   await expect(page.getByRole("button", { name: "Options 2 changed" })).toBeVisible();
   await page.goto(searchFor(title.slice(0, 60)));
@@ -182,8 +182,8 @@ test("sample data shows every group and never pretends to approve", async ({ pag
 
   const failed = "Harden Stripe invoice.payment_failed webhook deduplication";
   await page.getByRole("link", { name: failed, exact: true }).click();
-  await page.waitForURL("**/runs?run=run_01j9cloud_004");
-  await page.getByRole("button", { name: "All runs" }).first().click();
+  await page.waitForURL("**/chat?id=run_01j9cloud_004");
+  await page.goBack();
   await expect(section(page, "Done").filter({ hasText: failed })).toContainText("Failed");
 });
 

@@ -5,7 +5,7 @@ import { type ReactNode, useId, useMemo, useState } from "react";
 import { useLiveClock } from "@/lib/use-live-clock";
 import type { FactoryInfo, GateRecord } from "@/types/api";
 import { useOpenedRequests } from "../hooks/use-opened-requests";
-import { groupRequests, matchesSearch, type RequestItem } from "../utils/requests";
+import { groupRequests, matchesSearch, type RequestItem } from "@/lib/requests";
 import type { StartRunPayload } from "../utils/run-options";
 import { PromptBox } from "./prompt-box";
 import { RequestRow } from "./request-row";
@@ -56,7 +56,7 @@ export function RequestsHome({
   isSampleMode: boolean;
   /** False for viewers, who can look but not start or approve anything. */
   canWrite: boolean;
-  approvingGateIds: ReadonlySet<string>;
+  approvingGateIds: ReadonlyMap<string, unknown>;
   /** Null while search is closed. */
   search: string | null;
   onSearchChange: (search: string | null) => void;

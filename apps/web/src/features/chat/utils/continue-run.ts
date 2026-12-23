@@ -1,0 +1,43 @@
+import type { RunRepoSpec } from "@/types/api";
+import type { Chat } from "./build-chat";
+
+export interface ContinuePayload {
+  prompt: string;
+  title?: string;
+  repo?: RunRepoSpec;
+  triggerSource: string;
+}
+
+/**
+ * A finished Blueprint can't take replies, so the message starts a new run. With a PR, that run
+ * works on the PR's branch under the same title, because the server names the PR after the run. Only
+ * the step name the server puts in front ("[handoff] ...") is left out.
+ */
+export function buildContinuePayload(chat: Chat, prompt: string): ContinuePayload {
+  const base = { prompt, triggerSource: "web" };
+  const { prRun } = chat;
+  if (prRun?.repoSpec) {
+    return {
+      ...base,
+      title: prRun.title?.replace(`[${prRun.stageName}] `, ""),
+      repo: {
+        ...prRun.repoSpec,
+        workingBranch: prRun.gitOutcome?.branchName ?? prRun.repoSpec.workingBranch,
+      },
+    };
+  }
+  if (!chat.repoSpec) return base;
+  // Nothing was pushed, so there is no branch to carry on from.
+  const { workingBranch: _workingBranch, ...repo } = chat.repoSpec;
+  return { ...base, repo };
+}
+
+export function describeContinue(chat: Chat): string {
+  if (chat.prRun?.repoSpec) {
+    const pr = chat.request.pr?.number ? `PR #${chat.request.pr.number}` : "the same PR";
+    return `This starts a new run that updates ${pr}. The agent sees the code but not this chat.`;
+  }
+  return chat.repoSpec
+    ? "This starts a new run in the same repository. The agent doesn't see this chat or its changes."
+    : "This starts a new run. The agent doesn't see this chat.";
+}

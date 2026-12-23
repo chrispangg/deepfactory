@@ -45,7 +45,7 @@ Evaluate the completed `implement` stage run as a strict maintainer:
 
 ### Scoring On Demand
 
-Blueprint tasks automatically run matching scorers upon completion. You can also score any standalone Cloud Agent Run on demand via the Web UI (`/runs` detail view), REST (`POST /api/v1/runs/:id/score`), or CLI:
+Blueprint tasks automatically run matching scorers upon completion. You can also score any standalone Cloud Agent Run on demand from **Details** in its [chat](/docs/cloud-runs/live-streaming-and-diffs#the-chat-page), REST (`POST /api/v1/runs/:id/score`), or CLI:
 
 ```bash
 specfoundry agent score <run-id> examples/sample-factory --scorer implementation-quality

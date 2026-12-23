@@ -28,7 +28,7 @@ Follow the Bulletproof React conventions in `apps/web/src/`:
 3. Add a thin route page under `apps/web/src/app/(control-plane)/`. Screens for tuning a factory go in `settings/admin/<name>/page.tsx`, with the path in `ADMIN_ROUTES` (`apps/web/src/lib/control-plane-routes.ts`) and a link in `_components/settings-nav.tsx`. Keep the top bar (`_components/control-plane-shell.tsx`) for everyday work.
 4. Load data that only one screen needs in that feature's `hooks/` folder (see `features/scores/hooks/use-scores.ts`). `ControlPlaneProvider` loads on every page, so keep it to shared data.
 5. When you move a route, add the old path to `resolveLegacyRoute` in `control-plane-routes.ts` and leave a page at the old path that renders `LegacyRedirect`. The static export has no server redirects.
-6. Ensure static export compatibility (`NEXT_OUTPUT=export` is the default): use query parameters (like `/runs?run=...`) rather than unenumerable dynamic path segments for client-side deep linking.
+6. Ensure static export compatibility (`NEXT_OUTPUT=export` is the default): use query parameters (like `/chat?id=...`) rather than unenumerable dynamic path segments for client-side deep linking.
 7. Keep interactive sample-data preview parity in `apps/web/src/lib/sample-data.ts` so static hosting without a live `specfoundry serve` backend (detected via the static `/api/health` probe in `apps/web/src/app/api/health/route.ts`) renders populated read-only views with zero console errors while preserving full live backend behavior.
 8. Add the screen to the [browser smoke tests](/docs/developers/contributing#browser-smoke-tests) in `apps/web/e2e/`.
 

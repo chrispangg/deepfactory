@@ -25,11 +25,12 @@ export async function expectNoSidewaysScroll(page: Page) {
   expect(overflow).toBeLessThanOrEqual(0);
 
   // The shell clips sideways overflow, so also check that no menu link is cut off.
-  const width = page.viewportSize()!.width;
-  for (const link of await page.locator("header a:visible, nav a:visible").all()) {
-    const box = (await link.boundingBox())!;
-    expect(box.x + box.width, await link.innerText()).toBeLessThanOrEqual(width);
-  }
+  const cutOff = await page.evaluate(() =>
+    [...document.querySelectorAll("header a, nav a")]
+      .filter((link) => link.checkVisibility() && link.getBoundingClientRect().right > innerWidth)
+      .map((link) => link.textContent),
+  );
+  expect(cutOff).toEqual([]);
 }
 
 /** Static hosting has no API, which is what puts the app in sample-data mode. */

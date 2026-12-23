@@ -83,4 +83,4 @@ curl -X POST http://localhost:4310/api/v1/runs/<parent-run-id>/mailbox \
   -d '{ "toRunId": "<child-run-id>", "kind": "message", "body": "Prioritize 429 retry tests" }'
 ```
 
-In the Web UI (`/runs`), every parent run displays its child runs tree and inter-agent mailbox thread inside the **Details** sub-tab.
+In the [chat](/docs/cloud-runs/live-streaming-and-diffs#the-chat-page), **Details** lists a run's sub-agents and the messages between them, and lets you start another sub-agent. A sub-agent's own chat links back to the run that started it.

@@ -1,0 +1,291 @@
+import { buildRunRequest, buildTaskRequest, type RequestItem } from "@/lib/requests";
+import type {
+  EventRecord,
+  GateRecord,
+  RunMessageRecord,
+  RunRecord,
+  RunRepoSpec,
+} from "@/types/api";
+import type { ChatSource } from "./chat-source";
+import type { ToolStep } from "./describe-steps";
+
+export type Activity =
+  | { kind: "text"; id: string; text: string; at: string }
+  | { kind: "error"; id: string; text: string; at: string }
+  | { kind: "tools"; id: string; steps: ToolStep[]; at: string };
+
+export type TurnLead =
+  | { kind: "message"; text: string; author?: string; unsent?: boolean }
+  | { kind: "answer"; question: string; answer: string; note?: string; by?: string };
+
+/** What someone said, and everything the agent did about it. */
+export interface Turn {
+  id: string;
+  lead?: TurnLead;
+  activity: Activity[];
+  /** A tool call that has no result yet, while the agent is still working. */
+  running?: ToolStep;
+  startedAt: string;
+  endedAt: string;
+}
+
+export interface Chat {
+  /** Task ID, or run ID for a run on its own. */
+  id: string;
+  taskId?: string;
+  request: RequestItem;
+  prompt: string;
+  /** Oldest first. A run on its own has one. */
+  runs: RunRecord[];
+  /** The run to stop, interrupt or message. */
+  activeRun?: RunRecord;
+  gate?: GateRecord;
+  turns: Turn[];
+  /** Messages the agent hasn't picked up yet. */
+  queued: RunMessageRecord[];
+  repoSpec?: RunRepoSpec;
+  /** The run whose workspace holds the latest changes. */
+  changesRun?: RunRecord;
+  /** The run that opened the PR. */
+  prRun?: RunRecord;
+  parentRunId?: string;
+}
+
+type Entry =
+  | { at: string; lead: TurnLead; id: string }
+  | { at: string; activity: Activity }
+  /** Agents can reuse a call ID, so a result belongs to the latest call that has it. */
+  | { at: string; tool: ToolStep; callId: string }
+  | { at: string; result: { output: string; isError: boolean }; callId: string };
+
+/** What the server records when sign-in is off, which names nobody. */
+const UNNAMED_REVIEWER = "web-reviewer";
+
+const text = (value: unknown) => (typeof value === "string" ? value.trim() : "");
+
+function toEntries(records: EventRecord[], gates: GateRecord[]): Entry[] {
+  const entries: Entry[] = [];
+  const spoke = new Set<string>();
+
+  records.forEach(({ event, runId, seq, ts: at }, index) => {
+    const id = `${runId ?? "task"}:${seq}:${index}`;
+    switch (event.kind) {
+      case "assistant_text":
+        if (!text(event.text)) return;
+        spoke.add(runId ?? "");
+        entries.push({ at, activity: { kind: "text", id, text: text(event.text), at } });
+        return;
+      case "run_completed":
+        // Some agents only say what they did in the closing summary.
+        if (text(event.summary) && !spoke.has(runId ?? "")) {
+          entries.push({ at, activity: { kind: "text", id, text: text(event.summary), at } });
+        }
+        spoke.delete(runId ?? "");
+        return;
+      case "error":
+        entries.push({
+          at,
+          activity: { kind: "error", id, text: text(event.message) || text(event.code), at },
+        });
+        return;
+      case "tool_use":
+        entries.push({
+          at,
+          callId: `${runId ?? ""}:${text(event.callId)}`,
+          tool: {
+            id,
+            name: text(event.name) || "tool",
+            input: event.input,
+            startedAt: at,
+          },
+        });
+        return;
+      case "tool_result":
+        entries.push({
+          at,
+          callId: `${runId ?? ""}:${text(event.callId)}`,
+          result: {
+            output: typeof event.output === "string" ? event.output : "",
+            isError: event.isError === true,
+          },
+        });
+        return;
+      case "gate_answered": {
+        const gate =
+          gates.find((g) => g.id === event.gateId) ??
+          gates.find((g) => g.gateName === event.gateName);
+        entries.push({
+          at,
+          id,
+          lead: {
+            kind: "answer",
+            question: gate?.prompt ?? "",
+            answer: text(event.answer),
+            note: text(event.note) || undefined,
+            by: event.answeredBy === UNNAMED_REVIEWER ? undefined : text(event.answeredBy) || undefined,
+          },
+        });
+        return;
+      }
+      default:
+        return;
+    }
+  });
+  return entries;
+}
+
+function toMessageEntry(message: RunMessageRecord): Entry {
+  return {
+    // The agent reads a message when its turn starts, which can be long after it was sent.
+    at: message.startedAt ?? message.createdAt,
+    id: message.id,
+    lead: {
+      kind: "message",
+      text: message.content,
+      author: message.author,
+      unsent: message.status === "cancelled" && !message.startedAt,
+    },
+  };
+}
+
+function toTurns(entries: Entry[], isWorking: boolean): Turn[] {
+  const turns: Turn[] = [];
+  const steps = new Map<string, ToolStep>();
+
+  const byTime = entries
+    .map((entry, index) => ({ entry, index, ms: Date.parse(entry.at) }))
+    // Event numbers can repeat across a task's steps, so only the time orders them.
+    .sort((a, b) => a.ms - b.ms || a.index - b.index)
+    .map(({ entry }) => entry);
+
+  for (const entry of byTime) {
+    if ("lead" in entry) {
+      turns.push({
+        id: entry.id,
+        lead: entry.lead,
+        activity: [],
+        startedAt: entry.at,
+        endedAt: entry.at,
+      });
+      continue;
+    }
+    let turn = turns.at(-1);
+    if (!turn) {
+      turn = { id: "start", activity: [], startedAt: entry.at, endedAt: entry.at };
+      turns.push(turn);
+    }
+    turn.endedAt = entry.at;
+
+    if ("result" in entry) {
+      const step = steps.get(entry.callId);
+      if (step) Object.assign(step, entry.result);
+      continue;
+    }
+    if ("activity" in entry) {
+      turn.activity.push(entry.activity);
+      continue;
+    }
+    const step = { ...entry.tool };
+    steps.set(entry.callId, step);
+    const last = turn.activity.at(-1);
+    if (last?.kind === "tools") last.steps.push(step);
+    else turn.activity.push({ kind: "tools", id: step.id, steps: [step], at: entry.at });
+  }
+
+  const current = turns.at(-1);
+  const group = current?.activity.at(-1);
+  const lastStep = group?.kind === "tools" ? group.steps.at(-1) : undefined;
+  if (isWorking && current && group?.kind === "tools" && lastStep?.output === undefined) {
+    current.running = group.steps.pop();
+    if (group.steps.length === 0) current.activity.pop();
+  }
+  return turns;
+}
+
+/** The run holding the newest snapshot. Later steps start from the one before them. */
+function findChangesRun(runs: RunRecord[]): RunRecord | undefined {
+  const newestFirst = [...runs].reverse();
+  return (
+    newestFirst.find((r) => r.workspaceSnapshotKey && r.gitOutcome) ??
+    newestFirst.find((r) => r.workspaceSnapshotKey) ??
+    newestFirst[0]
+  );
+}
+
+export function buildChat(source: ChatSource): Chat {
+  const isTask = source.kind === "task";
+  const runs = isTask ? source.detail.runs : [source.detail.run];
+  const gates = isTask ? source.detail.gates : [];
+  const gate = gates.find((g) => g.status === "open");
+  const newestFirst = [...runs].reverse();
+  const request = isTask
+    ? buildTaskRequest(
+        source.detail.task.id,
+        newestFirst,
+        { task: source.detail.task, runsCount: runs.length, openGate: gate, scores: [] },
+        undefined,
+      )
+    : buildRunRequest(source.detail.run);
+
+  // A task writes the first message of each step itself, so only later ones came from a person.
+  const messages = isTask
+    ? runs.flatMap((r) => (source.steps.get(r.id)?.messages ?? []).slice(1))
+    : source.detail.messages;
+  const firstMessage = isTask ? undefined : messages[0];
+  const queued = messages.filter((m) => m.status === "queued" && m !== firstMessage);
+
+  const entries: Entry[] = [
+    ...(isTask
+      ? [
+          {
+            at: source.detail.task.createdAt,
+            id: source.detail.task.id,
+            lead: { kind: "message" as const, text: source.detail.task.prompt },
+          },
+        ]
+      : []),
+    ...messages.filter((m) => !queued.includes(m)).map(toMessageEntry),
+    ...toEntries(isTask ? source.detail.events : source.events, gates).filter(
+      // The failure card already says this.
+      (e) =>
+        !("activity" in e && e.activity.kind === "error" && e.activity.text === request.errorMessage),
+    ),
+  ];
+
+  const activeRun = newestFirst.find(
+    (r) => r.status === "running" || r.status === "queued" || r.status === "cancelling",
+  );
+  const prRun = request.pr
+    ? newestFirst.find((r) => r.gitOutcome?.prUrl === request.pr?.url)
+    : undefined;
+
+  return {
+    id: request.id,
+    taskId: isTask ? source.detail.task.id : undefined,
+    request,
+    prompt: isTask
+      ? source.detail.task.prompt
+      : text(source.detail.run.inputs?.prompt) || text(source.detail.messages[0]?.content),
+    runs,
+    activeRun,
+    gate,
+    turns: toTurns(entries, request.state === "working"),
+    queued,
+    repoSpec: newestFirst.find((r) => r.repoSpec)?.repoSpec,
+    changesRun: findChangesRun(runs),
+    prRun,
+    parentRunId: isTask ? undefined : source.detail.run.parentRunId,
+  };
+}
+
+/** Splits a finished turn into the work to fold away and the closing words to keep in view. */
+export function splitTurn({ activity }: Turn): { work: Activity[]; closing: Activity[] } {
+  if (activity.every((item) => item.kind === "text")) return { work: [], closing: activity };
+  const end = activity.at(-1)?.kind === "text" ? activity.length - 1 : activity.length;
+  return { work: activity.slice(0, end), closing: activity.slice(end) };
+}
+
+export function repoName(repo: RunRepoSpec | undefined): string | undefined {
+  if (!repo) return undefined;
+  return repo.name ?? repo.cloneUrl?.replace(/\.git$/, "").split("/").filter(Boolean).at(-1);
+}

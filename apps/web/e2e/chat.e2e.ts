@@ -1,0 +1,359 @@
+import type { APIRequestContext, Locator } from "@playwright/test";
+import {
+  expect,
+  expectNoSidewaysScroll,
+  type Page,
+  signIn,
+  test,
+  useSampleData,
+} from "./fixtures";
+import { AUTH_URL, OPERATOR_KEY, SCRIPTED_URL, VIEWER_KEY } from "./servers";
+
+const messageBox = (page: Page) => page.getByRole("form", { name: "Message" }).getByRole("textbox");
+const messages = (page: Page) => page.getByRole("region", { name: "Messages" });
+const status = (page: Page) => messages(page).getByRole("status");
+const changesPanel = (page: Page) => page.getByRole("complementary", { name: "Changes panel" });
+const failure = (page: Page) => page.getByRole("region", { name: "Failure" });
+
+async function startRun(request: APIRequestContext, prompt: string): Promise<string> {
+  const response = await request.post("/api/v1/runs", { data: { prompt } });
+  return ((await response.json()) as { run: { id: string } }).run.id;
+}
+
+/** Starts a Blueprint. A schema change makes the sample factory stop for approval. */
+async function startTask(request: APIRequestContext, prompt: string, headers = {}) {
+  const response = await request.post("/api/tasks", { data: { prompt }, headers });
+  return (await response.json()) as { task: { id: string }; openGate?: { id: string } };
+}
+
+/** Scrolls with the wheel, because a script can also move content that a person can't reach. */
+async function wheelTo(page: Page, over: Locator, target: Locator) {
+  const box = (await over.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await expect(async () => {
+    await page.mouse.wheel(0, 20_000);
+    await expect(target).toBeInViewport({ timeout: 250 });
+  }).toPass({ timeout: 5_000 });
+}
+
+test.describe("sample data", () => {
+  test.beforeEach(({ page }) => useSampleData(page));
+
+  const STATES = [
+    { id: "task_01j9spec_checkout", status: "Waiting for your approval", box: "Or say what to change" },
+    { id: "task_01j9run_egress", status: "Working", box: "Send a follow-up" },
+    { id: "run_01j9cloud_005", status: "Waiting to start", box: "Send a follow-up" },
+    { id: "run_01j9cloud_004", status: "The run failed", box: "Tell the agent what to do" },
+    { id: "run_01j9cloud_000", status: "The PR is ready", box: "Ask for a change" },
+    { id: "task_01j9done_oauth", status: "The PR is ready", box: "Start a new run to continue" },
+    { id: "run_01j9child_003", status: "Finished", box: "Ask for a change" },
+  ];
+  for (const { id, status: label, box } of STATES) {
+    test(`${id} shows "${label}"`, async ({ page }) => {
+      await page.goto(`/chat?id=${id}`);
+      await expect(status(page)).toHaveText(label);
+      await expect(messageBox(page)).toHaveAttribute("placeholder", box);
+      await expect(messageBox(page)).toBeInViewport();
+      await expectNoSidewaysScroll(page);
+    });
+  }
+
+  test("a step's run ID opens its whole task, with that step under Details", async ({ page }) => {
+    await page.goto("/chat?id=run_01j9cloud_001");
+    await expect(page.getByRole("heading", { level: 1 })).toContainText("Migrate storefront OAuth");
+    await page.getByRole("button", { name: "Details" }).click();
+    const details = page.getByRole("complementary", { name: "Details panel" });
+    await expect(details.getByLabel("Step")).toHaveValue("run_01j9cloud_001");
+    await expect(details.getByText("64,800 in, 11,200 out")).toBeVisible();
+    await details.getByLabel("Step").selectOption("run_01j9oauth_spec");
+    await expect(details.getByText("run_01j9oauth_spec", { exact: true })).toBeVisible();
+    await expectNoSidewaysScroll(page);
+  });
+
+  test("a sub-agent's chat links back to the run that started it", async ({ page }) => {
+    await page.goto("/chat?id=run_01j9child_003");
+    await messages(page).getByRole("link", { name: "Open it" }).click();
+    await page.waitForURL("**/chat?id=run_01j9cloud_002");
+    await expect(page.getByRole("heading", { level: 1 })).toContainText("Enforce EgressProxy");
+  });
+
+  test("a long diff scrolls to the last file", async ({ page }) => {
+    await page.goto("/chat?id=run_01j9cloud_002");
+    await page.getByRole("button", { name: /^Changes/ }).click();
+    const files = changesPanel(page).getByRole("listitem");
+    await expect(files.last()).not.toBeInViewport();
+    await wheelTo(page, changesPanel(page), files.last());
+    await expect(changesPanel(page).getByRole("heading", { name: "Changes" })).toBeInViewport();
+    await expectNoSidewaysScroll(page);
+  });
+
+  test("the panel opens and closes from the keyboard", async ({ page }) => {
+    await page.goto("/chat?id=task_01j9done_oauth");
+    const review = page.getByRole("button", { name: "Review changes" });
+    await review.focus();
+    await page.keyboard.press("Enter");
+    await expect(changesPanel(page)).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(changesPanel(page)).toBeHidden();
+    await expect(review).toBeFocused();
+  });
+
+  test("nothing pretends to work, and typed text stays", async ({ page }) => {
+    await page.goto("/chat?id=task_01j9spec_checkout");
+    await messageBox(page).fill("Keep the old table");
+    await messageBox(page).press("Control+Enter");
+    await expect(messageBox(page)).toHaveValue("Keep the old table");
+    await page.getByRole("button", { name: "Approve" }).click();
+    await expect(status(page)).toHaveText("Waiting for your approval");
+  });
+
+  test("an unknown ID says so", async ({ page }) => {
+    await page.goto("/chat?id=run_missing");
+    await expect(page.getByText("There's no run with the ID run_missing.")).toBeVisible();
+  });
+
+  for (const from of [
+    "/runs?run=run_01j9cloud_000",
+    "/runs?runId=run_01j9cloud_000",
+    "/?run=run_01j9cloud_000",
+  ]) {
+    test(`${from} opens the chat`, async ({ page }) => {
+      await page.goto(from);
+      await page.waitForURL("**/chat?id=run_01j9cloud_000");
+      await expect(status(page)).toHaveText("The PR is ready");
+    });
+  }
+
+  test("the sidebar opens other chats and can be hidden", async ({ page, isMobile }) => {
+    await page.goto("/chat?id=task_01j9spec_checkout");
+    const sidebar = page.getByRole("navigation", { name: "Runs" });
+    if (isMobile) {
+      await expect(sidebar).toBeHidden();
+      await page.getByRole("link", { name: "All runs" }).click();
+      await expect(page.getByRole("button", { name: "Start run" })).toBeVisible();
+      return;
+    }
+    const failed = sidebar.getByRole("region", { name: "Needs you" }).getByRole("link", {
+      name: "Harden Stripe",
+    });
+    await failed.click();
+    await expect(failure(page)).toBeVisible();
+    await expect(failed).toHaveAttribute("aria-current", "page");
+    await sidebar.getByRole("link", { name: "Add idempotency keys" }).click();
+    await expect(
+      sidebar.getByRole("region", { name: "Done" }).getByRole("link", { name: "Harden Stripe" }),
+    ).toBeVisible();
+
+    await page.getByRole("button", { name: "Hide sidebar" }).click();
+    await expect(sidebar).toBeHidden();
+    await page.reload();
+    await expect(messageBox(page)).toBeVisible();
+    await expect(sidebar).toBeHidden();
+    await page.getByRole("button", { name: "Show sidebar" }).click();
+    await expect(sidebar).toBeVisible();
+  });
+});
+
+test.describe("live", () => {
+  test.use({ baseURL: SCRIPTED_URL });
+
+  test("a long conversation scrolls to the end, with the message box in reach", async ({
+    page,
+    request,
+  }) => {
+    const steps = Array.from({ length: 80 }, (_, i) => `${i + 1}. Check cart ${i + 1}`).join("\n");
+    const id = await startRun(request, `Check every cart\n${steps}`);
+    await page.goto(`/chat?id=${id}`);
+    await expect(status(page)).toHaveText("Finished");
+    const last = messages(page).getByText("Check cart 80").last();
+    await expect(last).toBeInViewport();
+
+    await messages(page).evaluate((el) => el.scrollTo(0, 0));
+    await expect(last).not.toBeInViewport();
+    await expect(page.getByRole("button", { name: "Jump to latest" })).toBeVisible();
+    await wheelTo(page, messages(page), last);
+    await expect(messageBox(page)).toBeInViewport();
+    await expect(page.getByRole("button", { name: "Jump to latest" })).toBeHidden();
+    await expectNoSidewaysScroll(page);
+  });
+
+  test("asking for changes from the message box reruns the step", async ({ page, request }) => {
+    const { task } = await startTask(request, "Add a database schema migration for saved carts");
+    await page.goto(`/chat?id=${task.id}`);
+    await expect(status(page)).toHaveText("Waiting for your approval");
+
+    const answered = page.waitForRequest("**/api/gates/*/respond");
+    await messageBox(page).fill("Use a 7-day expiry instead");
+    await messageBox(page).press("Control+Enter");
+    expect((await answered).postDataJSON()).toEqual({
+      answer: "revise",
+      note: "Use a 7-day expiry instead",
+    });
+
+    await expect(messages(page).getByText("Changes requested")).toBeVisible();
+    await expect(messages(page).getByText("Use a 7-day expiry instead", { exact: true })).toBeVisible();
+    // The agent answers with its prompt, so this shows that the note reached it.
+    await expect(messages(page).getByText(/Finished: [\s\S]*Use a 7-day expiry instead/)).toBeVisible();
+    await expect(status(page)).toHaveText("Waiting for your approval");
+    await expect(messageBox(page)).toHaveValue("");
+
+    await page.getByRole("button", { name: "Approve" }).click();
+    await expect(status(page)).toHaveText("Finished");
+    await expect(messages(page).getByText("Approved", { exact: true })).toBeVisible();
+    await expect(messages(page).getByText("Add a database schema migration for saved carts", { exact: true })).toHaveCount(1);
+  });
+
+  test("a request for changes that never arrived gives the text back", async ({
+    page,
+    request,
+    consoleErrors,
+  }) => {
+    await page.route("**/api/gates/*/respond", (route) => route.abort(), { times: 1 });
+    const { task } = await startTask(request, "Add a database schema migration for gift cards");
+    await page.goto(`/chat?id=${task.id}`);
+    await messageBox(page).fill("Split it in two");
+    await page.getByRole("button", { name: "Send" }).click();
+    await expect(page.getByRole("region", { name: "Chat" }).getByRole("alert")).toContainText(
+      "That message didn't go through.",
+    );
+    await expect(messageBox(page)).toHaveValue("Split it in two");
+    expect(consoleErrors.filter((text) => !text.includes("ERR_FAILED"))).toEqual([]);
+    consoleErrors.length = 0;
+  });
+
+  test("a slow approval shows Approving, then moves on before the server replies", async ({
+    page,
+    request,
+  }) => {
+    let release = () => {};
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route("**/api/gates/*/respond", async (route) => {
+      await released;
+      await route.fetch();
+      await new Promise(() => {});
+    });
+    const { task } = await startTask(request, "Add a database schema migration for returns");
+    await page.goto(`/chat?id=${task.id}`);
+    await page.getByRole("button", { name: "Approve" }).click();
+    await expect(status(page)).toHaveText("Approving");
+    release();
+    await expect(status(page)).toHaveText("Finished");
+  });
+
+  test("a finished Blueprint continues in a new run", async ({ page, request }) => {
+    const { task, openGate } = await startTask(request, "Add a database schema migration for tax");
+    await request.post(`/api/gates/${openGate!.id}/respond`, { data: { answer: "approved" } });
+    await page.goto(`/chat?id=${task.id}`);
+    await expect(messageBox(page)).toHaveAttribute("placeholder", "Start a new run to continue");
+    await messageBox(page).fill("Now add a rollback");
+    await messageBox(page).press("Meta+Enter");
+    await page.waitForURL(/\/chat\?id=run-/);
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Now add a rollback");
+    await expect(status(page)).toHaveText("Finished");
+  });
+
+  test("a working run queues messages, sends one now, and stops", async ({ page, request }) => {
+    const id = await startRun(request, "Keep working on the cart");
+    await page.goto(`/chat?id=${id}`);
+    await expect(messages(page).getByText(/Running bun test cart/)).toBeVisible();
+
+    await messageBox(page).fill("Keep working, but skip refunds");
+    await page.getByRole("button", { name: "Send" }).click();
+    await expect(messages(page).getByText("Sends when this step finishes")).toBeVisible();
+    await page.getByRole("button", { name: "Send now" }).click();
+    await expect(messages(page).getByText("Sends when this step finishes")).toBeHidden();
+    await expect(status(page)).toHaveText("Working");
+
+    await page.getByRole("button", { name: "Stop", exact: true }).click();
+    await expect(status(page)).toHaveText("Stopped");
+    await expect(messageBox(page)).toBeEnabled();
+  });
+
+  test("a failed run can be tried again", async ({ page, request }) => {
+    const id = await startRun(request, "Fail on purpose");
+    await page.goto(`/chat?id=${id}`);
+    await expect(failure(page)).toBeVisible();
+    const sent = page.waitForRequest("**/followups");
+    await page.getByRole("button", { name: "Try again" }).click();
+    expect((await sent).postDataJSON()).toEqual({
+      author: "web-user",
+      content: expect.stringContaining("The previous turn failed with"),
+    });
+  });
+
+  test("replies to a finished run arrive without a reload", async ({ page, request }) => {
+    const id = await startRun(request, "Say hello");
+    await page.goto(`/chat?id=${id}`);
+    await expect(status(page)).toHaveText("Finished");
+    await messageBox(page).fill("Say goodbye");
+    await messageBox(page).press("Control+Enter");
+    await expect(messages(page).getByText(/Finished: [\s\S]*Say goodbye/)).toBeVisible();
+    await expect(messages(page).getByText("Say goodbye", { exact: true })).toHaveCount(1);
+  });
+
+  test("a dropped stream catches up when it reconnects", async ({ page, request }) => {
+    let reconnect = () => {};
+    const reconnectAllowed = new Promise<void>((resolve) => {
+      reconnect = resolve;
+    });
+    let connections = 0;
+    await page.route("**/api/events/stream?taskId=*", async (route) => {
+      connections += 1;
+      if (connections === 1) {
+        await route.fulfill({
+          contentType: "text/event-stream",
+          body: "retry: 1000\n\n",
+        });
+        return;
+      }
+      await reconnectAllowed;
+      await route.continue();
+    });
+    const { task, openGate } = await startTask(request, "Add a database schema migration for stock");
+    await page.goto(`/chat?id=${task.id}`);
+    await expect(status(page)).toHaveText("Waiting for your approval");
+    await expect.poll(() => connections).toBe(2);
+    await request.post(`/api/gates/${openGate!.id}/respond`, { data: { answer: "approved" } });
+    await expect(status(page)).toHaveText("Waiting for your approval");
+    reconnect();
+    await expect(status(page)).toHaveText("Finished");
+  });
+
+  test("a failed reload says so and tries again", async ({ page, request, consoleErrors }) => {
+    const { task, openGate } = await startTask(request, "Add a database schema migration for shops");
+    await page.goto(`/chat?id=${task.id}`);
+    await expect(status(page)).toHaveText("Waiting for your approval");
+    const block = "**/api/tasks/*";
+    await page.route(block, (route) => route.abort());
+    await request.post(`/api/gates/${openGate!.id}/respond`, { data: { answer: "approved" } });
+    await expect(page.getByText("this chat may be out of date")).toBeVisible();
+    await expect(page.getByText("Sample Data Preview")).toBeHidden();
+    await page.unroute(block);
+    await expect(status(page)).toHaveText("Finished", { timeout: 10_000 });
+    await expect(page.getByText("this chat may be out of date")).toBeHidden();
+    expect(consoleErrors.filter((text) => !text.includes("ERR_FAILED"))).toEqual([]);
+    consoleErrors.length = 0;
+  });
+});
+
+test.describe("with sign-in on", () => {
+  test.use({ baseURL: AUTH_URL });
+
+  test("viewers can read a chat but not act on it", async ({ page, request, consoleErrors }) => {
+    const { task } = await startTask(request, "Add a database schema migration for seats", {
+      authorization: `Bearer ${OPERATOR_KEY}`,
+    });
+    await signIn(page, VIEWER_KEY);
+    await expect(page.getByRole("link", { name: "Settings" })).toBeVisible();
+    await page.goto(`/chat?id=${task.id}`);
+    await expect(page.getByText("Your account can't approve this.")).toBeVisible();
+    await expect(page.getByRole("form", { name: "Message" })).toBeHidden();
+    await expect(page.getByRole("button", { name: "Approve" })).toHaveCount(0);
+    await page.getByRole("button", { name: "Details" }).click();
+    await expect(page.getByRole("button", { name: "Score this run" })).toHaveCount(0);
+    expect(consoleErrors.filter((text) => !text.includes("401"))).toEqual([]);
+    consoleErrors.length = 0;
+  });
+});

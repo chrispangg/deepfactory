@@ -17,7 +17,8 @@ import { useControlPlane } from "@/app/provider";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { AuthGate } from "@/features/auth/components/auth-gate";
-import { HOME_ROUTE, SETTINGS_ROUTE } from "@/lib/control-plane-routes";
+import { CHAT_PATH, HOME_ROUTE, SETTINGS_ROUTE } from "@/lib/control-plane-routes";
+import { cn } from "@/lib/utils";
 
 function TopBarLink({
   href,
@@ -115,10 +116,19 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
   }
 
   const user = authState?.authenticated ? authState.user : null;
+  // A chat has its own header and sidebar, and scrolls inside itself so its message box stays put.
+  const isChat = pathname.startsWith(CHAT_PATH);
 
   return (
-    <div className="flex min-h-screen flex-col overflow-x-hidden bg-zinc-950 text-zinc-100 lg:h-screen lg:overflow-hidden">
-      <header className="flex h-13 shrink-0 items-center gap-1 border-b border-zinc-800/90 bg-zinc-950 px-2 sm:px-4">
+    <div
+      className={cn(
+        "flex flex-col bg-zinc-950 text-zinc-100",
+        isChat
+          ? "h-dvh overflow-hidden"
+          : "min-h-screen overflow-x-hidden lg:h-screen lg:overflow-hidden",
+      )}
+    >
+      {!isChat && <header className="flex h-13 shrink-0 items-center gap-1 border-b border-zinc-800/90 bg-zinc-950 px-2 sm:px-4">
         <Link
           href={HOME_ROUTE}
           className="flex items-center gap-2 rounded-md px-1 py-1"
@@ -152,7 +162,7 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
             </Link>
           )}
         </div>
-      </header>
+      </header>}
 
       {/* Sample Data Preview Banner */}
       {isSampleMode && (
@@ -164,7 +174,7 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
             >
               Sample Data Preview
             </Badge>
-            <span className="text-zinc-200">
+            <span className={cn("text-zinc-200", isChat && "hidden sm:inline")}>
               Exploring interactive sample data with no live Control Plane backend connected.
               Self-host with <code className="rounded bg-zinc-900/90 px-1 py-0.5 font-mono text-[11px] text-emerald-300">specfoundry serve</code> to run live agents.
             </span>
@@ -208,7 +218,7 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
       )}
 
       {/* Main Content */}
-      <main className="min-h-0 flex-1 lg:overflow-hidden">{children}</main>
+      <main className={cn("min-h-0 flex-1 lg:overflow-hidden", isChat && "overflow-hidden")}>{children}</main>
     </div>
   );
 }

@@ -88,11 +88,8 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
         ...(init?.headers ?? {}),
       },
     });
-  } catch (err) {
-    throw new ApiError(
-      err instanceof Error ? err.message : "Control Plane API unreachable.",
-      { unavailable: true },
-    );
+  } catch {
+    throw new ApiError("Can't reach the server.", { unavailable: true });
   }
 
   const contentType = res.headers.get("content-type") ?? "";

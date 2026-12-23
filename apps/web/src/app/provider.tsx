@@ -12,7 +12,7 @@ import {
   useState,
 } from "react";
 import { api, isApiUnavailableError, type AuthMeResponse } from "@/lib/api-client";
-import { ADMIN_ROUTES, runRoute } from "@/lib/control-plane-routes";
+import { blueprintRoute, chatRoute } from "@/lib/control-plane-routes";
 import {
   getSampleTaskDetail,
   SAMPLE_CLOUD_RUNS,
@@ -124,6 +124,7 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
   const [loggingOut, setLoggingOut] = useState(false);
 
   const isSampleModeRef = useRef(false);
+  const hasLiveDataRef = useRef(false);
   const tasksRef = useRef<TaskListItem[]>([]);
   const selectedTaskIdRef = useRef<string | null>(null);
   const selectedStageIdRef = useRef<string | null>(null);
@@ -201,6 +202,7 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
         setCloudRuns(rRes.runs);
         setSnapshotRevision((n) => n + 1);
         setError(null);
+        hasLiveDataRef.current = true;
 
         const nextTaskId =
           preferredTaskId !== undefined
@@ -223,6 +225,9 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
         }
       } catch (err) {
         if (isApiUnavailableError(err)) {
+          // A server that was there a moment ago is restarting or out of reach, not missing. Keep
+          // what's on screen: the event stream loads it again when it reconnects.
+          if (hasLiveDataRef.current) return;
           setIsSampleMode(true);
           applySampleSnapshot(preferredTaskId);
           return;
@@ -380,17 +385,15 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
       }
       const result = await api.createTask({ prompt, startStage });
       setSelectedTaskId(result.task.id);
-      const params = new URLSearchParams({ task: result.task.id });
       if (result.openGate) {
         setSelectedStageId(result.openGate.stageName);
-        params.set("stage", result.openGate.stageName);
         setBanner(
           `Task ${result.task.id} paused at human gate '${result.openGate.gateName}'. Approve it here or on the home page.`,
         );
       } else {
         setBanner(`Task ${result.task.id} finished with status '${result.task.status}'.`);
       }
-      router.push(`${ADMIN_ROUTES.blueprint}?${params.toString()}`);
+      router.push(blueprintRoute(result.task.id, result.openGate?.stageName));
       await loadSnapshot(result.task.id);
     },
     [loadSnapshot, router],
@@ -434,7 +437,7 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
         return;
       }
       const result = await api.createRun(payload);
-      router.push(runRoute(result.run.id));
+      router.push(chatRoute(result.run.id));
       await refreshCloudRuns();
     },
     [refreshCloudRuns, router],
@@ -464,7 +467,7 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
 
   const openRunDetail = useCallback(
     (runId: string) => {
-      router.push(runRoute(runId));
+      router.push(chatRoute(runId));
     },
     [router],
   );
@@ -473,9 +476,7 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
     (taskId: string, stageName?: string) => {
       void handleSelectTask(taskId);
       if (stageName) setSelectedStageId(stageName);
-      const params = new URLSearchParams({ task: taskId });
-      if (stageName) params.set("stage", stageName);
-      router.push(`${ADMIN_ROUTES.blueprint}?${params.toString()}`);
+      router.push(blueprintRoute(taskId, stageName));
     },
     [handleSelectTask, router],
   );

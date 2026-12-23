@@ -4,8 +4,8 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo } from "react";
 import { useControlPlane } from "@/app/provider";
 import { RequestsHome } from "@/features/requests/components/requests-home";
-import { useApproveRequest } from "@/features/requests/hooks/use-approve-request";
-import { buildRequests } from "@/features/requests/utils/requests";
+import { useAnswerGate } from "@/features/requests/hooks/use-answer-gate";
+import { buildRequests } from "@/lib/requests";
 import { resolveLegacyRoute } from "@/lib/control-plane-routes";
 import { SAMPLE_MODE_WRITE_NOTICE } from "@/lib/sample-data";
 import type { GateRecord } from "@/types/api";
@@ -37,14 +37,14 @@ export function HomePageClient() {
     [cloudRuns, tasks, gates],
   );
   const refresh = useCallback(() => loadSnapshot(), [loadSnapshot]);
-  const { approvingIds, approve } = useApproveRequest({ onChanged: refresh, onError: setError });
+  const { answering, answerGate } = useAnswerGate({ onChanged: refresh, onError: setError });
 
   const handleApprove = (gate: GateRecord) => {
     if (isSampleMode) {
       setBanner(SAMPLE_MODE_WRITE_NOTICE);
       return;
     }
-    void approve(gate);
+    void answerGate(gate, { answer: "approved" });
   };
 
   const handleSearchChange = (search: string | null) => {
@@ -60,7 +60,7 @@ export function HomePageClient() {
       factory={factoryData.factory}
       isSampleMode={isSampleMode}
       canWrite={authState?.role !== "viewer"}
-      approvingGateIds={approvingIds}
+      approvingGateIds={answering}
       search={searchParams.get("q")}
       onSearchChange={handleSearchChange}
       onStart={handleCreateCloudRun}

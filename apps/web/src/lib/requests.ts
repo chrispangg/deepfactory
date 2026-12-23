@@ -1,4 +1,4 @@
-import { isSafeHttpUrl } from "@/lib/utils";
+import { isSafeHttpUrl } from "./utils";
 import type { EnrichedGate, GateRecord, RunRecord, TaskListItem } from "@/types/api";
 
 export type RequestState =
@@ -16,8 +16,6 @@ export interface RequestItem {
   id: string;
   title: string;
   state: RequestState;
-  /** The run its row opens. Missing only when a task's runs are older than the loaded list. */
-  runId?: string;
   runIds: string[];
   taskId?: string;
   gate?: GateRecord;
@@ -83,17 +81,10 @@ function buildItem(
   const prRun = runs.find((r) => isSafeHttpUrl(r.gitOutcome?.prUrl));
   const changedRun = prRun ?? runs.find((r) => r.gitOutcome);
 
-  const runId =
-    (state === "approval" ? gate?.runId : undefined) ??
-    (state === "failed" ? failedRun?.id : undefined) ??
-    (state === "pr" ? prRun?.id : undefined) ??
-    newest?.id;
-
   return {
     id: input.id,
     title: input.title,
     state,
-    runId,
     runIds: runs.map((r) => r.id),
     taskId: input.taskId,
     gate,
@@ -120,7 +111,7 @@ function buildItem(
   };
 }
 
-function buildTaskRequest(
+export function buildTaskRequest(
   taskId: string,
   runs: RunRecord[],
   item: TaskListItem | undefined,
@@ -176,7 +167,7 @@ function buildTaskRequest(
   });
 }
 
-function buildRunRequest(run: RunRecord): RequestItem {
+export function buildRunRequest(run: RunRecord): RequestItem {
   const prompt = typeof run.inputs?.prompt === "string" ? run.inputs.prompt : "";
   const base = { id: run.id, runs: [run], title: toTitle(run.title || prompt) || run.id };
   if (run.status === "paused_on_gate") {
