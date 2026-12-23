@@ -1,0 +1,75 @@
+import { describe, expect, test } from "bun:test";
+import { ClaudeCodeHarnessAdapter } from "@specfoundry/adapter-harness-claude";
+import { CodexHarnessAdapter } from "@specfoundry/adapter-harness-codex";
+import type { ResolvedWorker } from "@specfoundry/spec";
+import {
+  GeminiCliHarnessAdapter,
+  OpenCodeHarnessAdapter,
+  resolveEnvironmentAuth,
+  resolveWorkerModel,
+} from "../src/index.ts";
+
+const ENV = {
+  ANTHROPIC_API_KEY: "anthropic",
+  OPENAI_API_KEY: "openai",
+  GEMINI_API_KEY: "",
+  DATABASE_URL: "postgres://private",
+};
+
+function worker(source: "environment" | "secret" = "environment"): ResolvedWorker {
+  return {
+    execution: {
+      kind: "harness",
+      harness: {
+        type: "claude-code",
+        model: "claude-opus-4-6",
+        reasoningLevel: "high",
+        auth: source === "secret" ? { source, name: "TEAM_KEY" } : { source },
+      },
+    },
+  } as unknown as ResolvedWorker;
+}
+
+describe("provider keys", () => {
+  test("each CLI gets its own keys and nothing else from the environment", () => {
+    expect(resolveEnvironmentAuth(new ClaudeCodeHarnessAdapter(), worker(), ENV)).toEqual({
+      ANTHROPIC_API_KEY: "anthropic",
+    });
+    expect(resolveEnvironmentAuth(new CodexHarnessAdapter(), worker(), ENV)).toEqual({
+      OPENAI_API_KEY: "openai",
+    });
+    expect(resolveEnvironmentAuth(new GeminiCliHarnessAdapter(), undefined, ENV)).toEqual({});
+    expect(resolveEnvironmentAuth(new OpenCodeHarnessAdapter(), undefined, ENV)).toEqual({
+      ANTHROPIC_API_KEY: "anthropic",
+      OPENAI_API_KEY: "openai",
+    });
+  });
+
+  test("a worker that logs in with a secret doesn't also get the environment's key", () => {
+    expect(resolveEnvironmentAuth(new ClaudeCodeHarnessAdapter(), worker("secret"), ENV)).toEqual({});
+  });
+});
+
+test("a worker's model only goes to the CLI it was chosen for", () => {
+  const own = { model: "claude-opus-4-6", reasoningLevel: "high" };
+  expect(resolveWorkerModel(worker(), "claude-code")).toEqual(own);
+  expect(resolveWorkerModel(worker(), "mock")).toEqual(own);
+  expect(resolveWorkerModel(worker(), "codex")).toEqual({});
+  expect(resolveWorkerModel(undefined, "codex")).toEqual({});
+});
+
+describe("permission flags", () => {
+  const request = { prompt: "Hi", authEnv: { GEMINI_API_KEY: "g" } };
+  const inContainer = { ...request, containerIsolation: true };
+
+  test("Gemini CLI trusts the workspace only in a container", () => {
+    const gemini = new GeminiCliHarnessAdapter();
+    expect(gemini.buildCommand(inContainer).env.GEMINI_CLI_TRUST_WORKSPACE).toBe("true");
+    expect(gemini.buildCommand(request).env.GEMINI_CLI_TRUST_WORKSPACE).toBeUndefined();
+  });
+
+  test("OpenCode gets the Gemini key under the name it reads", () => {
+    const { env } = new OpenCodeHarnessAdapter().buildCommand(request);
+    expect(env.GOOGLE_GENERATIVE_AI_API_KEY).toBe("g");
+  });
+});

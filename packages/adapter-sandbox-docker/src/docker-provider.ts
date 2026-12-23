@@ -10,6 +10,7 @@ import type {
   SandboxHandle,
   SandboxProvider,
 } from "@specfoundry/protocol";
+import { DEFAULT_SANDBOX_IMAGE } from "@specfoundry/protocol";
 import type { ResolvedRunner } from "@specfoundry/spec";
 import { EgressProxy } from "./egress-proxy.ts";
 
@@ -165,7 +166,27 @@ interface ActiveDockerSandbox {
   networkName?: string;
   attachedControlPlaneContainer?: string;
   proxy?: EgressProxy;
+  user?: SandboxUser;
 }
+
+/** The user an image asks for its agents to run as, through a `specfoundry.user` label. */
+interface SandboxUser {
+  name: string;
+  /** Folders this user owns, along with everything in them. */
+  folders: string[];
+}
+
+const USER_LABEL = "specfoundry.user";
+/** Where harnesses stage their config. Codex also writes here. */
+const RUNTIME_DIR = "/run/factory";
+
+export const MISSING_DEFAULT_IMAGE = [
+  `The default sandbox image '${DEFAULT_SANDBOX_IMAGE}' is not on this Docker host.`,
+  "Build it from your SpecFoundry checkout, then start the run again.",
+  "Docker Compose: `docker compose build sandbox-image`.",
+  "Compose with the dind profile: `docker compose --profile dind run --rm sandbox-image-dind`.",
+  `Without Compose: \`docker build -t ${DEFAULT_SANDBOX_IMAGE} deploy/sandbox\`.`,
+].join(" ");
 
 const CONTROL_PLANE_PROXY_ALIAS = "specfoundry-proxy";
 
@@ -198,6 +219,7 @@ export class DockerSandboxProvider implements SandboxProvider {
     supportedOs: ["linux"],
     networkPolicyEnforcement: "strict",
     supportsLiveExec: true,
+    containerIsolation: true,
   };
 
   private readonly docker: string;
@@ -267,6 +289,7 @@ export class DockerSandboxProvider implements SandboxProvider {
 
     // If no setupCommands, use the base image directly; otherwise cache a derived layer by runnerHash.
     if (runner.setupCommands.length === 0) {
+      await this.assertDefaultImageBuilt(runner.linux.dockerImage);
       return {
         targetRef: runner.linux.dockerImage,
         cacheHit: true,
@@ -282,6 +305,7 @@ export class DockerSandboxProvider implements SandboxProvider {
       };
     }
 
+    await this.assertDefaultImageBuilt(runner.linux.dockerImage);
     const dockerfile = buildRunnerDockerfile(runner);
     const buildDir = mkdtempSync(join(tmpdir(), "specfoundry-build-"));
     try {
@@ -308,6 +332,15 @@ export class DockerSandboxProvider implements SandboxProvider {
       targetRef: derivedTag,
       cacheHit: false,
     };
+  }
+
+  /** Docker would otherwise try to pull this local-only image and report "access denied". */
+  private async assertDefaultImageBuilt(image: string): Promise<void> {
+    if (image !== DEFAULT_SANDBOX_IMAGE) return;
+    const inspect = await this.executor.run([this.docker, "image", "inspect", image]);
+    if (inspect.exitCode !== 0 && /no such image/i.test(inspect.stderr)) {
+      throw new Error(MISSING_DEFAULT_IMAGE);
+    }
   }
 
   async resolveRunner(runner: ResolvedRunner): Promise<ResolvedRuntimeTarget> {
@@ -430,14 +463,15 @@ export class DockerSandboxProvider implements SandboxProvider {
     }
 
     const containerId = res.stdout.trim();
-    this.active.set(containerId, {
+    const state: ActiveDockerSandbox = {
       containerId,
       networkName,
       attachedControlPlaneContainer,
       proxy,
-    });
+    };
+    this.active.set(containerId, state);
 
-    return {
+    const handle: SandboxHandle = {
       sandboxId: containerId,
       providerId: this.id,
       taskId: req.taskId,
@@ -445,6 +479,70 @@ export class DockerSandboxProvider implements SandboxProvider {
       workspaceDir: this.workspaceDir,
       ...(proxy ? { metadata: { proxyPort: proxy.port, networkName } } : {}),
     };
+    try {
+      state.user = await this.prepareSandboxUser(containerId);
+    } catch (err) {
+      await this.release(handle);
+      throw err;
+    }
+    return handle;
+  }
+
+  /** Gives the image's `specfoundry.user`, if it names one, the folders an agent writes to. */
+  private async prepareSandboxUser(containerId: string): Promise<SandboxUser | undefined> {
+    const label = await this.executor.run([
+      this.docker,
+      "inspect",
+      "--format",
+      `{{ index .Config.Labels "${USER_LABEL}" }}`,
+      containerId,
+    ]);
+    const name = label.exitCode === 0 ? label.stdout.trim() : "";
+    if (!name) return undefined;
+
+    const prepared = await this.executor.run([
+      this.docker,
+      "exec",
+      "-u",
+      "0",
+      containerId,
+      "sh",
+      "-c",
+      'mkdir -p "$2" "$3" && chown "$1" "$2" "$3" && eval "echo ~$1"',
+      "sh",
+      name,
+      this.workspaceDir,
+      RUNTIME_DIR,
+    ]);
+    if (prepared.exitCode !== 0) {
+      throw new Error(`Failed to prepare sandbox user '${name}': ${prepared.stderr.trim()}`);
+    }
+    return { name, folders: [this.workspaceDir, RUNTIME_DIR, prepared.stdout.trim()] };
+  }
+
+  /**
+   * `docker cp` leaves files, and the folders on the way to them, owned by someone else. Hands them
+   * back to the sandbox user, except for folders that were never theirs, such as `/run`.
+   */
+  private async giveToSandboxUser(containerId: string, files: string[]): Promise<void> {
+    const user = this.active.get(containerId)?.user;
+    if (!user) return;
+
+    const owned = new Set(files);
+    for (const file of files) {
+      const base = user.folders.find((folder) => file.startsWith(`${folder}/`));
+      for (let dir = posix.dirname(file); base && dir.startsWith(base); dir = posix.dirname(dir)) {
+        owned.add(dir);
+      }
+    }
+    // Over stdin, because a big workspace has more paths than fit on a command line.
+    const res = await this.executor.run(
+      [this.docker, "exec", "-i", "-u", "0", containerId, "xargs", "-0", "chown", "-h", user.name],
+      { stdin: [...owned].map((path) => `${path}\0`).join("") },
+    );
+    if (res.exitCode !== 0) {
+      throw new Error(`Failed to give files to sandbox user '${user.name}': ${res.stderr.trim()}`);
+    }
   }
 
   async putFiles(handle: SandboxHandle, files: Record<string, Uint8Array | string>): Promise<void> {
@@ -469,6 +567,10 @@ export class DockerSandboxProvider implements SandboxProvider {
     if (res.exitCode !== 0) {
       throw new Error(`docker cp putFiles failed: ${res.stderr.trim()}`);
     }
+    await this.giveToSandboxUser(
+      handle.sandboxId,
+      Object.keys(files).map((path) => resolveContainerPath(handle.workspaceDir, path)),
+    );
   }
 
   async getFiles(handle: SandboxHandle, paths: string[]): Promise<Record<string, Uint8Array>> {
@@ -505,7 +607,9 @@ export class DockerSandboxProvider implements SandboxProvider {
       throw new Error(`Unknown Docker sandbox handle: ${handle.sandboxId}`);
     }
 
-    const args: string[] = [this.docker, "exec"];
+    const user = this.active.get(handle.sandboxId)?.user;
+    const asUser = user ? ["-u", user.name] : [];
+    const args: string[] = [this.docker, "exec", ...asUser];
     if (req.cwd) args.push("-w", req.cwd);
     if (req.env) {
       for (const [k, v] of Object.entries(req.env)) {
@@ -525,8 +629,9 @@ export class DockerSandboxProvider implements SandboxProvider {
       // Aborting only ends the `docker exec` client. The command itself keeps running in the
       // container, where it would edit files and hold locks while the next turn runs.
       if (req.signal.aborted) {
+        // Without extra privileges, not even root can read another user's /proc/<pid>/environ.
         const stop = ["sh", "-c", STOP_EXEC_SCRIPT, "sh", execId];
-        await this.executor.run([this.docker, "exec", handle.sandboxId, ...stop]);
+        await this.executor.run([this.docker, "exec", ...asUser, handle.sandboxId, ...stop]);
       }
     }
   }

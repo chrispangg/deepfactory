@@ -76,6 +76,19 @@ When running with `DockerSandboxProvider`, SpecFoundry enforces `factory.yaml` /
 - When `useInternalNetwork: true` (default), the sandbox container connects **only** to a per-run `--internal` Docker bridge network with no default route to the internet. Outbound traffic must flow through `EgressProxy`, which allows only `allowedHosts` and always blocks `deniedHosts`.
 - Inside Docker Compose / Dokploy, set `controlPlaneContainer: auto` (default) so `DockerSandboxProvider` connects the Control Plane container to the run's `--internal` network automatically.
 
+## What Limits an Agent
+
+Agents run without permission prompts, so the sandbox is what contains them. In the [default image](/docs/foundry-config/runners-and-sandboxes#default-sandbox-image), agents run as a non-root user.
+
+Two agents behave differently in a Docker sandbox:
+
+- Codex's own sandbox is switched off, because it can't start inside a container.
+- Claude Code is told it's in a sandbox (`IS_SANDBOX=1`), so that it also starts in images that run as root.
+
+In the `local` sandbox there is no container. Codex keeps its own sandbox there, but the other agents can change any file your user can. Use `local` only with prompts and repositories you trust. See [Permissions and Sandboxing](/docs/foundry-config/workers-and-harnesses#permissions-and-sandboxing).
+
+Agents can read the [provider keys](/docs/foundry-config/workers-and-harnesses#provider-keys) they use. Give them keys with a spending limit, and use a `networkPolicy` to limit where they could send them.
+
 ## Docker Socket vs DinD vs Azure ACA
 
 | Isolation Model | Threat Profile | Recommendation |

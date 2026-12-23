@@ -25,6 +25,8 @@ export class CodexHarnessAdapter implements HarnessAdapter {
   private readonly binary: string;
   private readonly fullAuto: boolean;
 
+  readonly environmentAuthKeys = ["OPENAI_API_KEY"];
+
   constructor(options: CodexAdapterOptions = {}) {
     this.runtimeDir = (options.runtimeDir ?? "/run/factory/codex").replace(/\/+$/, "");
     // Codex keeps its login in `auth.json` next to this folder, so don't save the whole directory.
@@ -90,9 +92,12 @@ export class CodexHarnessAdapter implements HarnessAdapter {
       cmd.push("resume", req.resumeSessionId);
     }
 
-    cmd.push("--json");
+    // Runs without a repository start in an empty folder, which Codex otherwise refuses.
+    cmd.push("--json", "--skip-git-repo-check");
     if (this.fullAuto) {
-      cmd.push("--full-auto");
+      // Codex's own sandbox can't start inside a container, so there the container takes its place.
+      if (req.containerIsolation) cmd.push("--dangerously-bypass-approvals-and-sandbox");
+      else cmd.push("-c", 'sandbox_mode="workspace-write"');
     }
     if (req.model && req.model.trim().length > 0) {
       cmd.push("--model", req.model);
@@ -105,6 +110,8 @@ export class CodexHarnessAdapter implements HarnessAdapter {
     return {
       cmd,
       env: {
+        // `codex exec` reads its key only from CODEX_API_KEY.
+        ...(req.authEnv.OPENAI_API_KEY ? { CODEX_API_KEY: req.authEnv.OPENAI_API_KEY } : {}),
         ...req.authEnv,
         CODEX_HOME: runtimeDir,
       },

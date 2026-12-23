@@ -49,12 +49,18 @@ docker compose -f deploy/dokploy/docker-compose.azure-aca.yml up --build -d
 
 ### Prebuilding Runner Images for ACR
 
-Before pointing a session pool at a custom runner image, build and push each Linux runner image from your factory:
+Before pointing a session pool at a custom runner image, build and push each Linux runner image from your factory. Runners that use the [default sandbox image](/docs/foundry-config/runners-and-sandboxes#default-sandbox-image) need it built first:
 
 ```bash
+bun run sandbox:build
 az acr login --name acmeacr
 specfoundry runners build examples/sample-factory --registry acmeacr.azurecr.io --push
 ```
+
+The built-in agents haven't been tested in Azure with this image. Azure sandboxes ignore its `specfoundry.user` label, so commands run as root:
+
+- Claude Code may refuse to start as root.
+- Codex keeps its own sandbox on, which may stop its commands from running.
 
 If your factory defines multiple runner pools (using `x-azure-aca.poolName` in `runners/*.yaml`), map each pool name to its endpoint in `runtime.yaml`:
 

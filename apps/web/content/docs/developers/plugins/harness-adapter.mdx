@@ -27,6 +27,7 @@ export interface ExampleHarnessOptions {
 export class ExampleHarnessAdapter implements HarnessAdapter {
   readonly type = "example-cli";
   readonly sessionStatePaths = ["/root/.example-cli/sessions", "/home/agent/.example-cli/sessions"];
+  readonly environmentAuthKeys = ["EXAMPLE_API_KEY"];
 
   private readonly binary: string;
   private readonly runtimeDir: string;
@@ -126,4 +127,6 @@ A follow-up often runs in a new sandbox, so the conversation has to travel in th
 - **Stage outside the workspace** — Stage prompts, MCP configs, and skills under `/run/factory/<harness>`. They hold the run's access token, and an agent may commit anything in its workspace. A run fails before the agent starts if a staged file is inside it.
 - **Resolve absolute paths with `resolveInSandbox`** — The `local` sandbox has no filesystem of its own, so `rootDir` names the directory that stands in for `/`. Use it in every method that builds a path, and for paths written inside files.
 - **Non-interactive execution** — Include whatever flag disables interactive confirmation prompts (for example `--dangerously-skip-permissions` in Claude Code or `--yolo` in Gemini CLI) because sandboxes have no TTY.
+- **Keep the CLI's own sandbox outside containers** — Only pass a flag that switches it off when `req.containerIsolation` is `true`. Otherwise the agent runs directly on someone's machine.
+- **Declare provider keys** — List the environment variables the CLI reads its key from in `environmentAuthKeys`. If it needs another name, copy the value from `req.authEnv` in `buildCommand`.
 - **Wire in `createHarnessesFromConfig`** — Register your adapter in `apps/cli/src/runtime.ts` so `--harness <type>`, `runtime.yaml`, and `worker.md` all resolve it automatically.

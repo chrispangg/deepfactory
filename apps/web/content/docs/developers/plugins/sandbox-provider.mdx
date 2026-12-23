@@ -26,6 +26,8 @@ export class ExampleSandboxProvider implements SandboxProvider {
     networkPolicyEnforcement: "strict",
     supportsLiveExec: true,
     maxSessionDurationSec: 3600,
+    // Only if every run gets a container or VM of its own
+    containerIsolation: true,
   };
 
   async resolveRunner(runner: ResolvedRunner): Promise<ResolvedRuntimeTarget> {
@@ -81,4 +83,6 @@ export class ExampleSandboxProvider implements SandboxProvider {
 5. **Wire in `runtime-config.ts` and `apps/cli/src/runtime.ts`** — Add your provider variant to `RuntimeSandboxConfig` and instantiate it in `bootstrapRuntime`.
 6. **Return exact bytes from `getFiles`** — Snapshots read a binary patch back through it. Decoding file contents as text corrupts the agent's saved work.
 7. **Return whole folders from `getFiles`** — Harnesses list folders in `sessionStatePaths`. Return every regular file below them, keyed by the folder's path plus the file's path inside it. Otherwise follow-ups lose the conversation.
-8. **Never follow links on the host** — The agent can leave a link to any path in its sandbox. Read files as a stream or archive, as `DockerSandboxProvider` does, instead of unpacking them on the Control Plane's disk.
+8. **Set `containerIsolation` only if it's true** — Harnesses then switch off their CLI's own sandbox and permission checks. Leave it unset if commands could reach a host or another run's files.
+9. **Keep files and processes with one user** — If commands run as a non-root user, files from `putFiles` must belong to that user, including restored sessions. Stop commands as that user too: in an ordinary container, root can't read another user's `/proc/<pid>/environ`.
+10. **Never follow links on the host** — The agent can leave a link to any path in its sandbox. Read files as a stream or archive, as `DockerSandboxProvider` does, instead of unpacking them on the Control Plane's disk.

@@ -18,6 +18,13 @@ docker compose up --build -d
 | --- | --- |
 | `postgres` | `postgres:16-alpine` with persistent `specfoundry_pgdata` volume and `pg_isready` healthcheck. Migrations run automatically on Control Plane boot. |
 | `control-plane` | Exposes `${SPECFOUNDRY_PORT:-4310}:4310`, mounts `specfoundry_data:/data` (`/data/artifacts`, `/data/repo-cache`, `/data/.env.secrets`), mounts `${SPECFOUNDRY_FACTORY_HOST_DIR:-./examples/sample-factory}:/factory:ro`, and mounts `${DOCKER_SOCKET_PATH:-/var/run/docker.sock}:/var/run/docker.sock`. |
+| `sandbox-image` | Builds the [default sandbox image](/docs/foundry-config/runners-and-sandboxes#default-sandbox-image) (`specfoundry-agents:1`, about 2.5 GB), then exits. `control-plane` starts after it. |
+
+### Upgrading
+
+Run `docker compose up --build -d` after every update, so the sandbox image is rebuilt along with the Control Plane. To rebuild only the sandbox image, run `docker compose build sandbox-image`.
+
+If your runners still name `node:22-bookworm`, real agents can't start, because that image has no agent CLIs. Change `dockerImage` to `specfoundry-agents:1`, or to your own image.
 
 ### Mounting Your Own Factory
 
@@ -44,6 +51,8 @@ docker compose --profile dind up --build -d
 ```
 
 In `dind` mode, sandbox containers run inside the isolated `dind` daemon and route outbound HTTP/HTTPS requests to the Control Plane's `EgressProxy` via the `control-plane` Compose service hostname.
+
+The `dind` daemon keeps its own images, so the `sandbox-image-dind` service builds the sandbox image inside it. To rebuild it, run `docker compose --profile dind run --rm sandbox-image-dind`.
 
 ## Running CLI Commands Inside the Container
 

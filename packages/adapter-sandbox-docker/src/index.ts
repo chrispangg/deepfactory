@@ -2,6 +2,7 @@ export {
   buildRunnerDockerfile,
   BunProcessExecutor,
   DockerSandboxProvider,
+  MISSING_DEFAULT_IMAGE,
   type CommandResult,
   type DockerSandboxOptions,
   type ProcessExecutor,

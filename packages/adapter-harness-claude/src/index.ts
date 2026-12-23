@@ -19,6 +19,7 @@ export interface ClaudeCodeAdapterOptions {
 export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
   readonly type = "claude-code";
   readonly sessionStatePaths = ["/root/.claude/projects", "/home/agent/.claude/projects"];
+  readonly environmentAuthKeys = ["ANTHROPIC_API_KEY"];
 
   private readonly runtimeDir: string;
   private readonly binary: string;
@@ -102,6 +103,11 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
     }
 
     const env: Record<string, string> = { ...req.authEnv };
+    if (this.skipPermissions && req.containerIsolation) {
+      // Claude Code refuses to skip permissions as root without this. The default sandbox image
+      // has its own user, but many people's own images run as root.
+      env.IS_SANDBOX = "1";
+    }
     if (req.reasoningLevel) {
       env.CLAUDE_CODE_EFFORT_LEVEL = req.reasoningLevel;
     }

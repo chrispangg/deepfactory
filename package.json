@@ -16,6 +16,7 @@
     "validate:sample": "bun run apps/cli/src/index.ts validate examples/sample-factory",
     "inspect:sample": "bun run apps/cli/src/index.ts inspect examples/sample-factory",
     "run:sample:mock": "bun run apps/cli/src/index.ts run \"Smoke test Slice 2\" examples/sample-factory --worker implementer --harness mock --sandbox local",
+    "sandbox:build": "docker build -t specfoundry-agents:1 deploy/sandbox",
     "serve:sample": "bun run apps/cli/src/index.ts serve examples/sample-factory --harness mock --sandbox local",
     "verify": "bun run typecheck && bun test && bun run build:web && bun run docs:check && bun run validate:sample && bun run run:sample:mock"
   },

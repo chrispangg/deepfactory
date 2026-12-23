@@ -151,7 +151,7 @@ Execute every configuration × task trial in `<suite-slug>` and print per-config
 
 ### `specfoundry runners build [dir]`
 
-Build derived Docker images (`specfoundry-runner-<name>:<runnerHash>`) for every Linux runner in `runners/*.yaml`.
+Build derived Docker images (`specfoundry-runner-<name>:<runnerHash>`) for every Linux runner in `runners/*.yaml`. If a runner uses the [default sandbox image](/docs/foundry-config/runners-and-sandboxes#default-sandbox-image) and it isn't built yet, the command prints how to build it and exits with code `1`.
 
 | Flag | Description |
 | --- | --- |

@@ -165,6 +165,7 @@ export {
   type GeminiCliAdapterOptions,
   type OpenCodeAdapterOptions,
 } from "./custom-harnesses.ts";
+export { resolveEnvironmentAuth, resolveWorkerModel } from "./harness-launch.ts";
 export {
   buildHookStagedFiles,
   HookStagingError,

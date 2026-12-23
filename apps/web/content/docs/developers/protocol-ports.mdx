@@ -39,6 +39,7 @@ Key invariants:
 - A sandbox that shares the host's filesystem returns `rootDir` on its `SandboxHandle`: a directory outside `workspaceDir` that stands in for `/`. Sandboxes with a filesystem of their own leave it out.
 - `getFiles` returns every file below a path that is a folder, keyed by the folder's path plus the file's path inside it. It leaves out missing paths, links, and anything else that isn't a regular file.
 - `putFiles` and `getFiles` must never follow a link out of the sandbox. The agent controls what's in there, and a link followed on the host exposes the Control Plane's own files and secrets.
+- `capabilities.containerIsolation` says that each run has a container or VM of its own. The engine passes it to `buildCommand`. Leave it unset for sandboxes that share the host.
 - `execStream` must honor `req.signal` (`AbortSignal`) for cooperative run cancellation and always emit a terminal `{ stream: "exit", code }` chunk.
 - When `req.signal` aborts, `execStream` must stop the command inside the sandbox before the stream ends. A reply can start in the same sandbox straight away, and a leftover agent would edit the same files and lock the conversation.
 
@@ -48,6 +49,7 @@ Key invariants:
 export interface HarnessAdapter {
   readonly type: string;
   readonly sessionStatePaths: string[];
+  readonly environmentAuthKeys?: string[];
 
   buildStagedFiles(ctx: HarnessStageContext): Record<string, string>;
   buildCommand(req: HarnessCommandRequest): HarnessCommandSpec;
@@ -66,6 +68,8 @@ Key invariants:
 - `sessionStatePaths` lists paths inside the sandbox that `captureWorkspaceSnapshot` extracts for follow-up `--resume` and gate checkpoints.
 - `buildStagedFiles` must return **byte-for-byte deterministic** output for identical inputs (sorted skills and MCP server keys) to preserve LLM prompt caching, and must stage files outside `/workspace` so git diffs stay clean.
 - `sessionStatePaths` lists the files and folders inside the sandbox that `captureWorkspaceSnapshot` extracts for follow-up `--resume` and gate checkpoints. Leave out anything that holds credentials.
+- `environmentAuthKeys` names the provider keys the CLI can use. Workers with `auth.source: environment` get those from the Control Plane's environment, in `authEnv`.
+- `buildCommand` may switch off the CLI's own sandbox only when `req.containerIsolation` is `true`.
 - `buildSessionExport` and `buildSessionImport` are for CLIs that don't keep each conversation in its own files. See [Resumable Sessions](/docs/developers/plugins/harness-adapter#resumable-sessions).
 - `isResumeFailure` recognizes the CLI's message for a session it can't resume, so the turn can start a new one and say so.
 

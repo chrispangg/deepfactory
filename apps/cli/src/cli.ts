@@ -3,7 +3,11 @@ import { join, resolve } from "node:path";
 import { ClaudeCodeHarnessAdapter } from "@specfoundry/adapter-harness-claude";
 import { CodexHarnessAdapter } from "@specfoundry/adapter-harness-codex";
 import { MockHarnessAdapter } from "@specfoundry/adapter-harness-mock";
-import { DockerSandboxProvider, LocalSandboxProvider } from "@specfoundry/adapter-sandbox-docker";
+import {
+  DockerSandboxProvider,
+  LocalSandboxProvider,
+  MISSING_DEFAULT_IMAGE,
+} from "@specfoundry/adapter-sandbox-docker";
 import { EnvSecretProvider } from "@specfoundry/adapter-secrets-env";
 import {
   AutomationDispatcher,
@@ -12,9 +16,12 @@ import {
   CloudAgentRunEngine,
   ControlPlaneEventBus,
   loadRuntimeProfile,
+  resolveEnvironmentAuth,
+  resolveWorkerModel,
   RunWorkerPool,
   startControlPlaneServer,
 } from "@specfoundry/core";
+import { DEFAULT_SANDBOX_IMAGE } from "@specfoundry/protocol";
 import type {
   HarnessAdapter,
   NormalizedEvent,
@@ -1238,12 +1245,12 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
         (worker.runner ? factory.runners[worker.runner] : undefined) ?? {
           name: "default",
           os: "linux",
-          linux: { dockerImage: "node:22-bookworm" },
+          linux: { dockerImage: DEFAULT_SANDBOX_IMAGE },
           capabilities: { computerUse: false },
           setupCommands: [],
           runnerHash: computeRunnerHash({
             os: "linux",
-            dockerImage: "node:22-bookworm",
+            dockerImage: DEFAULT_SANDBOX_IMAGE,
             setupCommands: [],
           }),
         };
@@ -1292,16 +1299,13 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
         });
         await sandbox.putFiles(handle, stagedFiles);
 
-        const model =
-          worker.execution.kind === "model" ? worker.execution.model : worker.execution.harness.model;
-        const reasoningLevel =
-          worker.execution.kind === "harness" ? worker.execution.harness.reasoningLevel : undefined;
-
+        const { model, reasoningLevel } = resolveWorkerModel(worker, harness.type);
         const cmdSpec = harness.buildCommand({
           prompt,
           model,
           reasoningLevel,
-          authEnv: resolvedSecrets,
+          authEnv: { ...resolveEnvironmentAuth(harness, worker), ...resolvedSecrets },
+          containerIsolation: sandbox.capabilities.containerIsolation === true,
           ...(handle.rootDir ? { rootDir: handle.rootDir } : {}),
         });
 
@@ -1663,6 +1667,13 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
     if (!dryRun) {
       for (const plan of plans) {
         if (plan.skipped || !plan.tag || !plan.dockerfile) continue;
+        if (
+          plan.baseImage === DEFAULT_SANDBOX_IMAGE &&
+          Bun.spawnSync(["docker", "image", "inspect", plan.baseImage]).exitCode !== 0
+        ) {
+          io.stderr(`${MISSING_DEFAULT_IMAGE}\n`);
+          return 1;
+        }
         const buildProc = Bun.spawnSync(["docker", "build", "-t", plan.tag, "-"], {
           stdin: new TextEncoder().encode(plan.dockerfile),
           stdout: "pipe",

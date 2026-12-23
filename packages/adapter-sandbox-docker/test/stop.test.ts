@@ -24,7 +24,8 @@ class ExecHereExecutor implements ProcessExecutor {
   }
   async run(cmd: string[]) {
     if (cmd[1] === "exec") return this.real.run(this.unwrap(cmd));
-    return { exitCode: 0, stdout: "container\n", stderr: "" };
+    // The image names no sandbox user, so nothing here needs to switch users.
+    return { exitCode: 0, stdout: cmd[1] === "inspect" ? "\n" : "container\n", stderr: "" };
   }
   stream(cmd: string[], opts?: { signal?: AbortSignal }) {
     return this.real.stream(this.unwrap(cmd), opts);

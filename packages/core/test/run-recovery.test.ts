@@ -13,6 +13,7 @@ import type {
   SandboxExecRequest,
   SandboxHandle,
 } from "@specfoundry/protocol";
+import { DEFAULT_SANDBOX_IMAGE } from "@specfoundry/protocol";
 import { type CompiledFactory, compileFactory } from "@specfoundry/spec";
 import {
   CloudAgentRunEngine,
@@ -170,6 +171,17 @@ describe("a run that fails before its sandbox starts", () => {
 
     expect(run).toMatchObject({ status: "failed", errorMessage: "subscriber broke" });
   });
+});
+
+test("a run whose agent CLI isn't in the image says which image has it", async () => {
+  const { engine, stateStore } = createEngine();
+  const { run } = await engine.enqueueRun({ prompt: "exit 127", harness: "shell-script" });
+  await engine.executeRun(run.id);
+
+  const finished = await stateStore.getRun(run.id);
+  expect(finished?.status).toBe("failed");
+  expect(finished?.errorMessage).toContain("is not installed");
+  expect(finished?.errorMessage).toContain(DEFAULT_SANDBOX_IMAGE);
 });
 
 describe("the reply after a failed one", () => {

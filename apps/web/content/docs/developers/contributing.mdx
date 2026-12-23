@@ -69,6 +69,14 @@ bun run test:web
 
 To use a browser you already have, set `PLAYWRIGHT_CHROMIUM_PATH` to its executable.
 
+### Sandbox Image
+
+`bun run sandbox:build` builds the [default sandbox image](/docs/foundry-config/runners-and-sandboxes#default-sandbox-image) from `deploy/sandbox/Dockerfile`. When you change that file, such as to update a CLI:
+
+1. Raise the tag in `DEFAULT_SANDBOX_IMAGE` (`packages/protocol/src/ports.ts`). Runner images are cached by it, so old ones would otherwise be reused.
+2. Use the same tag in `docker-compose.yml`, `package.json`, and the sample runner. `sandbox-image.test.ts` checks that they match.
+3. Update the version table in the docs, and start each agent once in a Docker sandbox. New CLI versions sometimes drop flags.
+
 ### Other Checks
 
 When adding or editing documentation pages, run the Fumadocs structural linter inside `apps/web`:

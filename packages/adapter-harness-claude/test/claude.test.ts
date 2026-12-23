@@ -72,4 +72,16 @@ describe("packages/adapter-harness-claude", () => {
     expect(spec.cmd).toContain("--model");
     expect(spec.env.CLAUDE_CODE_EFFORT_LEVEL).toBe("high");
   });
+
+  test("says it is sandboxed only when it runs in a container", () => {
+    const request = { prompt: "Hi", authEnv: {} };
+    const adapter = new ClaudeCodeHarnessAdapter();
+    expect(adapter.buildCommand({ ...request, containerIsolation: true }).env.IS_SANDBOX).toBe("1");
+    expect(adapter.buildCommand(request).env.IS_SANDBOX).toBeUndefined();
+
+    const asking = new ClaudeCodeHarnessAdapter({ dangerouslySkipPermissions: false });
+    expect(
+      asking.buildCommand({ ...request, containerIsolation: true }).env.IS_SANDBOX,
+    ).toBeUndefined();
+  });
 });

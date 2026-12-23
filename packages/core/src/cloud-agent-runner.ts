@@ -17,7 +17,7 @@ import type {
   StateStore,
   UsageMetrics,
 } from "@specfoundry/protocol";
-import { resolveInSandbox } from "@specfoundry/protocol";
+import { DEFAULT_SANDBOX_IMAGE, resolveInSandbox } from "@specfoundry/protocol";
 import {
   computeRunnerHash,
   type CompiledFactory,
@@ -32,6 +32,7 @@ import {
   SecretRedactor,
   type RunBudgetConfig,
 } from "./auth-guardrails.ts";
+import { resolveEnvironmentAuth, resolveWorkerModel } from "./harness-launch.ts";
 import {
   buildHookStagedFiles,
   resolveDefaultHarnessRuntimeDir,
@@ -208,7 +209,7 @@ function resolveRunner(factory: CompiledFactory | undefined, runnerName?: string
   }
   const dockerImage = runnerName?.includes(":") || runnerName?.includes("/")
     ? runnerName
-    : "node:22-bookworm";
+    : DEFAULT_SANDBOX_IMAGE;
   return {
     name: runnerName ?? "default",
     os: "linux",
@@ -314,17 +315,9 @@ export class CloudAgentRunEngine {
       );
     }
 
-    const model =
-      req.model?.trim() ||
-      (worker?.execution.kind === "model"
-        ? worker.execution.model
-        : worker?.execution.harness.model);
-
-    const reasoningLevel =
-      req.reasoningLevel?.trim() ||
-      (worker?.execution.kind === "harness"
-        ? worker.execution.harness.reasoningLevel ?? undefined
-        : undefined);
+    const inherited = resolveWorkerModel(worker, harnessType);
+    const model = req.model?.trim() || inherited.model;
+    const reasoningLevel = req.reasoningLevel?.trim() || inherited.reasoningLevel;
 
     const runnerName = req.runner?.trim() || worker?.runner || undefined;
     const runId = `run-${randomUUID().slice(0, 8)}`;
@@ -780,6 +773,7 @@ export class CloudAgentRunEngine {
           resolvedSecrets = await this.secretProvider.resolve([...secretNames], secretScope);
         }
       }
+      const authEnv = { ...resolveEnvironmentAuth(harness, worker), ...resolvedSecrets };
 
       // Prepare optional in-sandbox Multi-Agent MCP bridge (scoped strictly to this runId)
       const mcpEnabled =
@@ -793,7 +787,7 @@ export class CloudAgentRunEngine {
           ? createRunScopedToken(runId, this.multiAgentMcp!.tokenSecret)
           : undefined;
       redactor = new SecretRedactor({
-        ...resolvedSecrets,
+        ...authEnv,
         ...(mcpRunToken ? { __SF_MCP_TOKEN__: mcpRunToken } : {}),
       });
       this.activeRedactors.set(runId, redactor);
@@ -997,7 +991,8 @@ export class CloudAgentRunEngine {
           model: initialRun.model,
           reasoningLevel: initialRun.reasoningLevel,
           resumeSessionId: sessionId,
-          authEnv: resolvedSecrets,
+          authEnv,
+          containerIsolation: this.sandboxProvider.capabilities.containerIsolation === true,
           ...(handle.rootDir ? { rootDir: handle.rootDir } : {}),
         });
 
@@ -1158,7 +1153,10 @@ export class CloudAgentRunEngine {
         if (exitCode !== 0) {
           finalStatus = "failed";
           errorCode = "HARNESS_EXIT_NONZERO";
-          errorMessage = `Harness '${harness.type}' exited with code ${exitCode}.`;
+          errorMessage =
+            exitCode === 127
+              ? `Harness '${harness.type}' exited with code 127, which usually means '${cmdSpec.cmd[0]}' is not installed in sandbox '${target.targetRef}'. Use an image that has it, such as '${DEFAULT_SANDBOX_IMAGE}'.`
+              : `Harness '${harness.type}' exited with code ${exitCode}.`;
           break;
         }
       }

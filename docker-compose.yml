@@ -32,6 +32,16 @@ services:
     networks:
       - specfoundry
 
+  # Builds the default sandbox image (Claude Code, Codex, Gemini CLI and OpenCode) and exits.
+  # Agent sandboxes start from this image, so the exited container is expected.
+  sandbox-image:
+    image: specfoundry-agents:1
+    build:
+      context: ./deploy/sandbox
+    command: ["true"]
+    restart: "no"
+    network_mode: none
+
   control-plane:
     build:
       context: .
@@ -40,6 +50,11 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      sandbox-image:
+        condition: service_completed_successfully
+      sandbox-image-dind:
+        condition: service_completed_successfully
+        required: false
     ports:
       - "${SPECFOUNDRY_PORT:-4310}:4310"
     environment:
@@ -60,9 +75,10 @@ services:
       SPECFOUNDRY_DOCKER_PROXY_HOST: ${SPECFOUNDRY_DOCKER_PROXY_HOST:-host.docker.internal}
       SPECFOUNDRY_DOCKER_INTERNAL_NETWORK: ${SPECFOUNDRY_DOCKER_INTERNAL_NETWORK:-true}
       DOCKER_HOST: ${DOCKER_HOST:-}
-      # Coding harness credentials (used when SPECFOUNDRY_HARNESS=auto, claude-code, or codex)
+      # Coding harness credentials (used by every harness except mock)
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       # Factory & webhook secrets
       NPM_READ_TOKEN: ${NPM_READ_TOKEN:-}
       GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:-}
@@ -100,6 +116,27 @@ services:
       DOCKER_TLS_CERTDIR: ""
     volumes:
       - specfoundry_dind_data:/var/lib/docker
+    healthcheck:
+      test: ["CMD", "docker", "info"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    networks:
+      - specfoundry
+
+  # The dind daemon keeps its own images, so the default sandbox image is built inside it too.
+  sandbox-image-dind:
+    image: docker:28-cli
+    profiles: ["dind"]
+    depends_on:
+      dind:
+        condition: service_healthy
+    environment:
+      DOCKER_HOST: tcp://dind:2375
+    command: ["docker", "build", "-t", "specfoundry-agents:1", "/sandbox"]
+    volumes:
+      - ./deploy/sandbox:/sandbox:ro
+    restart: "no"
     networks:
       - specfoundry
 

@@ -51,4 +51,23 @@ describe("packages/adapter-harness-codex", () => {
     expect(spec.cmd).toContain("model_reasoning_effort=high");
     expect(spec.env.CODEX_HOME).toBe("/run/factory/codex");
   });
+
+  test("drops its own sandbox only when a container replaces it", () => {
+    const adapter = new CodexHarnessAdapter();
+    const request = { prompt: "Hi", authEnv: { OPENAI_API_KEY: "test" } };
+    const bypass = "--dangerously-bypass-approvals-and-sandbox";
+
+    const inContainer = adapter.buildCommand({ ...request, containerIsolation: true });
+    expect(inContainer.cmd).toContain(bypass);
+
+    const onHost = adapter.buildCommand(request);
+    expect(onHost.cmd).not.toContain(bypass);
+    expect(onHost.cmd).toContain('sandbox_mode="workspace-write"');
+
+    for (const { cmd, env } of [inContainer, onHost]) {
+      expect(cmd).not.toContain("--full-auto");
+      expect(cmd).toContain("--skip-git-repo-check");
+      expect(env.CODEX_API_KEY).toBe("test");
+    }
+  });
 });

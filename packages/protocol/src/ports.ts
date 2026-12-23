@@ -12,11 +12,22 @@ import type { ExecStreamChunk, NormalizedEvent, UsageMetrics } from "./events.ts
 // 1. SandboxProvider (Docker, Azure Container Apps Dynamic Sessions, K8s, Rust runnerd)
 // ---------------------------------------------------------------------------
 
+/**
+ * Image sandboxes use when a runner doesn't name one. Built locally from `deploy/sandbox/Dockerfile`,
+ * never pulled. Raise the tag whenever that Dockerfile changes: derived runner images are cached by it.
+ */
+export const DEFAULT_SANDBOX_IMAGE = "specfoundry-agents:1";
+
 export interface SandboxCapabilities {
   supportedOs: Array<"linux" | "macos" | "windows">;
   networkPolicyEnforcement: "strict" | "best-effort" | "none";
   supportsLiveExec: boolean;
   maxSessionDurationSec?: number;
+  /**
+   * Set when each run gets a container of its own, so a harness may switch off its CLI's built-in
+   * sandbox. Leave it unset when commands run directly on the host.
+   */
+  containerIsolation?: boolean;
 }
 
 export interface ResolvedRuntimeTarget {
@@ -106,6 +117,8 @@ export interface HarnessCommandRequest {
   authEnv: Record<string, string>;
   /** `SandboxHandle.rootDir`. Pass absolute paths through `resolveInSandbox`, as in `buildStagedFiles`. */
   rootDir?: string;
+  /** `SandboxCapabilities.containerIsolation` of the sandbox this command will run in. */
+  containerIsolation?: boolean;
 }
 
 export interface HarnessSessionRequest {
@@ -126,6 +139,8 @@ export interface HarnessAdapter {
    * resume it. Leave out anything that holds credentials.
    */
   readonly sessionStatePaths: string[];
+  /** Provider keys this CLI can use, passed through for workers with `auth.source: environment`. */
+  readonly environmentAuthKeys?: string[];
 
   buildStagedFiles(ctx: HarnessStageContext): Record<string, string>;
   buildCommand(req: HarnessCommandRequest): HarnessCommandSpec;

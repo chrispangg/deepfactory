@@ -283,7 +283,7 @@ describe("apps/cli", () => {
     expect(parsed.plans[0]!.name).toBe("linux-standard");
     expect(parsed.plans[0]!.tag).toContain("acme.azurecr.io/specfoundry-runner-linux-standard:");
     expect(parsed.plans[0]!.push).toBe(true);
-    expect(parsed.plans[0]!.dockerfile).toContain("FROM node:22-bookworm");
+    expect(parsed.plans[0]!.dockerfile).toContain("FROM specfoundry-agents:1");
 
     const docRes = await captureCli([
       "doctor",

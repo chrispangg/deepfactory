@@ -62,7 +62,35 @@ SpecFoundry ships five built-in `HarnessAdapter`s wired automatically by `bootst
 
 Override binary paths or staged directories per adapter in `runtime.yaml` under `harnesses.adapters`, or force a single harness across all workers with `SPECFOUNDRY_HARNESS` / `--harness` (`auto` honors each worker's spec).
 
-With the `local` sandbox, Gemini CLI uses the staged directory as its home (`GEMINI_CLI_HOME`), so it doesn't see a login saved in `~/.gemini`. Give it a key through `secrets` instead.
+The [default sandbox image](/docs/foundry-config/runners-and-sandboxes#default-sandbox-image) has all four CLIs installed.
+
+### Provider Keys
+
+With `auth.source: environment` (the default), the agent gets its provider's key from the Control Plane's environment. No other variables are passed on.
+
+| Harness | Keys |
+| --- | --- |
+| `claude-code` | `ANTHROPIC_API_KEY` |
+| `codex` | `OPENAI_API_KEY` |
+| `gemini-cli` | `GEMINI_API_KEY` |
+| `opencode` | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` |
+
+The key is visible to the agent and to any command it runs. If the worker has a `networkPolicy`, allow the provider's host too: `api.anthropic.com`, `api.openai.com`, or `generativelanguage.googleapis.com`.
+
+When a run uses a different harness from its worker, the worker's `model` and `reasoningLevel` are ignored, because they belong to the other CLI. Set the run's own model, or leave it out to use the CLI's default.
+
+### Permissions and Sandboxing
+
+Agents never stop to ask for permission. What limits them depends on the sandbox:
+
+| Harness | In a Docker sandbox | In the `local` sandbox |
+| --- | --- | --- |
+| `claude-code` | The container | Nothing. It can change any file you can |
+| `codex` | The container. Codex's own sandbox is off, because it can't start inside one | Codex's own `workspace-write` sandbox |
+| `gemini-cli` | The container, and the workspace is marked as trusted | Nothing. Gemini CLI may refuse to start until you trust the folder yourself |
+| `opencode` | The container | Nothing. It can change any file you can |
+
+With the `local` sandbox, Gemini CLI uses the staged directory as its home (`GEMINI_CLI_HOME`), so it doesn't see a login saved in `~/.gemini`. Set `GEMINI_API_KEY` instead.
 
 ## Declarative Custom CLI Harnesses
 

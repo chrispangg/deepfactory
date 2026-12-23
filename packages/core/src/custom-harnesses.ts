@@ -95,6 +95,8 @@ export class OpenCodeHarnessAdapter implements HarnessAdapter {
   private readonly sessionFile: string;
   private readonly binary: string;
 
+  readonly environmentAuthKeys = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY"];
+
   constructor(options: OpenCodeAdapterOptions = {}) {
     this.runtimeDir = (options.runtimeDir ?? "/run/factory/opencode").replace(/\/+$/, "");
     this.binary = options.binary ?? "opencode";
@@ -167,6 +169,9 @@ export class OpenCodeHarnessAdapter implements HarnessAdapter {
     cmd.push(req.prompt);
 
     const env: Record<string, string> = {
+      ...(req.authEnv.GEMINI_API_KEY
+        ? { GOOGLE_GENERATIVE_AI_API_KEY: req.authEnv.GEMINI_API_KEY }
+        : {}),
       ...req.authEnv,
       OPENCODE_CONFIG: `${runtimeDir}/opencode.json`,
     };
@@ -391,6 +396,7 @@ export interface GeminiCliAdapterOptions {
 export class GeminiCliHarnessAdapter implements HarnessAdapter {
   readonly type = "gemini-cli";
   readonly sessionStatePaths = ["/root/.gemini/tmp", "/home/agent/.gemini/tmp"];
+  readonly environmentAuthKeys = ["GEMINI_API_KEY"];
 
   private readonly runtimeDir: string;
   private readonly binary: string;
@@ -478,6 +484,10 @@ export class GeminiCliHarnessAdapter implements HarnessAdapter {
         : { GEMINI_CLI_SYSTEM_SETTINGS_PATH: `${runtimeDir}/.gemini/settings.json` }),
       GEMINI_SYSTEM_MD: `${runtimeDir}/GEMINI.md`,
     };
+    if (this.yolo && req.containerIsolation) {
+      // Gemini CLI won't run headless in a folder nobody has marked as trusted.
+      env.GEMINI_CLI_TRUST_WORKSPACE = "true";
+    }
     if (req.reasoningLevel) {
       env.GEMINI_REASONING_EFFORT = req.reasoningLevel;
     }
