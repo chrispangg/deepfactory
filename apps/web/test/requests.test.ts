@@ -233,6 +233,12 @@ describe("prompt box choices", () => {
     });
   });
 
+  test("opens a PR as ready for review only when asked", () => {
+    const options = { ...DEFAULT_RUN_OPTIONS, repo: OTHER_REPO, otherRepo: "a/b", openPr: true };
+    expect(buildStartPayload("x", options, factory).repo?.prDraft).toBe(true);
+    expect(buildStartPayload("x", { ...options, prReady: true }, factory).repo?.prDraft).toBe(false);
+  });
+
   test("forgets remembered choices the factory no longer has", () => {
     const saved = JSON.stringify({ repo: "gone/gone", worker: "gone", harness: "codex", openPr: true });
     expect(parseRunOptions(saved, factory)).toEqual({
@@ -247,6 +253,10 @@ describe("prompt box choices", () => {
     expect(countChangedOptions(DEFAULT_RUN_OPTIONS)).toBe(0);
     expect(countChangedOptions({ ...DEFAULT_RUN_OPTIONS, model: "m", branch: "dev" })).toBe(1);
     expect(countChangedOptions({ ...DEFAULT_RUN_OPTIONS, repo: "a/b", branch: "dev" })).toBe(1);
+    expect(countChangedOptions({ ...DEFAULT_RUN_OPTIONS, repo: "a/b", prReady: true })).toBe(0);
+    expect(
+      countChangedOptions({ ...DEFAULT_RUN_OPTIONS, repo: "a/b", openPr: true, prReady: true }),
+    ).toBe(1);
   });
 });
 

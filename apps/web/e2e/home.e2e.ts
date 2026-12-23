@@ -71,6 +71,9 @@ test("a run that can't start keeps the prompt", async ({ page, consoleErrors }) 
   await page.getByLabel("Repository", { exact: true }).selectOption("other");
   await page.getByLabel("GitHub repository or clone URL").fill("acme-eng/missing");
   await page.getByLabel("Open a draft PR").check();
+  await page.getByRole("button", { name: "Options" }).click();
+  await page.getByLabel("Open the PR as").selectOption("Ready for review");
+  await expect(page.getByLabel("Open a PR", { exact: true })).toBeChecked();
   await promptBox(page).fill(title);
   const sent = page.waitForRequest((request) => request.method() === "POST");
   await page.getByRole("button", { name: "Start run" }).click();
@@ -80,7 +83,7 @@ test("a run that can't start keeps the prompt", async ({ page, consoleErrors }) 
     name: "missing",
     baseBranch: "main",
     autoCreatePr: true,
-    prDraft: true,
+    prDraft: false,
   });
   await expect(page.getByRole("form").getByRole("alert")).toContainText("Repository not found.");
   await expect(promptBox(page)).toHaveValue(title);

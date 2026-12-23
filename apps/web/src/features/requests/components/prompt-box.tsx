@@ -127,7 +127,7 @@ export function PromptBox({
             onChange={(e) => set("openPr", e.target.checked)}
             className="h-3.5 w-3.5 accent-emerald-500"
           />
-          Open a draft PR
+          {options.prReady ? "Open a PR" : "Open a draft PR"}
         </label>
 
         <button
@@ -254,6 +254,22 @@ export function PromptBox({
                   placeholder="main"
                   className={FIELD_CLASS}
                 />
+              )}
+            </Field>
+          )}
+          {hasRepo && (
+            <Field label="Open the PR as">
+              {(id) => (
+                <select
+                  id={id}
+                  value={options.prReady ? "ready" : "draft"}
+                  disabled={!options.openPr}
+                  onChange={(e) => set("prReady", e.target.value === "ready")}
+                  className={FIELD_CLASS}
+                >
+                  <option value="draft">Draft</option>
+                  <option value="ready">Ready for review</option>
+                </select>
               )}
             </Field>
           )}

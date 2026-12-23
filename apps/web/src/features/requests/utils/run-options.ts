@@ -9,6 +9,8 @@ export interface RunOptions {
   repo: string;
   otherRepo: string;
   openPr: boolean;
+  /** Opens the PR as ready for review instead of as a draft. */
+  prReady: boolean;
   branch: string;
   harness: string;
   worker: string;
@@ -30,6 +32,7 @@ export const DEFAULT_RUN_OPTIONS: RunOptions = {
   repo: NO_REPO,
   otherRepo: "",
   openPr: false,
+  prReady: false,
   branch: "main",
   harness: "",
   worker: "",
@@ -59,6 +62,7 @@ export function parseRunOptions(raw: string | null, factory: FactoryInfo): RunOp
     repo: oneOf("repo", [OTHER_REPO, ...factory.repositories.map((r) => `${r.owner}/${r.name}`)]),
     otherRepo: text("otherRepo"),
     openPr: saved.openPr === true,
+    prReady: saved.prReady === true,
     branch: text("branch"),
     harness: oneOf("harness", HARNESSES),
     worker: oneOf("worker", Object.keys(factory.workers)),
@@ -71,7 +75,7 @@ function buildRepoSpec(options: RunOptions, factory: FactoryInfo): RunRepoSpec |
   const delivery = {
     baseBranch: options.branch.trim() || "main",
     autoCreatePr: options.openPr,
-    prDraft: true,
+    prDraft: !options.prReady,
   };
   if (options.repo === OTHER_REPO) {
     const value = options.otherRepo.trim();
@@ -113,6 +117,7 @@ export function countChangedOptions(options: RunOptions): number {
   const changed = [options.harness, options.worker, options.model.trim(), options.runner].filter(
     Boolean,
   ).length;
+  if (options.repo === NO_REPO) return changed;
   const branch = options.branch.trim();
-  return changed + (options.repo !== NO_REPO && branch && branch !== "main" ? 1 : 0);
+  return changed + Number(Boolean(branch && branch !== "main")) + Number(options.openPr && options.prReady);
 }
