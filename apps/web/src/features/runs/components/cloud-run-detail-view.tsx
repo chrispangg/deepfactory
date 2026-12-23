@@ -15,9 +15,7 @@ import {
   Copy,
   Cpu,
   ExternalLink,
-  FileCode2,
   FileDiff,
-  FilePlus2,
   GitBranch,
   GitPullRequest,
   Info,
@@ -37,7 +35,7 @@ import {
   Wrench,
   Zap,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/lib/api-client";
 import {
   getSampleRunDetail,
@@ -56,7 +54,6 @@ import type {
   RunDiffResponse,
   RunFilesResponse,
   RunRecord,
-  RunSnapshotFileEntry,
 } from "@/types/api";
 import {
   formatCompactTokens,
@@ -73,6 +70,12 @@ import {
   RunStatusPill,
 } from "../utils/run-utils";
 
+export interface RunChanges {
+  diff: RunDiffResponse | null;
+  files: RunFilesResponse | null;
+  loading: boolean;
+}
+
 interface CloudRunDetailViewProps {
   runId: string;
   runs: RunRecord[];
@@ -82,6 +85,7 @@ interface CloudRunDetailViewProps {
   onSelectRun: (runId: string) => void;
   onRefreshRuns: () => Promise<void>;
   onInspectTask?: (taskId: string, stageName?: string) => void;
+  renderChanges: (changes: RunChanges) => ReactNode;
 }
 
 type DetailSubTab = "conversation" | "diff" | "turns" | "details";
@@ -265,118 +269,6 @@ function EventItem({ rec }: { rec: EventRecord }) {
   }
 }
 
-function UnifiedDiffViewer({ diff }: { diff: RunDiffResponse | null }) {
-  const [copied, setCopied] = useState(false);
-
-  if (!diff || (!diff.unifiedDiff && diff.untrackedFiles.length === 0)) {
-    return (
-      <div className="flex h-full items-center justify-center p-8 text-center">
-        <div className="max-w-sm space-y-2">
-          <FileDiff className="mx-auto h-8 w-8 text-zinc-600" />
-          <p className="text-sm font-medium text-zinc-300">No workspace diff captured yet</p>
-          <p className="text-xs text-zinc-500">
-            Attach a git repository when launching a Cloud Agent Run to inspect unified diffs,
-            untracked files, and line stats after each turn.
-          </p>
-        </div>
-      </div>
-    );
-  }
-
-  const lines = diff.unifiedDiff ? diff.unifiedDiff.split("\n") : [];
-
-  const handleCopyDiff = async () => {
-    try {
-      await navigator.clipboard.writeText(diff.unifiedDiff);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
-    } catch {
-      // Clipboard may be unavailable in restricted contexts
-    }
-  };
-
-  return (
-    <div className="mx-auto max-w-5xl space-y-4 p-4">
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-800 bg-zinc-900/60 px-3.5 py-2.5 font-mono text-xs">
-        <div className="flex flex-wrap items-center gap-3 text-zinc-300">
-          {diff.branchName && (
-            <span className="inline-flex items-center gap-1 text-emerald-300">
-              <GitBranch className="h-3.5 w-3.5" />
-              {diff.branchName}
-            </span>
-          )}
-          <span>{diff.stats.filesChanged} file(s) changed</span>
-          <span className="text-emerald-400">+{diff.stats.insertions}</span>
-          <span className="text-rose-400">-{diff.stats.deletions}</span>
-        </div>
-        <div className="flex items-center gap-2">
-          {diff.headSha && (
-            <span className="text-[11px] text-zinc-500">HEAD {diff.headSha.slice(0, 8)}</span>
-          )}
-          {diff.unifiedDiff && (
-            <Button
-              size="sm"
-              variant="outline"
-              className="h-7 border-zinc-700 bg-zinc-950 px-2 text-[11px] text-zinc-300"
-              onClick={() => void handleCopyDiff()}
-            >
-              {copied ? (
-                <>
-                  <Check className="mr-1 h-3 w-3 text-emerald-400" />
-                  Copied
-                </>
-              ) : (
-                <>
-                  <Copy className="mr-1 h-3 w-3" />
-                  Copy Patch
-                </>
-              )}
-            </Button>
-          )}
-        </div>
-      </div>
-
-      {diff.untrackedFiles.length > 0 && (
-        <div className="rounded-lg border border-emerald-500/25 bg-emerald-950/20 p-3">
-          <div className="mb-1.5 font-mono text-[11px] font-medium text-emerald-300">
-            New untracked files ({diff.untrackedFiles.length})
-          </div>
-          <ul className="space-y-0.5 font-mono text-xs text-emerald-200/90">
-            {diff.untrackedFiles.map((f) => (
-              <li key={f}>+ {f}</li>
-            ))}
-          </ul>
-        </div>
-      )}
-
-      {lines.length > 0 && (
-        <div className="overflow-x-auto rounded-lg border border-zinc-800 bg-zinc-950 font-mono text-[11px] leading-5">
-          {lines.map((line, i) => {
-            let cls = "text-zinc-300";
-            if (line.startsWith("+++") || line.startsWith("---") || line.startsWith("diff --git")) {
-              cls = "bg-zinc-900/90 font-semibold text-zinc-200";
-            } else if (line.startsWith("@@")) {
-              cls = "bg-sky-950/40 text-sky-300";
-            } else if (line.startsWith("+")) {
-              cls = "bg-emerald-950/35 text-emerald-300";
-            } else if (line.startsWith("-")) {
-              cls = "bg-rose-950/35 text-rose-300";
-            }
-            return (
-              <div key={i} className={`flex whitespace-pre ${cls}`}>
-                <span className="w-10 shrink-0 select-none border-r border-zinc-800/70 pr-2 text-right text-[10px] text-zinc-600">
-                  {i + 1}
-                </span>
-                <span className="px-3">{line || " "}</span>
-              </div>
-            );
-          })}
-        </div>
-      )}
-    </div>
-  );
-}
-
 export function CloudRunDetailView({
   runId,
   runs,
@@ -386,6 +278,7 @@ export function CloudRunDetailView({
   onSelectRun,
   onRefreshRuns,
   onInspectTask,
+  renderChanges,
 }: CloudRunDetailViewProps) {
   const [subTab, setSubTab] = useState<DetailSubTab>("conversation");
   const [eventFilter, setEventFilter] = useState<EventFilterMode>("all");
@@ -395,7 +288,6 @@ export function CloudRunDetailView({
   const [events, setEvents] = useState<EventRecord[]>([]);
   const [diff, setDiff] = useState<RunDiffResponse | null>(null);
   const [snapshotFiles, setSnapshotFiles] = useState<RunFilesResponse | null>(null);
-  const [selectedSnapshotPath, setSelectedSnapshotPath] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [streamConnected, setStreamConnected] = useState(false);
   const [followUpText, setFollowUpText] = useState("");
@@ -451,7 +343,6 @@ export function CloudRunDetailView({
     setEvents([]);
     setDiff(null);
     setSnapshotFiles(null);
-    setSelectedSnapshotPath(null);
     setSampleNotice(null);
     void loadSelectedRun(runId);
   }, [runId, loadSelectedRun]);
@@ -660,7 +551,7 @@ export function CloudRunDetailView({
   const active = activeRun ? isRunActive(activeRun.status) : false;
 
   return (
-    <div className="flex min-h-0 flex-1 overflow-hidden">
+    <div className="flex h-full min-h-0 overflow-hidden">
       {/* Optional Compact Quick-Switcher Rail */}
       {showSwitcher && (
         <aside className="hidden w-[270px] shrink-0 flex-col border-r border-zinc-800/90 bg-zinc-950 lg:flex">
@@ -1172,79 +1063,9 @@ export function CloudRunDetailView({
               )}
 
               {subTab === "diff" && (
-                <div className="space-y-4">
-                  <UnifiedDiffViewer diff={diff} />
-                  {snapshotFiles && snapshotFiles.files.length > 0 && (
-                    <div className="mx-auto max-w-5xl px-4 pb-6">
-                      <div className="overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900/40">
-                        <div className="flex items-center justify-between border-b border-zinc-800/80 px-4 py-2.5">
-                          <div className="flex items-center gap-2 text-xs font-medium text-zinc-200">
-                            <FileCode2 className="h-3.5 w-3.5 text-emerald-400" />
-                            Snapshot File Browser ({snapshotFiles.files.length})
-                          </div>
-                          <span className="font-mono text-[10px] text-zinc-500">
-                            {snapshotFiles.snapshotKey}
-                          </span>
-                        </div>
-                        <div className="grid grid-cols-1 divide-y divide-zinc-800/80 md:grid-cols-3 md:divide-x md:divide-y-0">
-                          <div className="max-h-72 overflow-y-auto p-2 space-y-1">
-                            {snapshotFiles.files.map((file: RunSnapshotFileEntry) => {
-                              const activeFile =
-                                (selectedSnapshotPath ?? snapshotFiles.files[0]?.path) ===
-                                file.path;
-                              return (
-                                <button
-                                  key={file.path}
-                                  type="button"
-                                  onClick={() => setSelectedSnapshotPath(file.path)}
-                                  className={`flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left font-mono text-[11px] transition-colors ${
-                                    activeFile
-                                      ? "bg-emerald-500/15 text-emerald-300"
-                                      : "text-zinc-300 hover:bg-zinc-800/60"
-                                  }`}
-                                >
-                                  <span className="flex min-w-0 items-center gap-1.5 truncate">
-                                    {file.kind === "untracked" ? (
-                                      <FilePlus2 className="h-3 w-3 shrink-0 text-emerald-400" />
-                                    ) : (
-                                      <FileCode2 className="h-3 w-3 shrink-0 text-sky-400" />
-                                    )}
-                                    <span className="truncate">{file.path}</span>
-                                  </span>
-                                  <span className="shrink-0 text-[10px] text-zinc-500">
-                                    {file.sizeBytes}B
-                                  </span>
-                                </button>
-                              );
-                            })}
-                          </div>
-                          <div className="md:col-span-2 max-h-72 overflow-auto bg-zinc-950 p-3">
-                            {(() => {
-                              const current =
-                                snapshotFiles.files.find(
-                                  (f) => f.path === selectedSnapshotPath,
-                                ) ?? snapshotFiles.files[0];
-                              if (!current) return null;
-                              return (
-                                <div className="space-y-2">
-                                  <div className="flex items-center justify-between font-mono text-[10px] text-zinc-400">
-                                    <span>{current.path}</span>
-                                    <span>
-                                      {current.kind} · {current.sizeBytes} bytes
-                                    </span>
-                                  </div>
-                                  <pre className="whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-zinc-200">
-                                    {current.preview ?? "(Binary or diff-only file — inspect unified diff above)"}
-                                  </pre>
-                                </div>
-                              );
-                            })()}
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                </div>
+                <Fragment key={runId}>
+                  {renderChanges({ diff, files: snapshotFiles, loading })}
+                </Fragment>
               )}
 
               {subTab === "turns" && (

@@ -45,8 +45,8 @@ All Control Plane endpoints are served on port `4310` by default (`packages/core
 | `GET` | `/api/v1/runs/:id` | Returns `{ run, messages, eventsCount, scores, children, mailbox }` |
 | `GET` | `/api/v1/runs/:id/events` | Lists normalized events for a run. Optional `?afterSeq=<n>` |
 | `GET` | `/api/v1/runs/:id/stream` | Per-run SSE stream; replays backlog honoring `?afterSeq=` or `Last-Event-ID`, then streams live frames |
-| `GET` | `/api/v1/runs/:id/diff` | Returns `{ runId, snapshotKey, stats, unifiedDiff, untrackedFiles }` |
-| `GET` | `/api/v1/runs/:id/files` | **Snapshot File Browser** — unpacks `WorkspaceSnapshotBundle` v2 into `{ runId, snapshotKey, capturedAt, files[] }` with 16 KiB UTF-8 previews and binary detection |
+| `GET` | `/api/v1/runs/:id/diff` | Returns `{ runId, snapshotKey, stats, unifiedDiff, untrackedFiles }`, compared with the commit the run's branch started from |
+| `GET` | `/api/v1/runs/:id/files` | Unpacks `WorkspaceSnapshotBundle` v2 into `{ runId, snapshotKey, capturedAt, files[] }` with 16 KiB UTF-8 previews and binary detection |
 | `POST` | `/api/v1/runs/:id/followups` | Submits a follow-up turn `{ content, author? }` (`202`, or `?sync=true` for `200`). Returns `409` if paused on a gate |
 | `POST` | `/api/v1/runs/:id/cancel` | Requests cooperative cancellation (`202`) |
 | `POST` | `/api/v1/runs/:id/interrupt` | Interrupts an actively running turn (`202`, or `409` if not running) |

@@ -1,6 +1,6 @@
 ---
 title: Live Streaming, Diffs & Snapshot Files
-description: Stream real-time agent transcripts over SSE, inspect unified git diffs, browse files in the Snapshot File Browser, and track token spend.
+description: Stream real-time agent transcripts over SSE, review a run's changes file by file, and track token spend.
 ---
 
 Every Cloud Agent Run streams normalized events in real time and persists a `WorkspaceSnapshotBundle` v2 containing tracked git diffs and untracked files.
@@ -23,11 +23,29 @@ specfoundry agent logs <run-id> --server https://foundry.example.com --json
 
 In the Web UI (`/runs`), the **Conversation** sub-tab supports filtering between `All`, `Messages + Tools`, and `Tools only`, with collapsible tool inputs and outputs.
 
-## Unified Git Diff Viewer
+## Changes by File
 
-When a run modifies a hydrated Git repository, `CloudAgentRunEngine` captures tracked changes relative to `baseSha` (including commits created inside the sandbox) plus any newly created untracked files.
+The **Diff** sub-tab in `/runs` lists everything the run changed, one section per file, with line counts for each file and for the run. New files show their contents beside the edits to existing files.
 
-Inspect diffs via the **Diff** sub-tab in `/runs`, the CLI, or REST:
+| File | What you see |
+| --- | --- |
+| Edited | The changed lines, with line numbers from the new version |
+| New | The file's contents. Large files are cut at 16 KB, with a note saying so, and left out of the line totals |
+| Deleted | The removed lines, closed until you open the file |
+| Renamed | The new path and the old one, plus any edits |
+| Binary | A label, and the size for new files |
+
+Short files start open and long ones start closed. Use the buttons at the top to expand or collapse every file, or to copy the patch. The copied patch leaves out new files that haven't been committed.
+
+The list updates each time the agent finishes a turn.
+
+### What a run is compared with
+
+A run is compared with the commit its branch started from (`baseSha`). Commits made inside the sandbox count as the run's changes.
+
+If the base branch moves on before you send a follow-up, your teammates' work stays out of the diff, even when the agent merges it in.
+
+You can read the same diff from the CLI or REST:
 
 ```bash
 specfoundry agent diff <run-id> examples/sample-factory
@@ -51,9 +69,11 @@ curl http://localhost:4310/api/v1/runs/<run-id>/diff
 }
 ```
 
-## Snapshot File Browser
+The `insertions` and `deletions` in `stats` don't include lines in `untrackedFiles`, so they can be lower than the totals in the Diff sub-tab.
 
-The **Snapshot File Browser** (`GET /api/v1/runs/:id/files`) unpacks the persisted `WorkspaceSnapshotBundle` v2 so you can browse both modified and untracked files directly inside the `/runs` detail view without re-allocating a sandbox.
+## Snapshot Files
+
+`GET /api/v1/runs/:id/files` returns the files in the run's latest `WorkspaceSnapshotBundle` v2 without starting a sandbox. The Diff sub-tab uses it for the contents of new files.
 
 ```bash
 curl http://localhost:4310/api/v1/runs/<run-id>/files

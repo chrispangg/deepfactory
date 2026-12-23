@@ -3,6 +3,7 @@
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useMemo } from "react";
 import { useControlPlane } from "@/app/provider";
+import { ChangesView } from "@/features/changes/components/changes-view";
 import { useMarkOpened } from "@/features/requests/hooks/use-opened-requests";
 import { buildRequests } from "@/features/requests/utils/requests";
 import { CloudRunDetailView } from "@/features/runs/components/cloud-run-detail-view";
@@ -46,6 +47,7 @@ export function RunPageClient() {
       onSelectRun={(id) => router.replace(runRoute(id), { scroll: false })}
       onRefreshRuns={refreshCloudRuns}
       onInspectTask={inspectTask}
+      renderChanges={(changes) => <ChangesView {...changes} />}
     />
   );
 }

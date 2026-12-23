@@ -38,7 +38,7 @@ specfoundry agent run "Add idempotency key header support" \
 When a run finishes with `autoCreatePr: true`:
 
 1. Any dirty files (excluding internal `.specfoundry-*` files) are staged and committed as `SpecFoundry Agent <agent@specfoundry.local>` with the run title as the commit message.
-2. If `HEAD` differs from `baseSha`, SpecFoundry pushes `HEAD:refs/heads/<workingBranch>` using ephemeral `-c http.extraHeader=Authorization: ...` headers — credentials are **never written into `.git/config`**.
+2. If `HEAD` differs from the base branch, SpecFoundry pushes `HEAD:refs/heads/<workingBranch>` using ephemeral `-c http.extraHeader=Authorization: ...` headers — credentials are **never written into `.git/config`**.
 3. The configured `CodeForgeAdapter` checks for an existing open PR/MR for that branch:
    - If one exists, it updates the PR title and description in place (idempotent across follow-up turns).
    - Otherwise, it opens a new PR/MR targeting `baseBranch`.

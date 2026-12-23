@@ -11,7 +11,7 @@ When a run finishes (`succeeded`, `failed`, or `cancelled`), its `WorkspaceSnaps
 
 - Harness session state files (from `HarnessAdapter.sessionStatePaths`, e.g. `/root/.claude/projects` or `/root/.codex/sessions`).
 - Uncommitted git patches (`git diff`) and newly created untracked files (up to 25 MiB per snapshot).
-- Base branch, working branch, and `baseSha` / `headSha`.
+- Base branch, working branch, `headSha`, and `baseSha` (the commit the working branch started from).
 
 Submitting a follow-up allocates a fresh sandbox, re-hydrates the repository, restores the untracked files, re-applies the uncommitted patch with `git apply --whitespace=nowarn`, restores the harness session files, and resumes the CLI session (`resumeSessionId`).
 

@@ -377,15 +377,25 @@ export async function captureWorkspaceSnapshot(params: {
       stats.filesChanged += Object.keys(untrackedFiles).length;
     }
 
+    // Diff against where the branch forked from the base, not the base's latest commit: main can
+    // move on between turns, and its new work would otherwise show up here as removed.
+    let baseSha = repoMeta?.baseSha;
+    if (baseSha) {
+      const forkRes = await execInSandbox(sandbox, handle, ["git", "merge-base", baseSha, "HEAD"], {
+        cwd: handle.workspaceDir,
+      });
+      if (forkRes.exitCode === 0) baseSha = forkRes.stdout.trim();
+    }
+
     // Also include committed changes relative to baseSha if commits were made during the run
     let diffAgainstBase = uncommittedDiff;
     let outcomeStats = stats;
-    if (repoMeta?.baseSha && headSha && repoMeta.baseSha !== headSha) {
+    if (baseSha && headSha && baseSha !== headSha) {
       const [baseDiff, baseNumstat] = await Promise.all([
-        execInSandbox(sandbox, handle, ["git", "diff", repoMeta.baseSha], {
+        execInSandbox(sandbox, handle, ["git", "diff", baseSha], {
           cwd: handle.workspaceDir,
         }),
-        execInSandbox(sandbox, handle, ["git", "diff", "--numstat", repoMeta.baseSha], {
+        execInSandbox(sandbox, handle, ["git", "diff", "--numstat", baseSha], {
           cwd: handle.workspaceDir,
         }),
       ]);
@@ -403,7 +413,7 @@ export async function captureWorkspaceSnapshot(params: {
     gitSection = {
       baseBranch: repoMeta?.baseBranch ?? "main",
       workingBranch,
-      ...(repoMeta?.baseSha ? { baseSha: repoMeta.baseSha } : {}),
+      ...(baseSha ? { baseSha } : {}),
       ...(headSha ? { headSha } : {}),
       uncommittedDiff: diffAgainstBase,
       untrackedFiles,
@@ -411,7 +421,7 @@ export async function captureWorkspaceSnapshot(params: {
     };
 
     gitOutcome = {
-      ...(repoMeta?.baseSha ? { baseSha: repoMeta.baseSha } : {}),
+      ...(baseSha ? { baseSha } : {}),
       ...(headSha ? { headSha } : {}),
       branchName: workingBranch,
       filesChanged: outcomeStats.filesChanged,

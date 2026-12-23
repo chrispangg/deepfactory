@@ -12,6 +12,7 @@ import type {
   RunMailboxMessage,
   RunMessageRecord,
   RunRecord,
+  RunSnapshotFileEntry,
   ScoreRecord,
   ScoresResponse,
   SpendAnalyticsResponse,
@@ -438,9 +439,9 @@ export const SAMPLE_CLOUD_RUNS: RunRecord[] = [
       baseSha: "a4d91c08ef42",
       headSha: "f28e71a9bc10",
       branchName: "sf/egress-telemetry",
-      filesChanged: 4,
-      insertions: 168,
-      deletions: 24,
+      filesChanged: 6,
+      insertions: 23,
+      deletions: 11,
       pushed: false,
     },
     status: "running",
@@ -483,7 +484,7 @@ export const SAMPLE_CLOUD_RUNS: RunRecord[] = [
       headSha: "c91b2201d4aa",
       branchName: "sf/idempotency-spec",
       filesChanged: 2,
-      insertions: 142,
+      insertions: 0,
       deletions: 0,
       pushed: false,
     },
@@ -525,8 +526,8 @@ export const SAMPLE_CLOUD_RUNS: RunRecord[] = [
       headSha: "d80214be0f91",
       branchName: "sf/egress-telemetry-tests",
       filesChanged: 1,
-      insertions: 94,
-      deletions: 6,
+      insertions: 0,
+      deletions: 0,
       pushed: false,
     },
     status: "succeeded",
@@ -572,8 +573,8 @@ export const SAMPLE_CLOUD_RUNS: RunRecord[] = [
       headSha: "b509a7d31e44",
       branchName: "sf/oauth-pkce-cookies",
       filesChanged: 6,
-      insertions: 284,
-      deletions: 97,
+      insertions: 17,
+      deletions: 14,
       pushed: true,
       prUrl: "https://github.com/acme-eng/storefront/pull/194",
       prNumber: 194,
@@ -639,8 +640,8 @@ export const SAMPLE_CLOUD_RUNS: RunRecord[] = [
       headSha: "e1984c52ab07",
       branchName: "sf/stripe-dedupe-fix",
       filesChanged: 2,
-      insertions: 53,
-      deletions: 11,
+      insertions: 4,
+      deletions: 5,
       pushed: false,
     },
     status: "failed",
@@ -1220,26 +1221,87 @@ index 0f3c1d2..b81e6aa 100644
     branchName: "sf/egress-telemetry",
     baseSha: "a4d91c08ef42",
     headSha: "f28e71a9bc10",
-    stats: { filesChanged: 4, insertions: 168, deletions: 24 },
-    untrackedFiles: ["test/egress-telemetry.test.ts"],
-    unifiedDiff: `diff --git a/src/sandbox/egress-proxy.ts b/src/sandbox/egress-proxy.ts
-index 4d8e1a2..91c7b30 100644
+    stats: { filesChanged: 6, insertions: 23, deletions: 11 },
+    untrackedFiles: [
+      "docs/egress-flow.png",
+      "test/egress-telemetry.test.ts",
+      "test/fixtures/blocked-requests.ndjson",
+    ],
+    unifiedDiff: `diff --git a/src/sandbox/blocked-hosts-log.ts b/src/sandbox/blocked-hosts-log.ts
+deleted file mode 100644
+index da46b4f..0000000
+--- a/src/sandbox/blocked-hosts-log.ts
++++ /dev/null
+@@ -1,6 +0,0 @@
+-import { appendFile } from "node:fs/promises";
+-
+-/** Appends blocked hosts to a local text file. */
+-export async function logBlockedHost(host: string): Promise<void> {
+-  await appendFile("/tmp/blocked-hosts.log", \`\${host}\\n\`);
+-}
+diff --git a/src/sandbox/egress-proxy.ts b/src/sandbox/egress-proxy.ts
+index e7e7210..fbc168b 100644
 --- a/src/sandbox/egress-proxy.ts
 +++ b/src/sandbox/egress-proxy.ts
-@@ -91,9 +91,18 @@ export class EgressProxy {
-   private handleBlockedHost(host: string, method: string): Response {
--    this.logger.warn(\`Blocked egress to \${host}\`);
-+    const sanitizedHost = stripHostPortAndQuery(host);
-+    this.onAuditEvent?.({
+@@ -1,22 +1,38 @@
+ import { matchesAllowlist } from "./allowlist";
++import type { AuditSink } from "../telemetry/audit-event";
+ import type { Logger } from "../logger";
+ 
+ export interface EgressProxyOptions {
+   allowedHosts: string[];
+   logger: Logger;
++  onAuditEvent?: AuditSink;
++}
++
++export function toHostname(target: string): string {
++  const withoutScheme = target.replace(/^https?:\\/\\//i, "");
++  const authority = withoutScheme.split(/[/?#]/)[0] ?? "";
++  return authority.startsWith("[")
++    ? authority.slice(0, authority.indexOf("]") + 1)
++    : (authority.split(":")[0] ?? "");
+ }
+ 
+ export class EgressProxy {
+   constructor(private readonly options: EgressProxyOptions) {}
+ 
+   async evaluate(method: string, target: string): Promise<Response | null> {
+-    const host = target.split(":")[0] ?? target;
++    const host = toHostname(target);
+     if (matchesAllowlist(host, this.options.allowedHosts)) return null;
+-    return this.handleBlockedHost(host);
++    return this.handleBlockedHost(method, host);
+   }
+ 
+-  private handleBlockedHost(host: string): Response {
+-    this.options.logger.warn(\`Blocked egress to \${host}\`);
++  private handleBlockedHost(method: string, host: string): Response {
++    this.options.onAuditEvent?.({
 +      kind: "egress_blocked",
 +      method,
-+      host: sanitizedHost,
++      host,
 +      ts: new Date().toISOString(),
 +    });
-+    this.logger.warn(\`Blocked egress (\${method}) to \${sanitizedHost}\`);
++    this.options.logger.warn(\`Blocked egress (\${method}) to \${host}\`);
      return new Response("Forbidden by SpecFoundry EgressProxy", { status: 403 });
    }
- }`,
+ }
+diff --git a/src/sandbox/audit-event.ts b/src/telemetry/audit-event.ts
+similarity index 79%
+rename from src/sandbox/audit-event.ts
+rename to src/telemetry/audit-event.ts
+index df81106..56f90d0 100644
+--- a/src/sandbox/audit-event.ts
++++ b/src/telemetry/audit-event.ts
+@@ -1,5 +1,7 @@
+ export interface AuditEvent {
+-  kind: string;
++  kind: "egress_blocked";
++  method: string;
++  host: string;
+   ts: string;
+ }
+ `,
   },
   run_01j9cloud_001: {
     runId: "run_01j9cloud_001",
@@ -1247,24 +1309,79 @@ index 4d8e1a2..91c7b30 100644
     capturedAt: "2026-12-22T18:03:18.000Z",
     branchName: "sf/oauth-pkce-cookies",
     baseSha: "71c44b29e013",
-    headSha: "b509a7d31e44",
-    stats: { filesChanged: 6, insertions: 284, deletions: 97 },
-    untrackedFiles: ["src/auth/pkce-cookie.ts", "tests/auth/oauth-pkce.test.ts"],
+    headSha: "71c44b29e013",
+    stats: { filesChanged: 6, insertions: 17, deletions: 14 },
+    untrackedFiles: [
+      "src/auth/pkce-cookie.ts",
+      "tests/auth/oauth-pkce.test.ts",
+    ],
     unifiedDiff: `diff --git a/src/auth/oauth-callback.ts b/src/auth/oauth-callback.ts
-index 8e2a004..3c91df2 100644
+index 07ff8ac..821297e 100644
 --- a/src/auth/oauth-callback.ts
 +++ b/src/auth/oauth-callback.ts
-@@ -28,11 +28,16 @@ export async function handleOAuthCallback(req: Request): Promise<Response> {
+@@ -1,13 +1,16 @@
++import { timingSafeEqual } from "../crypto";
+ import { exchangeCode } from "./token";
+ import { badRequest, parseCallback, redirectWithSession } from "./http";
+-import { session } from "./session";
++import { readPkceCookie } from "./pkce-cookie";
++import { toRelativePath } from "./redirects";
+ 
+ export async function handleOAuthCallback(req: Request) {
+   const { code, state } = parseCallback(req);
 -  const verifier = session.get("oauth_verifier");
--  if (!verifier) return new Response("Missing state", { status: 400 });
-+  const statePayload = await readEncryptedPkceCookie(req);
-+  if (!statePayload || !timingSafeEqual(statePayload.state, queryState)) {
-+    return new Response("Invalid OAuth state", { status: 400 });
+-  if (!verifier) return badRequest("Missing state");
+-  if (session.get("oauth_state") !== state) return badRequest("Invalid state");
+-  const returnTo = session.get("return_to") ?? "/";
+-  const token = await exchangeCode(code, verifier);
++  const saved = await readPkceCookie(req);
++  if (!saved || !timingSafeEqual(saved.state, state)) {
++    return badRequest("Sign-in link expired. Try again.");
 +  }
-+  const safeReturnTo = sanitizeRelativeRedirect(statePayload.returnTo);
-+  const token = await exchangeCodeWithPkce(code, statePayload.codeVerifier);
-   return redirectWithSession(token, safeReturnTo);
- }`,
++  const returnTo = toRelativePath(saved.returnTo);
++  const token = await exchangeCode(code, saved.verifier);
+   return redirectWithSession(token, returnTo);
+ }
+diff --git a/src/auth/redirects.ts b/src/auth/redirects.ts
+index 682697a..96d6b21 100644
+--- a/src/auth/redirects.ts
++++ b/src/auth/redirects.ts
+@@ -1,3 +1,8 @@
+ export function loginUrl(returnTo: string) {
+-  return \`/login?return_to=\${encodeURIComponent(returnTo)}\`;
++  return \`/login?return_to=\${encodeURIComponent(toRelativePath(returnTo))}\`;
++}
++
++/** Keeps redirects on this site. */
++export function toRelativePath(target: string) {
++  return /^\\/(?![/\\\\])/.test(target) ? target : "/";
+ }
+diff --git a/src/auth/session.ts b/src/auth/session.ts
+index 28ac49e..aea0fe9 100644
+--- a/src/auth/session.ts
++++ b/src/auth/session.ts
+@@ -5,9 +5,3 @@ export const session = {
+   set: (key: string, value: string) => store.set(key, value),
+   delete: (key: string) => store.delete(key),
+ };
+-
+-export function rememberOAuthState(state: string, verifier: string, returnTo: string) {
+-  session.set("oauth_state", state);
+-  session.set("oauth_verifier", verifier);
+-  session.set("return_to", returnTo);
+-}
+diff --git a/src/config/cookies.ts b/src/config/cookies.ts
+index bb11acb..418edf1 100644
+--- a/src/config/cookies.ts
++++ b/src/config/cookies.ts
+@@ -1,5 +1,6 @@
+ export const cookieDefaults = {
+   path: "/",
+   secure: true,
+-  sameSite: "none",
++  httpOnly: true,
++  sameSite: "lax",
+ } as const;`,
   },
   run_01j9spec_002: {
     runId: "run_01j9spec_002",
@@ -1272,28 +1389,13 @@ index 8e2a004..3c91df2 100644
     capturedAt: "2026-12-22T21:41:55.000Z",
     branchName: "sf/idempotency-spec",
     baseSha: "a4d91c08ef42",
-    headSha: "c91b2201d4aa",
-    stats: { filesChanged: 2, insertions: 142, deletions: 0 },
+    headSha: "a4d91c08ef42",
+    stats: { filesChanged: 2, insertions: 0, deletions: 0 },
     untrackedFiles: [
       "docs/specs/0014-idempotency-ledger.md",
       "migrations/0014_idempotency_ledger.sql",
     ],
-    unifiedDiff: `diff --git a/migrations/0014_idempotency_ledger.sql b/migrations/0014_idempotency_ledger.sql
-new file mode 100644
---- /dev/null
-+++ b/migrations/0014_idempotency_ledger.sql
-@@ -0,0 +1,16 @@
-+CREATE TABLE IF NOT EXISTS idempotency_keys (
-+  key_hash TEXT PRIMARY KEY,
-+  endpoint TEXT NOT NULL,
-+  status_code INTEGER NOT NULL,
-+  response_body JSONB NOT NULL,
-+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-+  expires_at TIMESTAMPTZ NOT NULL
-+);
-+
-+CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS idx_webhook_retry_provider_delivery
-+  ON webhook_retry_ledger (provider, delivery_id);`,
+    unifiedDiff: "",
   },
   run_01j9child_003: {
     runId: "run_01j9child_003",
@@ -1301,26 +1403,10 @@ new file mode 100644
     capturedAt: "2026-12-22T21:18:45.000Z",
     branchName: "sf/egress-telemetry-tests",
     baseSha: "f28e71a9bc10",
-    headSha: "d80214be0f91",
-    stats: { filesChanged: 1, insertions: 94, deletions: 6 },
+    headSha: "f28e71a9bc10",
+    stats: { filesChanged: 1, insertions: 0, deletions: 0 },
     untrackedFiles: ["test/egress-telemetry.test.ts"],
-    unifiedDiff: `diff --git a/test/egress-telemetry.test.ts b/test/egress-telemetry.test.ts
-new file mode 100644
---- /dev/null
-+++ b/test/egress-telemetry.test.ts
-@@ -0,0 +1,12 @@
-+import { describe, expect, it } from "bun:test";
-+import { EgressProxy } from "../src/sandbox/egress-proxy";
-+
-+describe("EgressProxy audit telemetry", () => {
-+  it("strips query params and blocks non-allowlisted CONNECT targets", async () => {
-+    const events: Array<{ host: string }> = [];
-+    const proxy = new EgressProxy({ allowedHosts: ["api.anthropic.com"], onAuditEvent: (e) => events.push(e) });
-+    const res = await proxy.evaluate("CONNECT", "evil.example.com:443/secret?token=abc");
-+    expect(res.status).toBe(403);
-+    expect(events[0]?.host).toBe("evil.example.com");
-+  });
-+});`,
+    unifiedDiff: "",
   },
   run_01j9cloud_004: {
     runId: "run_01j9cloud_004",
@@ -1329,20 +1415,83 @@ new file mode 100644
     branchName: "sf/stripe-dedupe-fix",
     baseSha: "a4d91c08ef42",
     headSha: "e1984c52ab07",
-    stats: { filesChanged: 2, insertions: 53, deletions: 11 },
+    stats: { filesChanged: 2, insertions: 4, deletions: 5 },
     untrackedFiles: [],
-    unifiedDiff: `diff --git a/src/webhooks/stripe.ts b/src/webhooks/stripe.ts
-index 9912bc1..f02ac4e 100644
+    unifiedDiff: `diff --git a/src/webhooks/ledger.ts b/src/webhooks/ledger.ts
+index 24c87be..4ab03d7 100644
+--- a/src/webhooks/ledger.ts
++++ b/src/webhooks/ledger.ts
+@@ -1,10 +1,9 @@
+ import { db } from "../db";
+ 
+ export const ledger = {
++  /** Returns false when this delivery was already recorded. Safe to call concurrently. */
+   async recordDelivery(provider: string, deliveryId: string): Promise<boolean> {
+-    const existing = await db.deliveries.find({ provider, deliveryId });
+-    if (existing) return false;
+-    await db.deliveries.insert({ provider, deliveryId });
+-    return true;
++    const inserted = await db.deliveries.insertIfAbsent({ provider, deliveryId });
++    return inserted > 0;
+   },
+ };
+diff --git a/src/webhooks/stripe.ts b/src/webhooks/stripe.ts
+index b7fe565..0e68e3f 100644
 --- a/src/webhooks/stripe.ts
 +++ b/src/webhooks/stripe.ts
-@@ -42,5 +42,7 @@ export async function handleStripeWebhook(deliveryId: string): Promise<Response>
+@@ -4,7 +4,7 @@ import { queue } from "../queue";
+ export async function handleStripeWebhook(deliveryId: string, body: string): Promise<Response> {
    const inserted = await ledger.recordDelivery("stripe", deliveryId);
    if (!inserted) {
 -    return new Response("Duplicate delivery", { status: 409 });
-+    return Response.json({ ok: true, deduplicated: true }, { status: 200 });
-   }`,
++    return Response.json({ ok: true, deduplicated: true });
+   }
+   await queue.publish("stripe", body);
+   return Response.json({ ok: true });`,
   },
 };
+
+const SAMPLE_EGRESS_TEST = `import { describe, expect, it } from "bun:test";
+import { EgressProxy } from "../src/sandbox/egress-proxy";
+import type { AuditEvent } from "../src/telemetry/audit-event";
+
+function setup() {
+  const events: AuditEvent[] = [];
+  const proxy = new EgressProxy({
+    allowedHosts: ["api.anthropic.com"],
+    logger: { warn() {} },
+    onAuditEvent: (event) => events.push(event),
+  });
+  return { proxy, events };
+}
+
+describe("EgressProxy audit telemetry", () => {
+  it("records the host without its path or query", async () => {
+    const { proxy, events } = setup();
+    const res = await proxy.evaluate("CONNECT", "evil.example.com:443/secret?token=abc");
+    expect(res?.status).toBe(403);
+    expect(events[0]?.host).toBe("evil.example.com");
+  });
+
+  it("blocks IPv6 loopback", async () => {
+    const { proxy, events } = setup();
+    await proxy.evaluate("CONNECT", "[::1]:8080");
+    expect(events[0]?.host).toBe("[::1]");
+  });
+});
+`;
+
+/** The server cuts file contents at 16 KiB, so this is the start of a longer file. */
+const SAMPLE_BLOCKED_REQUESTS = Array.from(
+  { length: 300 },
+  (_, i) => `{"id":${i + 1},"method":"CONNECT","target":"blocked-${i % 17}.example.com:443"}\n`,
+)
+  .join("")
+  .slice(0, 16 * 1024);
+
+function newSampleFile(path: string, preview: string): RunSnapshotFileEntry {
+  return { path, kind: "untracked", sizeBytes: preview.length, preview };
+}
 
 const RUN_FILES_BY_ID: Record<string, RunFilesResponse> = {
   run_01j9cloud_002: {
@@ -1350,24 +1499,14 @@ const RUN_FILES_BY_ID: Record<string, RunFilesResponse> = {
     snapshotKey: "snap_01j9cloud_002_v2",
     capturedAt: "2026-12-22T21:19:20.000Z",
     files: [
+      newSampleFile("test/egress-telemetry.test.ts", SAMPLE_EGRESS_TEST),
+      { path: "docs/egress-flow.png", kind: "untracked", sizeBytes: 48_213, isBinary: true },
       {
-        path: "src/sandbox/egress-proxy.ts",
-        kind: "modified",
-        sizeBytes: 6420,
-        preview: `export function stripHostPortAndQuery(rawTarget: string): string {
-  const withoutQuery = rawTarget.split("?")[0] ?? rawTarget;
-  return withoutQuery.replace(/^https?:\\/\\//i, "").split("/")[0]?.split(":")[0] ?? "unknown";
-}`,
-      },
-      {
-        path: "test/egress-telemetry.test.ts",
+        path: "test/fixtures/blocked-requests.ndjson",
         kind: "untracked",
-        sizeBytes: 2840,
-        preview: `describe("EgressProxy audit telemetry", () => {
-  it("strips query params and blocks non-allowlisted CONNECT targets", async () => {
-    // Verified 403 + domain-only audit emission
-  });
-});`,
+        sizeBytes: 61_920,
+        preview: SAMPLE_BLOCKED_REQUESTS,
+        truncated: true,
       },
     ],
   },
@@ -1376,21 +1515,64 @@ const RUN_FILES_BY_ID: Record<string, RunFilesResponse> = {
     snapshotKey: "snap_01j9cloud_001_v3",
     capturedAt: "2026-12-22T18:03:18.000Z",
     files: [
-      {
-        path: "src/auth/pkce-cookie.ts",
-        kind: "untracked",
-        sizeBytes: 3180,
-        preview: `export const PKCE_COOKIE_NAME = "sf_pkce_state";
-export const PKCE_COOKIE_TTL_SECONDS = 600;
-// AES-256-GCM authenticated encryption with HttpOnly + SameSite=Lax`,
-      },
-      {
-        path: "src/auth/oauth-callback.ts",
-        kind: "modified",
-        sizeBytes: 4120,
-        preview: `const statePayload = await readEncryptedPkceCookie(req);
-const safeReturnTo = sanitizeRelativeRedirect(statePayload.returnTo);`,
-      },
+      newSampleFile(
+        "src/auth/pkce-cookie.ts",
+        `import { decryptState, encryptState } from "../crypto";
+import { cookieDefaults } from "../config/cookies";
+import { getCookie, serializeCookie } from "./http";
+
+export const PKCE_COOKIE = "sf_pkce_state";
+export const PKCE_TTL_SECONDS = 600;
+
+export interface PkceState {
+  state: string;
+  verifier: string;
+  returnTo: string;
+}
+
+// AES-256-GCM, HttpOnly, SameSite=Lax
+export async function readPkceCookie(req: Request): Promise<PkceState | null> {
+  const raw = getCookie(req, PKCE_COOKIE);
+  if (!raw) return null;
+  return decryptState<PkceState>(raw);
+}
+
+export async function writePkceCookie(state: PkceState): Promise<string> {
+  return serializeCookie(PKCE_COOKIE, await encryptState(state), {
+    ...cookieDefaults,
+    maxAge: PKCE_TTL_SECONDS,
+  });
+}
+`,
+      ),
+      newSampleFile(
+        "tests/auth/oauth-pkce.test.ts",
+        `import { describe, expect, test } from "bun:test";
+import { handleOAuthCallback } from "../../src/auth/oauth-callback";
+import { writePkceCookie } from "../../src/auth/pkce-cookie";
+import { toRelativePath } from "../../src/auth/redirects";
+
+describe("OAuth callback with PKCE", () => {
+  test("rejects a callback without the state cookie", async () => {
+    const res = await handleOAuthCallback(new Request("https://shop.test/cb?code=c&state=s"));
+    expect(res.status).toBe(400);
+  });
+
+  test("rejects a state that doesn't match the cookie", async () => {
+    const cookie = await writePkceCookie({ state: "other", verifier: "v", returnTo: "/" });
+    const res = await handleOAuthCallback(
+      new Request("https://shop.test/cb?code=c&state=s", { headers: { cookie } }),
+    );
+    expect(res.status).toBe(400);
+  });
+
+  test("only redirects within the site", () => {
+    expect(toRelativePath("/cart")).toBe("/cart");
+    expect(toRelativePath("//evil.example.com")).toBe("/");
+  });
+});
+`,
+      ),
     ],
   },
   run_01j9spec_002: {
@@ -1398,27 +1580,68 @@ const safeReturnTo = sanitizeRelativeRedirect(statePayload.returnTo);`,
     snapshotKey: "snap_01j9spec_002_v1",
     capturedAt: "2026-12-22T21:41:55.000Z",
     files: [
-      {
-        path: "migrations/0014_idempotency_ledger.sql",
-        kind: "untracked",
-        sizeBytes: 1240,
-        preview: `CREATE TABLE IF NOT EXISTS idempotency_keys (
+      newSampleFile(
+        "docs/specs/0014-idempotency-ledger.md",
+        `# Checkout idempotency keys and webhook retry ledger
+
+## Goal
+
+Retrying a checkout request or a webhook delivery never charges a customer twice.
+
+## Approach
+
+- Store the response for each \`Idempotency-Key\` and replay it on a retry.
+- Record each webhook delivery once per provider.
+- Purge both tables after 30 days, in batches.
+
+## Rollout
+
+1. Run the additive migration. It doesn't lock existing tables.
+2. Deploy the API with the ledger switched off.
+3. Switch it on for 5% of traffic, then all of it.
+
+## Rollback
+
+Switch the ledger off, then drop both tables.
+`,
+      ),
+      newSampleFile(
+        "migrations/0014_idempotency_ledger.sql",
+        `CREATE TABLE IF NOT EXISTS idempotency_keys (
   key_hash TEXT PRIMARY KEY,
   endpoint TEXT NOT NULL,
   status_code INTEGER NOT NULL,
   response_body JSONB NOT NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   expires_at TIMESTAMPTZ NOT NULL
-);`,
-      },
-      {
-        path: "docs/specs/0014-idempotency-ledger.md",
-        kind: "untracked",
-        sizeBytes: 4920,
-        preview: `# RFC 0014 — Checkout Idempotency Keys & Webhook Retry Ledger
-- Zero-downtime additive schema migration
-- 30-day TTL purge job using bounded batch deletes`,
-      },
+);
+
+CREATE TABLE IF NOT EXISTS webhook_retry_ledger (
+  id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  provider TEXT NOT NULL,
+  delivery_id TEXT NOT NULL,
+  received_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS idx_webhook_retry_provider_delivery
+  ON webhook_retry_ledger (provider, delivery_id);
+`,
+      ),
+    ],
+  },
+  run_01j9child_003: {
+    runId: "run_01j9child_003",
+    snapshotKey: "snap_01j9child_003_v1",
+    capturedAt: "2026-12-22T21:18:45.000Z",
+    files: [
+      newSampleFile("test/egress-telemetry.test.ts", SAMPLE_EGRESS_TEST),
+    ],
+  },
+  run_01j9cloud_004: {
+    runId: "run_01j9cloud_004",
+    snapshotKey: "snap_01j9cloud_004_v1",
+    capturedAt: "2026-12-22T16:38:40.000Z",
+    files: [
     ],
   },
 };

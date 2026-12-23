@@ -42,7 +42,7 @@ function runGit(cwd: string, args: string[]): string {
   return new TextDecoder().decode(proc.stdout).trim();
 }
 
-function createSeededBareGitRepo(): { bareRepoPath: string } {
+function createSeededBareGitRepo(): { bareRepoPath: string; seedDir: string } {
   const root = createTempDir("specfoundry-git-fixture-");
   const bareRepoPath = join(root, "remote.git");
   const seedDir = join(root, "seed");
@@ -59,7 +59,7 @@ function createSeededBareGitRepo(): { bareRepoPath: string } {
   runGit(seedDir, ["remote", "add", "origin", bareRepoPath]);
   runGit(seedDir, ["push", "-u", "origin", "main"]);
 
-  return { bareRepoPath };
+  return { bareRepoPath, seedDir };
 }
 
 /**
@@ -142,6 +142,21 @@ class SleepingHarness implements HarnessAdapter {
     } catch {
       return null;
     }
+  }
+}
+
+/** Runs each prompt as a shell script in the workspace, so a test can script exactly what the agent does. */
+class ShellScriptHarness implements HarnessAdapter {
+  readonly type = "shell-script";
+  readonly sessionStatePaths: string[] = [];
+  buildStagedFiles() {
+    return {};
+  }
+  buildCommand(req: { prompt: string }): HarnessCommandSpec {
+    return { cmd: ["sh", "-ec", req.prompt], env: {} };
+  }
+  parseOutputLine(): NormalizedEvent | null {
+    return null;
   }
 }
 
@@ -363,6 +378,73 @@ describe("Cloud Agent Runs (Slices 7 & 8)", () => {
     } finally {
       stateStore.close();
     }
+  });
+
+  describe("when main moves on before a reply", () => {
+    async function runThenMoveMainThenReply(reply: string) {
+      const dir = createTempDir("specfoundry-cloud-base-");
+      const { bareRepoPath, seedDir } = createSeededBareGitRepo();
+      const baseSha = runGit(seedDir, ["rev-parse", "HEAD"]);
+      const stateStore = new SqliteStateStore(join(dir, "state.db"));
+      const engine = new CloudAgentRunEngine({
+        stateStore,
+        artifactStore: new LocalFsArtifactStore(join(dir, "artifacts")),
+        sandboxProvider: new LocalSandboxProvider({ baseTempDir: join(dir, "sandboxes") }),
+        secretProvider: new EnvSecretProvider({ env: {} }),
+        harnesses: { "shell-script": new ShellScriptHarness() },
+      });
+
+      try {
+        const { run } = await engine.enqueueRun(
+          {
+            prompt: "echo 'Added by the run' >> README.md; echo 'export {};' > feature.ts",
+            harness: "shell-script",
+            repo: { cloneUrl: bareRepoPath, baseBranch: "main", autoCreatePr: true },
+          },
+          { deferWake: true },
+        );
+        expect((await engine.executeRun(run.id)).gitOutcome?.pushed).toBe(true);
+
+        writeFileSync(join(seedDir, "teammate.ts"), "export const teammate = true;\n", "utf8");
+        runGit(seedDir, ["add", "teammate.ts"]);
+        runGit(seedDir, ["commit", "-m", "Teammate change"]);
+        runGit(seedDir, ["push", "origin", "main"]);
+        const movedMainSha = runGit(seedDir, ["rev-parse", "HEAD"]);
+
+        await engine.submitFollowUp(run.id, { content: reply });
+        const done = await engine.executeRun(run.id);
+        expect(done.status).toBe("succeeded");
+
+        const diff = (await engine.getRunDiff(run.id))!;
+        const changedPaths = [...diff.unifiedDiff.matchAll(/^diff --git a\/(.+) b\/.+$/gm)].map(
+          (m) => m[1],
+        );
+        return { baseSha, movedMainSha, done, diff, changedPaths };
+      } finally {
+        stateStore.close();
+      }
+    }
+
+    test("the diff leaves out a teammate's work", async () => {
+      const { baseSha, done, diff, changedPaths } = await runThenMoveMainThenReply(
+        "echo 'export const step2 = true;' >> feature.ts",
+      );
+
+      expect(changedPaths).toEqual(["README.md", "feature.ts"]);
+      expect(diff.untrackedFiles).toEqual([]);
+      expect(diff.stats).toEqual({ filesChanged: 2, insertions: 3, deletions: 0 });
+      expect(diff.baseSha).toBe(baseSha);
+      expect(done.gitOutcome).toMatchObject({ baseSha, filesChanged: 2, deletions: 0 });
+    });
+
+    test("the diff still leaves it out after the reply merges main into the branch", async () => {
+      const { movedMainSha, diff, changedPaths } = await runThenMoveMainThenReply(
+        "git -c user.name=Agent -c user.email=agent@example.com merge --no-edit origin/main",
+      );
+
+      expect(changedPaths).toEqual(["README.md", "feature.ts"]);
+      expect(diff.baseSha).toBe(movedMainSha);
+    });
   });
 
   test("Control Plane /api/v1/runs HTTP & SSE endpoints create, stream, diff, follow-up, and cancel runs", async () => {

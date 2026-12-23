@@ -27,7 +27,7 @@ When `RunWorkerPool` claims a queued run, `CloudAgentRunEngine` executes six det
 2. **Sandbox allocation** — Resolves the target runner (using cached derived images in Docker or session pools in Azure ACA) and enforces `networkPolicy` via `EgressProxy`.
 3. **Workspace hydration & snapshot restore** — Clones the target repository with ephemeral `-c http.extraHeader=...` credentials (never persisted to `.git/config`) onto a working branch (`specfoundry/<runId>` by default). On follow-up turns, restores the previous `WorkspaceSnapshotBundle` v2 (session files, untracked files, and uncommitted git patch).
 4. **Harness staging & streaming** — Stages the worker's system prompt, sorted skills, MCP servers (including the automatic `specfoundry-agents` multi-agent MCP bridge), and hooks outside the git tree, then streams `NormalizedEvent`s over SSE while enforcing token and USD budget caps.
-5. **Snapshot capture** — Captures `WorkspaceSnapshotBundle` v2 (up to 25 MiB of diffs, untracked files, and harness session state) into `ArtifactStore` at `snapshots/<runId>/<messageId>.json`.
+5. **Snapshot capture** — Captures `WorkspaceSnapshotBundle` v2 (up to 25 MiB of diffs, untracked files, and harness session state) into `ArtifactStore` at `snapshots/<runId>/<messageId>.json`. The diff is taken against the commit the working branch started from, so it holds only the run's own changes even after the base branch moves on.
 6. **Optional PR delivery & cleanup** — If `repo.autoCreatePr` is enabled and changes exist, commits dirty files, pushes the working branch with ephemeral auth, and opens or updates a PR through the configured `CodeForgeAdapter`, then releases the sandbox.
 
 ## Async Worker Pool & Leases
