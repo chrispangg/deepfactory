@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { assertHarnessAdapterConformance } from "@specfoundry/protocol";
@@ -17,9 +17,10 @@ describe("packages/adapter-harness-mock", () => {
 
     const tmp = mkdtempSync(join(tmpdir(), "specfoundry-mock-harness-"));
     try {
-      const spec = adapter.buildCommand({ prompt: "Run check", authEnv: {} });
+      const spec = adapter.buildCommand({ prompt: "Run check", authEnv: {}, rootDir: tmp });
       const proc = Bun.spawnSync(spec.cmd, { cwd: tmp, stdout: "pipe", stderr: "pipe" });
       expect(proc.exitCode).toBe(0);
+      expect(existsSync(join(tmp, "run/factory/mock/session.json"))).toBe(true);
 
       const stdout = new TextDecoder().decode(proc.stdout);
       const parsed = stdout

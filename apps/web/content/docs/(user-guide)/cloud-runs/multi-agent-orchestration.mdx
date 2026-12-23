@@ -26,6 +26,8 @@ When `specfoundry serve` starts, it automatically wires a Streamable HTTP JSON-R
 
 Each token is locked to the calling `runId` — an agent can only inspect or message its direct children or its direct parent.
 
+A token stops working when its run ends, and after 24 hours at most. A follow-up gives the run a new token, and the old one stays rejected.
+
 ### Tools Exposed to Sandboxed Agents
 
 | MCP Tool | Arguments | Purpose |

@@ -596,8 +596,10 @@ Foreman with strict hooks.
       expect(completed.status).toBe("succeeded");
 
       const stagedKeys = putCalls.flatMap((call) => Object.keys(call));
-      expect(stagedKeys).toContain("/run/factory/claude/settings.json");
-      expect(stagedKeys).toContain("/run/factory/claude/hooks/policy-wrapper.sh");
+      expect(stagedKeys).toContainEqual(expect.stringMatching(/\/root\/run\/factory\/claude\/settings\.json$/));
+      expect(stagedKeys).toContainEqual(
+        expect.stringMatching(/\/root\/run\/factory\/claude\/hooks\/policy-wrapper\.sh$/),
+      );
 
       // Now remove the hook directory and verify a new run fails closed!
       rmSync(hookAbsDir, { recursive: true, force: true });

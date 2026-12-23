@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, request as httpRequest } from "node:http";
 import { connect as netConnect } from "node:net";
 import { tmpdir } from "node:os";
@@ -169,6 +169,31 @@ describe("RepoMirrorCache", () => {
 });
 
 describe("LocalSandboxProvider", () => {
+  test("keeps files with absolute paths out of the workspace, and removes both on release", async () => {
+    const provider = new LocalSandboxProvider({ baseTempDir: makeTempDir("specfoundry-local-root-") });
+    const handle = await provider.allocate({
+      runId: "run-1",
+      target: await provider.resolveRunner(SAMPLE_RUNNER),
+      env: {},
+    });
+    const rootDir = handle.rootDir!;
+    await provider.putFiles(handle, {
+      "notes.txt": "relative",
+      "/run/factory/claude/mcp.json": "sandbox path",
+      [`${rootDir}/run/factory/codex/config.toml`]: "real path",
+    });
+
+    expect(readdirSync(handle.workspaceDir)).toEqual(["notes.txt"]);
+    expect(readFileSync(join(rootDir, "run/factory/claude/mcp.json"), "utf8")).toBe("sandbox path");
+    expect(readFileSync(join(rootDir, "run/factory/codex/config.toml"), "utf8")).toBe("real path");
+    const read = await provider.getFiles(handle, ["/run/factory/claude/mcp.json"]);
+    expect(new TextDecoder().decode(read["/run/factory/claude/mcp.json"])).toBe("sandbox path");
+
+    await provider.release(handle);
+    expect(existsSync(handle.workspaceDir)).toBe(false);
+    expect(existsSync(rootDir)).toBe(false);
+  });
+
   test("passes SandboxProvider conformance suite", async () => {
     const provider = new LocalSandboxProvider();
     await assertSandboxProviderConformance(provider, SAMPLE_RUNNER);

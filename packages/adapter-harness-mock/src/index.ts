@@ -1,9 +1,10 @@
-import type {
-  HarnessAdapter,
-  HarnessCommandRequest,
-  HarnessCommandSpec,
-  HarnessStageContext,
-  NormalizedEvent,
+import {
+  type HarnessAdapter,
+  type HarnessCommandRequest,
+  type HarnessCommandSpec,
+  type HarnessStageContext,
+  type NormalizedEvent,
+  resolveInSandbox,
 } from "@specfoundry/protocol";
 
 export interface MockHarnessOptions {
@@ -32,17 +33,18 @@ export class MockHarnessAdapter implements HarnessAdapter {
   private readonly exitCode: number;
 
   constructor(options: MockHarnessOptions = {}) {
-    this.runtimeDir = (options.runtimeDir ?? ".specfoundry-mock").replace(/\/+$/, "");
+    this.runtimeDir = (options.runtimeDir ?? "/run/factory/mock").replace(/\/+$/, "");
     this.sessionStatePaths = [`${this.runtimeDir}/session.json`];
     this.responseText = options.responseText;
     this.exitCode = options.exitCode ?? 0;
   }
 
   buildStagedFiles(ctx: HarnessStageContext): Record<string, string> {
+    const runtimeDir = resolveInSandbox(ctx.rootDir, this.runtimeDir);
     const files: Record<string, string> = {};
     const sortedSkills = [...ctx.skills].sort((a, b) => a.name.localeCompare(b.name));
-    files[`${this.runtimeDir}/system-prompt.md`] = `${ctx.systemPrompt.trim()}\n`;
-    files[`${this.runtimeDir}/config.json`] = `${JSON.stringify(
+    files[`${runtimeDir}/system-prompt.md`] = `${ctx.systemPrompt.trim()}\n`;
+    files[`${runtimeDir}/config.json`] = `${JSON.stringify(
       {
         skills: sortedSkills.map((s) => s.name),
         mcpServers: Object.keys(ctx.mcpServers).sort(),
@@ -51,12 +53,13 @@ export class MockHarnessAdapter implements HarnessAdapter {
       2,
     )}\n`;
     for (const skill of sortedSkills) {
-      files[`${this.runtimeDir}/skills/${skill.name}/SKILL.md`] = skill.content;
+      files[`${runtimeDir}/skills/${skill.name}/SKILL.md`] = skill.content;
     }
     return files;
   }
 
   buildCommand(req: HarnessCommandRequest): HarnessCommandSpec {
+    const runtimeDir = resolveInSandbox(req.rootDir, this.runtimeDir);
     const sessionId = req.resumeSessionId ?? "mock-session-1";
     const summary =
       this.responseText ??
@@ -99,12 +102,13 @@ export class MockHarnessAdapter implements HarnessAdapter {
     ];
 
     const payload = events.map((e) => JSON.stringify(e)).join("\n");
-    const sessionFile = `${this.runtimeDir}/session.json`;
+    const sessionFile = `${runtimeDir}/session.json`;
     const sessionState = JSON.stringify({ sessionId, lastPrompt: req.prompt });
 
+    // Images that don't run as root can't always write here, and the mock works without this file.
+    const saveSession = `(mkdir -p ${shellQuote(runtimeDir)} && printf '%s\\n' ${shellQuote(sessionState)} > ${shellQuote(sessionFile)}) 2>/dev/null`;
     const script = [
-      `mkdir -p ${shellQuote(this.runtimeDir)}`,
-      `printf '%s\\n' ${shellQuote(sessionState)} > ${shellQuote(sessionFile)}`,
+      `{ ${saveSession} || true; }`,
       `printf '%s\\n' ${shellQuote(payload)}`,
       `exit ${this.exitCode}`,
     ].join(" && ");

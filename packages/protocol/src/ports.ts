@@ -34,7 +34,17 @@ export interface SandboxHandle {
   taskId?: string;
   runId: string;
   workspaceDir: string;
+  /**
+   * Directory that stands in for `/`, for sandboxes that share the host's filesystem. It's outside
+   * `workspaceDir`. Absent when the sandbox has a filesystem of its own.
+   */
+  rootDir?: string;
   metadata?: Record<string, unknown>;
+}
+
+/** Where an absolute sandbox path really is, given `SandboxHandle.rootDir`. Leaves relative paths alone. */
+export function resolveInSandbox(rootDir: string | undefined, path: string): string {
+  return rootDir && path.startsWith("/") ? `${rootDir}${path}` : path;
 }
 
 export interface SandboxAllocateRequest {
@@ -78,6 +88,8 @@ export interface HarnessStageContext {
   hooks?: HookSource[];
   /** Optional Factory root directory used to resolve local relative hook paths. */
   factoryRoot?: string;
+  /** `SandboxHandle.rootDir`. Pass absolute paths through `resolveInSandbox`, including those written into files. */
+  rootDir?: string;
 }
 
 export interface HarnessCommandRequest {
@@ -86,6 +98,8 @@ export interface HarnessCommandRequest {
   reasoningLevel?: string | null;
   resumeSessionId?: string;
   authEnv: Record<string, string>;
+  /** `SandboxHandle.rootDir`. Pass absolute paths through `resolveInSandbox`, as in `buildStagedFiles`. */
+  rootDir?: string;
 }
 
 export interface HarnessCommandSpec {

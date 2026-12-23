@@ -7,6 +7,8 @@ export const MULTI_AGENT_MCP_SERVER_NAME = "specfoundry-agents";
 
 export interface RunScopedTokenPayload {
   runId: string;
+  /** When the token was issued, in milliseconds. It stops working once the run ends after this. */
+  iat: number;
   exp: number;
 }
 
@@ -38,6 +40,7 @@ export function createRunScopedToken(
 ): string {
   const payload: RunScopedTokenPayload = {
     runId,
+    iat: Date.now(),
     exp: Math.floor(Date.now() / 1000) + ttlSec,
   };
   const encoded = toBase64Url(JSON.stringify(payload));
@@ -67,9 +70,11 @@ export function verifyRunScopedToken(
 
   try {
     const parsed = JSON.parse(fromBase64Url(encoded).toString("utf8")) as Partial<RunScopedTokenPayload>;
-    if (typeof parsed.runId !== "string" || typeof parsed.exp !== "number") return null;
-    if (parsed.exp < nowSec) return null;
-    return { runId: parsed.runId, exp: parsed.exp };
+    const { runId, iat, exp } = parsed;
+    // Tokens from versions before `iat` could have been committed to a repository, so none are accepted.
+    if (typeof runId !== "string" || typeof iat !== "number" || typeof exp !== "number") return null;
+    if (exp < nowSec) return null;
+    return { runId, iat, exp };
   } catch {
     return null;
   }
@@ -327,6 +332,15 @@ export class MultiAgentMcpServer {
     const callerRun = await this.stateStore.getRun(verified.runId);
     if (!callerRun) {
       return jsonRpcError(null, -32001, `Caller run '${verified.runId}' no longer exists.`, 401);
+    }
+
+    // A finished run can start again for a reply, with a new token. `finishedAt` still holds the
+    // previous end then, which keeps the old token from working again.
+    if (
+      isTerminalStatus(callerRun.status) ||
+      (callerRun.finishedAt && verified.iat <= Date.parse(callerRun.finishedAt))
+    ) {
+      return jsonRpcError(null, -32001, "This token stopped working when its run ended.", 401);
     }
 
     let rpc: JsonRpcRequest;

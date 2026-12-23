@@ -36,6 +36,7 @@ export interface SandboxProvider {
 Key invariants:
 
 - `putFiles` and `getFiles` must work **without host bind mounts** so remote providers (Azure ACA, Kubernetes, E2B, Modal) behave identically to local Docker.
+- A sandbox that shares the host's filesystem returns `rootDir` on its `SandboxHandle`: a directory outside `workspaceDir` that stands in for `/`. Sandboxes with a filesystem of their own leave it out.
 - `execStream` must honor `req.signal` (`AbortSignal`) for cooperative run cancellation and always emit a terminal `{ stream: "exit", code }` chunk.
 
 ## `HarnessAdapter` Contract
@@ -53,7 +54,8 @@ export interface HarnessAdapter {
 
 Key invariants:
 
-- `buildStagedFiles` must return **byte-for-byte deterministic** output for identical inputs (sorted skills and MCP server keys) to preserve LLM prompt caching, and must stage files outside `/workspace` so git diffs stay clean.
+- `buildStagedFiles` must return **byte-for-byte deterministic** output for identical inputs (sorted skills and MCP server keys) to preserve LLM prompt caching.
+- Staged files must be outside the workspace, or the run fails. Pass absolute paths through `resolveInSandbox(rootDir, path)` in both `buildStagedFiles` and `buildCommand`.
 - `sessionStatePaths` lists paths inside the sandbox that `captureWorkspaceSnapshot` extracts for follow-up `--resume` and gate checkpoints.
 
 ## `NormalizedEvent` Union

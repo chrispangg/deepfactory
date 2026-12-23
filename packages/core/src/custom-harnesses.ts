@@ -1,9 +1,10 @@
-import type {
-  HarnessAdapter,
-  HarnessCommandRequest,
-  HarnessCommandSpec,
-  HarnessStageContext,
-  NormalizedEvent,
+import {
+  type HarnessAdapter,
+  type HarnessCommandRequest,
+  type HarnessCommandSpec,
+  type HarnessStageContext,
+  type NormalizedEvent,
+  resolveInSandbox,
 } from "@specfoundry/protocol";
 
 function formatPromptWithSkills(
@@ -101,14 +102,15 @@ export class OpenCodeHarnessAdapter implements HarnessAdapter {
   }
 
   buildStagedFiles(ctx: HarnessStageContext): Record<string, string> {
+    const runtimeDir = resolveInSandbox(ctx.rootDir, this.runtimeDir);
     const files: Record<string, string> = {};
     const { sortedSkills, content } = formatPromptWithSkills(
       ctx.systemPrompt,
       ctx.skills,
-      this.runtimeDir,
+      runtimeDir,
     );
 
-    const instructionsPath = `${this.runtimeDir}/instructions.md`;
+    const instructionsPath = `${runtimeDir}/instructions.md`;
     files[instructionsPath] = content;
 
     const mcp: Record<string, Record<string, unknown>> = {};
@@ -131,7 +133,7 @@ export class OpenCodeHarnessAdapter implements HarnessAdapter {
       }
     }
 
-    files[`${this.runtimeDir}/opencode.json`] = `${JSON.stringify(
+    files[`${runtimeDir}/opencode.json`] = `${JSON.stringify(
       {
         $schema: "https://opencode.ai/config.json",
         instructions: [instructionsPath],
@@ -142,13 +144,14 @@ export class OpenCodeHarnessAdapter implements HarnessAdapter {
     )}\n`;
 
     for (const skill of sortedSkills) {
-      files[`${this.runtimeDir}/skills/${skill.name}/SKILL.md`] = skill.content;
+      files[`${runtimeDir}/skills/${skill.name}/SKILL.md`] = skill.content;
     }
 
     return files;
   }
 
   buildCommand(req: HarnessCommandRequest): HarnessCommandSpec {
+    const runtimeDir = resolveInSandbox(req.rootDir, this.runtimeDir);
     const cmd: string[] = [this.binary, "run", "--format", "json"];
 
     if (req.model && req.model.trim().length > 0) {
@@ -163,7 +166,7 @@ export class OpenCodeHarnessAdapter implements HarnessAdapter {
 
     const env: Record<string, string> = {
       ...req.authEnv,
-      OPENCODE_CONFIG: `${this.runtimeDir}/opencode.json`,
+      OPENCODE_CONFIG: `${runtimeDir}/opencode.json`,
     };
     if (req.reasoningLevel) {
       env.OPENCODE_REASONING_EFFORT = req.reasoningLevel;
@@ -380,14 +383,15 @@ export class GeminiCliHarnessAdapter implements HarnessAdapter {
   }
 
   buildStagedFiles(ctx: HarnessStageContext): Record<string, string> {
+    const runtimeDir = resolveInSandbox(ctx.rootDir, this.runtimeDir);
     const files: Record<string, string> = {};
     const { sortedSkills, content } = formatPromptWithSkills(
       ctx.systemPrompt,
       ctx.skills,
-      this.runtimeDir,
+      runtimeDir,
     );
 
-    const geminiMdPath = `${this.runtimeDir}/GEMINI.md`;
+    const geminiMdPath = `${runtimeDir}/GEMINI.md`;
     files[geminiMdPath] = content;
 
     const mcpServers: Record<string, Record<string, unknown>> = {};
@@ -407,7 +411,7 @@ export class GeminiCliHarnessAdapter implements HarnessAdapter {
       }
     }
 
-    files[`${this.runtimeDir}/.gemini/settings.json`] = `${JSON.stringify(
+    files[`${runtimeDir}/.gemini/settings.json`] = `${JSON.stringify(
       {
         contextFileName: geminiMdPath,
         mcpServers,
@@ -417,13 +421,14 @@ export class GeminiCliHarnessAdapter implements HarnessAdapter {
     )}\n`;
 
     for (const skill of sortedSkills) {
-      files[`${this.runtimeDir}/skills/${skill.name}/SKILL.md`] = skill.content;
+      files[`${runtimeDir}/skills/${skill.name}/SKILL.md`] = skill.content;
     }
 
     return files;
   }
 
   buildCommand(req: HarnessCommandRequest): HarnessCommandSpec {
+    const runtimeDir = resolveInSandbox(req.rootDir, this.runtimeDir);
     const cmd: string[] = [
       this.binary,
       "-p",
@@ -446,8 +451,12 @@ export class GeminiCliHarnessAdapter implements HarnessAdapter {
 
     const env: Record<string, string> = {
       ...req.authEnv,
-      GEMINI_CLI_SYSTEM_SETTINGS_PATH: `${this.runtimeDir}/.gemini/settings.json`,
-      GEMINI_SYSTEM_MD: `${this.runtimeDir}/GEMINI.md`,
+      // Gemini CLI ignores system settings that root doesn't own, and on the host they belong to
+      // whoever runs SpecFoundry. It reads the same file from its home directory without that rule.
+      ...(req.rootDir
+        ? { GEMINI_CLI_HOME: runtimeDir }
+        : { GEMINI_CLI_SYSTEM_SETTINGS_PATH: `${runtimeDir}/.gemini/settings.json` }),
+      GEMINI_SYSTEM_MD: `${runtimeDir}/GEMINI.md`,
     };
     if (req.reasoningLevel) {
       env.GEMINI_REASONING_EFFORT = req.reasoningLevel;
@@ -656,15 +665,16 @@ export class CustomCliHarnessAdapter implements HarnessAdapter {
   }
 
   buildStagedFiles(ctx: HarnessStageContext): Record<string, string> {
+    const runtimeDir = resolveInSandbox(ctx.rootDir, this.runtimeDir);
     const files: Record<string, string> = {};
     const { sortedSkills, content } = formatPromptWithSkills(
       ctx.systemPrompt,
       ctx.skills,
-      this.runtimeDir,
+      runtimeDir,
     );
 
-    const systemPromptPath = `${this.runtimeDir}/system-prompt.md`;
-    const mcpConfigPath = `${this.runtimeDir}/mcp.json`;
+    const systemPromptPath = `${runtimeDir}/system-prompt.md`;
+    const mcpConfigPath = `${runtimeDir}/mcp.json`;
     files[systemPromptPath] = content;
 
     const mcpServers: Record<string, unknown> = {};
@@ -673,7 +683,7 @@ export class CustomCliHarnessAdapter implements HarnessAdapter {
     }
     files[mcpConfigPath] = `${JSON.stringify({ mcpServers }, null, 2)}\n`;
 
-    files[`${this.runtimeDir}/harness.json`] = `${JSON.stringify(
+    files[`${runtimeDir}/harness.json`] = `${JSON.stringify(
       {
         type: this.type,
         binary: this.binary,
@@ -686,22 +696,23 @@ export class CustomCliHarnessAdapter implements HarnessAdapter {
     )}\n`;
 
     for (const skill of sortedSkills) {
-      files[`${this.runtimeDir}/skills/${skill.name}/SKILL.md`] = skill.content;
+      files[`${runtimeDir}/skills/${skill.name}/SKILL.md`] = skill.content;
     }
 
     return files;
   }
 
   buildCommand(req: HarnessCommandRequest): HarnessCommandSpec {
-    const systemPromptFile = `${this.runtimeDir}/system-prompt.md`;
-    const mcpConfigFile = `${this.runtimeDir}/mcp.json`;
+    const runtimeDir = resolveInSandbox(req.rootDir, this.runtimeDir);
+    const systemPromptFile = `${runtimeDir}/system-prompt.md`;
+    const mcpConfigFile = `${runtimeDir}/mcp.json`;
 
     const vars: Record<string, string> = {
       prompt: req.prompt,
       model: req.model ?? "",
       resumeSessionId: req.resumeSessionId ?? "",
       reasoningLevel: req.reasoningLevel ?? "",
-      runtimeDir: this.runtimeDir,
+      runtimeDir,
       systemPromptFile,
       mcpConfigFile,
     };
@@ -739,7 +750,7 @@ export class CustomCliHarnessAdapter implements HarnessAdapter {
     const env: Record<string, string> = {
       ...this.staticEnv,
       ...req.authEnv,
-      SPECFOUNDRY_RUNTIME_DIR: this.runtimeDir,
+      SPECFOUNDRY_RUNTIME_DIR: runtimeDir,
       SPECFOUNDRY_SYSTEM_PROMPT_FILE: systemPromptFile,
       SPECFOUNDRY_MCP_CONFIG_FILE: mcpConfigFile,
     };

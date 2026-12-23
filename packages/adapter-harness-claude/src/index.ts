@@ -1,9 +1,10 @@
-import type {
-  HarnessAdapter,
-  HarnessCommandRequest,
-  HarnessCommandSpec,
-  HarnessStageContext,
-  NormalizedEvent,
+import {
+  type HarnessAdapter,
+  type HarnessCommandRequest,
+  type HarnessCommandSpec,
+  type HarnessStageContext,
+  type NormalizedEvent,
+  resolveInSandbox,
 } from "@specfoundry/protocol";
 
 export interface ClaudeCodeAdapterOptions {
@@ -30,6 +31,7 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
   }
 
   buildStagedFiles(ctx: HarnessStageContext): Record<string, string> {
+    const runtimeDir = resolveInSandbox(ctx.rootDir, this.runtimeDir);
     const files: Record<string, string> = {};
 
     const sortedSkills = [...ctx.skills].sort((a, b) => a.name.localeCompare(b.name));
@@ -39,12 +41,12 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
             "",
             "# Available Skills",
             ...sortedSkills.map(
-              (s) => `- ${s.name}: ${this.runtimeDir}/skills/${s.name}/SKILL.md`,
+              (s) => `- ${s.name}: ${runtimeDir}/skills/${s.name}/SKILL.md`,
             ),
           ].join("\n")
         : "";
 
-    files[`${this.runtimeDir}/system-prompt.md`] = `${ctx.systemPrompt.trim()}${skillIndex}\n`;
+    files[`${runtimeDir}/system-prompt.md`] = `${ctx.systemPrompt.trim()}${skillIndex}\n`;
 
     const mcpServers: Record<string, Record<string, unknown>> = {};
     for (const name of Object.keys(ctx.mcpServers).sort()) {
@@ -63,16 +65,17 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
         };
       }
     }
-    files[`${this.runtimeDir}/mcp.json`] = `${JSON.stringify({ mcpServers }, null, 2)}\n`;
+    files[`${runtimeDir}/mcp.json`] = `${JSON.stringify({ mcpServers }, null, 2)}\n`;
 
     for (const skill of sortedSkills) {
-      files[`${this.runtimeDir}/skills/${skill.name}/SKILL.md`] = skill.content;
+      files[`${runtimeDir}/skills/${skill.name}/SKILL.md`] = skill.content;
     }
 
     return files;
   }
 
   buildCommand(req: HarnessCommandRequest): HarnessCommandSpec {
+    const runtimeDir = resolveInSandbox(req.rootDir, this.runtimeDir);
     const cmd: string[] = [
       this.binary,
       "-p",
@@ -81,9 +84,9 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
       "stream-json",
       "--verbose",
       "--append-system-prompt-file",
-      `${this.runtimeDir}/system-prompt.md`,
+      `${runtimeDir}/system-prompt.md`,
       "--mcp-config",
-      `${this.runtimeDir}/mcp.json`,
+      `${runtimeDir}/mcp.json`,
     ];
 
     if (this.skipPermissions) {

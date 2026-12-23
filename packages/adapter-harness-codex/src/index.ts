@@ -1,9 +1,10 @@
-import type {
-  HarnessAdapter,
-  HarnessCommandRequest,
-  HarnessCommandSpec,
-  HarnessStageContext,
-  NormalizedEvent,
+import {
+  type HarnessAdapter,
+  type HarnessCommandRequest,
+  type HarnessCommandSpec,
+  type HarnessStageContext,
+  type NormalizedEvent,
+  resolveInSandbox,
 } from "@specfoundry/protocol";
 
 export interface CodexAdapterOptions {
@@ -31,6 +32,7 @@ export class CodexHarnessAdapter implements HarnessAdapter {
   }
 
   buildStagedFiles(ctx: HarnessStageContext): Record<string, string> {
+    const runtimeDir = resolveInSandbox(ctx.rootDir, this.runtimeDir);
     const files: Record<string, string> = {};
     const sortedSkills = [...ctx.skills].sort((a, b) => a.name.localeCompare(b.name));
 
@@ -39,14 +41,14 @@ export class CodexHarnessAdapter implements HarnessAdapter {
         ? [
             "",
             "# Available Skills",
-            ...sortedSkills.map((s) => `- ${s.name}: ${this.runtimeDir}/skills/${s.name}/SKILL.md`),
+            ...sortedSkills.map((s) => `- ${s.name}: ${runtimeDir}/skills/${s.name}/SKILL.md`),
           ].join("\n")
         : "";
 
-    files[`${this.runtimeDir}/instructions.md`] = `${ctx.systemPrompt.trim()}${skillLines}\n`;
+    files[`${runtimeDir}/instructions.md`] = `${ctx.systemPrompt.trim()}${skillLines}\n`;
 
     const tomlLines: string[] = [
-      `model_instructions_file = ${tomlString(`${this.runtimeDir}/instructions.md`)}`,
+      `model_instructions_file = ${tomlString(`${runtimeDir}/instructions.md`)}`,
     ];
 
     for (const name of Object.keys(ctx.mcpServers).sort()) {
@@ -69,16 +71,17 @@ export class CodexHarnessAdapter implements HarnessAdapter {
       }
     }
 
-    files[`${this.runtimeDir}/config.toml`] = `${tomlLines.join("\n")}\n`;
+    files[`${runtimeDir}/config.toml`] = `${tomlLines.join("\n")}\n`;
 
     for (const skill of sortedSkills) {
-      files[`${this.runtimeDir}/skills/${skill.name}/SKILL.md`] = skill.content;
+      files[`${runtimeDir}/skills/${skill.name}/SKILL.md`] = skill.content;
     }
 
     return files;
   }
 
   buildCommand(req: HarnessCommandRequest): HarnessCommandSpec {
+    const runtimeDir = resolveInSandbox(req.rootDir, this.runtimeDir);
     const cmd: string[] = [this.binary, "exec"];
 
     if (req.resumeSessionId) {
@@ -101,7 +104,7 @@ export class CodexHarnessAdapter implements HarnessAdapter {
       cmd,
       env: {
         ...req.authEnv,
-        CODEX_HOME: this.runtimeDir,
+        CODEX_HOME: runtimeDir,
       },
     };
   }

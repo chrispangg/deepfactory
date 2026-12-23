@@ -1288,6 +1288,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
           systemPrompt: worker.prompt,
           skills: worker.skills,
           mcpServers: worker.mcpServers,
+          ...(handle.rootDir ? { rootDir: handle.rootDir } : {}),
         });
         await sandbox.putFiles(handle, stagedFiles);
 
@@ -1301,6 +1302,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
           model,
           reasoningLevel,
           authEnv: resolvedSecrets,
+          ...(handle.rootDir ? { rootDir: handle.rootDir } : {}),
         });
 
         let lineBuf = "";

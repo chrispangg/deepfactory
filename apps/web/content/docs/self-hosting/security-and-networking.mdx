@@ -48,6 +48,26 @@ Even when auth is disabled locally, `server.ts` rejects cross-site browser mutat
 - **Ephemeral Git Auth** — `CodeForgeAdapter` tokens are passed via `-c http.extraHeader=Authorization: ...` and never persisted into `.git/config`.
 - **Run Budget Caps** — Configure `budgets.maxRunCostUsd` and `budgets.maxRunTokens` in `runtime.yaml` (or per run) to abort runaway turns automatically.
 
+## If a Run Token Reached a Repository
+
+Earlier versions could commit SpecFoundry's own files to the agent's branch. This happened with the `local` sandbox, and in any sandbox with a custom harness whose `runtimeDir` was inside the workspace.
+
+The files hold a run token starting with `sf_run_`, the worker's prompt and skills, and your MCP server settings, including any keys written in them.
+
+Until the token expired after 24 hours, anyone holding it who could reach the Control Plane could start child runs and use that run's mailbox.
+
+1. Upgrade and restart the Control Plane. It rejects every token issued by earlier versions, including those of runs still in progress.
+2. Look for the files on every branch, and in the custom harness's `runtimeDir` if you set one:
+
+```bash
+git log --all --oneline -- .sandbox-root .specfoundry-mock
+```
+
+3. Replace any key that was written directly in your MCP server settings.
+4. Delete the files from open branches. To remove them from history too, rewrite it with a tool such as `git filter-repo`.
+
+Diffs and snapshots saved by earlier versions can still show these files to anyone who can view the run.
+
 ## `EgressProxy` & `networkPolicy`
 
 When running with `DockerSandboxProvider`, SpecFoundry enforces `factory.yaml` / worker `networkPolicy` strictly:

@@ -36,6 +36,8 @@ Select the sandbox provider in `runtime.yaml` (`sandbox.provider`), via `SPECFOU
 | `local` | Temp directory on host OS | None (trusts host) | Fast smoke tests, CI unit tests, `mock` harness |
 | `azure-aca-sessions` | Hyper-V microVM session pool | Enforced by ACA environment | Hybrid Dokploy + Azure or full Azure ACA deployments |
 
+The `local` provider gives each run a temp directory. The agent works in `workspace/`. Prompts, MCP settings, and the run's access token go in `root/` beside it, where the agent won't commit them by accident.
+
 ## Derived Image Caching & Prebuilding
 
 When using `DockerSandboxProvider`, runners with `setupCommands` are built into derived images tagged `specfoundry-runner-<name>:<runnerHash>` and reused across runs until `dockerImage` or `setupCommands` changes.

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { createHmac } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -77,8 +78,8 @@ class StageFileWriterHarness implements HarnessAdapter {
 
   buildStagedFiles(ctx: HarnessStageContext): Record<string, string> {
     return {
-      ".stage-mcp.json": JSON.stringify({ mcpServers: ctx.mcpServers }, null, 2),
-      ".stage-system-prompt.md": ctx.systemPrompt,
+      "/run/factory/stage-writer/mcp.json": JSON.stringify({ mcpServers: ctx.mcpServers }, null, 2),
+      "/run/factory/stage-writer/system-prompt.md": ctx.systemPrompt,
     };
   }
 
@@ -125,6 +126,12 @@ describe("Unified BlueprintOrchestrator + In-Sandbox Multi-Agent MCP Bridge", ()
     expect(verifyRunScopedToken(token, "wrong-secret")).toBeNull();
     // Tampered signature
     expect(verifyRunScopedToken(`${token}x`, secret)).toBeNull();
+    // Issued by a version that put tokens where an agent could commit them
+    const body = Buffer.from(
+      JSON.stringify({ runId: "run-abc123", exp: Math.floor(Date.now() / 1000) + 3600 }),
+    ).toString("base64url");
+    const signature = createHmac("sha256", secret).update(body).digest("base64url");
+    expect(verifyRunScopedToken(`sf_run_${body}.${signature}`, secret)).toBeNull();
     // Expired
     const expired = createRunScopedToken("run-old", secret, -10);
     expect(verifyRunScopedToken(expired, secret)).toBeNull();
@@ -258,7 +265,12 @@ describe("Unified BlueprintOrchestrator + In-Sandbox Multi-Agent MCP Bridge", ()
       expect(spawned.run.status).toBe("succeeded");
 
       // 4. Child cannot spawn implementer (spawnableBy=["foreman"]) -> isError: true
-      const childToken = createRunScopedToken(spawned.run.id, tokenSecret);
+      const active = await runEngine.spawnChildRun(
+        parent.run.id,
+        { prompt: "Still going", worker: "implementer" },
+        { deferWake: true },
+      );
+      const childToken = createRunScopedToken(active.run.id, tokenSecret);
       const deniedSpawn = await callMcp(childToken, "tools/call", {
         name: "spawn_child_run",
         arguments: { prompt: "Escalate", worker: "implementer" },
@@ -307,7 +319,7 @@ describe("Unified BlueprintOrchestrator + In-Sandbox Multi-Agent MCP Bridge", ()
       // 8. wait_for_children returns completed children and results immediately
       const waitRes = await callMcp(parentToken, "tools/call", {
         name: "wait_for_children",
-        arguments: { timeoutSec: 5 },
+        arguments: { runIds: [spawned.run.id], timeoutSec: 5 },
       });
       const waitJson = (await waitRes.json()) as {
         result: { isError: boolean; content: Array<{ text: string }> };
@@ -335,7 +347,7 @@ describe("Unified BlueprintOrchestrator + In-Sandbox Multi-Agent MCP Bridge", ()
 
       buildStagedFiles(ctx: HarnessStageContext): Record<string, string> {
         return {
-          "mcp-bridge.json": JSON.stringify(ctx.mcpServers[MULTI_AGENT_MCP_SERVER_NAME] ?? {}),
+          "/run/factory/mcp-caller/mcp-bridge.json": JSON.stringify(ctx.mcpServers[MULTI_AGENT_MCP_SERVER_NAME] ?? {}),
         };
       }
 
@@ -343,7 +355,7 @@ describe("Unified BlueprintOrchestrator + In-Sandbox Multi-Agent MCP Bridge", ()
         const script = [
           'const fs = require("node:fs");',
           '(async () => {',
-          '  const cfg = JSON.parse(fs.readFileSync("mcp-bridge.json", "utf8"));',
+          '  const cfg = JSON.parse(fs.readFileSync(process.env.BRIDGE_CONFIG, "utf8"));',
           '  if (process.env.SHOULD_SPAWN === "1") {',
           '    const res = await fetch(cfg.url, {',
           '      method: "POST",',
@@ -365,6 +377,7 @@ describe("Unified BlueprintOrchestrator + In-Sandbox Multi-Agent MCP Bridge", ()
           cmd: ["bun", "-e", script],
           env: {
             ...req.authEnv,
+            BRIDGE_CONFIG: `${req.rootDir}/run/factory/mcp-caller/mcp-bridge.json`,
             SHOULD_SPAWN: req.prompt.includes("DELEGATE") ? "1" : "0",
           },
         };

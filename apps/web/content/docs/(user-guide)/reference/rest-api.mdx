@@ -73,7 +73,7 @@ All Control Plane endpoints are served on port `4310` by default (`packages/core
 
 | Method | Path | Authentication | Description |
 | --- | --- | --- | --- |
-| `POST` | `/api/v1/mcp/multi-agent` | Run-scoped HMAC `Bearer sf_run_...` | Streamable HTTP JSON-RPC 2.0 MCP server exposing `spawn_child_run`, `list_child_runs`, `get_child_run`, `wait_for_children`, `send_mailbox_message`, and `read_mailbox` |
+| `POST` | `/api/v1/mcp/multi-agent` | Run-scoped HMAC `Bearer sf_run_...` | Streamable HTTP JSON-RPC 2.0 MCP server exposing `spawn_child_run`, `list_child_runs`, `get_child_run`, `wait_for_children`, `send_mailbox_message`, and `read_mailbox`. Returns `401` once the token's run has ended |
 | `POST` | `/webhooks/github` | `X-Hub-Signature-256` (`GITHUB_WEBHOOK_SECRET`) | Dispatches GitHub automations and handles `/specfoundry` / `@specfoundry` PR comment triggers |
 | `POST` | `/webhooks/slack` | `X-Slack-Signature` + timestamp (`SLACK_SIGNING_SECRET`) | Handles `url_verification`, slash commands, and `app_mention` thread runs |
 | `POST` | `/webhooks/teams` | `Authorization: HMAC <base64>` (`TEAMS_WEBHOOK_SECRET`) | Handles Teams outgoing webhook mentions and returns an Adaptive Card |

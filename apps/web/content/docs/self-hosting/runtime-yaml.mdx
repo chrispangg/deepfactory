@@ -123,6 +123,8 @@ harnesses:
         AIDER_NO_AUTO_COMMITS: "1"
 ```
 
+`runtimeDir` must be an absolute path outside the workspace. Runs fail before the agent starts if it isn't, because the files there include the run's access token.
+
 ### `worker`
 
 Control background `RunWorkerPool` behavior:

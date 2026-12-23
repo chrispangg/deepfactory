@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { posix } from "node:path";
 import type {
   ArtifactStore,
   CodeForgeAdapter,
@@ -15,6 +16,7 @@ import type {
   StateStore,
   UsageMetrics,
 } from "@specfoundry/protocol";
+import { resolveInSandbox } from "@specfoundry/protocol";
 import {
   computeRunnerHash,
   type CompiledFactory,
@@ -41,6 +43,7 @@ import {
 } from "./multi-agent-mcp.ts";
 import {
   captureWorkspaceSnapshot,
+  execInSandbox,
   hydrateWorkspaceRepo,
   pushBranchAndOpenPr,
   restoreWorkspaceSnapshot,
@@ -165,6 +168,22 @@ function extractRunBudget(inputs: Record<string, unknown> | undefined): RunBudge
     ...(maxRunCostUsd !== undefined ? { maxRunCostUsd } : {}),
     ...(maxRunTokens !== undefined ? { maxRunTokens } : {}),
   };
+}
+
+/** Staged files hold the run's access token, and an agent may commit anything in its workspace. */
+function assertStagedOutsideWorkspace(
+  paths: string[],
+  workspaceDir: string,
+  harnessType: string,
+): void {
+  const inside = paths.find((path) => {
+    const fromWorkspace = posix.relative(workspaceDir, posix.resolve(workspaceDir, path));
+    return fromWorkspace !== ".." && !fromWorkspace.startsWith("../");
+  });
+  if (inside === undefined) return;
+  throw new Error(
+    `Harness '${harnessType}' puts '${inside}' inside the workspace, where the agent could commit it. Set its runtimeDir to an absolute path outside '${workspaceDir}'.`,
+  );
 }
 
 function resolveRunner(factory: CompiledFactory | undefined, runnerName?: string): ResolvedRunner {
@@ -851,16 +870,28 @@ export class CloudAgentRunEngine {
           mcpServers: stagedMcpServers,
           ...(workerHooks.length > 0 ? { hooks: workerHooks } : {}),
           ...(effectiveFactory?.rootDir ? { factoryRoot: effectiveFactory.rootDir } : {}),
+          ...(handle.rootDir ? { rootDir: handle.rootDir } : {}),
         }),
         ...(workerHooks.length > 0
           ? buildHookStagedFiles(
               workerHooks,
               harness.type,
-              resolveDefaultHarnessRuntimeDir(harness.type),
+              resolveInSandbox(handle.rootDir, resolveDefaultHarnessRuntimeDir(harness.type)),
               effectiveFactory?.rootDir,
             )
           : {}),
       };
+      assertStagedOutsideWorkspace(Object.keys(stagedFiles), handle.workspaceDir, harness.type);
+      if (latestSnapshotKey) {
+        // Earlier versions staged files in the workspace, so their snapshots bring them back.
+        // `git clean` only removes untracked files, so it leaves anything the repository has there.
+        await execInSandbox(
+          this.sandboxProvider,
+          handle,
+          ["git", "clean", "-fdxq", "--", ".sandbox-root", ".specfoundry-mock"],
+          { cwd: handle.workspaceDir, signal: runAbort.signal },
+        );
+      }
       await this.sandboxProvider.putFiles(handle, stagedFiles);
 
       // Phase B: Execute all queued turns inside this live sandbox
@@ -907,6 +938,7 @@ export class CloudAgentRunEngine {
           reasoningLevel: initialRun.reasoningLevel,
           resumeSessionId: sessionId,
           authEnv: resolvedSecrets,
+          ...(handle.rootDir ? { rootDir: handle.rootDir } : {}),
         });
 
         let lineBuf = "";

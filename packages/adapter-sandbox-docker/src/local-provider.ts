@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import type {
   ExecStreamChunk,
   ResolvedRuntimeTarget,
@@ -18,7 +18,10 @@ export interface LocalSandboxOptions {
 }
 
 interface ActiveLocalSandbox {
+  /** Holds the workspace and, next to it, the root directory. */
+  sandboxDir: string;
   workspaceDir: string;
+  rootDir: string;
   env: Record<string, string>;
   proxy: EgressProxy | null;
 }
@@ -55,7 +58,12 @@ export class LocalSandboxProvider implements SandboxProvider {
   async allocate(req: SandboxAllocateRequest): Promise<SandboxHandle> {
     const parent = this.baseTempDir ?? tmpdir();
     mkdirSync(parent, { recursive: true });
-    const workspaceDir = mkdtempSync(join(parent, `specfoundry-local-${req.runId}-`));
+    const sandboxDir = mkdtempSync(join(parent, `specfoundry-local-${req.runId}-`));
+    // Side by side, so nothing staged for the agent is in the repository it works in.
+    const workspaceDir = join(sandboxDir, "workspace");
+    const rootDir = join(sandboxDir, "root");
+    mkdirSync(workspaceDir);
+    mkdirSync(rootDir);
 
     let proxy: EgressProxy | null = null;
     const proxyEnv: Record<string, string> = {};
@@ -70,7 +78,9 @@ export class LocalSandboxProvider implements SandboxProvider {
 
     const sandboxId = `local-${req.runId}-${Date.now()}`;
     this.active.set(sandboxId, {
+      sandboxDir,
       workspaceDir,
+      rootDir,
       env: { ...req.env, ...proxyEnv },
       proxy,
     });
@@ -81,18 +91,16 @@ export class LocalSandboxProvider implements SandboxProvider {
       taskId: req.taskId,
       runId: req.runId,
       workspaceDir,
+      rootDir,
       ...(proxy ? { metadata: { proxyUrl: proxy.url } } : {}),
     };
   }
 
-  private resolveSandboxPath(workspaceDir: string, filePath: string): string {
-    if (isAbsolute(filePath)) {
-      if (filePath.startsWith(workspaceDir)) return filePath;
-      // Map container-style paths (e.g. /run/factory/...) cleanly inside the isolated workspace
-      const stripped = filePath.replace(/^\/+/, "");
-      return resolve(workspaceDir, ".sandbox-root", stripped);
-    }
-    return resolve(workspaceDir, filePath);
+  private resolveSandboxPath(state: ActiveLocalSandbox, filePath: string): string {
+    if (!isAbsolute(filePath)) return resolve(state.workspaceDir, filePath);
+    const path = resolve(filePath);
+    if (path.startsWith(state.workspaceDir + sep) || path.startsWith(state.rootDir + sep)) return path;
+    return join(state.rootDir, path);
   }
 
   async putFiles(handle: SandboxHandle, files: Record<string, Uint8Array | string>): Promise<void> {
@@ -100,7 +108,7 @@ export class LocalSandboxProvider implements SandboxProvider {
     if (!state) throw new Error(`Unknown sandbox handle: ${handle.sandboxId}`);
 
     for (const [path, content] of Object.entries(files)) {
-      const target = this.resolveSandboxPath(state.workspaceDir, path);
+      const target = this.resolveSandboxPath(state, path);
       mkdirSync(dirname(target), { recursive: true });
       writeFileSync(target, typeof content === "string" ? content : content);
     }
@@ -112,7 +120,7 @@ export class LocalSandboxProvider implements SandboxProvider {
 
     const result: Record<string, Uint8Array> = {};
     for (const p of paths) {
-      const target = this.resolveSandboxPath(state.workspaceDir, p);
+      const target = this.resolveSandboxPath(state, p);
       try {
         result[p] = new Uint8Array(readFileSync(target));
       } catch {
@@ -209,6 +217,6 @@ export class LocalSandboxProvider implements SandboxProvider {
     if (state.proxy) {
       await state.proxy.stop();
     }
-    rmSync(state.workspaceDir, { recursive: true, force: true });
+    rmSync(state.sandboxDir, { recursive: true, force: true });
   }
 }
