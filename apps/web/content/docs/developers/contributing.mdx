@@ -5,7 +5,7 @@ description: Local development setup (Bun + Node.js 22), running the full verifi
 
 ## Prerequisites
 
-- **[Bun](https://bun.sh) `>= 1.2`** — Workspace package manager, TypeScript runtime, and `bun test` runner.
+- **[Bun](https://bun.sh) `>= 1.4`** — Workspace package manager, TypeScript runtime, and `bun test` runner.
 - **Node.js `>= 22`** — Required by Next.js 16 and Fumadocs MDX when building or running `apps/web`.
 - **Git** and optionally **Docker Engine** (for live `DockerSandboxProvider` integration tests).
 
@@ -28,7 +28,7 @@ bun run serve:sample
 Start the Next.js dev server on `http://127.0.0.1:4311` in a second terminal (`next.config.mjs` automatically rewrites `/api/:path*` and `/webhooks/:path*` to `SPECFOUNDRY_API_URL`, defaulting to `http://127.0.0.1:4310`):
 
 ```bash
-bun --cwd apps/web run dev
+bun run --cwd apps/web dev
 ```
 
 ## Full Verification Gate

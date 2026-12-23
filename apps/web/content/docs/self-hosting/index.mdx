@@ -22,7 +22,7 @@ By default, the Bun Control Plane serves the REST API, SSE streams, Multi-Agent 
 The root `Dockerfile` produces a lean Bun runtime image with zero Node.js bloat at runtime:
 
 1. `docker:28-cli` — Copies static `docker` + `buildx` CLI binaries for spawning sibling or remote sandbox containers.
-2. `oven/bun:1-debian` (`deps`) — Installs frozen workspace dependencies.
+2. `oven/bun:1-debian` (`deps`) — Installs frozen workspace dependencies into a single root `node_modules` (`--linker=hoisted`).
 3. `node:22-bookworm-slim` (`web-builder`) — Builds the Next.js 16 static export into `/app/apps/web/out`.
 4. `oven/bun:1-debian` (`runtime`) — Ships only Bun, `git`, `curl`, `tar`, the Docker CLI, workspace runtime packages, and `/app/apps/web/out` with `HEALTHCHECK` against `/api/health`.
 

@@ -5,7 +5,7 @@ description: Verify SpecFoundry builds, types, tests, protocol conformance, sand
 
 # Verify SpecFoundry
 
-Run the full verification loop from the repository root (`bun` `>= 1.2` and `node` `>= 22` on `PATH`) and confirm every check goes green.
+Run the full verification loop from the repository root (`bun` `>= 1.4` and `node` `>= 22` on `PATH`) and confirm every check goes green.
 
 ## Steps
 

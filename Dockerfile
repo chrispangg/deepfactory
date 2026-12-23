@@ -21,7 +21,9 @@ COPY packages/core/package.json ./packages/core/package.json
 COPY packages/protocol/package.json ./packages/protocol/package.json
 COPY packages/spec/package.json ./packages/spec/package.json
 
-RUN bun install --frozen-lockfile
+# Later stages copy only the root node_modules. Bun's default isolated linker would leave
+# workspace dependencies in apps/*/node_modules and packages/*/node_modules.
+RUN bun install --frozen-lockfile --linker=hoisted
 
 # Stage 3: Build the Next.js 16 static export (requires Node.js 22+)
 FROM node:22-bookworm-slim AS web-builder

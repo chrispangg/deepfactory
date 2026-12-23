@@ -326,7 +326,7 @@ sequenceDiagram
 
 ## 6. Monorepo & Package Topology
 
-Managed with **Bun workspaces** (`bun@1.2+`, strict TypeScript). Dependency direction is strictly acyclic:
+Managed with **Bun workspaces** (`bun@1.4+`, strict TypeScript). Dependency direction is strictly acyclic:
 
 ```text
 packages/

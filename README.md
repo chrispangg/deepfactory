@@ -30,7 +30,7 @@ Open `http://localhost:4310` for the Control Plane UI, `http://localhost:4310/do
 
 ## Quickstart (Local CLI)
 
-Requires [Bun](https://bun.sh) `>= 1.2` and Node.js `>= 22` (for building the Next.js 16 Web UI & Fumadocs docs).
+Requires [Bun](https://bun.sh) `>= 1.4` and Node.js `>= 22` (for building the Next.js 16 Web UI & Fumadocs docs).
 
 ```bash
 bun install

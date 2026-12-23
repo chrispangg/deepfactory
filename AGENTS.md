@@ -4,7 +4,7 @@ SpecFoundry is the **open-source, self-hosted Dokploy / Coolify of Warp.dev** �
 
 ## Architecture & Runtime Essentials
 
-- **Monorepo:** Bun workspaces (`packages/*`, `apps/*`). Requires **Bun `>= 1.2`** for backend/CLI/tests and **Node.js `>= 22`** for building `apps/web` (Next.js 16 + Fumadocs MDX).
+- **Monorepo:** Bun workspaces (`packages/*`, `apps/*`). Requires **Bun `>= 1.4`** for backend/CLI/tests and **Node.js `>= 22`** for building `apps/web` (Next.js 16 + Fumadocs MDX).
 - **Single-port serving model (`4310`):**
   - Default `NEXT_OUTPUT=export` compiles `apps/web` to static files in `apps/web/out` (Control Plane UI + pre-rendered `/docs` + static `/api/search` + `/llms.txt` + `/llms-full.txt`).
   - Bun (`packages/core/src/server.ts`) serves `apps/web/out` alongside `/api/*`, `/api/v1/*`, `/webhooks/*`, and SSE streams (`/api/events/stream`, `/api/v1/runs/:id/stream`) from one container with zero proxy buffering.
@@ -14,7 +14,7 @@ SpecFoundry is the **open-source, self-hosted Dokploy / Coolify of Warp.dev** �
   - `bun run typecheck` — Workspace `tsc --noEmit` plus `apps/web` `next typegen && tsc --noEmit`.
   - `bun run build:web` — Build default static export (`apps/web/out`). Run `NEXT_OUTPUT=standalone bun run build:web && bun run build:web` after changing `apps/web/next.config.mjs`, docs routes, or API routes.
   - `bun run docs:check` — Validate all `apps/web/content/docs/**/meta.json` entries (no orphan MDX pages) and internal doc links/anchors (`next-validate-link`).
-  - `bun run serve:sample` + `bun --cwd apps/web run dev` — Local backend (`127.0.0.1:4310`) + Next.js dev server (`127.0.0.1:4311`, rewrites `/api/*` and `/webhooks/*` to `SPECFOUNDRY_API_URL`).
+  - `bun run serve:sample` + `bun run --cwd apps/web dev` — Local backend (`127.0.0.1:4310`) + Next.js dev server (`127.0.0.1:4311`, rewrites `/api/*` and `/webhooks/*` to `SPECFOUNDRY_API_URL`).
   - `bun run inspect:sample` — Inspect `examples/sample-factory` workers, runner hashes, Blueprint stages, and scorers.
 
 ## `apps/web` Bulletproof React Architecture
