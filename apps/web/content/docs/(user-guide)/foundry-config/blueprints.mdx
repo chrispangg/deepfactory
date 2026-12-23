@@ -86,7 +86,7 @@ When a stage has multiple conditional `to:` edges or conditional `when:` gates:
 
 ## Running and Resuming Blueprints
 
-Launch a Blueprint task from the Web Control Plane (**Run Task** on `/blueprints`), REST (`POST /api/tasks`), or the CLI:
+Launch a Blueprint task from the Web Control Plane (**Run Task** in **Settings → Admin → Blueprint**, `/settings/admin/blueprint`), REST (`POST /api/tasks`), or the CLI:
 
 ```bash
 # Run from the default start stage
@@ -96,7 +96,7 @@ specfoundry run "Add database schema migration" examples/sample-factory --harnes
 specfoundry run "Implement webhook retry" examples/sample-factory --start-stage implement --harness mock --sandbox local
 ```
 
-When a gate pauses execution, list and answer it from **Gate Inbox** (`/gates`) or the CLI:
+When a gate pauses execution, list and answer it from **Approvals** (`/gates`) or the CLI:
 
 ```bash
 specfoundry gate list examples/sample-factory

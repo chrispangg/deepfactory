@@ -1,0 +1,76 @@
+"use client";
+
+import {
+  ArrowLeft,
+  Award,
+  BarChart3,
+  FileCode2,
+  FlaskConical,
+  GitBranch,
+  type LucideIcon,
+  User,
+} from "lucide-react";
+import Link from "next/link";
+import { usePathname } from "next/navigation";
+import { ADMIN_ROUTES, SETTINGS_ROUTE } from "@/lib/control-plane-routes";
+
+const SECTIONS: { title: string; items: { href: string; label: string; icon: LucideIcon }[] }[] = [
+  { title: "Settings", items: [{ href: SETTINGS_ROUTE, label: "Account", icon: User }] },
+  {
+    title: "Admin",
+    items: [
+      { href: ADMIN_ROUTES.blueprint, label: "Blueprint", icon: GitBranch },
+      { href: ADMIN_ROUTES.studio, label: "Studio", icon: FileCode2 },
+      { href: ADMIN_ROUTES.scores, label: "Scores", icon: Award },
+      { href: ADMIN_ROUTES.benchmarks, label: "Benchmarks", icon: FlaskConical },
+      { href: ADMIN_ROUTES.analytics, label: "Analytics", icon: BarChart3 },
+    ],
+  },
+];
+
+export function SettingsNav() {
+  const pathname = usePathname().replace(/(.)\/$/, "$1");
+
+  return (
+    <nav
+      aria-label="Settings"
+      className="flex shrink-0 flex-wrap items-center gap-x-1 gap-y-1 border-b border-zinc-800/90 px-2 py-2 sm:px-3 xl:w-52 xl:flex-col xl:flex-nowrap xl:items-stretch xl:overflow-y-auto xl:border-r xl:border-b-0 xl:py-4"
+    >
+      <Link
+        href="/runs"
+        className="hidden items-center gap-2.5 rounded-md px-2.5 py-1.5 text-[13px] text-zinc-400 transition-colors hover:text-zinc-100 xl:flex"
+      >
+        <ArrowLeft className="h-4 w-4" />
+        All runs
+      </Link>
+      {SECTIONS.map((section) => (
+        <div
+          key={section.title}
+          role="group"
+          aria-label={section.title}
+          className="contents xl:mt-5 xl:flex xl:flex-col xl:gap-0.5"
+        >
+          <div className="hidden px-2.5 pb-1.5 text-xs text-zinc-500 xl:block">{section.title}</div>
+          {section.items.map(({ href, label, icon: Icon }) => {
+            const active = pathname === href;
+            return (
+              <Link
+                key={href}
+                href={href}
+                aria-current={active ? "page" : undefined}
+                className={`flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-[13px] transition-colors ${
+                  active
+                    ? "bg-zinc-900 text-zinc-100"
+                    : "text-zinc-400 hover:bg-zinc-900/60 hover:text-zinc-100"
+                }`}
+              >
+                <Icon className="hidden h-4 w-4 xl:block" />
+                {label}
+              </Link>
+            );
+          })}
+        </div>
+      ))}
+    </nav>
+  );
+}

@@ -1,20 +1,10 @@
-"use client";
+import { Suspense } from "react";
+import { LegacyRedirect } from "../_components/legacy-redirect";
 
-import { useControlPlane } from "@/app/provider";
-import { FactoryStudioView } from "@/features/studio/components/factory-studio-view";
-
-export default function StudioPage() {
-  const { isSampleMode, setBanner, loadSnapshot, selectedTaskId, showAllGates } = useControlPlane();
-
+export default function LegacyStudioPage() {
   return (
-    <div className="h-full lg:overflow-hidden">
-      <FactoryStudioView
-        isSampleMode={isSampleMode}
-        onFactorySaved={() => {
-          setBanner("Factory specification saved & reloaded cleanly.");
-          void loadSnapshot(selectedTaskId, showAllGates);
-        }}
-      />
-    </div>
+    <Suspense>
+      <LegacyRedirect />
+    </Suspense>
   );
 }

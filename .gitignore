@@ -3,6 +3,7 @@ dist/
 apps/web/.next/
 apps/web/out/
 apps/web/.source/
+apps/web/test-results/
 apps/web/next-env.d.ts
 *.tsbuildinfo
 .factory/

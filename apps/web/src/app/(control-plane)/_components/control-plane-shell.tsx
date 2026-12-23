@@ -1,22 +1,11 @@
 "use client";
 
 import {
-  Activity,
   ArrowUpRight,
-  Award,
-  BarChart3,
   BookOpen,
-  Bot,
-  FileCode2,
-  FlaskConical,
-  GitBranch,
-  Inbox,
   Loader2,
-  LogOut,
-  Play,
   RefreshCw,
-  Sparkles,
-  User,
+  Settings,
   Workflow,
   XCircle,
 } from "lucide-react";
@@ -26,10 +15,34 @@ import type { ReactNode } from "react";
 import { useControlPlane } from "@/app/provider";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Separator } from "@/components/ui/separator";
 import { AuthGate } from "@/features/auth/components/auth-gate";
-import { RunTaskDialog } from "@/features/blueprints/components/run-task-dialog";
 import { LaunchAgentDialog } from "@/features/runs/components/launch-agent-dialog";
+import { SETTINGS_ROUTE } from "@/lib/control-plane-routes";
+
+function TopBarLink({
+  href,
+  active = false,
+  label,
+  children,
+}: {
+  href: string;
+  active?: boolean;
+  label?: string;
+  children: ReactNode;
+}) {
+  return (
+    <Link
+      href={href}
+      aria-label={label}
+      aria-current={active ? "page" : undefined}
+      className={`flex h-8 items-center gap-1.5 rounded-md px-2.5 text-[13px] transition-colors ${
+        active ? "bg-zinc-900 text-zinc-100" : "text-zinc-400 hover:text-zinc-100"
+      }`}
+    >
+      {children}
+    </Link>
+  );
+}
 
 export function ControlPlaneShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
@@ -38,31 +51,17 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
     authState,
     authChecked,
     requiresLogin,
-    loggingOut,
     handleAuthenticated,
-    handleLogout,
     factoryData,
-    stateStoreName,
-    cloudRuns,
-    scoresData,
-    benchmarksData,
-    stageNames,
-    selectedTaskId,
-    showAllGates,
-    runDialogOpen,
-    setRunDialogOpen,
     launchAgentOpen,
     setLaunchAgentOpen,
-    sseConnected,
     loading,
     error,
     setError,
     banner,
     setBanner,
-    activeCloudRunCount,
     openGateCount,
     loadSnapshot,
-    handleCreateTask,
     handleCreateCloudRun,
   } = useControlPlane();
 
@@ -119,233 +118,58 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
   }
 
   const factory = factoryData!.factory;
-  const isRunsActive = pathname === "/" || pathname.startsWith("/runs");
-  const isBlueprintsActive = pathname.startsWith("/blueprints");
-  const isGatesActive = pathname.startsWith("/gates");
-  const isScoresActive = pathname.startsWith("/scores");
-  const isBenchmarksActive = pathname.startsWith("/benchmarks");
-  const isAnalyticsActive = pathname.startsWith("/analytics");
-  const isStudioActive = pathname.startsWith("/studio");
+  const user = authState?.authenticated ? authState.user : null;
 
   return (
     <div className="flex min-h-screen flex-col overflow-x-hidden bg-zinc-950 text-zinc-100 lg:h-screen lg:overflow-hidden">
-      {/* Top Bar */}
-      <header className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-zinc-800/90 bg-zinc-950 px-3 py-2.5 sm:px-4">
-        <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
-          <Link href="/runs" className="flex items-center gap-2">
-            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-emerald-500/15 border border-emerald-500/35 text-emerald-400">
-              <Workflow className="h-4 w-4" />
-            </div>
-            <span className="font-semibold tracking-tight text-sm text-zinc-100">SpecFoundry</span>
-          </Link>
-          <Separator orientation="vertical" className="h-5 bg-zinc-800" />
-          <div className="flex min-w-0 items-center gap-2">
-            <span className="truncate font-mono text-xs font-medium text-zinc-200">
-              {factory.name}
-            </span>
-            <Badge
-              variant="outline"
-              className="hidden sm:inline-flex font-mono text-[10px] text-zinc-400 border-zinc-800"
-            >
-              spec v{factory.schemaVersion}
-            </Badge>
-          </div>
-        </div>
+      <header className="flex h-13 shrink-0 items-center gap-1 border-b border-zinc-800/90 bg-zinc-950 px-2 sm:px-4">
+        <Link
+          href="/runs"
+          aria-label="SpecFoundry"
+          className="mr-1 flex items-center gap-2 rounded-md px-1 py-1 sm:mr-4"
+        >
+          <Workflow className="h-4.5 w-4.5 text-emerald-400" />
+          <span className="hidden text-sm font-semibold tracking-tight text-zinc-100 sm:inline">
+            SpecFoundry
+          </span>
+        </Link>
 
-        {/* Navigation Tabs */}
-        <nav className="order-3 flex w-full max-w-full items-center gap-1 overflow-x-auto rounded-lg border border-zinc-800 bg-zinc-900/70 p-1 sm:order-none sm:w-auto">
-          <Button
-            asChild
-            size="sm"
-            variant={isRunsActive ? "secondary" : "ghost"}
-            className="h-7 shrink-0 px-3 text-xs"
-          >
-            <Link href="/runs">
-              <Bot className="mr-1.5 h-3.5 w-3.5" />
-              Cloud Runs
-              {activeCloudRunCount > 0 ? (
-                <span className="ml-1.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-sky-400 px-1 font-mono text-[10px] font-bold text-zinc-950">
-                  {activeCloudRunCount}
-                </span>
-              ) : cloudRuns.length > 0 ? (
-                <span className="ml-1.5 font-mono text-[10px] text-zinc-400">
-                  ({cloudRuns.length})
-                </span>
-              ) : null}
-            </Link>
-          </Button>
-
-          <Button
-            asChild
-            size="sm"
-            variant={isBlueprintsActive ? "secondary" : "ghost"}
-            className="h-7 shrink-0 px-3 text-xs"
-          >
-            <Link href="/blueprints">
-              <GitBranch className="mr-1.5 h-3.5 w-3.5" />
-              Blueprint
-            </Link>
-          </Button>
-
-          <Button
-            asChild
-            size="sm"
-            variant={isGatesActive ? "secondary" : "ghost"}
-            className="h-7 shrink-0 px-3 text-xs"
-          >
-            <Link href="/gates">
-              <Inbox className="mr-1.5 h-3.5 w-3.5" />
-              Gate Inbox
-              {openGateCount > 0 && (
-                <span className="ml-1.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-400 px-1 font-mono text-[10px] font-bold text-zinc-950">
-                  {openGateCount}
-                </span>
-              )}
-            </Link>
-          </Button>
-
-          <Button
-            asChild
-            size="sm"
-            variant={isScoresActive ? "secondary" : "ghost"}
-            className="h-7 shrink-0 px-3 text-xs"
-          >
-            <Link href="/scores">
-              <Award className="mr-1.5 h-3.5 w-3.5" />
-              Scores
-              {scoresData && scoresData.summary.total > 0 && (
-                <span className="ml-1.5 font-mono text-[10px] text-zinc-400">
-                  ({scoresData.summary.total})
-                </span>
-              )}
-            </Link>
-          </Button>
-
-          <Button
-            asChild
-            size="sm"
-            variant={isBenchmarksActive ? "secondary" : "ghost"}
-            className="h-7 shrink-0 px-3 text-xs"
-          >
-            <Link href="/benchmarks">
-              <FlaskConical className="mr-1.5 h-3.5 w-3.5" />
-              Benchmarks
-              {benchmarksData && benchmarksData.suites.length > 0 && (
-                <span className="ml-1.5 font-mono text-[10px] text-zinc-400">
-                  ({benchmarksData.suites.length})
-                </span>
-              )}
-            </Link>
-          </Button>
-
-          <Button
-            asChild
-            size="sm"
-            variant={isAnalyticsActive ? "secondary" : "ghost"}
-            className="h-7 shrink-0 px-3 text-xs"
-          >
-            <Link href="/analytics">
-              <BarChart3 className="mr-1.5 h-3.5 w-3.5" />
-              Analytics
-            </Link>
-          </Button>
-
-          <Button
-            asChild
-            size="sm"
-            variant={isStudioActive ? "secondary" : "ghost"}
-            className="h-7 shrink-0 px-3 text-xs"
-          >
-            <Link href="/studio">
-              <FileCode2 className="mr-1.5 h-3.5 w-3.5" />
-              Studio
-            </Link>
-          </Button>
+        <nav aria-label="Main" className="flex items-center gap-0.5">
+          <TopBarLink href="/runs" active={pathname === "/" || pathname.startsWith("/runs")}>
+            Runs
+          </TopBarLink>
+          <TopBarLink href="/gates" active={pathname.startsWith("/gates")}>
+            Approvals
+            {openGateCount > 0 && (
+              <span
+                aria-label={`${openGateCount} waiting`}
+                className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-400 px-1 text-[10px] font-semibold text-zinc-950 tabular-nums"
+              >
+                {openGateCount}
+              </span>
+            )}
+          </TopBarLink>
         </nav>
 
-        {/* Right Controls */}
-        <div className="flex items-center gap-2">
-          {isSampleMode ? (
-            <span className="hidden sm:inline-flex items-center gap-1.5 rounded-full border border-amber-500/35 bg-amber-500/10 px-2.5 py-1 font-mono text-[10px] text-amber-200">
-              <Sparkles className="h-3 w-3 text-amber-300" />
-              Sample Preview
-            </span>
-          ) : (
-            <span
-              className={`hidden sm:inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-[10px] ${
-                sseConnected
-                  ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
-                  : "border-zinc-800 bg-zinc-900 text-zinc-400"
-              }`}
+        <div className="ml-auto flex items-center gap-0.5">
+          <TopBarLink href="/docs">Docs</TopBarLink>
+          <TopBarLink
+            href={SETTINGS_ROUTE}
+            active={pathname.startsWith(SETTINGS_ROUTE)}
+            label="Settings"
+          >
+            <Settings className="h-4 w-4" />
+            <span className="hidden sm:inline">Settings</span>
+          </TopBarLink>
+          {user && (
+            <Link
+              href={SETTINGS_ROUTE}
+              aria-label={`Account: ${user}`}
+              title={user}
+              className="ml-1.5 flex h-7 w-7 items-center justify-center rounded-full bg-zinc-800 text-[11px] font-medium text-zinc-200 uppercase hover:bg-zinc-700"
             >
-              <Activity className="h-3 w-3" />
-              {sseConnected ? "SSE Live" : "Polling"}
-            </span>
-          )}
-          <Button
-            asChild
-            size="sm"
-            variant="ghost"
-            className="h-8 px-2.5 text-xs text-zinc-300 hover:bg-zinc-900 hover:text-zinc-100"
-          >
-            <Link href="/docs">
-              <BookOpen className="mr-1.5 h-3.5 w-3.5 text-emerald-400" />
-              Docs
+              {user.slice(0, 2)}
             </Link>
-          </Button>
-          <Button
-            size="icon"
-            variant="ghost"
-            className="h-8 w-8 text-zinc-400 hover:text-zinc-100"
-            aria-label="Refresh state"
-            onClick={() => void loadSnapshot(selectedTaskId, showAllGates)}
-          >
-            <RefreshCw className="h-3.5 w-3.5" />
-          </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            className="h-8 border-zinc-700 bg-zinc-900 text-xs text-zinc-100 hover:bg-zinc-800"
-            onClick={() => setLaunchAgentOpen(true)}
-          >
-            <Bot className="mr-1.5 h-3.5 w-3.5 text-emerald-400" />
-            Launch Agent
-          </Button>
-          <Button
-            size="sm"
-            className="h-8 bg-emerald-600 text-xs text-white hover:bg-emerald-500"
-            onClick={() => setRunDialogOpen(true)}
-          >
-            <Play className="mr-1.5 h-3.5 w-3.5" />
-            Run Task
-          </Button>
-          {authState?.authEnabled && authState.authenticated && authState.user && (
-            <>
-              <Separator orientation="vertical" className="h-5 bg-zinc-800" />
-              <div className="flex items-center gap-1.5">
-                <Badge
-                  variant="outline"
-                  className="h-7 gap-1.5 border-zinc-700/80 bg-zinc-900/80 px-2 font-mono text-[11px] text-zinc-200"
-                >
-                  <User className="h-3 w-3 text-emerald-400" />
-                  <span>{authState.user}</span>
-                  {authState.role && (
-                    <span className="text-[10px] text-zinc-400">({authState.role})</span>
-                  )}
-                </Badge>
-                <Button
-                  size="icon"
-                  variant="ghost"
-                  className="h-8 w-8 text-zinc-400 hover:text-zinc-100"
-                  aria-label="Sign out"
-                  title="Sign out"
-                  disabled={loggingOut}
-                  onClick={() => void handleLogout()}
-                >
-                  <LogOut className="h-3.5 w-3.5" />
-                </Button>
-              </div>
-            </>
           )}
         </div>
       </header>
@@ -405,14 +229,6 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
 
       {/* Main Content */}
       <main className="min-h-0 flex-1 lg:overflow-hidden">{children}</main>
-
-      <RunTaskDialog
-        open={runDialogOpen}
-        onOpenChange={setRunDialogOpen}
-        stageNames={stageNames}
-        stateStoreLabel={stateStoreName}
-        onSubmit={handleCreateTask}
-      />
 
       <LaunchAgentDialog
         open={launchAgentOpen}

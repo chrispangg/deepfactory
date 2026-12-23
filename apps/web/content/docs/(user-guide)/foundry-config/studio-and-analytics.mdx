@@ -3,9 +3,21 @@ title: Factory Studio & Spend Analytics
 description: Edit and validate Open Factory Spec files in-browser with Factory Studio, and monitor token/USD spend, budgets, and webhook deliveries in Spend Analytics.
 ---
 
-The Control Plane includes two dedicated operational workspaces: **Factory Studio** (`/studio`) for safe in-browser editing of Open Factory Spec files, and **Analytics** (`/analytics`) for token/USD spend reporting and webhook inspection.
+**Settings** (`/settings`) shows your account, your role, and details of the server you are connected to. Its **Admin** section holds the screens for tuning a factory:
 
-## Factory Studio (`/studio`)
+| Page | Route | Purpose |
+| --- | --- | --- |
+| Blueprint | `/settings/admin/blueprint` | View the [Blueprint](/docs/foundry-config/blueprints) graph, start a task by hand, and inspect each stage |
+| Studio | `/settings/admin/studio` | Edit and validate Open Factory Spec files |
+| Scores | `/settings/admin/scores` | Browse [scorer](/docs/foundry-config/scorers-and-benchmarks) results |
+| Benchmarks | `/settings/admin/benchmarks` | Run and compare benchmark suites |
+| Analytics | `/settings/admin/analytics` | Track spend and inspect webhook deliveries |
+
+Admin is a menu section, not a permission. Every signed-in user can open these pages, and [roles](/docs/self-hosting/security-and-networking) decide who can change things.
+
+The old addresses (`/blueprints`, `/studio`, `/scores`, `/benchmarks`, `/analytics`, and the same names in `/?tab=`) redirect to these pages and keep the rest of the query string.
+
+## Factory Studio (`/settings/admin/studio`)
 
 Factory Studio discovers every editable Open Factory Spec file under your factory root, grouped by category:
 
@@ -34,7 +46,7 @@ When you click **Validate** or **Save** in Factory Studio (or call `PUT /api/v1/
 In Docker Compose deployments that mount the factory directory read-only (`:ro`), Factory Studio can browse files and run `validateOnly: true` checks, while writes fail safely at the filesystem layer. Remove `:ro` only if you want direct in-browser editing on a mutable factory volume.
 </Callout>
 
-## Spend Analytics (`/analytics`)
+## Spend Analytics (`/settings/admin/analytics`)
 
 The **Analytics** view aggregates up to the latest 500 runs from `GET /api/v1/analytics/spend` and pairs them with the **Webhook Deliveries Inspector** (`GET /api/v1/webhooks/deliveries`).
 

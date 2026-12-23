@@ -11,6 +11,7 @@
     "typecheck": "bunx tsc --noEmit -p tsconfig.json && bun --cwd apps/web run typecheck",
     "test": "bun test",
     "build:web": "bun --cwd apps/web run build",
+    "test:web": "bun --cwd apps/web run test:e2e",
     "docs:check": "bun --cwd apps/web run docs:check",
     "validate:sample": "bun run apps/cli/src/index.ts validate examples/sample-factory",
     "inspect:sample": "bun run apps/cli/src/index.ts inspect examples/sample-factory",

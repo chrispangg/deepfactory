@@ -40,7 +40,7 @@ export function GateInbox({
     <div className="mx-auto max-w-4xl space-y-5 p-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold text-zinc-100">Human Gate Inbox</h2>
+          <h2 className="text-lg font-semibold text-zinc-100">Approvals</h2>
           <p className="text-xs text-zinc-400">
             Sandboxes checkpoint to ArtifactStore and release immediately while waiting on human
             decisions.
@@ -71,7 +71,7 @@ export function GateInbox({
           <CardContent className="flex flex-col items-center justify-center py-14 text-center">
             <Inbox className="mb-3 h-9 w-9 text-zinc-600" />
             <p className="text-sm font-medium text-zinc-200">
-              {showAll ? "No human gates recorded yet" : "Gate inbox is clear"}
+              {showAll ? "No approvals recorded yet" : "Nothing is waiting for approval"}
             </p>
             <p className="mt-1 max-w-sm text-xs text-zinc-500">
               Launch a Blueprint task that hits a gate (such as a database schema migration) to

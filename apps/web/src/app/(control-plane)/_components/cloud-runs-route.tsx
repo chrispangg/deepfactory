@@ -5,6 +5,7 @@ import { useCallback, useEffect } from "react";
 import { useControlPlane } from "@/app/provider";
 import { CloudRunsView } from "@/features/runs/components/cloud-runs-view";
 import type { RunsViewMode } from "@/features/runs/utils/run-utils";
+import { resolveLegacyRoute } from "@/lib/control-plane-routes";
 
 const VALID_VIEWS: RunsViewMode[] = ["list", "kanban", "detail"];
 
@@ -22,24 +23,10 @@ export function CloudRunsPageClient() {
     inspectTask,
   } = useControlPlane();
 
-  // Redirect legacy ?tab=... deep links seamlessly to their dedicated routes
-  const legacyTab = searchParams.get("tab");
+  const legacyTarget = resolveLegacyRoute(pathname, searchParams.toString());
   useEffect(() => {
-    if (!legacyTab || legacyTab === "runs") return;
-    if (legacyTab === "blueprint" || legacyTab === "blueprints") {
-      router.replace("/blueprints");
-    } else if (legacyTab === "gates") {
-      router.replace("/gates");
-    } else if (legacyTab === "scores") {
-      router.replace("/scores");
-    } else if (legacyTab === "benchmarks") {
-      router.replace("/benchmarks");
-    } else if (legacyTab === "analytics") {
-      router.replace("/analytics");
-    } else if (legacyTab === "studio") {
-      router.replace("/studio");
-    }
-  }, [legacyTab, router]);
+    if (legacyTarget) router.replace(legacyTarget);
+  }, [legacyTarget, router]);
 
   const rawView = searchParams.get("view");
   const runParam = searchParams.get("run") || searchParams.get("runId");
@@ -87,6 +74,8 @@ export function CloudRunsPageClient() {
     },
     [setSelectedRunId, updateUrl, viewMode],
   );
+
+  if (legacyTarget) return null;
 
   return (
     <CloudRunsView

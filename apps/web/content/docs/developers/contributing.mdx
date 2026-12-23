@@ -41,7 +41,7 @@ bun run verify
 
 `bun run verify` executes six sequential checks:
 
-1. `bun run typecheck` — Workspace TypeScript check (`tsc --noEmit`) plus `next typegen && tsc --noEmit` inside `apps/web`.
+1. `bun run typecheck` — Workspace TypeScript check (`tsc --noEmit`) plus `next typegen && tsc --noEmit` inside `apps/web`, including its tests (`tsconfig.test.json`).
 2. `bun test` — Full unit, integration, and protocol conformance test suite across all packages.
 3. `bun run build:web` — Builds the Next.js 16 static export into `apps/web/out` (including Fumadocs MDX compilation, static search index, and `/llms.txt` / `/llms-full.txt`).
 4. `bun run docs:check` — Validates every `meta.json` (no orphan MDX pages, no missing entries) and checks all internal links and anchors via `next-validate-link`.
@@ -54,6 +54,22 @@ When modifying Next.js config or docs routing, also verify the standalone SSR bu
 NEXT_OUTPUT=standalone bun run build:web
 bun run build:web
 ```
+
+### Browser Smoke Tests
+
+`bun run test:web` opens the built web app in Chromium at desktop and phone width. It checks every Control Plane page, the old-link redirects, sample-data mode, and sign-in, and fails on any console error. It starts its own `specfoundry serve` processes with the `mock` harness and temporary databases.
+
+Run it after changing anything under `apps/web/src/`. It is separate from `bun run verify` because it needs a browser:
+
+```bash
+bunx playwright install chromium
+bun run build:web
+bun run test:web
+```
+
+To use a browser you already have, set `PLAYWRIGHT_CHROMIUM_PATH` to its executable.
+
+### Other Checks
 
 When adding or editing documentation pages, run the Fumadocs structural linter inside `apps/web`:
 

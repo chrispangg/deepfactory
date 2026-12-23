@@ -57,7 +57,7 @@ gates:
 When a gate opens:
 
 1. SpecFoundry captures the worker's session state into `ArtifactStore` and **releases the sandbox immediately** — you pay zero compute while waiting for human review.
-2. The task transitions to `waiting_on_gate`, the gate appears in the Control Plane **Gate Inbox** (`/gates`), and configured `GateNotifier`s (such as Microsoft Teams) send an alert.
+2. The task transitions to `waiting_on_gate`, the gate appears in the Control Plane under **Approvals** (`/gates`), and configured `GateNotifier`s (such as Microsoft Teams) send an alert.
 3. When a reviewer answers via the Web UI, `POST /api/gates/:id/respond`, or `specfoundry gate respond <gate-id> --answer approved`, SpecFoundry allocates a fresh sandbox, restores the checkpoint, injects the human response, and resumes the Blueprint.
 
 ## Next Steps

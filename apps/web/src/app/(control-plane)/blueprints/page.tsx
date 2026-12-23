@@ -1,10 +1,10 @@
 import { Suspense } from "react";
-import { BlueprintsPageClient } from "../_components/blueprints-route";
+import { LegacyRedirect } from "../_components/legacy-redirect";
 
-export default function BlueprintsPage() {
+export default function LegacyBlueprintsPage() {
   return (
-    <Suspense fallback={<div className="h-full bg-zinc-950" />}>
-      <BlueprintsPageClient />
+    <Suspense>
+      <LegacyRedirect />
     </Suspense>
   );
 }

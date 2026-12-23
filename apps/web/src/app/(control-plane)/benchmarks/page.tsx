@@ -1,20 +1,10 @@
-"use client";
+import { Suspense } from "react";
+import { LegacyRedirect } from "../_components/legacy-redirect";
 
-import { useControlPlane } from "@/app/provider";
-import { BenchmarksView } from "@/features/benchmarks/components/benchmarks-view";
-
-export default function BenchmarksPage() {
-  const { benchmarksData, runningBenchmarkSlug, handleRunBenchmarkSuite, openRunDetail } =
-    useControlPlane();
-
+export default function LegacyBenchmarksPage() {
   return (
-    <div className="h-full overflow-y-auto">
-      <BenchmarksView
-        data={benchmarksData}
-        runningSuiteSlug={runningBenchmarkSlug}
-        onRunSuite={handleRunBenchmarkSuite}
-        onInspectRun={openRunDetail}
-      />
-    </div>
+    <Suspense>
+      <LegacyRedirect />
+    </Suspense>
   );
 }

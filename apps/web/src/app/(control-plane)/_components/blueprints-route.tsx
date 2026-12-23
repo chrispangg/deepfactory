@@ -2,12 +2,14 @@
 
 import { CheckCircle2, Cpu, Loader2, Play, ShieldAlert, XCircle } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useControlPlane } from "@/app/provider";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { BlueprintCanvas } from "@/features/blueprints/components/blueprint-canvas";
+import { RunTaskDialog } from "@/features/blueprints/components/run-task-dialog";
 import { StageInspector } from "@/features/blueprints/components/stage-inspector";
+import { ADMIN_ROUTES } from "@/lib/control-plane-routes";
 import type { TaskListItem } from "@/types/api";
 
 function TaskStatusPill({ status }: { status: TaskListItem["task"]["status"] }) {
@@ -55,6 +57,8 @@ export function BlueprintsPageClient() {
   const {
     factoryData,
     stateStoreBadge,
+    stateStoreName,
+    stageNames,
     tasks,
     selectedTaskId,
     taskDetail,
@@ -62,11 +66,12 @@ export function BlueprintsPageClient() {
     setSelectedStageId,
     selectedStageNode,
     submittingGateId,
-    setRunDialogOpen,
+    handleCreateTask,
     handleSelectTask,
     handleRespondGate,
     openRunDetail,
   } = useControlPlane();
+  const [runDialogOpen, setRunDialogOpen] = useState(false);
 
   const taskParam = searchParams.get("task") || searchParams.get("taskId");
   const stageParam = searchParams.get("stage");
@@ -89,7 +94,7 @@ export function BlueprintsPageClient() {
   const handlePickTask = (taskId: string) => {
     void handleSelectTask(taskId);
     const params = new URLSearchParams({ task: taskId });
-    router.replace(`/blueprints?${params.toString()}`, { scroll: false });
+    router.replace(`${ADMIN_ROUTES.blueprint}?${params.toString()}`, { scroll: false });
   };
 
   const handlePickStage = (stageId: string) => {
@@ -97,7 +102,7 @@ export function BlueprintsPageClient() {
     const params = new URLSearchParams();
     if (selectedTaskId) params.set("task", selectedTaskId);
     params.set("stage", stageId);
-    router.replace(`/blueprints?${params.toString()}`, { scroll: false });
+    router.replace(`${ADMIN_ROUTES.blueprint}?${params.toString()}`, { scroll: false });
   };
 
   return (
@@ -108,7 +113,18 @@ export function BlueprintsPageClient() {
           <span className="text-[11px] font-medium uppercase tracking-wider text-zinc-400">
             Tasks ({tasks.length})
           </span>
-          <span className="font-mono text-[10px] text-zinc-500">{stateStoreBadge}</span>
+          <div className="flex items-center gap-2.5">
+            <span className="font-mono text-[10px] text-zinc-500">{stateStoreBadge}</span>
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-7 text-xs"
+              onClick={() => setRunDialogOpen(true)}
+            >
+              <Play className="h-3 w-3" />
+              Run Task
+            </Button>
+          </div>
         </div>
         <div className="max-h-36 overflow-y-auto lg:max-h-none lg:flex-1">
           <div className="space-y-1.5 p-2.5">
@@ -214,6 +230,14 @@ export function BlueprintsPageClient() {
           submittingGateId={submittingGateId}
         />
       </aside>
+
+      <RunTaskDialog
+        open={runDialogOpen}
+        onOpenChange={setRunDialogOpen}
+        stageNames={stageNames}
+        stateStoreLabel={stateStoreName}
+        onSubmit={handleCreateTask}
+      />
     </div>
   );
 }

@@ -1,14 +1,10 @@
-"use client";
+import { Suspense } from "react";
+import { LegacyRedirect } from "../_components/legacy-redirect";
 
-import { useControlPlane } from "@/app/provider";
-import { SpendAnalyticsView } from "@/features/analytics/components/spend-analytics-view";
-
-export default function AnalyticsPage() {
-  const { isSampleMode } = useControlPlane();
-
+export default function LegacyAnalyticsPage() {
   return (
-    <div className="h-full overflow-y-auto">
-      <SpendAnalyticsView isSampleMode={isSampleMode} />
-    </div>
+    <Suspense>
+      <LegacyRedirect />
+    </Suspense>
   );
 }

@@ -12,26 +12,23 @@ import {
   useState,
 } from "react";
 import { api, isApiUnavailableError, type AuthMeResponse } from "@/lib/api-client";
+import { ADMIN_ROUTES } from "@/lib/control-plane-routes";
 import {
   getSampleGates,
   getSampleTaskDetail,
-  SAMPLE_BENCHMARKS,
   SAMPLE_CLOUD_RUNS,
   SAMPLE_FACTORY,
   SAMPLE_HEALTH,
   SAMPLE_MODE_WRITE_NOTICE,
-  SAMPLE_SCORES,
   SAMPLE_TASKS,
 } from "@/lib/sample-data";
 import type {
-  BenchmarksResponse,
   BlueprintGraphNode,
   EnrichedGate,
   FactoryResponse,
   HealthResponse,
   RunRecord,
   RunRepoSpec,
-  ScoresResponse,
   TaskDetailResponse,
   TaskListItem,
 } from "@/types/api";
@@ -84,11 +81,9 @@ interface ControlPlaneContextValue {
   gates: EnrichedGate[];
   showAllGates: boolean;
   setShowAllGates: (all: boolean) => void;
-  scoresData: ScoresResponse | null;
-  benchmarksData: BenchmarksResponse | null;
+  /** Changes after every snapshot load; Admin pages refetch their own data when it does. */
+  snapshotRevision: number;
   runningBenchmarkSlug: string | null;
-  runDialogOpen: boolean;
-  setRunDialogOpen: (open: boolean) => void;
   launchAgentOpen: boolean;
   setLaunchAgentOpen: (open: boolean) => void;
   submittingGateId: string | null;
@@ -98,7 +93,6 @@ interface ControlPlaneContextValue {
   setError: (error: string | null) => void;
   banner: string | null;
   setBanner: (banner: string | null) => void;
-  activeCloudRunCount: number;
   openGateCount: number;
   loadSnapshot: (preferredTaskId?: string | null, allGatesFlag?: boolean) => Promise<void>;
   refreshCloudRuns: (preferredRunId?: string | null) => Promise<void>;
@@ -126,10 +120,8 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
   const [selectedStageId, setSelectedStageId] = useState<string | null>(null);
   const [gates, setGates] = useState<EnrichedGate[]>([]);
   const [showAllGates, setShowAllGates] = useState(false);
-  const [scoresData, setScoresData] = useState<ScoresResponse | null>(null);
-  const [benchmarksData, setBenchmarksData] = useState<BenchmarksResponse | null>(null);
+  const [snapshotRevision, setSnapshotRevision] = useState(0);
   const [runningBenchmarkSlug, setRunningBenchmarkSlug] = useState<string | null>(null);
-  const [runDialogOpen, setRunDialogOpen] = useState(false);
   const [launchAgentOpen, setLaunchAgentOpen] = useState(false);
   const [submittingGateId, setSubmittingGateId] = useState<string | null>(null);
   const [sseConnected, setSseConnected] = useState(false);
@@ -159,9 +151,8 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
       setFactoryData(SAMPLE_FACTORY);
       setTasks(SAMPLE_TASKS);
       setGates(getSampleGates(effectiveAllGates));
-      setScoresData(SAMPLE_SCORES);
       setCloudRuns(SAMPLE_CLOUD_RUNS);
-      setBenchmarksData(SAMPLE_BENCHMARKS);
+      setSnapshotRevision((n) => n + 1);
       setError(null);
 
       if (!selectedRunIdRef.current && SAMPLE_CLOUD_RUNS[0]) {
@@ -227,22 +218,19 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
 
       const effectiveAllGates = allGatesFlag ?? showAllGatesRef.current;
       try {
-        const [hRes, fRes, tRes, gRes, sRes, rRes, bRes] = await Promise.all([
+        const [hRes, fRes, tRes, gRes, rRes] = await Promise.all([
           api.getHealth().catch(() => null),
           api.getFactory(),
           api.listTasks(),
           api.listGates(effectiveAllGates),
-          api.listScores(),
           api.listRuns({ limit: 100 }).catch(() => ({ runs: [] as RunRecord[] })),
-          api.listBenchmarks().catch(() => ({ suites: [], runs: [] }) as BenchmarksResponse),
         ]);
         if (hRes && !("mode" in hRes)) setHealthData(hRes);
         setFactoryData(fRes);
         setTasks(tRes.tasks);
         setGates(gRes.gates);
-        setScoresData(sRes);
         setCloudRuns(rRes.runs);
-        setBenchmarksData(bRes);
+        setSnapshotRevision((n) => n + 1);
         setError(null);
 
         if (!selectedRunIdRef.current && rRes.runs[0]) {
@@ -418,12 +406,12 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
         setSelectedStageId(result.openGate.stageName);
         params.set("stage", result.openGate.stageName);
         setBanner(
-          `Task ${result.task.id} paused at human gate '${result.openGate.gateName}'. Review in the inspector or Gate Inbox.`,
+          `Task ${result.task.id} paused at human gate '${result.openGate.gateName}'. Review it in Approvals.`,
         );
       } else {
         setBanner(`Task ${result.task.id} finished with status '${result.task.status}'.`);
       }
-      router.push(`/blueprints?${params.toString()}`);
+      router.push(`${ADMIN_ROUTES.blueprint}?${params.toString()}`);
       await loadSnapshot(result.task.id, showAllGatesRef.current);
     },
     [loadSnapshot, router],
@@ -511,7 +499,7 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
       if (stageName) setSelectedStageId(stageName);
       const params = new URLSearchParams({ task: taskId });
       if (stageName) params.set("stage", stageName);
-      router.push(`/blueprints?${params.toString()}`);
+      router.push(`${ADMIN_ROUTES.blueprint}?${params.toString()}`);
     },
     [handleSelectTask, router],
   );
@@ -519,14 +507,6 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
   const { badge: stateStoreBadge, name: stateStoreName } = useMemo(
     () => formatStateStoreLabels(healthData?.runtime?.state),
     [healthData?.runtime?.state],
-  );
-
-  const activeCloudRunCount = useMemo(
-    () =>
-      cloudRuns.filter(
-        (r) => r.status === "queued" || r.status === "running" || r.status === "cancelling",
-      ).length,
-    [cloudRuns],
   );
 
   const openGateCount = useMemo(
@@ -573,11 +553,8 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
       gates,
       showAllGates,
       setShowAllGates,
-      scoresData,
-      benchmarksData,
+      snapshotRevision,
       runningBenchmarkSlug,
-      runDialogOpen,
-      setRunDialogOpen,
       launchAgentOpen,
       setLaunchAgentOpen,
       submittingGateId,
@@ -587,7 +564,6 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
       setError,
       banner,
       setBanner,
-      activeCloudRunCount,
       openGateCount,
       loadSnapshot,
       refreshCloudRuns,
@@ -621,17 +597,14 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
       stageNames,
       gates,
       showAllGates,
-      scoresData,
-      benchmarksData,
+      snapshotRevision,
       runningBenchmarkSlug,
-      runDialogOpen,
       launchAgentOpen,
       submittingGateId,
       sseConnected,
       loading,
       error,
       banner,
-      activeCloudRunCount,
       openGateCount,
       loadSnapshot,
       refreshCloudRuns,

@@ -55,7 +55,7 @@ specfoundry agent score <run-id> examples/sample-factory --scorer implementation
 [PASS] Implementation Code Quality: approve (1) — Focused diff with passing test output.
 ```
 
-Inspect historical scores in the Control Plane **Scores** view (`/scores`) or via `specfoundry scores examples/sample-factory`.
+Inspect historical scores in the **Scores** page under **Settings → Admin** (`/settings/admin/scores`) or via `specfoundry scores examples/sample-factory`.
 
 ## Benchmark Suites (`benchmarks/<suite>/`)
 
@@ -103,7 +103,7 @@ tags:
 
 ### Running Benchmarks
 
-List and execute suites from the **Benchmarks** tab (`/benchmarks`), REST (`POST /api/v1/benchmarks/:slug/run`), or the CLI:
+List and execute suites from the **Benchmarks** page under **Settings → Admin** (`/settings/admin/benchmarks`), REST (`POST /api/v1/benchmarks/:slug/run`), or the CLI:
 
 ```bash
 specfoundry benchmark list examples/sample-factory

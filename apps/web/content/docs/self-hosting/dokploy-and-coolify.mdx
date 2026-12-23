@@ -102,5 +102,5 @@ When using `docker-compose.yml` on Linux VPS hosts, verify `SPECFOUNDRY_CONTROL_
 ## Upgrades & Rollbacks
 
 - **Schema safety** — `PgStateStore` runs idempotent DDL migrations automatically on startup (`autoMigrate: true`), so upgrading the container image upgrades PostgreSQL cleanly without manual migration commands.
-- **Factory updates** — Keep your factory directory in Git on the VPS (`git pull`) and restart `control-plane` (or mount writable and validate/save live in **Factory Studio** at `/studio`).
+- **Factory updates** — Keep your factory directory in Git on the VPS (`git pull`) and restart `control-plane` (or mount writable and validate/save live in **Factory Studio** at `/settings/admin/studio`).
 - **Backups** — Back up the `specfoundry_pgdata` PostgreSQL volume and `specfoundry_data` (`/data/artifacts` for workspace snapshots and gate checkpoints).
