@@ -204,10 +204,16 @@ export interface WorkspaceSnapshotBundle {
     workingBranch: string;
     baseSha: string;
     headSha: string;
-    /** Unified diff of uncommitted tracked changes (`git diff HEAD`). */
+    /** Last commit the turn shares with the branch it cloned. Unlike `headSha`, it's on the remote. */
+    startSha?: string;
+    /** Unified diff against `baseSha`, for people to read. It leaves out binary contents. */
     uncommittedDiff: string;
     /** Base64-encoded untracked non-ignored files (bounded by maxSnapshotBytes). */
     untrackedFiles: Record<string, string>;
+    /** Base64-encoded binary patch from `baseSha` to the whole workspace, used to restore it. */
+    restorePatch?: string;
+    /** New files left out: past the size limit, or in a nested git repository. */
+    unsavedFiles?: string[];
     /** Summary stats for fast UI rendering without parsing patches. */
     stats: { filesChanged: number; insertions: number; deletions: number };
   };
@@ -217,7 +223,8 @@ export interface WorkspaceSnapshotBundle {
 ```
 
 **Size & safety guardrails:**
-- Snapshot capture enforces a configurable byte ceiling (`maxSnapshotBytes`, default `25 MiB`), skipping build artifacts/ignored directories (`git ls-files --others --exclude-standard`) and truncating oversized binary untracked files with a clear warning event.
+- Snapshot capture enforces a configurable byte ceiling (`maxSnapshotBytes`, default `25 MiB`), skipping build artifacts/ignored directories (`git ls-files --others --exclude-standard`) and leaving out untracked files past the limit. The next turn emits a `SNAPSHOT_FILES_MISSING` error event that lists them.
+- Restore merges the saved workspace into the working branch. On a conflict it goes back to the commit the turn started on. If the changes can't be restored, the turn fails before the agent starts and the snapshot is kept.
 - Secret values resolved via `SecretProvider` are **never** written into `.git/config`, snapshot bundles, or persisted events. Git authentication uses ephemeral `GIT_ASKPASS` or per-command `-c http.extraHeader=...` inside the sandbox only during `fetch`/`clone`/`push`.
 
 ### 3.3 Repo Hydration Across Sandbox Providers

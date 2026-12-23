@@ -20,8 +20,18 @@ export interface WorkspaceSnapshotBundle {
     workingBranch: string;
     baseSha?: string;
     headSha?: string;
+    /** The last commit the turn shares with the branch it cloned. Unlike `headSha`, it's on the remote. */
+    startSha?: string;
+    /** Diff against `baseSha`, for people to read. It leaves out binary contents, so it can't restore them. */
     uncommittedDiff: string;
     untrackedFiles: Record<string, string>;
+    /**
+     * Base64-encoded binary patch from `baseSha`, or from nothing if the run has no repository, to
+     * the whole workspace. Snapshots saved by earlier versions don't have one.
+     */
+    restorePatch?: string;
+    /** New files the snapshot leaves out: past the size limit, or in a nested git repository. */
+    unsavedFiles?: string[];
     stats: {
       filesChanged: number;
       insertions: number;
@@ -60,6 +70,43 @@ export async function execInSandbox(
   }
 
   return { exitCode, stdout, stderr };
+}
+
+const SNAPSHOT_IDENTITY = [
+  "-c",
+  "user.name=SpecFoundry",
+  "-c",
+  "user.email=agent@specfoundry.local",
+];
+const PATCH_FILE = ".specfoundry-snapshot.patch";
+const PATHS_FILE = ".specfoundry-snapshot.paths";
+const INDEX_FILE = ".specfoundry-snapshot.index";
+
+/** Runs commands in the workspace, throwing when one fails. Uses its own git index when asked to. */
+function createWorkspaceShell(sandbox: SandboxProvider, handle: SandboxHandle, signal?: AbortSignal) {
+  const attempt = (cmd: string[], opts: { ownIndex?: boolean } = {}) =>
+    execInSandbox(sandbox, handle, cmd, {
+      cwd: handle.workspaceDir,
+      signal,
+      ...(opts.ownIndex
+        ? { env: { GIT_INDEX_FILE: `${handle.workspaceDir}/${INDEX_FILE}` } }
+        : {}),
+    });
+
+  return {
+    attempt,
+    async run(cmd: string[], opts?: { ownIndex?: boolean }): Promise<string> {
+      const res = await attempt(cmd, opts);
+      if (res.exitCode !== 0) {
+        const detail = res.stderr.trim() || res.stdout.trim() || `exit code ${res.exitCode}`;
+        throw new Error(`${cmd[0]} failed: ${detail}`);
+      }
+      return res.stdout.trim();
+    },
+    async cleanUp(): Promise<void> {
+      await attempt(["rm", "-f", PATCH_FILE, PATHS_FILE, INDEX_FILE]);
+    },
+  };
 }
 
 function buildGitAuthArgs(headers: Record<string, string>): string[] {
@@ -101,6 +148,8 @@ export interface HydrateRepoResult {
   baseBranch: string;
   workingBranch: string;
   baseSha?: string;
+  /** Tip of the working branch after checkout. Differs from `baseSha` once a turn has been pushed. */
+  startSha?: string;
   /** Host mirror path used via `--reference-if-able` when accelerated by `RepoCacheAdapter`. */
   mirrorPath?: string;
 }
@@ -225,70 +274,204 @@ export async function hydrateWorkspaceRepo(params: {
     }
   }
 
-  return { baseBranch, workingBranch, baseSha, ...(mirrorPath ? { mirrorPath } : {}) };
+  const startRes = await execInSandbox(sandbox, handle, ["git", "rev-parse", "HEAD"], {
+    cwd: handle.workspaceDir,
+    signal,
+  });
+
+  return {
+    baseBranch,
+    workingBranch,
+    baseSha,
+    ...(startRes.exitCode === 0 ? { startSha: startRes.stdout.trim() } : {}),
+    ...(mirrorPath ? { mirrorPath } : {}),
+  };
 }
 
+/**
+ * Puts a snapshot's changes back into a freshly cloned workspace, as uncommitted changes.
+ *
+ * The branch may have moved since the snapshot: this run or a teammate pushed to it, or it was
+ * merged and deleted. So the saved workspace is rebuilt as a commit and merged into the branch,
+ * rather than applied as a patch, which git rejects as a whole when any part is already there.
+ */
+async function restoreGitChanges(
+  shell: ReturnType<typeof createWorkspaceShell>,
+  git: NonNullable<WorkspaceSnapshotBundle["git"]>,
+): Promise<void> {
+  if (!git.baseSha) {
+    await shell.run(["git", "apply", "--whitespace=nowarn", PATCH_FILE]);
+    return;
+  }
+
+  await shell.run(["git", "read-tree", git.baseSha], { ownIndex: true });
+  await shell.run(["git", "apply", "--cached", "--whitespace=nowarn", PATCH_FILE], {
+    ownIndex: true,
+  });
+  const tree = await shell.run(["git", "write-tree"], { ownIndex: true });
+
+  // The start commit is gone from the remote once its branch is merged and deleted.
+  const startSha = git.startSha ?? git.headSha;
+  const hasStart =
+    startSha !== undefined &&
+    (await shell.attempt(["git", "cat-file", "-e", `${startSha}^{commit}`])).exitCode === 0;
+  const parent = hasStart ? startSha : git.baseSha;
+  const saved = await shell.run([
+    "git",
+    ...SNAPSHOT_IDENTITY,
+    "commit-tree",
+    tree,
+    "-p",
+    parent,
+    "-m",
+    "Saved workspace",
+  ]);
+
+  const merge = ["git", ...SNAPSHOT_IDENTITY, "merge", "--quiet", "--squash", "--ff", saved];
+  if ((await shell.attempt(merge)).exitCode !== 0) {
+    // The newer commits conflict with the agent's work, so go back to where it left off.
+    await shell.run(["git", "reset", "--quiet", "--hard", parent]);
+    await shell.run(merge);
+  }
+  await shell.run(["git", "reset", "--quiet"]);
+}
+
+/**
+ * Restores a snapshot into a freshly allocated workspace. Throws if the saved work can't be put
+ * back, so an agent never starts without it. Returns the files the snapshot had left out.
+ */
 export async function restoreWorkspaceSnapshot(params: {
   artifacts: ArtifactStore;
   sandbox: SandboxProvider;
   handle: SandboxHandle;
   snapshotKey: string;
   signal?: AbortSignal;
-}): Promise<WorkspaceSnapshotBundle | null> {
+}): Promise<{ missingFiles: string[] }> {
   const { artifacts, sandbox, handle, snapshotKey, signal } = params;
   const raw = await artifacts.get(snapshotKey);
-  if (!raw) return null;
+  if (!raw) {
+    throw new Error(
+      `Couldn't restore the work from the last turn: snapshot '${snapshotKey}' no longer exists.`,
+    );
+  }
 
-  const parsed = JSON.parse(new TextDecoder().decode(raw)) as
+  const bundle = JSON.parse(new TextDecoder().decode(raw)) as
     | WorkspaceSnapshotBundle
     | { version: 1; files?: Record<string, string> };
 
-  // Support legacy v1 CheckpointBundle transparently so BlueprintOrchestrator gate resumes work seamlessly
-  if (parsed.version === 1) {
-    const filesToPut: Record<string, Uint8Array> = {};
-    for (const [path, b64] of Object.entries(parsed.files ?? {})) {
-      filesToPut[path] = new Uint8Array(Buffer.from(b64, "base64"));
-    }
-    if (Object.keys(filesToPut).length > 0) {
-      await sandbox.putFiles(handle, filesToPut);
-    }
-    return null;
-  }
-
-  const bundle = parsed;
-
-  // 1. Restore harness session files & untracked workspace files
-  const filesToPut: Record<string, Uint8Array> = {};
-  for (const [path, b64] of Object.entries(bundle.sessionFiles ?? {})) {
-    filesToPut[path] = new Uint8Array(Buffer.from(b64, "base64"));
-  }
-  for (const [path, b64] of Object.entries(bundle.git?.untrackedFiles ?? {})) {
-    filesToPut[path] = new Uint8Array(Buffer.from(b64, "base64"));
-  }
-  if (Object.keys(filesToPut).length > 0) {
-    await sandbox.putFiles(handle, filesToPut);
-  }
-
-  // 2. Apply uncommitted tracked git diff if present
-  if (bundle.git?.uncommittedDiff && bundle.git.uncommittedDiff.trim().length > 0) {
-    const patchPath = ".specfoundry-restore.patch";
-    await sandbox.putFiles(handle, { [patchPath]: bundle.git.uncommittedDiff });
-    await execInSandbox(
-      sandbox,
+  const putBase64Files = async (files: Record<string, string>) => {
+    if (Object.keys(files).length === 0) return;
+    await sandbox.putFiles(
       handle,
-      ["git", "apply", "--whitespace=nowarn", patchPath],
-      { cwd: handle.workspaceDir, signal },
+      Object.fromEntries(
+        Object.entries(files).map(([path, b64]) => [path, new Uint8Array(Buffer.from(b64, "base64"))]),
+      ),
     );
-    await execInSandbox(sandbox, handle, ["rm", "-f", patchPath], {
-      cwd: handle.workspaceDir,
-      signal,
-    });
+  };
+
+  // Support legacy v1 CheckpointBundle transparently so BlueprintOrchestrator gate resumes work seamlessly
+  if (bundle.version === 1) {
+    await putBase64Files(bundle.files ?? {});
+    return { missingFiles: [] };
   }
 
-  return bundle;
+  let missingFiles: string[] = [];
+  if (bundle.git) {
+    const { restorePatch, uncommittedDiff, untrackedFiles, unsavedFiles = [] } = bundle.git;
+    const patch = new Uint8Array(
+      restorePatch === undefined ? Buffer.from(uncommittedDiff) : Buffer.from(restorePatch, "base64"),
+    );
+    const shell = createWorkspaceShell(sandbox, handle, signal);
+
+    if (patch.byteLength > 0) {
+      try {
+        await sandbox.putFiles(handle, { [PATCH_FILE]: patch });
+        await restoreGitChanges(shell, bundle.git);
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : String(err);
+        throw new Error(
+          `Couldn't restore the agent's changes from the last turn, so this one didn't start. They're still saved in '${snapshotKey}'. ${reason}`,
+        );
+      } finally {
+        await shell.cleanUp();
+      }
+    }
+    if (restorePatch === undefined) await putBase64Files(untrackedFiles);
+
+    if (unsavedFiles.length > 0) {
+      const tracked = new Set((await shell.attempt(["git", "ls-files", "-z"])).stdout.split("\0"));
+      missingFiles = unsavedFiles.filter((path) => !tracked.has(path));
+    }
+  }
+
+  // After the git changes: some sandboxes keep session files inside the workspace, where a merge
+  // would refuse to overwrite them.
+  await putBase64Files(bundle.sessionFiles ?? {});
+  return { missingFiles };
 }
 
 const DEFAULT_MAX_SNAPSHOT_BYTES = 25 * 1024 * 1024; // 25 MiB
+
+/**
+ * Writes a patch from `base` to the workspace as it is now, including the given new files. Built
+ * from a copy of the index, so what the agent staged stays as it was. Read back as a file, because
+ * command output is decoded as text and would corrupt contents that aren't UTF-8.
+ *
+ * Without a `base`, the agent made the repository itself and the next sandbox won't have it, so the
+ * patch holds every file.
+ */
+async function captureRestorePatch(params: {
+  sandbox: SandboxProvider;
+  handle: SandboxHandle;
+  base: string | undefined;
+  newFiles: string[];
+}): Promise<Uint8Array> {
+  const { sandbox, handle, newFiles } = params;
+  const shell = createWorkspaceShell(sandbox, handle);
+  try {
+    const base = params.base ?? (await shell.run(["git", "hash-object", "-t", "tree", "/dev/null"]));
+    const agentIndex = await shell.run(["git", "rev-parse", "--git-path", "index"]);
+    // A repository without any added files has no index yet.
+    await shell.attempt(["cp", agentIndex, INDEX_FILE]);
+    await shell.run(["git", "add", "--update", "--", "."], { ownIndex: true });
+    if (newFiles.length > 0) {
+      await sandbox.putFiles(handle, { [PATHS_FILE]: newFiles.map((p) => `${p}\0`).join("") });
+      await shell.run(
+        ["sh", "-c", `git update-index --add --remove -z --stdin < ${PATHS_FILE}`],
+        { ownIndex: true },
+      );
+    }
+    await shell.run(
+      [
+        "git",
+        "diff",
+        "--cached",
+        "--binary",
+        "--no-renames",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-color",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
+        "--relative",
+        `--output=${PATCH_FILE}`,
+        base,
+        "--",
+        ".",
+        ":(exclude).specfoundry-*",
+      ],
+      { ownIndex: true },
+    );
+    const patch = (await sandbox.getFiles(handle, [PATCH_FILE]))[PATCH_FILE];
+    if (!patch) throw new Error("the sandbox didn't return the patch.");
+    return patch;
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    throw new Error(`Couldn't save the agent's changes: ${reason}`);
+  } finally {
+    await shell.cleanUp();
+  }
+}
 
 export async function captureWorkspaceSnapshot(params: {
   artifacts: ArtifactStore;
@@ -345,7 +528,7 @@ export async function captureWorkspaceSnapshot(params: {
       execInSandbox(sandbox, handle, ["git", "diff", "--numstat", "HEAD"], {
         cwd: handle.workspaceDir,
       }),
-      execInSandbox(sandbox, handle, ["git", "ls-files", "--others", "--exclude-standard"], {
+      execInSandbox(sandbox, handle, ["git", "ls-files", "-z", "--others", "--exclude-standard"], {
         cwd: handle.workspaceDir,
       }),
     ]);
@@ -360,17 +543,21 @@ export async function captureWorkspaceSnapshot(params: {
 
     const untrackedPaths = untrackedRes.exitCode === 0
       ? untrackedRes.stdout
-          .split(/\r?\n/)
-          .map((s) => s.trim())
+          .split("\0")
           .filter((s) => s.length > 0 && !s.startsWith(".specfoundry-"))
       : [];
 
     const untrackedFiles: Record<string, string> = {};
+    // Git lists a nested repository as one path that ends in a slash.
+    const unsavedFiles = untrackedPaths.filter((p) => p.endsWith("/"));
     if (untrackedPaths.length > 0) {
       const extractedUntracked = await sandbox.getFiles(handle, untrackedPaths);
       let usedBytes = Buffer.byteLength(uncommittedDiff, "utf8");
       for (const [p, bytes] of Object.entries(extractedUntracked)) {
-        if (usedBytes + bytes.byteLength > maxBytes) continue;
+        if (usedBytes + bytes.byteLength > maxBytes) {
+          unsavedFiles.push(p);
+          continue;
+        }
         usedBytes += bytes.byteLength;
         untrackedFiles[p] = Buffer.from(bytes).toString("base64");
       }
@@ -410,13 +597,35 @@ export async function captureWorkspaceSnapshot(params: {
       }
     }
 
+    const unsaved = new Set(unsavedFiles);
+    const restorePatch = await captureRestorePatch({
+      sandbox,
+      handle,
+      base: baseSha,
+      newFiles: untrackedPaths.filter((p) => !unsaved.has(p)),
+    });
+
+    let startSha = repoMeta?.startSha;
+    if (startSha) {
+      const sharedRes = await execInSandbox(
+        sandbox,
+        handle,
+        ["git", "merge-base", startSha, "HEAD"],
+        { cwd: handle.workspaceDir },
+      );
+      if (sharedRes.exitCode === 0) startSha = sharedRes.stdout.trim();
+    }
+
     gitSection = {
       baseBranch: repoMeta?.baseBranch ?? "main",
       workingBranch,
       ...(baseSha ? { baseSha } : {}),
       ...(headSha ? { headSha } : {}),
+      ...(startSha ? { startSha } : {}),
       uncommittedDiff: diffAgainstBase,
       untrackedFiles,
+      restorePatch: Buffer.from(restorePatch).toString("base64"),
+      ...(unsavedFiles.length > 0 ? { unsavedFiles } : {}),
       stats: outcomeStats,
     };
 

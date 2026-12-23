@@ -75,7 +75,8 @@ export class ExampleSandboxProvider implements SandboxProvider {
 ## Implementation Checklist
 
 1. **Preserve `runnerHash`** — `resolveRunner` must return the exact `runner.runnerHash` and `providerId: this.id`. Use `runnerHash` to cache prebuilt images or template snapshots.
-2. **Handle both relative and absolute paths in `putFiles` / `getFiles`** — `WorkspaceSnapshotBundle` writes relative paths (like `.specfoundry-restore.patch` and untracked repo files) into `handle.workspaceDir`, while `HarnessAdapter` stages absolute paths (like `/run/factory/claude/mcp.json` and `/root/.claude/projects`).
+2. **Handle both relative and absolute paths in `putFiles` / `getFiles`** — `WorkspaceSnapshotBundle` writes and reads relative paths (like `.specfoundry-snapshot.patch` and untracked repo files) in `handle.workspaceDir`, while `HarnessAdapter` stages absolute paths (like `/run/factory/claude/mcp.json` and `/root/.claude/projects`).
 3. **Honor `AbortSignal` (`req.signal`)** — Cooperative run cancellation and budget guardrails abort `req.signal` mid-turn. Kill the remote process immediately on abort and emit an `exit` chunk without leaking the sandbox.
 4. **Always clean up in `release`** — `CloudAgentRunEngine` calls `release(handle)` in a `finally` block even on cancellation or errors; make `release` idempotent.
 5. **Wire in `runtime-config.ts` and `apps/cli/src/runtime.ts`** — Add your provider variant to `RuntimeSandboxConfig` and instantiate it in `bootstrapRuntime`.
+6. **Return exact bytes from `getFiles`** — Snapshots read a binary patch back through it. Decoding file contents as text corrupts the agent's saved work.

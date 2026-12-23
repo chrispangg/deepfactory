@@ -3,17 +3,27 @@ title: Follow-Ups & Cancellation
 description: Continue completed or failed runs with WorkspaceSnapshotBundle v2 restoration, and stop active turns with cooperative cancel or interrupt.
 ---
 
-Cloud Agent Runs are multi-turn conversations backed by durable snapshots — you never lose workspace changes when a sandbox exits.
+Cloud Agent Runs are multi-turn conversations. A snapshot saved after every turn carries the agent's work from one sandbox to the next.
 
 ## Follow-Up Turns
 
-When a run finishes (`succeeded`, `failed`, or `cancelled`), its `WorkspaceSnapshotBundle` v2 is persisted in `ArtifactStore` (`snapshots/<runId>/<messageId>.json`), capturing:
+After each turn, including one that fails, a `WorkspaceSnapshotBundle` v2 is persisted in `ArtifactStore` (`snapshots/<runId>/<messageId>.json`), capturing:
 
 - Harness session state files (from `HarnessAdapter.sessionStatePaths`, e.g. `/root/.claude/projects` or `/root/.codex/sessions`).
-- Uncommitted git patches (`git diff`) and newly created untracked files (up to 25 MiB per snapshot).
+- Everything the agent changed in the repository, committed or not: edits, deletions, binary files, and new files (up to 25 MiB of new files per snapshot).
 - Base branch, working branch, `headSha`, and `baseSha` (the commit the working branch started from).
 
-Submitting a follow-up allocates a fresh sandbox, re-hydrates the repository, restores the untracked files, re-applies the uncommitted patch with `git apply --whitespace=nowarn`, restores the harness session files, and resumes the CLI session (`resumeSessionId`).
+Submitting a follow-up allocates a fresh sandbox, re-hydrates the repository, puts the saved changes back as uncommitted changes, restores the harness session files, and resumes the CLI session (`resumeSessionId`).
+
+### How Saved Changes Are Restored
+
+The saved changes are merged into the working branch, so the follow-up also gets commits pushed to it since the last turn.
+
+If those commits conflict with the agent's changes, the agent continues from the commit its last turn started on, without the newer ones.
+
+If the changes can't be restored, the follow-up ends as `failed` before the agent starts, with an error that says why. The snapshot is kept, so you can send the follow-up again once the cause is fixed.
+
+A snapshot leaves out new files past the 25 MiB limit and files inside nested git repositories. When a follow-up starts without them, the run shows an error event with the code `SNAPSHOT_FILES_MISSING` that lists them, and the turn continues.
 
 ### Submit via Web UI, CLI, or REST
 

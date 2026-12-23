@@ -142,6 +142,12 @@ function deriveTitle(prompt: string): string {
   return firstLine.length <= 72 ? firstLine : `${firstLine.slice(0, 69)}...`;
 }
 
+function describeMissingFiles(paths: string[]): string {
+  const named = paths.slice(0, 5).join(", ");
+  const rest = paths.length > 5 ? ` and ${paths.length - 5} more` : "";
+  return `Some files from the last turn weren't saved, so they're missing from the workspace: ${named}${rest}. Snapshots leave out new files past 25 MiB in total, and files in nested git repositories.`;
+}
+
 function extractRunBudget(inputs: Record<string, unknown> | undefined): RunBudgetConfig | undefined {
   const raw = inputs?.budget;
   if (!raw || typeof raw !== "object") return undefined;
@@ -634,22 +640,12 @@ export class CloudAgentRunEngine {
       return failed;
     }
 
-    const runner = resolveRunner(effectiveFactory, initialRun.runnerName);
     const runAbort = new AbortController();
     const control: ActiveExecutionControl = {
       runAbort,
       turnAbort: new AbortController(),
     };
     this.activeControllers.set(runId, control);
-
-    const startIso = new Date().toISOString();
-    await this.stateStore.updateRun(runId, {
-      status: "running",
-      startedAt: initialRun.startedAt || startIso,
-      updatedAt: startIso,
-    });
-    await this.emit(runId, { kind: "run_status", status: "running" }, emitMeta);
-    this.onRunUpdated?.((await this.stateStore.getRun(runId))!);
 
     // Background lease heartbeat + cross-replica cancel polling
     const heartbeatMs = Math.max(1_000, Math.floor(this.leaseTtlMs / 3));
@@ -674,63 +670,6 @@ export class CloudAgentRunEngine {
       purpose: "worker" as const,
     };
 
-    let resolvedSecrets: Record<string, string> = {};
-    if (harness.type !== "mock" && worker) {
-      const secretNames = new Set<string>(worker.secrets);
-      if (
-        worker.execution.kind === "harness" &&
-        worker.execution.harness.auth?.source === "secret" &&
-        worker.execution.harness.auth.secretName
-      ) {
-        secretNames.add(worker.execution.harness.auth.secretName);
-      }
-      if (secretNames.size > 0) {
-        resolvedSecrets = await this.secretProvider.resolve([...secretNames], secretScope);
-      }
-    }
-
-    // Prepare optional in-sandbox Multi-Agent MCP bridge (scoped strictly to this runId)
-    const mcpEnabled =
-      Boolean(this.multiAgentMcp?.controlPlaneUrl && this.multiAgentMcp?.tokenSecret) &&
-      this.multiAgentMcp?.enabled !== false;
-    const mcpUrl = mcpEnabled
-      ? `${this.multiAgentMcp!.controlPlaneUrl.replace(/\/+$/, "")}${MULTI_AGENT_MCP_PATH}`
-      : undefined;
-    const mcpRunToken =
-      mcpEnabled && mcpUrl
-        ? createRunScopedToken(runId, this.multiAgentMcp!.tokenSecret)
-        : undefined;
-    const redactor = new SecretRedactor({
-      ...resolvedSecrets,
-      ...(mcpRunToken ? { __SF_MCP_TOKEN__: mcpRunToken } : {}),
-    });
-    this.activeRedactors.set(runId, redactor);
-    const effectiveBudget = resolveEffectiveBudget(
-      this.budgets,
-      extractRunBudget(initialRun.inputs),
-    );
-    const sandboxEnv: Record<string, string> = {
-      ...resolvedSecrets,
-      SPECFOUNDRY_RUN_ID: runId,
-      ...(mcpUrl ? { SPECFOUNDRY_MCP_URL: mcpUrl } : {}),
-    };
-
-    // If worker has an explicit egress allowlist, permit the Control Plane host for the MCP bridge
-    let effectiveNetworkPolicy: NetworkPolicy | null | undefined = worker?.networkPolicy;
-    if (mcpUrl && effectiveNetworkPolicy?.allowedHosts) {
-      try {
-        const host = new URL(mcpUrl).hostname;
-        if (host && !effectiveNetworkPolicy.allowedHosts.includes(host)) {
-          effectiveNetworkPolicy = {
-            ...effectiveNetworkPolicy,
-            allowedHosts: [...effectiveNetworkPolicy.allowedHosts, host],
-          };
-        }
-      } catch {
-        // Ignore invalid URL formatting
-      }
-    }
-
     let handle: Awaited<ReturnType<SandboxProvider["allocate"]>> | null = null;
     let sessionId = initialRun.harnessSessionId;
     let latestSnapshotKey = initialRun.workspaceSnapshotKey;
@@ -742,8 +681,102 @@ export class CloudAgentRunEngine {
     let errorCode: string | undefined;
     let errorMessage: string | undefined;
     let budgetExceededReason: string | undefined;
+    let redactor = new SecretRedactor();
+    let repoMeta: HydrateRepoResult | undefined;
+    let activeTurn: { message: RunMessageRecord; saved: boolean } | undefined;
 
+    const saveTurn = async (
+      sandbox: NonNullable<typeof handle>,
+      turn: NonNullable<typeof activeTurn>,
+    ) => {
+      const captured = await captureWorkspaceSnapshot({
+        artifacts: this.artifactStore,
+        sandbox: this.sandboxProvider,
+        handle: sandbox,
+        runId,
+        messageId: turn.message.id,
+        harnessType: harness.type,
+        harnessSessionId: sessionId,
+        sessionStatePaths: harness.sessionStatePaths,
+        repoMeta,
+      });
+      turn.saved = true;
+      latestSnapshotKey = captured.snapshotKey;
+      if (captured.gitOutcome) {
+        latestGitOutcome = { ...latestGitOutcome, ...captured.gitOutcome };
+      }
+    };
+
+    // Everything that can throw belongs in here. The worker pool drops errors from this method, so
+    // one thrown outside would leave the run "running" with nothing to explain it.
     try {
+      const startIso = new Date().toISOString();
+      await this.stateStore.updateRun(runId, {
+        status: "running",
+        startedAt: initialRun.startedAt || startIso,
+        updatedAt: startIso,
+      });
+      await this.emit(runId, { kind: "run_status", status: "running" }, emitMeta);
+      this.onRunUpdated?.((await this.stateStore.getRun(runId))!);
+
+      let resolvedSecrets: Record<string, string> = {};
+      if (harness.type !== "mock" && worker) {
+        const secretNames = new Set<string>(worker.secrets);
+        if (
+          worker.execution.kind === "harness" &&
+          worker.execution.harness.auth?.source === "secret" &&
+          worker.execution.harness.auth.secretName
+        ) {
+          secretNames.add(worker.execution.harness.auth.secretName);
+        }
+        if (secretNames.size > 0) {
+          resolvedSecrets = await this.secretProvider.resolve([...secretNames], secretScope);
+        }
+      }
+
+      // Prepare optional in-sandbox Multi-Agent MCP bridge (scoped strictly to this runId)
+      const mcpEnabled =
+        Boolean(this.multiAgentMcp?.controlPlaneUrl && this.multiAgentMcp?.tokenSecret) &&
+        this.multiAgentMcp?.enabled !== false;
+      const mcpUrl = mcpEnabled
+        ? `${this.multiAgentMcp!.controlPlaneUrl.replace(/\/+$/, "")}${MULTI_AGENT_MCP_PATH}`
+        : undefined;
+      const mcpRunToken =
+        mcpEnabled && mcpUrl
+          ? createRunScopedToken(runId, this.multiAgentMcp!.tokenSecret)
+          : undefined;
+      redactor = new SecretRedactor({
+        ...resolvedSecrets,
+        ...(mcpRunToken ? { __SF_MCP_TOKEN__: mcpRunToken } : {}),
+      });
+      this.activeRedactors.set(runId, redactor);
+      const effectiveBudget = resolveEffectiveBudget(
+        this.budgets,
+        extractRunBudget(initialRun.inputs),
+      );
+      const sandboxEnv: Record<string, string> = {
+        ...resolvedSecrets,
+        SPECFOUNDRY_RUN_ID: runId,
+        ...(mcpUrl ? { SPECFOUNDRY_MCP_URL: mcpUrl } : {}),
+      };
+
+      // If worker has an explicit egress allowlist, permit the Control Plane host for the MCP bridge
+      let effectiveNetworkPolicy: NetworkPolicy | null | undefined = worker?.networkPolicy;
+      if (mcpUrl && effectiveNetworkPolicy?.allowedHosts) {
+        try {
+          const host = new URL(mcpUrl).hostname;
+          if (host && !effectiveNetworkPolicy.allowedHosts.includes(host)) {
+            effectiveNetworkPolicy = {
+              ...effectiveNetworkPolicy,
+              allowedHosts: [...effectiveNetworkPolicy.allowedHosts, host],
+            };
+          }
+        } catch {
+          // Ignore invalid URL formatting
+        }
+      }
+
+      const runner = resolveRunner(effectiveFactory, initialRun.runnerName);
       const target = await this.sandboxProvider.resolveRunner(runner);
       await this.stateStore.updateRun(runId, { sandboxTarget: target.targetRef });
 
@@ -756,7 +789,6 @@ export class CloudAgentRunEngine {
       });
 
       // Phase A: Hydrate repository if configured
-      let repoMeta: HydrateRepoResult | undefined;
       if (initialRun.repoSpec) {
         const forgeName = initialRun.repoSpec.codeForge ?? "github";
         const codeForge = this.codeForges[forgeName];
@@ -774,13 +806,25 @@ export class CloudAgentRunEngine {
 
       // Restore prior snapshot for cloud-to-cloud follow-up or Blueprint stage continuation
       if (latestSnapshotKey) {
-        await restoreWorkspaceSnapshot({
+        const { missingFiles } = await restoreWorkspaceSnapshot({
           artifacts: this.artifactStore,
           sandbox: this.sandboxProvider,
           handle,
           snapshotKey: latestSnapshotKey,
           signal: runAbort.signal,
         });
+        if (missingFiles.length > 0) {
+          await this.emit(
+            runId,
+            {
+              kind: "error",
+              code: "SNAPSHOT_FILES_MISSING",
+              message: describeMissingFiles(missingFiles),
+              fatal: false,
+            },
+            emitMeta,
+          );
+        }
       }
 
       // Stage harness system prompt, skills, MCP servers (including specfoundry-agents bridge), and worker hooks
@@ -850,7 +894,12 @@ export class CloudAgentRunEngine {
           status: "running",
           startedAt: msgStartIso,
         });
-        this.onMessageUpdated?.({ ...nextMsg, status: "running", startedAt: msgStartIso });
+        const turn = {
+          message: { ...nextMsg, status: "running" as const, startedAt: msgStartIso },
+          saved: false,
+        };
+        activeTurn = turn;
+        this.onMessageUpdated?.(turn.message);
 
         const cmdSpec = harness.buildCommand({
           prompt: nextMsg.content,
@@ -924,24 +973,7 @@ export class CloudAgentRunEngine {
         }
 
         // Capture workspace snapshot after every turn for seamless continuation & diff inspection
-        const captured = await captureWorkspaceSnapshot({
-          artifacts: this.artifactStore,
-          sandbox: this.sandboxProvider,
-          handle,
-          runId,
-          messageId: nextMsg.id,
-          harnessType: harness.type,
-          harnessSessionId: sessionId,
-          sessionStatePaths: harness.sessionStatePaths,
-          repoMeta,
-        });
-        latestSnapshotKey = captured.snapshotKey;
-        if (captured.gitOutcome) {
-          latestGitOutcome = {
-            ...latestGitOutcome,
-            ...captured.gitOutcome,
-          };
-        }
+        await saveTurn(handle, turn);
 
         const msgEndIso = new Date().toISOString();
         const turnInterrupted = control.turnAbort.signal.aborted && !runAbort.signal.aborted;
@@ -975,6 +1007,7 @@ export class CloudAgentRunEngine {
           ...(cumulativeUsage ? { usage: cumulativeUsage } : {}),
           outputs: { summary: lastSummary },
         });
+        activeTurn = undefined;
 
         if (budgetExceededReason) {
           finalStatus = "failed";
@@ -1020,6 +1053,14 @@ export class CloudAgentRunEngine {
         });
       }
     } catch (err) {
+      // A turn cut short by an error still leaves work in the sandbox, which is about to be released.
+      let lostWork = false;
+      if (handle && activeTurn && !activeTurn.saved) {
+        await saveTurn(handle, activeTurn).catch(() => {
+          lostWork = true;
+        });
+      }
+
       if (budgetExceededReason) {
         finalStatus = "failed";
         errorCode = "BUDGET_EXCEEDED";
@@ -1030,6 +1071,10 @@ export class CloudAgentRunEngine {
         finalStatus = "failed";
         errorCode = "RUN_EXECUTION_ERROR";
         errorMessage = redactor.redactString(err instanceof Error ? err.message : String(err));
+        if (lostWork) {
+          errorMessage +=
+            " The changes from this turn couldn't be saved, so the next reply starts without them.";
+        }
         await this.emit(
           runId,
           {
@@ -1053,6 +1098,15 @@ export class CloudAgentRunEngine {
     const safeSummary = redactor.redactString(lastSummary);
     const finishedAt = new Date().toISOString();
     try {
+      if (activeTurn && finalStatus === "failed") {
+        const settled = {
+          status: "failed" as const,
+          ...(activeTurn.saved ? { snapshotKey: latestSnapshotKey } : {}),
+          finishedAt,
+        };
+        await this.stateStore.updateRunMessage(activeTurn.message.id, settled);
+        this.onMessageUpdated?.({ ...activeTurn.message, ...settled });
+      }
       if (finalStatus === "cancelled") {
         const remaining = await this.stateStore.listRunMessages(runId);
         for (const m of remaining) {
