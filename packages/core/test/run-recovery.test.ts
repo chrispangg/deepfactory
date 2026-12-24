@@ -42,8 +42,6 @@ function git(cwd: string, ...args: string[]): string {
     [
       "git",
       "-c",
-      "commit.gpgsign=false",
-      "-c",
       "user.name=Teammate",
       "-c",
       "user.email=teammate@example.com",
@@ -333,7 +331,7 @@ describe("the reply after a failed one", () => {
     await reply(
       [
         "sed -i 's/^two, first turn$/two, committed/' app.txt",
-        "git -c user.name=A -c user.email=a@example.com -c commit.gpgsign=false commit -qam wip",
+        "git -c user.name=A -c user.email=a@example.com commit -qam wip",
         "sed -i 's/^seven$/seven, uncommitted/' app.txt",
         "exit 1",
       ].join("\n"),
@@ -424,7 +422,7 @@ describe("the reply after a failed one", () => {
     const { run } = await engine.enqueueRun({
       prompt: [
         "git init --quiet; echo one > tracked.txt; git add tracked.txt",
-        "git -c user.name=A -c user.email=a@example.com -c commit.gpgsign=false commit -qm first",
+        "git -c user.name=A -c user.email=a@example.com commit -qm first",
         "echo two >> tracked.txt; echo new > new.txt; exit 1",
       ].join("\n"),
       harness: "shell-script",

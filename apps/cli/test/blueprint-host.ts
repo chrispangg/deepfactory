@@ -61,7 +61,7 @@ export async function cleanUp(): Promise<void> {
 }
 
 function git(cwd: string, ...args: string[]): string {
-  const identity = ["-c", "commit.gpgsign=false", "-c", "user.name=T", "-c", "user.email=t@example.com"];
+  const identity = ["-c", "user.name=T", "-c", "user.email=t@example.com"];
   const proc = Bun.spawnSync(["git", ...identity, ...args], { cwd });
   if (proc.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${proc.stderr}`);
   return proc.stdout.toString().trim();
@@ -82,6 +82,9 @@ interface MergeRequest {
   description: string;
 }
 
+/** Editors in cloud environments send `HEAD` to each new port, and an error here fails the running test. */
+const portProbeReply = () => new Response();
+
 /** A GitLab API that counts the merge requests it opens and updates. */
 function startForge() {
   const toReply = (iid: number) => ({ iid, web_url: `http://forge.test/mr/${iid}` });
@@ -99,6 +102,7 @@ function startForge() {
   const server = Bun.serve({
     port: 0,
     async fetch(req) {
+      if (req.method === "HEAD") return portProbeReply();
       if (req.method === "GET") {
         return Response.json(forge.existing === undefined ? [] : [toReply(forge.existing)]);
       }
@@ -124,6 +128,7 @@ function startModel(reply: (prompt: string) => object): string {
   const server = Bun.serve({
     port: 0,
     async fetch(req) {
+      if (req.method === "HEAD") return portProbeReply();
       const { messages } = (await req.json()) as { messages: Array<{ content: string }> };
       return Response.json({
         choices: [{ message: { content: JSON.stringify(reply(messages.at(-1)!.content)) } }],

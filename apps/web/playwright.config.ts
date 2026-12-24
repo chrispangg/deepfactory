@@ -2,6 +2,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { defineConfig, devices } from "@playwright/test";
+import "../../test/setup";
 import { APPROVALS_URL, AUTH_URL, OPEN_URL, OPERATOR_KEY, SCRIPTED_URL, VIEWER_KEY } from "./e2e/servers";
 
 const repoRoot = resolve(import.meta.dirname, "../..");

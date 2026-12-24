@@ -30,7 +30,7 @@ afterEach(async () => {
 });
 
 function runGit(cwd: string, ...args: string[]): string {
-  const proc = Bun.spawnSync(["git", "-c", "commit.gpgsign=false", ...args], { cwd });
+  const proc = Bun.spawnSync(["git", ...args], { cwd });
   if (proc.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${proc.stderr.toString()}`);
   return proc.stdout.toString().trim();
 }
@@ -317,7 +317,7 @@ describe("a foreman and its child runs", () => {
     const { said } = await setUp().run(async () => {
       fs.writeFileSync("committed.txt", "committed\n");
       git("add", ".");
-      git("-c", "user.name=a", "-c", "user.email=a@b.c", "-c", "commit.gpgsign=false", "commit", "-qm", "local");
+      git("-c", "user.name=a", "-c", "user.email=a@b.c", "commit", "-qm", "local");
       fs.writeFileSync("staged.txt", "staged\n");
       git("add", ".");
       const child = await spawn(

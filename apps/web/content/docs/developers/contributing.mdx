@@ -48,6 +48,8 @@ bun run verify
 5. `bun run validate:sample` — Validates `examples/sample-factory` against Open Factory Spec `v0.2.0`.
 6. `bun run run:sample:mock` — Runs an end-to-end smoke test of a worker execution using the `mock` harness and `local` sandbox.
 
+Tests never sign their Git commits, even if your own Git config does: `test/setup.ts` turns signing off for `bun test` and for the servers the browser tests start. A test server that reads request bodies should answer `HEAD` first, because some cloud editors send one to every new port.
+
 When modifying Next.js config or docs routing, also verify the standalone SSR build before rebuilding the default static export:
 
 ```bash

@@ -40,7 +40,7 @@ function createTempDir(): string {
 }
 
 function git(cwd: string, ...args: string[]): string {
-  const identity = ["-c", "commit.gpgsign=false", "-c", "user.name=T", "-c", "user.email=t@example.com"];
+  const identity = ["-c", "user.name=T", "-c", "user.email=t@example.com"];
   const proc = Bun.spawnSync(["git", ...identity, ...args], { cwd });
   if (proc.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${proc.stderr.toString()}`);
   return proc.stdout.toString().trim();
@@ -73,7 +73,7 @@ function createRemote(): { url: string; path: string } {
   return { url: `file://${path}`, path };
 }
 
-const COMMIT = "git -c commit.gpgsign=false -c user.name=A -c user.email=a@example.com commit -qm agent";
+const COMMIT = "git -c user.name=A -c user.email=a@example.com commit -qm agent";
 
 /**
  * Stands in for an agent CLI. Copies the config it was pointed at to `seen`, then commits
