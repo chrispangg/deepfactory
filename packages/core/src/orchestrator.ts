@@ -375,31 +375,33 @@ export class BlueprintOrchestrator {
   }
 
   /**
-   * Removes push sandboxes of tasks that have failed already. Usually they're gone by then, but
-   * Docker may not have answered when their task failed.
+   * Removes push sandboxes of tasks and runs that have failed already. Usually they're gone by then,
+   * but Docker may not have answered when they failed.
    */
   async removeLeftoverPushSandboxes(): Promise<void> {
     const status: RunRecord["status"][] = ["succeeded", "failed", "cancelled"];
     for (const run of await this.stateStore.listRuns({ status, limit: 500 })) {
-      if (!run.taskId || !run.gitOutcome?.pushStarted || run.gitOutcome.pushed) continue;
+      if (!run.gitOutcome?.pushStarted || run.gitOutcome.pushed) continue;
       // Another server may be pushing right now, if the task is still going.
-      const task = await this.stateStore.getTask(run.taskId);
-      if (task?.status === "failed") await this.runEngine.releaseLeftoverSandbox(run.id);
+      const task = run.taskId ? await this.stateStore.getTask(run.taskId) : undefined;
+      if (!run.taskId || task?.status === "failed") await this.runEngine.releaseLeftoverSandbox(run.id);
     }
   }
 
   /**
-   * Stops moving tasks on and gives up their leases, so that the next server can carry on at once.
+   * Stops moving tasks on, and gives up the leases of tasks and runs, so that the next server can
+   * carry on at once.
    * Runs that are still going are left as they are: ending them would look like the agent failed.
    * A pull request that is being opened is finished first, because the next server can't tell
    * whether it was.
    */
   async stop(): Promise<void> {
     this.stopped = true;
-    await Promise.all(this.pushes);
-    await Promise.allSettled(
-      [...this.leases].map(({ taskId, owner }) => this.stateStore.leaseTask(taskId, owner, 0)),
-    );
+    await Promise.all([...this.pushes, this.runEngine.finishPushes()]);
+    await Promise.allSettled([
+      ...[...this.leases].map(({ taskId, owner }) => this.stateStore.leaseTask(taskId, owner, 0)),
+      this.runEngine.releaseRuns(),
+    ]);
   }
 
   private async getOutcome(taskId: string): Promise<RunTaskOutcome> {
@@ -490,7 +492,7 @@ export class BlueprintOrchestrator {
     if (plan.action === "end") {
       const snapshotKey = messages.at(-1)?.snapshotKey;
       if (snapshotKey && snapshotKey !== run.workspaceSnapshotKey) {
-        await this.saveTurnResult(run.id, snapshotKey);
+        await this.runEngine.saveTurnResult(run.id, snapshotKey);
       }
       return toStageRunResult(await this.runEngine.endInterruptedRun(run.id, plan.status, plan.error));
     }
@@ -509,22 +511,6 @@ export class BlueprintOrchestrator {
       // Earlier versions let the last stage of a group open the pull request itself.
       repo:
         factory.blueprint && run.repoSpec ? { ...run.repoSpec, autoCreatePr: false } : run.repoSpec,
-    });
-  }
-
-  /** The engine saves a turn on its message first, so the server can stop before the run has it. */
-  private async saveTurnResult(runId: string, workspaceSnapshotKey: string): Promise<void> {
-    let summary = "";
-    let harnessSessionId: string | undefined;
-    for (const { event } of await this.stateStore.listEvents({ runId })) {
-      if (event.kind === "session_init") harnessSessionId = event.sessionId;
-      if (event.kind === "assistant_text") summary = event.text;
-      if (event.kind === "run_completed" && event.summary) summary = event.summary;
-    }
-    await this.stateStore.updateRun(runId, {
-      workspaceSnapshotKey,
-      outputs: { summary },
-      ...(harnessSessionId ? { harnessSessionId } : {}),
     });
   }
 

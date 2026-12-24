@@ -137,7 +137,7 @@ worker:
   pollIntervalMs: 500
 ```
 
-These settings also decide how [Blueprint tasks continue after a restart](/docs/concepts/blueprints-and-gates#server-restarts): servers in `all` and `worker` mode continue them, and after a crash they first wait `leaseTtlSec`.
+These settings also decide how [runs](/docs/concepts/cloud-agent-runs#server-restarts) and [Blueprint tasks](/docs/concepts/blueprints-and-gates#server-restarts) continue after a restart: servers in `all` and `worker` mode continue them, and after a crash they first wait `leaseTtlSec`.
 
 `concurrency` is [one limit for queued runs and Blueprint stages](/docs/concepts/cloud-agent-runs#one-limit-per-server). On a server with 2 CPUs, use `1` or `2`. A Blueprint's stages run on the server that started the task, so the limit counts in `api` mode too.
 

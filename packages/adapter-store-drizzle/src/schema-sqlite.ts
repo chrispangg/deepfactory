@@ -59,6 +59,7 @@ export const runs = sqliteTable(
     leaseOwner: text("lease_owner"),
     leaseExpiresAt: text("lease_expires_at"),
     cancelRequestedAt: text("cancel_requested_at"),
+    restartedMessageId: text("restarted_message_id"),
     errorCode: text("error_code"),
     errorMessage: text("error_message"),
     createdAt: text("created_at").notNull(),

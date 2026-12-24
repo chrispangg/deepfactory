@@ -42,7 +42,7 @@ A task carries on after its server stops, whether it crashed or you redeployed i
 
 When a task fails this way, the work from its finished stages is kept.
 
-The new attempt can't undo what the first one did outside its files, such as a deployment or a branch the agent pushed itself. Child runs that the first attempt started aren't picked up again.
+The new attempt can't undo what the first one did outside its files, such as a deployment or a branch the agent pushed itself. Child runs that the first attempt started are stopped if they hadn't finished, and so are theirs.
 
 After a restart, all unfinished tasks continue, and their stages wait for a place like any others.
 

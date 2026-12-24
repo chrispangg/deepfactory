@@ -103,6 +103,7 @@ function mapRunRow(row: Record<string, unknown>): RunRecord {
     ...(row.lease_owner ? { leaseOwner: String(row.lease_owner) } : {}),
     ...(row.lease_expires_at ? { leaseExpiresAt: asIso(row.lease_expires_at) } : {}),
     ...(row.cancel_requested_at ? { cancelRequestedAt: asIso(row.cancel_requested_at) } : {}),
+    ...(row.restarted_message_id ? { restartedMessageId: String(row.restarted_message_id) } : {}),
     ...(row.error_code ? { errorCode: String(row.error_code) } : {}),
     ...(row.error_message ? { errorMessage: String(row.error_message) } : {}),
     ...(row.created_at ? { createdAt: asIso(row.created_at) } : {}),
@@ -146,6 +147,20 @@ function mapGateRow(row: Record<string, unknown>): GateRecord {
     ...(row.answered_at != null ? { answeredAt: asIso(row.answered_at) } : {}),
   };
 }
+
+/** Whether no unfinished Blueprint task takes care of the run. */
+const RUN_IS_FREE = `(task_id IS NULL OR EXISTS (
+  SELECT 1 FROM tasks
+  WHERE tasks.id = runs.task_id AND tasks.status IN ('completed', 'failed', 'cancelled')
+))`;
+
+/** `halfLease` is the parameter that holds the time half a lease from now. */
+const parentMayBeCutOff = (halfLease: string) => `EXISTS (
+  SELECT 1 FROM runs AS parent
+  WHERE parent.id = runs.parent_run_id
+    AND parent.status IN ('running', 'cancelling')
+    AND parent.lease_expires_at <= ${halfLease}::timestamptz
+)`;
 
 /**
  * Multi-replica PostgreSQL StateStore supporting self-hosted Postgres & Azure PostgreSQL Flexible Server.
@@ -524,20 +539,24 @@ export class PgStateStore implements StateStore {
        SET status = 'running', lease_owner = $1, lease_expires_at = $2::timestamptz, updated_at = $3::timestamptz
        WHERE id = (
          SELECT id FROM runs
-         WHERE (task_id IS NULL OR EXISTS (
-             SELECT 1 FROM tasks
-             WHERE tasks.id = runs.task_id AND tasks.status IN ('completed', 'failed', 'cancelled')
-           ))
+         WHERE ${RUN_IS_FREE}
            AND status = 'queued'
            AND cancel_requested_at IS NULL
            AND (lease_expires_at IS NULL OR lease_expires_at <= $3::timestamptz)
-           ${parentRunIds ? `AND parent_run_id IN (${parentRunIds.map((_, i) => `$${i + 4}`).join(", ")})` : ""}
+           AND NOT ${parentMayBeCutOff("$4")}
+           ${parentRunIds ? `AND parent_run_id IN (${parentRunIds.map((_, i) => `$${i + 5}`).join(", ")})` : ""}
          ORDER BY updated_at ASC
          LIMIT 1
          FOR UPDATE SKIP LOCKED
        )
        RETURNING *`,
-      [leaseOwner, expiresIso, nowIso, ...(parentRunIds ?? [])],
+      [
+        leaseOwner,
+        expiresIso,
+        nowIso,
+        new Date(now.getTime() + leaseTtlMs / 2).toISOString(),
+        ...(parentRunIds ?? []),
+      ],
     );
     return res.rows[0] ? mapRunRow(res.rows[0]) : null;
   }
@@ -562,6 +581,50 @@ export class PgStateStore implements StateStore {
        WHERE id = $2`,
       [new Date().toISOString(), id],
     );
+  }
+
+  async claimCutOffRun(leaseOwner: string, leaseTtlMs: number, runId?: string): Promise<RunRecord | null> {
+    const now = Date.now();
+    const res = await this.pg.query(
+      `UPDATE runs
+       SET lease_owner = $1, lease_expires_at = $2::timestamptz,
+           finished_at = $3::timestamptz, updated_at = $3::timestamptz
+       WHERE id = (
+         SELECT id FROM runs
+         WHERE ${RUN_IS_FREE}
+           AND status IN ('running', 'cancelling')
+           AND (lease_expires_at <= $3::timestamptz OR (
+             lease_expires_at IS NULL AND updated_at <= $4::timestamptz
+             ${runId ? "" : "AND status = 'cancelling'"}
+           ))
+           AND (status = 'cancelling' OR NOT ${parentMayBeCutOff("$2")})
+           ${runId ? "AND id = $5" : ""}
+         ORDER BY updated_at ASC
+         LIMIT 1
+         FOR UPDATE SKIP LOCKED
+       )
+       RETURNING *`,
+      [
+        leaseOwner,
+        new Date(now + leaseTtlMs / 2).toISOString(),
+        new Date(now).toISOString(),
+        new Date(now - leaseTtlMs).toISOString(),
+        ...(runId ? [runId] : []),
+      ],
+    );
+    return res.rows[0] ? mapRunRow(res.rows[0]) : null;
+  }
+
+  async restartRun(id: string, leaseOwner: string, restartedMessageId?: string): Promise<boolean> {
+    const res = await this.pg.query(
+      `UPDATE runs
+       SET status = 'queued', lease_owner = NULL, lease_expires_at = NULL,
+           restarted_message_id = COALESCE($1, restarted_message_id), updated_at = $2::timestamptz
+       WHERE id = $3 AND lease_owner = $4 AND status = 'running' AND cancel_requested_at IS NULL
+       RETURNING id`,
+      [restartedMessageId ?? null, new Date().toISOString(), id, leaseOwner],
+    );
+    return res.rows.length > 0;
   }
 
   async renewRunLease(runId: string, leaseOwner: string, leaseTtlMs: number): Promise<boolean> {

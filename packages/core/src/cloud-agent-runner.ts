@@ -47,6 +47,7 @@ import {
   buildHookStagedFiles,
   resolveDefaultHarnessRuntimeDir,
 } from "./hooks-staging.ts";
+import { addSecondAttemptNote, planCutOffRun, SERVER_STOPPED } from "./interrupted-run.ts";
 import { RunSlots, type RunSlot } from "./run-slots.ts";
 import {
   buildMultiAgentSystemPromptHint,
@@ -287,6 +288,9 @@ function isLeaseLive(run: RunRecord): boolean {
   return run.leaseExpiresAt !== undefined && Date.parse(run.leaseExpiresAt) > Date.now();
 }
 
+/** Another server took over the run, or this one gave it up to stop. What it did after that must not count. */
+class RunReleasedError extends Error {}
+
 export class CloudAgentRunEngine {
   private readonly factory?: CompiledFactory;
   private readonly stateStore: StateStore;
@@ -306,6 +310,12 @@ export class CloudAgentRunEngine {
   private readonly activeControllers = new Map<string, ActiveExecutionControl>();
   private readonly activeRedactors = new Map<string, SecretRedactor>();
   private readonly activeWorkspaces = new Map<string, ActiveWorkspace>();
+  /** Who holds the lease of each run in progress. */
+  private readonly leaseOwners = new Map<string, string>();
+  /** Pushes that must finish before the server stops. */
+  private readonly pushes = new Set<Promise<void>>();
+  private isStopping = false;
+  private hasReleasedRuns = false;
   /** Stops a Blueprint stage from waiting for its turn. */
   private readonly stagesInLine = new Map<string, AbortController>();
   readonly slots: RunSlots;
@@ -588,10 +598,124 @@ export class CloudAgentRunEngine {
   }
 
   /**
-   * Ends a run that a stopped server left unfinished. Its agent may still be working in a leftover
-   * sandbox, so this also ends the run's token and removes that sandbox.
+   * Waits for pull requests that are being opened, and starts no more of them. The next server can't
+   * tell whether one was opened.
    */
+  async finishPushes(): Promise<void> {
+    this.isStopping = true;
+    await Promise.all(this.pushes);
+  }
+
+  /** Gives up the leases of the runs in progress, so that the next server can carry on at once. */
+  async releaseRuns(): Promise<void> {
+    this.hasReleasedRuns = true;
+    await Promise.allSettled(
+      [...this.leaseOwners].map(([runId, owner]) => this.stateStore.renewRunLease(runId, owner, 0)),
+    );
+  }
+
+  /**
+   * Takes one run that a stopped server left unfinished, and ends it or puts it back in line.
+   * Returns null if there is none, or a promise that settles once that is done.
+   */
+  async recoverNextRun(runId?: string): Promise<{ settled: Promise<void> } | null> {
+    if (this.isStopping) return null;
+    const owner = `recovery-${randomUUID().slice(0, 8)}`;
+    const run = await this.stateStore.claimCutOffRun(owner, this.leaseTtlMs, runId);
+    return run && { settled: this.settleCutOffRun(run, owner) };
+  }
+
+  private async settleCutOffRun(run: RunRecord, owner: string): Promise<void> {
+    const messages = await this.stateStore.listRunMessages(run.id);
+    const childRuns = await this.listChildRuns(run.id);
+    const plan = planCutOffRun({ run, messages, childRuns });
+    const snapshotKey = messages.filter((m) => m.snapshotKey).at(-1)?.snapshotKey;
+    if (snapshotKey && snapshotKey !== run.workspaceSnapshotKey) {
+      await this.saveTurnResult(run.id, snapshotKey);
+    }
+    await this.clearCutOffTurn(run.id, messages);
+    // That can take a while, and another server may have claimed the run since.
+    if (!(await this.stateStore.renewRunLease(run.id, owner, this.leaseTtlMs / 2))) return;
+    if (plan.action === "end") {
+      const { cancelRequestedAt } = (await this.stateStore.getRun(run.id))!;
+      await (cancelRequestedAt
+        ? this.finishInterruptedRun(run.id, "cancelled")
+        : this.finishInterruptedRun(run.id, plan.status, plan.error));
+      return;
+    }
+
+    if (plan.restarts?.status === "running") {
+      await this.stateStore.updateRunMessage(plan.restarts.id, { status: "queued" });
+      this.onMessageUpdated?.({ ...plan.restarts, status: "queued" });
+    }
+    if (!(await this.stateStore.restartRun(run.id, owner, plan.restarts?.id))) {
+      const fresh = await this.stateStore.getRun(run.id);
+      if (fresh?.leaseOwner === owner) await this.finishInterruptedRun(run.id, "cancelled");
+      return;
+    }
+    const emitMeta = { taskId: run.taskId, stageName: run.stageName };
+    if (plan.restarts) {
+      const notice = { code: SERVER_STOPPED, message: plan.reason, fatal: false };
+      await this.emit(run.id, { kind: "error", ...notice }, emitMeta);
+    }
+    await this.emit(run.id, { kind: "run_status", status: "queued", reason: plan.reason }, emitMeta);
+    this.onRunUpdated?.((await this.stateStore.getRun(run.id))!);
+    this.wakeCallback?.();
+  }
+
+  /** The engine saves a turn on its message first, so the server can stop before the run has it. */
+  async saveTurnResult(runId: string, workspaceSnapshotKey: string): Promise<void> {
+    let summary = "";
+    let harnessSessionId: string | undefined;
+    for (const { event } of await this.stateStore.listEvents({ runId })) {
+      if (event.kind === "session_init") harnessSessionId = event.sessionId;
+      if (event.kind === "assistant_text") summary = event.text;
+      if (event.kind === "run_completed" && event.summary) summary = event.summary;
+    }
+    await this.stateStore.updateRun(runId, {
+      workspaceSnapshotKey,
+      outputs: { summary },
+      ...(harnessSessionId ? { harnessSessionId } : {}),
+    });
+    const diff = await this.getRunDiff(runId);
+    if (!diff?.branchName) return;
+    const { gitOutcome } = (await this.stateStore.getRun(runId))!;
+    const { stats, branchName, baseSha, headSha } = diff;
+    await this.stateStore.updateRun(runId, {
+      gitOutcome: { ...gitOutcome, ...stats, branchName, baseSha, headSha },
+    });
+  }
+
+  /**
+   * Removes the sandbox of a cut-off turn, where its agent may still be working, and stops the child
+   * runs it started, and theirs. If the turn starts again, it starts its own, and nobody would
+   * collect the work of these.
+   */
+  private async clearCutOffTurn(runId: string, messages: RunMessageRecord[]): Promise<void> {
+    await this.releaseLeftoverSandbox(runId);
+    const turnStart = messages.find((m) => m.status === "running")?.startedAt;
+    if (turnStart) await this.stopChildRuns(runId, turnStart);
+  }
+
+  private async stopChildRuns(parentRunId: string, since = ""): Promise<void> {
+    for (const child of await this.stateStore.listRuns({ parentRunId, limit: 1000 })) {
+      if (child.createdAt! < since) continue;
+      if (child.status === "queued" || child.status === "running") await this.cancelRun(child.id);
+      await this.stopChildRuns(child.id);
+    }
+  }
+
+  /** Ends a stage's run that a stopped server left unfinished, which also ends the run's token. */
   async endInterruptedRun(
+    runId: string,
+    status: "succeeded" | "failed" | "cancelled",
+    error?: { code: string; message: string },
+  ): Promise<RunRecord> {
+    await this.clearCutOffTurn(runId, await this.stateStore.listRunMessages(runId));
+    return this.finishInterruptedRun(runId, status, error);
+  }
+
+  private async finishInterruptedRun(
     runId: string,
     status: "succeeded" | "failed" | "cancelled",
     error?: { code: string; message: string },
@@ -616,9 +740,25 @@ export class CloudAgentRunEngine {
       { kind: "run_status", status, ...(error ? { reason: error.message } : {}) },
       emitMeta,
     );
+    await this.reportToParent(run);
     this.onRunUpdated?.(run);
-    await this.releaseLeftoverSandbox(runId);
     return run;
+  }
+
+  /** Tells the parent of a child run how it ended. */
+  private async reportToParent(run: RunRecord): Promise<void> {
+    if (!run.parentRunId) return;
+    const summary = typeof run.outputs?.summary === "string" ? run.outputs.summary : "";
+    await this.stateStore.postMailboxMessage({
+      fromRunId: run.id,
+      toRunId: run.parentRunId,
+      kind: "result",
+      body:
+        run.status === "succeeded"
+          ? summary || `Child run ${run.id} completed successfully.`
+          : `Child run ${run.id} ended with status=${run.status}${run.errorMessage ? `: ${run.errorMessage}` : ""}`,
+      createdAt: run.finishedAt!,
+    });
   }
 
   /** Removes the sandboxes a stopped server left for a run. Nobody may be working on the run. */
@@ -987,8 +1127,10 @@ export class CloudAgentRunEngine {
         if (await this.stateStore.claimRun(runId, leaseOwner, this.leaseTtlMs)) return true;
       } else if (run.status !== "running" && run.status !== "cancelling") {
         return false;
-      } else if (run.leaseOwner === leaseOwner || !isLeaseLive(run)) {
+      } else if (run.leaseOwner === leaseOwner) {
         return true;
+      } else if (!isLeaseLive(run)) {
+        await (await this.recoverNextRun(runId))?.settled;
       }
       await Bun.sleep(RUN_POLL_MS);
     }
@@ -1059,14 +1201,22 @@ export class CloudAgentRunEngine {
     };
     this.activeControllers.set(runId, control);
 
-    // Another server ends this run if it takes over the run's task, for example because this
-    // server froze. What this server does after that must not count.
+    // Another server takes over this run or its task if this one doesn't respond, for example
+    // because it froze. What this server does after that must not count.
     let takenOver = false;
-    const checkTakenOver = (fresh: RunRecord | null) => {
-      if (!fresh || !["succeeded", "failed", "cancelled"].includes(fresh.status)) return;
+    this.leaseOwners.set(runId, leaseOwner);
+    const checkLease = async () => {
+      if (
+        !takenOver &&
+        !this.hasReleasedRuns &&
+        (await this.stateStore.renewRunLease(runId, leaseOwner, this.leaseTtlMs))
+      ) {
+        return;
+      }
       takenOver = true;
       runAbort.abort();
       control.turnAbort.abort();
+      throw new RunReleasedError();
     };
 
     // Background lease heartbeat + cross-replica cancel polling
@@ -1074,9 +1224,8 @@ export class CloudAgentRunEngine {
     const heartbeat = setInterval(() => {
       void (async () => {
         try {
-          await this.stateStore.renewRunLease(runId, leaseOwner, this.leaseTtlMs);
+          await checkLease();
           const fresh = await this.stateStore.getRun(runId);
-          checkTakenOver(fresh);
           if (fresh?.cancelRequestedAt && !runAbort.signal.aborted) {
             runAbort.abort();
             control.turnAbort.abort();
@@ -1096,7 +1245,9 @@ export class CloudAgentRunEngine {
     let handle: Awaited<ReturnType<SandboxProvider["allocate"]>> | null = null;
     let sessionId = initialRun.harnessSessionId;
     let latestSnapshotKey = initialRun.workspaceSnapshotKey;
-    let latestGitOutcome: RunGitOutcome | undefined = initialRun.gitOutcome;
+    let latestGitOutcome: RunGitOutcome | undefined = initialRun.repoSpec?.autoCreatePr
+      ? { filesChanged: 0, insertions: 0, deletions: 0, ...initialRun.gitOutcome, pushStarted: false }
+      : initialRun.gitOutcome;
     let cumulativeUsage: UsageMetrics | undefined = initialRun.usage;
     let lastSummary =
       typeof initialRun.outputs?.summary === "string" ? initialRun.outputs.summary : "";
@@ -1157,6 +1308,7 @@ export class CloudAgentRunEngine {
         status: "running",
         startedAt: initialRun.startedAt || startIso,
         updatedAt: startIso,
+        ...(latestGitOutcome ? { gitOutcome: latestGitOutcome } : {}),
       });
       await this.emit(runId, { kind: "run_status", status: "running" }, emitMeta);
       this.onRunUpdated?.((await this.stateStore.getRun(runId))!);
@@ -1363,21 +1515,30 @@ export class CloudAgentRunEngine {
           break;
         }
 
+        await checkLease();
         const freshRun = await this.stateStore.getRun(runId);
-        checkTakenOver(freshRun);
-        if (takenOver || freshRun?.cancelRequestedAt) {
+        if (freshRun?.cancelRequestedAt) {
           finalStatus = "cancelled";
           break;
         }
 
         const messages = await this.stateStore.listRunMessages(runId);
+        if (messages.length === 0) {
+          // The server stopped after it saved the run, and before its first message.
+          const content = String(initialRun.inputs?.prompt ?? "");
+          const createdAt = new Date().toISOString();
+          messages.push(
+            await this.stateStore.appendRunMessage({ runId, role: "user", content, status: "queued", createdAt }),
+          );
+        }
         const nextMsg = messages.find((m) => m.status === "queued");
         if (!nextMsg) break;
 
         control.turnAbort = new AbortController();
         const combinedAbort = AbortSignal.any([runAbort.signal, control.turnAbort.signal]);
 
-        const msgStartIso = new Date().toISOString();
+        // A second attempt keeps the first start, because the chat puts a message there.
+        const msgStartIso = nextMsg.startedAt ?? new Date().toISOString();
         await this.stateStore.updateRunMessage(nextMsg.id, {
           status: "running",
           startedAt: msgStartIso,
@@ -1415,7 +1576,10 @@ export class CloudAgentRunEngine {
         isFirstTurn = false;
 
         const cmdSpec = harness.buildCommand({
-          prompt: nextMsg.content,
+          prompt:
+            nextMsg.startedAt && nextMsg.id === initialRun.restartedMessageId
+              ? addSecondAttemptNote(nextMsg.content)
+              : nextMsg.content,
           model: initialRun.model,
           reasoningLevel: initialRun.reasoningLevel,
           resumeSessionId: sessionId,
@@ -1429,6 +1593,7 @@ export class CloudAgentRunEngine {
 
         let announcedSessionId: string | undefined;
         const processParsedEvent = async (event: NormalizedEvent): Promise<boolean> => {
+          if (takenOver) return false;
           if (event.kind === "session_init") {
             if (event.sessionId === announcedSessionId) return true;
             announcedSessionId = event.sessionId;
@@ -1526,6 +1691,7 @@ export class CloudAgentRunEngine {
           }
         }
         await flushHeldEvents();
+        await checkLease();
 
         // Capture workspace snapshot after every turn for seamless continuation & diff inspection
         await saveTurn(handle, turn);
@@ -1600,25 +1766,47 @@ export class CloudAgentRunEngine {
         this.activeWorkspaces.delete(runId);
         await workspace?.lastTask;
         const forgeName = initialRun.repoSpec.codeForge ?? "github";
-        latestGitOutcome = await pushBranchAndOpenPr({
-          sandbox: this.sandboxProvider,
-          handle,
-          runId,
-          title: getPullRequestTitle(initialRun),
-          summary: lastSummary,
-          repoSpec: initialRun.repoSpec,
-          repoMeta,
-          gitOutcome: latestGitOutcome,
-          codeForge: this.codeForges[forgeName],
-          secretScope,
-        });
-        // Removing the sandbox can take a while, and a restart must not lose track of the PR.
-        await this.stateStore.updateRun(runId, { gitOutcome: latestGitOutcome });
+        const gitOutcome = latestGitOutcome;
+        const push = Promise.withResolvers<void>();
+        try {
+          const pushed = await pushBranchAndOpenPr({
+            sandbox: this.sandboxProvider,
+            handle,
+            runId,
+            title: getPullRequestTitle(initialRun),
+            summary: lastSummary,
+            repoSpec: initialRun.repoSpec,
+            repoMeta,
+            gitOutcome,
+            codeForge: this.codeForges[forgeName],
+            secretScope,
+            onBeforePush: async () => {
+              await checkLease();
+              if (this.isStopping) {
+                takenOver = true;
+                throw new RunReleasedError();
+              }
+              this.pushes.add(push.promise);
+              await this.stateStore.updateRun(runId, {
+                gitOutcome: { ...gitOutcome, pushStarted: true, pushed: false },
+              });
+              // A server that takes over from here on sees that this push started.
+              await checkLease();
+            },
+          });
+          if (pushed !== gitOutcome) latestGitOutcome = { ...pushed, pushStarted: true };
+          // Removing the sandbox can take a while, and a restart must not lose track of the PR.
+          await this.stateStore.updateRun(runId, { gitOutcome: latestGitOutcome });
+        } finally {
+          push.resolve();
+          this.pushes.delete(push.promise);
+        }
       }
     } catch (err) {
+      if (!takenOver) await checkLease().catch(() => {});
       // A turn cut short by an error still leaves work in the sandbox, which is about to be released.
       let lostWork = false;
-      if (handle && activeTurn && !activeTurn.saved) {
+      if (!takenOver && handle && activeTurn && !activeTurn.saved) {
         await saveTurn(handle, activeTurn).catch(() => {
           lostWork = true;
         });
@@ -1628,7 +1816,7 @@ export class CloudAgentRunEngine {
         finalStatus = "failed";
         errorCode = "BUDGET_EXCEEDED";
         errorMessage = budgetExceededReason;
-      } else if (runAbort.signal.aborted) {
+      } else if (takenOver || runAbort.signal.aborted) {
         finalStatus = "cancelled";
       } else {
         finalStatus = "failed";
@@ -1659,6 +1847,9 @@ export class CloudAgentRunEngine {
       }
     }
 
+    if (!takenOver) await checkLease().catch(() => {});
+    // While the server stops, `releaseRuns` still needs it.
+    if (!this.isStopping) this.leaseOwners.delete(runId);
     if (takenOver) {
       this.activeRedactors.delete(runId);
       return (await this.stateStore.getRun(runId))!;
@@ -1711,21 +1902,8 @@ export class CloudAgentRunEngine {
       this.activeRedactors.delete(runId);
     }
 
-    // Notify parent run via durable mailbox when a child run finishes
-    if (initialRun.parentRunId) {
-      await this.stateStore.postMailboxMessage({
-        fromRunId: runId,
-        toRunId: initialRun.parentRunId,
-        kind: "result",
-        body:
-          finalStatus === "succeeded"
-            ? safeSummary || `Child run ${runId} completed successfully.`
-            : `Child run ${runId} ended with status=${finalStatus}${safeErrorMessage ? `: ${safeErrorMessage}` : ""}`,
-        createdAt: finishedAt,
-      });
-    }
-
     const finalRun = (await this.stateStore.getRun(runId))!;
+    await this.reportToParent(finalRun);
     this.onRunUpdated?.(finalRun);
     return finalRun;
   }
@@ -1822,6 +2000,7 @@ export class RunWorkerPool {
     try {
       while (this.running && this.lookAgain) {
         this.lookAgain = false;
+        await this.recoverRuns();
         const started = (await this.startChildRun()) || (await this.startNextRun());
         if (started) this.lookAgain = true;
       }
@@ -1829,6 +2008,16 @@ export class RunWorkerPool {
       // The next look tries again.
     } finally {
       this.polling = false;
+    }
+  }
+
+  /** Deciding what becomes of a run doesn't need a place. If its agent starts again, that does. */
+  private async recoverRuns(): Promise<void> {
+    while (true) {
+      const recovered = await this.engine.recoverNextRun();
+      if (!recovered) return;
+      // Its lease runs out if this fails, so a later look finds the run again.
+      void recovered.settled.catch(() => {});
     }
   }
 

@@ -96,6 +96,8 @@ SpecFoundry propagates cooperative `AbortSignal` cancellation down into `Sandbox
 | **Cancel** | `POST /api/v1/runs/:id/cancel` | `specfoundry agent cancel <run-id>` | Marks the run `cancelling` (or immediately `cancelled` if still `queued`), aborts the active sandbox turn, records `cancelRequestedAt`, and transitions the run to `cancelled` |
 | **Interrupt** | `POST /api/v1/runs/:id/interrupt` | REST, or **Send now** in the chat | Interrupts an actively running turn (`409` if not currently `running`) so you can immediately steer the agent with a follow-up message |
 
+If the run's server has crashed, the run stays `cancelling` until its lease runs out (60 seconds by default). A running server then removes the sandbox and ends the run as `cancelled`.
+
 ```bash
 specfoundry agent cancel <run-id> --server https://foundry.example.com
 ```

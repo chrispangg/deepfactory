@@ -239,7 +239,8 @@ export interface WorkspaceSnapshotBundle {
 ### 3.4 Cancellation, Interrupts & Lease Recovery
 
 1. **Lease Heartbeat:** While a `RunWorker` holds a run, it renews `lease_expires_at` every `leaseTtlMs / 3` (e.g. every 20s on a 60s lease) and checks `cancel_requested_at`.
-2. **Crash Recovery:** A Blueprint task whose server stopped is claimed by another (or the restarted) server once its lease has expired, or at once after a clean stop. A stage that was cut short starts again once from the files it began with; if it is cut short again, it fails with `SERVER_STOPPED_NOT_RESTARTED`. The task's pull request is opened after the last stage, outside any run; a crash after `gitOutcome.pushStarted` was saved and before `pushed` was fails the task. Standalone runs aren't recovered yet: a crash leaves them `running`.
+2. **Crash Recovery:** A Blueprint task whose server stopped is claimed by another (or the restarted) server once its lease has expired, or at once after a clean stop. A stage that was cut short starts again once from the files it began with; if it is cut short again, it fails with `SERVER_STOPPED_NOT_RESTARTED`. The task's pull request is opened after the last stage, outside any run; a crash after `gitOutcome.pushStarted` was saved and before `pushed` was fails the task.
+   Runs without an unfinished task are claimed with `claimCutOffRun`, and `planCutOffRun` decides what becomes of them. The same run is queued again (`restartRun`) rather than replaced, because its chat and links use its id. `restartedMessageId` is saved in the same statement, so each message starts again at most once.
 3. **Hard Cancel (`POST /api/v1/runs/:id/cancel`):**
    - Sets `cancel_requested_at = NOW()` and `status = 'cancelling'` in DB.
    - Publishes `{ type: "cancel", runId }` on the local event bus + Postgres `NOTIFY`.
@@ -293,6 +294,8 @@ export interface WorkspaceSnapshotBundle {
    - `getRun(id: string): Promise<RunRecord | null>`
    - `listRuns(filter?: RunListFilter): Promise<RunRecord[]>`
    - `claimNextRunnableRun(leaseOwner: string, leaseTtlMs: number, filter?: { parentRunIds?: string[] }): Promise<RunRecord | null>`
+   - `claimCutOffRun(leaseOwner: string, leaseTtlMs: number, runId?: string): Promise<RunRecord | null>`
+   - `restartRun(id: string, leaseOwner: string, restartedMessageId?: string): Promise<boolean>`
    - `renewRunLease(runId: string, leaseOwner: string, leaseTtlMs: number): Promise<boolean>`
    - `requestRunCancel(runId: string, requestedAt: string): Promise<RunRecord | null>`
    - `appendRunMessage(msg: Omit<RunMessageRecord, "id" | "seq">): Promise<RunMessageRecord>`

@@ -175,6 +175,88 @@ describe.each(DATABASES)("state store (%s)", (database) => {
     ]);
     expect(await store.claimRun("run", "me", 60_000)).toBe(true);
   });
+
+  describe("after a server stopped", () => {
+    const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
+    const lost = { status: "running", leaseOwner: "gone", leaseExpiresAt: ago(1) } as const;
+    const held = { status: "running", leaseOwner: "busy", leaseExpiresAt: ago(-60_000) } as const;
+
+    test("hands out each run it left unfinished once", async () => {
+      const store = await openStore(database);
+      await createTask(store);
+      await store.createRun(createRun("working", held));
+      await store.createRun(createRun("stage", { ...lost, taskId: "task" }));
+      await store.createRun(createRun("done", { ...lost, status: "succeeded" }));
+      await store.createRun(createRun("waiting"));
+      await store.createRun(createRun("cut-off", lost));
+      await store.createRun(createRun("stopping", { ...lost, status: "cancelling" }));
+
+      const claims = await Promise.all([1, 2, 3, 4].map((n) => store.claimCutOffRun(`server-${n}`, 60_000)));
+      const claimed = claims.flatMap((run) => (run ? [run.id] : []));
+      expect(claimed.sort()).toEqual(["cut-off", "stopping"]);
+      expect(await store.claimCutOffRun("me", 60_000, "working")).toBeNull();
+
+      // Once its task has ended, a run of one can only be a reply.
+      await store.updateTask("task", { status: "completed" });
+      expect((await store.claimCutOffRun("me", 60_000))?.id).toBe("stage");
+    });
+
+    test("ends the run's token, and hands it out again if this server stops too", async () => {
+      const store = await openStore(database);
+      await store.createRun(createRun("run", lost));
+      const before = Date.now();
+      const run = (await store.claimCutOffRun("me", 60_000))!;
+      expect(run).toMatchObject({ status: "running", leaseOwner: "me" });
+      expect(Date.parse(run.finishedAt!)).toBeGreaterThanOrEqual(before);
+      expect(Date.parse(run.leaseExpiresAt!)).toBeLessThanOrEqual(Date.now() + 30_000);
+      await store.renewRunLease("run", "me", 0);
+      expect((await store.claimCutOffRun("someone", 60_000))?.leaseOwner).toBe("someone");
+    });
+
+    test("queues the run again only for whoever holds it, and not after someone stops it", async () => {
+      const store = await openStore(database);
+      await store.createRun(createRun("run", lost));
+      await store.claimCutOffRun("me", 60_000);
+      expect(await store.restartRun("run", "gone", "msg")).toBe(false);
+      expect(await store.restartRun("run", "me", "msg")).toBe(true);
+      expect(await store.getRun("run")).toMatchObject({ status: "queued", restartedMessageId: "msg" });
+
+      expect(await store.claimRun("run", "me", 60_000)).toBe(true);
+      expect(await store.restartRun("run", "me")).toBe(true);
+      expect((await store.getRun("run"))?.restartedMessageId).toBe("msg");
+      await store.claimRun("run", "me", 60_000);
+      await store.requestRunCancel("run", now);
+      expect(await store.restartRun("run", "me", "other")).toBe(false);
+      expect(await store.getRun("run")).toMatchObject({ status: "cancelling", restartedMessageId: "msg" });
+    });
+
+    test("settles a parent before its child runs, unless someone stopped those", async () => {
+      const store = await openStore(database);
+      await store.createRun(createRun("parent", { ...held, leaseExpiresAt: ago(-20_000) }));
+      await store.createRun(createRun("child", { ...lost, parentRunId: "parent" }));
+      await store.createRun(createRun("waiting", { parentRunId: "parent" }));
+      expect(await store.claimCutOffRun("me", 60_000)).toBeNull();
+      expect(await store.claimNextRunnableRun("me", 60_000)).toBeNull();
+
+      await store.requestRunCancel("child", now);
+      expect((await store.claimCutOffRun("me", 60_000))?.id).toBe("child");
+      await store.renewRunLease("parent", "busy", 60_000);
+      expect((await store.claimNextRunnableRun("me", 60_000))?.id).toBe("waiting");
+    });
+
+    test("hands out a run without a lease only if it's stopped or asked for, after a while", async () => {
+      const store = await openStore(database);
+      const createOld = (id: string, status: RunRecord["status"], idleMs: number) =>
+        store.createRun(createRun(id, { status, updatedAt: ago(idleMs) }));
+      await createOld("old", "running", 120_000);
+      await createOld("recent", "cancelling", 1_000);
+      expect(await store.claimCutOffRun("me", 60_000)).toBeNull();
+      expect(await store.claimCutOffRun("me", 60_000, "recent")).toBeNull();
+      expect((await store.claimCutOffRun("me", 60_000, "old"))?.id).toBe("old");
+      await createOld("stopped", "cancelling", 120_000);
+      expect((await store.claimCutOffRun("me", 60_000))?.id).toBe("stopped");
+    });
+  });
 });
 
 test("SqliteStateStore opens a database from before tasks had a version", async () => {

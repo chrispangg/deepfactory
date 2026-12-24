@@ -78,6 +78,17 @@ Nothing else gets that place. Another task waits until the parent is done, so a 
 
 On a server with 2 CPUs, a limit of `1` or `2` keeps children from slowing each other down. Each waiting parent keeps its sandbox, so allow memory for those too. A parent that stops waiting carries on at once, so for a while one more agent than the limit can be working.
 
+### When a Server Restarts
+
+What happens to an unfinished child run depends on its parent:
+
+- **The parent was cut off too** — The child and its own children are stopped, because the parent's second attempt starts new ones.
+- **The parent still works on another server, or has finished** — The child [starts again once](/docs/concepts/cloud-agent-runs#server-restarts). The parent gets a `result` message when the child ends, also if it fails or is stopped.
+
+A run's second attempt can still use children that had finished, and `list_child_runs` shows them. A Blueprint stage's second attempt can't, because it's a new run.
+
+A child that was still waiting for a place can start just after a crash, before a server notices that its parent was cut off. It's stopped once that happens.
+
 ### Tool Support in Codex
 
 Codex sends these tools, and its own `spawn_agent`, in a format that some model providers reject or ignore. If a run through a provider such as OpenRouter fails with ``No endpoints found that support the native `namespace` tool type``, that provider can't be used for child runs with Codex.

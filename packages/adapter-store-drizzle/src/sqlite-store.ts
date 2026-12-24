@@ -88,6 +88,7 @@ CREATE TABLE IF NOT EXISTS runs (
   lease_owner TEXT,
   lease_expires_at TEXT,
   cancel_requested_at TEXT,
+  restarted_message_id TEXT,
   error_code TEXT,
   error_message TEXT,
   created_at TEXT NOT NULL DEFAULT '',
@@ -229,11 +230,26 @@ const EXTRA_RUN_COLUMNS: Array<[string, string]> = [
   ["lease_owner", "TEXT"],
   ["lease_expires_at", "TEXT"],
   ["cancel_requested_at", "TEXT"],
+  ["restarted_message_id", "TEXT"],
   ["error_code", "TEXT"],
   ["error_message", "TEXT"],
   ["created_at", "TEXT NOT NULL DEFAULT ''"],
   ["updated_at", "TEXT NOT NULL DEFAULT ''"],
 ];
+
+/** Whether no unfinished Blueprint task takes care of the run. */
+const RUN_IS_FREE = `(task_id IS NULL OR EXISTS (
+  SELECT 1 FROM tasks
+  WHERE tasks.id = runs.task_id AND tasks.status IN ('completed', 'failed', 'cancelled')
+))`;
+
+/** Takes the time half a lease from now. */
+const PARENT_MAY_BE_CUT_OFF = `EXISTS (
+  SELECT 1 FROM runs AS parent
+  WHERE parent.id = runs.parent_run_id
+    AND parent.status IN ('running', 'cancelling')
+    AND parent.lease_expires_at <= ?
+)`;
 
 function toTaskValues(
   patch: Partial<Pick<TaskRecord, "status" | "scopeStack" | "errorMessage" | "updatedAt">>,
@@ -293,6 +309,7 @@ function mapRunRow(row: typeof schema.runs.$inferSelect): RunRecord {
     ...(row.leaseOwner ? { leaseOwner: row.leaseOwner } : {}),
     ...(row.leaseExpiresAt ? { leaseExpiresAt: row.leaseExpiresAt } : {}),
     ...(row.cancelRequestedAt ? { cancelRequestedAt: row.cancelRequestedAt } : {}),
+    ...(row.restartedMessageId ? { restartedMessageId: row.restartedMessageId } : {}),
     ...(row.errorCode ? { errorCode: row.errorCode } : {}),
     ...(row.errorMessage ? { errorMessage: row.errorMessage } : {}),
     ...(row.createdAt ? { createdAt: row.createdAt } : {}),
@@ -666,23 +683,22 @@ export class SqliteStateStore implements StateStore {
   ): Promise<RunRecord | null> {
     const nowIso = new Date().toISOString();
     const expiresIso = new Date(Date.now() + leaseTtlMs).toISOString();
+    const halfLeaseIso = new Date(Date.now() + leaseTtlMs / 2).toISOString();
 
     const claimTx = this.sqlite.transaction((): RunRecord | null => {
       const candidate = this.sqlite
         .query<{ id: string }, string[]>(
           `SELECT id FROM runs
-           WHERE (task_id IS NULL OR EXISTS (
-               SELECT 1 FROM tasks
-               WHERE tasks.id = runs.task_id AND tasks.status IN ('completed', 'failed', 'cancelled')
-             ))
+           WHERE ${RUN_IS_FREE}
              AND status = 'queued'
              AND cancel_requested_at IS NULL
              AND (lease_expires_at IS NULL OR lease_expires_at <= ?)
+             AND NOT ${PARENT_MAY_BE_CUT_OFF}
              ${parentRunIds ? `AND parent_run_id IN (${parentRunIds.map(() => "?").join(", ")})` : ""}
            ORDER BY updated_at ASC
            LIMIT 1`,
         )
-        .get(nowIso, ...(parentRunIds ?? []));
+        .get(nowIso, halfLeaseIso, ...(parentRunIds ?? []));
 
       if (!candidate) return null;
 
@@ -727,6 +743,55 @@ export class SqliteStateStore implements StateStore {
       })
       .where(eq(schema.runs.id, id))
       .run();
+  }
+
+  async claimCutOffRun(leaseOwner: string, leaseTtlMs: number, runId?: string): Promise<RunRecord | null> {
+    const now = Date.now();
+    const nowIso = new Date(now).toISOString();
+    const halfLeaseIso = new Date(now + leaseTtlMs / 2).toISOString();
+    const idleSinceIso = new Date(now - leaseTtlMs).toISOString();
+    // One statement, so no other server can claim the run in between.
+    const claimed = this.sqlite
+      .query<{ id: string }, string[]>(
+        `UPDATE runs
+         SET lease_owner = ?, lease_expires_at = ?, finished_at = ?, updated_at = ?
+         WHERE id = (
+           SELECT id FROM runs
+           WHERE ${RUN_IS_FREE}
+             AND status IN ('running', 'cancelling')
+             AND (lease_expires_at <= ? OR (
+               lease_expires_at IS NULL AND updated_at <= ? ${runId ? "" : "AND status = 'cancelling'"}
+             ))
+             AND (status = 'cancelling' OR NOT ${PARENT_MAY_BE_CUT_OFF})
+             ${runId ? "AND id = ?" : ""}
+           ORDER BY updated_at ASC
+           LIMIT 1
+         )
+         RETURNING id`,
+      )
+      .get(
+        leaseOwner,
+        halfLeaseIso,
+        nowIso,
+        nowIso,
+        nowIso,
+        idleSinceIso,
+        halfLeaseIso,
+        ...(runId ? [runId] : []),
+      );
+    return claimed ? this.getRun(claimed.id) : null;
+  }
+
+  async restartRun(id: string, leaseOwner: string, restartedMessageId?: string): Promise<boolean> {
+    const res = this.sqlite
+      .query(
+        `UPDATE runs
+         SET status = 'queued', lease_owner = NULL, lease_expires_at = NULL,
+             restarted_message_id = COALESCE(?, restarted_message_id), updated_at = ?
+         WHERE id = ? AND lease_owner = ? AND status = 'running' AND cancel_requested_at IS NULL`,
+      )
+      .run(restartedMessageId ?? null, new Date().toISOString(), id, leaseOwner);
+    return res.changes > 0;
   }
 
   async renewRunLease(runId: string, leaseOwner: string, leaseTtlMs: number): Promise<boolean> {

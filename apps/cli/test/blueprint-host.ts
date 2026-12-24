@@ -15,15 +15,23 @@ import {
   LocalFsArtifactStore,
   SqliteStateStore,
 } from "@specfoundry/adapter-store-drizzle";
-import type { GateRecord, RunRecord, StateStore, TaskRecord } from "@specfoundry/protocol";
+import type {
+  GateRecord,
+  RunMailboxMessage,
+  RunMessageRecord,
+  RunRecord,
+  StateStore,
+  TaskRecord,
+} from "@specfoundry/protocol";
 import { SQL } from "bun";
 
-/** Starts, stops and kills real `specfoundry serve` processes for Blueprint tests. */
+/** Starts, stops and kills real `specfoundry serve` processes. */
 const POSTGRES_URL = process.env.SPECFOUNDRY_TEST_POSTGRES_URL;
 /** An image with `sh` and `git`. Set it to also check sandboxes on a real Docker daemon. */
 export const DOCKER_IMAGE = process.env.SPECFOUNDRY_TEST_DOCKER_IMAGE;
 export const DATABASES = POSTGRES_URL ? (["sqlite", "postgres"] as const) : (["sqlite"] as const);
 export const LEASE_SEC = 2;
+export const MCP_SECRET = "test-signing-secret";
 
 /**
  * Notes the stage it was started for, adds a line to work.txt, and prints what the test asked it to
@@ -219,6 +227,7 @@ export async function createHost(options: HostOptions) {
     TMPDIR: mkdirp(join(dir, "tmp")),
     GITLAB_BASE_URL: forge.url,
     GITLAB_TOKEN: "token",
+    SPECFOUNDRY_MCP_SECRET: MCP_SECRET,
     ANTHROPIC_API_KEY: "",
     OPENAI_API_KEY: options.model ? "key" : "",
   };
@@ -371,6 +380,40 @@ export async function createHost(options: HostOptions) {
           })) as { task: TaskRecord };
           return task.id;
         },
+        /** Starts a run outside a Blueprint. `name` takes the place of a stage's name for the agent. */
+        async startRun(name: string, { opensPr = true, parentId }: { opensPr?: boolean; parentId?: string } = {}) {
+          const { run } = (await request(parentId ? `/api/v1/runs/${parentId}/children` : "/api/v1/runs", {
+            prompt: `Blueprint Stage: ${name}`,
+            ...(parentId || sandbox !== "local"
+              ? {}
+              : {
+                  repo: {
+                    cloneUrl: remote,
+                    baseBranch: "main",
+                    codeForge: "gitlab",
+                    owner: "acme",
+                    name: "app",
+                    autoCreatePr: opensPr,
+                  },
+                }),
+          })) as { run: RunRecord };
+          return run.id;
+        },
+        getRun: (runId: string) =>
+          request(`/api/v1/runs/${runId}`) as Promise<{
+            run: RunRecord;
+            messages: RunMessageRecord[];
+            mailbox: RunMailboxMessage[];
+          }>,
+        /** The status a run gets when it calls the server with this token. */
+        async callMcp(token: string): Promise<number> {
+          const res = await fetch(`${url}/api/v1/mcp/multi-agent`, {
+            method: "POST",
+            headers: { authorization: `Bearer ${token}` },
+            body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+          });
+          return res.status;
+        },
         waitForGate: (id: string) =>
           waitFor("the approval", async () => {
             const { task, openGate } = await getTask(id);
@@ -403,9 +446,12 @@ export async function createHost(options: HostOptions) {
       };
     },
 
-    /** The lines the pull request branch holds, one for each stage whose work was kept. */
-    pushedWork(taskId: string): string[] {
-      return git(remote, "show", `specfoundry/${taskId}:work.txt`).split("\n");
+    /**
+     * The lines the pull request branch of a task or run holds, one for each stage or reply whose
+     * work was kept.
+     */
+    pushedWork(id: string): string[] {
+      return git(remote, "show", `specfoundry/${id}:work.txt`).split("\n");
     },
     /** The runs whose sandbox is still there. */
     sandboxes: () =>

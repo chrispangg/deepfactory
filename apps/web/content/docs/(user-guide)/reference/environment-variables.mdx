@@ -46,9 +46,9 @@ With Docker Compose, Dokploy or Coolify, the server only gets variables that the
 | --- | --- | --- |
 | `SPECFOUNDRY_HARNESS` | `auto` (`mock` in Compose) | Override harness for all workers (`auto`, `mock`, `claude-code`, `codex`, `opencode`, `gemini-cli`, or custom type) |
 | `SPECFOUNDRY_LLM_PROVIDER` | Auto-detected | Evaluator & scorer judge provider (`anthropic`, `openai`, `heuristic`) |
-| `SPECFOUNDRY_WORKER_MODE` | `all` | Run mode: `all` (API + worker pool), `api` (enqueue only), or `worker` (poll & execute only). Servers in `api` mode don't continue Blueprint tasks after a restart |
+| `SPECFOUNDRY_WORKER_MODE` | `all` | Run mode: `all` (API + worker pool), `api` (enqueue only), or `worker` (poll & execute only). Servers in `api` mode don't continue runs or Blueprint tasks after a restart |
 | `SPECFOUNDRY_WORKER_CONCURRENCY` | `4` | How many agents one server runs at once. Queued runs, child runs and Blueprint stages [share it](/docs/concepts/cloud-agent-runs#one-limit-per-server) |
-| `SPECFOUNDRY_WORKER_LEASE_TTL_SEC` | `60` | Run and Blueprint task lease duration in seconds. After a crash, a server waits this long before it continues a Blueprint task |
+| `SPECFOUNDRY_WORKER_LEASE_TTL_SEC` | `60` | Run and Blueprint task lease duration in seconds. After a crash, a server waits this long before it continues a run or Blueprint task |
 | `SPECFOUNDRY_WORKER_POLL_MS` | `500` | Worker pool polling interval in milliseconds |
 | `SPECFOUNDRY_BLUEPRINT_MAX_STEPS` | `100` | Stages a Blueprint task can run without an approval before it [stops](/docs/foundry-config/blueprints#stage-limit) |
 | `ANTHROPIC_API_KEY` | — | Anthropic API key for `claude-code` and Anthropic LLM evaluator/judge |

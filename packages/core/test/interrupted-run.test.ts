@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { RunMessageRecord, RunRecord } from "@specfoundry/protocol";
-import { planInterruptedRun, SERVER_STOPPED } from "../src/interrupted-run.ts";
+import { planCutOffRun, planInterruptedRun, SERVER_STOPPED } from "../src/interrupted-run.ts";
 
 const STARTED_AT = "2026-12-24T00:00:00.000Z";
 
@@ -103,6 +103,90 @@ describe("planInterruptedRun", () => {
 
   test("fails a stage whose agent had failed", () => {
     expect(plan({ messages: [createMessage("failed")] })).toMatchObject({
+      status: "failed",
+      error: { message: expect.stringContaining("agent failed") },
+    });
+  });
+});
+
+describe("planCutOffRun", () => {
+  const LATER = "2026-12-24T00:01:00.000Z";
+  const repoSpec = { cloneUrl: "https://example.com/app.git", autoCreatePr: true };
+  const noChanges = { filesChanged: 0, insertions: 0, deletions: 0 };
+  const createCutOff = (patch: Partial<RunRecord> = {}) => createRun({ taskId: undefined, ...patch });
+  const working = { ...createMessage("running"), startedAt: STARTED_AT };
+  const planFor = (
+    run: Partial<RunRecord> = {},
+    messages: RunMessageRecord[] = [working],
+    childRuns: RunRecord[] = [],
+  ) => planCutOffRun({ run: createCutOff(run), messages, childRuns });
+
+  test("ends a run that someone stopped, whatever else happened", () => {
+    const gitOutcome = { ...noChanges, pushStarted: true };
+    expect(planFor({ cancelRequestedAt: LATER, repoSpec, gitOutcome })).toEqual({
+      action: "end",
+      status: "cancelled",
+    });
+  });
+
+  test("starts each message again once", () => {
+    expect(planFor()).toMatchObject({ action: "continue", restarts: { id: "msg-1" } });
+    expect(planFor({ restartedMessageId: "msg-0" })).toMatchObject({ action: "continue" });
+    expect(planFor({ restartedMessageId: "msg-1" })).toMatchObject({
+      status: "failed",
+      error: { message: expect.stringContaining("stopped twice") },
+    });
+    expect(planFor({}, [])).toMatchObject({ action: "continue" });
+    expect(planFor({}, [createMessage("completed"), createMessage("queued")])).toMatchObject({
+      reason: expect.stringContaining("before the agent started"),
+    });
+  });
+
+  test("only pushes when the agent had finished", () => {
+    const done = [createMessage("completed")];
+    expect(planFor({}, done)).toEqual({ action: "end", status: "succeeded" });
+    const result = planFor({ repoSpec, gitOutcome: { ...noChanges, pushStarted: false } }, done);
+    expect(result).toMatchObject({ action: "continue" });
+    expect(result).not.toHaveProperty("restarts");
+    expect(planFor({ repoSpec, gitOutcome: { ...noChanges, pushStarted: true, pushed: true } }, done)).toEqual({
+      action: "end",
+      status: "succeeded",
+    });
+  });
+
+  test("never pushes again when nobody knows whether that worked", () => {
+    const inDoubt = { status: "failed", error: { message: expect.stringContaining("already be one") } };
+    const gitOutcome = { ...noChanges, pushStarted: true };
+    expect(planFor({ repoSpec, gitOutcome })).toMatchObject(inDoubt);
+    // Earlier versions didn't save when they started, and kept `pushed` from an earlier message.
+    const done = createMessage("completed");
+    expect(planFor({ repoSpec, gitOutcome: noChanges }, [done])).toMatchObject(inDoubt);
+    const pushed = { ...noChanges, pushed: true };
+    expect(planFor({ repoSpec, gitOutcome: pushed }, [done, done])).toMatchObject(inDoubt);
+    expect(planFor({ repoSpec, gitOutcome: pushed }, [done])).toMatchObject({ status: "succeeded" });
+  });
+
+  test("doesn't start again when that could open another pull request", () => {
+    const child = createCutOff({ id: "child", repoSpec, createdAt: LATER });
+    expect(planFor({}, [working], [child])).toMatchObject({
+      status: "failed",
+      error: { message: expect.stringContaining("pull request") },
+    });
+    const reply = { ...working, id: "msg-2", startedAt: "2026-12-24T00:02:00.000Z" };
+    expect(planFor({}, [createMessage("completed"), reply], [child])).toMatchObject({ action: "continue" });
+  });
+
+  test("doesn't start again when nobody would collect the result", () => {
+    expect(planFor({ triggerSource: "benchmark:suite:config" })).toMatchObject({ status: "failed" });
+    expect(planFor({ taskId: "task-1" })).toMatchObject({ status: "failed" });
+    const reply = { ...working, id: "msg-2" };
+    expect(planFor({ taskId: "task-1" }, [createMessage("completed"), reply])).toMatchObject({
+      action: "continue",
+    });
+  });
+
+  test("fails a run whose agent had failed", () => {
+    expect(planFor({}, [createMessage("failed")])).toMatchObject({
       status: "failed",
       error: { message: expect.stringContaining("agent failed") },
     });

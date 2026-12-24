@@ -36,7 +36,29 @@ When `RunWorkerPool` claims a queued run, `CloudAgentRunEngine` executes six det
 
 In multi-replica PostgreSQL deployments, `PgStateStore` uses `FOR UPDATE SKIP LOCKED` and `LISTEN/NOTIFY` so replicas never double-execute a run.
 
-Blueprint tasks have a lease of their own. If a server stops, another one, or the same one after a restart, [continues its Blueprint tasks](/docs/concepts/blueprints-and-gates#server-restarts). Runs outside a Blueprint aren't continued: one that was `running` when its server crashed stays that way, so launch it again.
+Blueprint tasks have a lease of their own.
+
+### Server Restarts
+
+If a server stops, another one, or the same one after a restart, carries on with its runs. After a normal stop that takes seconds. After a crash, it waits until the lease runs out (60 seconds by default).
+
+A Blueprint's stages follow [rules of their own](/docs/concepts/blueprints-and-gates#server-restarts). For all other runs, and for replies to a finished stage:
+
+| The server stopped | What happens next |
+| --- | --- |
+| Before the agent finished a message | The same run starts that message again once, in a new sandbox, from the files it began with. The agent is told that this is a second attempt. |
+| During the second attempt too | The run fails and says why. A reply can continue it, and gets a second attempt of its own. |
+| After the agent finished, before the push | The branch is pushed and its pull request opened. The agent doesn't work again. |
+| During the push, or while the pull request was being opened | After a normal stop, the server finishes this first. After a crash, the run fails and names the branch to check, because there may already be a pull request. |
+| After someone stopped the run | The run ends as `cancelled`. |
+| While the agent had a child run that opens its own pull request | The run fails, because a second attempt could open another one. |
+| During a benchmark | The run fails, because nobody is waiting for its result anymore. |
+
+The run's old sandbox is removed first, and its access token stops working. [Child runs that the interrupted attempt started](/docs/cloud-runs/multi-agent-orchestration#when-a-server-restarts) are stopped if they hadn't finished.
+
+This also applies to a run you started with the CLI and interrupted with `Ctrl` + `C`, if a server uses the same database. Stop it with `specfoundry agent cancel` so that it doesn't start again.
+
+A second attempt can't undo what the first one did outside its files, such as a deployment or a branch the agent pushed itself.
 
 ### One Limit per Server
 
@@ -44,7 +66,9 @@ Blueprint tasks have a lease of their own. If a server stops, another one, or th
 
 - Queued runs and replies
 - Child runs, which can also use the [place of a parent that waits for them](/docs/cloud-runs/multi-agent-orchestration#several-children-on-a-small-server)
-- Blueprint stages, also after a restart
+- Blueprint stages
+
+Work that starts again after a restart waits for a place like anything else.
 
 These start at once and don't count towards the limit:
 

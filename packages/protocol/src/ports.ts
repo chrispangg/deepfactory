@@ -283,7 +283,10 @@ export interface RunGitOutcome {
   filesChanged: number;
   insertions: number;
   deletions: number;
-  /** A Blueprint task started pushing this run's work. Alone, it doesn't say how that ended. */
+  /**
+   * False from when an agent starts, and true from just before its work is pushed. True without
+   * `pushed` means nobody knows how that ended. Earlier versions didn't set it for every run.
+   */
   pushStarted?: boolean;
   pushed?: boolean;
   prUrl?: string;
@@ -318,6 +321,8 @@ export interface RunRecord {
   leaseOwner?: string;
   leaseExpiresAt?: string;
   cancelRequestedAt?: string;
+  /** The message whose turn starts again, or did, because the server stopped during it. */
+  restartedMessageId?: string;
   errorCode?: string;
   errorMessage?: string;
   createdAt?: string;
@@ -485,8 +490,9 @@ export interface StateStore {
   listRunsForTask(taskId: string): Promise<RunRecord[]>;
   /**
    * Leases the oldest queued run that is free to start. A Blueprint task starts its own stages, so
-   * a run of one is only free once the task has ended, when it holds a reply. Pass `parentRunIds`
-   * to look only at the child runs of those runs.
+   * a run of one is only free once the task has ended, when it holds a reply. A child run isn't
+   * free while its parent may have lost its server. Pass `parentRunIds` to look only at the child
+   * runs of those runs.
    */
   claimNextRunnableRun(
     leaseOwner: string,
@@ -497,6 +503,23 @@ export interface StateStore {
   claimRun(id: string, leaseOwner: string, leaseTtlMs: number): Promise<boolean>;
   /** Queues an ended run again, without its error or the request to stop it. */
   requeueRun(id: string): Promise<void>;
+  /**
+   * Leases a run whose server stopped while it was "running" or "cancelling", unless it belongs to
+   * an unfinished Blueprint task, which takes care of its own. This ends the run's access token.
+   *
+   * The lease is only for deciding what becomes of the run, and is half as long as usual. Working
+   * runs renew theirs well before that, so a run with half a lease or less may have lost its
+   * server. Its child runs aren't handed out until that is settled, except to stop them.
+   *
+   * A run that an earlier version started without a lease is only handed out if someone stopped it
+   * or `runId` asks for it, and after a whole lease without an update.
+   */
+  claimCutOffRun(leaseOwner: string, leaseTtlMs: number, runId?: string): Promise<RunRecord | null>;
+  /**
+   * Queues a run from `claimCutOffRun` again. Returns false, and changes nothing, if someone else
+   * holds its lease or asked for it to stop.
+   */
+  restartRun(id: string, leaseOwner: string, restartedMessageId?: string): Promise<boolean>;
   renewRunLease(runId: string, leaseOwner: string, leaseTtlMs: number): Promise<boolean>;
   requestRunCancel(runId: string, requestedAt: string): Promise<RunRecord | null>;
 

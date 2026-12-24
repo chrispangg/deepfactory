@@ -692,11 +692,12 @@ export class DockerSandboxProvider implements SandboxProvider {
       "--filter",
       `name=${networkPrefix(runId)}`,
     ]);
-    const controlPlane = await this.resolveControlPlaneContainer();
     for (const network of listed.stdout.split(/\s+/).filter(Boolean)) {
-      // A network can't be removed while the server is still attached to it.
-      if (controlPlane) {
-        await this.executor.run([this.docker, "network", "disconnect", "-f", network, controlPlane]);
+      // A network can't be removed while a server is attached to it, and it may not be this one.
+      const filter = `network=${network}`;
+      const attached = await this.executor.run([this.docker, "ps", "-aq", "--filter", filter]);
+      for (const container of attached.stdout.split(/\s+/).filter(Boolean)) {
+        await this.executor.run([this.docker, "network", "disconnect", "-f", network, container]);
       }
       await this.executor.run([this.docker, "network", "rm", network]);
     }
