@@ -15,3 +15,5 @@
 
 - A child starts with a copy of its parent's files, and `get_child_changes` / `apply_child_changes` bring its work back into the parent's one pull request.
 - Two children and one PR with 1 and 4 worker slots, ignored and secret files, the size limit, conflicts, failed and cancelled children, access, replies and grandchildren: `packages/core/test/child-handoff.test.ts`.
+- Merging a child's changes: deletes against edits, renames, binary files, modes, links, folders, ignored files, submodules, large files, applying twice, the chat's warning about unresolved conflicts, and a git too old to merge, on both databases: `packages/core/test/safer-merging.test.ts`. A refused merge must change nothing, and every conflict must leave both versions in the workspace.
+- `packages/core/src/workspace-merge.ts` depends on what `git merge-tree` prints. After changing it, also run that test with the git of the sandbox image, not only your own.

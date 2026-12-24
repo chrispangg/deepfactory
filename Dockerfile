@@ -47,6 +47,7 @@ RUN apt-get update \
 COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=docker-cli /usr/local/libexec/docker/cli-plugins/docker-buildx /usr/local/libexec/docker/cli-plugins/docker-buildx
 
+COPY LICENSE THIRD_PARTY_NOTICES.md ./
 COPY --from=deps /app/package.json /app/bun.lock /app/tsconfig.json ./
 COPY --from=deps /app/node_modules ./node_modules
 COPY packages ./packages
