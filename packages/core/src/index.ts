@@ -174,6 +174,9 @@ export {
   type OpenCodeAdapterOptions,
 } from "./custom-harnesses.ts";
 export { resolveEnvironmentAuth, resolveWorkerModel } from "./harness-launch.ts";
+export { MODEL_CALLED_BY_AGENT, ModelConnector, pickSecrets, type ModelAccess } from "./model-access.ts";
+export { ModelGateway, type ModelSession } from "./model-gateway.ts";
+export type { ModelCall, ModelPrice, ModelPrices } from "./model-usage.ts";
 export {
   buildHookStagedFiles,
   HookStagingError,

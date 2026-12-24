@@ -50,6 +50,9 @@ import {
   resolveDefaultHarnessRuntimeDir,
 } from "./hooks-staging.ts";
 import { addSecondAttemptNote, planCutOffRun, SERVER_STOPPED } from "./interrupted-run.ts";
+import { ModelConnector, pickSecrets, type ModelAccess } from "./model-access.ts";
+import { ModelGateway, type ModelSession } from "./model-gateway.ts";
+import type { ModelCall, ModelPrices } from "./model-usage.ts";
 import { RunSlots, type RunSlot } from "./run-slots.ts";
 import {
   buildMultiAgentSystemPromptHint,
@@ -147,6 +150,8 @@ export interface CloudAgentRunEngineOptions {
   multiAgentMcp?: MultiAgentMcpConfig;
   /** Optional default per-run token / USD cost budget guardrails. */
   budgets?: RunBudgetConfig & TaskBudget;
+  /** Prices for models that SpecFoundry doesn't know, or to use instead of the ones it does. */
+  modelPrices?: ModelPrices;
   onRunEvent?: (
     runId: string,
     event: NormalizedEvent,
@@ -316,6 +321,8 @@ export class CloudAgentRunEngine {
   private readonly onRunEvent?: CloudAgentRunEngineOptions["onRunEvent"];
   private readonly onRunUpdated?: CloudAgentRunEngineOptions["onRunUpdated"];
   private readonly onMessageUpdated?: CloudAgentRunEngineOptions["onMessageUpdated"];
+  private readonly modelGateway: ModelGateway;
+  private readonly modelConnector = new ModelConnector();
   private readonly activeControllers = new Map<string, ActiveExecutionControl>();
   private readonly activeRedactors = new Map<string, SecretRedactor>();
   private readonly activeWorkspaces = new Map<string, ActiveWorkspace>();
@@ -343,6 +350,7 @@ export class CloudAgentRunEngine {
     this.leaseTtlMs = options.leaseTtlMs ?? 60_000;
     this.slots = new RunSlots(options.concurrency);
     this.budgets = options.budgets;
+    this.modelGateway = new ModelGateway(options.modelPrices);
     this.multiAgentMcp = options.multiAgentMcp;
     this.onRunEvent = options.onRunEvent;
     this.onRunUpdated = options.onRunUpdated;
@@ -1317,10 +1325,37 @@ export class CloudAgentRunEngine {
     let errorCode: string | undefined;
     let errorMessage: string | undefined;
     let budgetExceededReason: string | undefined;
+    let isFinished = false;
+    const effectiveBudget = resolveEffectiveBudget(this.budgets, extractRunBudget(initialRun.inputs));
     let redactor = new SecretRedactor();
     let repoMeta: HydrateRepoResult | undefined;
     let workspace: ActiveWorkspace | undefined;
+    let modelSession: ModelSession | undefined;
     let activeTurn: { message: RunMessageRecord; saved: boolean } | undefined;
+
+    /** Adds what a model reply, or an agent's turn, used, and stops the run at its limit. */
+    const countUsage = async (usage: UsageMetrics) => {
+      await this.emit(runId, { kind: "usage", usage }, emitMeta);
+      cumulativeUsage = mergeUsage(cumulativeUsage, usage);
+      const budgetCheck = checkRunBudget(cumulativeUsage, effectiveBudget);
+      if (!budgetCheck.exceeded || budgetExceededReason || isFinished) return;
+      budgetExceededReason = budgetCheck.reason;
+      const message = budgetCheck.reason;
+      await this.emit(runId, { kind: "error", code: "BUDGET_EXCEEDED", message, fatal: true }, emitMeta);
+      modelSession?.setRoutes([]);
+      runAbort.abort();
+      control.turnAbort.abort();
+    };
+    const unpricedModels = new Set<string>();
+    const warnAboutPrice = async (model: string) => {
+      if (unpricedModels.has(model)) return;
+      unpricedModels.add(model);
+      const task = initialRun.taskId ? await this.stateStore.getTask(initialRun.taskId) : null;
+      const { maxTaskCostUsd } = resolveTaskLimit(this.budgets, task?.budget);
+      if (!effectiveBudget?.maxRunCostUsd && !maxTaskCostUsd) return;
+      const message = `SpecFoundry doesn't know what '${model}' costs, so limits in dollars don't count it. Add it to 'modelPrices' in runtime.yaml.`;
+      await this.emit(runId, { kind: "error", code: "MODEL_PRICE_UNKNOWN", message, fatal: false }, emitMeta);
+    };
 
     // Never fails the turn. If the session is lost, the next reply that needs it says so.
     const runSessionCommand = async (
@@ -1402,17 +1437,21 @@ export class CloudAgentRunEngine {
         mcpEnabled && mcpUrl
           ? createRunScopedToken(runId, this.multiAgentMcp!.tokenSecret)
           : undefined;
+      if (harness.findModelRoutes) {
+        modelSession = this.modelGateway.open(async ({ model, usage }) => {
+          if (takenOver) return;
+          await countUsage(usage);
+          await this.stateStore.updateRun(runId, { usage: cumulativeUsage });
+          if (usage.costUsd === undefined) await warnAboutPrice(model);
+        });
+      }
       redactor = new SecretRedactor({
         ...authEnv,
+        ...(modelSession ? { __MODEL_TOKEN__: modelSession.token } : {}),
         ...(mcpRunToken ? { __SF_MCP_TOKEN__: mcpRunToken } : {}),
       });
       this.activeRedactors.set(runId, redactor);
-      const effectiveBudget = resolveEffectiveBudget(
-        this.budgets,
-        extractRunBudget(initialRun.inputs),
-      );
       const sandboxEnv: Record<string, string> = {
-        ...resolvedSecrets,
         SPECFOUNDRY_RUN_ID: runId,
         ...(mcpUrl ? { SPECFOUNDRY_MCP_URL: mcpUrl } : {}),
       };
@@ -1433,6 +1472,8 @@ export class CloudAgentRunEngine {
         }
       }
 
+      const serverUrls = [mcpUrl, modelSession?.url].filter((url) => url !== undefined);
+
       const runner = resolveRunner(effectiveFactory, initialRun.runnerName);
       const target = await this.sandboxProvider.resolveRunner(runner);
       await this.stateStore.updateRun(runId, { sandboxTarget: target.targetRef });
@@ -1443,7 +1484,26 @@ export class CloudAgentRunEngine {
         target,
         env: sandboxEnv,
         networkPolicy: effectiveNetworkPolicy,
+        serverUrls,
       });
+
+      let modelAccess: ModelAccess = { authEnv };
+      if (modelSession) {
+        modelAccess = await this.modelConnector.connect({
+          session: modelSession,
+          sessionUrl: handle.serverUrls?.at(-1) ?? (handle.rootDir ? modelSession.url : undefined),
+          harness,
+          sandbox: this.sandboxProvider,
+          handle,
+          targetRef: target.targetRef,
+          authEnv,
+          model: initialRun.model,
+          signal: runAbort.signal,
+        });
+      }
+      // The agent's process and the repository's git hooks get these. Anything in the sandbox's own
+      // environment could be read there for as long as it runs.
+      const secretEnv = pickSecrets(resolvedSecrets, modelAccess);
 
       // Phase A: Hydrate repository if configured
       if (initialRun.repoSpec) {
@@ -1527,6 +1587,7 @@ export class CloudAgentRunEngine {
           ...(workerHooks.length > 0 ? { hooks: workerHooks } : {}),
           ...(effectiveFactory?.rootDir ? { factoryRoot: effectiveFactory.rootDir } : {}),
           ...(handle.rootDir ? { rootDir: handle.rootDir } : {}),
+          modelEndpoints: modelAccess.endpoints,
         }),
         ...(workerHooks.length > 0
           ? buildHookStagedFiles(
@@ -1612,14 +1673,15 @@ export class CloudAgentRunEngine {
         activeTurn = turn;
         this.onMessageUpdated?.(turn.message);
 
-        if (isFirstTurn && handle.warnings?.length) {
+        const warnings = [...(handle.warnings ?? []), ...(modelAccess.warning ? [modelAccess.warning] : [])];
+        if (isFirstTurn && warnings.length > 0) {
           // Every reply starts a new sandbox, so without this check a long chat would repeat them.
           const shown = new Set(
             (await this.stateStore.listEvents({ runId })).map(({ event }) =>
               event.kind === "error" ? event.message : undefined,
             ),
           );
-          for (const { code, message } of handle.warnings) {
+          for (const { code, message } of warnings) {
             if (shown.has(message)) continue;
             await this.emit(runId, { kind: "error", code, message, fatal: false }, emitMeta);
           }
@@ -1645,7 +1707,8 @@ export class CloudAgentRunEngine {
           model: initialRun.model,
           reasoningLevel: initialRun.reasoningLevel,
           resumeSessionId: sessionId,
-          authEnv,
+          authEnv: modelAccess.authEnv,
+          modelEndpoints: modelAccess.endpoints,
           containerIsolation: this.sandboxProvider.capabilities.containerIsolation === true,
           ...(handle.rootDir ? { rootDir: handle.rootDir } : {}),
         });
@@ -1660,35 +1723,16 @@ export class CloudAgentRunEngine {
             if (event.sessionId === announcedSessionId) return true;
             announcedSessionId = event.sessionId;
           }
-          await this.emit(runId, event, emitMeta);
+          // An agent whose models the server calls could say anything about its usage.
+          const { usage, ...shownEvent } = "usage" in event ? event : { ...event, usage: undefined };
+          if (event.kind !== "usage") await this.emit(runId, shownEvent as NormalizedEvent, emitMeta);
           if (event.kind === "session_init") sessionId = event.sessionId;
           if (event.kind === "assistant_text") lastSummary = redactor.redactString(event.text);
           if (event.kind === "run_completed" && event.summary) {
             lastSummary = redactor.redactString(event.summary);
           }
-          if (event.kind === "usage") {
-            cumulativeUsage = mergeUsage(cumulativeUsage, event.usage);
-            const budgetCheck = checkRunBudget(cumulativeUsage, effectiveBudget);
-            if (budgetCheck.exceeded && !budgetExceededReason) {
-              budgetExceededReason = budgetCheck.reason;
-              errorCode = "BUDGET_EXCEEDED";
-              errorMessage = budgetCheck.reason;
-              await this.emit(
-                runId,
-                {
-                  kind: "error",
-                  code: "BUDGET_EXCEEDED",
-                  message: budgetCheck.reason,
-                  fatal: true,
-                },
-                emitMeta,
-              );
-              runAbort.abort();
-              control.turnAbort.abort();
-              return false;
-            }
-          }
-          return true;
+          if (usage && !modelAccess.endpoints) await countUsage(usage);
+          return !budgetExceededReason;
         };
 
         // Until the agent gets to work, hold its events back: if the session can't be
@@ -1710,7 +1754,7 @@ export class CloudAgentRunEngine {
 
         for await (const chunk of this.sandboxProvider.execStream(handle, {
           cmd: cmdSpec.cmd,
-          env: cmdSpec.env,
+          env: { ...secretEnv, ...cmdSpec.env },
           signal: combinedAbort,
         })) {
           if (!agentStarted && chunk.stream !== "exit") {
@@ -1753,6 +1797,7 @@ export class CloudAgentRunEngine {
           }
         }
         await flushHeldEvents();
+        await modelSession?.settle();
         await checkLease();
 
         // Capture workspace snapshot after every turn for seamless continuation & diff inspection
@@ -1842,6 +1887,7 @@ export class CloudAgentRunEngine {
             gitOutcome,
             codeForge: this.codeForges[forgeName],
             secretScope,
+            hookEnv: secretEnv,
             onBeforePush: async () => {
               await checkLease();
               if (this.isStopping) {
@@ -1911,6 +1957,8 @@ export class CloudAgentRunEngine {
       if (handle) {
         await this.sandboxProvider.release(handle).catch(() => {});
       }
+      isFinished = true;
+      await modelSession?.close();
     }
 
     if (!takenOver) await checkLease().catch(() => {});

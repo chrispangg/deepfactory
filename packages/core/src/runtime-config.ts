@@ -3,6 +3,7 @@ import { parse } from "yaml";
 import type { TaskBudget } from "@specfoundry/protocol";
 import type { ControlPlaneAuthConfig, RunBudgetConfig } from "./auth-guardrails.ts";
 import type { CustomHarnessConfig } from "./custom-harnesses.ts";
+import type { ModelPrices } from "./model-usage.ts";
 import { parseTaskBudget } from "./task-limit.ts";
 
 export type RuntimeStateConfig =
@@ -88,6 +89,8 @@ export interface RuntimeProfileConfig {
   notifiers?: RuntimeNotifierConfig[];
   auth?: ControlPlaneAuthConfig;
   budgets?: RunBudgetConfig & TaskBudget;
+  /** Prices by model name, in US dollars for a million tokens, for models SpecFoundry doesn't know. */
+  modelPrices?: ModelPrices;
   server?: {
     host?: string;
     port?: number;
@@ -236,6 +239,13 @@ function normalizeInterpolatedProfile(raw: Record<string, unknown>): RuntimeProf
       else if (raw === "") delete profile.budgets[key];
     }
     parseTaskBudget(profile.budgets, "budgets");
+  }
+
+  for (const [model, price] of Object.entries(profile.modelPrices ?? {})) {
+    const { input, output, cacheRead = 0, cacheWrite = 0 } = price ?? {};
+    if (![input, output, cacheRead, cacheWrite].every((value) => typeof value === "number" && value >= 0)) {
+      throw new Error(`runtime.yaml 'modelPrices.${model}' must have 'input' and 'output' prices, as numbers from 0 up.`);
+    }
   }
   return profile;
 }

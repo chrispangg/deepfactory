@@ -2,7 +2,10 @@ import {
   type HarnessAdapter,
   type HarnessCommandRequest,
   type HarnessCommandSpec,
+  type HarnessModelRequest,
   type HarnessStageContext,
+  type ModelRoute,
+  ModelRouteError,
   type NormalizedEvent,
   resolveInSandbox,
 } from "@specfoundry/protocol";
@@ -15,6 +18,33 @@ export interface CodexAdapterOptions {
 
 function tomlString(value: string): string {
   return JSON.stringify(value);
+}
+
+/** What `config/read` returns of Codex's settings, which can come from its files or a wrapper script. */
+interface CodexConfig {
+  model_provider?: string | null;
+  openai_base_url?: string | null;
+  model_providers?: Record<string, CodexProvider> | null;
+}
+
+interface CodexProvider {
+  base_url?: string | null;
+  env_key?: string | null;
+  requires_openai_auth?: boolean | null;
+}
+
+const CONFIG_REQUEST_ID = 2;
+
+function parseConfigReply(output: string): CodexConfig | undefined {
+  for (const line of output.split("\n")) {
+    try {
+      const reply = JSON.parse(line) as { id?: number; result?: { config?: CodexConfig } };
+      if (reply.id === CONFIG_REQUEST_ID) return reply.result?.config;
+    } catch {
+      // Codex also logs plain text.
+    }
+  }
+  return undefined;
 }
 
 export class CodexHarnessAdapter implements HarnessAdapter {
@@ -33,6 +63,39 @@ export class CodexHarnessAdapter implements HarnessAdapter {
     this.sessionStatePaths = [`${this.runtimeDir}/sessions`];
     this.binary = options.binary ?? "codex";
     this.fullAuto = options.fullAuto ?? true;
+  }
+
+  async findModelRoutes({ env, run }: HarnessModelRequest): Promise<ModelRoute[]> {
+    const requests = [
+      { id: 1, method: "initialize", params: { clientInfo: { name: "server", version: "1" } } },
+      { method: "initialized" },
+      { id: CONFIG_REQUEST_ID, method: "config/read", params: { includeLayers: false } },
+    ];
+    // Codex stops when its input ends, so keep that open until it has answered.
+    const script = '{ printf "%s\\n" "$2"; sleep 30; } | "$1" app-server';
+    const input = requests.map((request) => JSON.stringify(request)).join("\n");
+    const config = parseConfigReply(
+      await run(["sh", "-c", script, "sh", this.binary, input], { until: `"id":${CONFIG_REQUEST_ID},` }),
+    );
+    if (!config) throw new ModelRouteError("Codex didn't say which model provider it uses");
+
+    const openAiKey = ["CODEX_API_KEY", "OPENAI_API_KEY"].find((name) => env[name]);
+    const id = config.model_provider || "openai";
+    if (id === "openai") {
+      if (!openAiKey) throw new ModelRouteError("Codex has no API key, so it signs in by itself");
+      const upstream = config.openai_base_url || "https://api.openai.com/v1";
+      return [{ id, api: "openai", upstream, keyName: openAiKey }];
+    }
+
+    const provider = config.model_providers?.[id];
+    const envKey = provider?.env_key || (provider?.requires_openai_auth ? openAiKey : undefined);
+    if (!provider?.base_url || !envKey) {
+      throw new ModelRouteError(`Codex signs in to '${id}' without a key from its environment`);
+    }
+    // A wrapper script may set the provider's variable from the one it gets.
+    const keyName = env[envKey] ? envKey : openAiKey;
+    if (!keyName) throw new ModelRouteError(`Codex has no key for '${id}' (${envKey})`);
+    return [{ id, api: "openai", upstream: provider.base_url, keyName }];
   }
 
   buildStagedFiles(ctx: HarnessStageContext): Record<string, string> {
@@ -104,6 +167,11 @@ export class CodexHarnessAdapter implements HarnessAdapter {
     }
     if (req.reasoningLevel) {
       cmd.push("-c", `model_reasoning_effort=${req.reasoningLevel}`);
+    }
+    for (const { id, url } of req.modelEndpoints ?? []) {
+      // Keep the provider's name: Codex won't continue a conversation that began with another one.
+      const setting = id === "openai" ? "openai_base_url" : `model_providers.${id}.base_url`;
+      cmd.push("-c", `${setting}=${tomlString(url)}`);
     }
     cmd.push(req.prompt);
 

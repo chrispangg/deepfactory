@@ -2,8 +2,11 @@ import {
   type HarnessAdapter,
   type HarnessCommandRequest,
   type HarnessCommandSpec,
+  type HarnessModelRequest,
   type HarnessSessionRequest,
   type HarnessStageContext,
+  type ModelRoute,
+  ModelRouteError,
   type NormalizedEvent,
   resolveInSandbox,
 } from "@specfoundry/protocol";
@@ -87,6 +90,15 @@ export interface OpenCodeAdapterOptions {
   binary?: string;
 }
 
+/** The providers OpenCode can use with a key, by the name in front of the model: `openai/gpt-5.5`. */
+const OPENCODE_PROVIDERS: Array<ModelRoute & { /** What OpenCode adds to `upstream` in its base URL. */ path?: string }> = [
+  { id: "anthropic", api: "anthropic", upstream: "https://api.anthropic.com", path: "/v1", keyName: "ANTHROPIC_API_KEY" },
+  { id: "openai", api: "openai", upstream: "https://api.openai.com/v1", keyName: "OPENAI_API_KEY" },
+  { id: "google", api: "gemini", upstream: "https://generativelanguage.googleapis.com", path: "/v1beta", keyName: "GEMINI_API_KEY" },
+  { id: "openrouter", api: "openai", upstream: "https://openrouter.ai/api/v1", keyName: "OPENROUTER_API_KEY" },
+  { id: "deepseek", api: "openai", upstream: "https://api.deepseek.com", keyName: "DEEPSEEK_API_KEY" },
+];
+
 export class OpenCodeHarnessAdapter implements HarnessAdapter {
   readonly type = "opencode";
   readonly sessionStatePaths: string[];
@@ -103,6 +115,20 @@ export class OpenCodeHarnessAdapter implements HarnessAdapter {
     // OpenCode's own data folder also holds its logins, so save an export of the session instead.
     this.sessionFile = `${this.runtimeDir}/session.json`;
     this.sessionStatePaths = [this.sessionFile];
+  }
+
+  async findModelRoutes({ env, model }: HarnessModelRequest): Promise<ModelRoute[]> {
+    const routes = OPENCODE_PROVIDERS.filter(({ keyName }) => env[keyName]);
+    const provider = model?.includes("/") ? model.split("/")[0]! : undefined;
+    if (provider && !routes.some(({ id }) => id === provider)) {
+      throw new ModelRouteError(
+        OPENCODE_PROVIDERS.some(({ id }) => id === provider)
+          ? `OpenCode has no API key for '${provider}'`
+          : `the server doesn't support OpenCode's provider '${provider}'`,
+      );
+    }
+    if (routes.length === 0) throw new ModelRouteError("OpenCode has no API key the server knows");
+    return routes.map(({ id, api, upstream, keyName }) => ({ id, api, upstream, keyName }));
   }
 
   buildStagedFiles(ctx: HarnessStageContext): Record<string, string> {
@@ -175,6 +201,17 @@ export class OpenCodeHarnessAdapter implements HarnessAdapter {
       ...req.authEnv,
       OPENCODE_CONFIG: `${runtimeDir}/opencode.json`,
     };
+    if (req.modelEndpoints?.length) {
+      // OpenCode reads this after every settings file, including one in the repository.
+      env.OPENCODE_CONFIG_CONTENT = JSON.stringify({
+        provider: Object.fromEntries(
+          req.modelEndpoints.map(({ id, url }) => {
+            const path = OPENCODE_PROVIDERS.find((provider) => provider.id === id)?.path ?? "";
+            return [id, { options: { baseURL: `${url}${path}` } }];
+          }),
+        ),
+      });
+    }
     if (req.reasoningLevel) {
       env.OPENCODE_REASONING_EFFORT = req.reasoningLevel;
     }
@@ -408,6 +445,17 @@ export class GeminiCliHarnessAdapter implements HarnessAdapter {
     this.yolo = options.yolo ?? true;
   }
 
+  async findModelRoutes({ env }: HarnessModelRequest): Promise<ModelRoute[]> {
+    if (/^(1|true)$/i.test(env.GOOGLE_GENAI_USE_VERTEXAI ?? "")) {
+      throw new ModelRouteError("Gemini CLI signs in to Vertex AI");
+    }
+    if (!env.GEMINI_API_KEY) {
+      throw new ModelRouteError("Gemini CLI has no GEMINI_API_KEY, so it signs in by itself");
+    }
+    const upstream = env.GOOGLE_GEMINI_BASE_URL || "https://generativelanguage.googleapis.com";
+    return [{ id: "google", api: "gemini", upstream, keyName: "GEMINI_API_KEY" }];
+  }
+
   buildStagedFiles(ctx: HarnessStageContext): Record<string, string> {
     const runtimeDir = resolveInSandbox(ctx.rootDir, this.runtimeDir);
     const files: Record<string, string> = {};
@@ -441,6 +489,8 @@ export class GeminiCliHarnessAdapter implements HarnessAdapter {
       {
         contextFileName: geminiMdPath,
         mcpServers,
+        // With another address, Gemini CLI otherwise expects a different kind of sign-in.
+        ...(ctx.modelEndpoints ? { security: { auth: { selectedType: "gemini-api-key" } } } : {}),
       },
       null,
       2,
@@ -484,6 +534,8 @@ export class GeminiCliHarnessAdapter implements HarnessAdapter {
         : { GEMINI_CLI_SYSTEM_SETTINGS_PATH: `${runtimeDir}/.gemini/settings.json` }),
       GEMINI_SYSTEM_MD: `${runtimeDir}/GEMINI.md`,
     };
+    const [endpoint] = req.modelEndpoints ?? [];
+    if (endpoint) env.GOOGLE_GEMINI_BASE_URL = endpoint.url;
     if (this.yolo && req.containerIsolation) {
       // Gemini CLI won't run headless in a folder nobody has marked as trusted.
       env.GEMINI_CLI_TRUST_WORKSPACE = "true";
@@ -696,6 +748,10 @@ export class CustomCliHarnessAdapter implements HarnessAdapter {
     this.staticEnv = { ...(config.env ?? {}) };
     this.outputFormat = config.outputFormat === "plain" ? "plain" : "ndjson";
     this.sessionStatePaths = [...(config.sessionStatePaths ?? [])];
+  }
+
+  async findModelRoutes(): Promise<ModelRoute[]> {
+    throw new ModelRouteError("SpecFoundry can't send a custom agent's model requests through the server");
   }
 
   buildStagedFiles(ctx: HarnessStageContext): Record<string, string> {

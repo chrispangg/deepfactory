@@ -765,6 +765,8 @@ export async function pushBranchAndOpenPr(params: {
   gitOutcome: RunGitOutcome;
   codeForge?: CodeForgeAdapter;
   secretScope: SecretScope;
+  /** Environment for the repository's own git hooks. */
+  hookEnv?: Record<string, string>;
   /** Called once there is something to push, before anything leaves the sandbox. */
   onBeforePush?: () => Promise<void>;
 }): Promise<RunGitOutcome> {
@@ -814,7 +816,7 @@ export async function pushBranchAndOpenPr(params: {
         "-m",
         title || `SpecFoundry cloud agent run ${runId}`,
       ],
-      { cwd: handle.workspaceDir },
+      { cwd: handle.workspaceDir, env: params.hookEnv },
     );
     if (commitRes.exitCode === 0) {
       const shaRes = await execInSandbox(sandbox, handle, ["git", "rev-parse", "HEAD"], {
@@ -844,7 +846,7 @@ export async function pushBranchAndOpenPr(params: {
     sandbox,
     handle,
     ["git", ...authArgs, "push", "-u", "origin", `HEAD:refs/heads/${repoMeta.workingBranch}`],
-    { cwd: handle.workspaceDir },
+    { cwd: handle.workspaceDir, env: params.hookEnv },
   );
 
   if (pushRes.exitCode !== 0) {
