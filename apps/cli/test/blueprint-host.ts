@@ -25,6 +25,7 @@ import type {
   TaskRecord,
 } from "@specfoundry/protocol";
 import { SQL } from "bun";
+import { serveGit } from "../../../test/git-http.ts";
 
 /** Starts, stops and kills real `specfoundry serve` processes. */
 const POSTGRES_URL = process.env.SPECFOUNDRY_TEST_POSTGRES_URL;
@@ -91,8 +92,14 @@ interface MergeRequest {
 /** Editors in cloud environments send `HEAD` to each new port, and an error here fails the running test. */
 const portProbeReply = () => new Response();
 
-/** A GitLab API that counts the merge requests it opens and updates. */
-function startForge() {
+const FORGE_TOKEN = "token";
+const GIT_AUTH = `Basic ${Buffer.from(`oauth2:${FORGE_TOKEN}`).toString("base64")}`;
+
+/**
+ * A GitLab server with the bare repositories in `root`. Git needs the token. It counts the pushes,
+ * and the merge requests that are opened and updated.
+ */
+function startForge(root: string) {
   const toReply = (iid: number) => ({ iid, web_url: `http://forge.test/mr/${iid}` });
   const forge = {
     url: "",
@@ -104,11 +111,20 @@ function startForge() {
     /** Requests that open a merge request wait for this. */
     hold: undefined as Promise<void> | undefined,
     requests: 0,
+    pushes: 0,
   };
   const server = Bun.serve({
     port: 0,
     async fetch(req) {
       if (req.method === "HEAD") return portProbeReply();
+      const { pathname } = new URL(req.url);
+      if (pathname.includes(".git/")) {
+        if (req.headers.get("authorization") !== GIT_AUTH) {
+          return new Response("Sign in", { status: 401, headers: { "www-authenticate": "Basic" } });
+        }
+        if (pathname.endsWith("/git-receive-pack")) forge.pushes += 1;
+        return serveGit(root, req);
+      }
       if (req.method === "GET") {
         return Response.json(forge.existing === undefined ? [] : [toReply(forge.existing)]);
       }
@@ -183,7 +199,7 @@ export async function createHost(options: HostOptions) {
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
   const control = join(dir, "control");
   const factory = join(dir, "factory");
-  const remote = join(dir, "remote.git");
+  const remote = join(dir, "acme", "app.git");
   mkdirSync(control);
   writeFileSync(join(control, "started"), "");
   const agent = join(dir, "agent.sh");
@@ -212,7 +228,8 @@ export async function createHost(options: HostOptions) {
   git(checkout, "commit", "--quiet", "-m", "Initial commit");
   git(checkout, "push", "--quiet", remote, "main");
 
-  const forge = startForge();
+  const forge = startForge(dir);
+  const cloneUrl = `${forge.url}/acme/app.git`;
   const databaseUrl = database === "postgres" ? await createPostgresDatabase() : undefined;
   const dbPath = join(dir, "state.db");
   const runtime = join(dir, "runtime.yaml");
@@ -246,7 +263,7 @@ export async function createHost(options: HostOptions) {
     CRASH_AT: "",
     TMPDIR: mkdirp(join(dir, "tmp")),
     GITLAB_BASE_URL: forge.url,
-    GITLAB_TOKEN: "token",
+    GITLAB_TOKEN: FORGE_TOKEN,
     SPECFOUNDRY_MCP_SECRET: MCP_SECRET,
     ANTHROPIC_API_KEY: "",
     OPENAI_API_KEY: options.model ? "key" : "",
@@ -397,7 +414,7 @@ export async function createHost(options: HostOptions) {
           hasRepo = sandbox === "local",
         }: StartOptions = {}): Promise<string> {
           const repo = {
-            cloneUrl: remote,
+            cloneUrl,
             baseBranch: "main",
             codeForge: "gitlab",
             owner: "acme",
@@ -408,7 +425,7 @@ export async function createHost(options: HostOptions) {
             prompt,
             ...(startStage ? { startStage } : {}),
             ...(budget ? { budget } : {}),
-            // A container can't reach the repository, which is a folder on this machine.
+            // A container can't reach the forge, which only listens on this machine.
             ...(hasRepo ? { repo } : {}),
           })) as { task: TaskRecord };
           return task.id;
@@ -436,7 +453,7 @@ export async function createHost(options: HostOptions) {
               ? {}
               : {
                   repo: {
-                    cloneUrl: remote,
+                    cloneUrl,
                     baseBranch: "main",
                     codeForge: "gitlab",
                     owner: "acme",

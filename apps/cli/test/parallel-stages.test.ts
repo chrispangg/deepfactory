@@ -90,7 +90,7 @@ async function expectPushed(host: Host, server: Server, taskId: string, files: R
   for (const [file, lines] of Object.entries(files)) {
     expect([file, host.pushedWork(taskId, file)]).toEqual([file, lines]);
   }
-  expect(host.forge.opened).toHaveLength(1);
+  expect([host.forge.pushes, host.forge.opened.length]).toEqual([1, 1]);
   expect(host.sandboxes()).toEqual([]);
 }
 
