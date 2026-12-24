@@ -1,8 +1,9 @@
 import { readFileSync } from "node:fs";
 import { parse } from "yaml";
-import type { TaskBudget } from "@specfoundry/protocol";
+import type { SandboxLimits, TaskBudget } from "@specfoundry/protocol";
 import type { ControlPlaneAuthConfig, RunBudgetConfig } from "./auth-guardrails.ts";
 import type { CustomHarnessConfig } from "./custom-harnesses.ts";
+import { parseRunLimits } from "./run-limits.ts";
 import { parseTaskBudget } from "./task-limit.ts";
 
 export type RuntimeStateConfig =
@@ -90,6 +91,8 @@ export interface RuntimeProfileConfig {
   notifiers?: RuntimeNotifierConfig[];
   auth?: ControlPlaneAuthConfig;
   budgets?: RunBudgetConfig & TaskBudget;
+  /** What one run may use (default 2 vCPUs, 4 GB of memory, 10 GB of disk and 2 hours). */
+  limits?: Partial<SandboxLimits>;
   server?: {
     host?: string;
     port?: number;
@@ -245,6 +248,8 @@ function normalizeInterpolatedProfile(raw: Record<string, unknown>): RuntimeProf
     }
     parseTaskBudget(profile.budgets, "budgets");
   }
+  profile.limits = parseRunLimits(profile.limits);
+
   return profile;
 }
 

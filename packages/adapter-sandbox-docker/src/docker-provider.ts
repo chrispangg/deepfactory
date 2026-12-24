@@ -12,6 +12,7 @@ import type {
 } from "@specfoundry/protocol";
 import { DEFAULT_SANDBOX_IMAGE } from "@specfoundry/protocol";
 import type { ResolvedRunner } from "@specfoundry/spec";
+import { DiskWatch } from "./disk-watch.ts";
 import { EgressProxy } from "./egress-proxy.ts";
 import {
   createSandboxNetwork,
@@ -22,9 +23,18 @@ import {
   type SandboxNetwork,
   type ServerRoute,
 } from "./sandbox-network.ts";
-import { type DockerHost, fitToHost, type InstanceShape, parseDockerHost } from "./host-limits.ts";
+import {
+  DOCKER_HOST_FORMAT,
+  type DockerHost,
+  fitToHost,
+  GIB,
+  type InstanceShape,
+  parseDockerHost,
+} from "./host-limits.ts";
 
 const EXEC_ID_ENV = "SPECFOUNDRY_EXEC_ID";
+/** How long a container outlives its run's time limit, if its server isn't there to remove it. */
+const LEFTOVER_SEC = 15 * 60;
 
 /**
  * Stops every process that inherited the exec ID in `$1`, and waits until they're gone. Gives them
@@ -168,8 +178,10 @@ export interface DockerSandboxOptions {
    * `false`, sandboxes can reach the Docker host and everything it can.
    */
   useInternalNetwork?: boolean;
-  /** Hosts on a private network that sandboxes may reach without naming them in `allowedHosts`. */
+  /** Hosts on a private network that sandboxes may reach, if their `networkPolicy` allows them. */
   privateHosts?: string[];
+  /** How often to measure what a sandbox has on disk, at most (default 3 seconds). */
+  diskCheckMs?: number;
 }
 
 interface ActiveDockerSandbox {
@@ -177,6 +189,8 @@ interface ActiveDockerSandbox {
   network?: SandboxNetwork;
   proxy?: EgressProxy;
   user?: SandboxUser;
+  disk?: DiskWatch;
+  isServerFactory?: boolean;
 }
 
 /** The user an image asks for its agents to run as, through a `specfoundry.user` label. */
@@ -243,6 +257,9 @@ export class DockerSandboxProvider implements SandboxProvider {
   private readonly controlPlaneContainerOption?: string;
   private readonly useInternalNetwork: boolean;
   private readonly privateHosts: string[];
+  private readonly diskCheckMs: number;
+  /** Set once Docker has refused to hold a container to a size. */
+  private cantCapDisk = false;
   private readonly cli: { docker: string; executor: ProcessExecutor };
   private resolvedControlPlaneContainer?: string | null;
   private serverRoute?: Promise<ServerRoute>;
@@ -258,6 +275,7 @@ export class DockerSandboxProvider implements SandboxProvider {
     this.controlPlaneContainerOption = options.controlPlaneContainer;
     this.useInternalNetwork = options.useInternalNetwork ?? true;
     this.privateHosts = options.privateHosts ?? [];
+    this.diskCheckMs = options.diskCheckMs ?? 3_000;
     this.cli = { docker: this.docker, executor: this.executor };
   }
 
@@ -377,7 +395,7 @@ export class DockerSandboxProvider implements SandboxProvider {
       this.docker,
       "info",
       "--format",
-      "{{.NCPU}} {{.MemTotal}}",
+      DOCKER_HOST_FORMAT,
     ]);
     return info.exitCode === 0 ? parseDockerHost(info.stdout) : undefined;
   }
@@ -400,13 +418,17 @@ export class DockerSandboxProvider implements SandboxProvider {
       ...labels,
     ];
 
+    const { limits, isServerFactory } = req;
     const shape = req.target.metadata?.instanceShape as InstanceShape | undefined;
-    const limits = shape
-      ? fitToHost(req.target.runnerName, shape, await this.readDockerHost())
-      : undefined;
-    if (limits) args.push(...limits.args);
+    const host = shape || limits ? await this.readDockerHost() : undefined;
+    const { runnerName } = req.target;
+    const size = fitToHost({ runnerName, shape, limits, isServerFactory }, host);
+    args.push(...size.args);
+    // An agent can write to the container's log, which doesn't count towards its size.
+    args.push("--log-driver", "none");
+    if (limits) args.push("--ulimit", `fsize=${Math.floor(limits.diskGb * GIB)}`);
 
-    const state: ActiveDockerSandbox = {};
+    const state: ActiveDockerSandbox = { isServerFactory };
     const containerEnv: Record<string, string> = { ...req.env };
     let proxyUrl: string | undefined;
     try {
@@ -418,6 +440,7 @@ export class DockerSandboxProvider implements SandboxProvider {
           listenHost: this.proxyListenHost ?? route?.listenHost ?? "0.0.0.0",
           serverUrls: req.serverUrls,
           privateHosts: this.privateHosts,
+          trustsAllowedHosts: isServerFactory,
         });
         await proxy.start();
         state.proxy = proxy;
@@ -436,10 +459,9 @@ export class DockerSandboxProvider implements SandboxProvider {
           containerEnv.no_proxy = SANDBOX_NO_PROXY;
         }
         if (usesProxy) {
-          containerEnv.HTTP_PROXY = proxyUrl;
-          containerEnv.HTTPS_PROXY = proxyUrl;
-          containerEnv.http_proxy = proxyUrl;
-          containerEnv.https_proxy = proxyUrl;
+          for (const name of ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"]) {
+            containerEnv[name] = proxy.getUrl(proxyUrl);
+          }
         }
       }
       if (!isIsolated && this.containerProxyHost === "host.docker.internal") {
@@ -449,14 +471,25 @@ export class DockerSandboxProvider implements SandboxProvider {
       for (const [k, v] of Object.entries(containerEnv)) {
         args.push("-e", `${k}=${v}`);
       }
-      args.push(req.target.targetRef, "sleep", "infinity");
+      const lifetime = limits ? String(Math.ceil(limits.hours * 3600) + LEFTOVER_SEC) : "infinity";
+      const command = [req.target.targetRef, "sleep", lifetime];
+      // Room to save the work, once the run has gone past its limit.
+      const diskCap =
+        limits && host?.mayCapDisk && !this.cantCapDisk
+          ? ["--storage-opt", `size=${Math.ceil(limits.diskGb + 1)}g`]
+          : [];
 
-      const res = await this.executor.run(args);
+      let res = await this.executor.run([...args, ...diskCap, ...command]);
+      if (res.exitCode !== 0 && diskCap.length > 0 && /storage-opt|quota/i.test(res.stderr)) {
+        this.cantCapDisk = true;
+        res = await this.executor.run([...args, ...command]);
+      }
       if (res.exitCode !== 0) {
         throw new Error(`Failed to start Docker sandbox container: ${res.stderr.trim()}`);
       }
       state.containerId = res.stdout.trim();
       state.user = await this.prepareSandboxUser(state.containerId);
+      if (limits) this.watchDisk(state, state.containerId, limits.diskGb, req.onDiskLimit);
     } catch (err) {
       await this.tearDown(state);
       throw err;
@@ -469,7 +502,7 @@ export class DockerSandboxProvider implements SandboxProvider {
       taskId: req.taskId,
       runId: req.runId,
       workspaceDir: this.workspaceDir,
-      ...(limits?.warning ? { warnings: [limits.warning] } : {}),
+      ...(size.warning ? { warnings: [size.warning] } : {}),
       ...(state.proxy && proxyUrl && req.serverUrls
         ? { serverUrls: state.proxy.getServerUrls(proxyUrl) }
         : {}),
@@ -491,8 +524,31 @@ export class DockerSandboxProvider implements SandboxProvider {
     return this.serverRoute;
   }
 
-  private async tearDown({ containerId, network, proxy }: ActiveDockerSandbox): Promise<void> {
-    if (containerId) await this.executor.run([this.docker, "rm", "-f", containerId]);
+  private watchDisk(
+    state: ActiveDockerSandbox,
+    containerId: string,
+    limitGb: number,
+    onLimit?: (message: string) => void,
+  ): void {
+    const rank = ({ isServerFactory, disk }: ActiveDockerSandbox) =>
+      (isServerFactory ? 0 : Number.MAX_SAFE_INTEGER) + (disk?.usedBytes ?? 0);
+    state.disk = new DiskWatch({
+      ...this.cli,
+      containerId,
+      forwarderId: state.network?.forwarderId,
+      limitGb,
+      checkMs: this.diskCheckMs,
+      // A factory from a repo goes first: its author could be hiding files from the measurement.
+      isFirstToStop: () => [...this.active.values()].every((other) => rank(state) >= rank(other)),
+      onLimit: onLimit ?? (() => {}),
+      remove: () => void this.executor.run([this.docker, "rm", "-f", "-v", containerId]),
+    });
+    state.disk.start();
+  }
+
+  private async tearDown({ containerId, network, proxy, disk }: ActiveDockerSandbox): Promise<void> {
+    disk?.stop();
+    if (containerId) await this.executor.run([this.docker, "rm", "-f", "-v", containerId]);
     if (network) await removeSandboxNetwork(this.cli, network);
     if (proxy) await proxy.stop();
   }
@@ -645,6 +701,13 @@ export class DockerSandboxProvider implements SandboxProvider {
     }
   }
 
+  async stopProcesses(handle: SandboxHandle): Promise<void> {
+    if (!this.active.has(handle.sandboxId)) return;
+    // Signals from inside could miss a process that keeps starting others.
+    const res = await this.executor.run([this.docker, "restart", "-t", "0", handle.sandboxId]);
+    if (res.exitCode !== 0) throw new Error(`Failed to stop the sandbox: ${res.stderr.trim()}`);
+  }
+
   async release(handle: SandboxHandle): Promise<void> {
     const state = this.active.get(handle.sandboxId);
     if (!state) return;
@@ -657,7 +720,9 @@ export class DockerSandboxProvider implements SandboxProvider {
     const label = `label=specfoundry.run=${runId}`;
     const found = await this.executor.run([this.docker, "ps", "-aq", "--filter", label]);
     const containerIds = found.stdout.split(/\s+/).filter(Boolean);
-    if (containerIds.length > 0) await this.executor.run([this.docker, "rm", "-f", ...containerIds]);
+    if (containerIds.length > 0) {
+      await this.executor.run([this.docker, "rm", "-f", "-v", ...containerIds]);
+    }
 
     const listed = await this.executor.run([
       this.docker,

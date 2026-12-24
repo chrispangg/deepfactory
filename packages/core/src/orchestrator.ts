@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type {
   ArtifactStore,
   CodeForgeAdapter,
+  FactorySource,
   GateNotifier,
   GateRecord,
   HarnessAdapter,
@@ -72,6 +73,8 @@ export interface StartTaskRequest {
   triggerPayload?: Record<string, unknown>;
   startStage?: string;
   gitSha?: string;
+  /** The repo the factory came from, unless it's the server's own. */
+  factorySource?: FactorySource;
   /** Optional repository context hydrated across every Blueprint stage run. */
   repo?: RunRepoSpec;
   /** What this task may use, where that differs from the server's limits. */
@@ -324,6 +327,7 @@ export class BlueprintOrchestrator {
     const task: Omit<TaskRecord, "version"> = {
       id: taskId,
       snapshotId,
+      ...(req.factorySource ? { factorySource: req.factorySource } : {}),
       triggerSource: req.triggerSource ?? "cli",
       ...(triggerPayload ? { triggerPayload } : {}),
       prompt: req.prompt,
@@ -1211,6 +1215,7 @@ export class BlueprintOrchestrator {
         ...(params.restoreCheckpointKey ? { restoreSnapshotKey: params.restoreCheckpointKey } : {}),
         ...(params.repo ? { repo: params.repo } : {}),
         factory,
+        ...(task.factorySource ? { factorySource: task.factorySource } : {}),
       },
       {
         deferWake: true,

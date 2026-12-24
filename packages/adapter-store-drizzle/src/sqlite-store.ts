@@ -32,6 +32,7 @@ import type {
   UsageMetrics,
   WebhookDeliveryRecord,
 } from "@specfoundry/protocol";
+import { getRepoKey } from "@specfoundry/protocol";
 import type { CompiledFactory } from "@specfoundry/spec";
 import * as schema from "./schema-sqlite.ts";
 
@@ -815,16 +816,16 @@ export class SqliteStateStore implements StateStore {
   async claimNextRunnableRun(
     leaseOwner: string,
     leaseTtlMs: number,
-    { parentRunIds }: { parentRunIds?: string[] } = {},
+    { parentRunIds, exceptRepos = [] }: { parentRunIds?: string[]; exceptRepos?: string[] } = {},
   ): Promise<RunRecord | null> {
     const nowIso = new Date().toISOString();
     const expiresIso = new Date(Date.now() + leaseTtlMs).toISOString();
     const halfLeaseIso = new Date(Date.now() + leaseTtlMs / 2).toISOString();
 
     const claimTx = this.sqlite.transaction((): RunRecord | null => {
-      const candidate = this.sqlite
-        .query<{ id: string }, string[]>(
-          `SELECT id FROM runs
+      const queued = this.sqlite
+        .query<{ id: string; source: string | null }, string[]>(
+          `SELECT id, factory_source_json AS source FROM runs
            WHERE ${RUN_IS_FREE}
              AND status = 'queued'
              AND cancel_requested_at IS NULL
@@ -832,10 +833,13 @@ export class SqliteStateStore implements StateStore {
              AND NOT ${PARENT_MAY_BE_CUT_OFF}
              ${parentRunIds ? `AND parent_run_id IN (${parentRunIds.map(() => "?").join(", ")})` : ""}
            ORDER BY updated_at ASC
-           LIMIT 1`,
+           ${exceptRepos.length > 0 ? "" : "LIMIT 1"}`,
         )
-        .get(nowIso, halfLeaseIso, ...(parentRunIds ?? []));
-
+        .all(nowIso, halfLeaseIso, ...(parentRunIds ?? []));
+      // Not in the query, because SQLite only lowers the case of plain letters.
+      const candidate = queued.find(
+        ({ source }) => !source || !exceptRepos.includes(getRepoKey(JSON.parse(source))),
+      );
       if (!candidate) return null;
 
       this.sqlite

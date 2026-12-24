@@ -72,6 +72,9 @@ services:
       SPECFOUNDRY_HARNESS: ${SPECFOUNDRY_HARNESS:-mock}
       # How many stages a Blueprint task may run without an approval
       SPECFOUNDRY_BLUEPRINT_MAX_STEPS: ${SPECFOUNDRY_BLUEPRINT_MAX_STEPS:-100}
+      # How long one run may work and how much disk it may fill. Empty means 2 hours and 10 GB.
+      SPECFOUNDRY_MAX_RUN_HOURS: ${SPECFOUNDRY_MAX_RUN_HOURS:-}
+      SPECFOUNDRY_MAX_RUN_DISK_GB: ${SPECFOUNDRY_MAX_RUN_DISK_GB:-}
       # Container-aware sibling Docker sandbox networking (Dokploy / host Docker Engine)
       SPECFOUNDRY_CONTROL_PLANE_CONTAINER: ${SPECFOUNDRY_CONTROL_PLANE_CONTAINER:-auto}
       SPECFOUNDRY_DOCKER_PROXY_HOST: ${SPECFOUNDRY_DOCKER_PROXY_HOST:-host.docker.internal}

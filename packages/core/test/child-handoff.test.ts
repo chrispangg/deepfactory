@@ -7,6 +7,7 @@ import { EnvSecretProvider } from "@specfoundry/adapter-secrets-env";
 import { LocalFsArtifactStore, SqliteStateStore } from "@specfoundry/adapter-store-drizzle";
 import type {
   CodeForgeAdapter,
+  FactorySource,
   HarnessAdapter,
   HarnessCommandRequest,
   HarnessCommandSpec,
@@ -184,8 +185,9 @@ function setUp(opts: { concurrency?: number } = {}) {
     settle,
     branches: () => runGit(remote, "branch", "--format=%(refname:short)").split("\n").sort(),
     fileOn: (branch: string, path: string) => runGit(remote, "show", `${branch}:${path}`),
-    async start(work: Work, repo: { autoCreatePr?: boolean } = {}) {
+    async start(work: Work, repo: { autoCreatePr?: boolean } = {}, factorySource?: FactorySource) {
       const { run } = await engine.enqueueRun({
+        factorySource,
         prompt: asPrompt(work),
         worker: "foreman",
         repo: {
@@ -199,8 +201,8 @@ function setUp(opts: { concurrency?: number } = {}) {
       });
       return run.id;
     },
-    async run(work: Work, repo?: { autoCreatePr?: boolean }) {
-      return settle(await this.start(work, repo));
+    async run(work: Work, repo?: { autoCreatePr?: boolean }, factorySource?: FactorySource) {
+      return settle(await this.start(work, repo, factorySource));
     },
   };
 }
@@ -282,6 +284,32 @@ describe("a foreman and its child runs", () => {
     const started = events.find(({ event }) => event.kind === "run_status" && event.status === "running");
     expect(started!.ts >= first!.run.finishedAt!).toBe(true);
   }, 60_000);
+
+  for (const concurrency of [1, 2]) {
+    test(`of a repo's factory wait for each other in its one place of ${concurrency}, and stop at one level`, async () => {
+      const factory = setUp({ concurrency });
+      const { said } = await factory.run(
+        async () => {
+          const child = await spawn(
+            async () => {
+              fs.writeFileSync("child.ts", "done");
+              say(await spawn(() => {}));
+            },
+            { wait: true },
+          );
+          say({ id: child.id, status: child.run.status, applied: await call("apply_child_changes", { runId: child.id }) });
+        },
+        {},
+        { codeForge: "github", owner: "acme", name: "app", branch: "main", commit: "abc" },
+      );
+      expect(said[0]).toMatchObject({ status: "succeeded", applied: { applied: true } });
+      const child = await factory.settle(said[0].id);
+      expect(child.run.factorySource?.owner).toBe("acme");
+      expect(child.said).toEqual([
+        { error: "A child run can't start child runs of its own when its factory comes from a repo." },
+      ]);
+    }, 60_000);
+  }
 
   test("can hand over every kind of change", async () => {
     const { said } = await setUp().run(async () => {

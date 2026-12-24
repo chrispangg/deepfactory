@@ -404,6 +404,12 @@ describe("apps/cli", () => {
       });
       expect(hybridProfile.state.provider).toBe("postgres");
       expect(hybridProfile.sandbox.provider).toBe("azure-aca-sessions");
+
+      const readLimits = (env: Record<string, string>) =>
+        resolveEffectiveRuntimeProfile({ factoryDir: SAMPLE_FACTORY, runtimePath: runtimeYamlPath, env }).limits;
+      expect(readLimits({ SPECFOUNDRY_MAX_RUN_HOURS: "", SPECFOUNDRY_MAX_RUN_DISK_GB: "20" })).toEqual({ diskGb: 20 });
+      expect(readLimits({ SPECFOUNDRY_MAX_RUN_HOURS: "0.5" })).toEqual({ hours: 0.5 });
+      expect(() => readLimits({ SPECFOUNDRY_MAX_RUN_HOURS: "2h" })).toThrow("must be a number above 0");
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

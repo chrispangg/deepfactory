@@ -70,6 +70,8 @@ describe.skipIf(!DOCKER_IMAGE)("a real Docker sandbox", () => {
       target: await provider.resolveRunner(runner),
       env: {},
       networkPolicy,
+      // So that not even a trusted factory opens this machine.
+      isServerFactory: true,
       serverUrls: serverUrls(),
     });
     try {
