@@ -38,7 +38,7 @@ specfoundry agent run "Add idempotency key header support" \
 When a run finishes with `autoCreatePr: true`:
 
 1. Any dirty files (excluding internal `.specfoundry-*` files) are staged and committed as `SpecFoundry Agent <agent@specfoundry.local>` with the run title as the commit message. The name of a Blueprint stage is left out, here and in the PR title.
-2. If `HEAD` differs from the base branch, SpecFoundry pushes `HEAD:refs/heads/<workingBranch>` using ephemeral `-c http.extraHeader=Authorization: ...` headers — credentials are **never written into `.git/config`**.
+2. If `HEAD` differs from the base branch, SpecFoundry pushes `HEAD:refs/heads/<workingBranch>` to the address it cloned from. The token goes [only to the forge's own host](#where-the-token-goes) and is **never written into `.git/config`**.
 3. The configured `CodeForgeAdapter` checks for an existing open PR/MR for that branch:
    - If one exists, it updates the PR title and description in place (idempotent across follow-up turns).
    - Otherwise, it opens a new PR/MR targeting `baseBranch`.
@@ -85,5 +85,23 @@ SpecFoundry wires three first-party `CodeForgeAdapter`s out of the box in `apps/
 | `azure-devops` | `AZURE_DEVOPS_PAT` | `AZURE_DEVOPS_BASE_URL` (default `https://dev.azure.com`), `AZURE_DEVOPS_PROJECT` | Accepts `owner` as `<org>/<project>` (or `<org>` when `AZURE_DEVOPS_PROJECT` is set) |
 
 <Callout type="info" title="Private repository cloning">
-Even when `autoCreatePr` is `false`, `CodeForgeAdapter.resolveGitAuthHeaders` automatically authenticates `git clone` for private repositories whenever the corresponding forge token is present in `SecretProvider`.
+SpecFoundry also uses the token to clone, even when `autoCreatePr` is `false`.
 </Callout>
+
+## Where the Token Goes
+
+Each token is sent only to its own forge's address, with the same scheme, host and port:
+
+| Token | Address |
+| --- | --- |
+| `GITHUB_TOKEN` | `https://github.com`, and `https://api.github.com` for pull requests |
+| `GITLAB_TOKEN` | `GITLAB_BASE_URL` |
+| `AZURE_DEVOPS_PAT` | `AZURE_DEVOPS_BASE_URL` |
+
+A clone URL on any other host is cloned and pushed to without a token, so only public repositories work there. If the clone fails, the run's error says the token wasn't sent. Redirects, submodules and Git LFS servers on other hosts don't get it either.
+
+For a private repository, check these:
+
+- Use `https://github.com/...`, not `http://` or `www.github.com`.
+- Set `GITLAB_BASE_URL` to the address your GitLab server ends up at, usually `https://`.
+- For older Azure DevOps addresses such as `https://acme.visualstudio.com`, use `https://dev.azure.com/acme/...` instead.

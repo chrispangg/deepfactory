@@ -2,3 +2,4 @@
 
 - GitLab and Azure DevOps (`packages/core/src/code-forges-enterprise.ts`): `packages/core/test/scale-and-forges.test.ts`.
 - GitHub pull request delivery is in [cloud-agent-runs.md](cloud-agent-runs.md), and a Blueprint's single pull request in [blueprint-pull-request.md](blueprint-pull-request.md).
+- A forge's token goes only to that forge's host (`packages/core/src/git-auth.ts`): `packages/core/test/git-token-host.test.ts` clones, pushes and calls the pull request API against real HTTP servers, with redirects, submodules, the mirror cache, odd addresses, and git settings changed by the agent. If you add a git command or API call that uses a token, add it there. The tests don't cover Git LFS.

@@ -226,7 +226,7 @@ export interface WorkspaceSnapshotBundle {
 - Snapshot capture enforces a configurable byte ceiling (`maxSnapshotBytes`, default `25 MiB`), skipping build artifacts/ignored directories (`git ls-files --others --exclude-standard`) and leaving out untracked files past the limit. The next turn emits a `SNAPSHOT_FILES_MISSING` error event that lists them.
 - Restore merges the saved workspace into the working branch. On a conflict it goes back to the commit the turn started on. If the changes can't be restored, the turn fails before the agent starts and the snapshot is kept.
 - Session files have their own 100 MiB limit. If the conversation is missing or can't be resumed, the turn runs in a new session and emits a `SESSION_NOT_RESTORED` error event.
-- Secret values resolved via `SecretProvider` are **never** written into `.git/config`, snapshot bundles, or persisted events. Git authentication uses ephemeral `GIT_ASKPASS` or per-command `-c http.extraHeader=...` inside the sandbox only during `fetch`/`clone`/`push`.
+- Secret values resolved via `SecretProvider` are **never** written into `.git/config`, snapshot bundles, or persisted events. Git gets the token per command, for the forge's own host only (`packages/core/src/git-auth.ts`).
 
 ### 3.3 Repo Hydration Across Sandbox Providers
 

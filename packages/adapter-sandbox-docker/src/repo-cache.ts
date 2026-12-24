@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { buildGitAuthArgs } from "@specfoundry/protocol";
 
 export interface RepoMirrorKey {
   codeForge: string;
@@ -25,17 +26,9 @@ function isRepoMirrorKey(value: unknown): value is RepoMirrorKey {
   );
 }
 
-function buildGitAuthArgs(authHeaders?: Record<string, string>): string[] {
-  if (!authHeaders) return [];
-  const args: string[] = [];
-  for (const [k, v] of Object.entries(authHeaders)) {
-    args.push("-c", `http.extraHeader=${k}: ${v}`);
-  }
-  return args;
-}
-
-function runGit(args: string[], cwd?: string): void {
-  const proc = Bun.spawnSync(["git", ...args], {
+function runGit(args: string[], options: { cwd?: string; authArgs?: string[] } = {}): void {
+  const { cwd, authArgs = [] } = options;
+  const proc = Bun.spawnSync(["git", ...authArgs, ...args], {
     cwd,
     stdout: "pipe",
     stderr: "pipe",
@@ -84,20 +77,20 @@ export class RepoMirrorCache {
     target: string,
     authHeaders?: Record<string, string>,
   ): string {
-    const authArgs = buildGitAuthArgs(authHeaders);
+    const authArgs = buildGitAuthArgs(remoteUrl, authHeaders ?? {});
     if (existsSync(join(target, "HEAD"))) {
-      runGit([...authArgs, "fetch", "--all", "--prune"], target);
+      runGit(["fetch", "--all", "--prune"], { cwd: target, authArgs });
       return target;
     }
     mkdirSync(dirname(target), { recursive: true });
-    runGit([...authArgs, "clone", "--bare", remoteUrl, target]);
+    runGit(["clone", "--bare", "--", remoteUrl, target], { authArgs });
     return target;
   }
 
   /**
    * Ensures a bare Git mirror exists and is up to date for `cloneUrl`, returning its host path.
-   * Accepts optional ephemeral `authHeaders` (passed via `-c http.extraHeader=...`, never saved
-   * into `.git/config`) or an explicit `RepoMirrorKey`.
+   * Accepts optional ephemeral `authHeaders` (sent to `cloneUrl`'s host only, and never saved into
+   * `.git/config`) or an explicit `RepoMirrorKey`.
    */
   async ensureMirror(
     cloneUrl: string,
@@ -112,6 +105,6 @@ export class RepoMirrorCache {
   cloneIntoWorkspace(remoteUrl: string, key: RepoMirrorKey, destDir: string): void {
     const mirror = this.ensureMirrorAtPathSync(remoteUrl, this.mirrorPath(key));
     mkdirSync(dirname(destDir), { recursive: true });
-    runGit(["clone", "--reference", mirror, remoteUrl, destDir]);
+    runGit(["clone", "--reference", mirror, "--", remoteUrl, destDir]);
   }
 }
