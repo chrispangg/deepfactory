@@ -8,7 +8,9 @@ import {
   GitPullRequest,
   Info,
   Maximize2,
+  MessageSquare,
   Minimize2,
+  SquareTerminal,
   Workflow,
   X,
 } from "lucide-react";
@@ -16,6 +18,7 @@ import Link from "next/link";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { StageOutline } from "@/components/stage-outline";
 import { Button } from "@/components/ui/button";
+import { browserStorage } from "@/lib/browser-storage";
 import { chatRoute, HOME_ROUTE } from "@/lib/control-plane-routes";
 import { formatAge, type RequestState } from "@/lib/requests";
 import { getLeafSteps, type StageStep, withAnswerSent } from "@/lib/stages";
@@ -33,6 +36,7 @@ import { Composer } from "./composer";
 import { DetailsPanel } from "./details-panel";
 import { Markdown } from "./markdown";
 import { StageStrip } from "./stage-strip";
+import { TerminalList } from "./terminal-list";
 import { LiveLine, stageHeadingId, TurnList, UserBubble } from "./turn-list";
 
 const STATE_LABELS: Record<RequestState, string> = {
@@ -46,6 +50,8 @@ const STATE_LABELS: Record<RequestState, string> = {
   stopped: "Stopped",
   done: "Finished",
 };
+
+const TERMINAL_KEY = "specfoundry:chat-terminal";
 
 const APPROVE_CLASS = "bg-emerald-500 px-3 text-[13px] text-zinc-950 hover:bg-emerald-400";
 
@@ -130,6 +136,7 @@ export function ChatView({
   const [isExpanded, setIsExpanded] = useState(false);
   const [detailsRunId, setDetailsRunId] = useState(linkedRunId);
   const [isRetrying, setIsRetrying] = useState(false);
+  const [isTerminal, setIsTerminal] = useState(() => browserStorage.get(TERMINAL_KEY) === "on");
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const panelRef = useRef<HTMLElement>(null);
@@ -146,8 +153,15 @@ export function ChatView({
     scrollRef,
     chat,
     pendingAnswer,
+    isTerminal,
   );
 
+  const toggleTerminal = () => {
+    // The same place is at a different height in the other view, so both start at the latest output.
+    jumpToLatest();
+    setIsTerminal(!isTerminal);
+    browserStorage.set(TERMINAL_KEY, isTerminal ? "off" : "on");
+  };
   const togglePanel = (next: Panel) => {
     if (panel === null) openerRef.current = document.activeElement as HTMLElement | null;
     setPanel((current) => (current === next ? null : next));
@@ -388,6 +402,15 @@ export function ChatView({
           <div className="ml-auto flex shrink-0 items-center gap-1">
             <Button
               variant="ghost"
+              className="text-[13px] text-zinc-400"
+              title={isTerminal ? "Show as a chat" : "Show as terminal output"}
+              onClick={toggleTerminal}
+            >
+              {isTerminal ? <MessageSquare /> : <SquareTerminal />}
+              <span className="max-sm:sr-only">{isTerminal ? "Chat" : "Terminal"}</span>
+            </Button>
+            <Button
+              variant="ghost"
               className={cn("text-[13px]", changes.files > 0 ? "text-zinc-200" : "text-zinc-400")}
               aria-expanded={panel === "changes"}
               onClick={() => togglePanel("changes")}
@@ -452,7 +475,11 @@ export function ChatView({
                   </Link>
                 </p>
               )}
-              <TurnList turns={chat.turns} isOpen={state !== "pr" && state !== "done"} />
+              {isTerminal ? (
+                <TerminalList turns={chat.turns} />
+              ) : (
+                <TurnList turns={chat.turns} isOpen={state !== "pr" && state !== "done"} />
+              )}
 
               {pendingAnswer?.note && <UserBubble text={pendingAnswer.note} pending />}
               {liveLabel && (
