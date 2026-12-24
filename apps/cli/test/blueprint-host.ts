@@ -15,6 +15,7 @@ import {
   LocalFsArtifactStore,
   SqliteStateStore,
 } from "@specfoundry/adapter-store-drizzle";
+import { DEFAULT_SANDBOX_IMAGE } from "@specfoundry/protocol";
 import type {
   GateRecord,
   RunMailboxMessage,
@@ -28,7 +29,10 @@ import { SQL } from "bun";
 
 /** Starts, stops and kills real `specfoundry serve` processes. */
 const POSTGRES_URL = process.env.SPECFOUNDRY_TEST_POSTGRES_URL;
-/** An image with `sh` and `git`. Set it to also check sandboxes on a real Docker daemon. */
+/**
+ * An image with `sh` and `git`, and a tag. Set it to also check sandboxes on a real Docker daemon, which
+ * needs `specfoundry-agents:1` too.
+ */
 export const DOCKER_IMAGE = process.env.SPECFOUNDRY_TEST_DOCKER_IMAGE;
 export const DATABASES = POSTGRES_URL ? (["sqlite", "postgres"] as const) : (["sqlite"] as const);
 export const LEASE_SEC = 2;
@@ -53,6 +57,21 @@ while [ -e "$CONTROL/hold-$stage" ]; do sleep 0.05; done
 [ -e "$CONTROL/fail-$stage" ] && exit 1
 say=$(cat "$CONTROL/say-$stage-$visit" 2>/dev/null || echo "$stage finished")
 echo "{\\"kind\\":\\"assistant_text\\",\\"text\\":\\"$say\\"}"
+`;
+
+/**
+ * The agent for Docker sandboxes, which can't see the control folder. It adds its stage to work.txt
+ * and, at a stage called "wait", waits until the test creates /tmp/go in its container.
+ */
+const DOCKER_AGENT = `
+stage=$(printf '%s\\n' "$1" | sed -n 's/^Blueprint Stage: //p')
+echo "$stage" >> work.txt
+echo '{"kind":"session_init","sessionId":"session-1"}'
+if [ "$stage" = wait ]; then
+  touch /tmp/waiting
+  while [ ! -e /tmp/go ]; do sleep 0.1; done
+fi
+echo "{\\"kind\\":\\"assistant_text\\",\\"text\\":\\"$stage finished\\"}"
 `;
 
 export const cleanups: Array<() => unknown> = [];
@@ -122,6 +141,74 @@ function startForge() {
   cleanups.push(() => server.stop(true));
   forge.url = `http://127.0.0.1:${server.port}`;
   return forge;
+}
+
+/** Serves the Git repositories in a folder over HTTP, because a container can't read this machine's files. */
+function serveRepositories(root: string): number {
+  const server = Bun.serve({
+    port: 0,
+    async fetch(req) {
+      if (req.method === "HEAD") return portProbeReply();
+      const url = new URL(req.url);
+      const proc = Bun.spawn(["git", "http-backend"], {
+        env: {
+          ...process.env,
+          GIT_PROJECT_ROOT: root,
+          GIT_HTTP_EXPORT_ALL: "1",
+          // Git only accepts a push from someone who is signed in.
+          REMOTE_USER: "test",
+          REQUEST_METHOD: req.method,
+          PATH_INFO: url.pathname,
+          QUERY_STRING: url.search.slice(1),
+          CONTENT_TYPE: req.headers.get("content-type") ?? "",
+          HTTP_CONTENT_ENCODING: req.headers.get("content-encoding") ?? "",
+        },
+        stdin: await req.bytes(),
+        stdout: "pipe",
+      });
+      const output = Buffer.from(await new Response(proc.stdout).bytes());
+      const headersEnd = output.indexOf("\r\n\r\n");
+      const headers = new Headers(
+        output
+          .subarray(0, headersEnd)
+          .toString()
+          .split("\r\n")
+          .map((line) => line.split(": ", 2) as [string, string]),
+      );
+      const status = Number.parseInt(headers.get("status") ?? "200", 10);
+      headers.delete("status");
+      return new Response(output.subarray(headersEnd + 4), { status, headers });
+    },
+  });
+  cleanups.push(() => server.stop(true));
+  return server.port!;
+}
+
+/**
+ * Passes connections on to a port of this machine from a container, and returns its address. Sandboxes
+ * can't reach this machine, but they can reach a private address that is in `privateHosts`.
+ */
+async function startGitHost(port: number): Promise<{ address: string; url: string }> {
+  const script = `require("node:net").createServer((client) => {
+    const server = require("node:net").connect(${port}, "host.docker.internal");
+    client.on("error", () => server.destroy());
+    server.on("error", () => client.destroy());
+    client.pipe(server).pipe(client);
+  }).listen(8080)`;
+  const docker = (...args: string[]) => {
+    const proc = Bun.spawnSync(["docker", ...args]);
+    if (proc.exitCode !== 0) throw new Error(`docker ${args.join(" ")}: ${proc.stderr}`);
+    return proc.stdout.toString().trim();
+  };
+  const id = docker(
+    ...["run", "-d", "--init", "--add-host", "host.docker.internal:host-gateway"],
+    ...["--entrypoint", "node", DEFAULT_SANDBOX_IMAGE, "-e", script],
+  );
+  cleanups.push(() => docker("rm", "-f", id));
+  const address = docker("inspect", "--format", "{{.NetworkSettings.Networks.bridge.IPAddress}}", id);
+  const url = `http://${address}:8080`;
+  await waitFor("the Git host", () => fetch(url, { method: "HEAD" }).then(() => true, () => false));
+  return { address, url };
 }
 
 /** An OpenAI-compatible API that replies with whatever the test decides. */
@@ -206,6 +293,9 @@ export async function createHost(options: HostOptions) {
   git(checkout, "commit", "--quiet", "-m", "Initial commit");
   git(checkout, "push", "--quiet", remote, "main");
 
+  const gitHost = sandbox === "docker" ? await startGitHost(serveRepositories(dir)) : undefined;
+  const cloneUrl = gitHost ? `${gitHost.url}/remote.git` : remote;
+
   const forge = startForge();
   const databaseUrl = database === "postgres" ? await createPostgresDatabase() : undefined;
   const dbPath = join(dir, "state.db");
@@ -218,12 +308,12 @@ export async function createHost(options: HostOptions) {
         : { provider: "sqlite", path: dbPath },
       artifacts: { provider: "local-fs", root: join(dir, "artifacts") },
       secrets: { provider: "env" },
-      sandbox: { provider: sandbox },
+      sandbox: { provider: sandbox, ...(gitHost ? { privateHosts: [gitHost.address] } : {}) },
       harnesses: {
         custom: [
           sandbox === "local"
             ? { type: "scripted", binary: agent, argsTemplate: ["{{prompt}}", "{{systemPromptFile}}"] }
-            : { type: "scripted", binary: "sleep", argsTemplate: ["600"] },
+            : { type: "scripted", binary: "sh", argsTemplate: ["-c", DOCKER_AGENT, "sh", "{{prompt}}"] },
         ],
       },
       llm: options.model
@@ -385,7 +475,7 @@ export async function createHost(options: HostOptions) {
           budget,
         }: StartOptions = {}): Promise<string> {
           const repo = {
-            cloneUrl: remote,
+            cloneUrl,
             baseBranch: "main",
             codeForge: "gitlab",
             owner: "acme",
@@ -396,8 +486,7 @@ export async function createHost(options: HostOptions) {
             prompt,
             ...(startStage ? { startStage } : {}),
             ...(budget ? { budget } : {}),
-            // A container can't reach the repository, which is a folder on this machine.
-            ...(sandbox === "local" ? { repo } : {}),
+            repo,
           })) as { task: TaskRecord };
           return task.id;
         },
