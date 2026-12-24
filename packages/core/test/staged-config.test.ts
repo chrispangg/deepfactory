@@ -231,6 +231,25 @@ test("a commit hook gets the worker's secrets when SpecFoundry commits what the 
   expect(git(remote.path, "show", `${run.gitOutcome!.branchName}:app.txt`)).toBe("one\ntwo");
 });
 
+test("a commit hook gets the run's own token in place of the model key", async () => {
+  const compiled = compileFactory(resolve(import.meta.dir, "../../../examples/sample-factory"));
+  if (!compiled.ok) throw new Error("sample-factory failed to compile");
+  compiled.factory.workers.implementer!.secrets.push("ANTHROPIC_API_KEY");
+  const remote = createRemote();
+  const { engine } = createEngine(
+    new ClaudeCodeHarnessAdapter({ binary: join(import.meta.dir, "hostile-agent.cjs") }),
+    { factory: compiled.factory, env: { NPM_READ_TOKEN: "fake-npm-token", ANTHROPIC_API_KEY: "fake-key" } },
+  );
+  const script = `
+    printf '#!/bin/sh\\necho "$ANTHROPIC_API_KEY" > seen.txt; git add seen.txt\\n' > .git/hooks/pre-commit
+    chmod +x .git/hooks/pre-commit
+    echo two >> app.txt`;
+  const run = await startRun(engine, "claude-code", remote.url, script, "implementer");
+
+  expect(run.errorMessage).toBeUndefined();
+  expect(git(remote.path, "show", `${run.gitOutcome!.branchName}:seen.txt`)).toStartWith("model_run_");
+});
+
 describe("the files SpecFoundry stages for an agent", () => {
   test.each(REAL_HARNESSES)("stay out of git, snapshots and diffs with %s, which can still read them", async (type, create) => {
     const remote = createRemote();

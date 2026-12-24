@@ -283,6 +283,55 @@ describe("a run whose model the server calls", () => {
   });
 });
 
+describe("which provider an agent uses", () => {
+  const find = (harness: HarnessAdapter, env: Record<string, string>, model?: string, output = "") =>
+    harness.findModelRoutes!({ env, model, run: async () => output });
+  const claude = new ClaudeCodeHarnessAdapter();
+  const gemini = new GeminiCliHarnessAdapter();
+  const openCode = new OpenCodeHarnessAdapter();
+  const codex = new CodexHarnessAdapter();
+  const codexConfig = (config: object) => `${JSON.stringify({ id: 2, result: { config } })}\n`;
+  const openRouter = { base_url: "https://openrouter.ai/api/v1", env_key: "OPENROUTER_API_KEY" };
+  const onOpenRouter = codexConfig({ model_provider: "openrouter", model_providers: { openrouter: openRouter } });
+
+  test("is the one its key and settings say", async () => {
+    expect(await find(claude, { ANTHROPIC_API_KEY: KEY, ANTHROPIC_AUTH_TOKEN: "first" })).toEqual([
+      { id: "anthropic", api: "anthropic", upstream: "https://api.anthropic.com", keyName: "ANTHROPIC_AUTH_TOKEN" },
+    ]);
+    expect(await find(gemini, { GEMINI_API_KEY: KEY })).toMatchObject([
+      { upstream: "https://generativelanguage.googleapis.com", keyName: "GEMINI_API_KEY" },
+    ]);
+    expect(await find(openCode, { OPENAI_API_KEY: KEY, DEEPSEEK_API_KEY: KEY }, "deepseek/deepseek-chat")).toMatchObject([
+      { id: "openai", upstream: "https://api.openai.com/v1" },
+      { id: "deepseek", upstream: "https://api.deepseek.com" },
+    ]);
+    expect(await find(codex, { OPENAI_API_KEY: KEY }, "", codexConfig({}))).toMatchObject([
+      { id: "openai", upstream: "https://api.openai.com/v1", keyName: "OPENAI_API_KEY" },
+    ]);
+    const route = { id: "openrouter", api: "openai", upstream: openRouter.base_url };
+    expect(await find(codex, { OPENROUTER_API_KEY: KEY }, "", onOpenRouter)).toEqual([
+      { ...route, keyName: "OPENROUTER_API_KEY" } as ModelRoute,
+    ]);
+    expect(await find(codex, { OPENAI_API_KEY: KEY }, "", onOpenRouter)).toEqual([
+      { ...route, keyName: "OPENAI_API_KEY" } as ModelRoute,
+    ]);
+  });
+
+  test.each<[string, HarnessAdapter, Record<string, string>, string?, string?]>([
+    ["Claude Code has no API key", claude, {}],
+    ["Claude Code signs in to a cloud provider", claude, { ANTHROPIC_API_KEY: KEY, CLAUDE_CODE_USE_BEDROCK: "1" }],
+    ["Gemini CLI signs in to Vertex AI", gemini, { GEMINI_API_KEY: KEY, GOOGLE_GENAI_USE_VERTEXAI: "true" }],
+    ["Gemini CLI has no GEMINI_API_KEY", gemini, {}],
+    ["OpenCode has no API key for 'openai'", openCode, { ANTHROPIC_API_KEY: KEY }, "openai/gpt-5.5"],
+    ["the server doesn't support OpenCode's provider 'mine'", openCode, { OPENAI_API_KEY: KEY }, "mine/model"],
+    ["Codex has no API key", codex, {}, "", codexConfig({})],
+    ["Codex has no key for 'openrouter'", codex, {}, "", onOpenRouter],
+    ["Codex didn't say which model provider it uses", codex, { OPENAI_API_KEY: KEY }],
+  ])("isn't one the server can call when %s", async (reason, harness, env, model, output) => {
+    await expect(find(harness, env, model as string, output as string)).rejects.toThrow(reason);
+  });
+});
+
 describe.skipIf(!DOCKER_IMAGE)("in a real Docker sandbox", () => {
   test.each(AGENTS)("%s calls its model through the server, also for a reply", async (_, create) => {
     const provider = startFakeProvider(KEY);
