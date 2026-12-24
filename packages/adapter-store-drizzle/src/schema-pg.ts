@@ -222,6 +222,11 @@ export const pgBenchmarkTrials = pgTable(
   (t) => [index("pg_idx_benchmark_trials_run").on(t.benchmarkRunId)],
 );
 
+export const pgSettings = pgTable("settings", {
+  name: text("name").primaryKey(),
+  value: text("value").notNull(),
+});
+
 export const pgWebhookDeliveries = pgTable(
   "webhook_deliveries",
   {

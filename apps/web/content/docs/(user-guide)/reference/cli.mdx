@@ -230,3 +230,9 @@ Start the Control Plane HTTP + SSE API, CronScheduler, RunWorkerPool, Multi-Agen
 | `--runtime <path>` | Path to `runtime.yaml` |
 | `--harness <name>` | Override default harness (`auto`, `mock`, `claude-code`, `codex`, `opencode`, `gemini-cli`) |
 | `--sandbox <kind>` | Override sandbox provider (`docker`, `local`, `azure-aca-sessions`) |
+
+If other machines can reach a new server and no API keys are set, the first start [makes an admin key](/docs/self-hosting/security-and-networking#when-no-keys-are-set) and prints it.
+
+### `specfoundry admin-key [dir]`
+
+Print the admin key the server made on its first start. Exits with code `1` if it hasn't made one, or if you set your own keys. It reads the database, so pass the same `--runtime` or `--db` as the server.

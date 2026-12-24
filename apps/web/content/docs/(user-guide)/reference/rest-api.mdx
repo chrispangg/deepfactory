@@ -8,7 +8,7 @@ All Control Plane endpoints are served on port `4310` by default (`packages/core
 ## Authentication & CSRF Rules
 
 - **Public endpoints** — `GET /api/health`, `GET /api/auth/me`, `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/search`, and static UI/docs routes.
-- **Protected `/api/*` & `/api/v1/*`** — When Control Plane auth is enabled (`auth.enabled: true` or `SPECFOUNDRY_API_KEYS` set), requests must supply `Authorization: Bearer <key>`, `X-API-Key: <key>`, a valid `sf_session` cookie, or `?token=<key>` on SSE `/stream` endpoints.
+- **Protected `/api/*` & `/api/v1/*`** — When [sign-in is on](/docs/self-hosting/security-and-networking#when-no-keys-are-set), requests must supply `Authorization: Bearer <key>`, `X-API-Key: <key>`, a valid `sf_session` cookie, or `?token=<key>` on SSE `/stream` endpoints.
 - **RBAC** — `viewer` tokens are limited to read-only `GET` requests (`403` on `POST`/`PUT`/`PATCH`/`DELETE`). `operator` and `admin` tokens can perform mutations.
 - **CSRF protection** — Mutating browser requests with a cross-site `Sec-Fetch-Site` header (anything other than `same-origin` or `none`) are rejected with `403`.
 
@@ -17,7 +17,7 @@ All Control Plane endpoints are served on port `4310` by default (`packages/core
 | Method | Path | Description |
 | --- | --- | --- |
 | `GET` | `/api/health` | Verifies `StateStore` connectivity; returns `factoryName`, `schemaVersion`, `authEnabled`, entity `counts`, and active `runtime` providers (`503` if DB unreachable) |
-| `GET` | `/api/auth/me` | Returns `{ authenticated, user, role, authEnabled }` for the current cookie or header credentials |
+| `GET` | `/api/auth/me` | Returns `{ authenticated, user, role, authEnabled }` for the current cookie or header credentials. Also `signInNotSetUp: true` when other machines can use the server without signing in and nobody chose that |
 | `POST` | `/api/auth/login` | Exchanges `{ apiKey }` (also accepts `key` or `token`) for a signed `HttpOnly` `sf_session` cookie (`SameSite=Lax`) |
 | `POST` | `/api/auth/logout` | Clears the `sf_session` cookie |
 

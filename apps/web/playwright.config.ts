@@ -3,7 +3,15 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { defineConfig, devices } from "@playwright/test";
 import "../../test/setup";
-import { APPROVALS_URL, AUTH_URL, OPEN_URL, OPERATOR_KEY, SCRIPTED_URL, VIEWER_KEY } from "./e2e/servers";
+import {
+  APPROVALS_URL,
+  AUTH_URL,
+  DEMO_URL,
+  OPEN_URL,
+  OPERATOR_KEY,
+  SCRIPTED_URL,
+  VIEWER_KEY,
+} from "./e2e/servers";
 
 const repoRoot = resolve(import.meta.dirname, "../..");
 
@@ -71,5 +79,12 @@ export default defineConfig({
     serve(AUTH_URL, { apiKeys: `vera:viewer:${VIEWER_KEY},omar:operator:${OPERATOR_KEY}` }),
     serve(SCRIPTED_URL, { agent: "scripted" }),
     serve(APPROVALS_URL, { agent: "scripted", factory: "apps/web/e2e/approvals-factory" }),
+    {
+      command: "bun demo/serve.ts",
+      cwd: repoRoot,
+      env: { PORT: new URL(DEMO_URL).port },
+      url: `${DEMO_URL}/demo`,
+      reuseExistingServer: false,
+    },
   ],
 });

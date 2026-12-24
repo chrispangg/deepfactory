@@ -22,12 +22,14 @@ docker compose up --build
 
 The first start also builds the sandbox image with Claude Code, Codex, Gemini CLI, and OpenCode (about 2.5 GB). Its `sandbox-image` container exits when it's done.
 
-Open `http://localhost:4310` for the Control Plane UI, `http://localhost:4310/docs` for the full integrated documentation, and `http://localhost:4310/api/health` for provider and database health.
+The first start prints an admin key in the log. `docker compose exec control-plane specfoundry admin-key` shows it again.
+
+Open `http://localhost:4310` for the Control Plane UI and sign in with that key, `http://localhost:4310/docs` for the full integrated documentation, and `http://localhost:4310/api/health` for provider and database health.
 
 - **Zero-key first boot:** `SPECFOUNDRY_HARNESS` defaults to `mock` so you can test Cloud Agent Runs, Blueprints, Gates, Scorers, Studio, and Analytics immediately. Set `SPECFOUNDRY_HARNESS=auto` in `.env`, plus the keys for the agents you use (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`), then run `docker compose up -d` to use each worker's configured harness.
 - **Bring your own sandbox image:** Set `dockerImage` in `runners/*.yaml`. See [Runners & Sandboxes](./apps/web/content/docs/(user-guide)/foundry-config/runners-and-sandboxes.mdx).
 - **Bring your own factory:** Set `SPECFOUNDRY_FACTORY_HOST_DIR=/path/to/your-factory` to mount your Open Factory Spec `v0.2.0` repository at `/factory`.
-- **Dokploy / Coolify (All-in-One VPS):** Point a Compose service at `docker-compose.yml` and attach your HTTPS domain to `control-plane` port `4310`. Set `SPECFOUNDRY_API_KEYS` before exposing publicly.
+- **Dokploy / Coolify (All-in-One VPS):** Point a Compose service at `docker-compose.yml` and attach your HTTPS domain to `control-plane` port `4310`. Set `SPECFOUNDRY_API_KEYS`, or sign in with the admin key from the first start's log.
 - **Hybrid VPS + Azure ACA Sandboxes (zero Docker socket):** Use `deploy/dokploy/docker-compose.azure-aca.yml` (`examples/runtime.dokploy-azure-aca.yaml`) with `ACA_SESSION_POOL_ENDPOINT`, `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, and `AZURE_CLIENT_SECRET`.
 - **Docker-in-Docker:** Run `docker compose -f docker-compose.yml -f docker-compose.dind.yml up --build` to keep sandboxes off the host's Docker. See [what it does and doesn't protect](./apps/web/content/docs/self-hosting/docker-compose.mdx).
 
@@ -82,6 +84,7 @@ Historical design RFCs remain available in [`docs/DESIGN.md`](./docs/DESIGN.md) 
 - `packages/adapter-azure` — `AcaDynamicSessionsSandboxProvider`, `AzureKeyVaultSecretProvider`, `AzureBlobArtifactStore`, `TeamsGateNotifier`, and `ManagedIdentityTokenProvider`.
 - `apps/cli` (`@specfoundry/cli`) — `specfoundry` CLI and runtime provider composition root.
 - `apps/web` (`@specfoundry/web`) — Next.js 16 App Router Control Plane UI (Bulletproof React) + Fumadocs documentation (`/docs`), supporting default static export (`apps/web/out`) and `NEXT_OUTPUT=standalone`.
+- `demo/` — The public browser demo: the web app with a recording in place of a server (`bun run build:demo`). Normal builds and Docker images leave it out.
 - `examples/` & `deploy/` — `examples/sample-factory`, swappable `runtime.*.yaml` profiles, multi-stage `Dockerfile`, `docker-compose.yml`, `deploy/sandbox/Dockerfile` (default sandbox image), `deploy/dokploy/docker-compose.azure-aca.yml`, and `deploy/azure-aca/main.bicep`.
 
 ## Contributing

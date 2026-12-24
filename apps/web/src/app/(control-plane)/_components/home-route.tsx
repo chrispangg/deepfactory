@@ -58,7 +58,9 @@ export function HomePageClient() {
   };
 
   const handleSearchChange = (search: string | null) => {
-    const url = search === null ? "/" : `/?${new URLSearchParams({ q: search }).toString()}`;
+    // Unlike the router, this doesn't add the base path of an app that isn't served from "/".
+    const url =
+      search === null ? window.location.pathname : `?${new URLSearchParams({ q: search }).toString()}`;
     window.history.replaceState(null, "", url);
   };
 
