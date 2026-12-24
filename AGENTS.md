@@ -32,6 +32,16 @@ shared (src/components/, src/lib/, src/types/)  -->  features (src/features/<fea
 - **Direct imports only:** Keep zero barrel files (`index.ts` / `index.tsx`) inside `apps/web/src/`.
 - **Static-export routing:** Use query parameters (e.g., `/chat?id=...`) rather than unenumerable dynamic route segments for Control Plane deep links.
 
+## Cursor Cloud specific instructions
+
+Cloud agents start with Bun, the packages, Playwright's Chromium, Docker with the sandbox image, and PostgreSQL 16 installed (`.cursor/cloud-agent/install.sh`) and running (`.cursor/cloud-agent/services.sh`, installed as `specfoundry-services`).
+
+- **Turn on the PostgreSQL and Docker tests** in each shell before `bun run verify` or `bun test`: `source ~/.specfoundry-services.env`. Without it they are skipped.
+- **Just after boot, wait for that file** before you start anything by hand. It usually appears within 10 seconds, or about 40 if Docker fails: `timeout 45 bash -c 'until [ -f ~/.specfoundry-services.env ]; do sleep 1; done'`.
+- **If it is still missing or sets only one variable,** run `specfoundry-services`. It starts what is down and says what failed. If Docker still doesn't start, say in your report that its tests were skipped.
+- **Before the browser tests** (`bun run test:web`), run `bun run build:web`, which takes about 14 seconds. A new machine has no built web app.
+- **After changing `bun.lock` or `deploy/sandbox`,** or checking out a branch that does, run `bash .cursor/cloud-agent/install.sh && specfoundry-services`.
+
 ## Skills
 
 - **Verify changes / complete a slice / before commit or push:** read `.cursor/skills/verify/SKILL.md`, then the feature files next to it that match your change.
