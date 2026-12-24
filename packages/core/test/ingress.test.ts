@@ -376,13 +376,13 @@ describe("Slice 5: Webhooks, Filters, Cron & Automation Dispatch", () => {
       forceHarnessType: "mock",
     });
     const dispatcher = new AutomationDispatcher({
-      factory: factoryWithCron,
+      getFactory: () => factoryWithCron,
       orchestrator,
       runSync: true,
     });
     const dispatchedTasks: string[] = [];
     const scheduler = new CronScheduler({
-      factory: factoryWithCron,
+      getFactory: () => factoryWithCron,
       stateStore: store,
       onTrigger: async (event) => {
         const res = await dispatcher.dispatch(event);

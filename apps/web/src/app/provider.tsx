@@ -93,6 +93,7 @@ interface ControlPlaneContextValue {
   submittingGateId: string | null;
   sseConnected: boolean;
   loading: boolean;
+  /** Why the last action failed, or why the page didn't load. */
   error: string | null;
   setError: (error: string | null) => void;
   banner: string | null;
@@ -128,7 +129,9 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
   const [submittingGateId, setSubmittingGateId] = useState<string | null>(null);
   const [sseConnected, setSseConnected] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  // Kept apart, so that a refresh doesn't hide that something the user did had failed.
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [banner, setBanner] = useState<string | null>(null);
   const [authState, setAuthState] = useState<AuthMeResponse | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
@@ -154,7 +157,7 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
       setCloudRuns(SAMPLE_CLOUD_RUNS);
       setRunsLoadedAt(undefined);
       setSnapshotRevision((n) => n + 1);
-      setError(null);
+      setLoadError(null);
 
       const nextTaskId =
         preferredTaskId !== undefined
@@ -215,7 +218,7 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
         setCloudRuns(rRes.runs);
         setRunsLoadedAt(Date.now());
         setSnapshotRevision((n) => n + 1);
-        setError(null);
+        setLoadError(null);
         hasLiveDataRef.current = true;
 
         const nextTaskId =
@@ -246,13 +249,19 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
           applySampleSnapshot(preferredTaskId);
           return;
         }
-        setError(err instanceof Error ? err.message : String(err));
+        setLoadError(err instanceof Error ? err.message : String(err));
       } finally {
         setLoading(false);
       }
     },
     [applySampleSnapshot],
   );
+
+  const error = actionError ?? loadError;
+  const setError = useCallback((message: string | null) => {
+    setActionError(message);
+    if (message === null) setLoadError(null);
+  }, []);
 
   const requiresLogin = Boolean(!isSampleMode && authState?.authEnabled && !authState.authenticated);
 
@@ -397,7 +406,7 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
         setSelectedStageId(openGate.stageName);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setLoadError(err instanceof Error ? err.message : String(err));
     }
   }, []);
 
@@ -430,6 +439,7 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
         return;
       }
       setSubmittingGateId(gateId);
+      setError(null);
       try {
         const result = await api.respondToGate(gateId, { answer, note });
         if (result.openGate) {
@@ -487,6 +497,7 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
         return;
       }
       setRunningBenchmarkSlug(suiteSlug);
+      setError(null);
       try {
         const result = await api.runBenchmarkSuite(suiteSlug);
         setBanner(

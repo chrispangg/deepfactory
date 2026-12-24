@@ -55,6 +55,28 @@ Even when auth is disabled locally, `server.ts` rejects cross-site browser mutat
 - **Run Budget Caps** — Configure `budgets.maxRunCostUsd` and `budgets.maxRunTokens` in `runtime.yaml` (or per run) to abort runaway turns automatically.
 - **Task Limits** — Configure `budgets.maxTaskCostUsd` and `budgets.maxTaskTokens` to limit [a whole Blueprint task](/docs/concepts/blueprints-and-gates#a-limit-for-the-whole-task), with its child runs.
 
+## Limits on a Repo's Own Factory
+
+The factory folder you give the server is trusted. A factory from a repo's `factory/` folder isn't, because anyone who can push there can change it. SpecFoundry can [read and check one](/docs/foundry-config/validation-and-inspection#check-a-repos-own-factory) today. Runs don't use it yet.
+
+| A repo's factory asks for | What happens |
+| --- | --- |
+| A secret | Refused, unless the secret was given to that repo. There's no way to give one yet |
+| Hooks, links, submodules, or files outside `factory/` | Refused |
+| A Docker image | Only `specfoundry-agents:1`, and images that the server's own factory uses |
+| Setup commands for the image | Refused |
+| A network host | Only the repo's git host, the common package sites, and hosts that the server's own factory lists. A factory that doesn't mention the network gets that same list |
+| An MCP server | Allowed. If it has a URL, the host must be on the list |
+| A larger sandbox | Lowered to 2 CPUs and 4 GB, with a note |
+| Other repositories | Left out, with a note. Only the repo itself is used |
+| Automations, webhooks, benchmarks, integrations or cloud providers | Left out, with a note |
+| Settings that start with `x-` | Ignored, with a note |
+| Many or large files | Refused over 200 files, 1 MB, 100 stages or 10 scorers, or if reading it takes over 10 seconds |
+
+Names that could act as a path, a command option or a built-in JavaScript name are refused too.
+
+The server reads the folder with git, without running anything in it. It sends the git token only to the address of the git host, and doesn't follow redirects. If a repo was renamed, use its new name.
+
 ## What Child Runs Can Reach
 
 A run's token only opens `/api/v1/mcp/multi-agent`, and only for that run and its direct children and parent. With auth enabled, it can't read other runs, start unrelated ones, or sign in.
