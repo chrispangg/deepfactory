@@ -161,7 +161,7 @@ describe("a sandbox's disk use", () => {
 });
 
 describe.skipIf(!DOCKER_IMAGE)("a real sandbox", () => {
-  const provider = new DockerSandboxProvider({ diskCheckMs: 200 });
+  const provider = new DockerSandboxProvider({ controlPlaneContainer: "auto", diskCheckMs: 200 });
   const small = { ...LIMITS, vcpus: 1, memoryGb: 0.25, diskGb: 0.1 };
 
   async function sh(handle: SandboxHandle, script: string): Promise<string> {
