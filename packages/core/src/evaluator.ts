@@ -1,4 +1,5 @@
 import type { BlueprintEdge, BlueprintGate, ResolvedBlueprintStage } from "@specfoundry/spec";
+import { getEdgesAbout, isApproval } from "./gate-answers.ts";
 
 export interface GateEvalContext {
   taskPrompt: string;
@@ -8,7 +9,8 @@ export interface GateEvalContext {
 
 export interface TransitionEvalContext {
   taskPrompt: string;
-  stage: ResolvedBlueprintStage;
+  /** What the work is leaving. For a start, `name` is "start", or "<group>/start" for a group. */
+  stage: Pick<ResolvedBlueprintStage, "name">;
   edges: BlueprintEdge[];
   stageOutputsSummary: string;
   gateAnswers: Record<string, { answer: string; note?: string }>;
@@ -54,12 +56,7 @@ export class DeterministicBlueprintEvaluator implements BlueprintEvaluator {
         return gate;
       }
 
-      const conditionWords = gate.when
-        .toLowerCase()
-        .split(/[^a-z0-9]+/)
-        .filter((w) => w.length >= 4 && !STOP_WORDS.has(w));
-
-      if (conditionWords.some((word) => corpus.includes(word))) {
+      if (getKeywords(gate.when).some((word) => corpus.includes(word))) {
         return gate;
       }
     }
@@ -81,12 +78,15 @@ export class DeterministicBlueprintEvaluator implements BlueprintEvaluator {
     }
 
     // 1. If a human gate was just answered, match its answer token against `when` conditions first
-    const answers = Object.entries(gateAnswers);
+    // The answer that isn't a plain approval says more about where to go
+    const answers = Object.entries(gateAnswers).sort(
+      ([, a], [, b]) => Number(isApproval(a.answer)) - Number(isApproval(b.answer)),
+    );
     if (answers.length > 0) {
       for (const [gateName, resp] of answers) {
         const ans = resp.answer.trim().toLowerCase();
         if (!ans) continue;
-        const matched = edges.find((e) => {
+        const matched = getEdgesAbout(gateName, edges, Object.keys(gateAnswers)).find((e) => {
           const when = (e.when ?? "").toLowerCase();
           return when.includes(`'${ans}'`) || when.includes(`"${ans}"`) || when.includes(ans);
         });
@@ -108,19 +108,20 @@ export class DeterministicBlueprintEvaluator implements BlueprintEvaluator {
       };
     }
 
-    // 3. Keyword heuristic over prompt + outputs against ordered `when` clauses
+    // 3. Keyword heuristic over prompt + outputs: the condition with the largest share of its words
+    // in the text wins, and the first of them on a tie. An edge without a condition ends the list.
     const corpus = `${ctx.taskPrompt}\n${ctx.stageOutputsSummary}`.toLowerCase();
-    for (const edge of edges) {
-      if (!edge.when) {
-        return { nextStage: edge.stage, reason: "Unconditional fallback edge." };
-      }
-      const keywords = edge.when
-        .toLowerCase()
-        .split(/[^a-z0-9]+/)
-        .filter((w) => w.length >= 4 && !STOP_WORDS.has(w));
-      if (keywords.some((w) => corpus.includes(w))) {
-        return { nextStage: edge.stage, reason: `Matched condition: ${edge.when}` };
-      }
+    const fallbackIndex = edges.findIndex((edge) => !edge.when);
+    const conditional = fallbackIndex === -1 ? edges : edges.slice(0, fallbackIndex);
+    let best: { edge: BlueprintEdge; share: number } | undefined;
+    for (const edge of conditional) {
+      const keywords = getKeywords(edge.when!);
+      const share = keywords.filter((w) => corpus.includes(w)).length / Math.max(1, keywords.length);
+      if (share > (best?.share ?? 0)) best = { edge, share };
+    }
+    if (best) return { nextStage: best.edge.stage, reason: `Matched condition: ${best.edge.when}` };
+    if (fallbackIndex !== -1) {
+      return { nextStage: edges[fallbackIndex]!.stage, reason: "Unconditional fallback edge." };
     }
 
     // 4. Ordered default: first declared edge
@@ -155,3 +156,10 @@ const STOP_WORDS = new Set([
   "keep",
   "only",
 ]);
+
+function getKeywords(condition: string): string[] {
+  return condition
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((w) => w.length >= 4 && !STOP_WORDS.has(w));
+}

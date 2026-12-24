@@ -1501,6 +1501,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
           harnesses: rt.harnesses,
           forceHarnessType: rt.forceHarnessType,
           maxSteps: rt.maxBlueprintSteps,
+          evaluator: rt.evaluator,
           notifiers: rt.notifiers,
           onEvent: (_taskId, event) => {
             if (!flags.json) {

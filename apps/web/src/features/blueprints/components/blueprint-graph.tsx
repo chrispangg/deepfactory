@@ -12,6 +12,7 @@ import {
 import { useMemo, useRef } from "react";
 import { StageIcon } from "@/components/stage-track";
 import {
+  describeGroupState,
   describeStep,
   getAllSteps,
   getCurrentSteps,
@@ -75,6 +76,7 @@ function getNote(step: StageStep | undefined): string {
 function StageNode({ data }: NodeProps<Node<StageNodeData>>) {
   const { stage, step, isSelected, onSelect } = data;
   const note = getNote(step);
+  const groupState = step && describeGroupState(step);
   const border = step && CURRENT_BORDERS[step.state];
   const isDim = step?.state === "todo" || step?.state === "skipped";
   const content = (
@@ -84,6 +86,7 @@ function StageNode({ data }: NodeProps<Node<StageNodeData>>) {
         <span className={cn("block truncate", stage.isGroup && "font-medium")}>{stage.label}</span>
         {note && <span className="block truncate text-xs text-zinc-400">{note}</span>}
       </span>
+      {groupState && <span className="sr-only">{groupState}</span>}
       {step?.state === "done" && <span className="sr-only">done</span>}
       {step?.state === "todo" && <span className="sr-only">still to come</span>}
     </>
@@ -95,7 +98,7 @@ function StageNode({ data }: NodeProps<Node<StageNodeData>>) {
   const rowStyle = { height: stage.isGroup ? GROUP_HEADER - 2 : stage.height - 2 };
   return (
     <div
-      aria-current={!stage.isGroup && border ? "step" : undefined}
+      aria-current={border && (!stage.isGroup || groupState) ? "step" : undefined}
       className={cn(
         "size-full border",
         stage.isGroup ? "rounded-xl bg-zinc-900/40" : "rounded-lg bg-zinc-900",

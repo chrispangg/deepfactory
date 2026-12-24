@@ -56,14 +56,18 @@ to:
     when: Simple question or unclear ask that should be answered directly.
 ```
 
+The same conditions work in a `start` with several choices, for the Blueprint and for a group. A Blueprint's start sees the request. A group's start and `to` also see the result of the last stage that ran.
+
 SpecFoundry evaluates conditional edges using:
 
 - **`LlmBlueprintEvaluator`** — Automatically active when `llm.provider` is `anthropic` or `openai` (or when `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` is set and harness is not `mock`), with automatic fallback to deterministic matching.
-- **`DeterministicBlueprintEvaluator`** — Active in `mock` mode or when `llm.provider: heuristic` is configured; matches explicit keywords and structured outputs without external LLM calls.
+- **`DeterministicBlueprintEvaluator`** — Active in `mock` mode or when `llm.provider: heuristic` is configured; matches explicit keywords and structured outputs without external LLM calls. The condition with the largest share of its words in the text wins, and the first one on a tie.
+
+If no condition fits, the task takes the edge without a `when`, or else the first edge.
 
 ## Stateless Human Gates
 
-Any stage can declare one or more `gates:` that pause execution before transitioning out of the stage:
+Any stage or group can declare one or more `gates:` that pause execution before transitioning out of it:
 
 ```yaml title="factory.yaml"
 gates:
@@ -72,6 +76,8 @@ gates:
     prompt: Review the technical specification and confirm whether the schema or API change is safe to build.
     outputs: "'approved' to proceed to implementation, or 'revise' with requested feedback."
 ```
+
+Gates are asked one at a time, in the order the file lists them, and a gate whose `when` isn't met is left out. A group's gates open once its last stage finishes. If that also finishes the group around it, the inner group's gates come first.
 
 When a gate opens:
 
@@ -86,6 +92,45 @@ Select **Approve** on the home page or in the chat to answer `approved`.
 To ask for changes, open the chat and say what to change in the message box. This answers `revise` with your message as the note, and the stage runs again with it.
 
 For any other answer, use the CLI or REST API.
+
+### Where an Answer Leads
+
+| The answer | What happens next |
+| --- | --- |
+| Asks for changes: `revise`, `rejected`, `declined`, `denied`, `changes requested` or similar | The stage's other gates aren't asked. The task follows the `to` condition for that answer. Without one, the stage runs again, or the whole group if the gate is on a group. The next agent gets the note. |
+| Anything else, such as `approved` or `option b` | The stage's next gate opens. After the last one, the task follows `to`, where conditions can quote the answers. |
+
+`no` asks for changes unless a condition quotes it, such as `when: The answer is 'no'`.
+
+When a stage has several gates, a condition can name the one it is about, such as `when: legal said 'revise'`.
+
+### Blueprints Written for Earlier Versions
+
+Earlier versions skipped some of what a Blueprint declares. Check yours before you upgrade if it has any of these:
+
+| The Blueprint has | Before | Now |
+| --- | --- | --- |
+| Several gates on one stage | Only the first was asked | Each one is asked, in order |
+| Gates on a group | Never asked | Asked when the group's stages finish |
+| Conditions on `start` | The first choice was always taken | The conditions decide |
+| Conditions on a group's `to` | The result of its last stage was ignored | They see that result |
+| A gate, and one plain next stage | `revise` moved on to the next stage | `revise` runs the stage again |
+
+Three other changes affect which stage runs:
+
+- Without an LLM, the condition that fits best is chosen. Before, it was the first with any matching word.
+- `specfoundry gate respond` uses your LLM for conditions, like the server does.
+- A task started at a stage inside a group goes on through that group's gates and `to`. Before, it ended with the group.
+
+Tasks that are already going when you upgrade follow the new rules from their next step:
+
+- A task waiting on a gate is asked for the others once you answer it.
+- Gates and conditions it has already passed aren't revisited.
+- It keeps the Blueprint it started with, so editing `factory.yaml` doesn't change it.
+
+<Callout type="warn">
+If tasks open a pull request on their own, the last stage of a group does so before the group's gates are asked. If a person has to approve first, put the gate on that last stage instead of the group, and add a stage after the group to open the pull request.
+</Callout>
 
 ## Following a Large Blueprint
 

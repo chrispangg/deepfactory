@@ -1,0 +1,357 @@
+import { randomUUID } from "node:crypto";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import {
+  connectPgStateStore,
+  LocalFsArtifactStore,
+  SqliteStateStore,
+} from "@specfoundry/adapter-store-drizzle";
+import type { GateRecord, RunRecord, StateStore, TaskRecord } from "@specfoundry/protocol";
+import { SQL } from "bun";
+
+/** Starts, stops and kills real `specfoundry serve` processes for Blueprint tests. */
+const POSTGRES_URL = process.env.SPECFOUNDRY_TEST_POSTGRES_URL;
+/** An image with `sh` and `git`. Set it to also check sandboxes on a real Docker daemon. */
+export const DOCKER_IMAGE = process.env.SPECFOUNDRY_TEST_DOCKER_IMAGE;
+export const DATABASES = POSTGRES_URL ? (["sqlite", "postgres"] as const) : (["sqlite"] as const);
+export const LEASE_SEC = 2;
+
+/**
+ * Notes the stage it was started for, adds a line to work.txt, and prints what the test asked it to
+ * say. It waits for as long as the test holds that stage.
+ */
+const AGENT = `#!/bin/sh
+stage=$(printf '%s\\n' "$1" | sed -n 's/^Blueprint Stage: //p')
+printf '%s\\n' "$1" > "$CONTROL/prompt-$stage"
+echo "$stage" >> "$CONTROL/started"
+visit=$(grep -c "^$stage$" "$CONTROL/started")
+echo "$stage" >> work.txt
+echo '{"kind":"session_init","sessionId":"session-1"}'
+while [ -e "$CONTROL/hold-$stage" ]; do sleep 0.05; done
+say=$(cat "$CONTROL/say-$stage-$visit" 2>/dev/null || echo "$stage finished")
+echo "{\\"kind\\":\\"assistant_text\\",\\"text\\":\\"$say\\"}"
+`;
+
+export const cleanups: Array<() => unknown> = [];
+/** Pass this to `afterEach`. */
+export async function cleanUp(): Promise<void> {
+  while (cleanups.length > 0) await cleanups.pop()!();
+}
+
+function git(cwd: string, ...args: string[]): string {
+  const identity = ["-c", "commit.gpgsign=false", "-c", "user.name=T", "-c", "user.email=t@example.com"];
+  const proc = Bun.spawnSync(["git", ...identity, ...args], { cwd });
+  if (proc.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${proc.stderr}`);
+  return proc.stdout.toString().trim();
+}
+
+export async function waitFor<T>(what: string, check: () => Promise<T | undefined | false> | T | undefined | false) {
+  const deadline = Date.now() + 20_000;
+  while (Date.now() < deadline) {
+    const value = await check();
+    if (value) return value;
+    await Bun.sleep(40);
+  }
+  throw new Error(`Timed out waiting for ${what}`);
+}
+
+/** A GitLab API that counts the merge requests it opens. */
+function startForge() {
+  const opened: unknown[] = [];
+  const server = Bun.serve({
+    port: 0,
+    async fetch(req) {
+      if (req.method === "GET") return Response.json([]);
+      opened.push(await req.json());
+      return Response.json({ iid: opened.length, web_url: `http://forge.test/mr/${opened.length}` });
+    },
+  });
+  cleanups.push(() => server.stop(true));
+  return { opened, url: `http://127.0.0.1:${server.port}` };
+}
+
+/** An OpenAI-compatible API that replies with whatever the test decides. */
+function startModel(reply: (prompt: string) => object): string {
+  const server = Bun.serve({
+    port: 0,
+    async fetch(req) {
+      const { messages } = (await req.json()) as { messages: Array<{ content: string }> };
+      return Response.json({
+        choices: [{ message: { content: JSON.stringify(reply(messages.at(-1)!.content)) } }],
+      });
+    },
+  });
+  cleanups.push(() => server.stop(true));
+  return `http://127.0.0.1:${server.port}`;
+}
+
+async function createPostgresDatabase(): Promise<string> {
+  const name = `blueprint_${randomUUID().replaceAll("-", "")}`;
+  const admin = new SQL(POSTGRES_URL!);
+  await admin.unsafe(`CREATE DATABASE ${name}`);
+  cleanups.push(async () => {
+    await admin.unsafe(`DROP DATABASE ${name} WITH (FORCE)`);
+    await admin.close();
+  });
+  const url = new URL(POSTGRES_URL!);
+  url.pathname = `/${name}`;
+  return url.toString();
+}
+
+interface HostOptions {
+  /** The text of factory.yaml. Its workers can be "foreman" and "builder". */
+  factory: string;
+  database: (typeof DATABASES)[number];
+  sandbox?: "local" | "docker";
+  /** Answers the prompts Blueprint conditions send to a model. Without it, keywords decide. */
+  model?: (prompt: string) => object;
+}
+
+interface StartOptions {
+  prompt?: string;
+  startStage?: string;
+}
+
+export async function createHost(options: HostOptions) {
+  const { database, sandbox = "local" } = options;
+  const dir = mkdtempSync(join(tmpdir(), "specfoundry-blueprint-"));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  const control = join(dir, "control");
+  const factory = join(dir, "factory");
+  const remote = join(dir, "remote.git");
+  mkdirSync(control);
+  writeFileSync(join(control, "started"), "");
+  const agent = join(dir, "agent.sh");
+  writeFileSync(agent, AGENT);
+  chmodSync(agent, 0o755);
+
+  writeFileSync(join(mkdirp(factory), "factory.yaml"), options.factory);
+  if (DOCKER_IMAGE) {
+    writeFileSync(
+      join(mkdirp(join(factory, "runners")), "test.yaml"),
+      `platform: { linux: { dockerImage: "${DOCKER_IMAGE}" } }\ninstanceShape: { vcpus: 1, memoryGb: 1 }\n`,
+    );
+  }
+  for (const [name, role] of [["foreman", "workerRole: foreman\n"], ["builder", ""]] as const) {
+    writeFileSync(
+      join(mkdirp(join(factory, "workers", name)), "worker.md"),
+      `---\ndescription: The ${name}.\n${role}---\nWork.\n`,
+    );
+  }
+
+  const checkout = mkdirp(join(dir, "checkout"));
+  git(dir, "init", "--quiet", "--bare", "--initial-branch=main", remote);
+  git(checkout, "init", "--quiet", "--initial-branch=main");
+  writeFileSync(join(checkout, "README.md"), "hello\n");
+  git(checkout, "add", ".");
+  git(checkout, "commit", "--quiet", "-m", "Initial commit");
+  git(checkout, "push", "--quiet", remote, "main");
+
+  const forge = startForge();
+  const databaseUrl = database === "postgres" ? await createPostgresDatabase() : undefined;
+  const dbPath = join(dir, "state.db");
+  const runtime = join(dir, "runtime.yaml");
+  writeFileSync(
+    runtime,
+    JSON.stringify({
+      state: databaseUrl
+        ? { provider: "postgres", url: databaseUrl }
+        : { provider: "sqlite", path: dbPath },
+      artifacts: { provider: "local-fs", root: join(dir, "artifacts") },
+      secrets: { provider: "env" },
+      sandbox: { provider: sandbox },
+      harnesses: {
+        custom: [
+          sandbox === "local"
+            ? { type: "scripted", binary: agent, argsTemplate: ["{{prompt}}"] }
+            : { type: "scripted", binary: "sleep", argsTemplate: ["600"] },
+        ],
+      },
+      llm: options.model
+        ? { provider: "openai", baseUrl: startModel(options.model) }
+        : { provider: "heuristic" },
+    }),
+  );
+
+  const cli = resolve(import.meta.dir, "crashing-server.ts");
+  const env = {
+    ...process.env,
+    CONTROL: control,
+    CRASH_AT: "",
+    GITLAB_BASE_URL: forge.url,
+    GITLAB_TOKEN: "token",
+    ANTHROPIC_API_KEY: "",
+    OPENAI_API_KEY: options.model ? "key" : "",
+  };
+
+  const servers: Array<ReturnType<typeof Bun.spawn>> = [];
+  cleanups.push(async () => {
+    for (const server of servers) server.kill("SIGKILL");
+    await Promise.all(servers.map((server) => server.exited));
+  });
+
+  async function openStore(): Promise<{ store: StateStore; close: () => unknown }> {
+    if (databaseUrl) {
+      const store = await connectPgStateStore(databaseUrl);
+      return { store, close: () => store.close() };
+    }
+    const store = new SqliteStateStore(dbPath);
+    return { store, close: () => store.close() };
+  }
+
+  const host = {
+    forge,
+    started: () => readFileSync(join(control, "started"), "utf8").split("\n").filter(Boolean),
+    promptFor: (stage: string) => readFileSync(join(control, `prompt-${stage}`), "utf8"),
+    hold: (stage: string) => writeFileSync(join(control, `hold-${stage}`), ""),
+    release: (stage: string) => rmSync(join(control, `hold-${stage}`)),
+    say: (stage: string, visit: number, text: string) =>
+      writeFileSync(join(control, `say-${stage}-${visit}`), text),
+    waitForStage: (stage: string, visit = 1) =>
+      waitFor(`${stage} to start`, () => host.started().filter((s) => s === stage).length >= visit),
+
+    /** Reads or changes the database directly, as an earlier version would have left it. */
+    async withStore<T>(use: (store: StateStore) => Promise<T>): Promise<T> {
+      const { store, close } = await openStore();
+      try {
+        return await use(store);
+      } finally {
+        await close();
+      }
+    },
+
+    /** Runs a CLI command against the same database and returns what it prints. */
+    async cli(...args: string[]): Promise<string> {
+      const proc = Bun.spawn(
+        ["bun", "run", cli, ...args, "--runtime", runtime, "--harness", "scripted"],
+        { env, stdout: "pipe", stderr: "pipe" },
+      );
+      const [output, errors] = await Promise.all([
+        new Response(proc.stdout).text(),
+        new Response(proc.stderr).text(),
+      ]);
+      if ((await proc.exited) !== 0) throw new Error(`${args.join(" ")}: ${errors}${output}`);
+      return output;
+    },
+
+    async serve(options: { crashAt?: string; mode?: string; leaseSec?: number; maxSteps?: number } = {}) {
+      const proc = Bun.spawn(
+        [
+          "bun",
+          "run",
+          cli,
+          "serve",
+          factory,
+          "--runtime",
+          runtime,
+          "--harness",
+          "scripted",
+          "--port",
+          "0",
+        ],
+        {
+          env: {
+            ...env,
+            CRASH_AT: options.crashAt ?? "",
+            SPECFOUNDRY_WORKER_LEASE_TTL_SEC: String(options.leaseSec ?? LEASE_SEC),
+            SPECFOUNDRY_WORKER_MODE: options.mode ?? "all",
+            SPECFOUNDRY_BLUEPRINT_MAX_STEPS: String(options.maxSteps ?? ""),
+          },
+          stdout: "pipe",
+          stderr: "inherit",
+        },
+      );
+      servers.push(proc);
+      let output = "";
+      const decoder = new TextDecoder();
+      const reader = proc.stdout.getReader();
+      while (!/URL: +http\S+/.test(output)) {
+        const { done, value } = await reader.read();
+        if (done) throw new Error(`The server didn't start: ${output}`);
+        output += decoder.decode(value);
+      }
+      const url = /URL: +(http\S+)/.exec(output)![1]!;
+      const request = async (path: string, body?: unknown) => {
+        const res = await fetch(`${url}${path}`, {
+          ...(body ? { method: "POST", body: JSON.stringify(body) } : {}),
+          headers: { "content-type": "application/json" },
+        });
+        const payload = await res.json();
+        if (!res.ok) throw new Error(`${path}: ${JSON.stringify(payload)}`);
+        return payload as never;
+      };
+      const getTask = async (id: string) => {
+        const { tasks } = (await request("/api/tasks")) as {
+          tasks: Array<{ task: TaskRecord; openGate?: GateRecord }>;
+        };
+        return tasks.find((t) => t.task.id === id)!;
+      };
+      return {
+        getTask,
+        cancel: (runId: string) => request(`/api/v1/runs/${runId}/cancel`, {}),
+        crashed: () => proc.exited,
+        crash: () => {
+          proc.kill("SIGKILL");
+          return proc.exited;
+        },
+        stop: () => {
+          proc.kill("SIGTERM");
+          return proc.exited;
+        },
+        pause: () => proc.kill("SIGSTOP"),
+        resume: () => proc.kill("SIGCONT"),
+        async start({ prompt = "Do the thing", startStage }: StartOptions = {}): Promise<string> {
+          const repo = {
+            cloneUrl: remote,
+            baseBranch: "main",
+            codeForge: "gitlab",
+            owner: "acme",
+            name: "app",
+            autoCreatePr: true,
+          };
+          const { task } = (await request("/api/tasks?sync=false", {
+            prompt,
+            ...(startStage ? { startStage } : {}),
+            // A container can't reach the repository, which is a folder on this machine.
+            ...(sandbox === "local" ? { repo } : {}),
+          })) as { task: TaskRecord };
+          return task.id;
+        },
+        waitForGate: (id: string) =>
+          waitFor("the approval", async () => {
+            const { task, openGate } = await getTask(id);
+            return task.status === "waiting_on_gate" && openGate;
+          }),
+        answer: (gate: GateRecord, answer: string, note?: string) =>
+          request(`/api/gates/${gate.id}/respond`, { answer, ...(note ? { note } : {}) }),
+        waitForEnd: (id: string) =>
+          waitFor("the task to end", async () => {
+            const { task } = await getTask(id);
+            return ["completed", "failed", "cancelled"].includes(task.status) && task;
+          }),
+        listRuns: async (id: string) => {
+          const { runs } = (await request("/api/v1/runs")) as { runs: RunRecord[] };
+          return runs
+            .filter((r) => r.taskId === id)
+            .sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+        },
+      };
+    },
+
+    /** The lines the pull request branch holds, one for each stage whose work was kept. */
+    pushedWork(taskId: string): string[] {
+      return git(remote, "show", `specfoundry/${taskId}:work.txt`).split("\n");
+    },
+    readArtifact: (key: string) => new LocalFsArtifactStore(join(dir, "artifacts")).get(key),
+  };
+  return host;
+}
+
+function mkdirp(path: string): string {
+  mkdirSync(path, { recursive: true });
+  return path;
+}
+
+export type Host = Awaited<ReturnType<typeof createHost>>;
+export type Server = Awaited<ReturnType<Host["serve"]>>;

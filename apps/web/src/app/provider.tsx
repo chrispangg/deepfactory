@@ -433,7 +433,7 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
         if (result.openGate) {
           setSelectedStageId(result.openGate.stageName);
           setBanner(
-            `Gate answered '${answer}'. Stage looped and opened gate '${result.openGate.gateName}' (${result.openGate.id}).`,
+            `Gate answered '${answer}'. Task ${result.task.id} is now waiting at gate '${result.openGate.gateName}' (${result.openGate.id}).`,
           );
         } else {
           setBanner(

@@ -74,16 +74,18 @@ Produce a concise technical specification covering:
 | `inputs` | No | Description of upstream context injected into this stage. |
 | `outputs` | No | Expected deliverable used by downstream routing evaluators and scorers. |
 | `prompt` | Leaf stages | Inline string or `{ file: "stages/<name>.md" }`. |
-| `gates` | No | Map of gate name to `{ when?, prompt, outputs }`. |
-| `start` / `stages` | Scope stages | Nested sub-graph executed as its own `ScopeFrame` on `task.scopeStack`. |
+| `gates` | No | Map of gate name to `{ when?, prompt, outputs }`, on a stage or a group. Each one is [asked in order](/docs/concepts/blueprints-and-gates#stateless-human-gates). |
+| `start` / `stages` | Scope stages | Nested sub-graph executed as its own `ScopeFrame` on `task.scopeStack`. `start.to` takes the same conditions as `to`. |
 | `to` | Yes | Target stage name, `"end"`, or list of `{ stage, when? }` edges (self-loops like `spec -> spec` are supported). |
 
 ## Routing Evaluators
 
-When a stage has multiple conditional `to:` edges or conditional `when:` gates:
+When a `to:` or `start:` has several choices, or a gate has a `when:`:
 
 - **LLM Evaluator (`LlmBlueprintEvaluator`)** — Used automatically when `llm.provider` is `anthropic` or `openai` (or when `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` is present and harness is not `mock`). Falls back to deterministic routing on API errors.
 - **Deterministic Evaluator (`DeterministicBlueprintEvaluator`)** — Used when `llm.provider: heuristic` or `SPECFOUNDRY_HARNESS=mock`.
+
+For what happens after each answer to a gate, see [Where an Answer Leads](/docs/concepts/blueprints-and-gates#where-an-answer-leads).
 
 ## Stage Limit
 

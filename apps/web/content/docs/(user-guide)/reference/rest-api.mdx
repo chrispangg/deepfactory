@@ -31,7 +31,7 @@ All Control Plane endpoints are served on port `4310` by default (`packages/core
 | `POST` | `/api/tasks` | Starts a Blueprint task `{ prompt, startStage?, triggerSource?, repo? }`. Runs synchronously by default; pass `?sync=false` to run in background |
 | `GET` | `/api/tasks/:id` | Returns `{ task, stages, runs, gates, events, scores }` for one task |
 | `GET` | `/api/gates` | Lists open human gates (pass `?all=true` to include answered/expired gates) |
-| `POST` | `/api/gates/:id/respond` | Answers a gate `{ answer, note?, answeredBy? }` and resumes the Blueprint task |
+| `POST` | `/api/gates/:id/respond` | Answers a gate `{ answer, note?, answeredBy? }` and resumes the Blueprint task. The reply's `openGate` is the [next gate](/docs/concepts/blueprints-and-gates#where-an-answer-leads), if one opened. A gate's `stageName` is a group when the gate is on a group |
 | `GET` | `/api/automations` | Lists configured automations and webhooks |
 | `POST` | `/api/automations/:name/trigger` | Manually dispatches a named automation with optional JSON body payload |
 | `GET` | `/api/scores` | Lists persisted scorer evaluations and summary (`total`, `passed`, `failed`, `passRate`, `avgScore`). Optional `?taskId=` filter |

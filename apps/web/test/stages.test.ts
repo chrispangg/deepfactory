@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   buildStageSteps,
+  describeGroupState,
   describeMarks,
   describePlace,
   describeStep,
@@ -246,6 +247,20 @@ describe("the track", () => {
     expect(labels(names.slice(0, 9), ["step-9", "failed"], long)).toEqual(["8 finished", "Step 9"]);
     expect(labels(names, undefined, long)).toEqual(["12 finished"]);
   });
+});
+
+test("a group that waits for its own approval says so, and its stages stay done", () => {
+  const steps = track(["plan", "api", "tests", "review"], ["build", "approval"], nested)!;
+  expect(getCurrentSteps(steps).map((step) => step.name)).toEqual(["build"]);
+  expect(getLeafSteps(steps).map((step) => step.state)).toEqual(["done", "done", "done", "done", "todo"]);
+  expect(describeGroupState(steps[1]!)).toBe("needs approval");
+  expect(describeMarks(getTrackMarks(steps))).toBe(
+    "Plan done, Build needs approval, Release still to come",
+  );
+
+  const inside = track(["plan", "api"], ["api", "approval"], nested)!;
+  expect(describeGroupState(inside[1]!)).toBe("");
+  expect(describeMarks(getTrackMarks(inside))).toBe("Plan done, Build, Release still to come");
 });
 
 test("an answered approval shows as working straight away", () => {

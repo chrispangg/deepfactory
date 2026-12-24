@@ -26,6 +26,8 @@ Run `docker compose up --build -d` after every update, so the sandbox image is r
 
 If your runners still name `node:22-bookworm`, real agents can't start, because that image has no agent CLIs. Change `dockerImage` to `specfoundry-agents:1`, or to your own image.
 
+If your Blueprint has several gates on a stage, gates on a group, or conditions on a start or a group, read [what changed](/docs/concepts/blueprints-and-gates#blueprints-written-for-earlier-versions) first.
+
 ### Mounting Your Own Factory
 
 Point `SPECFOUNDRY_FACTORY_HOST_DIR` at your GitOps factory repository in `.env`:

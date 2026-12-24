@@ -3,6 +3,7 @@ import { useId, useState } from "react";
 import { StageIcon } from "@/components/stage-track";
 import { formatDuration } from "@/lib/format-duration";
 import {
+  describeGroupState,
   describeStep,
   describeVisit,
   getCurrentSteps,
@@ -111,22 +112,25 @@ function Group({ step, context }: { step: StageStep; context: OutlineContext }) 
   /** Follows the work until someone opens or closes the group. */
   const [choice, setChoice] = useState<boolean>();
   const isOpen = choice ?? isCurrent;
+  const ownState = describeGroupState(step);
   return (
-    <li>
+    <li aria-current={ownState ? "step" : undefined}>
       <button
         type="button"
         aria-expanded={isOpen}
         aria-controls={listId}
         onClick={() => setChoice(!isOpen)}
-        className={cn(ROW_CLASS, BUTTON_CLASS)}
+        className={cn(ROW_CLASS, BUTTON_CLASS, ownState && "bg-zinc-900")}
       >
-        {isOpen && isCurrent ? null : <StageIcon state={step.state} />}
+        {isOpen && isCurrent && !ownState ? null : <StageIcon state={step.state} />}
         <Label step={step} />
         <ChevronRight
           className={cn("size-3.5 shrink-0 text-zinc-500", isOpen && "rotate-90")}
           aria-hidden
         />
-        {!isOpen && <Note>{describeGroup(getLeafSteps([step]), context.durations)}</Note>}
+        {(ownState || !isOpen) && (
+          <Note>{ownState || describeGroup(getLeafSteps([step]), context.durations)}</Note>
+        )}
       </button>
       <ul
         id={listId}

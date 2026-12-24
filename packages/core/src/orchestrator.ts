@@ -17,6 +17,8 @@ import type {
 } from "@specfoundry/protocol";
 import type {
   CompiledFactory,
+  BlueprintEdge,
+  BlueprintGate,
   ResolvedBlueprint,
   ResolvedBlueprintStage,
   ResolvedWorker,
@@ -27,6 +29,7 @@ import {
   type BlueprintEvaluator,
   type TransitionDecision,
 } from "./evaluator.ts";
+import { describeSendBack, findSendBackEdges, isSendBack } from "./gate-answers.ts";
 import { planInterruptedRun, SERVER_STOPPED } from "./interrupted-run.ts";
 import { ScorerEngine } from "./scorer-engine.ts";
 
@@ -81,6 +84,13 @@ interface StageRunResult {
   sessionId?: string;
   checkpointKey?: string;
 }
+
+interface StageTransition extends TransitionDecision {
+  fromStage: string;
+}
+
+/** Where a task goes after a stage: on to `scopeStack`, or nowhere until `openGate` is answered. */
+type LeaveResult = { openGate: GateRecord } | { scopeStack: ScopeFrame[]; feedback?: string };
 
 /** Thrown to leave a task alone once this server has stopped or another one has taken it over. */
 class TaskReleasedError extends Error {}
@@ -182,35 +192,40 @@ export class BlueprintOrchestrator {
 
     const scopeStack: ScopeFrame[] = [];
     if (factory.blueprint) {
+      const { blueprint } = factory;
+      let path: string[];
       if (req.startStage) {
-        const entry = factory.blueprint.stageIndex[req.startStage];
+        const entry = blueprint.stageIndex[req.startStage];
         if (!entry) {
           throw new Error(`Unknown startStage '${req.startStage}' in factory '${factory.name}'.`);
         }
-        scopeStack.push({
-          scopePath: entry.scopePath,
-          currentStage: req.startStage,
-          scopeWorker: factory.blueprint.worker,
-        });
+        path = [...entry.scopePath, req.startStage];
       } else {
-        const entryStage = factory.blueprint.start[0]?.stage;
+        const entryStage = await this.chooseStart("start", blueprint.start, req.prompt, "");
         if (!entryStage) {
           throw new Error(`Blueprint in factory '${factory.name}' has no start.to edge.`);
         }
-        scopeStack.push({
-          scopePath: [],
-          currentStage: entryStage,
-          scopeWorker: factory.blueprint.worker,
-        });
+        path = [entryStage];
       }
+      // A start inside groups still has to leave them, through their approvals and conditions.
+      path.forEach((currentStage, depth) => {
+        const scopePath = path.slice(0, depth);
+        scopeStack.push({
+          scopePath,
+          currentStage,
+          scopeWorker:
+            depth === 0 ? blueprint.worker : blueprint.stageIndex[scopePath.at(-1)!]!.worker,
+          previousRunId: null,
+        });
+      });
     } else {
       scopeStack.push({
         scopePath: [],
         currentStage: "__foreman__",
         scopeWorker: factory.foreman,
+        previousRunId: null,
       });
     }
-    scopeStack[0]!.previousRunId = null;
 
     const taskId = `task-${randomUUID().slice(0, 8)}`;
     const triggerPayload =
@@ -382,17 +397,16 @@ export class BlueprintOrchestrator {
   /** Whether the task's latest run is for its current visit to the stage, not an earlier one. */
   private async belongsToCurrentStage(run: RunRecord, frame: ScopeFrame): Promise<boolean> {
     if (frame.previousRunId !== undefined) return run.id !== frame.previousRunId;
-    return isStageRun(run, frame) && !(await this.findTransition(run.id));
+    return isStageRun(run, frame) && (await this.listTransitions(run.id)).length === 0;
   }
 
-  /** The decision already made after a run, which must not be made again with another result. */
-  private async findTransition(runId: string): Promise<TransitionDecision | undefined> {
-    for (const { event } of await this.stateStore.listEvents({ runId })) {
-      if (event.kind === "stage_transition") {
-        return { nextStage: event.toStage, reason: event.reason ?? "" };
-      }
-    }
-    return undefined;
+  /** The decisions already made after a run, which must not be made again with another result. */
+  private async listTransitions(runId: string): Promise<StageTransition[]> {
+    return (await this.stateStore.listEvents({ runId })).flatMap(({ event }) =>
+      event.kind === "stage_transition" && event.fromStage !== null
+        ? [{ fromStage: event.fromStage, nextStage: event.toStage, reason: event.reason ?? "" }]
+        : [],
+    );
   }
 
   /**
@@ -515,10 +529,13 @@ export class BlueprintOrchestrator {
       if (await this.belongsToCurrentStage(lastRun, current)) {
         earlierResult = await this.settleEarlierRun(factory, task, allRuns);
         latestRunId = earlierResult.runId;
-      } else if (isStageRun(lastRun, current)) {
-        // The stage was sent back to itself, but its next run never started.
-        const gate = allGates.filter((g) => g.runId === lastRun.id && g.status === "answered").at(-1);
-        if (gate) pendingGateFeedback = describeGateFeedback(gate);
+      } else {
+        // The next run never started, so what a person asked for hasn't been passed on yet.
+        pendingGateFeedback = this.findFeedback(
+          blueprint,
+          allGates.filter((g) => g.runId === lastRun.id),
+          await this.listTransitions(lastRun.id),
+        );
       }
     }
 
@@ -541,7 +558,12 @@ export class BlueprintOrchestrator {
 
       // Nested scope: push child frame and continue
       if (stage.kind === "scope") {
-        const entry = stage.start[0]?.stage;
+        const entry = await this.chooseStart(
+          `${stage.name}/start`,
+          stage.start,
+          task.prompt,
+          [lastStageOutputs, pendingGateFeedback].filter(Boolean).join("\n\n"),
+        );
         if (!entry) {
           await this.stateStore.updateTask(taskId, { status: "failed", scopeStack });
           throw new Error(`Nested scope '${stage.name}' has no start.to edge.`);
@@ -635,110 +657,21 @@ export class BlueprintOrchestrator {
       top.activeSessionId = runResult.sessionId ?? top.activeSessionId;
       top.activeCheckpointKey = runResult.checkpointKey ?? top.activeCheckpointKey;
 
-      // Evaluate human gates declared on this stage, unless this run already opened one
-      let gate = isEarlierRun ? allGates.filter((g) => g.runId === runResult.runId).at(-1) : undefined;
-      const openedGateSpec = gate
-        ? null
-        : await this.evaluator.evaluateGates({
-            taskPrompt: task.prompt,
-            stage,
-            stageOutputsSummary: runResult.summary,
-          });
-
-      if (openedGateSpec) {
-        gate = {
-          id: `gate-${randomUUID().slice(0, 8)}`,
-          taskId,
-          runId: runResult.runId,
-          stageName: stage.name,
-          gateName: openedGateSpec.name,
-          prompt: openedGateSpec.prompt,
-          expectedOutputs: openedGateSpec.outputs,
-          status: "open",
-          ...(runResult.checkpointKey ? { checkpointKey: runResult.checkpointKey } : {}),
-          createdAt: new Date().toISOString(),
-        };
-
-        await this.stateStore.updateRun(runResult.runId, { status: "paused_on_gate" });
-        await this.stateStore.createGate(gate);
-      }
-
-      if (gate?.status === "open") {
-        await this.stateStore.updateTask(taskId, {
-          status: "waiting_on_gate",
-          scopeStack,
-          updatedAt: gate.createdAt,
-        });
-
-        await this.emitEvent(
-          taskId,
-          {
-            kind: "gate_opened",
-            gateId: gate.id,
-            gateName: gate.gateName,
-            prompt: gate.prompt,
-            expectedOutputs: gate.expectedOutputs,
-          },
-          { runId: runResult.runId, stageName: stage.name },
-        );
-
-        const pausedTask = (await this.stateStore.getTask(taskId))!;
-        for (const notifier of this.notifiers) {
-          await notifier.notifyGateOpened(gate, {
-            id: pausedTask.id,
-            factoryName: factory.name,
-            prompt: pausedTask.prompt,
-            status: pausedTask.status,
-          });
-        }
-
-        return { task: pausedTask, openGate: gate, scores: [] };
-      }
-
-      // No gate is open -> evaluate outgoing stage transitions
-      const decided = isEarlierRun ? await this.findTransition(runResult.runId) : undefined;
-      const transition =
-        decided ??
-        (await this.evaluator.evaluateTransition({
-          taskPrompt: task.prompt,
-          stage,
-          edges: stage.to,
-          stageOutputsSummary: runResult.summary,
-          gateAnswers: gate
-            ? { [gate.gateName]: { answer: gate.responseAnswer ?? "", note: gate.responseNote } }
-            : {},
-        }));
-      await holdLease();
-
-      if (gate) {
-        await this.stateStore.updateRun(runResult.runId, {
-          status: "succeeded",
-          finishedAt: new Date().toISOString(),
-        });
-        if (transition.nextStage === stage.name) pendingGateFeedback = describeGateFeedback(gate);
-      }
-
-      if (!decided) {
-        await this.emitEvent(
-          taskId,
-          {
-            kind: "stage_transition",
-            fromStage: stage.name,
-            toStage: transition.nextStage,
-            reason: transition.reason,
-          },
-          { runId: runResult.runId, stageName: stage.name },
-        );
-      }
-
-      scopeStack = await this.advanceScopeStack(
+      const left = await this.leaveStage({
+        factory,
         blueprint,
+        task,
+        runResult,
         scopeStack,
-        transition.nextStage,
-        worker.name,
-      );
-      const nextFrame = scopeStack.at(-1);
-      if (nextFrame) nextFrame.previousRunId = latestRunId;
+        gates: isEarlierRun ? allGates.filter((g) => g.runId === runResult.runId) : [],
+        transitions: isEarlierRun ? await this.listTransitions(runResult.runId) : [],
+        holdLease,
+      });
+      if ("openGate" in left) {
+        return this.waitForGate(factory, taskId, scopeStack, left.openGate);
+      }
+      scopeStack = left.scopeStack;
+      pendingGateFeedback = left.feedback;
       await this.stateStore.updateTask(taskId, { scopeStack });
     }
 
@@ -748,56 +681,223 @@ export class BlueprintOrchestrator {
     return { task: completedTask, scores };
   }
 
-  private async advanceScopeStack(
-    blueprint: ResolvedBlueprint,
-    stack: ScopeFrame[],
-    nextStage: string,
-    previousWorker: string,
-  ): Promise<ScopeFrame[]> {
-    const nextStack = structuredClone(stack);
-    if (nextStage !== "end") {
-      const top = nextStack[nextStack.length - 1]!;
-      const resolvedNext = resolveStageAtScope(blueprint, top.scopePath, nextStage);
-      // Clear session/checkpoint when handing off to a different worker
-      if (resolvedNext && resolvedNext.worker !== previousWorker) {
-        top.activeSessionId = undefined;
-        top.activeCheckpointKey = undefined;
-      }
-      top.currentStage = nextStage;
-      return nextStack;
-    }
+  private async chooseStart(
+    name: string,
+    edges: BlueprintEdge[],
+    taskPrompt: string,
+    stageOutputsSummary: string,
+  ): Promise<string | undefined> {
+    if (edges.length < 2) return edges[0]?.stage;
+    const { nextStage } = await this.evaluator.evaluateTransition({
+      taskPrompt,
+      stage: { name },
+      edges,
+      stageOutputsSummary,
+      gateAnswers: {},
+    });
+    return nextStage;
+  }
 
-    // Pop completed scope and advance parent scope if present
-    nextStack.pop();
-    while (nextStack.length > 0) {
-      const parentFrame = nextStack[nextStack.length - 1]!;
-      const parentStage = resolveStageAtScope(
-        blueprint,
-        parentFrame.scopePath,
-        parentFrame.currentStage,
-      );
-      if (!parentStage) {
-        nextStack.pop();
+  /**
+   * Works out where the task goes after a run: through the approvals and conditions of its stage,
+   * then of each group that this finishes. Approvals are asked one at a time, in the order the
+   * Blueprint lists them. What was already asked, answered and decided after this run is kept, so
+   * this can be called again after an answer or a restart.
+   */
+  private async leaveStage(params: {
+    factory: CompiledFactory;
+    blueprint: ResolvedBlueprint;
+    task: TaskRecord;
+    runResult: StageRunResult;
+    scopeStack: ScopeFrame[];
+    gates: GateRecord[];
+    transitions: StageTransition[];
+    holdLease: () => Promise<void>;
+  }): Promise<LeaveResult> {
+    const { blueprint, task, runResult, gates, holdLease } = params;
+    const { runId, summary } = runResult;
+    const scopeStack = structuredClone(params.scopeStack);
+    const transitions = [...params.transitions];
+    const leafDepth = scopeStack.length;
+
+    while (scopeStack.length > 0) {
+      const frame = scopeStack.at(-1)!;
+      const stage = resolveStageAtScope(blueprint, frame.scopePath, frame.currentStage);
+      if (!stage) {
+        scopeStack.pop();
         continue;
       }
-      const parentTransition = await this.evaluator.evaluateTransition({
-        taskPrompt: "",
-        stage: parentStage,
-        edges: parentStage.to,
-        stageOutputsSummary: "",
-        gateAnswers: {},
-      });
-      if (parentTransition.nextStage === "end") {
-        nextStack.pop();
-      } else {
-        parentFrame.currentStage = parentTransition.nextStage;
-        parentFrame.activeSessionId = undefined;
-        parentFrame.activeCheckpointKey = undefined;
+
+      let transition = transitions.find((t) => t.fromStage === stage.name);
+      if (!transition) {
+        const asked = gates.filter((g) => g.stageName === stage.name);
+        const open = asked.find((g) => g.status === "open");
+        if (open) return { openGate: open };
+
+        const last = asked.at(-1);
+        const isSentBack = last !== undefined && isSendBack(last.responseAnswer ?? "", stage.to);
+        if (!isSentBack) {
+          const next = await this.findNextGate(task, stage, last, summary);
+          await holdLease();
+          if (next) return { openGate: await this.openGate(task, stage, next, runResult) };
+        }
+
+        const decision = await this.decideTransition(task, stage, asked, isSentBack, summary);
+        await holdLease();
+        transition = { ...decision, fromStage: stage.name };
+        transitions.push(transition);
+        await this.emitEvent(
+          task.id,
+          {
+            kind: "stage_transition",
+            fromStage: stage.name,
+            toStage: transition.nextStage,
+            reason: transition.reason,
+          },
+          { runId, stageName: stage.name },
+        );
+      }
+
+      if (transition.nextStage !== "end") {
+        const next = resolveStageAtScope(blueprint, frame.scopePath, transition.nextStage);
+        // The next stage only carries on the conversation if the same worker had it just before.
+        if (scopeStack.length < leafDepth || next?.worker !== stage.worker) {
+          frame.activeSessionId = undefined;
+          frame.activeCheckpointKey = undefined;
+        }
+        frame.currentStage = transition.nextStage;
+        frame.previousRunId = runId;
         break;
       }
+      scopeStack.pop();
     }
 
-    return nextStack;
+    if (gates.length > 0) {
+      await this.stateStore.updateRun(runId, {
+        status: "succeeded",
+        finishedAt: new Date().toISOString(),
+      });
+    }
+    return { scopeStack, feedback: this.findFeedback(blueprint, gates, transitions) };
+  }
+
+  /** The stage's next approval to ask for after `last`, leaving out those whose condition isn't met. */
+  private async findNextGate(
+    task: TaskRecord,
+    stage: ResolvedBlueprintStage,
+    last: GateRecord | undefined,
+    stageOutputsSummary: string,
+  ): Promise<BlueprintGate | null> {
+    const gates = stage.gates.slice(stage.gates.findIndex((g) => g.name === last?.gateName) + 1);
+    if (gates.length === 0) return null;
+    return this.evaluator.evaluateGates({
+      taskPrompt: task.prompt,
+      stage: { ...stage, gates },
+      stageOutputsSummary,
+    });
+  }
+
+  private async decideTransition(
+    task: TaskRecord,
+    stage: ResolvedBlueprintStage,
+    answered: GateRecord[],
+    isSentBack: boolean,
+    stageOutputsSummary: string,
+  ): Promise<TransitionDecision> {
+    let edges = stage.to;
+    if (isSentBack) {
+      edges = findSendBackEdges(stage, answered.at(-1)!);
+      if (edges.length === 1) return describeSendBack(answered.at(-1)!, edges[0]!.stage);
+    }
+    return this.evaluator.evaluateTransition({
+      taskPrompt: task.prompt,
+      stage,
+      edges,
+      stageOutputsSummary,
+      gateAnswers: Object.fromEntries(
+        answered.map((g) => [g.gateName, { answer: g.responseAnswer ?? "", note: g.responseNote }]),
+      ),
+    });
+  }
+
+  /** What the next agent has to be told when a person sent the work back. */
+  private findFeedback(
+    blueprint: ResolvedBlueprint,
+    gates: GateRecord[],
+    transitions: StageTransition[],
+  ): string | undefined {
+    const gate = gates.filter((g) => g.status === "answered").at(-1);
+    const entry = gate && blueprint.stageIndex[gate.stageName];
+    const stage = entry && resolveStageAtScope(blueprint, entry.scopePath, gate.stageName);
+    if (!stage) return undefined;
+    const runsAgain = transitions.some(
+      (t) => t.fromStage === stage.name && t.nextStage === stage.name,
+    );
+    return runsAgain || isSendBack(gate.responseAnswer ?? "", stage.to)
+      ? describeGateFeedback(gate)
+      : undefined;
+  }
+
+  private async openGate(
+    task: TaskRecord,
+    stage: ResolvedBlueprintStage,
+    spec: BlueprintGate,
+    { runId, checkpointKey }: StageRunResult,
+  ): Promise<GateRecord> {
+    const gate: GateRecord = {
+      id: `gate-${randomUUID().slice(0, 8)}`,
+      taskId: task.id,
+      runId,
+      stageName: stage.name,
+      gateName: spec.name,
+      prompt: spec.prompt,
+      expectedOutputs: spec.outputs,
+      status: "open",
+      ...(checkpointKey ? { checkpointKey } : {}),
+      createdAt: new Date().toISOString(),
+    };
+    await this.stateStore.updateRun(runId, { status: "paused_on_gate" });
+    await this.stateStore.createGate(gate);
+    return gate;
+  }
+
+  private async waitForGate(
+    factory: CompiledFactory,
+    taskId: string,
+    scopeStack: ScopeFrame[],
+    gate: GateRecord,
+  ): Promise<RunTaskOutcome> {
+    // A task from before this field may have decided to leave its stage already, for a group's
+    // approval. That must not look like a visit that is over.
+    scopeStack.at(-1)!.previousRunId ??= null;
+    await this.stateStore.updateTask(taskId, {
+      status: "waiting_on_gate",
+      scopeStack,
+      updatedAt: gate.createdAt,
+    });
+
+    await this.emitEvent(
+      taskId,
+      {
+        kind: "gate_opened",
+        gateId: gate.id,
+        gateName: gate.gateName,
+        prompt: gate.prompt,
+        expectedOutputs: gate.expectedOutputs,
+      },
+      { runId: gate.runId, stageName: gate.stageName },
+    );
+
+    const pausedTask = (await this.stateStore.getTask(taskId))!;
+    for (const notifier of this.notifiers) {
+      await notifier.notifyGateOpened(gate, {
+        id: pausedTask.id,
+        factoryName: factory.name,
+        prompt: pausedTask.prompt,
+        status: pausedTask.status,
+      });
+    }
+    return { task: pausedTask, openGate: gate, scores: [] };
   }
 
   private async executeWorkerStage(params: {

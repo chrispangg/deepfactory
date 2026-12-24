@@ -301,6 +301,13 @@ export function getCurrentSteps(steps: StageStep[]): StageStep[] {
     .sort((a, b) => ACTIVE_STATES.indexOf(a.state) - ACTIVE_STATES.indexOf(b.state));
 }
 
+/** What to say after a group's name, when the group itself is waiting and not a stage inside it. */
+export function describeGroupState(step: StageStep): string {
+  return step.children && isActive(step.state) && getCurrentSteps(step.children).length === 0
+    ? describeStep(step)
+    : "";
+}
+
 /** Shows an approval as under way from the moment someone answers it. */
 export function withAnswerSent(steps: StageStep[]): StageStep[] {
   return steps.map((step) => ({
@@ -336,7 +343,7 @@ export function getTrackMarks(steps: StageStep[]): TrackMark[] {
     state: step.state,
     label: step.label,
     // Inside a group, the stage says this itself.
-    note: step.children && isActive(step.state) ? "" : describeStep(step),
+    note: getCurrentSteps(step.children ?? []).length > 0 ? "" : describeStep(step),
     isCurrent: isActive(step.state),
   });
   if (steps.length <= MAX_MARKS) return steps.map(toMark);
