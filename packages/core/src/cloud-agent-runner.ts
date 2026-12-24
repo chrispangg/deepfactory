@@ -1826,6 +1826,7 @@ export class CloudAgentRunEngine {
             gitOutcome,
             codeForge: this.codeForges[forgeName],
             secretScope,
+            commitEnv: authEnv,
             onBeforePush: async () => {
               await checkLease();
               if (this.isStopping) {
