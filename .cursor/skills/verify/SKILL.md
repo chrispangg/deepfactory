@@ -35,43 +35,7 @@ Run the full verification loop from the repository root (`bun` `>= 1.4` and `nod
 
 4. **Run the Bulletproof React import check (required when touching `apps/web/src/`):**
    ```bash
-   node -e '
-   const { readdirSync, readFileSync, statSync } = require("node:fs");
-   const { join, relative } = require("node:path");
-   const root = "apps/web/src";
-   const files = [];
-   (function walk(d) {
-     for (const e of readdirSync(d)) {
-       const p = join(d, e);
-       if (statSync(p).isDirectory()) walk(p);
-       else if (/\.(ts|tsx)$/.test(e)) files.push(p);
-     }
-   })(root);
-   const errors = [];
-   for (const f of files) {
-     const rel = relative(root, f).replace(/\\/g, "/");
-     if (/\/index\.tsx?$/.test(rel) || /^index\.tsx?$/.test(rel)) {
-       errors.push(`barrel file forbidden: ${rel}`);
-     }
-     const src = readFileSync(f, "utf8");
-     const imports = [...src.matchAll(/from\s+["'\'']([^"'\'']+)["'\'']/g)].map((m) => m[1]);
-     if (/^(components|lib|types)\//.test(rel)) {
-       for (const imp of imports) {
-         if (/^@\/(features|app)\//.test(imp)) errors.push(`shared->upper import in ${rel}: ${imp}`);
-       }
-     }
-     const feat = rel.match(/^features\/([^/]+)\//);
-     if (feat) {
-       for (const imp of imports) {
-         if (/^@\/app\//.test(imp)) errors.push(`feature->app import in ${rel}: ${imp}`);
-         const cross = imp.match(/^@\/features\/([^/]+)\//);
-         if (cross && cross[1] !== feat[1]) errors.push(`cross-feature import in ${rel}: ${imp}`);
-       }
-     }
-   }
-   if (errors.length) { console.error(errors.join("\n")); process.exit(1); }
-   console.log(`Bulletproof React check passed (${files.length} files).`);
-   '
+   bun run imports:check
    ```
    Completion criterion: exit code `0` (`shared` -> `features` -> `app`, zero cross-feature imports, zero barrel files).
 
@@ -112,6 +76,7 @@ What each feature's tests cover, and what `verify` doesn't check, is in one file
 | [blueprint-stop-retry-limits.md](blueprint-stop-retry-limits.md) | Stopping or retrying a task, a task's token or cost limit |
 | [chat.md](chat.md) | `/chat`, the Changes panel |
 | [child-runs.md](child-runs.md) | Child runs, mailbox, multi-agent MCP, merging a child's changes into its parent |
+| [ci.md](ci.md) | `origin.ci.ts`, the root `verify` script, the web import check |
 | [cloud-agent-runs.md](cloud-agent-runs.md) | `/api/v1/runs`, `specfoundry agent`, snapshots, replies, failed runs |
 | [code-forges.md](code-forges.md) | GitHub, GitLab or Azure DevOps pull requests |
 | [factory-studio.md](factory-studio.md) | The factory file editor |

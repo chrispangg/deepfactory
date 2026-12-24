@@ -15,6 +15,7 @@ SpecFoundry is the **open-source, self-hosted Dokploy / Coolify of Warp.dev** �
   - `bun run build:web` — Build default static export (`apps/web/out`). Run `NEXT_OUTPUT=standalone bun run build:web && bun run build:web` after changing `apps/web/next.config.mjs`, docs routes, or API routes.
   - `bun run docs:check` — Validate all `apps/web/content/docs/**/meta.json` entries (no orphan MDX pages) and internal doc links/anchors (`next-validate-link`).
   - `bun run serve:sample` + `bun run --cwd apps/web dev` — Local backend (`127.0.0.1:4310`) + Next.js dev server (`127.0.0.1:4311`, rewrites `/api/*` and `/webhooks/*` to `SPECFOUNDRY_API_URL`).
+  - `bun run imports:check` — Check the import rules for `apps/web/src/` below.
   - `bun run inspect:sample` — Inspect `examples/sample-factory` workers, runner hashes, Blueprint stages, and scorers.
 
 ## `apps/web` Bulletproof React Architecture
@@ -61,7 +62,7 @@ Paths in the right column are under `apps/web/content/docs/`:
 | `packages/adapter-store-drizzle/`, `packages/adapter-secrets-env/`, `packages/adapter-azure/` | `developers/plugins/state-artifact-secrets.mdx`, `developers/plugins/code-forge-and-notifiers.mdx`, `developers/plugins/sandbox-provider.mdx`, `self-hosting/azure-aca-hybrid.mdx` |
 | `apps/web/src/` (Control Plane views, Factory Studio, Spend Analytics, Auth Gate) | `(user-guide)/foundry-config/studio-and-analytics.mdx`, `developers/extending-control-plane.mdx`, `(user-guide)/index.mdx` |
 | `Dockerfile`, `docker-compose.yml`, `deploy/docker/entrypoint.sh`, `deploy/dokploy/docker-compose.azure-aca.yml`, `deploy/azure-aca/main.bicep` | `self-hosting/index.mdx`, `self-hosting/docker-compose.mdx`, `self-hosting/dokploy-and-coolify.mdx`, `self-hosting/azure-aca-hybrid.mdx`, `self-hosting/security-and-networking.mdx` |
-| `package.json`, `apps/web/package.json`, `apps/web/next.config.mjs`, `apps/web/scripts/check-docs.mjs` | `developers/contributing.mdx`, `developers/index.mdx`, `developers/extending-control-plane.mdx` |
+| `package.json`, `apps/web/package.json`, `apps/web/next.config.mjs`, `apps/web/scripts/check-*.mjs`, `origin.ci.ts` | `developers/contributing.mdx`, `developers/index.mdx`, `developers/extending-control-plane.mdx` |
 
 ### MDX Authoring Rules
 

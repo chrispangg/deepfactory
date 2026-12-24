@@ -57,6 +57,22 @@ NEXT_OUTPUT=standalone bun run build:web
 bun run build:web
 ```
 
+### Checks on Every Pull Request
+
+[Origin CI](https://docs.grok.com/build/agents-window/origin/ci) runs these on every pull request, and again when it merges into `main`. The jobs are in `origin.ci.ts` at the root of the repository:
+
+| Check | What it runs |
+| --- | --- |
+| `types` | `bun run typecheck` |
+| `unit` | `bun test` |
+| `build` | `bun run build:web` |
+| `docs` | `bun run docs:check` |
+| `imports` | `bun run imports:check` |
+| `sample` | `bun run validate:sample` and `bun run run:sample:mock` |
+| `browser` | `bun run test:web`, on the web app from `build` |
+
+To read a job's log, run `origin pr checks <number> --log <check>`. Tests that need Docker or PostgreSQL are skipped there, so run those yourself when you change that code.
+
 ### Browser Smoke Tests
 
 `bun run test:web` opens the built web app in Chromium at desktop and phone width. It checks every Control Plane page, the old-link redirects, starting, approving and chatting with runs, sample-data mode, and sign-in, and fails on any console error. It starts its own `specfoundry serve` processes with temporary databases. Most use the `mock` harness, and one uses a stand-in agent (`apps/web/e2e/scripted-agent.ts`) that can keep working, fail or finish on request.
@@ -80,6 +96,12 @@ To use a browser you already have, set `PLAYWRIGHT_CHROMIUM_PATH` to its executa
 3. Update the version table in the docs, and start each agent once in a Docker sandbox. New CLI versions sometimes drop flags.
 
 ### Other Checks
+
+After changing anything under `apps/web/src/`, check that imports only go from `app` to `features` to shared code, with no imports between features and no barrel files:
+
+```bash
+bun run imports:check
+```
 
 When adding or editing documentation pages, run the Fumadocs structural linter inside `apps/web`:
 
