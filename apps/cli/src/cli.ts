@@ -1856,6 +1856,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       harnesses: rt.harnesses,
       codeForges: rt.codeForges,
       forceHarnessType: rt.forceHarnessType,
+      concurrency: rt.workerConfig.concurrency,
       leaseTtlMs: rt.workerConfig.leaseTtlMs,
       budgets: rt.profile.budgets,
       onRunEvent: (runId, event, meta) => {
@@ -1897,7 +1898,6 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
     const workerPool = new RunWorkerPool({
       engine: runEngine,
       stateStore: rt.stateStore,
-      concurrency: rt.workerConfig.concurrency,
       leaseTtlMs: rt.workerConfig.leaseTtlMs,
       pollIntervalMs: rt.workerConfig.pollIntervalMs,
     });
@@ -1921,7 +1921,6 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       benchmarkEngine,
       workerPool,
       enableWorker,
-      taskRecoveryConcurrency: rt.workerConfig.concurrency,
       mcpTokenSecret: rt.profile.server?.mcpTokenSecret ?? process.env.SPECFOUNDRY_MCP_SECRET,
       mcpControlPlaneUrl: rt.profile.server?.internalUrl ?? process.env.SPECFOUNDRY_INTERNAL_URL,
       auth: rt.profile.auth,

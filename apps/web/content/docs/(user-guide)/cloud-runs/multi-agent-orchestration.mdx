@@ -72,9 +72,11 @@ A token stops working when its run ends, and after 24 hours at most. A follow-up
 
 ### Several Children on a Small Server
 
-`SPECFOUNDRY_WORKER_CONCURRENCY` (default `4`) limits how many runs work at once. A parent inside `wait_for_children` doesn't count, so children can start even when the limit is `1`.
+`SPECFOUNDRY_WORKER_CONCURRENCY` (default `4`) limits how many runs and Blueprint stages work at once. A parent inside `wait_for_children` lends its place to its children, so they can start even when the limit is `1`.
 
-On a server with 2 CPUs, a limit of `1` or `2` keeps children from slowing each other down. Each waiting parent keeps its sandbox, so allow memory for those too.
+Nothing else gets that place. Another task waits until the parent is done, so a small server doesn't fill up with parents that each keep a sandbox.
+
+On a server with 2 CPUs, a limit of `1` or `2` keeps children from slowing each other down. Each waiting parent keeps its sandbox, so allow memory for those too. A parent that stops waiting carries on at once, so for a while one more agent than the limit can be working.
 
 ### Tool Support in Codex
 

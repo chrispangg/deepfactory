@@ -25,6 +25,7 @@ import type {
   StateStore,
   TaskRecord,
   TaskStatus,
+  TaskStep,
   UsageMetrics,
   WebhookDeliveryRecord,
 } from "@specfoundry/protocol";
@@ -52,6 +53,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   status TEXT NOT NULL,
   scope_stack_json TEXT NOT NULL,
   error_message TEXT,
+  version INTEGER NOT NULL DEFAULT 0,
   lease_owner TEXT,
   lease_expires_at TEXT,
   created_at TEXT NOT NULL,
@@ -208,7 +210,10 @@ CREATE TABLE IF NOT EXISTS webhook_deliveries (
 );
 `;
 
-const EXTRA_TASK_COLUMNS: Array<[string, string]> = [["error_message", "TEXT"]];
+const EXTRA_TASK_COLUMNS: Array<[string, string]> = [
+  ["error_message", "TEXT"],
+  ["version", "INTEGER NOT NULL DEFAULT 0"],
+];
 
 const EXTRA_RUN_COLUMNS: Array<[string, string]> = [
   ["title", "TEXT"],
@@ -230,6 +235,18 @@ const EXTRA_RUN_COLUMNS: Array<[string, string]> = [
   ["updated_at", "TEXT NOT NULL DEFAULT ''"],
 ];
 
+function toTaskValues(
+  patch: Partial<Pick<TaskRecord, "status" | "scopeStack" | "errorMessage" | "updatedAt">>,
+): Partial<typeof schema.tasks.$inferInsert> {
+  return {
+    updatedAt: patch.updatedAt ?? new Date().toISOString(),
+    ...(patch.status !== undefined ? { status: patch.status } : {}),
+    ...(patch.scopeStack !== undefined ? { scopeStackJson: JSON.stringify(patch.scopeStack) } : {}),
+    ...(patch.errorMessage !== undefined ? { errorMessage: patch.errorMessage } : {}),
+    ...(patch.status && patch.status !== "running" ? { leaseOwner: null, leaseExpiresAt: null } : {}),
+  };
+}
+
 function mapTaskRow(row: typeof schema.tasks.$inferSelect): TaskRecord {
   return {
     id: row.id,
@@ -242,6 +259,7 @@ function mapTaskRow(row: typeof schema.tasks.$inferSelect): TaskRecord {
     status: row.status as TaskStatus,
     scopeStack: JSON.parse(row.scopeStackJson) as ScopeFrame[],
     ...(row.errorMessage ? { errorMessage: row.errorMessage } : {}),
+    version: row.version,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -387,7 +405,7 @@ export class SqliteStateStore implements StateStore {
     };
   }
 
-  async createTask(task: TaskRecord): Promise<void> {
+  async createTask(task: Omit<TaskRecord, "version">): Promise<void> {
     this.db
       .insert(schema.tasks)
       .values({
@@ -424,18 +442,7 @@ export class SqliteStateStore implements StateStore {
     id: string,
     patch: Partial<Pick<TaskRecord, "status" | "scopeStack" | "errorMessage" | "updatedAt">>,
   ): Promise<void> {
-    const values: Partial<typeof schema.tasks.$inferInsert> = {
-      updatedAt: patch.updatedAt ?? new Date().toISOString(),
-    };
-    if (patch.status !== undefined) values.status = patch.status;
-    if (patch.scopeStack !== undefined) values.scopeStackJson = JSON.stringify(patch.scopeStack);
-    if (patch.errorMessage !== undefined) values.errorMessage = patch.errorMessage;
-    if (patch.status && patch.status !== "running") {
-      values.leaseOwner = null;
-      values.leaseExpiresAt = null;
-    }
-
-    this.db.update(schema.tasks).set(values).where(eq(schema.tasks.id, id)).run();
+    this.db.update(schema.tasks).set(toTaskValues(patch)).where(eq(schema.tasks.id, id)).run();
   }
 
   async claimNextRunnableTask(leaseOwner: string, leaseTtlMs: number): Promise<TaskRecord | null> {
@@ -501,7 +508,38 @@ export class SqliteStateStore implements StateStore {
     return res.changes > 0;
   }
 
+  async commitTaskStep({ taskId, leaseOwner, version, task, run, gate }: TaskStep): Promise<boolean> {
+    return this.sqlite.transaction((): boolean => {
+      const moved = this.db
+        .update(schema.tasks)
+        .set({ ...toTaskValues(task), version: version + 1 })
+        .where(
+          and(
+            eq(schema.tasks.id, taskId),
+            eq(schema.tasks.version, version),
+            eq(schema.tasks.leaseOwner, leaseOwner),
+          ),
+        )
+        .returning({ id: schema.tasks.id })
+        .get();
+      if (!moved) return false;
+      if (run) {
+        this.insertRun(run.record);
+        this.insertRunMessage(run.message);
+      }
+      if (gate) {
+        this.patchRun(gate.runId, { status: "paused_on_gate" });
+        this.insertGate(gate);
+      }
+      return true;
+    })();
+  }
+
   async createRun(run: RunRecord): Promise<void> {
+    this.insertRun(run);
+  }
+
+  private insertRun(run: RunRecord): void {
     const now = new Date().toISOString();
     this.db
       .insert(schema.runs)
@@ -571,6 +609,10 @@ export class SqliteStateStore implements StateStore {
   }
 
   async updateRun(id: string, patch: Partial<RunRecord>): Promise<void> {
+    this.patchRun(id, patch);
+  }
+
+  private patchRun(id: string, patch: Partial<RunRecord>): void {
     const values: Partial<typeof schema.runs.$inferInsert> = {
       updatedAt: patch.updatedAt ?? new Date().toISOString(),
     };
@@ -617,22 +659,30 @@ export class SqliteStateStore implements StateStore {
     return rows.map(mapRunRow);
   }
 
-  async claimNextRunnableRun(leaseOwner: string, leaseTtlMs: number): Promise<RunRecord | null> {
+  async claimNextRunnableRun(
+    leaseOwner: string,
+    leaseTtlMs: number,
+    { parentRunIds }: { parentRunIds?: string[] } = {},
+  ): Promise<RunRecord | null> {
     const nowIso = new Date().toISOString();
     const expiresIso = new Date(Date.now() + leaseTtlMs).toISOString();
 
     const claimTx = this.sqlite.transaction((): RunRecord | null => {
       const candidate = this.sqlite
-        .query<{ id: string }, [string]>(
+        .query<{ id: string }, string[]>(
           `SELECT id FROM runs
-           WHERE task_id IS NULL
+           WHERE (task_id IS NULL OR EXISTS (
+               SELECT 1 FROM tasks
+               WHERE tasks.id = runs.task_id AND tasks.status IN ('completed', 'failed', 'cancelled')
+             ))
              AND status = 'queued'
              AND cancel_requested_at IS NULL
              AND (lease_expires_at IS NULL OR lease_expires_at <= ?)
+             ${parentRunIds ? `AND parent_run_id IN (${parentRunIds.map(() => "?").join(", ")})` : ""}
            ORDER BY updated_at ASC
            LIMIT 1`,
         )
-        .get(nowIso);
+        .get(nowIso, ...(parentRunIds ?? []));
 
       if (!candidate) return null;
 
@@ -649,6 +699,34 @@ export class SqliteStateStore implements StateStore {
     });
 
     return claimTx();
+  }
+
+  async claimRun(id: string, leaseOwner: string, leaseTtlMs: number): Promise<boolean> {
+    const now = Date.now();
+    const res = this.sqlite
+      .query(
+        `UPDATE runs
+         SET status = 'running', lease_owner = ?, lease_expires_at = ?, updated_at = ?
+         WHERE id = ? AND status = 'queued' AND cancel_requested_at IS NULL`,
+      )
+      .run(leaseOwner, new Date(now + leaseTtlMs).toISOString(), new Date(now).toISOString(), id);
+    return res.changes > 0;
+  }
+
+  async requeueRun(id: string): Promise<void> {
+    this.db
+      .update(schema.runs)
+      .set({
+        status: "queued",
+        leaseOwner: null,
+        leaseExpiresAt: null,
+        cancelRequestedAt: null,
+        errorCode: null,
+        errorMessage: null,
+        updatedAt: new Date().toISOString(),
+      })
+      .where(eq(schema.runs.id, id))
+      .run();
   }
 
   async renewRunLease(runId: string, leaseOwner: string, leaseTtlMs: number): Promise<boolean> {
@@ -701,14 +779,18 @@ export class SqliteStateStore implements StateStore {
       .where(eq(schema.runMessages.runId, msg.runId))
       .get();
     const seq = (row?.maxSeq ?? 0) + 1;
-    const id = `msg-${randomUUID().slice(0, 8)}`;
+    const message = { id: `msg-${randomUUID().slice(0, 8)}`, seq, ...msg };
+    this.insertRunMessage(message);
+    return message;
+  }
 
+  private insertRunMessage(msg: RunMessageRecord): void {
     this.db
       .insert(schema.runMessages)
       .values({
-        id,
+        id: msg.id,
         runId: msg.runId,
-        seq,
+        seq: msg.seq,
         role: msg.role,
         author: msg.author ?? null,
         content: msg.content,
@@ -719,8 +801,6 @@ export class SqliteStateStore implements StateStore {
         finishedAt: msg.finishedAt ?? null,
       })
       .run();
-
-    return { id, seq, ...msg };
   }
 
   async listRunMessages(runId: string): Promise<RunMessageRecord[]> {
@@ -745,6 +825,10 @@ export class SqliteStateStore implements StateStore {
   }
 
   async createGate(gate: GateRecord): Promise<void> {
+    this.insertGate(gate);
+  }
+
+  private insertGate(gate: GateRecord): void {
     this.db
       .insert(schema.gates)
       .values({

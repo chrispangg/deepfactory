@@ -47,6 +47,7 @@ import {
   buildHookStagedFiles,
   resolveDefaultHarnessRuntimeDir,
 } from "./hooks-staging.ts";
+import { RunSlots, type RunSlot } from "./run-slots.ts";
 import {
   buildMultiAgentSystemPromptHint,
   createRunScopedToken,
@@ -127,6 +128,11 @@ export interface CloudAgentRunEngineOptions {
   forceHarnessType?: string;
   /** Lease duration in ms for worker heartbeats (default 60_000). */
   leaseTtlMs?: number;
+  /**
+   * How many queued runs and Blueprint stages work at once on this server. Runs started directly
+   * with `executeRun` don't count. Without it, there is no limit.
+   */
+  concurrency?: number;
   /** Optional in-sandbox Multi-Agent MCP bridge configuration. */
   multiAgentMcp?: MultiAgentMcpConfig;
   /** Optional default per-run token / USD cost budget guardrails. */
@@ -158,6 +164,12 @@ function mergeUsage(prev: UsageMetrics | undefined, next: UsageMetrics | undefin
 function deriveTitle(prompt: string): string {
   const firstLine = prompt.trim().split(/\r?\n/)[0] ?? prompt.trim();
   return firstLine.length <= 72 ? firstLine : `${firstLine.slice(0, 69)}...`;
+}
+
+/** The run's title without the name of its Blueprint stage, which says nothing about the change. */
+function getPullRequestTitle({ id, title, stageName, inputs }: RunRecord): string {
+  if (!title) return deriveTitle(String(inputs?.prompt ?? id));
+  return stageName ? title.replace(`[${stageName}] `, "") : title;
 }
 
 function describeMissingFiles(paths: string[]): string {
@@ -269,6 +281,12 @@ interface ActiveExecutionControl {
   turnAbort: AbortController;
 }
 
+const RUN_POLL_MS = 200;
+
+function isLeaseLive(run: RunRecord): boolean {
+  return run.leaseExpiresAt !== undefined && Date.parse(run.leaseExpiresAt) > Date.now();
+}
+
 export class CloudAgentRunEngine {
   private readonly factory?: CompiledFactory;
   private readonly stateStore: StateStore;
@@ -288,7 +306,9 @@ export class CloudAgentRunEngine {
   private readonly activeControllers = new Map<string, ActiveExecutionControl>();
   private readonly activeRedactors = new Map<string, SecretRedactor>();
   private readonly activeWorkspaces = new Map<string, ActiveWorkspace>();
-  private readonly waitingRuns = new Map<string, number>();
+  /** Stops a Blueprint stage from waiting for its turn. */
+  private readonly stagesInLine = new Map<string, AbortController>();
+  readonly slots: RunSlots;
   private wakeCallback?: () => void;
 
   constructor(options: CloudAgentRunEngineOptions) {
@@ -302,6 +322,7 @@ export class CloudAgentRunEngine {
     this.repoCache = options.repoCache;
     this.forceHarnessType = options.forceHarnessType;
     this.leaseTtlMs = options.leaseTtlMs ?? 60_000;
+    this.slots = new RunSlots(options.concurrency);
     this.budgets = options.budgets;
     this.multiAgentMcp = options.multiAgentMcp;
     this.onRunEvent = options.onRunEvent;
@@ -327,7 +348,12 @@ export class CloudAgentRunEngine {
 
   async enqueueRun(
     req: CreateCloudRunRequest,
-    opts?: { deferWake?: boolean; claimImmediately?: { leaseOwner: string } },
+    opts?: {
+      deferWake?: boolean;
+      claimImmediately?: { leaseOwner: string };
+      /** Saves the new run and its first message, for a caller that saves more along with them. */
+      save?: (run: RunRecord, message: RunMessageRecord) => Promise<void>;
+    },
   ): Promise<{
     run: RunRecord;
     message: RunMessageRecord;
@@ -413,15 +439,22 @@ export class CloudAgentRunEngine {
       updatedAt: now,
     };
 
-    await this.stateStore.createRun(run);
-    const message = await this.stateStore.appendRunMessage({
+    const firstMessage = {
       runId,
-      role: "user",
+      role: "user" as const,
       ...(req.author ? { author: req.author } : {}),
       content: prompt,
-      status: "queued",
+      status: "queued" as const,
       createdAt: now,
-    });
+    };
+    let message: RunMessageRecord;
+    if (opts?.save) {
+      message = { id: `msg-${randomUUID().slice(0, 8)}`, seq: 1, ...firstMessage };
+      await opts.save(run, message);
+    } else {
+      await this.stateStore.createRun(run);
+      message = await this.stateStore.appendRunMessage(firstMessage);
+    }
 
     const emitMeta = { taskId: run.taskId, stageName: run.stageName };
     await this.emit(
@@ -490,14 +523,7 @@ export class CloudAgentRunEngine {
       existing.status === "failed" ||
       existing.status === "cancelled"
     ) {
-      await this.stateStore.updateRun(runId, {
-        status: "queued",
-        cancelRequestedAt: undefined,
-        errorCode: undefined,
-        errorMessage: undefined,
-        finishedAt: undefined,
-        updatedAt: now,
-      });
+      await this.stateStore.requeueRun(runId);
       updatedRun = (await this.stateStore.getRun(runId)) ?? { ...existing, status: "queued" };
       await this.emit(runId, {
         kind: "run_status",
@@ -536,6 +562,7 @@ export class CloudAgentRunEngine {
       ctrl.runAbort.abort();
       ctrl.turnAbort.abort();
     }
+    this.stagesInLine.get(runId)?.abort();
 
     await this.emit(runId, {
       kind: "run_status",
@@ -669,7 +696,7 @@ export class CloudAgentRunEngine {
         sandbox,
         handle,
         runId,
-        title: (run.title ?? "").replace(`[${run.stageName}] `, ""),
+        title: getPullRequestTitle(run),
         body: [
           `Automated changes from SpecFoundry task \`${options.taskId}\`.`,
           ...(summary ? [`### Summary\n\n${summary}`] : []),
@@ -872,21 +899,12 @@ export class CloudAgentRunEngine {
     return { ...result, leftOut: changes?.leftOut ?? [] };
   }
 
-  /** Marks a run as doing nothing but wait for its children, so a worker can use its slot for them. */
+  /** Marks a run as doing nothing but wait for its children, so that they can use its place. */
   async whileWaiting<T>(runId: string, wait: () => Promise<T>): Promise<T> {
-    this.waitingRuns.set(runId, (this.waitingRuns.get(runId) ?? 0) + 1);
-    this.wakeCallback?.();
-    try {
-      return await wait();
-    } finally {
-      const left = (this.waitingRuns.get(runId) ?? 1) - 1;
-      if (left > 0) this.waitingRuns.set(runId, left);
-      else this.waitingRuns.delete(runId);
-    }
-  }
-
-  isWaiting(runId: string): boolean {
-    return this.waitingRuns.has(runId);
+    return this.slots.whileWaiting(runId, () => {
+      this.wakeCallback?.();
+      return wait();
+    });
   }
 
   async postMailboxMessage(params: {
@@ -958,17 +976,64 @@ export class CloudAgentRunEngine {
   }
 
   /**
+   * Makes sure only this caller works on the run. If another worker got to it first, this waits
+   * until that one is done and returns false.
+   */
+  private async holdRun(runId: string, leaseOwner: string): Promise<boolean> {
+    while (true) {
+      const run = await this.stateStore.getRun(runId);
+      if (!run) throw new Error(`Run '${runId}' not found.`);
+      if (run.status === "queued") {
+        if (await this.stateStore.claimRun(runId, leaseOwner, this.leaseTtlMs)) return true;
+      } else if (run.status !== "running" && run.status !== "cancelling") {
+        return false;
+      } else if (run.leaseOwner === leaseOwner || !isLeaseLive(run)) {
+        return true;
+      }
+      await Bun.sleep(RUN_POLL_MS);
+    }
+  }
+
+  /**
+   * Runs a queued Blueprint stage once this server has a place for it. `beforeStart` runs when its
+   * turn comes, and can throw to leave the stage queued.
+   */
+  async executeStage(
+    runId: string,
+    leaseOwner: string,
+    opts: { factoryOverride: CompiledFactory; beforeStart: () => Promise<void> },
+  ): Promise<RunRecord> {
+    const inLine = new AbortController();
+    this.stagesInLine.set(runId, inLine);
+    const slot = await this.slots.take(inLine.signal).finally(() => this.stagesInLine.delete(runId));
+    if (!slot) return (await this.stateStore.getRun(runId))!;
+    slot.runId = runId;
+    try {
+      await opts.beforeStart();
+      // Someone may have stopped it through another server.
+      if (!(await this.stateStore.claimRun(runId, leaseOwner, this.leaseTtlMs))) {
+        return (await this.stateStore.getRun(runId))!;
+      }
+      // Until now this was when the stage got in line, and the wait isn't part of its working time.
+      await this.stateStore.updateRun(runId, { startedAt: new Date().toISOString() });
+      return await this.executeRun(runId, leaseOwner, { factoryOverride: opts.factoryOverride });
+    } finally {
+      slot.release();
+    }
+  }
+
+  /**
    * Executes all currently queued messages for a run (standalone or Blueprint stage) inside a sandbox,
    * supporting repo hydration, snapshot restore/capture, live follow-up chaining,
    * in-sandbox Multi-Agent MCP bridge injection, lease heartbeats, cancellation, and opt-in GitHub PR delivery.
    */
   async executeRun(
     runId: string,
-    leaseOwner = "local-worker",
+    leaseOwner = `local-worker:${randomUUID().slice(0, 8)}`,
     opts?: { factoryOverride?: CompiledFactory },
   ): Promise<RunRecord> {
-    const initialRun = await this.stateStore.getRun(runId);
-    if (!initialRun) throw new Error(`Run '${runId}' not found.`);
+    if (!(await this.holdRun(runId, leaseOwner))) return (await this.stateStore.getRun(runId))!;
+    const initialRun = (await this.stateStore.getRun(runId))!;
 
     const emitMeta = { taskId: initialRun.taskId, stageName: initialRun.stageName };
     const effectiveFactory = opts?.factoryOverride ?? this.factory;
@@ -1539,7 +1604,7 @@ export class CloudAgentRunEngine {
           sandbox: this.sandboxProvider,
           handle,
           runId,
-          title: initialRun.title ?? deriveTitle(String(initialRun.inputs?.prompt ?? runId)),
+          title: getPullRequestTitle(initialRun),
           summary: lastSummary,
           repoSpec: initialRun.repoSpec,
           repoMeta,
@@ -1691,7 +1756,6 @@ export interface RunWorkerPoolOptions {
   engine: CloudAgentRunEngine;
   stateStore: StateStore;
   workerId?: string;
-  concurrency?: number;
   pollIntervalMs?: number;
   leaseTtlMs?: number;
 }
@@ -1699,25 +1763,27 @@ export interface RunWorkerPoolOptions {
 /**
  * Durable background worker pool that claims queued Cloud Agent Runs via
  * `StateStore.claimNextRunnableRun` (`FOR UPDATE SKIP LOCKED` on Postgres,
- * transactional claim on SQLite) and executes them concurrently.
+ * transactional claim on SQLite) and executes them concurrently, within the engine's limit.
+ * Blueprint stages share that limit, so the pool takes its turn between them.
  */
 export class RunWorkerPool {
   private readonly engine: CloudAgentRunEngine;
   private readonly stateStore: StateStore;
   private readonly workerId: string;
-  private readonly concurrency: number;
   private readonly pollIntervalMs: number;
   private readonly leaseTtlMs: number;
-  private readonly active = new Set<string>();
+  /** The place for the next run, once it's this pool's turn. */
+  private slot: RunSlot | null = null;
+  private inLine: AbortController | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
   private polling = false;
+  private lookAgain = false;
   private running = false;
 
   constructor(options: RunWorkerPoolOptions) {
     this.engine = options.engine;
     this.stateStore = options.stateStore;
     this.workerId = options.workerId ?? `worker-${randomUUID().slice(0, 8)}`;
-    this.concurrency = Math.max(1, options.concurrency ?? 4);
     this.pollIntervalMs = options.pollIntervalMs ?? 500;
     this.leaseTtlMs = options.leaseTtlMs ?? 60_000;
     this.engine.setWakeCallback(() => this.wake());
@@ -1738,6 +1804,9 @@ export class RunWorkerPool {
       clearInterval(this.timer);
       this.timer = null;
     }
+    this.inLine?.abort();
+    this.slot?.release();
+    this.slot = null;
   }
 
   wake(): void {
@@ -1745,36 +1814,72 @@ export class RunWorkerPool {
     void this.tick();
   }
 
-  get activeCount(): number {
-    return this.active.size;
-  }
-
-  /** Runs that only wait for their children don't count, or the children could never start. */
-  private get busyCount(): number {
-    return [...this.active].filter((runId) => !this.engine.isWaiting(runId)).length;
-  }
-
   async tick(): Promise<void> {
-    if (!this.running || this.polling) return;
+    if (!this.running) return;
+    this.lookAgain = true;
+    if (this.polling) return;
     this.polling = true;
     try {
-      while (this.running && this.busyCount < this.concurrency) {
-        const claimed = await this.stateStore.claimNextRunnableRun(this.workerId, this.leaseTtlMs);
-        if (!claimed) break;
-
-        this.active.add(claimed.id);
-        void this.engine
-          .executeRun(claimed.id, this.workerId)
-          .catch(() => {
-            // Errors are recorded on the RunRecord inside executeRun
-          })
-          .finally(() => {
-            this.active.delete(claimed.id);
-            if (this.running) void this.tick();
-          });
+      while (this.running && this.lookAgain) {
+        this.lookAgain = false;
+        const started = (await this.startChildRun()) || (await this.startNextRun());
+        if (started) this.lookAgain = true;
       }
+    } catch {
+      // The next look tries again.
     } finally {
       this.polling = false;
     }
+  }
+
+  /** Uses a place that a waiting parent lent, so this doesn't have to stand in line. */
+  private async startChildRun(): Promise<boolean> {
+    const slot = this.engine.slots.takeLent();
+    if (!slot) return false;
+    return this.startRun(slot, { parentRunIds: this.engine.slots.waitingRunIds });
+  }
+
+  private async startNextRun(): Promise<boolean> {
+    if (!this.slot) {
+      this.joinLine();
+      return false;
+    }
+    const slot = this.slot;
+    this.slot = null;
+    return this.startRun(slot);
+  }
+
+  private joinLine(): void {
+    if (this.inLine) return;
+    const inLine = new AbortController();
+    this.inLine = inLine;
+    void this.engine.slots.take(inLine.signal).then((slot) => {
+      this.inLine = null;
+      if (!slot) return;
+      if (!this.running) return slot.release();
+      this.slot = slot;
+      void this.tick();
+    });
+  }
+
+  private async startRun(slot: RunSlot, filter?: { parentRunIds: string[] }): Promise<boolean> {
+    let claimed: RunRecord | null = null;
+    try {
+      claimed = await this.stateStore.claimNextRunnableRun(this.workerId, this.leaseTtlMs, filter);
+    } finally {
+      if (!claimed) slot.release();
+    }
+    if (!claimed) return false;
+    slot.runId = claimed.id;
+    void this.engine
+      .executeRun(claimed.id, this.workerId)
+      .catch(() => {
+        // Errors are recorded on the RunRecord inside executeRun
+      })
+      .finally(() => {
+        slot.release();
+        void this.tick();
+      });
+    return true;
   }
 }

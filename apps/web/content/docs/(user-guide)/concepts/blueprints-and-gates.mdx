@@ -17,6 +17,14 @@ Every Blueprint task persists:
 
 Because Blueprint stages run on top of `CloudAgentRunEngine`, every stage inherits git repo hydration, cross-stage diff snapshots, `/api/v1/runs/:id/diff` and `/files` inspection, budget guardrails, and cancellation.
 
+## Waiting for a Place
+
+Each server runs a limited number of agents at once, `4` by default. Stages, runs outside a Blueprint and replies all stand in one line, and whoever asks first goes first.
+
+A stage that waits for its turn is `queued`, and the app shows **Waiting to start**. It has no sandbox yet. You can stop it, which fails the task as stopping a running stage does.
+
+The limit is [`worker.concurrency`](/docs/concepts/cloud-agent-runs#one-limit-per-server). A task needs a place only while an agent works, so one that waits for an approval doesn't hold up the others.
+
 ## Server Restarts
 
 A task carries on after its server stops, whether it crashed or you redeployed it. After a normal stop, the next server picks the task up within seconds. After a crash, it waits until the task's lease runs out (`worker.leaseTtlSec`, 60 seconds by default).
@@ -24,6 +32,7 @@ A task carries on after its server stops, whether it crashed or you redeployed i
 | The server stopped | What happens next |
 | --- | --- |
 | Between stages | The task goes on to the next stage. Finished stages never run again. |
+| While a stage was waiting for a place | The stage waits again. This doesn't count as an attempt. |
 | While a stage's agent was working | The stage starts again once, in a new sandbox, from the files it began with. Anything that attempt changed is lost, and the agent is told that this is a second attempt. |
 | During the second attempt too | The task fails, and the reason shows in the app. |
 | While waiting for an approval | The task keeps waiting. An answer already saved is used. |
@@ -35,7 +44,9 @@ When a task fails this way, the work from its finished stages is kept.
 
 The new attempt can't undo what the first one did outside its files, such as a deployment or a branch the agent pushed itself. Child runs that the first attempt started aren't picked up again.
 
-With several servers on one PostgreSQL database, a server only takes over a task when no other server is working on it.
+After a restart, all unfinished tasks continue, and their stages wait for a place like any others.
+
+With several servers on one PostgreSQL database, a server only takes over a task when no other server is working on it. That server then runs the rest of the task's stages.
 
 ## Nested Scopes and Same-Worker Resume
 

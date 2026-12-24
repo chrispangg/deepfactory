@@ -210,8 +210,8 @@ describe.each(DATABASES)("approvals and conditions in a Blueprint (%s)", (databa
   });
 
   for (const [moment, crashAt] of [
-    ["before the second approval opens", 'before createGate "gateName":"legal"'],
-    ["as the second approval opens", 'after createGate "gateName":"legal"'],
+    ["before the second approval opens", 'before commitTaskStep "gateName":"legal"'],
+    ["as the second approval opens", 'after commitTaskStep "gateName":"legal"'],
   ] as const) {
     hostTest(`a crash ${moment} asks for it once`, TWO_APPROVALS, async (host) => {
       const first = await host.serve({ crashAt });
@@ -231,11 +231,12 @@ describe.each(DATABASES)("approvals and conditions in a Blueprint (%s)", (databa
   }
 
   for (const [moment, crashAt] of [
-    ["before a group's approval opens", "before createGate signoff"],
-    ["as a group's approval opens", "after createGate signoff"],
+    ["before a group's approval opens", 'before commitTaskStep "gateName":"signoff"'],
+    ["as a group's approval opens", 'after commitTaskStep "gateName":"signoff"'],
     ["as a group's approval is answered", "after answerGate revise"],
     ["as a group is sent back", 'after appendEvent "fromStage":"build"'],
-    ["before a sent-back group starts again", 'after updateTask "currentStage":"code".*previousRunId":"run'],
+    ["before a sent-back group starts again", 'before commitTaskStep "previousRunId":"run.*"stageName":"code"'],
+    ["as a sent-back group starts again", 'after commitTaskStep "previousRunId":"run.*"stageName":"code"'],
   ] as const) {
     hostTest(`a crash ${moment} keeps the approval and its note`, GROUP_APPROVAL, async (host) => {
       let server = await host.serve({ crashAt });

@@ -44,12 +44,12 @@ All Control Plane endpoints are served on port `4310` by default (`packages/core
 | --- | --- |
 | `name` | Stage name from `factory.yaml` |
 | `scopePath` | The groups the stage is in, outermost first. Empty for a top-level stage |
-| `runId`, `status`, `startedAt` | The stage's latest run |
+| `runId`, `status`, `startedAt` | The stage's latest run. It's `queued` while it [waits for a place](/docs/concepts/blueprints-and-gates#waiting-for-a-place), and `startedAt` changes when it gets one |
 | `leaseExpiresAt` | When that run's lease ends. A `running` run whose lease has passed has lost its server |
 | `visits` | How often the task reached the stage. Trying again after a failed or cancelled run isn't another visit |
 | `sentBackBy` | The later stage that sent the work back, if that started the latest visit |
 
-When a task fails, `task.errorMessage` can say why, such as [reaching the stage limit](/docs/foundry-config/blueprints#stage-limit) or [a pull request that couldn't be opened](/docs/cloud-runs/pull-request-delivery#when-a-blueprints-pull-request-cant-be-opened).
+When a task fails for a reason that isn't a failed run, `task.errorMessage` says why, such as [reaching the stage limit](/docs/foundry-config/blueprints#stage-limit) or [a pull request that couldn't be opened](/docs/cloud-runs/pull-request-delivery#when-a-blueprints-pull-request-cant-be-opened).
 
 ## Cloud Agent Runs (`/api/v1/runs`)
 

@@ -448,6 +448,7 @@ describe("Tier 3 Platform APIs", () => {
 
       // Also verify PgStateStore.listWebhookDeliveries SQL mapping
       const mockPg: PgQueryExecutor = {
+        transaction: (use) => use(mockPg),
         async query<T>(text: string, params?: unknown[]) {
           expect(text).toContain("FROM webhook_deliveries");
           expect(params).toEqual([25]);

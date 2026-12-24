@@ -265,8 +265,6 @@ export interface ControlPlaneDeps {
    * tasks that a stopped server left unfinished. Defaults to true.
    */
   enableWorker?: boolean;
-  /** How many of those tasks to work on at once. Defaults to 4. */
-  taskRecoveryConcurrency?: number;
   /** Shared HMAC secret for /api/v1/mcp/multi-agent run-scoped bearer tokens. */
   mcpTokenSecret?: string;
   /** Control plane base URL reachable from inside sandboxes for /api/v1/mcp/multi-agent. */
@@ -1670,7 +1668,6 @@ export function startControlPlaneServer(options: StartServerOptions) {
 
   const taskRecovery = new TaskRecoveryLoop({
     orchestrator: options.orchestrator,
-    concurrency: options.taskRecoveryConcurrency,
     onOutcome: (outcome) => publishOutcome(eventBus, outcome),
   });
   if (options.enableWorker !== false) taskRecovery.start();

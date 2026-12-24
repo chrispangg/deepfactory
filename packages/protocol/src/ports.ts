@@ -248,6 +248,8 @@ export interface TaskRecord {
   scopeStack: ScopeFrame[];
   /** Why the task failed, when none of its runs can say. */
   errorMessage?: string;
+  /** Goes up by one with every step that `StateStore.commitTaskStep` saves. */
+  version: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -436,12 +438,26 @@ export interface WebhookDeliveryRecord {
   receivedAt: string;
 }
 
+/** One move of a task, saved as a whole or not at all. */
+export interface TaskStep {
+  taskId: string;
+  /** Who holds the task's lease. */
+  leaseOwner: string;
+  /** The task's version when this step was decided. */
+  version: number;
+  task: Partial<Pick<TaskRecord, "status" | "scopeStack" | "errorMessage">>;
+  /** The run that starts next, with its first message. */
+  run?: { record: RunRecord; message: RunMessageRecord };
+  /** The approval to ask for. Its run becomes `paused_on_gate`. */
+  gate?: GateRecord;
+}
+
 export interface StateStore {
   readonly id: string;
   saveSnapshot(snapshot: FactorySnapshotRecord): Promise<void>;
   getSnapshot(id: string): Promise<FactorySnapshotRecord | null>;
 
-  createTask(task: TaskRecord): Promise<void>;
+  createTask(task: Omit<TaskRecord, "version">): Promise<void>;
   getTask(id: string): Promise<TaskRecord | null>;
   listTasks(limit?: number): Promise<TaskRecord[]>;
   updateTask(id: string, patch: Partial<Pick<TaskRecord, "status" | "scopeStack" | "errorMessage" | "updatedAt">>): Promise<void>;
@@ -456,13 +472,31 @@ export interface StateStore {
    * else holds it. A `leaseTtlMs` of 0 lets anyone claim the task at once.
    */
   leaseTask(id: string, leaseOwner: string, leaseTtlMs: number): Promise<boolean>;
+  /**
+   * Saves a step in one transaction. Returns false, and changes nothing, if the lease went to
+   * someone else or the task isn't at `version` any more.
+   */
+  commitTaskStep(step: TaskStep): Promise<boolean>;
 
   createRun(run: RunRecord): Promise<void>;
   getRun(id: string): Promise<RunRecord | null>;
   listRuns(filter?: RunListFilter): Promise<RunRecord[]>;
   updateRun(id: string, patch: Partial<RunRecord>): Promise<void>;
   listRunsForTask(taskId: string): Promise<RunRecord[]>;
-  claimNextRunnableRun(leaseOwner: string, leaseTtlMs: number): Promise<RunRecord | null>;
+  /**
+   * Leases the oldest queued run that is free to start. A Blueprint task starts its own stages, so
+   * a run of one is only free once the task has ended, when it holds a reply. Pass `parentRunIds`
+   * to look only at the child runs of those runs.
+   */
+  claimNextRunnableRun(
+    leaseOwner: string,
+    leaseTtlMs: number,
+    filter?: { parentRunIds?: string[] },
+  ): Promise<RunRecord | null>;
+  /** Leases this run. Returns false if it isn't queued any more. */
+  claimRun(id: string, leaseOwner: string, leaseTtlMs: number): Promise<boolean>;
+  /** Queues an ended run again, without its error or the request to stop it. */
+  requeueRun(id: string): Promise<void>;
   renewRunLease(runId: string, leaseOwner: string, leaseTtlMs: number): Promise<boolean>;
   requestRunCancel(runId: string, requestedAt: string): Promise<RunRecord | null>;
 

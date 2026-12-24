@@ -57,6 +57,12 @@ A Blueprint that has ended can't take replies, so your message starts a new run 
 
 Either way the agent doesn't see the earlier chat, so say what you need in full.
 
+### Replying to a Blueprint's Stage
+
+The CLI and REST can also send a follow-up to one stage's run. If its task is still going, the follow-up waits until the task ends, unless the request waits for the result.
+
+The follow-up works from the files that stage saved. It doesn't change the task's status or run later stages again.
+
 ### From the CLI or REST
 
 ```bash tab="CLI"

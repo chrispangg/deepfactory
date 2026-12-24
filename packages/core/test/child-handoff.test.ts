@@ -145,6 +145,7 @@ function setUp(opts: { concurrency?: number } = {}) {
     factory: compiled.factory,
     forceHarnessType: "scripted",
     codeForges: { github: codeForge },
+    concurrency: opts.concurrency ?? 4,
   });
   const server = startControlPlaneServer({
     factory: compiled.factory,
@@ -155,7 +156,6 @@ function setUp(opts: { concurrency?: number } = {}) {
       engine,
       stateStore,
       pollIntervalMs: 20,
-      concurrency: opts.concurrency ?? 4,
     }),
     enableCron: false,
     host: "127.0.0.1",
@@ -266,6 +266,22 @@ describe("a foreman and its child runs", () => {
       expect(factory.fileOn(branch!, "second.ts")).toBe("// the blueprint");
     }, 60_000);
   }
+
+  test("get the only place before another foreman that waits for its turn", async () => {
+    const factory = setUp({ concurrency: 1 });
+    const work = async () => {
+      const child = await spawn(() => say("child"));
+      const { completed } = await call("wait_for_children", { timeoutSec: 30 });
+      say({ child: child.id, completed });
+    };
+    const ids = [await factory.start(work), await factory.start(work)];
+    const [first, second] = await Promise.all(ids.map((id) => factory.settle(id)));
+    expect([first!.said[0].completed, second!.said[0].completed]).toEqual([true, true]);
+    // The second foreman's sandbox only starts once the first one is done.
+    const events = await factory.stateStore.listEvents({ runId: ids[1]! });
+    const started = events.find(({ event }) => event.kind === "run_status" && event.status === "running");
+    expect(started!.ts >= first!.run.finishedAt!).toBe(true);
+  }, 60_000);
 
   test("can hand over every kind of change", async () => {
     const { said } = await setUp().run(async () => {

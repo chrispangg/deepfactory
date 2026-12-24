@@ -128,15 +128,19 @@ describe.each(DATABASES)(
       expect(host.started()).toEqual(ALL_STAGES);
     });
 
-    restartTest("a crash before a stage's agent gets its prompt doesn't skip the stage", async (host) => {
-      const first = await host.serve({ crashAt: "before appendRunMessage .*Stage: code" });
-      const taskId = await first.start();
-      await first.crashed();
+    for (const when of ["before", "after"]) {
+      restartTest(`a crash just ${when} the next stage is saved runs it once`, async (host) => {
+        const first = await host.serve({ crashAt: `${when} commitTaskStep "stageName":"code"` });
+        const taskId = await first.start();
+        await first.crashed();
 
-      const second = await host.serve();
-      await approveAndExpectOnePr(host, second, taskId);
-      expect(host.started()).toEqual(ALL_STAGES);
-    });
+        const second = await host.serve();
+        await approveAndExpectOnePr(host, second, taskId);
+        expect(host.started()).toEqual(ALL_STAGES);
+        expect(await second.listRuns(taskId)).toHaveLength(ALL_STAGES.length);
+        expect(host.promptFor("code")).not.toContain("earlier attempt");
+      });
+    }
 
     restartTest("a crash after a group finishes moves on to the next stage", async (host) => {
       const first = await host.serve({ crashAt: 'after appendEvent "fromStage":"check"' });
@@ -162,7 +166,7 @@ describe.each(DATABASES)(
 
     restartTest("a crash in a send-back loop carries on from the same round", async (host) => {
       host.say("check", 1, "redo");
-      const first = await host.serve({ crashAt: 'after updateTask "currentStage":"code".*previousRunId":"run' });
+      const first = await host.serve({ crashAt: 'after commitTaskStep "stageName":"code"' });
       const taskId = await first.start();
       await first.crashed();
       // Entering the group, then coming back from the check: crash at the second as well.
@@ -215,8 +219,8 @@ describe.each(DATABASES)(
     });
 
     for (const [moment, crashAt] of [
-      ["before the approval opens", "before createGate .*"],
-      ["as the approval opens", "after createGate .*"],
+      ["before the approval opens", 'before commitTaskStep "gate":'],
+      ["as the approval opens", 'after commitTaskStep "gate":'],
     ] as const) {
       restartTest(`a crash ${moment} asks once`, async (host) => {
         const first = await host.serve({ crashAt });
@@ -233,10 +237,7 @@ describe.each(DATABASES)(
     for (const [moment, crashAt] of [
       ["as the answer is saved", "after answerGate .*"],
       ["before the answer is acted on", 'before appendEvent "fromStage":"review"'],
-      [
-        "after the answer is acted on",
-        'after updateTask ^\\["[^"]+",\\{"scopeStack":.*"currentStage":"review".*"activeSessionId"',
-      ],
+      ["after the answer is acted on", 'after commitTaskStep "run":.*Use fewer words'],
     ] as const) {
       restartTest(`a crash ${moment} keeps the answer and its note`, async (host) => {
         const first = await host.serve({ crashAt });
@@ -338,6 +339,27 @@ describe.each(DATABASES)(
         status: "failed",
         errorMessage: expect.stringContaining("'gone' not found"),
       });
+    });
+
+    restartTest("an answer an earlier version acted on without starting the stage is kept", async (host) => {
+      const first = await host.serve({ crashAt: 'after appendEvent "fromStage":"review"' });
+      const taskId = await first.start();
+      await first.answer(await first.waitForGate(taskId), "revise", "Use fewer words").catch(() => {});
+      await first.crashed();
+      await host.withStore(async (store) => {
+        const [frame] = (await store.getTask(taskId))!.scopeStack;
+        const run = (await store.listRunsForTask(taskId)).at(-1)!;
+        await store.updateTask(taskId, { scopeStack: [{ ...frame!, previousRunId: run.id }] });
+      });
+
+      const second = await host.serve();
+      await host.waitForStage("review", 2);
+      expect(host.promptFor("review")).toContain("Use fewer words");
+      await approveAndExpectOnePr(host, second, taskId, [
+        ...ALL_STAGES.slice(0, 4),
+        "review",
+        "ship",
+      ]);
     });
 
     restartTest("tasks stuck since before leases existed recover", async (host) => {

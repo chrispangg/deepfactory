@@ -292,7 +292,7 @@ export interface WorkspaceSnapshotBundle {
 3. **`StateStore` Additions:**
    - `getRun(id: string): Promise<RunRecord | null>`
    - `listRuns(filter?: RunListFilter): Promise<RunRecord[]>`
-   - `claimNextRunnableRun(leaseOwner: string, leaseTtlMs: number): Promise<RunRecord | null>`
+   - `claimNextRunnableRun(leaseOwner: string, leaseTtlMs: number, filter?: { parentRunIds?: string[] }): Promise<RunRecord | null>`
    - `renewRunLease(runId: string, leaseOwner: string, leaseTtlMs: number): Promise<boolean>`
    - `requestRunCancel(runId: string, requestedAt: string): Promise<RunRecord | null>`
    - `appendRunMessage(msg: Omit<RunMessageRecord, "id" | "seq">): Promise<RunMessageRecord>`
@@ -473,7 +473,7 @@ worker:
   pollIntervalMs: 1000
 ```
 
-- **Small VPS / Docker Compose / Dokploy (`mode: all`):** Zero extra containers needed — the existing `control-plane` service runs both the HTTP/SSE API and an in-process `RunWorkerPool` (default concurrency `4`).
+- **Small VPS / Docker Compose / Dokploy (`mode: all`):** Zero extra containers needed — the existing `control-plane` service runs both the HTTP/SSE API and an in-process `RunWorkerPool`. `concurrency` (default `4`) is one limit for queued runs and Blueprint stages (`RunSlots`).
 - **Scaled Deployment (`mode: api` + `mode: worker` replicas):** Scale API and Worker containers independently against the same PostgreSQL + ArtifactStore (`Azure Blob` or shared volume). PostgreSQL `FOR UPDATE SKIP LOCKED` prevents double-claiming, and PostgreSQL `LISTEN/NOTIFY` fans out live events and cancel signals across replicas.
 
 ### 7.2 Relationship to Blueprint Tasks & LLM Evaluators

@@ -14,6 +14,7 @@ import type {
   SecretProvider,
   StateStore,
   TaskRecord,
+  TaskStep,
 } from "@specfoundry/protocol";
 import type {
   CompiledFactory,
@@ -90,8 +91,23 @@ interface StageTransition extends TransitionDecision {
   fromStage: string;
 }
 
-/** Where a task goes after a stage: on to `scopeStack`, or nowhere until `openGate` is answered. */
-type LeaveResult = { openGate: GateRecord } | { scopeStack: ScopeFrame[]; feedback?: string };
+/**
+ * Where a task goes after a stage: on to `scopeStack`, or nowhere until `gate` is answered. A new
+ * gate isn't saved yet.
+ */
+type LeaveResult =
+  | { gate: GateRecord; isNew: boolean }
+  | { scopeStack: ScopeFrame[]; feedback?: string };
+
+/** A task this server holds the lease on. */
+interface LeasedTask {
+  factory: CompiledFactory;
+  task: TaskRecord;
+  /** Renews the lease. Throws `TaskReleasedError` if this server may not work on the task any more. */
+  holdLease: () => Promise<void>;
+  /** Saves the next step in one transaction, or throws `TaskReleasedError`. */
+  commit: (step: Pick<TaskStep, "task" | "run" | "gate">) => Promise<void>;
+}
 
 /** Thrown to leave a task alone once this server has stopped or another one has taken it over. */
 class TaskReleasedError extends Error {}
@@ -115,6 +131,26 @@ function isStageRun(run: RunRecord, frame: ScopeFrame): boolean {
 function describeGateFeedback(gate: GateRecord): string {
   const note = gate.responseNote ? `: ${gate.responseNote}` : "";
   return `Human gate '${gate.gateName}' returned '${gate.responseAnswer}'${note}. Revise accordingly.`;
+}
+
+function createGate(
+  task: TaskRecord,
+  stage: ResolvedBlueprintStage,
+  spec: BlueprintGate,
+  { runId, checkpointKey }: StageRunResult,
+): GateRecord {
+  return {
+    id: `gate-${randomUUID().slice(0, 8)}`,
+    taskId: task.id,
+    runId,
+    stageName: stage.name,
+    gateName: spec.name,
+    prompt: spec.prompt,
+    expectedOutputs: spec.outputs,
+    status: "open",
+    ...(checkpointKey ? { checkpointKey } : {}),
+    createdAt: new Date().toISOString(),
+  };
 }
 
 function resolveStageAtScope(
@@ -245,7 +281,7 @@ export class BlueprintOrchestrator {
           }
         : undefined;
 
-    const task: TaskRecord = {
+    const task: Omit<TaskRecord, "version"> = {
       id: taskId,
       snapshotId,
       triggerSource: req.triggerSource ?? "cli",
@@ -258,7 +294,7 @@ export class BlueprintOrchestrator {
     };
 
     await this.stateStore.createTask(task);
-    return task;
+    return { ...task, version: 0 };
   }
 
   async respondToGate(
@@ -335,10 +371,7 @@ export class BlueprintOrchestrator {
     const owner = `orchestrator-${randomUUID().slice(0, 8)}`;
     const task = await this.stateStore.claimNextRunnableTask(owner, this.leaseTtlMs);
     if (!task) return null;
-    const outcome = this.runLeasedTask(task.id, owner).catch((err) =>
-      this.failRecoveredTask(task.id, err instanceof Error ? err.message : String(err)),
-    );
-    return { taskId: task.id, outcome };
+    return { taskId: task.id, outcome: this.runLeasedTask(task.id, owner) };
   }
 
   /**
@@ -387,30 +420,33 @@ export class BlueprintOrchestrator {
     // A failed renewal needs nothing here, because the lease is checked before each step.
     const heartbeat = setInterval(() => void holdLease().catch(() => {}), this.leaseTtlMs / 3);
     try {
-      return await this.advanceTask(taskId, holdLease);
+      return await this.advanceTask(taskId, owner, holdLease);
     } catch (err) {
       if (err instanceof TaskReleasedError) return this.getOutcome(taskId);
-      throw err;
+      const reason = err instanceof Error ? err.message : String(err);
+      if (!(await this.failTask(taskId, `This task couldn't carry on: ${reason}`))) throw err;
+      return this.getOutcome(taskId);
     } finally {
       clearInterval(heartbeat);
       this.leases.delete(lease);
     }
   }
 
-  private async failRecoveredTask(taskId: string, reason: string): Promise<RunTaskOutcome> {
+  /** Fails a task for a reason that none of its runs has. Returns false if it wasn't running. */
+  private async failTask(taskId: string, reason: string): Promise<boolean> {
     const task = await this.stateStore.getTask(taskId);
-    // Some errors mark the task as failed before they're thrown.
-    if (task?.status === "running" || (task?.status === "failed" && !task.errorMessage)) {
-      const message = `This task couldn't carry on after the server restarted: ${reason}`;
-      const lastRun = (await this.stateStore.listRunsForTask(taskId)).at(-1);
-      await this.emitEvent(
-        taskId,
-        { kind: "error", code: "TASK_NOT_RECOVERED", message, fatal: true },
-        lastRun ? { runId: lastRun.id, stageName: lastRun.stageName } : {},
-      );
-      await this.stateStore.updateTask(taskId, { status: "failed", errorMessage: message });
-    }
-    return this.getOutcome(taskId);
+    if (task?.status !== "running") return false;
+    const message = new SecretRedactor().redactString(reason);
+    const lastRun = (await this.stateStore.listRunsForTask(taskId)).at(-1);
+    // Once the task has ended, a queued run of it would count as a reply and start after all.
+    if (lastRun?.status === "queued") await this.runEngine.cancelRun(lastRun.id);
+    await this.emitEvent(
+      taskId,
+      { kind: "error", code: "TASK_FAILED", message, fatal: true },
+      lastRun ? { runId: lastRun.id, stageName: lastRun.stageName } : {},
+    );
+    await this.stateStore.updateTask(taskId, { status: "failed", errorMessage: message });
+    return true;
   }
 
   /** Whether the task's latest run is for its current visit to the stage, not an earlier one. */
@@ -433,12 +469,14 @@ export class BlueprintOrchestrator {
    * stopped server cut the run short, this ends it, or runs its stage again.
    */
   private async settleEarlierRun(
-    factory: CompiledFactory,
-    task: TaskRecord,
+    leased: LeasedTask,
     taskRuns: RunRecord[],
   ): Promise<StageRunResult> {
+    const { factory } = leased;
     const run = taskRuns.at(-1)!;
     if (run.status === "paused_on_gate") return toStageRunResult(run);
+    // The server stopped while the stage waited for its turn, so nothing was interrupted.
+    if (run.status === "queued") return this.executeStage(leased, run);
     const messages = await this.stateStore.listRunMessages(run.id);
     const plan = planInterruptedRun({
       run,
@@ -461,9 +499,7 @@ export class BlueprintOrchestrator {
       code: SERVER_STOPPED,
       message: plan.reason,
     });
-    return this.executeWorkerStage({
-      factory,
-      task,
+    return this.startStage(leased, {
       worker: factory.workers[run.workerName]!,
       scopePath: run.scopePath,
       stageName: run.stageName,
@@ -492,7 +528,11 @@ export class BlueprintOrchestrator {
     });
   }
 
-  private async advanceTask(taskId: string, holdLease: () => Promise<void>): Promise<RunTaskOutcome> {
+  private async advanceTask(
+    taskId: string,
+    leaseOwner: string,
+    holdLease: () => Promise<void>,
+  ): Promise<RunTaskOutcome> {
     const task = (await this.stateStore.getTask(taskId))!;
 
     const snapshot = await this.stateStore.getSnapshot(task.snapshotId);
@@ -501,26 +541,33 @@ export class BlueprintOrchestrator {
 
     await this.stateStore.updateTask(taskId, { status: "running" });
 
+    let { version } = task;
+    const commit: LeasedTask["commit"] = async (step) => {
+      await holdLease();
+      if (!(await this.stateStore.commitTaskStep({ taskId, leaseOwner, version, ...step }))) {
+        throw new TaskReleasedError();
+      }
+      version += 1;
+    };
+    const leased: LeasedTask = { factory, task, holdLease, commit };
+
     // Non-blueprint mode: run foreman directly
     if (!factory.blueprint) {
       const foreman = factory.workers[factory.foreman]!;
       const earlierRuns = await this.stateStore.listRunsForTask(taskId);
       const runResult =
         earlierRuns.length > 0
-          ? await this.settleEarlierRun(factory, task, earlierRuns)
-          : await this.executeWorkerStage({
-              factory,
-              task,
+          ? await this.settleEarlierRun(leased, earlierRuns)
+          : await this.startStage(leased, {
               worker: foreman,
               scopePath: [],
               stageName: undefined,
               prompt: task.prompt,
               repo: extractTaskRepoSpec(task),
             });
-      await holdLease();
 
       const finalStatus = runResult.succeeded ? "completed" : "failed";
-      await this.stateStore.updateTask(taskId, { status: finalStatus, scopeStack: [] });
+      await commit({ task: { status: finalStatus, scopeStack: [] } });
       const finalTask = (await this.stateStore.getTask(taskId))!;
       const scores =
         finalStatus === "completed"
@@ -548,10 +595,16 @@ export class BlueprintOrchestrator {
     const current = scopeStack.at(-1);
     if (current && lastRun) {
       if (await this.belongsToCurrentStage(lastRun, current)) {
-        earlierResult = await this.settleEarlierRun(factory, task, allRuns);
+        if (current.previousRunId === undefined) {
+          // Without this, the decision to leave the stage would look like the visit is over.
+          current.previousRunId = null;
+          await commit({ task: { scopeStack } });
+        }
+        earlierResult = await this.settleEarlierRun(leased, allRuns);
         latestRunId = earlierResult.runId;
       } else {
-        // The next run never started, so what a person asked for hasn't been passed on yet.
+        // Earlier versions saved the next stage before its run, which then never started. What a
+        // person asked for hasn't been passed on yet.
         pendingGateFeedback = this.findFeedback(
           blueprint,
           allGates.filter((g) => g.runId === lastRun.id),
@@ -571,7 +624,6 @@ export class BlueprintOrchestrator {
       const top = scopeStack[scopeStack.length - 1]!;
       const stage = resolveStageAtScope(blueprint, top.scopePath, top.currentStage);
       if (!stage) {
-        await this.stateStore.updateTask(taskId, { status: "failed", scopeStack });
         throw new Error(
           `Blueprint stage '${top.currentStage}' not found at scope '${top.scopePath.join("/")}'.`,
         );
@@ -586,7 +638,6 @@ export class BlueprintOrchestrator {
           [lastStageOutputs, pendingGateFeedback].filter(Boolean).join("\n\n"),
         );
         if (!entry) {
-          await this.stateStore.updateTask(taskId, { status: "failed", scopeStack });
           throw new Error(`Nested scope '${stage.name}' has no start.to edge.`);
         }
         scopeStack.push({
@@ -595,15 +646,16 @@ export class BlueprintOrchestrator {
           scopeWorker: stage.worker,
           previousRunId: latestRunId,
         });
-        await this.stateStore.updateTask(taskId, { scopeStack });
         continue;
       }
 
       if (!earlierResult && ++steps > this.maxSteps) {
-        await this.stateStore.updateTask(taskId, {
-          status: "failed",
-          scopeStack,
-          errorMessage: `Stopped before '${stage.displayName ?? stage.name}' after ${this.maxSteps} stages without an approval. If the Blueprint isn't stuck in a loop, raise blueprint.maxSteps in runtime.yaml.`,
+        await commit({
+          task: {
+            status: "failed",
+            scopeStack,
+            errorMessage: `Stopped before '${stage.displayName ?? stage.name}' after ${this.maxSteps} stages without an approval. If the Blueprint isn't stuck in a loop, raise blueprint.maxSteps in runtime.yaml.`,
+          },
         });
         return { task: (await this.stateStore.getTask(taskId))!, scores: [] };
       }
@@ -611,7 +663,6 @@ export class BlueprintOrchestrator {
       // Leaf stage execution
       const worker = factory.workers[stage.worker];
       if (!worker) {
-        await this.stateStore.updateTask(taskId, { status: "failed", scopeStack });
         throw new Error(`Stage '${stage.name}' references unknown worker '${stage.worker}'.`);
       }
 
@@ -642,9 +693,8 @@ export class BlueprintOrchestrator {
       const isEarlierRun = earlierResult !== undefined;
       const runResult =
         earlierResult ??
-        (await this.executeWorkerStage({
-          factory,
-          task,
+        (await this.startStage(leased, {
+          scopeStack,
           worker,
           scopePath: top.scopePath,
           stageName: stage.name,
@@ -655,7 +705,6 @@ export class BlueprintOrchestrator {
         }));
       earlierResult = undefined;
       latestRunId = runResult.runId;
-      await holdLease();
 
       lastStageOutputs = runResult.summary;
       if (runResult.checkpointKey) {
@@ -663,7 +712,7 @@ export class BlueprintOrchestrator {
       }
 
       if (!runResult.succeeded) {
-        await this.stateStore.updateTask(taskId, { status: "failed", scopeStack });
+        await commit({ task: { status: "failed", scopeStack } });
         const failedTask = (await this.stateStore.getTask(taskId))!;
         return { task: failedTask, scores: [] };
       }
@@ -673,7 +722,6 @@ export class BlueprintOrchestrator {
       top.activeCheckpointKey = runResult.checkpointKey ?? top.activeCheckpointKey;
 
       const left = await this.leaveStage({
-        factory,
         blueprint,
         task,
         runResult,
@@ -682,24 +730,22 @@ export class BlueprintOrchestrator {
         transitions: isEarlierRun ? await this.listTransitions(runResult.runId) : [],
         holdLease,
       });
-      if ("openGate" in left) {
-        return this.waitForGate(factory, taskId, scopeStack, left.openGate);
-      }
+      if ("gate" in left) return this.waitForGate(leased, scopeStack, left);
+      // Saved together with the next run. Until then, a restart comes to the same decision.
       scopeStack = left.scopeStack;
       pendingGateFeedback = left.feedback;
-      await this.stateStore.updateTask(taskId, { scopeStack });
     }
 
     if (latestRunId) {
+      if (task.scopeStack.length > 0) await commit({ task: { scopeStack } });
       const problem = await this.openPullRequest(factory, task, latestRunId, holdLease);
       if (problem) {
-        await this.stateStore.updateTask(taskId, { status: "failed", errorMessage: problem });
+        await commit({ task: { status: "failed", errorMessage: problem } });
         return { task: (await this.stateStore.getTask(taskId))!, scores: [] };
       }
-      await holdLease();
     }
 
-    await this.stateStore.updateTask(taskId, { status: "completed", scopeStack: [] });
+    await commit({ task: { status: "completed", scopeStack: [] } });
     const completedTask = (await this.stateStore.getTask(taskId))!;
     const scores = await this.scorerEngine.scoreCompletedTask(factory, taskId);
     return { task: completedTask, scores };
@@ -785,7 +831,6 @@ export class BlueprintOrchestrator {
    * this can be called again after an answer or a restart.
    */
   private async leaveStage(params: {
-    factory: CompiledFactory;
     blueprint: ResolvedBlueprint;
     task: TaskRecord;
     runResult: StageRunResult;
@@ -812,14 +857,14 @@ export class BlueprintOrchestrator {
       if (!transition) {
         const asked = gates.filter((g) => g.stageName === stage.name);
         const open = asked.find((g) => g.status === "open");
-        if (open) return { openGate: open };
+        if (open) return { gate: open, isNew: false };
 
         const last = asked.at(-1);
         const isSentBack = last !== undefined && isSendBack(last.responseAnswer ?? "", stage.to);
         if (!isSentBack) {
           const next = await this.findNextGate(task, stage, last, summary);
           await holdLease();
-          if (next) return { openGate: await this.openGate(task, stage, next, runResult) };
+          if (next) return { gate: createGate(task, stage, next, runResult), isNew: true };
         }
 
         const decision = await this.decideTransition(task, stage, asked, isSentBack, summary);
@@ -918,43 +963,15 @@ export class BlueprintOrchestrator {
       : undefined;
   }
 
-  private async openGate(
-    task: TaskRecord,
-    stage: ResolvedBlueprintStage,
-    spec: BlueprintGate,
-    { runId, checkpointKey }: StageRunResult,
-  ): Promise<GateRecord> {
-    const gate: GateRecord = {
-      id: `gate-${randomUUID().slice(0, 8)}`,
-      taskId: task.id,
-      runId,
-      stageName: stage.name,
-      gateName: spec.name,
-      prompt: spec.prompt,
-      expectedOutputs: spec.outputs,
-      status: "open",
-      ...(checkpointKey ? { checkpointKey } : {}),
-      createdAt: new Date().toISOString(),
-    };
-    await this.stateStore.updateRun(runId, { status: "paused_on_gate" });
-    await this.stateStore.createGate(gate);
-    return gate;
-  }
-
   private async waitForGate(
-    factory: CompiledFactory,
-    taskId: string,
+    { factory, task: { id: taskId }, commit }: LeasedTask,
     scopeStack: ScopeFrame[],
-    gate: GateRecord,
+    { gate, isNew }: { gate: GateRecord; isNew: boolean },
   ): Promise<RunTaskOutcome> {
     // A task from before this field may have decided to leave its stage already, for a group's
     // approval. That must not look like a visit that is over.
     scopeStack.at(-1)!.previousRunId ??= null;
-    await this.stateStore.updateTask(taskId, {
-      status: "waiting_on_gate",
-      scopeStack,
-      updatedAt: gate.createdAt,
-    });
+    await commit({ task: { status: "waiting_on_gate", scopeStack }, ...(isNew ? { gate } : {}) });
 
     await this.emitEvent(
       taskId,
@@ -980,18 +997,22 @@ export class BlueprintOrchestrator {
     return { task: pausedTask, openGate: gate, scores: [] };
   }
 
-  private async executeWorkerStage(params: {
-    factory: CompiledFactory;
-    task: TaskRecord;
-    worker: ResolvedWorker;
-    scopePath: string[];
-    stageName?: string;
-    prompt: string;
-    resumeSessionId?: string;
-    restoreCheckpointKey?: string;
-    repo?: RunRepoSpec;
-  }): Promise<StageRunResult> {
-    const { factory, task, worker, scopePath, stageName, prompt } = params;
+  /** Saves the stage's run, along with the task's place in the Blueprint, and then runs it. */
+  private async startStage(
+    leased: LeasedTask,
+    params: {
+      scopeStack?: ScopeFrame[];
+      worker: ResolvedWorker;
+      scopePath: string[];
+      stageName?: string;
+      prompt: string;
+      resumeSessionId?: string;
+      restoreCheckpointKey?: string;
+      repo?: RunRepoSpec;
+    },
+  ): Promise<StageRunResult> {
+    const { factory, task, commit } = leased;
+    const { scopeStack, worker, scopePath, stageName, prompt } = params;
     const { run } = await this.runEngine.enqueueRun(
       {
         prompt,
@@ -1008,15 +1029,24 @@ export class BlueprintOrchestrator {
       },
       {
         deferWake: true,
-        claimImmediately: { leaseOwner: `blueprint:${task.id}` },
+        save: (record, message) =>
+          commit({ task: scopeStack ? { scopeStack } : {}, run: { record, message } }),
       },
     );
+    return this.executeStage(leased, run);
+  }
 
-    const finalRun = await this.runEngine.executeRun(run.id, `blueprint:${task.id}`, {
-      factoryOverride: factory,
-    });
-
-    return toStageRunResult(finalRun);
+  /** Runs a queued stage when it's its turn. */
+  private async executeStage(
+    { factory, task, holdLease }: LeasedTask,
+    run: RunRecord,
+  ): Promise<StageRunResult> {
+    return toStageRunResult(
+      await this.runEngine.executeStage(run.id, `blueprint:${task.id}`, {
+        factoryOverride: factory,
+        beforeStart: holdLease,
+      }),
+    );
   }
 
   private async emitEvent(

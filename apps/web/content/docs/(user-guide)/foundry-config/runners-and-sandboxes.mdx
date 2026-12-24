@@ -35,7 +35,7 @@ With the `docker` provider, `instanceShape` limits each sandbox's CPUs and memor
 
 SpecFoundry reads these numbers from the Docker daemon that runs the sandboxes, so they're right for Docker-in-Docker and remote daemons too. To stop the warning, lower `instanceShape`.
 
-The limit is for one sandbox. Sandboxes that run at the same time share the host, so on a small server lower `worker.concurrency` as well.
+The limit is for one sandbox. Sandboxes that run at the same time share the host, so on a small server lower [`worker.concurrency`](/docs/concepts/cloud-agent-runs#one-limit-per-server) as well.
 
 ## Default Sandbox Image
 

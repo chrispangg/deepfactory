@@ -245,6 +245,7 @@ describe("packages/adapter-store-drizzle", () => {
     let claimedOnce = false;
 
     const fakePg: PgQueryExecutor = {
+      transaction: (use) => use(fakePg),
       async query(text, params) {
         queries.push({ text, params });
         if (text.includes("FOR UPDATE SKIP LOCKED")) {
@@ -305,6 +306,7 @@ describe("packages/adapter-store-drizzle", () => {
     const executed: string[] = [];
     let closed = false;
     const fakePg: PgQueryExecutor = {
+      transaction: (use) => use(fakePg),
       async query(text) {
         executed.push(text);
         return { rows: [] };

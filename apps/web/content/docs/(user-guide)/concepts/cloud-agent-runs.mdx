@@ -11,7 +11,7 @@ Each run progresses through durable statuses persisted in `StateStore`:
 
 | Status | Meaning |
 | --- | --- |
-| `queued` | Enqueued with an initial user message or follow-up; waiting for a `RunWorkerPool` slot |
+| `queued` | Enqueued with an initial user message or follow-up, or a Blueprint stage; waiting for a place on a server |
 | `running` | Claimed under a renewable lease; sandbox allocated and harness streaming events |
 | `paused_on_gate` | Blueprint stage paused awaiting human approval |
 | `cancelling` | Cancellation requested; `AbortSignal` dispatched to active sandbox process |
@@ -32,11 +32,26 @@ When `RunWorkerPool` claims a queued run, `CloudAgentRunEngine` executes six det
 
 ## Async Worker Pool & Leases
 
-`RunWorkerPool` polls `StateStore.claimNextRunnableRun` with configurable concurrency (`worker.concurrency`, default `4`) and renewable leases (`worker.leaseTtlSec`, default `60`).
+`RunWorkerPool` polls `StateStore.claimNextRunnableRun` for queued runs and holds each one with a renewable lease (`worker.leaseTtlSec`, default `60`).
 
 In multi-replica PostgreSQL deployments, `PgStateStore` uses `FOR UPDATE SKIP LOCKED` and `LISTEN/NOTIFY` so replicas never double-execute a run.
 
-Blueprint tasks have a lease of their own. If a server stops, another one, or the same one after a restart, [continues its Blueprint tasks](/docs/concepts/blueprints-and-gates#server-restarts), up to `worker.concurrency` at a time. Runs outside a Blueprint aren't continued: one that was `running` when its server crashed stays that way, so launch it again.
+Blueprint tasks have a lease of their own. If a server stops, another one, or the same one after a restart, [continues its Blueprint tasks](/docs/concepts/blueprints-and-gates#server-restarts). Runs outside a Blueprint aren't continued: one that was `running` when its server crashed stays that way, so launch it again.
+
+### One Limit per Server
+
+`worker.concurrency` (default `4`) is how many agents a server runs at once. These share it:
+
+- Queued runs and replies
+- Child runs, which can also use the [place of a parent that waits for them](/docs/cloud-runs/multi-agent-orchestration#several-children-on-a-small-server)
+- Blueprint stages, also after a restart
+
+These start at once and don't count towards the limit:
+
+- Runs and replies that a request waits for, with `?sync=true` or the CLI without `--detach`
+- Webhook automations that start a run, and benchmarks
+- Child runs started with `wait: true`, which work in their parent's place
+- Opening a Blueprint's pull request, which is short and has no agent
 
 You can separate HTTP ingress from sandbox execution with `SPECFOUNDRY_WORKER_MODE=api` on web replicas and `SPECFOUNDRY_WORKER_MODE=worker` on worker nodes.
 

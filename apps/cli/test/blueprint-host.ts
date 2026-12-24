@@ -245,6 +245,7 @@ export async function createHost(options: HostOptions) {
     hold: (stage: string) => writeFileSync(join(control, `hold-${stage}`), ""),
     release: (stage: string) => rmSync(join(control, `hold-${stage}`)),
     fail: (stage: string) => writeFileSync(join(control, `fail-${stage}`), ""),
+    allow: (stage: string) => rmSync(join(control, `fail-${stage}`)),
     say: (stage: string, visit: number, text: string) =>
       writeFileSync(join(control, `say-${stage}-${visit}`), text),
     waitForStage: (stage: string, visit = 1) =>
@@ -274,7 +275,15 @@ export async function createHost(options: HostOptions) {
       return output;
     },
 
-    async serve(options: { crashAt?: string; mode?: string; leaseSec?: number; maxSteps?: number } = {}) {
+    async serve(
+      options: {
+        crashAt?: string;
+        mode?: string;
+        leaseSec?: number;
+        maxSteps?: number;
+        concurrency?: number;
+      } = {},
+    ) {
       const proc = Bun.spawn(
         [
           "bun",
@@ -295,6 +304,7 @@ export async function createHost(options: HostOptions) {
             CRASH_AT: options.crashAt ?? "",
             SPECFOUNDRY_WORKER_LEASE_TTL_SEC: String(options.leaseSec ?? LEASE_SEC),
             SPECFOUNDRY_WORKER_MODE: options.mode ?? "all",
+            SPECFOUNDRY_WORKER_CONCURRENCY: String(options.concurrency ?? ""),
             SPECFOUNDRY_BLUEPRINT_MAX_STEPS: String(options.maxSteps ?? ""),
           },
           stdout: "pipe",
@@ -368,6 +378,14 @@ export async function createHost(options: HostOptions) {
           }),
         answer: (gate: GateRecord, answer: string, note?: string) =>
           request(`/api/gates/${gate.id}/respond`, { answer, ...(note ? { note } : {}) }),
+        /** Sends a follow-up for a worker to pick up. */
+        replyLater: (runId: string, content: string) =>
+          request(`/api/v1/runs/${runId}/followups`, { content }),
+        waitForRun: (runId: string, status: RunRecord["status"]) =>
+          waitFor(`${runId} to be ${status}`, async () => {
+            const { runs } = (await request("/api/v1/runs")) as { runs: RunRecord[] };
+            return runs.find((run) => run.id === runId && run.status === status);
+          }),
         /** Sends a follow-up and waits for the agent to finish. */
         reply: (runId: string, content: string) =>
           request(`/api/v1/runs/${runId}/followups?sync=true`, { content }),

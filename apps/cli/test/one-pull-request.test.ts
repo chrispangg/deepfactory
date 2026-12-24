@@ -157,7 +157,7 @@ describe.each(DATABASES)("a Blueprint's pull request (%s)", (database) => {
   });
 
   for (const crashAt of [
-    'after updateTask "scopeStack":\\[\\]',
+    'after commitTaskStep "scopeStack":\\[\\]',
     "before updateRun pushStarted",
   ]) {
     hostTest(`still opens after a crash ${crashAt}`, TWO_STAGES, async (host) => {
@@ -264,6 +264,21 @@ describe.each(DATABASES)("a Blueprint's pull request (%s)", (database) => {
     await server.reply(run.id, "Open the pull request.");
     expect(host.forge.opened).toHaveLength(1);
     expect(host.pushedWork(taskId).slice(0, 2)).toEqual(["code", "ship"]);
+  });
+
+  hostTest("keeps its title when someone replies to its stage", TWO_STAGES, async (host) => {
+    const server = await host.serve();
+    const taskId = await server.start({ prompt: "Fix login" });
+    await expectOnePr(host, server, taskId, ["code", "ship"]);
+    const [opened] = host.forge.opened;
+    expect(opened!.title).toEndWith("Fix login");
+    expect(opened!.title).not.toContain("[ship]");
+
+    host.forge.existing = 1;
+    const run = (await server.listRuns(taskId)).at(-1)!;
+    await server.replyLater(run.id, "Blueprint Stage: reply");
+    await waitFor("the pull request to be updated", () => host.forge.updated.length === 1);
+    expect(host.forge.updated[0]!.title).toBe(opened!.title);
   });
 
   describe("opened early by an earlier version", () => {
