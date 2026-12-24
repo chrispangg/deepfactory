@@ -33,7 +33,7 @@ POSTGRES_DB=specfoundry
 
 CONTROL_PLANE_URL=https://foundry.example.com
 
-# Enable native Control Plane auth + RBAC before exposing publicly
+# Without these, a new install makes one admin key and prints it in the log
 SPECFOUNDRY_API_KEYS=admin:admin:<32-char-secret>,ops:operator:<32-char-secret>,ro:viewer:<32-char-secret>
 SPECFOUNDRY_SESSION_SECRET=<64-hex-random-secret>
 
@@ -74,7 +74,7 @@ Click **Deploy**. The first deploy also builds the 2.5 GB [sandbox image](/docs/
 curl -s https://foundry.example.com/api/health
 ```
 
-The answer should include `"authEnabled":true`, and `https://foundry.example.com` should ask you to sign in. If it says `false`, `SPECFOUNDRY_API_KEYS` didn't reach the server, and anyone can use it. Check that the Compose file passes it on.
+The answer should include `"authEnabled":true`, and `https://foundry.example.com` should ask you to sign in. If it says `false`, sign-in is off and anyone can use the server. Set `SPECFOUNDRY_API_KEYS`, and check that the Compose file passes it on. If it's `true` but your own key doesn't work, the key didn't reach the server, which [made one itself](/docs/self-hosting/security-and-networking#when-no-keys-are-set).
 </Step>
 </Steps>
 
@@ -87,6 +87,7 @@ services:
   control-plane:
     environment:
       SPECFOUNDRY_API_KEYS:
+      SPECFOUNDRY_AUTH_ENABLED:
       SPECFOUNDRY_SESSION_SECRET:
       GITHUB_TOKEN:
 ```
@@ -126,6 +127,7 @@ When using `docker-compose.yml` on Linux VPS hosts, verify `SPECFOUNDRY_CONTROL_
 ## Upgrades & Rollbacks
 
 - **Schema safety** — `PgStateStore` runs idempotent DDL migrations automatically on startup (`autoMigrate: true`), so upgrading the container image upgrades PostgreSQL cleanly without manual migration commands.
+- **Sign-in** — If you never set `SPECFOUNDRY_API_KEYS`, sign-in stays off after the upgrade, and the log and web app now warn you. [Turn it on](/docs/self-hosting/security-and-networking#when-no-keys-are-set) if the server is public.
 - **Running tasks** — You can redeploy while a Blueprint is running. The stage in progress [starts again once](/docs/concepts/blueprints-and-gates#server-restarts), so a second redeploy during the same stage fails the task. Tasks an older version left on "running" also continue, about a minute after the upgrade. Stop the ones you no longer want before you upgrade.
 - **Approvals and conditions** — Blueprints with several gates on a stage, gates on a group, or conditions on a start or a group [now follow all of them](/docs/concepts/blueprints-and-gates#blueprints-written-for-earlier-versions), so tasks may ask for approvals they didn't before.
 - **Pull requests** — A Blueprint opens its pull request [after the last stage](/docs/concepts/blueprints-and-gates#pull-requests-in-earlier-versions), not when a group finishes. Blueprints whose last stage has a gate now open one too.

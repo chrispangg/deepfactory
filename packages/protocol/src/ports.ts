@@ -616,6 +616,11 @@ export interface StateStore {
    */
   recordWebhookDelivery(webhookName: string, deliveryId: string): Promise<boolean>;
 
+  /** Something the server decided for itself on an earlier start, or null. */
+  getSetting(name: string): Promise<string | null>;
+  /** Saves the value unless there is one already, and returns the one that's saved. */
+  saveSettingOnce(name: string, value: string): Promise<string>;
+
   /** Lists recent recorded webhook deliveries (most recent first). */
   listWebhookDeliveries?(limit?: number): Promise<WebhookDeliveryRecord[]>;
 }

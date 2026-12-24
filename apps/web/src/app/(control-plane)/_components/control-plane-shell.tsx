@@ -190,6 +190,18 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
         </div>
       )}
 
+      {authState?.signInNotSetUp && (
+        <div
+          role="alert"
+          className="shrink-0 border-b border-amber-500/30 bg-amber-950/40 px-4 py-1.5 text-xs text-amber-200"
+        >
+          Sign-in is off. Anyone who can reach this server can start runs and read your code.{" "}
+          <Link href="/docs/self-hosting/security-and-networking#when-no-keys-are-set" className="underline hover:text-white">
+            Turn it on
+          </Link>
+        </div>
+      )}
+
       {/* Status Banner */}
       {banner && (
         <div className="flex shrink-0 items-center justify-between border-b border-emerald-500/20 bg-emerald-950/35 px-4 py-1.5 text-xs text-emerald-200">

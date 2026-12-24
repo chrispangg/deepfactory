@@ -20,6 +20,10 @@ import {
   resolveEnvironmentAuth,
   resolveWorkerModel,
   RunWorkerPool,
+  readAdminKey,
+  resolveControlPlaneAuthConfig,
+  setUpSignIn,
+  type SignIn,
   startControlPlaneServer,
   type RunTaskOutcome,
 } from "@specfoundry/core";
@@ -288,6 +292,32 @@ function formatOutcome({ task, openGate, scores }: RunTaskOutcome): string {
   ].join("\n");
 }
 
+function describeSignIn({ auth, newKey, usesSavedKey, notSetUp }: SignIn): string {
+  if (newKey) {
+    return [
+      "on, with a new admin key:",
+      "",
+      `    ${newKey}`,
+      "",
+      "  Use it to sign in. `specfoundry admin-key` shows it again. To choose your own keys, set SPECFOUNDRY_API_KEYS.",
+      "",
+    ].join("\n");
+  }
+  if (usesSavedKey) return "on. `specfoundry admin-key` shows the admin key";
+  if (notSetUp) {
+    return [
+      "off",
+      "",
+      "  WARNING: Sign-in is off, and other machines can connect to this server. Anyone who can reach it",
+      "  can read every run, start runs with your keys, and open pull requests.",
+      "  To turn it on, set SPECFOUNDRY_API_KEYS, or set SPECFOUNDRY_AUTH_ENABLED=true to have a key made.",
+      "  If something else already protects this server, set SPECFOUNDRY_AUTH_ENABLED=false to hide this.",
+      "",
+    ].join("\n");
+  }
+  return auth.enabled ? "on" : "off";
+}
+
 function printHelp(io: CliIo): void {
   io.stdout(
     [
@@ -309,6 +339,7 @@ function printHelp(io: CliIo): void {
       "  specfoundry trigger  <automation> [dir] [--payload <json>] [--runtime <runtime.yaml>] [--harness auto|mock|claude-code|codex] [--sandbox local|docker|azure-aca-sessions] [--json]",
       "  specfoundry runners  build [dir] [--registry <acr.azurecr.io>] [--push] [--dry-run] [--json]",
       "  specfoundry serve    [dir] [--runtime <runtime.yaml>] [--port 4310] [--host 0.0.0.0|127.0.0.1] [--harness auto|mock|claude-code|codex] [--sandbox local|docker|azure-aca-sessions] [--web-dir <dir>]",
+      "  specfoundry admin-key [dir] [--runtime <runtime.yaml>] [--db <path>]  Show the admin key the server made on its first start",
       "  specfoundry doctor   [dir] [--runtime <runtime.yaml>]  Check local prerequisites and runtime profile",
       "",
       "Any command takes --env-file <file> to read variables from a file. A .env file isn't read by itself.",
@@ -1705,6 +1736,36 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
   }
 
   // === runs ===
+  if (command === "admin-key") {
+    let rt: Awaited<ReturnType<typeof bootstrapRuntime>>;
+    try {
+      rt = await bootstrapRuntime({
+        factoryDir: resolve(positional[0] ?? "."),
+        runtimePath: resolveRuntimeFlag(flags),
+        defaultSandbox: "local",
+        overrides: buildRuntimeOverrides(flags),
+      });
+    } catch (err) {
+      io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
+      return 1;
+    }
+    try {
+      if (resolveControlPlaneAuthConfig(rt.profile.auth).apiKeys.length > 0) {
+        io.stderr("The server uses the keys you set, not one it made.\n");
+        return 1;
+      }
+      const key = await readAdminKey(rt.stateStore);
+      if (!key) {
+        io.stderr("The server hasn't made an admin key. Set SPECFOUNDRY_AUTH_ENABLED=true and restart it to get one.\n");
+        return 1;
+      }
+      io.stdout(`${key}\n`);
+      return 0;
+    } finally {
+      await rt.close();
+    }
+  }
+
   if (command === "runs") {
     const factoryDir = resolve(typeof flags.dir === "string" ? flags.dir : (positional[0] ?? "."));
     let rt: Awaited<ReturnType<typeof bootstrapRuntime>>;
@@ -2040,6 +2101,12 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
 
     const enableWorker = rt.workerConfig.mode !== "api";
 
+    const signIn = await setUpSignIn({
+      config: rt.profile.auth,
+      host: rt.host,
+      stateStore: rt.stateStore,
+    });
+
     const server = startControlPlaneServer({
       factory: compiled.factory,
       stateStore: rt.stateStore,
@@ -2052,7 +2119,8 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
       enableWorker,
       mcpTokenSecret: rt.profile.server?.mcpTokenSecret ?? process.env.SPECFOUNDRY_MCP_SECRET,
       mcpControlPlaneUrl: rt.profile.server?.internalUrl ?? process.env.SPECFOUNDRY_INTERNAL_URL,
-      auth: rt.profile.auth,
+      auth: signIn.auth,
+      signInNotSetUp: signIn.notSetUp,
       secretProvider: rt.secretProvider,
       eventBus,
       staticDir,
@@ -2072,6 +2140,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
         `  Artifacts: ${rt.artifactStore.id} | Secrets: ${rt.secretProvider.id}`,
         `  Sandbox:   ${rt.sandboxProvider.id} | Harness: ${rt.forceHarnessType ?? "auto (per-worker spec)"}`,
         `  Worker:    mode=${rt.workerConfig.mode} concurrency=${rt.workerConfig.concurrency}`,
+        `  Sign-in:   ${describeSignIn(signIn)}`,
         ...(staticDir ? [`  Web UI:    ${staticDir}`] : ["  Web UI:    API-only (run apps/web dev or build apps/web)"]),
         "",
       ].join("\n"),

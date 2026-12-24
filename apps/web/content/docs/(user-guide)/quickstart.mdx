@@ -37,7 +37,7 @@ The first start also builds the [default sandbox image](/docs/foundry-config/run
 </Step>
 
 <Step>
-### Verify health and open the Control Plane
+### Check that it's running and sign in
 
 ```bash
 curl -s http://localhost:4310/api/health
@@ -48,7 +48,7 @@ curl -s http://localhost:4310/api/health
   "ok": true,
   "factoryName": "acme-engineering",
   "schemaVersion": "0.2.0",
-  "authEnabled": false,
+  "authEnabled": true,
   "counts": {
     "workers": 3,
     "runners": 1,
@@ -58,7 +58,13 @@ curl -s http://localhost:4310/api/health
 }
 ```
 
-Open `http://localhost:4310` to use the Control Plane, or `http://localhost:4310/docs` for local documentation.
+The first start makes an admin key and prints it in the log. To see it again:
+
+```bash
+docker compose exec control-plane specfoundry admin-key
+```
+
+Open `http://localhost:4310` and sign in with that key. `http://localhost:4310/docs` has the documentation, without signing in. To choose your own keys, set [`SPECFOUNDRY_API_KEYS`](/docs/self-hosting/security-and-networking#enabling-auth).
 
 To start a run, describe the change in the prompt box and select **Start run**. The run opens straight away, and stays on the [home page](/docs/cloud-runs/launching-runs#web-control-plane) under **Working** until it finishes or needs you.
 </Step>

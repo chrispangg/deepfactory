@@ -289,6 +289,8 @@ export interface ControlPlaneDeps {
   runtimeInfo?: ControlPlaneRuntimeInfo;
   /** Optional Control Plane authentication & RBAC config (falls back to SPECFOUNDRY_API_KEYS). */
   auth?: ControlPlaneAuthConfig;
+  /** Makes the app warn that anyone who can reach the server can use it. */
+  signInNotSetUp?: boolean;
 }
 
 const STATE_CHANGING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
@@ -730,6 +732,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           user: null,
           role: null,
           authEnabled: false,
+          ...(deps.signInNotSetUp ? { signInNotSetUp: true } : {}),
         });
       }
       const current = authenticateCredentials(req, authConfig);

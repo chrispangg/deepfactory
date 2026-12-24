@@ -120,9 +120,21 @@ function isResolvedConfig(
   return Boolean(config && "__resolved" in config && config.__resolved === true);
 }
 
+/** Whether the owner turned sign-in on or off, or left it to SpecFoundry. */
+export function readAuthChoice(
+  config: ControlPlaneAuthConfig | undefined,
+  env: Record<string, string | undefined> = process.env,
+): boolean | undefined {
+  // `runtime.yaml` can fill this in from a variable, which leaves text when it isn't "true" or "false".
+  const value = String(config?.enabled ?? env.SPECFOUNDRY_AUTH_ENABLED ?? "").trim().toLowerCase();
+  if (["true", "1", "yes", "on"].includes(value)) return true;
+  if (["false", "0", "no", "off"].includes(value)) return false;
+  return undefined;
+}
+
 /**
  * Resolves effective Control Plane auth settings from `runtime.yaml` and environment variables.
- * Remains open (`enabled: false`) when no keys are configured and `enabled` is not explicitly `true`.
+ * Without keys or a choice, sign-in is off here. `setUpSignIn` decides that case when the server starts.
  */
 export function resolveControlPlaneAuthConfig(
   config?: ControlPlaneAuthConfig | ResolvedControlPlaneAuthConfig,
@@ -147,15 +159,7 @@ export function resolveControlPlaneAuthConfig(
     }
   }
 
-  let enabled: boolean;
-  if (config?.enabled !== undefined) {
-    enabled = Boolean(config.enabled);
-  } else if (env.SPECFOUNDRY_AUTH_ENABLED !== undefined) {
-    const norm = env.SPECFOUNDRY_AUTH_ENABLED.trim().toLowerCase();
-    enabled = norm === "true" || norm === "1" || norm === "yes";
-  } else {
-    enabled = mergedKeys.length > 0;
-  }
+  const enabled = readAuthChoice(config, env) ?? mergedKeys.length > 0;
 
   const explicitSecret = config?.sessionSecret?.trim() || env.SPECFOUNDRY_SESSION_SECRET?.trim();
   const sessionSecret =
