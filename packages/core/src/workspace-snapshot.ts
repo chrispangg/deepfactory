@@ -438,7 +438,12 @@ async function captureRestorePatch(params: {
     const agentIndex = await shell.run(["git", "rev-parse", "--git-path", "index"]);
     // A repository without any added files has no index yet.
     await shell.attempt(["cp", agentIndex, INDEX_FILE]);
-    await shell.run(["git", "add", "--update", "--", "."], { ownIndex: true });
+    // `git add --update -- .` fails on a repository with nothing tracked yet (for example one the
+    // agent just created with `git init`): "pathspec '.' did not match any file(s) known to git".
+    const tracked = await shell.attempt(["git", "ls-files", "-z"]);
+    if (tracked.exitCode === 0 && tracked.stdout.length > 0) {
+      await shell.run(["git", "add", "--update", "--", "."], { ownIndex: true });
+    }
     if (newFiles.length > 0) {
       await sandbox.putFiles(handle, { [PATHS_FILE]: newFiles.map((p) => `${p}\0`).join("") });
       await shell.run(
