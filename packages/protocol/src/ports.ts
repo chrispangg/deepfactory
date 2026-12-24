@@ -257,9 +257,24 @@ export interface FactorySnapshotRecord {
   createdAt: string;
 }
 
+/**
+ * The repo that brought its own factory, and where in it that was read. The author may be hostile.
+ * Limits and secrets go by this repo, because two repos with the same files share a saved version.
+ */
+export interface FactorySource {
+  codeForge: CodeForgeAdapter["forge"];
+  owner: string;
+  name: string;
+  /** The repo's default branch. The code can come from another one. */
+  branch: string;
+  commit: string;
+}
+
 export interface TaskRecord {
   id: string;
   snapshotId: string;
+  /** Missing when the task uses the server's own factory. */
+  factorySource?: FactorySource;
   triggerSource: string;
   triggerPayload?: Record<string, unknown>;
   prompt: string;
@@ -327,6 +342,8 @@ export interface RunRecord {
   triggerSource?: string;
   externalRef?: string;
   factoryName?: string;
+  /** Missing when the run uses the server's own factory. */
+  factorySource?: FactorySource;
   workerName: string;
   harnessType: string;
   model?: string;

@@ -4,7 +4,7 @@ import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { GateRecord, RunMessageRecord, RunRecord, StateStore } from "@specfoundry/protocol";
+import type { FactorySource, GateRecord, RunMessageRecord, RunRecord, StateStore } from "@specfoundry/protocol";
 import type { CompiledFactory } from "@specfoundry/spec";
 import { SQL } from "bun";
 import { connectPgStateStore, SqliteStateStore } from "../src/index.ts";
@@ -111,6 +111,27 @@ describe.each(DATABASES)("state store (%s)", (database) => {
     expect(await store.getTask("task")).toMatchObject({ version: 1, scopeStack: [frame("two")] });
     expect(await store.listRunsForTask("task")).toHaveLength(1);
     expect(await store.listRunMessages("run-1")).toMatchObject([{ seq: 1, content: "Go" }]);
+  });
+
+  test("keeps the repo that a task's and a run's factory came from", async () => {
+    const store = await openStore(database);
+    const factorySource: FactorySource = {
+      codeForge: "github",
+      owner: "acme",
+      name: "shop",
+      branch: "main",
+      commit: "abc123",
+    };
+    await createTask(store);
+    const task = (await store.getTask("task"))!;
+    expect(task).not.toHaveProperty("factorySource");
+    await store.createTask({ ...task, id: "repo-task", factorySource });
+    expect((await store.getTask("repo-task"))?.factorySource).toEqual(factorySource);
+
+    await store.createRun(createRun("server-run"));
+    await store.createRun(createRun("repo-run", { factorySource }));
+    expect(await store.getRun("server-run")).not.toHaveProperty("factorySource");
+    expect((await store.getRun("repo-run"))?.factorySource).toEqual(factorySource);
   });
 
   test("saves nothing of a step that fails halfway", async () => {

@@ -5,6 +5,7 @@ import type {
   BenchmarkTrialRecord,
   EventRecord,
   FactorySnapshotRecord,
+  FactorySource,
   GateRecord,
   NormalizedEvent,
   RunGitOutcome,
@@ -72,6 +73,9 @@ function mapTaskRow(row: Record<string, unknown>): TaskRecord {
     scopeStack: parseJson<ScopeFrame[]>(row.scope_stack),
     ...(row.error_message ? { errorMessage: String(row.error_message) } : {}),
     ...(row.budget != null ? { budget: parseJson<TaskBudget>(row.budget) } : {}),
+    ...(row.factory_source != null
+      ? { factorySource: parseJson<FactorySource>(row.factory_source) }
+      : {}),
     ...(row.retried_at != null ? { retriedAt: asIso(row.retried_at) } : {}),
     version: Number(row.version ?? 0),
     createdAt: asIso(row.created_at),
@@ -90,6 +94,9 @@ function mapRunRow(row: Record<string, unknown>): RunRecord {
     ...(row.trigger_source ? { triggerSource: String(row.trigger_source) } : {}),
     ...(row.external_ref ? { externalRef: String(row.external_ref) } : {}),
     ...(row.factory_name ? { factoryName: String(row.factory_name) } : {}),
+    ...(row.factory_source != null
+      ? { factorySource: parseJson<FactorySource>(row.factory_source) }
+      : {}),
     workerName: String(row.worker_name),
     harnessType: String(row.harness_type),
     ...(row.model ? { model: String(row.model) } : {}),
@@ -219,8 +226,8 @@ export class PgStateStore implements StateStore {
   async createTask(task: Omit<TaskRecord, "version">): Promise<void> {
     await this.pg.query(
       `INSERT INTO tasks
-       (id, snapshot_id, trigger_source, trigger_payload, prompt, status, scope_stack, error_message, budget, created_at, updated_at)
-       VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7::jsonb, $8, $9::jsonb, $10::timestamptz, $11::timestamptz)`,
+       (id, snapshot_id, trigger_source, trigger_payload, prompt, status, scope_stack, error_message, budget, created_at, updated_at, factory_source)
+       VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7::jsonb, $8, $9::jsonb, $10::timestamptz, $11::timestamptz, $12::jsonb)`,
       [
         task.id,
         task.snapshotId,
@@ -233,6 +240,7 @@ export class PgStateStore implements StateStore {
         task.budget ? JSON.stringify(task.budget) : null,
         task.createdAt,
         task.updatedAt,
+        task.factorySource ? JSON.stringify(task.factorySource) : null,
       ],
     );
   }
@@ -452,8 +460,8 @@ export class PgStateStore implements StateStore {
     const now = new Date().toISOString();
     await this.pg.query(
       `INSERT INTO runs
-       (id, task_id, parent_run_id, scope_path, stage_name, title, trigger_source, external_ref, factory_name, worker_name, harness_type, model, reasoning_level, runner_name, harness_session_id, sandbox_target, repo_spec, workspace_snapshot_key, git_outcome, status, inputs, outputs, usage, lease_owner, lease_expires_at, cancel_requested_at, error_code, error_message, created_at, started_at, finished_at, updated_at)
-       VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17::jsonb, $18, $19::jsonb, $20, $21::jsonb, $22::jsonb, $23::jsonb, $24, $25::timestamptz, $26::timestamptz, $27, $28, $29::timestamptz, $30::timestamptz, $31::timestamptz, $32::timestamptz)`,
+       (id, task_id, parent_run_id, scope_path, stage_name, title, trigger_source, external_ref, factory_name, worker_name, harness_type, model, reasoning_level, runner_name, harness_session_id, sandbox_target, repo_spec, workspace_snapshot_key, git_outcome, status, inputs, outputs, usage, lease_owner, lease_expires_at, cancel_requested_at, error_code, error_message, created_at, started_at, finished_at, updated_at, factory_source)
+       VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17::jsonb, $18, $19::jsonb, $20, $21::jsonb, $22::jsonb, $23::jsonb, $24, $25::timestamptz, $26::timestamptz, $27, $28, $29::timestamptz, $30::timestamptz, $31::timestamptz, $32::timestamptz, $33::jsonb)`,
       [
         run.id,
         run.taskId ?? null,
@@ -487,6 +495,7 @@ export class PgStateStore implements StateStore {
         run.startedAt ?? now,
         run.finishedAt ?? null,
         run.updatedAt ?? run.startedAt ?? now,
+        run.factorySource ? JSON.stringify(run.factorySource) : null,
       ],
     );
   }
