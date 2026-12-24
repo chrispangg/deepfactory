@@ -135,7 +135,7 @@ export const MULTI_AGENT_MCP_TOOLS: MultiAgentMcpToolDef[] = [
   {
     name: "get_child_run",
     description:
-      "Inspect detailed status, output summary, git outcome, and error diagnostics for a specific child run (or parent run).",
+      "Inspect detailed status, output summary, diff stats, and the workspace unified diff (truncated to 40k characters) plus untracked files for a specific child run (or parent run).",
     inputSchema: {
       type: "object",
       required: ["runId"],
@@ -270,6 +270,20 @@ function summarizeRunForMcp(run: RunRecord): Record<string, unknown> {
 
 function isTerminalStatus(status: RunRecord["status"]): boolean {
   return status === "succeeded" || status === "failed" || status === "cancelled";
+}
+
+/** A child's diff can be far larger than a tool result should carry; the patch is cut, not dropped. */
+const MAX_DIFF_CHARS = 40_000;
+
+/**
+ * Truncates a unified diff to `limit` characters at a line boundary and says how much was left out.
+ * The full patch stays available from `GET /api/v1/runs/:id/diff`.
+ */
+export function truncateDiff(text: string, limit = MAX_DIFF_CHARS): string {
+  if (text.length <= limit) return text;
+  const cut = text.lastIndexOf("\n", limit);
+  const head = text.slice(0, cut > 0 ? cut : limit);
+  return `${head}\n… [diff truncated: showing ${head.length} of ${text.length} characters]`;
 }
 
 export interface MultiAgentMcpServerOptions {
@@ -456,6 +470,14 @@ export class MultiAgentMcpServer {
       return {
         run: summarizeRunForMcp(target),
         diffStats: diff?.stats ?? null,
+        ...(diff
+          ? {
+              branchName: diff.branchName ?? null,
+              baseSha: diff.baseSha ?? null,
+              unifiedDiff: truncateDiff(diff.unifiedDiff),
+              untrackedFiles: diff.untrackedFiles,
+            }
+          : {}),
       };
     }
 
@@ -554,6 +576,7 @@ export function buildMultiAgentSystemPromptHint(runId: string): string {
     "When a task benefits from parallel or specialized delegation, you can call:",
     "- `spawn_child_run` to launch a child sub-agent run (set `wait: true` to block for its result, or `wait: false` to run in parallel)",
     "- `wait_for_children` / `list_child_runs` / `get_child_run` to track child progress and outcomes",
+    "- `get_child_run` returns each child's `unifiedDiff` and `untrackedFiles`: apply that patch to your own workspace (`git apply`) when you need the child's changes, since every child runs in its own sandbox",
     "- `read_mailbox` / `send_mailbox_message` to exchange durable messages with child runs or your parent run",
   ].join("\n");
 }

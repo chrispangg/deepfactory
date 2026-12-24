@@ -292,6 +292,23 @@ describe("Unified BlueprintOrchestrator + In-Sandbox Multi-Agent MCP Bridge", ()
       expect(lateralJson.result.isError).toBe(true);
       expect(lateralJson.result.content[0]!.text).toContain("Access denied");
 
+      // 5b. get_child_run returns the child's workspace diff, not just stats
+      const childViewRes = await callMcp(parentToken, "tools/call", {
+        name: "get_child_run",
+        arguments: { runId: spawned.run.id },
+      });
+      const childViewJson = (await childViewRes.json()) as {
+        result: { isError: boolean; content: Array<{ text: string }> };
+      };
+      expect(childViewJson.result.isError).toBe(false);
+      const childView = JSON.parse(childViewJson.result.content[0]!.text) as {
+        diffStats: unknown;
+        unifiedDiff: string;
+        untrackedFiles: string[];
+      };
+      expect(typeof childView.unifiedDiff).toBe("string");
+      expect(Array.isArray(childView.untrackedFiles)).toBe(true);
+
       // 6. read_mailbox sees child's automatic result and marks it read
       const readRes = await callMcp(parentToken, "tools/call", {
         name: "read_mailbox",

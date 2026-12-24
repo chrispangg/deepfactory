@@ -34,7 +34,7 @@ A token stops working when its run ends, and after 24 hours at most. A follow-up
 | --- | --- | --- |
 | `spawn_child_run` | `prompt`, `title?`, `worker?`, `harness?`, `model?`, `wait?` | Launch a child run asynchronously (`wait: false`, default) or block until it finishes (`wait: true`) |
 | `list_child_runs` | — | List all child runs spawned by the current run with status, summary, and git outcome |
-| `get_child_run` | `runId` | Inspect detailed status, diff stats, usage, and errors for a direct child or parent run |
+| `get_child_run` | `runId` | Inspect detailed status, diff stats, the workspace `unifiedDiff` (truncated to 40 000 characters), `untrackedFiles`, branch/base SHA, usage, and errors for a direct child or parent run |
 | `wait_for_children` | `runIds?`, `timeoutSec?` (`1`–`120`, default `60`) | Block until target children (or all children) reach a terminal status and return their result mailbox messages |
 | `send_mailbox_message` | `toRunId`, `body`, `kind?` (`message` \| `question` \| `status` \| `result`) | Post a durable message to a direct child or parent run |
 | `read_mailbox` | `unreadOnly?`, `markAsRead?` | Read mailbox messages (including automatic `result` reports posted when child runs finish) |
@@ -50,6 +50,14 @@ server:
   internalUrl: http://host.docker.internal:4310
   mcpTokenSecret: ${SPECFOUNDRY_MCP_SECRET}
 ```
+
+## How Child Work Reaches the Parent
+
+Every child run executes in its own sandbox with its own workspace, so isolation is the default:
+
+- **Untracked or uncommitted files created by the parent are not visible to children.** A child starts from `repo` (or an empty workspace) — put required context in the prompt, or commit/push it.
+- **Collecting a child's changes**: call `get_child_run` and apply its `unifiedDiff` with `git apply`, or deliver through the forge (set `GITHUB_TOKEN` so a run can push a branch / open a PR and the parent can read it on GitHub).
+- Without `GITHUB_TOKEN`, runs still change their own workspace and the diff stays inspectable via `GET /api/v1/runs/:id/diff`, but nothing is pushed and children cannot open pull requests.
 
 ## CLI & REST Orchestration
 
