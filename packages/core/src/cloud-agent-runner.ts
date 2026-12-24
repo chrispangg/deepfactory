@@ -304,6 +304,25 @@ function isLeaseLive(run: RunRecord): boolean {
 /** Another server took over the run, or this one gave it up to stop. What it did after that must not count. */
 class RunReleasedError extends Error {}
 
+export class UnknownWorkerError extends Error {}
+
+/** Finds the named worker, or the foreman without a name. A run must never start as no worker at all. */
+function findWorker(factory: CompiledFactory | undefined, name?: string): ResolvedWorker | undefined {
+  if (!factory) return undefined;
+  if (!name) return factory.workers[factory.foreman];
+  if (!Object.hasOwn(factory.workers, name)) {
+    const names = Object.keys(factory.workers).join(", ");
+    throw new UnknownWorkerError(`Worker '${name}' isn't in this factory. Choose one of: ${names}.`);
+  }
+  return factory.workers[name];
+}
+
+/** A run's worker can have left the factory since it was queued. The factory's own policy applies then. */
+function findNetworkPolicy(factory: CompiledFactory | undefined, workerName: string) {
+  const isKnown = factory && Object.hasOwn(factory.workers, workerName);
+  return (isKnown ? factory.workers[workerName] : factory)?.networkPolicy;
+}
+
 export class CloudAgentRunEngine {
   private readonly factory?: CompiledFactory;
   private readonly stateStore: StateStore;
@@ -390,12 +409,7 @@ export class CloudAgentRunEngine {
     }
 
     const effectiveFactory = req.factory ?? this.factory;
-    const worker: ResolvedWorker | undefined =
-      req.worker && effectiveFactory?.workers[req.worker]
-        ? effectiveFactory.workers[req.worker]
-        : effectiveFactory
-          ? effectiveFactory.workers[effectiveFactory.foreman]
-          : undefined;
+    const worker = findWorker(effectiveFactory, req.worker?.trim());
 
     const harnessType =
       req.harness?.trim() ||
@@ -817,7 +831,6 @@ export class CloudAgentRunEngine {
     // Nothing else tells the app that the task is past its last stage.
     this.onRunUpdated?.(run);
     const factory = options.factory ?? this.factory;
-    const { networkPolicy } = factory?.workers[run.workerName] ?? {};
     const repoSpec = { ...options.repo, autoCreatePr: true };
     const codeForge = this.codeForges[repoSpec.codeForge ?? "github"];
     const secretScope = {
@@ -835,7 +848,7 @@ export class CloudAgentRunEngine {
       runId,
       target,
       env: {},
-      networkPolicy,
+      networkPolicy: findNetworkPolicy(factory, run.workerName),
     });
     try {
       const repoMeta = await hydrateWorkspaceRepo({
@@ -898,7 +911,8 @@ export class CloudAgentRunEngine {
   /**
    * Starts a run for another run. The child gets a copy of the parent's files as they are now, and
    * leaves its changes for the parent to apply: it has a branch of its own and opens no pull
-   * request. Pass `repo` for an independent run from a clean clone instead.
+   * request. Pass `repo` for an independent run from a clean clone instead. Without `worker`, the
+   * child gets its parent's.
    */
   async spawnChildRun(
     parentRunId: string,
@@ -916,16 +930,16 @@ export class CloudAgentRunEngine {
     }
 
     // Enforce Open Factory Spec spawnableBy guardrails when targeting a factory worker
-    if (req.worker && this.factory?.workers[req.worker]) {
-      const targetWorker = this.factory.workers[req.worker]!;
-      if (
-        targetWorker.spawnableBy.length > 0 &&
-        !targetWorker.spawnableBy.includes(parent.workerName)
-      ) {
-        throw new Error(
-          `Worker '${parent.workerName}' is not permitted to spawn worker '${req.worker}' (spawnableBy: [${targetWorker.spawnableBy.join(", ")}]).`,
-        );
-      }
+    const workerName = req.worker?.trim();
+    const targetWorker = findWorker(this.factory, workerName || parent.workerName);
+    if (
+      workerName &&
+      targetWorker?.spawnableBy.length &&
+      !targetWorker.spawnableBy.includes(parent.workerName)
+    ) {
+      throw new Error(
+        `Worker '${parent.workerName}' is not permitted to spawn worker '${workerName}' (spawnableBy: [${targetWorker.spawnableBy.join(", ")}]).`,
+      );
     }
 
     const reachedLimit = await this.findReachedLimit(parent);
@@ -939,6 +953,7 @@ export class CloudAgentRunEngine {
     const created = await this.enqueueRun(
       {
         ...req,
+        worker: workerName || parent.workerName,
         parentRunId,
         triggerSource: `parent:${parentRunId}`,
         ...(req.repo || parent.repoSpec
@@ -1464,7 +1479,7 @@ export class CloudAgentRunEngine {
         // Secrets go to the agent's own process, because the sandbox's environment can be read by
         // anything in it for as long as it exists.
         env: { SPECFOUNDRY_RUN_ID: runId },
-        networkPolicy: worker?.networkPolicy,
+        networkPolicy: findNetworkPolicy(effectiveFactory, initialRun.workerName),
         serverUrls,
       });
       if (mcpUrl) mcpUrl = handle.serverUrls?.[0] ?? mcpUrl;

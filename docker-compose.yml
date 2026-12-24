@@ -4,11 +4,7 @@
 #   cp .env.example .env
 #   docker compose up --build
 #
-# Optional isolated Docker-in-Docker sandbox daemon (instead of host docker.sock):
-#   SPECFOUNDRY_DOCKER_INTERNAL_NETWORK=false \
-#   SPECFOUNDRY_DOCKER_PROXY_HOST=control-plane \
-#   DOCKER_HOST=tcp://dind:2375 \
-#   docker compose --profile dind up --build
+# To give sandboxes a Docker of their own instead of the host's, see docker-compose.dind.yml
 #
 # Hybrid Mode (Control Plane in Dokploy/VPS + Azure Container Apps Dynamic Sessions sandboxes):
 #   See deploy/dokploy/docker-compose.azure-aca.yml
@@ -52,9 +48,6 @@ services:
         condition: service_healthy
       sandbox-image:
         condition: service_completed_successfully
-      sandbox-image-dind:
-        condition: service_completed_successfully
-        required: false
     ports:
       - "${SPECFOUNDRY_PORT:-4310}:4310"
     environment:
@@ -114,45 +107,9 @@ services:
     networks:
       - specfoundry
 
-  # Optional isolated Docker-in-Docker daemon for teams that prefer not to share the host Docker socket.
-  # Enable with: docker compose --profile dind up --build
-  dind:
-    image: docker:28-dind
-    profiles: ["dind"]
-    privileged: true
-    restart: unless-stopped
-    environment:
-      DOCKER_TLS_CERTDIR: ""
-    volumes:
-      - specfoundry_dind_data:/var/lib/docker
-    healthcheck:
-      test: ["CMD", "docker", "info"]
-      interval: 2s
-      timeout: 5s
-      retries: 30
-    networks:
-      - specfoundry
-
-  # The dind daemon keeps its own images, so the default sandbox image is built inside it too.
-  sandbox-image-dind:
-    image: docker:28-cli
-    profiles: ["dind"]
-    depends_on:
-      dind:
-        condition: service_healthy
-    environment:
-      DOCKER_HOST: tcp://dind:2375
-    command: ["docker", "build", "-t", "specfoundry-agents:1", "/sandbox"]
-    volumes:
-      - ./deploy/sandbox:/sandbox:ro
-    restart: "no"
-    networks:
-      - specfoundry
-
 volumes:
   specfoundry_pgdata:
   specfoundry_data:
-  specfoundry_dind_data:
 
 networks:
   specfoundry:

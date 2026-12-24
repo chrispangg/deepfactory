@@ -1,3 +1,4 @@
+import { lookup } from "node:dns/promises";
 import { DEFAULT_SANDBOX_IMAGE } from "@specfoundry/protocol";
 import type { ProcessExecutor } from "./docker-provider.ts";
 
@@ -103,7 +104,9 @@ export async function findServerRoute(
   }
 
   if (options.proxyHost !== "host.docker.internal") {
-    return { ...runtime, listenHost: "0.0.0.0", targets: [{ network: "bridge", host: options.proxyHost }] };
+    // Containers on another Docker may not know a name that this server does, such as a Compose service's.
+    const { address } = await lookup(options.proxyHost).catch(() => ({ address: options.proxyHost }));
+    return { ...runtime, listenHost: "0.0.0.0", targets: [{ network: "bridge", host: address }] };
   }
   const gateways = await cli.executor.run([
     cli.docker, "network", "inspect", "bridge", "--format", "{{range .IPAM.Config}}{{.Gateway}} {{end}}",

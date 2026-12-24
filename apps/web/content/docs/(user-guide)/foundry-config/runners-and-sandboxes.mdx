@@ -86,9 +86,9 @@ Select the sandbox provider in `runtime.yaml` (`sandbox.provider`), via `SPECFOU
 
 | Provider | Isolation | `networkPolicy` Enforcement | Best For |
 | --- | --- | --- | --- |
-| `docker` | Sibling or DinD Docker container per run | Strict (a network of its own + `EgressProxy`) | Self-hosted VPS, Docker Compose, Dokploy, Coolify, local dev |
+| `docker` | Docker container per run | Strict (a network of its own + `EgressProxy`) | Self-hosted VPS, Docker Compose, Dokploy, Coolify, local dev |
 | `local` | Temp directory on host OS | None (trusts host) | Fast smoke tests, CI unit tests, `mock` harness |
-| `azure-aca-sessions` | Hyper-V microVM session pool | Enforced by ACA environment | Hybrid Dokploy + Azure or full Azure ACA deployments |
+| `azure-aca-sessions` | Hyper-V microVM session pool | None. A worker's `networkPolicy` has no effect, so limit the network on the session pool | Hybrid Dokploy + Azure or full Azure ACA deployments |
 
 The `local` provider gives each run a temp directory. The agent works in `workspace/`. Prompts, MCP settings, and the run's access token go in `root/` beside it, where the agent won't commit them by accident.
 
@@ -127,6 +127,13 @@ For local sandboxes, `RepoMirrorCache` maintains bare Git mirrors on disk (`sand
 
 Containerized and remote sandboxes fall back automatically to direct `git clone` with ephemeral HTTP `Authorization` headers that are never written into `.git/config`.
 
+## Privileges and Processes
+
+Docker sandboxes start with few privileges and a limit of 4096 processes and threads. Installing packages as root, running databases and listening on any port still work. These don't:
+
+- `sudo` and other programs that raise a user's privileges. Install what agents need in `setupCommands`, which run as root while the image is built, unless your image sets another user.
+- Docker inside the sandbox, `mount`, and tools that send raw network packets, such as `tcpdump`.
+
 ## `EgressProxy` Networking
 
 Every Docker sandbox gets a network of its own that leads only to a proxy, with or without a `networkPolicy`. For each run, `DockerSandboxProvider`:
@@ -149,4 +156,4 @@ Scripts that use Node.js's own `fetch` ignore the proxy settings until you set `
 
 A runner's `setupCommands` run while its image is built, on Docker's normal network, so none of this applies to them.
 
-See [Security & Networking](/docs/self-hosting/security-and-networking) for Docker socket vs DinD and proxy topology details.
+See [Security & Networking](/docs/self-hosting/security-and-networking) for the Docker socket, Docker-in-Docker and proxy details.

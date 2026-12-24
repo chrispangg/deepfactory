@@ -70,7 +70,8 @@ describe("default sandbox image", () => {
   test("has the same tag everywhere it is built or used", () => {
     const read = (path: string) => readFileSync(resolve(ROOT, path), "utf8");
     for (const [path, count] of [
-      ["docker-compose.yml", 2],
+      ["docker-compose.yml", 1],
+      ["docker-compose.dind.yml", 1],
       ["package.json", 1],
       ["examples/sample-factory/runners/linux-standard.yaml", 1],
     ] as const) {

@@ -1,6 +1,6 @@
 ---
 title: Docker Compose
-description: Run PostgreSQL, the Control Plane, Web UI, and sibling Docker or Docker-in-Docker sandboxes with a single Compose stack.
+description: Run PostgreSQL, the Control Plane, Web UI, and Docker sandboxes with a single Compose stack.
 ---
 
 The root `docker-compose.yml` runs PostgreSQL 16 and the SpecFoundry Control Plane on port `4310` using `examples/runtime.docker-compose.yaml`.
@@ -53,20 +53,27 @@ services:
 
 If `/factory/factory.yaml` is missing at container startup, `deploy/docker/entrypoint.sh` falls back automatically to `/app/examples/sample-factory`.
 
-## Isolated Docker-in-Docker (`dind`) Profile
+## Docker-in-Docker
 
-To avoid mounting the host's `/var/run/docker.sock` into the Control Plane container, enable the built-in `dind` Compose profile (`docker:28-dind` with its own `specfoundry_dind_data` volume):
+`docker-compose.dind.yml` runs the sandboxes in a Docker of their own, so the Control Plane doesn't get the host's `/var/run/docker.sock`. It needs Docker Compose 2.24.4 or later:
 
 ```bash
-DOCKER_HOST=tcp://dind:2375 \
-SPECFOUNDRY_DOCKER_INTERNAL_NETWORK=false \
-SPECFOUNDRY_DOCKER_PROXY_HOST=control-plane \
-docker compose --profile dind up --build -d
+docker compose -f docker-compose.yml -f docker-compose.dind.yml up --build -d
 ```
 
-In `dind` mode, sandbox containers run inside the isolated `dind` daemon and route outbound HTTP/HTTPS requests to the Control Plane's `EgressProxy` via the `control-plane` Compose service hostname.
+The agents' containers and images stay apart from the host's. The second Docker has no network port. Only the Control Plane has its socket, and sandboxes get the [same closed networks](/docs/self-hosting/security-and-networking) as in the default setup.
 
-The `dind` daemon keeps its own images, so the `sandbox-image-dind` service builds the sandbox image inside it. To rebuild it, run `docker compose --profile dind run --rm sandbox-image-dind`.
+It isn't a stronger wall around agents. The second Docker has to run as a privileged container, so whoever breaks out into it can take over the host.
+
+It keeps its own images, so `sandbox-image-dind` builds the sandbox image inside it. To rebuild it:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.dind.yml run --rm sandbox-image-dind
+```
+
+### Moving From the `dind` Profile
+
+Earlier versions used `--profile dind`, which let sandboxes control the second Docker. Stop that stack before you upgrade. Then remove `DOCKER_HOST`, `SPECFOUNDRY_DOCKER_PROXY_HOST` and `SPECFOUNDRY_DOCKER_INTERNAL_NETWORK` from `.env`, and start it with the command above.
 
 ## Running CLI Commands Inside the Container
 
