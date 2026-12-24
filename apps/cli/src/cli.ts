@@ -1362,7 +1362,8 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
         taskId,
         runId,
         target,
-        env: resolvedSecrets,
+        // The agent gets the secrets with its command. Anything in the sandbox could read them here.
+        env: {},
         networkPolicy: worker.networkPolicy,
       });
 

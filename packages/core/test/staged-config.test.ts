@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { ClaudeCodeHarnessAdapter } from "@specfoundry/adapter-harness-claude";
 import { CodexHarnessAdapter } from "@specfoundry/adapter-harness-codex";
 import { MockHarnessAdapter } from "@specfoundry/adapter-harness-mock";
@@ -18,6 +18,7 @@ import { LocalSandboxProvider } from "@specfoundry/adapter-sandbox-docker";
 import { EnvSecretProvider } from "@specfoundry/adapter-secrets-env";
 import { LocalFsArtifactStore, SqliteStateStore } from "@specfoundry/adapter-store-drizzle";
 import type { CodeForgeAdapter, HarnessAdapter } from "@specfoundry/protocol";
+import { compileFactory, type CompiledFactory } from "@specfoundry/spec";
 import {
   CloudAgentRunEngine,
   createRunScopedToken,
@@ -101,6 +102,7 @@ function createFakeAgent(): { binary: string; seen: string } {
       `if [ -n "$GEMINI_SYSTEM_MD" ]; then cp "$GEMINI_SYSTEM_MD" '${seen}/prompt'; fi`,
       `if [ -n "$SPECFOUNDRY_MCP_CONFIG_FILE" ]; then cp "$SPECFOUNDRY_MCP_CONFIG_FILE" '${seen}/config'; fi`,
       `if [ -n "$SPECFOUNDRY_SYSTEM_PROMPT_FILE" ]; then cp "$SPECFOUNDRY_SYSTEM_PROMPT_FILE" '${seen}/prompt'; fi`,
+      `env > '${seen}/env'`,
       "echo two >> app.txt",
       "git add -A -f .",
       COMMIT,
@@ -119,7 +121,10 @@ const fakeForge: CodeForgeAdapter = {
   createOrUpdatePullRequest: async () => ({ url: "https://example.com/pr/1", number: 1 }) as never,
 };
 
-function createEngine(harness: HarnessAdapter) {
+function createEngine(
+  harness: HarnessAdapter,
+  options: { env?: Record<string, string>; factory?: CompiledFactory } = {},
+) {
   const dir = createTempDir();
   const stateStore = new SqliteStateStore(join(dir, "state.db"));
   cleanups.push(() => stateStore.close());
@@ -128,7 +133,8 @@ function createEngine(harness: HarnessAdapter) {
     stateStore,
     artifactStore: new LocalFsArtifactStore(join(dir, "artifacts")),
     sandboxProvider,
-    secretProvider: new EnvSecretProvider({ env: {} }),
+    secretProvider: new EnvSecretProvider({ env: options.env ?? {} }),
+    ...(options.factory ? { factory: options.factory } : {}),
     harnesses: { [harness.type]: harness },
     codeForges: { github: fakeForge },
     multiAgentMcp: { controlPlaneUrl: "http://127.0.0.1:9", tokenSecret: "fake-signing-secret" },
@@ -174,6 +180,30 @@ const REAL_HARNESSES: Array<[string, (binary: string) => HarnessAdapter]> = [
   ["gemini-cli", (binary) => new GeminiCliHarnessAdapter({ binary })],
   ["my-cli", (binary) => new CustomCliHarnessAdapter({ type: "my-cli", binary })],
 ];
+
+test.each(REAL_HARNESSES)("a worker's secrets reach %s, but not the rest of its sandbox", async (type, create) => {
+  const compiled = compileFactory(resolve(import.meta.dir, "../../../examples/sample-factory"));
+  if (!compiled.ok) throw new Error("sample-factory failed to compile");
+  const agent = createFakeAgent();
+  const { engine, sandboxProvider } = createEngine(create(agent.binary), {
+    factory: compiled.factory,
+    env: { NPM_READ_TOKEN: "fake-npm-token", OPENAI_API_KEY: "fake-key", ANTHROPIC_API_KEY: "fake-key" },
+  });
+  const sandboxEnvs: Array<Record<string, string>> = [];
+  const allocate = sandboxProvider.allocate.bind(sandboxProvider);
+  sandboxProvider.allocate = (req) => {
+    sandboxEnvs.push(req.env);
+    return allocate(req);
+  };
+  const { run } = await engine.enqueueRun(
+    { prompt: "go", harness: type, worker: "implementer" },
+    { deferWake: true },
+  );
+  await engine.executeRun(run.id);
+
+  expect(readFileSync(join(agent.seen, "env"), "utf8")).toContain("NPM_READ_TOKEN=fake-npm-token\n");
+  expect(sandboxEnvs).toEqual([{ SPECFOUNDRY_RUN_ID: run.id }]);
+});
 
 describe("the files SpecFoundry stages for an agent", () => {
   test.each(REAL_HARNESSES)("stay out of git, snapshots and diffs with %s, which can still read them", async (type, create) => {

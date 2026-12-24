@@ -196,6 +196,7 @@ export {
   type RuntimeStateConfig,
   type RuntimeBlueprintConfig,
   type RuntimeWorkerConfig,
+  parseHostList,
 } from "./runtime-config.ts";
 export {
   HeuristicScorerJudge,

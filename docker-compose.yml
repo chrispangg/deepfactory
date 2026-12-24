@@ -76,6 +76,8 @@ services:
       SPECFOUNDRY_CONTROL_PLANE_CONTAINER: ${SPECFOUNDRY_CONTROL_PLANE_CONTAINER:-auto}
       SPECFOUNDRY_DOCKER_PROXY_HOST: ${SPECFOUNDRY_DOCKER_PROXY_HOST:-host.docker.internal}
       SPECFOUNDRY_DOCKER_INTERNAL_NETWORK: ${SPECFOUNDRY_DOCKER_INTERNAL_NETWORK:-true}
+      # Hosts on your private network that agents may reach, separated by commas
+      SPECFOUNDRY_SANDBOX_PRIVATE_HOSTS: ${SPECFOUNDRY_SANDBOX_PRIVATE_HOSTS:-}
       DOCKER_HOST: ${DOCKER_HOST:-}
       # Without API keys, anyone who can reach the port can use the server. These three are passed on
       # only when .env sets them, because an empty value would hide one from runtime.yaml or the secrets file.

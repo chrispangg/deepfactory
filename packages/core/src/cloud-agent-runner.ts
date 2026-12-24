@@ -1395,7 +1395,7 @@ export class CloudAgentRunEngine {
       const mcpEnabled =
         Boolean(this.multiAgentMcp?.controlPlaneUrl && this.multiAgentMcp?.tokenSecret) &&
         this.multiAgentMcp?.enabled !== false;
-      const mcpUrl = mcpEnabled
+      let mcpUrl = mcpEnabled
         ? `${this.multiAgentMcp!.controlPlaneUrl.replace(/\/+$/, "")}${MULTI_AGENT_MCP_PATH}`
         : undefined;
       const mcpRunToken =
@@ -1411,27 +1411,7 @@ export class CloudAgentRunEngine {
         this.budgets,
         extractRunBudget(initialRun.inputs),
       );
-      const sandboxEnv: Record<string, string> = {
-        ...resolvedSecrets,
-        SPECFOUNDRY_RUN_ID: runId,
-        ...(mcpUrl ? { SPECFOUNDRY_MCP_URL: mcpUrl } : {}),
-      };
-
-      // If worker has an explicit egress allowlist, permit the Control Plane host for the MCP bridge
-      let effectiveNetworkPolicy: NetworkPolicy | null | undefined = worker?.networkPolicy;
-      if (mcpUrl && effectiveNetworkPolicy?.allowedHosts) {
-        try {
-          const host = new URL(mcpUrl).hostname;
-          if (host && !effectiveNetworkPolicy.allowedHosts.includes(host)) {
-            effectiveNetworkPolicy = {
-              ...effectiveNetworkPolicy,
-              allowedHosts: [...effectiveNetworkPolicy.allowedHosts, host],
-            };
-          }
-        } catch {
-          // Ignore invalid URL formatting
-        }
-      }
+      const serverUrls: string[] = mcpUrl ? [mcpUrl] : [];
 
       const runner = resolveRunner(effectiveFactory, initialRun.runnerName);
       const target = await this.sandboxProvider.resolveRunner(runner);
@@ -1441,9 +1421,13 @@ export class CloudAgentRunEngine {
         taskId: initialRun.taskId,
         runId,
         target,
-        env: sandboxEnv,
-        networkPolicy: effectiveNetworkPolicy,
+        // Secrets go to the agent's own process, because the sandbox's environment can be read by
+        // anything in it for as long as it exists.
+        env: { SPECFOUNDRY_RUN_ID: runId },
+        networkPolicy: worker?.networkPolicy,
+        serverUrls,
       });
+      if (mcpUrl) mcpUrl = handle.serverUrls?.[0] ?? mcpUrl;
 
       // Phase A: Hydrate repository if configured
       if (initialRun.repoSpec) {
@@ -1710,7 +1694,7 @@ export class CloudAgentRunEngine {
 
         for await (const chunk of this.sandboxProvider.execStream(handle, {
           cmd: cmdSpec.cmd,
-          env: cmdSpec.env,
+          env: { ...cmdSpec.env, ...(mcpUrl ? { SPECFOUNDRY_MCP_URL: mcpUrl } : {}) },
           signal: combinedAbort,
         })) {
           if (!agentStarted && chunk.stream !== "exit") {
