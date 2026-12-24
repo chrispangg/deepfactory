@@ -78,6 +78,7 @@ With Docker Compose, Dokploy or Coolify, the server only gets variables that the
 | `GITLAB_TOKEN` / `GITLAB_BASE_URL` | `https://gitlab.com` | GitLab access token and optional self-hosted instance URL. The token is sent only to that address |
 | `AZURE_DEVOPS_PAT` / `AZURE_DEVOPS_BASE_URL` / `AZURE_DEVOPS_PROJECT` | `https://dev.azure.com` | Azure DevOps PAT, base URL, and optional default project. The PAT is sent only to that address |
 | `GITHUB_WEBHOOK_SECRET` | — | HMAC-SHA256 secret for `POST /webhooks/github` |
+| `SPECFOUNDRY_GITHUB_COMMENT_ROLES` | `OWNER,MEMBER,COLLABORATOR` | [Whose GitHub comments](/docs/foundry-config/automations-and-webhooks#whose-github-comments-count) may start agents |
 | `SLACK_SIGNING_SECRET` | — | Signing secret for `POST /webhooks/slack` |
 | `TEAMS_WEBHOOK_SECRET` | — | HMAC secret for `POST /webhooks/teams` |
 | `TEAMS_GATE_WEBHOOK_URL` | — | Incoming webhook URL for `TeamsGateNotifier` gate alerts |
