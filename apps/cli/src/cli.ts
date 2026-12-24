@@ -42,6 +42,7 @@ import {
   type ResolvedBlueprintStage,
   type ResolvedRunner,
 } from "@specfoundry/spec";
+import { checkRepoFactory } from "./check-repo.ts";
 import { bootstrapRuntime } from "./runtime.ts";
 
 export interface CliIo {
@@ -74,6 +75,7 @@ const VALUE_FLAGS = new Set([
   "registry",
   "runtime",
   "repo",
+  "forge",
   "branch",
   "working-branch",
   "model",
@@ -287,6 +289,7 @@ function printHelp(io: CliIo): void {
       "",
       "Usage:",
       "  specfoundry validate [dir] [--json]                    Validate a Factory tree against v0.2.0 schemas & SPEC.md",
+      "  specfoundry validate [server-dir] --repo <owner/name> [--branch <name>] [--forge github|gitlab|azure-devops] [--runtime <runtime.yaml>] [--json]  Check a repo's own factory against the limits, without running it",
       "  specfoundry inspect  [dir] [--worker <name>] [--json]  Print resolved effective Factory IR",
       "  specfoundry run      <prompt> [dir] [--worker <name>] [--start-stage <name>] [--runtime <runtime.yaml>] [--harness auto|claude-code|codex|mock] [--sandbox docker|local|azure-aca-sessions] [--max-task-tokens <n>] [--max-task-cost-usd <n>] [--db <path>] [--artifacts <dir>] [--json]",
       "  specfoundry agent    <run|list|logs|diff|followup|cancel|score|spawn|mailbox> ...  Launch & manage Cloud Agent Runs",
@@ -2075,6 +2078,17 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
   }
 
   const targetDir = resolve(positional[0] ?? ".");
+
+  if (command === "validate" && flags.repo !== undefined) {
+    return checkRepoFactory(io, {
+      serverDir: targetDir,
+      repo: String(flags.repo),
+      forge: typeof flags.forge === "string" ? flags.forge : "github",
+      ...(typeof flags.branch === "string" ? { branch: flags.branch } : {}),
+      ...(typeof flags.runtime === "string" ? { runtimePath: flags.runtime } : {}),
+      isJson: Boolean(flags.json),
+    });
+  }
 
   if (command === "validate") {
     const result = compileFactory(targetDir);

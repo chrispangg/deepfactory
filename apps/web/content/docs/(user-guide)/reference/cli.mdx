@@ -30,6 +30,26 @@ Validate an Open Factory Spec `v0.2.0` tree against schemas and semantic rules. 
 specfoundry validate examples/sample-factory --json
 ```
 
+### `specfoundry validate [server-dir] --repo <owner/name>`
+
+Check the factory in a repo's own `factory/` folder against [the limits](/docs/self-hosting/security-and-networking#limits-on-a-repos-own-factory), without running anything.
+
+`[server-dir]` is the server's own factory folder. Repos may use its images and hosts too.
+
+Exits `0` when the factory is within the limits or the repo has none, and `1` otherwise.
+
+| Flag | Description |
+| --- | --- |
+| `--repo <owner/name>` | Repository to read |
+| `--branch <name>` | Branch to read (default: the repo's default branch) |
+| `--forge <name>` | `github` (default), `gitlab` or `azure-devops` |
+| `--runtime <runtime.yaml>` | The server's runtime profile, for its secrets and custom harnesses |
+| `--json` | Print the result as JSON |
+
+```bash
+specfoundry validate /srv/specfoundry/factory --repo acme/shop --branch new-review-stage
+```
+
 ### `specfoundry inspect [dir]`
 
 Print the compiled `CompiledFactory` IR after inheritance flattening and `runnerHash` calculation.
