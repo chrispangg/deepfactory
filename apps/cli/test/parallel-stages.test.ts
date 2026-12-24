@@ -20,7 +20,7 @@ const gate = (name: string) =>
   `gates: { ${name}: { prompt: Is it good?, outputs: "'approved' or 'revise'" } }`;
 
 const THREE = factory(`
-  x-specfoundry: { parallel: [[backend, frontend, guide]] }
+  x-deepfactory: { parallel: [[backend, frontend, guide]] }
   start: { to: plan }
   stages:
     plan: { worker: foreman, prompt: Plan it., to: backend }
@@ -30,7 +30,7 @@ const THREE = factory(`
     ship: { worker: foreman, inputs: What was done, prompt: Ship it., to: end }
 `);
 const TWO_APPROVALS = factory(`
-  x-specfoundry: { parallel: [[backend, frontend]] }
+  x-deepfactory: { parallel: [[backend, frontend]] }
   start: { to: backend }
   stages:
     backend: { worker: builder, prompt: Build the API., ${gate("api")}, to: frontend }
@@ -38,7 +38,7 @@ const TWO_APPROVALS = factory(`
     ship: { worker: foreman, inputs: What was done, prompt: Ship it., to: end }
 `);
 const GROUP_AS_BRANCH = factory(`
-  x-specfoundry: { parallel: [[build, guide]] }
+  x-deepfactory: { parallel: [[build, guide]] }
   start: { to: build }
   stages:
     build:
@@ -55,7 +55,7 @@ const INSIDE_GROUP = factory(`
   stages:
     build:
       worker: builder
-      x-specfoundry: { parallel: [[backend, frontend]] }
+      x-deepfactory: { parallel: [[backend, frontend]] }
       start: { to: backend }
       stages:
         backend: { worker: builder, prompt: Build the API., to: frontend }
@@ -65,7 +65,7 @@ const INSIDE_GROUP = factory(`
     ship: { worker: foreman, prompt: Ship it., to: end }
 `);
 const SENT_BACK = factory(`
-  x-specfoundry: { parallel: [[backend, frontend]] }
+  x-deepfactory: { parallel: [[backend, frontend]] }
   start: { to: backend }
   stages:
     backend: { worker: builder, prompt: Build the API., to: frontend }

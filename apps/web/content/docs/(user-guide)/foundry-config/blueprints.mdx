@@ -80,12 +80,12 @@ Produce a concise technical specification covering:
 
 ## Stages That Run at the Same Time
 
-List stages that don't need each other's work under `x-specfoundry.parallel`, and they start together:
+List stages that don't need each other's work under `x-deepfactory.parallel`, and they start together:
 
 ```yaml title="factory.yaml"
 blueprint:
   worker: foreman
-  x-specfoundry:
+  x-deepfactory:
     parallel: [[backend, frontend]]
   start: { to: plan }
   stages:
@@ -101,7 +101,7 @@ Put a stage that runs the tests after them, as above. Work can merge without a c
 
 `parallel` is a list of lists, so a Blueprint can have several sets. It also works on a group, for the stages directly inside it. A stage in a list can be a group itself.
 
-The stages are still written as a line, each one's `to` being the next in the list. Other servers that follow the Open Factory Spec ignore `x-specfoundry` and run them in that order. `validate` checks these rules:
+The stages are still written as a line, each one's `to` being the next in the list. Other servers that follow the Open Factory Spec ignore `x-deepfactory` and run them in that order. `validate` checks these rules:
 
 - A list has at least two stages of the same level, in the order they follow each other.
 - Apart from the next stage, a listed stage can only go back to itself.

@@ -66,7 +66,7 @@ What each feature's tests cover, and what `verify` doesn't check, is in one file
 | [azure.md](azure.md) | Azure adapters, `runtime.yaml` loading, `runners build`, `deploy/azure-aca/` |
 | [blueprint-approvals.md](blueprint-approvals.md) | Gates, conditions, send-backs |
 | [blueprint-graph.md](blueprint-graph.md) | The Blueprint graph and its layout |
-| [blueprint-parallel-stages.md](blueprint-parallel-stages.md) | `x-specfoundry.parallel`, stages that run at the same time, merging their work |
+| [blueprint-parallel-stages.md](blueprint-parallel-stages.md) | `x-deepfactory.parallel`, stages that run at the same time, merging their work |
 | [blueprint-pull-request.md](blueprint-pull-request.md) | When and how a Blueprint opens its pull request |
 | [blueprint-restart.md](blueprint-restart.md) | What a Blueprint does after its server stops, leases |
 | [blueprint-stages.md](blueprint-stages.md) | `BlueprintOrchestrator`, stage order and limit, how stages show in the app |

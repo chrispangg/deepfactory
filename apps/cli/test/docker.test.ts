@@ -40,7 +40,7 @@ workerDefaults:
   harness: { type: claude-code, model: none }
 blueprint:
   worker: foreman
-  x-specfoundry: { parallel: [[own-api, own-page]] }
+  x-deepfactory: { parallel: [[own-api, own-page]] }
   start: { to: plan }
   stages:
     plan: { worker: foreman, prompt: Plan it., to: own-api }

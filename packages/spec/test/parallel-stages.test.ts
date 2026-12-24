@@ -43,13 +43,13 @@ function line(parallel: string, edges: Partial<Record<keyof typeof EDGES, string
   const stages = Object.entries({ ...EDGES, ...edges }).map(
     ([name, to]) => `    ${name}: { worker: foreman, prompt: Work., to: ${to} }`,
   );
-  return `  x-specfoundry: { parallel: ${parallel} }\n  start: { to: ${start} }\n  stages:\n${stages.join("\n")}\n`;
+  return `  x-deepfactory: { parallel: ${parallel} }\n  start: { to: ${start} }\n  stages:\n${stages.join("\n")}\n`;
 }
 
 describe("stages that run at the same time", () => {
   test("are read from the Blueprint and from a group", () => {
     const { blueprint, messages } = compile(`
-  x-specfoundry: { parallel: [[build, guide]] }
+  x-deepfactory: { parallel: [[build, guide]] }
   start: { to: build }
   stages:
     build:
@@ -61,7 +61,7 @@ describe("stages that run at the same time", () => {
     guide: { worker: foreman, prompt: Work., to: check }
     check:
       worker: builder
-      x-specfoundry: { parallel: [[lint, test]] }
+      x-deepfactory: { parallel: [[lint, test]] }
       start: { to: lint }
       stages:
         lint: { worker: builder, prompt: Work., to: test }
@@ -117,12 +117,12 @@ describe("stages that run at the same time", () => {
     [
       "parallel stages inside one of them",
       `
-  x-specfoundry: { parallel: [[build, guide]] }
+  x-deepfactory: { parallel: [[build, guide]] }
   start: { to: build }
   stages:
     build:
       worker: builder
-      x-specfoundry: { parallel: [[lint, test]] }
+      x-deepfactory: { parallel: [[lint, test]] }
       start: { to: lint }
       stages:
         lint: { worker: builder, prompt: Work., to: test }
@@ -144,21 +144,21 @@ describe("stages that run at the same time", () => {
   test("have to be a mapping's key", () => {
     const { messages } = compile(line("[[api, page]]").replace(/{ parallel.*}/, "[[api, page]]"));
     expect(messages).toEqual([
-      "error INVALID_SPECFOUNDRY_EXTENSION: 'x-specfoundry' on blueprint must be a mapping.",
+      "error INVALID_EXTENSION: 'x-deepfactory' on blueprint must be a mapping.",
     ]);
   });
 });
 
-describe("keys under x-specfoundry that this version doesn't know", () => {
+describe("keys under x-deepfactory that this version doesn't know", () => {
   test("give a warning and are ignored", () => {
     const { blueprint, messages } = compile(line("[[api, page]]").replace("{ parallel", "{ paralel: [], parallel"));
     expect(blueprint?.parallel).toEqual([["api", "page"]]);
     expect(messages).toHaveLength(1);
-    expect(messages[0]).toStartWith("warning UNKNOWN_SPECFOUNDRY_KEY: 'x-specfoundry.paralel'");
+    expect(messages[0]).toStartWith("warning UNKNOWN_EXTENSION_KEY: 'x-deepfactory.paralel'");
   });
 
   test("say where 'parallel' belongs", () => {
-    const { messages } = compile(line("[[api, page]]"), "x-specfoundry: { parallel: [[api, page]] }");
+    const { messages } = compile(line("[[api, page]]"), "x-deepfactory: { parallel: [[api, page]] }");
     expect(messages.join()).toContain("It belongs on 'blueprint' or on a group of stages.");
   });
 });

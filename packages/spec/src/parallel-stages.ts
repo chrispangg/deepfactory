@@ -1,6 +1,6 @@
 import type { BlueprintEdge, Diagnostic, ResolvedBlueprintStage } from "./types.ts";
 
-export const SPECFOUNDRY_EXTENSION = "x-specfoundry";
+export const DEEPFACTORY_EXTENSION = "x-deepfactory";
 
 /** Warns about keys that this server doesn't know, because it would ignore them without a word. */
 export function findUnknownExtensionKeys(raw: unknown, where: string, known: string[] = []): Diagnostic[] {
@@ -9,8 +9,8 @@ export function findUnknownExtensionKeys(raw: unknown, where: string, known: str
     return [
       {
         severity: "error",
-        code: "INVALID_SPECFOUNDRY_EXTENSION",
-        message: `'${SPECFOUNDRY_EXTENSION}' on ${where} must be a mapping.`,
+        code: "INVALID_EXTENSION",
+        message: `'${DEEPFACTORY_EXTENSION}' on ${where} must be a mapping.`,
         file: "factory.yaml",
       },
     ];
@@ -19,11 +19,11 @@ export function findUnknownExtensionKeys(raw: unknown, where: string, known: str
     .filter((key) => !known.includes(key))
     .map((key) => ({
       severity: "warning",
-      code: "UNKNOWN_SPECFOUNDRY_KEY",
+      code: "UNKNOWN_EXTENSION_KEY",
       message:
         key === "parallel"
-          ? `'${SPECFOUNDRY_EXTENSION}.parallel' on ${where} is ignored. It belongs on 'blueprint' or on a group of stages.`
-          : `'${SPECFOUNDRY_EXTENSION}.${key}' on ${where} is unknown, so it's ignored.`,
+          ? `'${DEEPFACTORY_EXTENSION}.parallel' on ${where} is ignored. It belongs on 'blueprint' or on a group of stages.`
+          : `'${DEEPFACTORY_EXTENSION}.${key}' on ${where} is unknown, so it's ignored.`,
       file: "factory.yaml",
     }));
 }
@@ -34,7 +34,7 @@ function hasParallelInside(stage: ResolvedBlueprintStage | undefined): boolean {
 }
 
 /**
- * Reads `x-specfoundry.parallel` of the Blueprint or a group: lists of stages that run at the same
+ * Reads `x-deepfactory.parallel` of the Blueprint or a group: lists of stages that run at the same
  * time. A server that doesn't know it runs them one after another, so they have to be written that
  * way, and each list has to be a straight line that is entered at its first stage only.
  */
@@ -53,7 +53,7 @@ export function readParallelStages(level: {
     diagnostics.push({
       severity: "error",
       code: "INVALID_PARALLEL_STAGES",
-      message: `'${SPECFOUNDRY_EXTENSION}.parallel' on ${where}: ${message}`,
+      message: `'${DEEPFACTORY_EXTENSION}.parallel' on ${where}: ${message}`,
       file: "factory.yaml",
     });
   };

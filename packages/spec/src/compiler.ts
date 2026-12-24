@@ -8,7 +8,7 @@ import {
   parseYamlMapping,
   readFileNoSymlink,
 } from "./parser.ts";
-import { findUnknownExtensionKeys, readParallelStages, SPECFOUNDRY_EXTENSION } from "./parallel-stages.ts";
+import { DEEPFACTORY_EXTENSION, findUnknownExtensionKeys, readParallelStages } from "./parallel-stages.ts";
 import { validateAgainstSchema } from "./schema-validator.ts";
 import type {
   AutomationTrigger,
@@ -895,7 +895,7 @@ export function compileFactory(rootDirInput: string, options: CompileOptions = {
     }
   }
 
-  diagnostics.push(...findUnknownExtensionKeys(factoryData[SPECFOUNDRY_EXTENSION], "the factory"));
+  diagnostics.push(...findUnknownExtensionKeys(factoryData[DEEPFACTORY_EXTENSION], "the factory"));
 
   // 8. Validate & compile Blueprint
   let resolvedBlueprint: ResolvedBlueprint | undefined;
@@ -1755,7 +1755,7 @@ function compileBlueprint(
           stageRaw.stages as Record<string, Record<string, unknown>>,
           [...scopePath, stageName],
           nextAncestors,
-          stageRaw[SPECFOUNDRY_EXTENSION],
+          stageRaw[DEEPFACTORY_EXTENSION],
         );
 
         stageIndex[stageName] = { scopePath, worker: stageWorker, kind: "scope" };
@@ -1781,7 +1781,7 @@ function compileBlueprint(
       } else {
         // Leaf stage
         diagnostics.push(
-          ...findUnknownExtensionKeys(stageRaw[SPECFOUNDRY_EXTENSION], `stage '${stageName}'`),
+          ...findUnknownExtensionKeys(stageRaw[DEEPFACTORY_EXTENSION], `stage '${stageName}'`),
         );
         let promptText = "";
         let promptFile: string | undefined;
@@ -1896,7 +1896,7 @@ function compileBlueprint(
     rawBlueprint.stages as Record<string, Record<string, unknown>>,
     [],
     rootAncestors,
-    rawBlueprint[SPECFOUNDRY_EXTENSION],
+    rawBlueprint[DEEPFACTORY_EXTENSION],
   );
 
   const bExt = extractExtensions(rawBlueprint);

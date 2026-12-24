@@ -163,7 +163,7 @@ export interface BlueprintScopeStage {
   start: BlueprintEdge[];
   stages: Record<string, ResolvedBlueprintStage>;
   /**
-   * Lists of stages that run at the same time, from `x-specfoundry.parallel`. Each list follows the
+   * Lists of stages that run at the same time, from `x-deepfactory.parallel`. Each list follows the
    * order of the stages' `to`, and the server merges their work before it goes on.
    */
   parallel?: string[][];
