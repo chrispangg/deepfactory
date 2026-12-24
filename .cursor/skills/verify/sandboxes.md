@@ -25,6 +25,10 @@ If they fail with "can't reach this server", containers can't talk to each other
 - A runner that asks for more CPUs or memory than the Docker host has gets what the host can give, and the run shows a warning: `packages/adapter-sandbox-docker/test/host-limits.test.ts`, which also checks a real daemon when `SPECFOUNDRY_TEST_DOCKER_IMAGE` is set.
 - A sandbox's warnings show once per run and don't lower its score: `packages/core/test/run-recovery.test.ts`.
 
+## Privileges
+
+- Few privileges, even as root, and a process limit in a real container: `packages/adapter-sandbox-docker/test/privileges.test.ts`.
+
 ## Default image
 
 - `deploy/sandbox/Dockerfile` (`specfoundry-agents:1`) holds the four agent CLIs at pinned versions, and Compose builds it.

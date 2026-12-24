@@ -187,6 +187,22 @@ interface SandboxUser {
 }
 
 const USER_LABEL = "specfoundry.user";
+
+/**
+ * What root in a sandbox still needs to install packages, own files and switch users. Docker's other
+ * defaults are left out, such as sending forged network packets and creating devices.
+ */
+const PRIVILEGE_ARGS = [
+  "--cap-drop",
+  "ALL",
+  ...["CHOWN", "DAC_OVERRIDE", "FOWNER", "KILL", "SETGID", "SETUID"].flatMap((cap) => ["--cap-add", cap]),
+  "--security-opt",
+  "no-new-privileges",
+  // Counts threads too. Big builds and browsers stay well below it, and a runaway loop hits it
+  // before the host runs out.
+  "--pids-limit",
+  "4096",
+];
 /** Where harnesses stage their config. Codex also writes here. */
 const RUNTIME_DIR = "/run/factory";
 
@@ -397,6 +413,7 @@ export class DockerSandboxProvider implements SandboxProvider {
       "--init",
       "-w",
       this.workspaceDir,
+      ...PRIVILEGE_ARGS,
       ...labels,
     ];
 

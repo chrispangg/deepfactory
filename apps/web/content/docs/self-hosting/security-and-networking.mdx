@@ -101,6 +101,12 @@ A worker's secrets go to the agent's process and what it starts. They aren't in 
 
 Agents run without permission prompts, so the sandbox is what contains them. In the [default image](/docs/foundry-config/runners-and-sandboxes#default-sandbox-image), agents run as a non-root user.
 
+A Docker sandbox also has:
+
+- **Few privileges** — Even root in it keeps only what installing packages, owning files and switching users need. Programs can't gain more, so `sudo` doesn't work.
+- **A process limit** — At most 4096 processes and threads, so that a runaway command can't use up the server's.
+- **CPU and memory limits** — From [the runner's size](/docs/foundry-config/runners-and-sandboxes#sandbox-size).
+
 Two agents behave differently in a Docker sandbox:
 
 - Codex's own sandbox is switched off, because it can't start inside a container.

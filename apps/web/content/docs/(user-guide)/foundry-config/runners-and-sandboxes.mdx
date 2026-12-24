@@ -127,6 +127,13 @@ For local sandboxes, `RepoMirrorCache` maintains bare Git mirrors on disk (`sand
 
 Containerized and remote sandboxes fall back automatically to direct `git clone` with ephemeral HTTP `Authorization` headers that are never written into `.git/config`.
 
+## Privileges and Processes
+
+Docker sandboxes start with few privileges and a limit of 4096 processes and threads. Installing packages as root, running databases and listening on any port still work. These don't:
+
+- `sudo` and other programs that raise a user's privileges. Install what agents need in `setupCommands`, which run as root while the image is built, unless your image sets another user.
+- Docker inside the sandbox, `mount`, and tools that send raw network packets, such as `tcpdump`.
+
 ## `EgressProxy` Networking
 
 Every Docker sandbox gets a network of its own that leads only to a proxy, with or without a `networkPolicy`. For each run, `DockerSandboxProvider`:
