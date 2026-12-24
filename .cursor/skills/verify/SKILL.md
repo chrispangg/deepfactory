@@ -18,6 +18,8 @@ Run the full verification loop from the repository root (`bun` `>= 1.4` and `nod
    - zero failing `bun test` cases across all workspaces (`packages/spec`, `packages/protocol`, `packages/adapter-secrets-env`, `packages/adapter-harness-*`, `packages/adapter-sandbox-docker`, `packages/adapter-store-drizzle`, `packages/adapter-azure`, `packages/core`, `apps/cli`)
    - Next.js 16 static export succeeds (`bun run build:web` -> `apps/web/out`, compiling Control Plane routes, Fumadocs MDX, static `/api/search`, `/llms.txt`, and `/llms-full.txt`)
    - `bun run docs:check` passes with zero broken links/anchors and zero orphan MDX files unregistered in `meta.json`
+   - `bun run docs:changed` finds a docs change next to the code change, or a commit that says why none is needed
+   - `bun run imports:check` finds no import that breaks the rules for `apps/web/src/` in `AGENTS.md`
    - `examples/sample-factory` reports `Valid Open Factory Spec v0.2.0`
    - `run:sample:mock` emits `[session]`, `[assistant]`, and `[done:succeeded]`
 
@@ -33,29 +35,23 @@ Run the full verification loop from the repository root (`bun` `>= 1.4` and `nod
    ```
    Completion criterion: exit code `0` with zero project/configuration mistakes reported.
 
-4. **Run the Bulletproof React import check (required when touching `apps/web/src/`):**
-   ```bash
-   bun run imports:check
-   ```
-   Completion criterion: exit code `0` (`shared` -> `features` -> `app`, zero cross-feature imports, zero barrel files).
-
-5. **Run the Documentation Sync Check:**
+4. **Check that the right docs changed:**
    ```bash
    git diff --name-only origin/main...HEAD
    git status --short
    ```
-   Cross-check every modified code surface against the **Code-Surface to Docs-Page Mapping** in root `AGENTS.md`:
+   `docs:changed` only sees whether any page changed. Cross-check every modified code surface against the **Code-Surface to Docs-Page Mapping** in root `AGENTS.md`:
    - Confirm every changed CLI command/flag, REST/SSE/webhook/auth endpoint, `runtime.yaml` key, env var, Open Factory Spec capability, Control Plane view, Docker/deploy manifest, or protocol/adapter/plugin has matching updates in `apps/web/content/docs/` in the same PR.
    - Confirm any new or renamed MDX file is registered in its folder's `meta.json` and `README.md` stays aligned when top-level positioning, commands, or capabilities change.
-   Completion criterion: every mapped docs page is up to date (or the change is strictly internal/non-user-facing with no behavioral or surface change).
+   Completion criterion: every mapped docs page is up to date (or a commit has a `No docs needed: <reason>` line, for a change that users and developers won't notice).
 
-6. **Spot-check CLI inspection output:**
+5. **Spot-check CLI inspection output:**
    ```bash
    bun run inspect:sample
    ```
    Completion criterion: prints resolved workers (`foreman`, `task-worker`, `implementer`), runner hashes, Blueprint stages with `schema_signoff`, and the `Implementation Code Quality` scorer with exit code `0`.
 
-7. **Confirm git hygiene:**
+6. **Confirm git hygiene:**
    ```bash
    git status --short
    ```
@@ -76,7 +72,7 @@ What each feature's tests cover, and what `verify` doesn't check, is in one file
 | [blueprint-stop-retry-limits.md](blueprint-stop-retry-limits.md) | Stopping or retrying a task, a task's token or cost limit |
 | [chat.md](chat.md) | `/chat`, the Changes panel |
 | [child-runs.md](child-runs.md) | Child runs, mailbox, multi-agent MCP, merging a child's changes into its parent |
-| [ci.md](ci.md) | `origin.ci.ts`, the root `verify` script, the web import check |
+| [ci.md](ci.md) | `origin.ci.ts`, the root `verify` script, the web import and docs change checks |
 | [cloud-agent-runs.md](cloud-agent-runs.md) | `/api/v1/runs`, `specfoundry agent`, snapshots, replies, failed runs |
 | [code-forges.md](code-forges.md) | GitHub, GitLab or Azure DevOps pull requests |
 | [factory-studio.md](factory-studio.md) | The factory file editor |

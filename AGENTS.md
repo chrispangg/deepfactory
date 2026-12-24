@@ -16,6 +16,7 @@ SpecFoundry is the **open-source, self-hosted Dokploy / Coolify of Warp.dev** �
   - `bun run docs:check` — Validate all `apps/web/content/docs/**/meta.json` entries (no orphan MDX pages) and internal doc links/anchors (`next-validate-link`).
   - `bun run serve:sample` + `bun run --cwd apps/web dev` — Local backend (`127.0.0.1:4310`) + Next.js dev server (`127.0.0.1:4311`, rewrites `/api/*` and `/webhooks/*` to `SPECFOUNDRY_API_URL`).
   - `bun run imports:check` — Check the import rules for `apps/web/src/` below.
+  - `bun run docs:changed` — Fail when the branch changes code but no docs page (see the docs contract below).
   - `bun run inspect:sample` — Inspect `examples/sample-factory` workers, runner hashes, Blueprint stages, and scorers.
 
 ## `apps/web` Bulletproof React Architecture
@@ -50,6 +51,12 @@ Cloud agents start with Bun, the packages, Playwright's Chromium, Docker with th
 ## Mandatory "Docs-with-Every-Feature-Release" Contract
 
 **Rule:** Every feature release, slice, CLI command or flag, REST/SSE/webhook/auth endpoint, `runtime.yaml` key, environment variable, Open Factory Spec capability, Control Plane view, Docker/deployment change, or protocol/adapter/plugin change **MUST** update the corresponding Fumadocs MDX pages under `apps/web/content/docs/` in the **same PR/release**. No user-facing or developer-facing change is complete until its docs ship with it.
+
+`bun run docs:changed` checks this on every pull request, and names the pages from the table below. It can't tell whether you changed the right page, so check that yourself. If users and developers won't notice the change, give the reason in any commit message on the branch:
+
+```bash
+git commit --allow-empty -m "No docs needed: <reason>"
+```
 
 ### Code-Surface to Docs-Page Mapping
 
@@ -87,6 +94,6 @@ Every PR/release must pass all checks before completion:
 
 1. **Docs structural lint:** run `npx @fumadocs/cli@latest agent` inside `apps/web` and resolve any warnings.
 2. **Docs link & tree check:** run `bun run docs:check` (zero broken links, zero broken anchors, zero orphan MDX files unregistered in `meta.json`).
-3. **Full verification gate:** run `bun run verify` (typecheck + `next typegen` + all tests + static export `apps/web/out` + `docs:check` + sample validation + mock smoke run).
+3. **Full verification gate:** run `bun run verify` (typecheck + `next typegen` + all tests + static export `apps/web/out` + `docs:check` + `docs:changed` + `imports:check` + sample validation + mock smoke run).
 4. **Standalone check (when touching `apps/web/next.config.mjs`, docs routing, or API routes):** run `NEXT_OUTPUT=standalone bun run build:web` and then rebuild the default static export with `bun run build:web`.
 5. **Release alignment:** keep `README.md` (highlights, quickstart, package map), release/slice notes, and the matching feature file in `.cursor/skills/verify/` aligned with shipped behavior.
