@@ -41,14 +41,16 @@ Run `bun run verify` before opening or updating any pull request:
 bun run verify
 ```
 
-`bun run verify` executes six sequential checks:
+`bun run verify` executes eight sequential checks:
 
 1. `bun run typecheck` — Workspace TypeScript check (`tsc --noEmit`) plus `next typegen && tsc --noEmit` inside `apps/web`, including its tests (`tsconfig.test.json`).
 2. `bun test` — Full unit, integration, and protocol conformance test suite across all packages.
 3. `bun run build:web` — Builds the Next.js 16 static export into `apps/web/out` (including Fumadocs MDX compilation, static search index, and `/llms.txt` / `/llms-full.txt`).
 4. `bun run docs:check` — Validates every `meta.json` (no orphan MDX pages, no missing entries) and checks all internal links and anchors via `next-validate-link`.
-5. `bun run validate:sample` — Validates `examples/sample-factory` against Open Factory Spec `v0.2.0`.
-6. `bun run run:sample:mock` — Runs an end-to-end smoke test of a worker execution using the `mock` harness and `local` sandbox.
+5. `bun run docs:changed` — Fails when your branch changes code but no docs page. See [Docs With Every Change](#docs-with-every-change).
+6. `bun run imports:check` — Checks that imports in `apps/web/src/` only go from `app` to `features` to shared code, with no imports between features and no barrel files.
+7. `bun run validate:sample` — Validates `examples/sample-factory` against Open Factory Spec `v0.2.0`.
+8. `bun run run:sample:mock` — Runs an end-to-end smoke test of a worker execution using the `mock` harness and `local` sandbox.
 
 Tests never sign their Git commits, even if your own Git config does: `test/setup.ts` turns signing off for `bun test` and for the servers the browser tests start. A test server that reads request bodies should answer `HEAD` first, because some cloud editors send one to every new port.
 
@@ -69,11 +71,24 @@ bun run build:web
 | `unit` | `bun test` |
 | `build` | `bun run build:web` |
 | `docs` | `bun run docs:check` |
+| `docs-changed` | `bun run docs:changed`, on pull requests only |
 | `imports` | `bun run imports:check` |
 | `sample` | `bun run validate:sample` and `bun run run:sample:mock` |
 | `browser` | `bun run test:web`, on the web app from `build` |
 
 To read a job's log, run `origin pr checks <number> --log <check>`. Tests that need Docker or PostgreSQL are skipped there, so run those yourself when you change that code.
+
+### Docs With Every Change
+
+`bun run docs:changed` compares your branch, including work you haven't committed, with `origin/main`. If code changed but nothing under `apps/web/content/docs/` did, it fails and lists the pages that describe that code. The list comes from the table in `AGENTS.md`. Tests don't count as code.
+
+If users and developers won't notice your change, say why in any commit message on the branch:
+
+```bash
+git commit --allow-empty -m "No docs needed: only renames an internal function"
+```
+
+The check passes when any page changed, so make sure yourself that it's the right one. To compare with another commit, run `bun run docs:changed <commit>`.
 
 ### Browser Smoke Tests
 
@@ -99,12 +114,6 @@ To use a browser you already have, set `PLAYWRIGHT_CHROMIUM_PATH` to its executa
 
 ### Other Checks
 
-After changing anything under `apps/web/src/`, check that imports only go from `app` to `features` to shared code, with no imports between features and no barrel files:
-
-```bash
-bun run imports:check
-```
-
 When adding or editing documentation pages, run the Fumadocs structural linter inside `apps/web`:
 
 ```bash
@@ -115,7 +124,7 @@ cd apps/web && npx @fumadocs/cli@latest agent
 
 - Add or update unit tests (and protocol conformance tests when changing any adapter).
 - Keep `apps/web/src/features/*` strictly isolated (no cross-feature imports, no barrel files).
-- Update the matching Fumadocs MDX pages under `apps/web/content/docs/` in the **same PR** whenever you change CLI commands/flags, REST endpoints, `runtime.yaml` keys, environment variables, Open Factory Spec support, or adapters.
+- Update the matching Fumadocs MDX pages under `apps/web/content/docs/` in the **same PR** whenever you change CLI commands/flags, REST endpoints, `runtime.yaml` keys, environment variables, Open Factory Spec support, or adapters. `bun run docs:changed` reminds you.
 - Register every new MDX file in its folder's `meta.json` and confirm `bun run verify` is green.
 - Sign off every commit with `git commit -s`. `CONTRIBUTING.md` in the repository root explains what that certifies.
 - If you copy code or files from another project, check that its license allows it and add its notice to `THIRD_PARTY_NOTICES.md`.
