@@ -1,0 +1,8 @@
+# Factory versions
+
+- A run keeps the factory it started with, and a save in Factory Studio reaches whatever starts next (`packages/core/src/factory-version.ts`, `findFactoryVersion` in `packages/core/src/cloud-agent-runner.ts`).
+- The factory changes while real servers work, followed by a reply, a retry, a crash, a restart, a child run, an automation, and a reply to a run from an earlier version: `apps/cli/test/factory-version.test.ts`. Set `SPECFOUNDRY_TEST_POSTGRES_URL` for PostgreSQL too.
+- No secret values in a saved version, and `spawnableBy`: `packages/core/test/factory-version.test.ts`.
+- Databases from before runs had a version: `packages/adapter-store-drizzle/test/task-step.test.ts`.
+
+Hook files aren't part of a version. No test covers a schedule saved while the server runs. Going back to an earlier release needs a check by hand: start a run, then reply to it with the older release on the same database.

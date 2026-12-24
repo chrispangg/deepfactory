@@ -88,6 +88,10 @@ test("scores and benchmarks load only on their own pages", async ({ page }) => {
 });
 
 test("a failed scores request can be retried", async ({ page, consoleErrors }) => {
+  // Tasks from other tests reload the scores through this stream, which can clear the error first.
+  await page.route("**/api/events/stream", (route) =>
+    route.fulfill({ contentType: "text/event-stream", body: "retry: 600000\n\n" }),
+  );
   await page.route("**/api/scores", (route) => route.fulfill({ status: 500, json: {} }), {
     times: 1,
   });

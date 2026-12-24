@@ -20,7 +20,7 @@ function bunJob(name: string, steps: string[], options: Partial<JobSpec> = {}): 
   };
 }
 
-origin({
+origin(({ event }) => ({
   on: { pull_request: true, push: { branches: ["main"] } },
   jobs: {
     types: bunJob("Types", ["bun run typecheck"]),
@@ -36,6 +36,16 @@ origin({
       checkout: { git: false },
       steps: ["node apps/web/scripts/check-imports.mjs"],
     },
+    // A push to main has no base to compare with, and the pull request was checked already.
+    ...(event === "pull_request" && {
+      "docs-changed": {
+        name: "Docs change check",
+        timeout: "5m",
+        egress: { allow: [] },
+        // A pull request is tested as a merge, and its first parent is the base branch.
+        steps: ["node apps/web/scripts/check-docs-changed.mjs HEAD^1"],
+      },
+    }),
     sample: bunJob("Sample factory", ["bun run validate:sample", "bun run run:sample:mock"]),
     browser: bunJob(
       "Browser tests",
@@ -51,4 +61,4 @@ origin({
       },
     ),
   },
-});
+}));

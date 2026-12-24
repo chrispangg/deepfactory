@@ -76,7 +76,7 @@ Add a `schedule` trigger inside any `automation.md` using standard 5-field **UTC
 ```yaml
 triggers:
   - provider: schedule
-    event: cron
+    event: cron_fired
     schedule:
       name: nightly-audit
       cron: "0 2 * * *"

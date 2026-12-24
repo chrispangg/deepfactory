@@ -35,13 +35,14 @@ export const LEASE_SEC = 2;
 export const MCP_SECRET = "test-signing-secret";
 
 /**
- * Notes the stage it was started for, adds a line to work.txt, and prints what the test asked it to
- * say. It waits for as long as the test holds that stage, and fails if the test asked for that. It can
- * also report how many tokens it used.
+ * Notes the stage it was started for and its worker's instructions, adds a line to work.txt, and
+ * prints what the test asked it to say. It waits for as long as the test holds that stage, and fails
+ * if the test asked for that. It can also report how many tokens it used.
  */
 const AGENT = `#!/bin/sh
 stage=$(printf '%s\\n' "$1" | sed -n 's/^Blueprint Stage: //p')
 printf '%s\\n' "$1" > "$CONTROL/prompt-$stage"
+cp "$2" "$CONTROL/instructions-$stage"
 echo "$stage" >> "$CONTROL/started"
 visit=$(grep -c "^$stage$" "$CONTROL/started")
 echo "$stage" >> work.txt
@@ -221,7 +222,7 @@ export async function createHost(options: HostOptions) {
       harnesses: {
         custom: [
           sandbox === "local"
-            ? { type: "scripted", binary: agent, argsTemplate: ["{{prompt}}"] }
+            ? { type: "scripted", binary: agent, argsTemplate: ["{{prompt}}", "{{systemPromptFile}}"] }
             : { type: "scripted", binary: "sleep", argsTemplate: ["600"] },
         ],
       },
@@ -264,6 +265,8 @@ export async function createHost(options: HostOptions) {
     forge,
     started: () => readFileSync(join(control, "started"), "utf8").split("\n").filter(Boolean),
     promptFor: (stage: string) => readFileSync(join(control, `prompt-${stage}`), "utf8"),
+    /** What the worker's file told the agent. */
+    instructionsFor: (stage: string) => readFileSync(join(control, `instructions-${stage}`), "utf8"),
     hold: (stage: string) => writeFileSync(join(control, `hold-${stage}`), ""),
     release: (stage: string) => rmSync(join(control, `hold-${stage}`)),
     fail: (stage: string) => writeFileSync(join(control, `fail-${stage}`), ""),
@@ -398,13 +401,25 @@ export async function createHost(options: HostOptions) {
           })) as { task: TaskRecord };
           return task.id;
         },
+        /** Saves a file in Factory Studio. */
+        saveFactoryFile: async (path: string, content: string) => {
+          const res = await fetch(`${url}/api/v1/factory/files`, {
+            method: "PUT",
+            body: JSON.stringify({ path, content }),
+          });
+          if (!res.ok) throw new Error(await res.text());
+        },
         stopTask: (taskId: string) => request(`/api/tasks/${taskId}/cancel`, {}),
         retryTask: (taskId: string, budget?: TaskBudget) =>
           request(`/api/tasks/${taskId}/retry`, budget ? { budget } : {}),
         /** Starts a run outside a Blueprint. `name` takes the place of a stage's name for the agent. */
-        async startRun(name: string, { opensPr = true, parentId }: { opensPr?: boolean; parentId?: string } = {}) {
+        async startRun(
+          name: string,
+          { opensPr = true, parentId, worker }: { opensPr?: boolean; parentId?: string; worker?: string } = {},
+        ) {
           const { run } = (await request(parentId ? `/api/v1/runs/${parentId}/children` : "/api/v1/runs", {
             prompt: `Blueprint Stage: ${name}`,
+            ...(worker ? { worker } : {}),
             ...(parentId || sandbox !== "local"
               ? {}
               : {

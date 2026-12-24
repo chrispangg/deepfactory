@@ -70,6 +70,7 @@ Rather than maintaining two parallel execution tables (`runs` for Blueprints and
 | `title` | `string \| null` | Short human-readable summary (derived from initial prompt or caller-provided). |
 | `triggerSource` | `string` | `web` \| `cli` \| `api` \| `blueprint` \| `automation:<name>` \| `webhook:<name>` \| `parent:<runId>`. |
 | `factoryName` | `string \| null` | Optional factory context when run uses a factory worker/runner definition. |
+| `factorySnapshotId` | `string \| null` | The factory version the run started with, also used for its replies and child runs. Blueprint stages use their task's `snapshotId`. |
 | `workerName` | `string` | Worker profile name (or `"adhoc"` for standalone runs without a worker file). |
 | `stageName` | `string \| null` | Set only for Blueprint stage runs. |
 | `scopePath` | `string[]` | Blueprint scope path (`[]` for standalone runs). |
