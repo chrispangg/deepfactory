@@ -50,6 +50,11 @@ export interface SandboxHandle {
    * `workspaceDir`. Absent when the sandbox has a filesystem of its own.
    */
   rootDir?: string;
+  /**
+   * The request's `serverUrls`, in the same order, as addresses that work inside the sandbox.
+   * Absent when the original ones do.
+   */
+  serverUrls?: string[];
   /** Shown in the run, for example when the sandbox is smaller than its runner asked for. */
   warnings?: SandboxWarning[];
   metadata?: Record<string, unknown>;
@@ -71,6 +76,11 @@ export interface SandboxAllocateRequest {
   target: ResolvedRuntimeTarget;
   env: Record<string, string>;
   networkPolicy?: NetworkPolicy | null;
+  /**
+   * What the sandbox may call on the server, whatever its `networkPolicy` says. It may call nothing
+   * else there. A URL that ends in "/" opens everything below it, any other only its own path.
+   */
+  serverUrls?: string[];
 }
 
 export interface SandboxExecRequest {
