@@ -6,6 +6,7 @@ import type {
   SecretScope,
 } from "@specfoundry/protocol";
 import type { ForgeFetchLike } from "./code-forge.ts";
+import { createForgeFetch } from "./git-auth.ts";
 
 export interface GitLabForgeOptions {
   secretProvider: SecretProvider;
@@ -55,17 +56,17 @@ function formatGitLabTitle(title: string, draft: boolean): string {
 export class GitLabCodeForgeAdapter implements CodeForgeAdapter {
   readonly forge = "gitlab" as const;
   private readonly secretProvider: SecretProvider;
-  private readonly baseUrl: string;
+  readonly webBaseUrl: string;
   private readonly tokenSecretNames: string[];
   private readonly fetchImpl: ForgeFetchLike;
 
   constructor(options: GitLabForgeOptions) {
     this.secretProvider = options.secretProvider;
-    this.baseUrl = (options.baseUrl ?? "https://gitlab.com").replace(/\/+$/, "");
+    this.webBaseUrl = (options.baseUrl ?? "https://gitlab.com").replace(/\/+$/, "");
     const primary = options.tokenSecretName ?? "GITLAB_TOKEN";
     const extras = options.tokenSecretNames ?? [];
     this.tokenSecretNames = [primary, ...extras.filter((name) => name !== primary)];
-    this.fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init));
+    this.fetchImpl = createForgeFetch(options.fetchImpl);
   }
 
   getCloneUrl(owner: string, repo: string): string {
@@ -75,7 +76,7 @@ export class GitLabCodeForgeAdapter implements CodeForgeAdapter {
       .filter(Boolean)
       .map(encodeURIComponent)
       .join("/");
-    return `${this.baseUrl}/${encodedOwner}/${encodeURIComponent(repo)}.git`;
+    return `${this.webBaseUrl}/${encodedOwner}/${encodeURIComponent(repo)}.git`;
   }
 
   private async resolveToken(scope: SecretScope): Promise<string | null> {
@@ -116,7 +117,7 @@ export class GitLabCodeForgeAdapter implements CodeForgeAdapter {
     };
 
     const projectId = encodeURIComponent(`${input.owner}/${input.repo}`);
-    const apiBase = `${this.baseUrl}/api/v4/projects/${projectId}/merge_requests`;
+    const apiBase = `${this.webBaseUrl}/api/v4/projects/${projectId}/merge_requests`;
     const isDraft = Boolean(input.draft);
     const title = formatGitLabTitle(input.title, isDraft);
 
@@ -225,7 +226,7 @@ function mapAzureDevOpsPrState(
 export class AzureDevOpsCodeForgeAdapter implements CodeForgeAdapter {
   readonly forge = "azure-devops" as const;
   private readonly secretProvider: SecretProvider;
-  private readonly baseUrl: string;
+  readonly webBaseUrl: string;
   private readonly defaultProject?: string;
   private readonly tokenSecretNames: string[];
   private readonly apiVersion: string;
@@ -233,13 +234,13 @@ export class AzureDevOpsCodeForgeAdapter implements CodeForgeAdapter {
 
   constructor(options: AzureDevOpsForgeOptions) {
     this.secretProvider = options.secretProvider;
-    this.baseUrl = (options.baseUrl ?? "https://dev.azure.com").replace(/\/+$/, "");
+    this.webBaseUrl = (options.baseUrl ?? "https://dev.azure.com").replace(/\/+$/, "");
     this.defaultProject = options.project?.trim() || undefined;
     const primary = options.tokenSecretName ?? "AZURE_DEVOPS_PAT";
     const extras = options.tokenSecretNames ?? [];
     this.tokenSecretNames = [primary, ...extras.filter((name) => name !== primary)];
     this.apiVersion = options.apiVersion ?? "7.1";
-    this.fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init));
+    this.fetchImpl = createForgeFetch(options.fetchImpl);
   }
 
   private parseOwner(owner: string): { org: string; project: string } {
@@ -260,7 +261,7 @@ export class AzureDevOpsCodeForgeAdapter implements CodeForgeAdapter {
 
   getCloneUrl(owner: string, repo: string): string {
     const { org, project } = this.parseOwner(owner);
-    return `${this.baseUrl}/${encodeURIComponent(org)}/${encodeURIComponent(project)}/_git/${encodeURIComponent(repo)}`;
+    return `${this.webBaseUrl}/${encodeURIComponent(org)}/${encodeURIComponent(project)}/_git/${encodeURIComponent(repo)}`;
   }
 
   private async resolveToken(scope: SecretScope): Promise<string | null> {
@@ -309,11 +310,11 @@ export class AzureDevOpsCodeForgeAdapter implements CodeForgeAdapter {
     const sourceRefName = toGitRefName(input.headBranch);
     const targetRefName = toGitRefName(input.baseBranch);
     const isDraft = Boolean(input.draft);
-    const apiBase = `${this.baseUrl}/${encOrg}/${encProject}/_apis/git/repositories/${encRepo}/pullrequests`;
+    const apiBase = `${this.webBaseUrl}/${encOrg}/${encProject}/_apis/git/repositories/${encRepo}/pullrequests`;
     const resolveWebUrl = (pr: AzureDevOpsPrDto): string => {
       if (pr._links?.web?.href) return pr._links.web.href;
       if (pr.url && !pr.url.includes("/_apis/")) return pr.url;
-      return `${this.baseUrl}/${encOrg}/${encProject}/_git/${encRepo}/pullrequest/${pr.pullRequestId}`;
+      return `${this.webBaseUrl}/${encOrg}/${encProject}/_git/${encRepo}/pullrequest/${pr.pullRequestId}`;
     };
 
     // Check for an active PR matching this sourceRefName

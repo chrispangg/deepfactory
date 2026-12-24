@@ -100,6 +100,7 @@ export {
   type PgNotifyTransport,
   type RunCancelHandler,
 } from "./pg-event-bus.ts";
+export { createForgeFetch } from "./git-auth.ts";
 export {
   captureWorkspaceSnapshot,
   execInSandbox,

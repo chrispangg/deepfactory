@@ -20,11 +20,12 @@ import type {
 
 export class BitbucketCodeForgeAdapter implements CodeForgeAdapter {
   readonly forge = "bitbucket" as const;
+  readonly webBaseUrl = "https://bitbucket.org";
 
   constructor(private readonly secretProvider: SecretProvider) {}
 
   getCloneUrl(owner: string, repo: string): string {
-    return `https://bitbucket.org/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}.git`;
+    return `${this.webBaseUrl}/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}.git`;
   }
 
   async resolveGitAuthHeaders(scope: SecretScope): Promise<Record<string, string>> {
@@ -58,7 +59,9 @@ export class BitbucketCodeForgeAdapter implements CodeForgeAdapter {
 
 ### Key `CodeForgeAdapter` Rules
 
-- **Never persist credentials into `.git/config`** — Return HTTP headers from `resolveGitAuthHeaders`; `workspace-snapshot.ts` injects them ephemerally via `git -c http.extraHeader=...`.
+- **Say where the token belongs** — SpecFoundry calls `resolveGitAuthHeaders` only for clone URLs with the same scheme, host and port as `webBaseUrl`, and sends the headers nowhere else. Without `webBaseUrl`, they're never sent.
+- **Never persist credentials into `.git/config`** — Return HTTP headers from `resolveGitAuthHeaders`, and SpecFoundry passes them to each git command.
+- **Keep API calls on one host** — `fetch` passes headers such as `PRIVATE-TOKEN` on when it follows a redirect. The first-party adapters use `createForgeFetch` (`packages/core/src/git-auth.ts`), which stops at another host.
 - **Make `createOrUpdatePullRequest` idempotent** — Follow-up turns on a run with `autoCreatePr: true` call `createOrUpdatePullRequest` again on the same `headBranch`; update the existing open PR instead of failing with a duplicate PR error.
 - **Wire in `apps/cli/src/runtime.ts`** — Register the adapter in the `codeForges` map passed into `CloudAgentRunEngine`, `BlueprintOrchestrator`, and `startControlPlaneServer`.
 
