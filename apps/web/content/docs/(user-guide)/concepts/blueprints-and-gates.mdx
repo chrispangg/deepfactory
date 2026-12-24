@@ -47,6 +47,8 @@ The merge needs git 2.38 or newer in the sandbox image, unless the changes fit e
 
 **If one fails.** The others carry on until they have finished, and their work is kept. Then the task fails, or waits if an approval is still open. [A retry](#retrying-a-task) only repeats the stage that failed.
 
+**Going back to an earlier version.** Earlier versions run the listed stages one after another. If a task is in the middle of such a list, let it get past the merge or stop it first, because an earlier version could lose the work of some of its stages.
+
 ## Server Restarts
 
 A task carries on after its server stops, whether it crashed or you redeployed it. After a normal stop, the next server picks the task up within seconds. After a crash, it waits until the task's lease runs out (`worker.leaseTtlSec`, 60 seconds by default).
