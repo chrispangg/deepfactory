@@ -20,6 +20,10 @@ spawnableBy:
 
 When `spawnChildRun` targets a factory worker whose `spawnableBy` list is non-empty, SpecFoundry verifies that the caller's `workerName` is listed and rejects unauthorized spawns with `403 Forbidden`.
 
+A child started without a worker gets its parent's worker, with the same secrets and `networkPolicy`. A name that isn't in the factory is refused, and nothing starts.
+
+A child follows its own worker's `networkPolicy`, which can allow more than its parent's. Use `spawnableBy` to decide who may start such a worker. Factories with a Blueprint can't set `spawnableBy`, so there any worker can start any other.
+
 ## How Files Move Between Runs
 
 Each child run has its own sandbox and workspace. Files move between runs only when a child starts and when its parent applies its changes.

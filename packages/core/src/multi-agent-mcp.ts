@@ -108,7 +108,7 @@ export const MULTI_AGENT_MCP_TOOLS: MultiAgentMcpToolDef[] = [
         },
         worker: {
           type: "string",
-          description: "Optional factory worker profile name to assign to the child run.",
+          description: "Name of a worker in the factory. Defaults to your own worker.",
         },
         harness: {
           type: "string",
