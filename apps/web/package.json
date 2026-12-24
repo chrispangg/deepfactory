@@ -9,6 +9,7 @@
     "start": "next start -H 127.0.0.1 -p 4311",
     "typecheck": "next typegen && tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.test.json",
     "docs:check": "node scripts/check-docs.mjs",
+    "imports:check": "node scripts/check-imports.mjs",
     "test:e2e": "playwright test"
   },
   "dependencies": {
