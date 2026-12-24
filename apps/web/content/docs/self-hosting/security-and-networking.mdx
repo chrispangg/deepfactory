@@ -121,6 +121,38 @@ Keep `useInternalNetwork: true` (default). With `false`, sandboxes share Docker'
 
 A worker's secrets go to the agent's process and what it starts, and to the repository's commit hooks when SpecFoundry commits what the agent left. They aren't in the environment of the sandbox itself.
 
+### If Containers Can't Reach Each Other
+
+Some hosts have a firewall that blocks traffic between containers. What you see depends on how you run SpecFoundry:
+
+- **With Docker Compose:** the Control Plane can't reach PostgreSQL. Its container turns `unhealthy`, and its log stays empty.
+- **With the Control Plane directly on the host:** it starts, but sandboxes have no network. A clone fails after about two minutes with `Failed to connect to github.com:443 over proxy specfoundry-proxy`.
+
+To confirm it, let one container call another on the host:
+
+```bash
+docker network create firewall-check
+docker run -d --name firewall-check --network firewall-check specfoundry-agents:1 \
+  node -e 'require("http").createServer((_, res) => res.end("ok\n")).listen(8080)'
+docker run --rm --network firewall-check specfoundry-agents:1 \
+  curl -sS -m 5 --retry 3 --retry-connrefused http://firewall-check:8080
+docker rm -f firewall-check
+docker network rm firewall-check
+```
+
+`ok` means containers reach each other, so the cause is something else. `Connection timed out` means the host blocks them.
+
+A common cause is a rule left in the older `iptables-legacy`, while Docker writes its own rules to the newer `iptables`. `sudo iptables-legacy -S FORWARD` then shows `-P FORWARD DROP`. To fix it, stop the firewall from filtering traffic within a Docker network, now and after a restart:
+
+```bash
+echo br_netfilter | sudo tee /etc/modules-load.d/specfoundry.conf
+echo 'net.bridge.bridge-nf-call-iptables = 0' | sudo tee /etc/sysctl.d/99-specfoundry.conf
+sudo modprobe br_netfilter
+sudo sysctl -p /etc/sysctl.d/99-specfoundry.conf
+```
+
+Sandboxes stay closed off, because each one is alone on its network with its forwarder. Kubernetes needs this setting on, so if it runs on the same host, change the firewall rule instead.
+
 ## What Limits an Agent
 
 Agents run without permission prompts, so the sandbox is what contains them. In the [default image](/docs/foundry-config/runners-and-sandboxes#default-sandbox-image), agents run as a non-root user.
