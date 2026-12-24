@@ -33,7 +33,7 @@ shared (src/components/, src/lib/, src/types/)  -->  features (src/features/<fea
 
 ## Skills
 
-- **Verify changes / complete a slice / before commit or push:** read `.cursor/skills/verify/SKILL.md`.
+- **Verify changes / complete a slice / before commit or push:** read `.cursor/skills/verify/SKILL.md`, then the feature files next to it that match your change.
 - **Author or edit Fumadocs pages, navigation, search, or docs config:** read `.cursor/skills/fumadocs/SKILL.md` and run `npx @fumadocs/cli@latest agent` inside `apps/web` instead of relying on memory.
 
 ## Mandatory "Docs-with-Every-Feature-Release" Contract
@@ -78,4 +78,4 @@ Every PR/release must pass all checks before completion:
 2. **Docs link & tree check:** run `bun run docs:check` (zero broken links, zero broken anchors, zero orphan MDX files unregistered in `meta.json`).
 3. **Full verification gate:** run `bun run verify` (typecheck + `next typegen` + all tests + static export `apps/web/out` + `docs:check` + sample validation + mock smoke run).
 4. **Standalone check (when touching `apps/web/next.config.mjs`, docs routing, or API routes):** run `NEXT_OUTPUT=standalone bun run build:web` and then rebuild the default static export with `bun run build:web`.
-5. **Release alignment:** keep `README.md` (highlights, quickstart, package map), release/slice notes, and the Slice Verification Registry in `.cursor/skills/verify/SKILL.md` aligned with shipped behavior.
+5. **Release alignment:** keep `README.md` (highlights, quickstart, package map), release/slice notes, and the matching feature file in `.cursor/skills/verify/` aligned with shipped behavior.

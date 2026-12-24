@@ -1,0 +1,5 @@
+# Control Plane server, web build and docs site
+
+- Control Plane HTTP + SSE API, the `Sec-Fetch-Site` guard and Next.js static export routing: `packages/core/test/server.test.ts`. `specfoundry serve` starts it.
+- `apps/web` is a Next.js 16 App Router app (`apps/web/out` static export + `NEXT_OUTPUT=standalone` toggle, Bulletproof React structure, Tailwind CSS 4 + shadcn/ui + `@xyflow/react`), checked by `next typegen` + `tsc --noEmit` + a production build.
+- Fumadocs at `/docs` (`(user-guide)`, `self-hosting`, `developers` Layout Tabs, static `/api/search`, `/llms.txt`, `/llms-full.txt`), checked by `bun run docs:check` (`apps/web/scripts/check-docs.mjs`). To write docs, read `.cursor/skills/fumadocs/SKILL.md`; which pages a change must update is in the root `AGENTS.md`.
