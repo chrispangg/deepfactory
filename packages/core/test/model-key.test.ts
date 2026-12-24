@@ -7,7 +7,7 @@ import { CodexHarnessAdapter } from "@specfoundry/adapter-harness-codex";
 import { DockerSandboxProvider, LocalSandboxProvider } from "@specfoundry/adapter-sandbox-docker";
 import { EnvSecretProvider } from "@specfoundry/adapter-secrets-env";
 import { LocalFsArtifactStore, SqliteStateStore } from "@specfoundry/adapter-store-drizzle";
-import type { HarnessAdapter, ModelRoute, SandboxProvider } from "@specfoundry/protocol";
+import type { FactorySource, HarnessAdapter, ModelRoute, SandboxProvider } from "@specfoundry/protocol";
 import type { CompiledFactory, ResolvedRunner, ResolvedWorker } from "@specfoundry/spec";
 import {
   CloudAgentRunEngine,
@@ -348,7 +348,9 @@ describe.skipIf(!DOCKER_IMAGE)("in a real Docker sandbox", () => {
     cleanups.push(() => provider.stop());
     const { createEngine, read } = createSetup(create(provider.url));
     const engine = createEngine();
-    const { run } = await engine.enqueueRun({ prompt: "Say hello.", worker: "coder" }, { deferWake: true });
+    // A repo's own factory has the strictest rules, so an agent that works there works everywhere.
+    const factorySource: FactorySource = { codeForge: "github", owner: "acme", name: "shop", branch: "main", commit: "abc" };
+    const { run } = await engine.enqueueRun({ prompt: "Say hello.", worker: "coder", factorySource }, { deferWake: true });
 
     const first = await engine.executeRun(run.id);
     const { said, errors } = await read(run.id);
