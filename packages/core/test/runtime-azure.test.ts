@@ -101,7 +101,6 @@ describe("Slice 6: Runtime profiles & Azure ACA end-to-end portability", () => {
     };
     expect(rootCompose.services.postgres).toBeDefined();
     expect(rootCompose.services["control-plane"]).toBeDefined();
-    expect(rootCompose.services.dind?.profiles).toEqual(["dind"]);
     expect(rootCompose.services.postgres?.healthcheck).toBeDefined();
     expect(rootCompose.services["control-plane"]?.healthcheck).toBeDefined();
     expect(rootCompose.volumes.specfoundry_pgdata).toBeDefined();
@@ -121,6 +120,26 @@ describe("Slice 6: Runtime profiles & Azure ACA end-to-end portability", () => {
     expect(hybridCompose.services["control-plane"]?.environment?.SPECFOUNDRY_RUNTIME).toBe(
       "/app/examples/runtime.dokploy-azure-aca.yaml",
     );
+  });
+
+  test("a Docker of its own listens only on a socket shared with the server, which doesn't get the host's", () => {
+    type Service = { command?: string[]; environment?: Record<string, string>; volumes?: string[]; ports?: unknown };
+    const { services } = parseYaml(readFileSync(resolve(EXAMPLES_DIR, "../docker-compose.dind.yml"), "utf8"), {
+      customTags: ["map", "seq"].map((collection) => ({
+        tag: "!override",
+        collection: collection as "map" | "seq",
+        resolve: (value: unknown) => value as never,
+      })),
+    }) as { services: Record<string, Service> };
+    const socket = "unix:///run/dind/docker.sock";
+    // Without "dockerd" in front, the image adds an unprotected network port of its own.
+    expect(services.dind!.command).toEqual(["dockerd", `--host=${socket}`]);
+    expect(services.dind!.ports).toBeUndefined();
+    expect(services["control-plane"]!.environment).toMatchObject({
+      DOCKER_HOST: socket,
+      SPECFOUNDRY_DOCKER_INTERNAL_NETWORK: "true",
+    });
+    expect(services["control-plane"]!.volumes!.filter((volume) => volume.includes("docker.sock"))).toEqual([]);
   });
 
   test("every Compose file passes keys and the GitHub token on, but only when they're set", () => {

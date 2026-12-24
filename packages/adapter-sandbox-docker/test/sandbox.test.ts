@@ -414,7 +414,26 @@ describe("DockerSandboxProvider", () => {
     expect(calls.at(-1)).toEqual(["docker", "network", "rm", network]);
   });
 
-  test("supports DinD/remote Docker daemon mode with useInternalNetwork: false", async () => {
+  test("a Docker of its own gets the server's address, because it can't look up the server's name", async () => {
+    const calls: string[][] = [];
+    const executor: ProcessExecutor = {
+      async run(cmd): Promise<CommandResult> {
+        calls.push(cmd);
+        return { exitCode: 0, stdout: cmd[1] === "run" ? "cid\n" : "", stderr: "" };
+      },
+      async *stream(): AsyncIterable<ExecStreamChunk> {
+        yield { stream: "exit", code: 0 };
+      },
+    };
+    const provider = new DockerSandboxProvider({ executor, containerProxyHost: "localhost" });
+    const target = await provider.resolveRunner({ ...SAMPLE_RUNNER, setupCommands: [] });
+    await provider.release(await provider.allocate({ runId: "run-1", target, env: {} }));
+
+    const forwarder = calls.find((c) => c[1] === "run")!;
+    expect(forwarder.find((arg) => arg.startsWith("TARGET_HOST="))).toMatch(/^TARGET_HOST=(127\.0\.0\.1|::1)$/);
+  });
+
+  test("supports a remote Docker daemon with useInternalNetwork: false", async () => {
     const calls: string[][] = [];
     const fakeExecutor: ProcessExecutor = {
       async run(cmd): Promise<CommandResult> {

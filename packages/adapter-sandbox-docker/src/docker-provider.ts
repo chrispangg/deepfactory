@@ -210,7 +210,7 @@ export const MISSING_DEFAULT_IMAGE = [
   `The default sandbox image '${DEFAULT_SANDBOX_IMAGE}' is not on this Docker host.`,
   "Build it from your SpecFoundry checkout, then start the run again.",
   "Docker Compose: `docker compose build sandbox-image`.",
-  "Compose with the dind profile: `docker compose --profile dind run --rm sandbox-image-dind`.",
+  "With docker-compose.dind.yml: `docker compose -f docker-compose.yml -f docker-compose.dind.yml run --rm sandbox-image-dind`.",
   `Without Compose: \`docker build -t ${DEFAULT_SANDBOX_IMAGE} deploy/sandbox\`.`,
 ].join(" ");
 

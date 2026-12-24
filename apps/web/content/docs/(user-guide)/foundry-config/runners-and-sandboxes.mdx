@@ -86,7 +86,7 @@ Select the sandbox provider in `runtime.yaml` (`sandbox.provider`), via `SPECFOU
 
 | Provider | Isolation | `networkPolicy` Enforcement | Best For |
 | --- | --- | --- | --- |
-| `docker` | Sibling or DinD Docker container per run | Strict (a network of its own + `EgressProxy`) | Self-hosted VPS, Docker Compose, Dokploy, Coolify, local dev |
+| `docker` | Docker container per run | Strict (a network of its own + `EgressProxy`) | Self-hosted VPS, Docker Compose, Dokploy, Coolify, local dev |
 | `local` | Temp directory on host OS | None (trusts host) | Fast smoke tests, CI unit tests, `mock` harness |
 | `azure-aca-sessions` | Hyper-V microVM session pool | Enforced by ACA environment | Hybrid Dokploy + Azure or full Azure ACA deployments |
 
@@ -156,4 +156,4 @@ Scripts that use Node.js's own `fetch` ignore the proxy settings until you set `
 
 A runner's `setupCommands` run while its image is built, on Docker's normal network, so none of this applies to them.
 
-See [Security & Networking](/docs/self-hosting/security-and-networking) for Docker socket vs DinD and proxy topology details.
+See [Security & Networking](/docs/self-hosting/security-and-networking) for the Docker socket, Docker-in-Docker and proxy details.

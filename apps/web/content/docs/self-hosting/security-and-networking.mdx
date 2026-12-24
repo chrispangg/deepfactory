@@ -116,12 +116,12 @@ In the `local` sandbox there is no container. Codex keeps its own sandbox there,
 
 Agents can read the [provider keys](/docs/foundry-config/workers-and-harnesses#provider-keys) they use. Give them keys with a spending limit, and use a `networkPolicy` to limit where they could send them.
 
-## Docker Socket vs DinD vs Azure ACA
+## Docker Socket, Docker-in-Docker or Azure ACA
 
 | Isolation Model | Threat Profile | Recommendation |
 | --- | --- | --- |
 | **Host `/var/run/docker.sock`** | Control Plane has root-equivalent Docker access on the host; sandboxes are sibling containers without the socket, each on a network of its own | Best for trusted single-tenant VPS deployments (default `docker-compose.yml`) |
-| **Isolated DinD (`--profile dind`)** | Keeps host Docker socket out of Control Plane; isolates sandbox daemon inside `dind` container | Good middle ground when sharing a host VPS with other workloads |
+| **[Docker-in-Docker](/docs/self-hosting/docker-compose#docker-in-docker)** | Control Plane has no host socket, but the second Docker is a privileged container, so a break-out into it still reaches the host | Keeps agents' containers and images apart from the host's. Not a stronger wall than the default |
 | **Azure ACA Dynamic Sessions** | Zero Docker socket anywhere; each agent runs in a dedicated Hyper-V microVM | Strongest multi-tenant / enterprise sandbox isolation (`deploy/dokploy/docker-compose.azure-aca.yml`) |
 
 ## Reverse Proxy & TLS Checklist

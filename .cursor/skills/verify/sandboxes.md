@@ -15,6 +15,7 @@ If they fail with "can't reach this server", containers can't talk to each other
     -e SPECFOUNDRY_TEST_DOCKER_IMAGE=specfoundry-agents:1 --entrypoint bun \
     specfoundry-control-plane test packages/adapter-sandbox-docker/test/isolation.test.ts
   ```
+- Docker-in-Docker (`docker-compose.dind.yml`): `packages/core/test/runtime-azure.test.ts` checks that the second Docker has no network port and the server no host socket. After changing it, start the stack and run an agent that tries the second Docker, PostgreSQL and the server. All must be closed, with the internet open.
 - Which addresses count as private: `packages/adapter-sandbox-docker/test/private-addresses.test.ts`.
 - A worker's secrets reach the agent, but not the sandbox's own environment: `packages/core/test/staged-config.test.ts`.
 - Link escapes: `packages/adapter-sandbox-docker/test/links.test.ts`.
