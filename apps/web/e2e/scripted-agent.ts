@@ -1,7 +1,8 @@
 /**
  * A stand-in agent for browser tests. Unlike the mock agent it can stay busy, fail or use tokens:
  * "keep working" in the prompt makes it run a command until it is stopped or interrupted, "fail"
- * makes it fail, and "use 600 tokens" makes it report those.
+ * makes it fail, "use 600 tokens" makes it report those, and "print a long log" makes it run a command
+ * with 3,000 lines of colours, screen commands and HTML.
  *
  * With "at Ship", as in "fail at Ship", only the stage whose prompt starts with "Ship" does so, and
  * only until someone tries it again.
@@ -26,6 +27,13 @@ emit({ kind: "tool_result", callId: "read", output: "120 lines" });
 
 if (tokens) {
   emit({ kind: "usage", usage: { inputTokens: Number(tokens), outputTokens: 0 } });
+}
+
+if (isAskedTo("print a long log")) {
+  const log = Array.from({ length: 3_000 }, (_, i) => `\x1b[32mpass\x1b[0m cart ${i + 1}`);
+  log.push("\x1b]0;New title\x07\x1b[2J<img src=x onerror=alert(1)>", "10%\r100% done");
+  emit({ kind: "tool_use", callId: "log", name: "Bash", input: { command: "bun test --all" } });
+  emit({ kind: "tool_result", callId: "log", output: log.join("\n") });
 }
 
 if (isAskedTo("keep working")) {

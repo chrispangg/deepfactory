@@ -53,6 +53,7 @@ export function HomePageClient() {
       setBanner(SAMPLE_MODE_WRITE_NOTICE);
       return;
     }
+    setError(null);
     void answerGate(gate, { answer: "approved" });
   };
 

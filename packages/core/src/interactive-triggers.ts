@@ -238,6 +238,47 @@ export function parseAgentMentionCommand(
   };
 }
 
+/** What GitHub can say about someone who comments (`author_association`). */
+const GITHUB_ROLES = [
+  "OWNER",
+  "MEMBER",
+  "COLLABORATOR",
+  "CONTRIBUTOR",
+  "FIRST_TIME_CONTRIBUTOR",
+  "FIRST_TIMER",
+  "MANNEQUIN",
+  "NONE",
+];
+const DEFAULT_COMMENT_ROLES = "OWNER,MEMBER,COLLABORATOR";
+
+/** Reads `SPECFOUNDRY_GITHUB_COMMENT_ROLES`: whose GitHub comments may start agents. */
+export function parseGitHubCommentRoles(setting: string | undefined): string[] {
+  const roles = (setting?.trim() || DEFAULT_COMMENT_ROLES)
+    .split(",")
+    .map((role) => role.trim().toUpperCase())
+    .filter(Boolean);
+  for (const role of roles) {
+    if (!GITHUB_ROLES.includes(role)) {
+      throw new Error(
+        `SPECFOUNDRY_GITHUB_COMMENT_ROLES has '${role}', which isn't one of ${GITHUB_ROLES.join(", ")}.`,
+      );
+    }
+  }
+  return roles;
+}
+
+/** Why a comment or review mustn't start anything, or undefined if it may or the event is neither. */
+export function explainIgnoredComment(
+  payload: Record<string, unknown>,
+  allowedRoles: string[],
+): string | undefined {
+  const written = (payload.comment ?? payload.review) as { author_association?: unknown } | undefined;
+  if (!written) return undefined;
+  const role = String(written.author_association);
+  if (allowedRoles.includes(role)) return undefined;
+  return `GitHub says the author's role is ${role}. Comments start agents only from: ${allowedRoles.join(", ")}.`;
+}
+
 export interface HandleGitHubPrCommentOptions {
   command: ParsedAgentMentionCommand;
   stateStore: StateStore;

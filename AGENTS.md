@@ -16,6 +16,7 @@ SpecFoundry is the **open-source, self-hosted Dokploy / Coolify of Warp.dev** �
   - `bun run docs:check` — Validate all `apps/web/content/docs/**/meta.json` entries (no orphan MDX pages) and internal doc links/anchors (`next-validate-link`).
   - `bun run serve:sample` + `bun run --cwd apps/web dev` — Local backend (`127.0.0.1:4310`) + Next.js dev server (`127.0.0.1:4311`, rewrites `/api/*` and `/webhooks/*` to `SPECFOUNDRY_API_URL`).
   - `bun run imports:check` — Check the import rules for `apps/web/src/` below.
+  - `bun run docs:changed` — Fail when the branch changes code but no docs page (see the docs contract below).
   - `bun run inspect:sample` — Inspect `examples/sample-factory` workers, runner hashes, Blueprint stages, and scorers.
 
 ## `apps/web` Bulletproof React Architecture
@@ -32,6 +33,16 @@ shared (src/components/, src/lib/, src/types/)  -->  features (src/features/<fea
 - **Direct imports only:** Keep zero barrel files (`index.ts` / `index.tsx`) inside `apps/web/src/`.
 - **Static-export routing:** Use query parameters (e.g., `/chat?id=...`) rather than unenumerable dynamic route segments for Control Plane deep links.
 
+## Cursor Cloud specific instructions
+
+Cloud agents start with Bun, the packages, Playwright's Chromium, Docker with the sandbox image, and PostgreSQL 16 installed (`.cursor/cloud-agent/install.sh`) and running (`.cursor/cloud-agent/services.sh`, installed as `specfoundry-services`).
+
+- **Turn on the PostgreSQL and Docker tests** in each shell before `bun run verify` or `bun test`: `source ~/.specfoundry-services.env`. Without it they are skipped.
+- **Just after boot, wait for that file** before you start anything by hand. It usually appears within 10 seconds, or about 40 if Docker fails: `timeout 45 bash -c 'until [ -f ~/.specfoundry-services.env ]; do sleep 1; done'`.
+- **If it is still missing or sets only one variable,** run `specfoundry-services`. It starts what is down and says what failed. If Docker still doesn't start, say in your report that its tests were skipped.
+- **Before the browser tests** (`bun run test:web`), run `bun run build:web`, which takes about 14 seconds. A new machine has no built web app.
+- **After changing `bun.lock` or `deploy/sandbox`,** or checking out a branch that does, run `bash .cursor/cloud-agent/install.sh && specfoundry-services`.
+
 ## Skills
 
 - **Verify changes / complete a slice / before commit or push:** read `.cursor/skills/verify/SKILL.md`, then the feature files next to it that match your change.
@@ -40,6 +51,12 @@ shared (src/components/, src/lib/, src/types/)  -->  features (src/features/<fea
 ## Mandatory "Docs-with-Every-Feature-Release" Contract
 
 **Rule:** Every feature release, slice, CLI command or flag, REST/SSE/webhook/auth endpoint, `runtime.yaml` key, environment variable, Open Factory Spec capability, Control Plane view, Docker/deployment change, or protocol/adapter/plugin change **MUST** update the corresponding Fumadocs MDX pages under `apps/web/content/docs/` in the **same PR/release**. No user-facing or developer-facing change is complete until its docs ship with it.
+
+`bun run docs:changed` checks this on every pull request, and names the pages from the table below. It can't tell whether you changed the right page, so check that yourself. If users and developers won't notice the change, give the reason in any commit message on the branch:
+
+```bash
+git commit --allow-empty -m "No docs needed: <reason>"
+```
 
 ### Code-Surface to Docs-Page Mapping
 
@@ -51,6 +68,7 @@ Paths in the right column are under `apps/web/content/docs/`:
 | `packages/core/src/server.ts`, `packages/core/src/platform-api.ts`, `packages/core/src/auth-guardrails.ts` (REST, SSE, auth/RBAC, redaction, budgets) | `(user-guide)/reference/rest-api.mdx`, `self-hosting/security-and-networking.mdx` |
 | `packages/core/src/runtime-config.ts`, `apps/cli/src/runtime.ts`, `examples/runtime.*.yaml`, `.env.example` | `self-hosting/runtime-yaml.mdx`, `(user-guide)/reference/environment-variables.mdx` |
 | `packages/spec/` (Open Factory Spec `v0.2.0` schemas, parser, compiler, inheritance) | `(user-guide)/concepts/open-factory-spec.mdx`, `(user-guide)/foundry-config/factory-yaml.mdx`, `(user-guide)/foundry-config/validation-and-inspection.mdx` |
+| `packages/core/src/repo-factory-*.ts`, `apps/cli/src/check-repo.ts` (a repo's own factory and its limits) | `self-hosting/security-and-networking.mdx`, `(user-guide)/foundry-config/validation-and-inspection.mdx`, `(user-guide)/reference/cli.mdx` |
 | `packages/core/src/cloud-agent-runner.ts`, `packages/core/src/workspace-snapshot.ts`, `packages/core/src/code-forge.ts`, `packages/core/src/code-forges-enterprise.ts` | `(user-guide)/concepts/cloud-agent-runs.mdx`, `(user-guide)/cloud-runs/launching-runs.mdx`, `(user-guide)/cloud-runs/live-streaming-and-diffs.mdx`, `(user-guide)/cloud-runs/followups-and-cancellation.mdx`, `(user-guide)/cloud-runs/pull-request-delivery.mdx` |
 | `packages/core/src/multi-agent-mcp.ts` (child spawning, mailbox, MCP bridge) | `(user-guide)/cloud-runs/multi-agent-orchestration.mdx`, `(user-guide)/reference/rest-api.mdx` |
 | `packages/core/src/orchestrator.ts`, `packages/core/src/evaluator.ts`, `packages/core/src/checkpoint.ts` (Blueprints, scopes, gates) | `(user-guide)/concepts/blueprints-and-gates.mdx`, `(user-guide)/foundry-config/blueprints.mdx` |
@@ -77,6 +95,6 @@ Every PR/release must pass all checks before completion:
 
 1. **Docs structural lint:** run `npx @fumadocs/cli@latest agent` inside `apps/web` and resolve any warnings.
 2. **Docs link & tree check:** run `bun run docs:check` (zero broken links, zero broken anchors, zero orphan MDX files unregistered in `meta.json`).
-3. **Full verification gate:** run `bun run verify` (typecheck + `next typegen` + all tests + static export `apps/web/out` + `docs:check` + sample validation + mock smoke run).
+3. **Full verification gate:** run `bun run verify` (typecheck + `next typegen` + all tests + static export `apps/web/out` + `docs:check` + `docs:changed` + `imports:check` + sample validation + mock smoke run).
 4. **Standalone check (when touching `apps/web/next.config.mjs`, docs routing, or API routes):** run `NEXT_OUTPUT=standalone bun run build:web` and then rebuild the default static export with `bun run build:web`.
 5. **Release alignment:** keep `README.md` (highlights, quickstart, package map), release/slice notes, and the matching feature file in `.cursor/skills/verify/` aligned with shipped behavior.

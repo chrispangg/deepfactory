@@ -26,15 +26,18 @@ function unquotePath(quoted: string): string {
   return Buffer.from(bytes).toString("utf8");
 }
 
-/** Splits a patch made with `--no-renames`, so both paths in each header are the same. */
+/**
+ * Splits a patch made with `--no-renames`, so both paths in each header are the same. A file that
+ * became a link, or the other way around, is in the patch twice and in the result once.
+ */
 export function splitPatch(patch: Uint8Array): PatchFile[] {
   // One character per byte, so contents that aren't UTF-8 survive. Git starts every line of file
   // contents with a marker or encodes it, so only a real header can match here.
   const text = Buffer.from(patch).toString("latin1");
-  return text
+  const parts = text
     .split(/(?<=\n)(?=diff --git )/)
     .filter((part) => part.startsWith("diff --git "))
-    .map((part) => {
+    .map((part): PatchFile => {
       const header = part.slice("diff --git ".length, part.indexOf("\n"));
       const path = unquotePath(header.slice(0, (header.length - 1) / 2)).replace(/^a\//, "");
       const hunksAt = part.search(/(?<=\n)@@ /);
@@ -53,6 +56,29 @@ export function splitPatch(patch: Uint8Array): PatchFile[] {
         patch: Buffer.from(part, "latin1"),
       };
     });
+
+  const files: PatchFile[] = [];
+  for (const part of parts) {
+    const last = files.at(-1);
+    if (last?.path !== part.path) {
+      files.push(part);
+      continue;
+    }
+    files[files.length - 1] = {
+      path: part.path,
+      change: "modified",
+      insertions: last.insertions + part.insertions,
+      deletions: last.deletions + part.deletions,
+      binary: last.binary || part.binary,
+      patch: Buffer.concat([last.patch, part.patch]),
+    };
+  }
+  return files;
+}
+
+/** Whether it moves a submodule to another commit. Its files aren't in the patch. */
+export function isSubmoduleChange({ patch }: PatchFile): boolean {
+  return /^(new file mode|deleted file mode|index \S+) 160000$/m.test(patch.toString("latin1"));
 }
 
 /** Paths in a patch whose new contents hold one of the run's secrets. */

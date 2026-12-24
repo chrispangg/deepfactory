@@ -170,7 +170,7 @@ export const MULTI_AGENT_MCP_TOOLS: MultiAgentMcpToolDef[] = [
   {
     name: "apply_child_changes",
     description:
-      "Merge a finished child run's changes into your workspace, as uncommitted changes. If any file conflicts with your changes or another child's, nothing is applied and the conflicts are listed.",
+      "Merge a finished child run's changes into your workspace, as uncommitted changes. If any file conflicts with your changes or another child's, nothing is applied, and each conflict is listed with what's wrong. If one side renamed a file the other edited, the edits go to the renamed file, which is listed under moved.",
     inputSchema: {
       type: "object",
       required: ["runId"],
@@ -178,7 +178,8 @@ export const MULTI_AGENT_MCP_TOOLS: MultiAgentMcpToolDef[] = [
         runId: { type: "string", description: "The ID of your child run." },
         allowConflicts: {
           type: "boolean",
-          description: "Apply anyway, leaving conflict markers in the files for you to resolve.",
+          description:
+            "Apply anyway, and resolve the conflicts yourself. Overlapping edits get conflict markers. Where two versions can't share a file, such as an image, the second one is next to it, at the conflict's otherVersion. Deleted files that the other side changed are kept.",
         },
         allowUnfinished: {
           type: "boolean",

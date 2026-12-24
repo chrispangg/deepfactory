@@ -4,7 +4,7 @@ import type { NetworkPolicy, ResolvedRunner } from "@specfoundry/spec";
 import type { SandboxHandle } from "@specfoundry/protocol";
 import { BunProcessExecutor, DockerSandboxProvider, EgressProxy } from "../src/index.ts";
 
-/** Set it to an image that has `sh`, `curl` and `git` to run these against a real Docker daemon. */
+/** Set it to an image that has `sh`, `curl`, `git` and Node.js to run these against a real Docker daemon. */
 const DOCKER_IMAGE = process.env.SPECFOUNDRY_TEST_DOCKER_IMAGE;
 
 const MCP_PATH = "/api/v1/mcp/multi-agent";
@@ -107,7 +107,7 @@ describe.skipIf(!DOCKER_IMAGE)("a real Docker sandbox", () => {
         const attempts = urls.flatMap((url) => ways.map((way) => `curl -s -m 3 ${way} '${url}' &`));
         // The first address of each network the sandbox is on is where Docker puts the host.
         attempts.push(
-          `for ip in $(hostname -I); do curl -s -m 3 --noproxy '*' http://\${ip%.*}.1:${server.port}/api/v1/runs; done`,
+          `for ip in $(node -p 'Object.values(os.networkInterfaces()).flat().filter((a) => a.family === "IPv4").map((a) => a.address).join(" ")'); do curl -s -m 3 --noproxy '*' http://\${ip%.*}.1:${server.port}/api/v1/runs; done`,
         );
         await sh(`${attempts.join("\n")}\nwait`);
         const [mcp = "", models = ""] = handle.serverUrls ?? [];

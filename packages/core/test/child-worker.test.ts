@@ -6,7 +6,7 @@ import { MockHarnessAdapter } from "@specfoundry/adapter-harness-mock";
 import { LocalSandboxProvider } from "@specfoundry/adapter-sandbox-docker";
 import { EnvSecretProvider } from "@specfoundry/adapter-secrets-env";
 import { LocalFsArtifactStore, SqliteStateStore } from "@specfoundry/adapter-store-drizzle";
-import { compileFactory, type NetworkPolicy } from "@specfoundry/spec";
+import { type CompiledFactory, compileFactory, type NetworkPolicy } from "@specfoundry/spec";
 import { CloudAgentRunEngine } from "../src/index.ts";
 
 const FACTORY_POLICY = { allowedHosts: ["factory.example"] };
@@ -14,6 +14,7 @@ const CLOSED = { allowedHosts: [] };
 
 let dir: string;
 let stateStore: SqliteStateStore;
+let factory: CompiledFactory;
 let engine: CloudAgentRunEngine;
 /** The network policy of each sandbox, in the order they started. */
 let policies: Array<NetworkPolicy | null | undefined>;
@@ -31,15 +32,16 @@ beforeEach(() => {
   const compiled = compileFactory(resolve(import.meta.dir, "../../../examples/sample-factory"));
   if (!compiled.ok) throw new Error("sample-factory failed to compile");
   const { foreman, implementer } = compiled.factory.workers;
-  engine = new CloudAgentRunEngine({
-    factory: {
-      ...compiled.factory,
-      networkPolicy: FACTORY_POLICY,
-      workers: {
-        foreman: { ...foreman!, networkPolicy: null, spawnableBy: ["foreman"] },
-        implementer: { ...implementer!, networkPolicy: CLOSED, spawnableBy: ["foreman"] },
-      },
+  factory = {
+    ...compiled.factory,
+    networkPolicy: FACTORY_POLICY,
+    workers: {
+      foreman: { ...foreman!, networkPolicy: null, spawnableBy: ["foreman"] },
+      implementer: { ...implementer!, networkPolicy: CLOSED, spawnableBy: ["foreman"] },
     },
+  };
+  engine = new CloudAgentRunEngine({
+    factory,
     stateStore,
     artifactStore: new LocalFsArtifactStore(join(dir, "artifacts")),
     sandboxProvider,
@@ -89,6 +91,30 @@ describe("the worker a child run gets", () => {
       }
     }
   });
+});
+
+test("a child gets its worker from the factory its parent started with, not from a later one", async () => {
+  const parent = await startRun("implementer");
+  const { foreman, implementer } = factory.workers;
+  engine.setFactory({
+    ...factory,
+    networkPolicy: null,
+    workers: { foreman: foreman!, newcomer: { ...implementer!, name: "newcomer", networkPolicy: null } },
+  });
+
+  const refusal = "Worker 'newcomer' isn't in this factory. Choose one of: foreman, implementer.";
+  await expect(spawn(parent.id, "newcomer")).rejects.toThrow(refusal);
+  await expect(
+    engine.enqueueRun({ prompt: "Go", worker: "newcomer", parentRunId: parent.id }, { deferWake: true }),
+  ).rejects.toThrow(refusal);
+
+  const { run } = await spawn(parent.id);
+  expect(run).toMatchObject({ workerName: "implementer", factorySnapshotId: parent.factorySnapshotId });
+  await engine.executeRun(run.id);
+  expect(policies).toEqual([CLOSED]);
+
+  await expect(startRun("implementer")).rejects.toThrow("Choose one of: foreman, newcomer.");
+  expect((await startRun("newcomer")).workerName).toBe("newcomer");
 });
 
 test("a run whose worker is no longer in the factory gets the factory's network policy", async () => {

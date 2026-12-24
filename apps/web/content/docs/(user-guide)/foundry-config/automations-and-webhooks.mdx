@@ -47,6 +47,15 @@ In Slack and Teams commands, users can pass inline flags:
 
 In GitHub Pull Requests, commenting `/specfoundry add unit tests for retry backoff` on a PR or inline review thread creates (or follows up on) the correlated run (`github:<owner>/<repo>#<prNumber>`) and posts an acknowledgment comment.
 
+### Whose GitHub Comments Count
+
+A comment or review starts an agent only if GitHub says its author is the repository's owner, a member of its organization, or a collaborator. This covers `/specfoundry`, `@specfoundry`, and automations that a comment or review triggers. Anyone else's is ignored, and the reason is in the response under **Recent Deliveries** on GitHub's webhook page.
+
+- **To let others in,** set `SPECFOUNDRY_GITHUB_COMMENT_ROLES`, for example to `OWNER,MEMBER,COLLABORATOR,CONTRIBUTOR`. On a public repository, `CONTRIBUTOR` is anyone who has had a pull request merged.
+- **If a member is ignored,** their membership may be private. They can make it public, or you can add them to the repository as a collaborator.
+
+Other events aren't limited this way. On a public repository, anyone can open an issue or a pull request, so use a `filter`, such as a label that only your team can add.
+
 Bot self-comments (`<!-- specfoundry:ack -->` and `[bot]` users) are ignored automatically to prevent loops.
 
 ## Custom Webhooks (`webhooks/*.yaml`)
@@ -76,7 +85,7 @@ Add a `schedule` trigger inside any `automation.md` using standard 5-field **UTC
 ```yaml
 triggers:
   - provider: schedule
-    event: cron
+    event: cron_fired
     schedule:
       name: nightly-audit
       cron: "0 2 * * *"

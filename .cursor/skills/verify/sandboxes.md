@@ -1,8 +1,8 @@
 # Sandboxes
 
-To run the checks that need real Docker, set `SPECFOUNDRY_TEST_DOCKER_IMAGE` to an image with `sh`, `curl`, `git` and Node.js, such as `specfoundry-agents:1`. The network checks also need internet access.
+To run the checks that need real Docker, set `SPECFOUNDRY_TEST_DOCKER_IMAGE` to an image with `sh`, `git` and no entrypoint, such as `specfoundry-agents:1`. Include its tag, because a name without one is read as a runner's name. The network checks also need `curl` and Node.js in it, and internet access. Every sandbox's network also needs `specfoundry-agents:1` on the machine, whichever image you test. The `services` check does this for every pull request that changes this code.
 
-If they fail with "can't reach this server", containers can't talk to each other or to the host. A `DROP` policy in `iptables-legacy` does that on some cloud machines.
+If the network checks fail with "can't reach this server", containers can't talk to each other or to the host. A `DROP` policy in `iptables-legacy` does that on some cloud machines.
 
 ## Providers and network
 
@@ -20,6 +20,10 @@ If they fail with "can't reach this server", containers can't talk to each other
 - A worker's secrets reach the agent, but not the sandbox's own environment: `packages/core/test/staged-config.test.ts`.
 - Link escapes: `packages/adapter-sandbox-docker/test/links.test.ts`.
 - Aborts: `packages/adapter-sandbox-docker/test/stop.test.ts`.
+
+## A whole task
+
+- A Blueprint task that clones, works and opens its one pull request from containers, recovery after its server is killed, and Stop with a child run and another task's sandbox next to it: `apps/cli/test/docker.test.ts`.
 
 ## Size
 

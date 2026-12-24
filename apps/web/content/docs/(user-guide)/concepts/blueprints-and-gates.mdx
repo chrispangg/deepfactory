@@ -11,7 +11,7 @@ SpecFoundry persists every task as an explicit database finite-state machine in 
 
 Every Blueprint task persists:
 
-- `snapshotId` — The immutable `CompiledFactory` IR captured when the task started.
+- `snapshotId` — The factory [version the task started with](/docs/concepts/cloud-agent-runs#which-factory-version-a-run-uses). Its stages, retries, replies and child runs all use it.
 - `status` — `queued`, `running`, `waiting_on_gate`, `completed`, `failed`, or `cancelled`.
 - `scopeStack` — An array of `ScopeFrame` records tracking nested scopes, the active stage, the current scope worker, and resumable harness session checkpoints (`activeSessionId`, `activeCheckpointKey`).
 

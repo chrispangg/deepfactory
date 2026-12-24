@@ -20,11 +20,12 @@ function bunJob(name: string, steps: string[], options: Partial<JobSpec> = {}): 
   };
 }
 
-origin({
+origin(({ event }) => ({
   on: { pull_request: true, push: { branches: ["main"] } },
   jobs: {
     types: bunJob("Types", ["bun run typecheck"]),
-    unit: bunJob("Unit tests", ["bun test"]),
+    // Most tests wait for servers and timers, so three files at a time fit on the job's two CPUs.
+    unit: bunJob("Unit tests", ["bun test --parallel=3"]),
     build: bunJob("Web build", ["bun run build:web"], { outputs: ["apps/web/out/**"] }),
     docs: bunJob("Docs check", ["bun run docs:check"]),
     imports: {
@@ -36,6 +37,16 @@ origin({
       checkout: { git: false },
       steps: ["node apps/web/scripts/check-imports.mjs"],
     },
+    // A push to main has no base to compare with, and the pull request was checked already.
+    ...(event === "pull_request" && {
+      "docs-changed": {
+        name: "Docs change check",
+        timeout: "5m",
+        egress: { allow: [] },
+        // A pull request is tested as a merge, and its first parent is the base branch.
+        steps: ["node apps/web/scripts/check-docs-changed.mjs HEAD^1"],
+      },
+    }),
     sample: bunJob("Sample factory", ["bun run validate:sample", "bun run run:sample:mock"]),
     browser: bunJob(
       "Browser tests",
@@ -50,5 +61,53 @@ origin({
         egress: { allow: [NPM, "cdn.playwright.dev", "storage.googleapis.com"] },
       },
     ),
+    services: {
+      name: "Docker and PostgreSQL",
+      // The default image has no Docker daemon.
+      // This is docker:29.10.2-dind. Origin's digest format, `name@sha256:...`, has no tag.
+      image: "docker@sha256:2e5afaf0dca61bfd7da2939d4d446772b9fdcd2f9da0d18a4613d4a454dfb30c",
+      capabilities: ["docker"],
+      timeout: "15m",
+      selectOn: [
+        "packages/{adapter-sandbox-docker,adapter-store-drizzle}/**",
+        "packages/{core,protocol,spec}/src/**",
+        "packages/core/test/session-restore.test.ts",
+        "apps/cli/**",
+        "package.json",
+        "bun.lock",
+      ],
+      // Lets this be a required check: a pull request that doesn't need it counts as passing.
+      reportWhenUnselected: "skipped",
+      // The last two are for the tests of what a sandbox reaches.
+      egress: { allow: [NPM, "cdn.alpinelinux.org", "github.com", "nodejs.org"] },
+      env: {
+        SPECFOUNDRY_TEST_DOCKER_IMAGE: "specfoundry-test:1",
+        SPECFOUNDRY_TEST_POSTGRES_URL: "postgres://postgres@127.0.0.1:5432/postgres",
+      },
+      steps: [
+        // `git-daemon` has the HTTP server that containers clone from.
+        "apk add --no-cache curl git git-daemon libstdc++ nodejs npm postgresql17",
+        ...installBun,
+        // npm on this image doesn't run install scripts.
+        "cd /tmp/bun/node_modules/bun && node install.js",
+        "bun install --frozen-lockfile",
+        [
+          "mkdir -p /run/postgresql /tmp/postgres",
+          "chown postgres /run/postgresql /tmp/postgres",
+          'su postgres -c "initdb -D /tmp/postgres -A trust --no-sync"',
+          'su postgres -c "pg_ctl -D /tmp/postgres -l /tmp/postgres/log -o \'-c fsync=off\' -w start"',
+        ].join("\n"),
+        // Not pulled from Docker Hub, whose downloads come from hosts that change.
+        [
+          "apk add --no-cache --initdb --root /tmp/image --keys-dir /etc/apk/keys --repositories-file /etc/apk/repositories alpine-baselayout busybox curl git nodejs",
+          'tar -C /tmp/image -c . | docker import - "$SPECFOUNDRY_TEST_DOCKER_IMAGE"',
+          // Stands in for the default image, which each sandbox's network forwarder runs on.
+          'docker tag "$SPECFOUNDRY_TEST_DOCKER_IMAGE" specfoundry-agents:1',
+        ].join("\n"),
+        "bun test --parallel=3 packages/adapter-sandbox-docker packages/core/test/session-restore.test.ts apps/cli/test/docker.test.ts",
+        // The unit tests check the same cases on SQLite.
+        "bun test --parallel=3 packages/adapter-store-drizzle apps/cli/test -t postgres",
+      ],
+    },
   },
-});
+}));
