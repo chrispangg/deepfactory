@@ -65,6 +65,7 @@ const AGENT = `
 `;
 
 class ScriptedHarness implements HarnessAdapter {
+  readonly callsNoModel = true;
   readonly type = "scripted";
   readonly sessionStatePaths: string[] = [];
 

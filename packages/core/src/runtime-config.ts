@@ -255,7 +255,7 @@ function normalizeInterpolatedProfile(raw: Record<string, unknown>): RuntimeProf
       else if (raw === "") delete profile.budgets[key];
     }
     parseTaskBudget(profile.budgets, "budgets");
-    profile.budgets.repos = parseRepoBudget(profile.budgets.repos);
+    if ("repos" in profile.budgets) profile.budgets.repos = parseRepoBudget(profile.budgets.repos);
   }
   profile.limits = parseRunLimits(profile.limits);
 
