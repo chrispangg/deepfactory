@@ -326,7 +326,7 @@ function createHarnessAdapter(type: string): HarnessAdapter {
 function createSandboxProvider(kind: string): SandboxProvider {
   switch (kind) {
     case "docker":
-      return new DockerSandboxProvider();
+      return new DockerSandboxProvider({ controlPlaneContainer: "auto" });
     case "local":
       return new LocalSandboxProvider();
     default:

@@ -83,7 +83,7 @@ function createSetup(options: {
     new CloudAgentRunEngine({
       stateStore,
       artifactStore: new LocalFsArtifactStore(join(dir, "artifacts")),
-      sandboxProvider: options.sandbox?.() ?? new DockerSandboxProvider(),
+      sandboxProvider: options.sandbox?.() ?? new DockerSandboxProvider({ controlPlaneContainer: "auto" }),
       secretProvider: new EnvSecretProvider({ env: secrets }),
       factory,
       harnesses: { [harness.type]: harness },
