@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { cleanUp, DATABASES, setUp, type Work } from "./child-run-host.ts";
+import { asPrompt, cleanUp, DATABASES, setUp, type Work } from "./child-run-host.ts";
 
 afterEach(cleanUp);
 
@@ -362,6 +362,42 @@ for (const database of DATABASES) {
         expect(result.refs).toBe("");
       }, 60_000);
     }
+
+    test("the chat warns about conflicts the parent left behind, until they're resolved", async () => {
+      const host = await setUp({ database });
+      const warnings = async (runId: string) =>
+        (await host.stateStore.listEvents({ runId })).flatMap(({ event }) =>
+          event.kind === "error" && event.code === "CONFLICTS_NOT_RESOLVED" ? [event] : [],
+        );
+      const { run, said } = await host.run(async () => {
+        fs.writeFileSync("logo.png", "\0start");
+        const child = await spawn(
+          () => {
+            fs.writeFileSync("logo.png", "\0child");
+            fs.writeFileSync("README.md", "child\n");
+          },
+          { wait: true },
+        );
+        fs.writeFileSync("logo.png", "\0parent");
+        fs.writeFileSync("README.md", "parent\n");
+        await call("apply_child_changes", { runId: child.id, allowConflicts: true });
+        say(child.id);
+      });
+      const [warning, ...others] = await warnings(run.id);
+      expect(others).toEqual([]);
+      expect(warning).toMatchObject({ fatal: false });
+      expect(warning!.message).toContain(`Second versions of files: logo.png~${said[0]}.`);
+      expect(warning!.message).toContain("Files with conflict markers: README.md.");
+
+      await host.engine.submitFollowUp(run.id, {
+        content: asPrompt(() => {
+          for (const file of fs.readdirSync(".")) if (file.includes("~")) fs.rmSync(file);
+          fs.writeFileSync("README.md", "both\n");
+        }),
+      });
+      expect((await host.settle(run.id)).run.status).toBe("succeeded");
+      expect(await warnings(run.id)).toHaveLength(1);
+    }, 60_000);
 
     test("an ignored file of the parent's is never overwritten", async () => {
       const { said } = await (await setUp({ database })).run(async () => {

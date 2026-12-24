@@ -1,6 +1,12 @@
+import { splitPatch } from "./git-patch.ts";
 import { type createWorkspaceShell, SNAPSHOT_IDENTITY } from "./workspace-snapshot.ts";
 
 type Shell = ReturnType<typeof createWorkspaceShell>;
+
+/** Names the parent's side of a merge. The child's side is named by its run ID. */
+export const PARENT_LABEL = "this-run";
+const SECOND_VERSION = /~(this-run|run-[0-9a-f]{8})(_\d+)?$/;
+const ADDED_MARKER = /^\+(<<<<<<< this-run|>>>>>>> run-[0-9a-f]{8})(?=[:\r\n])/m;
 
 /** One of the two sides of a merge. */
 export interface MergeSide {
@@ -247,4 +253,30 @@ export async function mergeTrees(
     await shell.run(["git", "update-index", "--add", "--cacheinfo", mode, oid, path], { ownIndex: true });
   }
   return { tree: await shell.run(["git", "write-tree"], { ownIndex: true }), conflicts, moved };
+}
+
+/**
+ * Finds what a merge with conflicts put in the workspace and nobody has cleaned up, in a run's
+ * changes. Returns a warning, or undefined if there's nothing left.
+ */
+export function describeLeftoverConflicts(changes: {
+  patch: Uint8Array;
+  /** Changed files that aren't in the patch. */
+  otherPaths: string[];
+}): string | undefined {
+  const files = splitPatch(changes.patch).filter((f) => f.change !== "deleted");
+  const copies = [...files.map((f) => f.path), ...changes.otherPaths].filter((path) => SECOND_VERSION.test(path));
+  const marked = files
+    .filter((f) => !f.binary && ADDED_MARKER.test(f.patch.toString("latin1")))
+    .map((f) => f.path);
+  if (copies.length === 0 && marked.length === 0) return undefined;
+
+  const list = (paths: string[]) =>
+    paths.slice(0, 5).join(", ") + (paths.length > 5 ? ` and ${paths.length - 5} more` : "");
+  return [
+    "Merging a child run's changes left conflicts that aren't resolved.",
+    ...(copies.length > 0 ? [`Second versions of files: ${list(copies)}.`] : []),
+    ...(marked.length > 0 ? [`Files with conflict markers: ${list(marked)}.`] : []),
+    "They're part of this run's changes, and of its pull request if it opens one. Reply to have the agent resolve them.",
+  ].join(" ");
 }

@@ -10,7 +10,7 @@ import {
   type HydrateRepoResult,
   type WorkspaceSnapshotBundle,
 } from "./workspace-snapshot.ts";
-import { mergeTrees, type MergeConflict, type MovedChanges } from "./workspace-merge.ts";
+import { mergeTrees, PARENT_LABEL, type MergeConflict, type MovedChanges } from "./workspace-merge.ts";
 
 const MAX_DIFF_CHARS = 30_000;
 const MAX_LISTED_FILES = 500;
@@ -244,7 +244,7 @@ export async function applyChildChanges(params: {
     const parentTree = await shell.run(["git", "write-tree"], { ownIndex: true });
     const merge = hasBase
       ? await mergeTrees(shell, base, [
-          { tree: parentTree, label: "this-run", who: "you" },
+          { tree: parentTree, label: PARENT_LABEL, who: "you" },
           { tree: await writePatchedTree(shell, base), label: childRunId, who: "the child" },
         ])
       : undefined;
