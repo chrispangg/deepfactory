@@ -1,8 +1,7 @@
 import type { BaseLayoutProps } from "fumadocs-ui/layouts/shared";
 import { Bot, Workflow } from "lucide-react";
 
-const GITHUB_URL =
-  process.env.NEXT_PUBLIC_GITHUB_URL ?? "https://github.com/specfoundry/specfoundry";
+const GITHUB_URL = process.env.NEXT_PUBLIC_GITHUB_URL || undefined;
 
 export function docsLayoutOptions(): BaseLayoutProps {
   return {

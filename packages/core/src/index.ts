@@ -184,6 +184,19 @@ export {
   type HookStagingErrorCode,
 } from "./hooks-staging.ts";
 export {
+  buildRepoFactoryLimits,
+  confineRepoFactory,
+  type ConfinedFactoryResult,
+  type RepoFactoryLimits,
+} from "./repo-factory-limits.ts";
+export {
+  REPO_FACTORY_FOLDER,
+  RepoFactoryReader,
+  RepoFactoryReadError,
+  type RepoFactoryRequest,
+  type RepoFactoryResult,
+} from "./repo-factory-reader.ts";
+export {
   loadRuntimeProfile,
   parseRuntimeYaml,
   type LoadRuntimeOptions,

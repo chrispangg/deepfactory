@@ -773,7 +773,7 @@ describe("Interactive PR Comment Follow-ups, Slack & Teams Triggers, and Run-Mod
     try {
       // 1. Dispatch via AutomationDispatcher with runSync: false (verifies repo hydration + x-auto-pr without cloning remote GitHub)
       const dispatcher = new AutomationDispatcher({
-        factory: env.factory,
+        getFactory: () => env.factory,
         orchestrator: env.orchestrator,
         runEngine: env.runEngine,
         runSync: false,

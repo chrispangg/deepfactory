@@ -3,6 +3,7 @@ import { posix } from "node:path";
 import type {
   ArtifactStore,
   CodeForgeAdapter,
+  FactorySnapshotRecord,
   HarnessAdapter,
   HarnessCommandSpec,
   NormalizedEvent,
@@ -44,6 +45,7 @@ import {
   type ApplyResult,
   type ChildChanges,
 } from "./child-handoff.ts";
+import { saveFactoryVersion } from "./factory-version.ts";
 import { resolveEnvironmentAuth, resolveWorkerModel } from "./harness-launch.ts";
 import {
   buildHookStagedFiles,
@@ -75,6 +77,7 @@ import {
   type RepoCacheAdapter,
   type WorkspaceSnapshotBundle,
 } from "./workspace-snapshot.ts";
+import { describeLeftoverConflicts } from "./workspace-merge.ts";
 
 export interface MultiAgentMcpConfig {
   /** Base URL reachable from inside sandboxes (e.g. http://127.0.0.1:3000 or http://host.docker.internal:3000). */
@@ -106,7 +109,7 @@ export interface CreateCloudRunRequest {
   restoreSnapshotKey?: string;
   /** Snapshots that make up the parent's files, which a child run starts from. */
   startSnapshotKeys?: string[];
-  /** Optional factory snapshot override for Blueprint runs. */
+  /** The factory to use. Defaults to the one of `parentRunId`, or else the server's current one. */
   factory?: CompiledFactory;
   /** Optional per-run token / USD cost budget override. */
   budget?: RunBudgetConfig;
@@ -125,6 +128,7 @@ export interface RunDiffPayload {
 }
 
 export interface CloudAgentRunEngineOptions {
+  /** The server's current factory, for new runs. Replace it with `setFactory`. */
   factory?: CompiledFactory;
   stateStore: StateStore;
   artifactStore: ArtifactStore;
@@ -320,7 +324,7 @@ function findNetworkPolicy(factory: CompiledFactory | undefined, workerName: str
 }
 
 export class CloudAgentRunEngine {
-  private readonly factory?: CompiledFactory;
+  private factory?: CompiledFactory;
   private readonly stateStore: StateStore;
   private readonly artifactStore: ArtifactStore;
   private readonly sandboxProvider: SandboxProvider;
@@ -368,6 +372,11 @@ export class CloudAgentRunEngine {
     this.onMessageUpdated = options.onMessageUpdated;
   }
 
+  /** Changes the factory for new runs. The others keep the one they started with. */
+  setFactory(factory: CompiledFactory): void {
+    this.factory = factory;
+  }
+
   setMultiAgentMcpConfig(config: MultiAgentMcpConfig | undefined): void {
     this.multiAgentMcp = config;
   }
@@ -401,7 +410,10 @@ export class CloudAgentRunEngine {
       throw new Error("Field 'prompt' is required.");
     }
 
-    const effectiveFactory = req.factory ?? this.factory;
+    const parent =
+      req.parentRunId && !req.factory ? await this.stateStore.getRun(req.parentRunId) : null;
+    const parentVersion = parent && (await this.findFactoryVersion(parent));
+    const effectiveFactory = req.factory ?? parentVersion?.compiledIr ?? this.factory;
     const worker = findWorker(effectiveFactory, req.worker?.trim());
 
     const harnessType =
@@ -423,6 +435,11 @@ export class CloudAgentRunEngine {
     const runnerName = req.runner?.trim() || worker?.runner || undefined;
     const runId = `run-${randomUUID().slice(0, 8)}`;
     const now = new Date().toISOString();
+
+    let factorySnapshotId = parentVersion?.id;
+    if (!factorySnapshotId && effectiveFactory && !req.taskId) {
+      factorySnapshotId = await saveFactoryVersion(this.stateStore, effectiveFactory);
+    }
 
     const repoSpec: RunRepoSpec | undefined = req.repo
       ? {
@@ -446,6 +463,7 @@ export class CloudAgentRunEngine {
       triggerSource: req.triggerSource ?? (req.taskId ? "blueprint" : "api"),
       ...(req.externalRef ? { externalRef: req.externalRef } : {}),
       ...(effectiveFactory ? { factoryName: effectiveFactory.name } : {}),
+      ...(factorySnapshotId ? { factorySnapshotId } : {}),
       workerName: req.worker?.trim() || worker?.name || "adhoc",
       harnessType,
       ...(model ? { model } : {}),
@@ -923,8 +941,9 @@ export class CloudAgentRunEngine {
     }
 
     // Enforce Open Factory Spec spawnableBy guardrails when targeting a factory worker
+    const factory = (await this.findFactoryVersion(parent))?.compiledIr ?? this.factory;
     const workerName = req.worker?.trim();
-    const targetWorker = findWorker(this.factory, workerName || parent.workerName);
+    const targetWorker = findWorker(factory, workerName || parent.workerName);
     if (
       workerName &&
       targetWorker?.spawnableBy.length &&
@@ -1098,6 +1117,7 @@ export class CloudAgentRunEngine {
         artifacts: this.artifactStore,
         sandbox: this.sandboxProvider,
         handle: workspace.handle,
+        childRunId,
         changes: changes ?? { files: [], leftOut: [] },
         startSnapshotKeys: readStartSnapshotKeys(child),
         allowConflicts: opts.allowConflicts,
@@ -1231,6 +1251,25 @@ export class CloudAgentRunEngine {
     }
   }
 
+  /** The factory a run started with, or null for a run from before that was saved. */
+  private async findFactoryVersion(run: RunRecord): Promise<FactorySnapshotRecord | null> {
+    const task =
+      !run.factorySnapshotId && run.taskId ? await this.stateStore.getTask(run.taskId) : null;
+    const id = run.factorySnapshotId ?? task?.snapshotId;
+    return id ? this.stateStore.getSnapshot(id) : null;
+  }
+
+  /** The factory a run started with. A run without a saved one keeps the current one from here on. */
+  private async keepFactoryVersion(run: RunRecord): Promise<CompiledFactory | undefined> {
+    const saved = await this.findFactoryVersion(run);
+    const factory = saved?.compiledIr ?? this.factory;
+    if (!saved && factory) {
+      const factorySnapshotId = await saveFactoryVersion(this.stateStore, factory);
+      await this.stateStore.updateRun(run.id, { factorySnapshotId });
+    }
+    return factory;
+  }
+
   /**
    * Executes all currently queued messages for a run (standalone or Blueprint stage) inside a sandbox,
    * supporting repo hydration, snapshot restore/capture, live follow-up chaining,
@@ -1245,7 +1284,7 @@ export class CloudAgentRunEngine {
     const initialRun = (await this.stateStore.getRun(runId))!;
 
     const emitMeta = { taskId: initialRun.taskId, stageName: initialRun.stageName };
-    const effectiveFactory = opts?.factoryOverride ?? this.factory;
+    const effectiveFactory = opts?.factoryOverride ?? (await this.keepFactoryVersion(initialRun));
     const worker = effectiveFactory?.workers[initialRun.workerName];
     const harness = this.harnesses[initialRun.harnessType];
     if (!harness) {
@@ -1375,6 +1414,7 @@ export class CloudAgentRunEngine {
       if (captured.gitOutcome) {
         latestGitOutcome = { ...latestGitOutcome, ...captured.gitOutcome };
       }
+      return captured.bundle;
     };
 
     // Everything that can throw belongs in here. The worker pool drops errors from this method, so
@@ -1518,13 +1558,16 @@ export class CloudAgentRunEngine {
       }
 
       const workerHooks = worker?.hooks ?? [];
+      // Hook files aren't saved with the factory, and its folder can have moved since.
+      const factoryRoot =
+        this.factory?.name === effectiveFactory?.name ? this.factory?.rootDir : effectiveFactory?.rootDir;
       const stagedFiles = {
         ...harness.buildStagedFiles({
           systemPrompt: stagedSystemPrompt,
           skills: worker?.skills ?? [],
           mcpServers: stagedMcpServers,
           ...(workerHooks.length > 0 ? { hooks: workerHooks } : {}),
-          ...(effectiveFactory?.rootDir ? { factoryRoot: effectiveFactory.rootDir } : {}),
+          ...(factoryRoot ? { factoryRoot } : {}),
           ...(handle.rootDir ? { rootDir: handle.rootDir } : {}),
         }),
         ...(workerHooks.length > 0
@@ -1532,7 +1575,7 @@ export class CloudAgentRunEngine {
               workerHooks,
               harness.type,
               resolveInSandbox(handle.rootDir, resolveDefaultHarnessRuntimeDir(harness.type)),
-              effectiveFactory?.rootDir,
+              factoryRoot,
             )
           : {}),
       };
@@ -1755,7 +1798,20 @@ export class CloudAgentRunEngine {
         await checkLease();
 
         // Capture workspace snapshot after every turn for seamless continuation & diff inspection
-        await saveTurn(handle, turn);
+        const { git } = await saveTurn(handle, turn);
+        const leftover =
+          git?.restorePatch &&
+          describeLeftoverConflicts({
+            patch: Buffer.from(git.restorePatch, "base64"),
+            otherPaths: git.unsavedFiles ?? [],
+          });
+        if (leftover) {
+          await this.emit(
+            runId,
+            { kind: "error", code: "CONFLICTS_NOT_RESOLVED", message: leftover, fatal: false },
+            emitMeta,
+          );
+        }
 
         const msgEndIso = new Date().toISOString();
         const turnInterrupted = control.turnAbort.signal.aborted && !runAbort.signal.aborted;
