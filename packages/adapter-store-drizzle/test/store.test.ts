@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -142,6 +143,30 @@ describe("packages/adapter-store-drizzle", () => {
     }
   });
 
+  test("SqliteStateStore opens a database from before tasks kept an error, then saves one", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "specfoundry-sqlite-old-"));
+    tempDirs.push(dir);
+    const dbPath = join(dir, "state.db");
+    new SqliteStateStore(dbPath).close();
+    const old = new Database(dbPath);
+    old.exec("ALTER TABLE tasks DROP COLUMN error_message");
+    old.exec(
+      `INSERT INTO factory_snapshots (id, factory_name, compiled_ir_json, created_at) VALUES ('s', 'f', '{}', '2026-12-01');
+       INSERT INTO tasks (id, snapshot_id, trigger_source, prompt, status, scope_stack_json, created_at, updated_at)
+       VALUES ('old', 's', 'cli', 'Old task', 'running', '[]', '2026-12-01', '2026-12-01');`,
+    );
+    old.close();
+
+    const store = new SqliteStateStore(dbPath);
+    expect(await store.getTask("old")).not.toHaveProperty("errorMessage");
+    await store.updateTask("old", { status: "failed", errorMessage: "Reached the limit." });
+    expect(await store.getTask("old")).toMatchObject({
+      status: "failed",
+      errorMessage: "Reached the limit.",
+    });
+    store.close();
+  });
+
   test("PgStateStore issues FOR UPDATE SKIP LOCKED leases, pg_notify fan-out, and ON CONFLICT delivery deduplication", async () => {
     const queries: Array<{ text: string; params?: unknown[] }> = [];
     const seenDeliveries = new Set<string>();
@@ -228,6 +253,7 @@ describe("packages/adapter-store-drizzle", () => {
     expect(executed.some((s) => s.includes("CREATE TABLE IF NOT EXISTS tasks"))).toBe(true);
     expect(executed.some((s) => s.includes("CREATE TABLE IF NOT EXISTS webhook_deliveries"))).toBe(true);
     expect(executed.some((s) => s.includes("CREATE TABLE IF NOT EXISTS run_messages"))).toBe(true);
+    expect(executed.some((s) => s.includes("tasks ADD COLUMN IF NOT EXISTS error_message"))).toBe(true);
     expect(executed.some((s) => s.includes("CREATE TABLE IF NOT EXISTS run_mailbox"))).toBe(true);
     expect(executed.some((s) => s.includes("CREATE TABLE IF NOT EXISTS benchmark_runs"))).toBe(true);
     expect(executed.some((s) => s.includes("CREATE TABLE IF NOT EXISTS benchmark_trials"))).toBe(true);

@@ -1755,6 +1755,10 @@ export const SAMPLE_TASKS: TaskListItem[] = [
     },
     runsCount: 2,
     activeStage: "spec",
+    stages: [
+      { name: "triage", scopePath: [], visits: 1, runId: "run_01j9spec_001", status: "succeeded", startedAt: "2026-12-22T21:30:05.000Z" },
+      { name: "spec", scopePath: [], visits: 1, runId: "run_01j9spec_002", status: "paused_on_gate", startedAt: "2026-12-22T21:35:05.000Z" },
+    ],
     openGate: GATE_OPEN_SCHEMA,
     scores: ALL_SAMPLE_SCORES.filter((s) => s.score.taskId === "task_01j9spec_checkout").map(
       (s) => s.score,
@@ -1774,6 +1778,11 @@ export const SAMPLE_TASKS: TaskListItem[] = [
     },
     runsCount: 3,
     activeStage: "implement",
+    stages: [
+      { name: "triage", scopePath: [], visits: 1, runId: "run_01j9egress_triage", status: "succeeded", startedAt: "2026-12-22T20:00:05.000Z" },
+      { name: "spec", scopePath: [], visits: 1, runId: "run_01j9egress_spec", status: "succeeded", startedAt: "2026-12-22T20:04:10.000Z" },
+      { name: "implement", scopePath: [], visits: 1, runId: "run_01j9cloud_002", status: "running", startedAt: "2026-12-22T21:12:08.000Z" },
+    ],
     scores: [],
   },
   {
@@ -1789,7 +1798,12 @@ export const SAMPLE_TASKS: TaskListItem[] = [
       updatedAt: "2026-12-22T18:06:00.000Z",
     },
     runsCount: 4,
-    activeStage: "handoff",
+    stages: [
+      { name: "triage", scopePath: [], visits: 1, runId: "run_01j9oauth_triage", status: "succeeded", startedAt: "2026-12-22T16:55:05.000Z" },
+      { name: "spec", scopePath: [], visits: 1, runId: "run_01j9oauth_spec", status: "succeeded", startedAt: "2026-12-22T17:01:10.000Z" },
+      { name: "implement", scopePath: [], visits: 1, runId: "run_01j9cloud_001", status: "succeeded", startedAt: "2026-12-22T17:20:05.000Z" },
+      { name: "handoff", scopePath: [], visits: 1, runId: "run_01j9oauth_handoff", status: "succeeded", startedAt: "2026-12-22T18:03:25.000Z" },
+    ],
     scores: ALL_SAMPLE_SCORES.filter((s) => s.score.taskId === "task_01j9done_oauth").map(
       (s) => s.score,
     ),
@@ -1799,6 +1813,7 @@ export const SAMPLE_TASKS: TaskListItem[] = [
 const TASK_DETAILS_BY_ID: Record<string, TaskDetailResponse> = {
   task_01j9spec_checkout: {
     task: SAMPLE_TASKS[0]!.task,
+    stages: SAMPLE_TASKS[0]!.stages,
     runs: [
       {
         id: "run_01j9spec_001",
@@ -1821,6 +1836,7 @@ const TASK_DETAILS_BY_ID: Record<string, TaskDetailResponse> = {
   },
   task_01j9run_egress: {
     task: SAMPLE_TASKS[1]!.task,
+    stages: SAMPLE_TASKS[1]!.stages,
     runs: [
       {
         id: "run_01j9egress_triage",
@@ -1854,6 +1870,7 @@ const TASK_DETAILS_BY_ID: Record<string, TaskDetailResponse> = {
   },
   task_01j9done_oauth: {
     task: SAMPLE_TASKS[2]!.task,
+    stages: SAMPLE_TASKS[2]!.stages,
     runs: [
       {
         id: "run_01j9oauth_triage",

@@ -231,6 +231,8 @@ export interface TaskRecord {
   prompt: string;
   status: TaskStatus;
   scopeStack: ScopeFrame[];
+  /** Why the task failed, when none of its runs can say. */
+  errorMessage?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -425,7 +427,7 @@ export interface StateStore {
   createTask(task: TaskRecord): Promise<void>;
   getTask(id: string): Promise<TaskRecord | null>;
   listTasks(limit?: number): Promise<TaskRecord[]>;
-  updateTask(id: string, patch: Partial<Pick<TaskRecord, "status" | "scopeStack" | "updatedAt">>): Promise<void>;
+  updateTask(id: string, patch: Partial<Pick<TaskRecord, "status" | "scopeStack" | "errorMessage" | "updatedAt">>): Promise<void>;
   claimNextRunnableTask(leaseOwner: string, leaseTtlMs: number): Promise<TaskRecord | null>;
 
   createRun(run: RunRecord): Promise<void>;

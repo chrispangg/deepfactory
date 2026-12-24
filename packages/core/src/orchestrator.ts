@@ -24,6 +24,8 @@ import { CloudAgentRunEngine } from "./cloud-agent-runner.ts";
 import { DeterministicBlueprintEvaluator, type BlueprintEvaluator } from "./evaluator.ts";
 import { ScorerEngine } from "./scorer-engine.ts";
 
+const DEFAULT_MAX_STEPS = 100;
+
 export interface OrchestratorOptions {
   stateStore: StateStore;
   artifactStore: ArtifactStore;
@@ -39,7 +41,7 @@ export interface OrchestratorOptions {
   scorerEngine?: ScorerEngine;
   notifiers?: GateNotifier[];
   onEvent?: (taskId: string, event: NormalizedEvent, meta: { runId?: string; stageName?: string }) => void;
-  /** Maximum stage steps per runUntilBlocked call to guard against infinite blueprint loops. */
+  /** Stages a task may run without an approval, so that a Blueprint can't loop forever. */
   maxSteps?: number;
 }
 
@@ -94,7 +96,7 @@ export class BlueprintOrchestrator {
     this.scorerEngine = options.scorerEngine ?? new ScorerEngine({ stateStore: options.stateStore });
     this.notifiers = options.notifiers ?? [];
     this.onEvent = options.onEvent;
-    this.maxSteps = options.maxSteps ?? 32;
+    this.maxSteps = options.maxSteps ?? DEFAULT_MAX_STEPS;
     this.runEngine =
       options.runEngine ??
       new CloudAgentRunEngine({
@@ -361,11 +363,6 @@ export class BlueprintOrchestrator {
 
     let steps = 0;
     while (scopeStack.length > 0) {
-      if (++steps > this.maxSteps) {
-        await this.stateStore.updateTask(taskId, { status: "failed", scopeStack });
-        throw new Error(`Task '${taskId}' exceeded maxSteps (${this.maxSteps}).`);
-      }
-
       const top = scopeStack[scopeStack.length - 1]!;
       const stage = resolveStageAtScope(blueprint, top.scopePath, top.currentStage);
       if (!stage) {
@@ -389,6 +386,15 @@ export class BlueprintOrchestrator {
         });
         await this.stateStore.updateTask(taskId, { scopeStack });
         continue;
+      }
+
+      if (++steps > this.maxSteps) {
+        await this.stateStore.updateTask(taskId, {
+          status: "failed",
+          scopeStack,
+          errorMessage: `Stopped before '${stage.displayName ?? stage.name}' after ${this.maxSteps} stages without an approval. If the Blueprint isn't stuck in a loop, raise blueprint.maxSteps in runtime.yaml.`,
+        });
+        return { task: (await this.stateStore.getTask(taskId))!, scores: [] };
       }
 
       // Leaf stage execution

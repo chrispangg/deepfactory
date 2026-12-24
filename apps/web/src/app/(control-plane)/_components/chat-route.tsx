@@ -37,12 +37,17 @@ function ChatLoader({ id, headerStart }: { id: string; headerStart: ReactNode })
   const {
     isSampleMode,
     authState,
+    factoryData,
     loadSnapshot,
     refreshCloudRuns,
     handleCreateCloudRun,
     setBanner,
   } = useControlPlane();
-  const { chat, source, error: loadError, reload } = useChat(id, isSampleMode);
+  const { chat, source, error: loadError, reload } = useChat(
+    id,
+    isSampleMode,
+    factoryData?.blueprintGraph,
+  );
   const { diff, files, loading } = useChanges(chat?.changesRun, isSampleMode);
   const totals = useMemo(() => countChanges(buildFileChanges(diff, files)), [diff, files]);
 
@@ -130,13 +135,20 @@ function ChatLoader({ id, headerStart }: { id: string; headerStart: ReactNode })
 export function ChatPageClient() {
   const router = useRouter();
   const id = useSearchParams().get("id");
-  const { isSampleMode, authState, cloudRuns, tasks, gates } = useControlPlane();
+  const { isSampleMode, authState, factoryData, cloudRuns, runsLoadedAt, tasks, gates } = useControlPlane();
   const [isSidebarOpen, setIsSidebarOpen] = useState(
     () => browserStorage.get(SIDEBAR_KEY) !== "closed",
   );
   const requests = useMemo(
-    () => buildRequests({ runs: cloudRuns, tasks, openGates: gates }),
-    [cloudRuns, tasks, gates],
+    () =>
+      buildRequests({
+        runs: cloudRuns,
+        tasks,
+        openGates: gates,
+        graph: factoryData?.blueprintGraph,
+        loadedAt: runsLoadedAt,
+      }),
+    [cloudRuns, runsLoadedAt, tasks, gates, factoryData],
   );
 
   useEffect(() => {

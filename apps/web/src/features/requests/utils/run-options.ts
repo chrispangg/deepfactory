@@ -5,6 +5,8 @@ export const OTHER_REPO = "other";
 
 /** The prompt box choices, which the browser remembers between runs. */
 export interface RunOptions {
+  /** One agent does all of it, or it goes through the factory's Blueprint stage by stage. */
+  mode: "agent" | "blueprint";
   /** `owner/name` from the factory, `NO_REPO` or `OTHER_REPO`. */
   repo: string;
   otherRepo: string;
@@ -28,7 +30,10 @@ export interface StartRunPayload {
   triggerSource: "web";
 }
 
+export type StartBlueprintPayload = Pick<StartRunPayload, "prompt" | "repo" | "triggerSource">;
+
 export const DEFAULT_RUN_OPTIONS: RunOptions = {
+  mode: "agent",
   repo: NO_REPO,
   otherRepo: "",
   openPr: false,
@@ -59,6 +64,7 @@ export function parseRunOptions(raw: string | null, factory: FactoryInfo): RunOp
     allowed.includes(text(key)) ? text(key) : String(DEFAULT_RUN_OPTIONS[key]);
 
   return {
+    mode: saved.mode === "blueprint" ? "blueprint" : "agent",
     repo: oneOf("repo", [OTHER_REPO, ...factory.repositories.map((r) => `${r.owner}/${r.name}`)]),
     otherRepo: text("otherRepo"),
     openPr: saved.openPr === true,
@@ -112,11 +118,20 @@ export function buildStartPayload(
   };
 }
 
+/** Leaves out the agent settings, because each stage brings its own. */
+export function buildBlueprintPayload(
+  prompt: string,
+  options: RunOptions,
+  factory: FactoryInfo,
+): StartBlueprintPayload {
+  const repo = buildRepoSpec(options, factory);
+  return { prompt: prompt.trim(), ...(repo ? { repo } : {}), triggerSource: "web" };
+}
+
 /** How many choices behind "Options" differ from the defaults, so remembered ones aren't hidden. */
 export function countChangedOptions(options: RunOptions): number {
-  const changed = [options.harness, options.worker, options.model.trim(), options.runner].filter(
-    Boolean,
-  ).length;
+  const agentOptions = [options.harness, options.worker, options.model.trim(), options.runner];
+  const changed = options.mode === "agent" ? agentOptions.filter(Boolean).length : 0;
   if (options.repo === NO_REPO) return changed;
   const branch = options.branch.trim();
   return changed + Number(Boolean(branch && branch !== "main")) + Number(options.openPr && options.prReady);

@@ -1,5 +1,12 @@
-import { buildRunRequest, buildTaskRequest, type RequestItem } from "@/lib/requests";
+import {
+  buildRunRequest,
+  buildTaskRequest,
+  type RequestItem,
+  summarizeSubAgents,
+} from "@/lib/requests";
+import { getStageLabel } from "@/lib/stages";
 import type {
+  BlueprintGraphPayload,
   EventRecord,
   GateRecord,
   RunMessageRecord,
@@ -18,10 +25,19 @@ export type TurnLead =
   | { kind: "message"; text: string; author?: string; unsent?: boolean }
   | { kind: "answer"; question: string; answer: string; note?: string; by?: string };
 
+export interface TurnStage {
+  runId: string;
+  /** Its groups and its own name, such as "Build › Backend › Database migration". */
+  label: string;
+  visit: number;
+}
+
 /** What someone said, and everything the agent did about it. */
 export interface Turn {
   id: string;
   lead?: TurnLead;
+  /** The Blueprint stage that starts here. */
+  stage?: TurnStage;
   activity: Activity[];
   /** A tool call that has no result yet, while the agent is still working. */
   running?: ToolStep;
@@ -51,12 +67,13 @@ export interface Chat {
   parentRunId?: string;
 }
 
-type Entry =
-  | { at: string; lead: TurnLead; id: string }
-  | { at: string; activity: Activity }
+type Entry = { at: string; runId?: string } & (
+  | { lead: TurnLead; id: string }
+  | { activity: Activity }
   /** Agents can reuse a call ID, so a result belongs to the latest call that has it. */
-  | { at: string; tool: ToolStep; callId: string }
-  | { at: string; result: { output: string; isError: boolean }; callId: string };
+  | { tool: ToolStep; callId: string }
+  | { result: { output: string; isError: boolean }; callId: string }
+);
 
 /** What the server records when sign-in is off, which names nobody. */
 const UNNAMED_REVIEWER = "web-reviewer";
@@ -73,24 +90,30 @@ function toEntries(records: EventRecord[], gates: GateRecord[]): Entry[] {
       case "assistant_text":
         if (!text(event.text)) return;
         spoke.add(runId ?? "");
-        entries.push({ at, activity: { kind: "text", id, text: text(event.text), at } });
+        entries.push({ at, runId, activity: { kind: "text", id, text: text(event.text), at } });
         return;
       case "run_completed":
         // Some agents only say what they did in the closing summary.
         if (text(event.summary) && !spoke.has(runId ?? "")) {
-          entries.push({ at, activity: { kind: "text", id, text: text(event.summary), at } });
+          entries.push({
+            at,
+            runId,
+            activity: { kind: "text", id, text: text(event.summary), at },
+          });
         }
         spoke.delete(runId ?? "");
         return;
       case "error":
         entries.push({
           at,
+          runId,
           activity: { kind: "error", id, text: text(event.message) || text(event.code), at },
         });
         return;
       case "tool_use":
         entries.push({
           at,
+          runId,
           callId: `${runId ?? ""}:${text(event.callId)}`,
           tool: {
             id,
@@ -148,7 +171,29 @@ function toMessageEntry(message: RunMessageRecord): Entry {
   };
 }
 
-function toTurns(entries: Entry[], isWorking: boolean): Turn[] {
+/** Runs are oldest first. Trying a stage again after it failed or stopped isn't another visit. */
+function toTurnStages(runs: RunRecord[], graph?: BlueprintGraphPayload): Map<string, TurnStage> {
+  const finishedVisits = new Map<string, number>();
+  const stages = new Map<string, TurnStage>();
+  for (const { id, stageName, scopePath, status } of runs) {
+    if (!stageName) continue;
+    const earlier = finishedVisits.get(stageName) ?? 0;
+    stages.set(id, {
+      runId: id,
+      label: [...scopePath, stageName].map((name) => getStageLabel(graph, name)).join(" › "),
+      visit: earlier + 1,
+    });
+    if (status !== "failed" && status !== "cancelled") finishedVisits.set(stageName, earlier + 1);
+  }
+  return stages;
+}
+
+function toTurns(
+  entries: Entry[],
+  isWorking: boolean,
+  stageByRun: ReadonlyMap<string, TurnStage>,
+): Turn[] {
+  let stageRunId: string | undefined;
   const turns: Turn[] = [];
   const steps = new Map<string, ToolStep>();
 
@@ -173,6 +218,16 @@ function toTurns(entries: Entry[], isWorking: boolean): Turn[] {
     if (!turn) {
       turn = { id: "start", activity: [], startedAt: entry.at, endedAt: entry.at };
       turns.push(turn);
+    }
+    const stage = entry.runId ? stageByRun.get(entry.runId) : undefined;
+    if (stage && entry.runId !== stageRunId) {
+      stageRunId = entry.runId;
+      if (turn.activity.length > 0) {
+        turn = { id: `${entry.runId}:${entry.at}`, activity: [], startedAt: entry.at, endedAt: entry.at };
+        turns.push(turn);
+      }
+      turn.stage = stage;
+      turn.startedAt = entry.at;
     }
     turn.endedAt = entry.at;
 
@@ -212,20 +267,32 @@ function findChangesRun(runs: RunRecord[]): RunRecord | undefined {
   );
 }
 
-export function buildChat(source: ChatSource): Chat {
+/** `graph` is the factory's Blueprint, which names the stages a task hasn't reached yet. */
+export function buildChat(source: ChatSource, graph?: BlueprintGraphPayload): Chat {
   const isTask = source.kind === "task";
   const runs = isTask ? source.detail.runs : [source.detail.run];
   const gates = isTask ? source.detail.gates : [];
   const gate = gates.find((g) => g.status === "open");
   const newestFirst = [...runs].reverse();
+  const getSubAgents = (run: RunRecord) =>
+    summarizeSubAgents((isTask ? source.steps.get(run.id) : source.detail)?.children ?? []);
+  const activeStage = isTask ? source.detail.task.scopeStack.at(-1)?.currentStage : undefined;
   const request = isTask
     ? buildTaskRequest(
         source.detail.task.id,
         newestFirst,
-        { task: source.detail.task, runsCount: runs.length, openGate: gate, scores: [] },
+        {
+          task: source.detail.task,
+          runsCount: runs.length,
+          activeStage,
+          stages: source.detail.stages,
+          openGate: gate,
+          scores: [],
+        },
         undefined,
+        { graph, getSubAgents, loadedAt: source.loadedAt },
       )
-    : buildRunRequest(source.detail.run);
+    : buildRunRequest(source.detail.run, { getSubAgents, loadedAt: source.loadedAt });
 
   // A task writes the first message of each step itself, so only later ones came from a person.
   const messages = isTask
@@ -269,7 +336,7 @@ export function buildChat(source: ChatSource): Chat {
     runs,
     activeRun,
     gate,
-    turns: toTurns(entries, request.state === "working"),
+    turns: toTurns(entries, request.state === "working", toTurnStages(runs, graph)),
     queued,
     repoSpec: newestFirst.find((r) => r.repoSpec)?.repoSpec,
     changesRun: findChangesRun(runs),

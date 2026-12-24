@@ -1,0 +1,141 @@
+import { ListTree } from "lucide-react";
+import { Fragment } from "react";
+import { StageIcon, StageTrack } from "@/components/stage-track";
+import { SubAgentProgressBar } from "@/components/sub-agent-progress";
+import type { SubAgentProgress } from "@/lib/requests";
+import { describeStep, getCurrentSteps, getTrackMarks, type StageStep } from "@/lib/stages";
+import { useLiveClock } from "@/lib/use-live-clock";
+import { cn } from "@/lib/utils";
+import { formatDuration } from "../utils/describe-steps";
+
+/** A Blueprint's top level, where the work is inside it, and how far its sub-agents are. */
+export function StageStrip({
+  steps,
+  subAgents,
+  isTimed,
+  isOutlineOpen,
+  onToggleOutline,
+  onShowSubAgents,
+}: {
+  steps?: StageStep[];
+  subAgents?: SubAgentProgress;
+  /** False for sample data, whose clock stopped long ago. */
+  isTimed: boolean;
+  isOutlineOpen: boolean;
+  onToggleOutline: () => void;
+  onShowSubAgents: () => void;
+}) {
+  const current = steps ? getCurrentSteps(steps) : [];
+  const nowMs = useLiveClock(isTimed && current.some((step) => step.state === "working"));
+
+  if (!steps && !subAgents) return null;
+
+  const workedFor = (step: StageStep) =>
+    isTimed && step.state === "working" && step.startedAt
+      ? formatDuration(nowMs - Date.parse(step.startedAt))
+      : "";
+  const marks = steps ? getTrackMarks(steps) : [];
+  const nested = current.filter((step) => step.path.length > 0);
+  // Few names fit beside a panel, and more of them need the whole width.
+  const isNarrowOnly = marks.length <= 4 ? "@2xl:hidden" : "@4xl:hidden";
+  const isWideOnly = marks.length <= 4 ? "hidden @2xl:flex" : "hidden @4xl:flex";
+
+  return (
+    <section
+      aria-label="Progress"
+      className="@container relative shrink-0 border-b border-zinc-800 px-4 text-[13px]"
+    >
+      {steps && (
+        <div className="flex h-10 items-center gap-3">
+          <StageTrack steps={steps} className={isNarrowOnly} />
+          <ol
+            aria-label="Stages"
+            className={cn("min-w-0 items-center gap-2.5 whitespace-nowrap", isWideOnly)}
+          >
+            {marks.map((mark, index) => {
+              const step = current.find(({ name }) => name === mark.key);
+              const note = [mark.note, step && workedFor(step)].filter(Boolean).join(", ");
+              return (
+                <Fragment key={mark.key}>
+                  {index > 0 && <li aria-hidden className="h-px w-4 shrink-0 bg-zinc-700" />}
+                  <li
+                    aria-current={mark.isCurrent ? "step" : undefined}
+                    className={cn("flex items-center gap-1.5", mark.label.length > 12 && "min-w-0")}
+                  >
+                    <StageIcon state={mark.state} />
+                    <span
+                      title={mark.label}
+                      className={cn(
+                        "truncate",
+                        mark.isCurrent
+                          ? "font-medium text-zinc-50"
+                          : mark.state === "done"
+                            ? "text-zinc-300"
+                            : "text-zinc-500",
+                      )}
+                    >
+                      {mark.label}
+                    </span>
+                    {mark.state === "done" && mark.key !== "finished" && (
+                      <span className="sr-only">done</span>
+                    )}
+                    {mark.state === "todo" && mark.key !== "more" && (
+                      <span className="sr-only">still to come</span>
+                    )}
+                    {note && <span className="shrink-0 text-zinc-400 tabular-nums">{note}</span>}
+                  </li>
+                </Fragment>
+              );
+            })}
+          </ol>
+          <button
+            type="button"
+            aria-expanded={isOutlineOpen}
+            onClick={onToggleOutline}
+            className={cn(
+              "ml-auto flex h-8 shrink-0 items-center gap-1.5 rounded text-zinc-300 outline-none hover:text-zinc-100 focus-visible:ring-2 focus-visible:ring-zinc-500",
+              // On a phone the whole strip opens the stages.
+              "max-lg:after:absolute max-lg:after:inset-0",
+            )}
+          >
+            <ListTree className="size-3.5 text-zinc-400" aria-hidden />
+            <span className="max-lg:sr-only">All stages</span>
+          </button>
+        </div>
+      )}
+      {(nested.length > 0 || subAgents) && (
+        <div
+          className={cn(
+            "flex flex-wrap items-center gap-x-6 gap-y-1.5",
+            steps ? "-mt-0.5 pb-2.5" : "py-2.5",
+          )}
+        >
+          {nested.map((step) => {
+            const note = [describeStep(step), workedFor(step)].filter(Boolean).join(", ");
+            return (
+              <p key={step.name} className="flex min-w-0 items-baseline gap-1.5 text-zinc-400">
+                <StageIcon state={step.state} className="self-center max-sm:mt-1 max-sm:self-start" />
+                <span className="min-w-0">
+                  {step.path.slice(1).map((group) => `${group} › `)}
+                  <span className="font-medium text-zinc-100">{step.label}</span>
+                  {note && <span className="tabular-nums"> {note}</span>}
+                  {step.sentBackBy && `. Sent back by ${step.sentBackBy}`}
+                </span>
+              </p>
+            );
+          })}
+          {subAgents && (
+            <button
+              type="button"
+              onClick={onShowSubAgents}
+              title="See the sub-agents under Details"
+              className="relative z-1 flex items-center rounded underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-zinc-500"
+            >
+              <SubAgentProgressBar progress={subAgents} className="text-zinc-300" />
+            </button>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}

@@ -11,6 +11,7 @@ import {
   BlueprintOrchestrator,
   ControlPlaneEventBus,
   createControlPlaneHandler,
+  type TaskListItem,
 } from "../src/index.ts";
 
 const SAMPLE_FACTORY = resolve(import.meta.dir, "../../../examples/sample-factory");
@@ -153,6 +154,7 @@ describe("ControlPlane HTTP & SSE API", () => {
       const detailRes = await handler(new Request(`http://127.0.0.1/api/tasks/${created.task.id}`));
       const detail = (await detailRes.json()) as {
         runs: Array<{ stageName: string }>;
+        stages: TaskListItem["stages"];
         events: unknown[];
         scores: unknown[];
       };
@@ -163,6 +165,16 @@ describe("ControlPlane HTTP & SSE API", () => {
         "handoff",
       ]);
       expect(detail.events.length).toBeGreaterThan(5);
+
+      const listRes = await handler(new Request("http://127.0.0.1/api/tasks"));
+      const { tasks } = (await listRes.json()) as { tasks: TaskListItem[] };
+      expect(detail.stages).toEqual(tasks[0]!.stages);
+      expect(tasks[0]!.stages.map(({ name, status }) => [name, status])).toEqual([
+        ["triage", "succeeded"],
+        ["spec", "succeeded"],
+        ["implement", "succeeded"],
+        ["handoff", "succeeded"],
+      ]);
       expect(detail.scores).toHaveLength(1);
 
       const scoresRes = await handler(new Request("http://127.0.0.1/api/scores"));

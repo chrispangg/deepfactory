@@ -20,9 +20,11 @@ export function HomePageClient() {
     factoryData,
     tasks,
     cloudRuns,
+    runsLoadedAt,
     gates,
     loadSnapshot,
     handleCreateCloudRun,
+    handleStartBlueprint,
     setBanner,
     setError,
   } = useControlPlane();
@@ -33,8 +35,15 @@ export function HomePageClient() {
   }, [legacyTarget, router]);
 
   const requests = useMemo(
-    () => buildRequests({ runs: cloudRuns, tasks, openGates: gates }),
-    [cloudRuns, tasks, gates],
+    () =>
+      buildRequests({
+        runs: cloudRuns,
+        tasks,
+        openGates: gates,
+        graph: factoryData?.blueprintGraph,
+        loadedAt: runsLoadedAt,
+      }),
+    [cloudRuns, runsLoadedAt, tasks, gates, factoryData],
   );
   const refresh = useCallback(() => loadSnapshot(), [loadSnapshot]);
   const { answering, answerGate } = useAnswerGate({ onChanged: refresh, onError: setError });
@@ -57,13 +66,14 @@ export function HomePageClient() {
   return (
     <RequestsHome
       requests={requests}
-      factory={factoryData.factory}
+      factoryData={factoryData}
       isSampleMode={isSampleMode}
       canWrite={authState?.role !== "viewer"}
       approvingGateIds={answering}
       search={searchParams.get("q")}
       onSearchChange={handleSearchChange}
       onStart={handleCreateCloudRun}
+      onStartBlueprint={handleStartBlueprint}
       onApprove={handleApprove}
     />
   );

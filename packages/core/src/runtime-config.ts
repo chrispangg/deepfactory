@@ -61,6 +61,11 @@ export interface RuntimeWorkerConfig {
   pollIntervalMs?: number;
 }
 
+export interface RuntimeBlueprintConfig {
+  /** Stages a task may run without an approval before it fails (default 100). */
+  maxSteps?: number;
+}
+
 export interface RuntimeLlmConfig {
   /** "anthropic" | "openai" | "heuristic" (default: auto-detects from API keys unless mock harness is forced). */
   provider?: "anthropic" | "openai" | "heuristic";
@@ -76,6 +81,7 @@ export interface RuntimeProfileConfig {
   sandbox: RuntimeSandboxConfig;
   harnesses?: RuntimeHarnessesConfig;
   worker?: RuntimeWorkerConfig;
+  blueprint?: RuntimeBlueprintConfig;
   llm?: RuntimeLlmConfig;
   notifiers?: RuntimeNotifierConfig[];
   auth?: ControlPlaneAuthConfig;
@@ -177,6 +183,13 @@ function normalizeInterpolatedProfile(raw: Record<string, unknown>): RuntimeProf
     if (ttl !== undefined) profile.worker.leaseTtlSec = ttl;
     const poll = coerceNumber((profile.worker as { pollIntervalMs?: unknown }).pollIntervalMs);
     if (poll !== undefined) profile.worker.pollIntervalMs = poll;
+  }
+
+  if (profile.blueprint && typeof profile.blueprint === "object") {
+    const raw = (profile.blueprint as { maxSteps?: unknown }).maxSteps;
+    const maxSteps = coerceNumber(raw);
+    if (maxSteps !== undefined) profile.blueprint.maxSteps = maxSteps;
+    else if (raw === "") delete profile.blueprint.maxSteps;
   }
 
   if (profile.harnesses?.custom !== undefined) {

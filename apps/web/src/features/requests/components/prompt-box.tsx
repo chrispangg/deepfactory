@@ -4,8 +4,11 @@ import { ChevronDown, FolderGit2, Loader2, SlidersHorizontal } from "lucide-reac
 import { type FormEvent, type ReactNode, useId, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { browserStorage } from "@/lib/browser-storage";
-import type { FactoryInfo } from "@/types/api";
+import { getStageLabel, getStageNames, hasApprovals } from "@/lib/stages";
+import { cn } from "@/lib/utils";
+import type { BlueprintGraphPayload, FactoryInfo } from "@/types/api";
 import {
+  buildBlueprintPayload,
   buildStartPayload,
   countChangedOptions,
   HARNESSES,
@@ -13,6 +16,7 @@ import {
   OTHER_REPO,
   parseRunOptions,
   type RunOptions,
+  type StartBlueprintPayload,
   type StartRunPayload,
 } from "../utils/run-options";
 
@@ -38,17 +42,74 @@ function Field({
   );
 }
 
+const MODE_LABELS: Record<RunOptions["mode"], string> = {
+  agent: "One agent",
+  blueprint: "Blueprint",
+};
+
+function ModeSwitch({
+  mode,
+  onChange,
+}: {
+  mode: RunOptions["mode"];
+  onChange: (mode: RunOptions["mode"]) => void;
+}) {
+  const name = useId();
+  return (
+    <fieldset className="mr-1 flex h-8 rounded-lg border border-zinc-700 p-0.5">
+      <legend className="sr-only">Who does the work</legend>
+      {(["agent", "blueprint"] as const).map((value) => (
+        <label
+          key={value}
+          className={cn(
+            "flex cursor-pointer items-center rounded-md px-2.5 text-[13px] has-focus-visible:ring-1 has-focus-visible:ring-zinc-400",
+            mode === value ? "bg-zinc-700 text-zinc-50" : "text-zinc-400 hover:text-zinc-100",
+          )}
+        >
+          <input
+            type="radio"
+            name={name}
+            checked={mode === value}
+            onChange={() => onChange(value)}
+            className="sr-only"
+          />
+          {MODE_LABELS[value]}
+        </label>
+      ))}
+    </fieldset>
+  );
+}
+
+const MAX_NAMED_STAGES = 6;
+
+function describeBlueprint(graph: BlueprintGraphPayload): string {
+  const stages = getStageNames(graph).map((name) => getStageLabel(graph, name));
+  const route =
+    stages.length > MAX_NAMED_STAGES
+      ? `up to ${stages.length} stages`
+      : new Intl.ListFormat("en-GB").format(stages);
+  const pause = hasApprovals(graph) ? ", and may stop for your approval" : "";
+  return `Goes through ${route}. Slower and costs more than one agent${pause}.`;
+}
+
 export function PromptBox({
   factory,
+  blueprintGraph,
   onStart,
+  onStartBlueprint,
 }: {
   factory: FactoryInfo;
+  blueprintGraph: BlueprintGraphPayload;
   onStart: (payload: StartRunPayload) => Promise<void>;
+  onStartBlueprint: (payload: StartBlueprintPayload) => Promise<void>;
 }) {
   const [prompt, setPrompt] = useState("");
-  const [options, setOptions] = useState<RunOptions>(() =>
+  const [savedOptions, setOptions] = useState<RunOptions>(() =>
     parseRunOptions(browserStorage.get(STORAGE_KEY), factory),
   );
+  const hasBlueprint = getStageNames(blueprintGraph).length > 0;
+  const options: RunOptions = hasBlueprint ? savedOptions : { ...savedOptions, mode: "agent" };
+  const isBlueprint = options.mode === "blueprint";
   const [showOptions, setShowOptions] = useState(false);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -56,7 +117,14 @@ export function PromptBox({
 
   const set = <K extends keyof RunOptions>(key: K, value: RunOptions[K]) =>
     setOptions((current) => ({ ...current, [key]: value }));
+  const setMode = (mode: RunOptions["mode"]) => {
+    set("mode", mode);
+    // Kept straight away, while the other choices are kept once a run starts with them.
+    const kept = parseRunOptions(browserStorage.get(STORAGE_KEY), factory);
+    browserStorage.set(STORAGE_KEY, JSON.stringify({ ...kept, mode }));
+  };
   const hasRepo = options.repo !== NO_REPO;
+  const hasOptions = !isBlueprint || hasRepo;
   const changedCount = countChangedOptions(options);
 
   const handleSubmit = async (event: FormEvent) => {
@@ -65,8 +133,9 @@ export function PromptBox({
     setStarting(true);
     setError(null);
     try {
-      await onStart(buildStartPayload(prompt, options, factory));
-      browserStorage.set(STORAGE_KEY, JSON.stringify(options));
+      if (isBlueprint) await onStartBlueprint(buildBlueprintPayload(prompt, options, factory));
+      else await onStart(buildStartPayload(prompt, options, factory));
+      browserStorage.set(STORAGE_KEY, JSON.stringify(savedOptions));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -95,6 +164,7 @@ export function PromptBox({
       />
 
       <div className="flex flex-wrap items-center gap-x-1 gap-y-2 px-2.5 pt-1 pb-2.5">
+        {hasBlueprint && <ModeSwitch mode={options.mode} onChange={setMode} />}
         <div className="relative flex min-w-0 items-center text-zinc-300 hover:text-zinc-100">
           <FolderGit2 className="pointer-events-none absolute left-2 h-4 w-4 text-zinc-400" />
           <select
@@ -130,22 +200,24 @@ export function PromptBox({
           {options.prReady ? "Open a PR" : "Open a draft PR"}
         </label>
 
-        <button
-          type="button"
-          aria-expanded={showOptions}
-          aria-controls={optionsId}
-          onClick={() => setShowOptions((shown) => !shown)}
-          className="flex h-8 items-center gap-2 rounded-md px-2 text-[13px] text-zinc-300 hover:text-zinc-100 focus-visible:ring-1 focus-visible:ring-zinc-500 focus-visible:outline-none"
-        >
-          <SlidersHorizontal className="h-3.5 w-3.5 text-zinc-400" />
-          Options
-          {changedCount > 0 && (
-            <span className="text-zinc-400 tabular-nums">
-              {changedCount}
-              <span className="sr-only"> changed</span>
-            </span>
-          )}
-        </button>
+        {hasOptions && (
+          <button
+            type="button"
+            aria-expanded={showOptions}
+            aria-controls={optionsId}
+            onClick={() => setShowOptions((shown) => !shown)}
+            className="flex h-8 items-center gap-2 rounded-md px-2 text-[13px] text-zinc-300 hover:text-zinc-100 focus-visible:ring-1 focus-visible:ring-zinc-500 focus-visible:outline-none"
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5 text-zinc-400" />
+            Options
+            {changedCount > 0 && (
+              <span className="text-zinc-400 tabular-nums">
+                {changedCount}
+                <span className="sr-only"> changed</span>
+              </span>
+            )}
+          </button>
+        )}
 
         <Button
           type="submit"
@@ -158,6 +230,10 @@ export function PromptBox({
           {starting ? "Starting" : "Start run"}
         </Button>
       </div>
+
+      {isBlueprint && (
+        <p className="px-4 pb-3.5 text-[13px] text-zinc-400">{describeBlueprint(blueprintGraph)}</p>
+      )}
 
       {options.repo === OTHER_REPO && (
         <div className="px-4 pb-3.5">
@@ -178,72 +254,76 @@ export function PromptBox({
 
       <div
         id={optionsId}
-        hidden={!showOptions}
+        hidden={!showOptions || !hasOptions}
         className="border-t border-zinc-800 px-4 pt-3.5 pb-4"
       >
         <div className="grid gap-3.5 sm:grid-cols-2">
-          <Field label="Agent">
-            {(id) => (
-              <select
-                id={id}
-                value={options.harness}
-                onChange={(e) => set("harness", e.target.value)}
-                className={FIELD_CLASS}
-              >
-                <option value="">Default</option>
-                {HARNESSES.map((h) => (
-                  <option key={h} value={h}>
-                    {h === "mock" ? "mock (dry run)" : h}
-                  </option>
-                ))}
-              </select>
-            )}
-          </Field>
-          <Field label="Model">
-            {(id) => (
-              <input
-                id={id}
-                value={options.model}
-                onChange={(e) => set("model", e.target.value)}
-                placeholder="Default"
-                className={FIELD_CLASS}
-              />
-            )}
-          </Field>
-          <Field label="Worker">
-            {(id) => (
-              <select
-                id={id}
-                value={options.worker}
-                onChange={(e) => set("worker", e.target.value)}
-                className={FIELD_CLASS}
-              >
-                <option value="">Default ({factory.foreman})</option>
-                {Object.keys(factory.workers).map((w) => (
-                  <option key={w} value={w}>
-                    {w}
-                  </option>
-                ))}
-              </select>
-            )}
-          </Field>
-          <Field label="Runner">
-            {(id) => (
-              <select
-                id={id}
-                value={options.runner}
-                onChange={(e) => set("runner", e.target.value)}
-                className={FIELD_CLASS}
-              >
-                <option value="">Default</option>
-                {Object.keys(factory.runners).map((r) => (
-                  <option key={r} value={r}>
-                    {r}
-                  </option>
-                ))}
-              </select>
-            )}
-          </Field>
+          {!isBlueprint && (
+            <>
+              <Field label="Agent">
+                {(id) => (
+                  <select
+                    id={id}
+                    value={options.harness}
+                    onChange={(e) => set("harness", e.target.value)}
+                    className={FIELD_CLASS}
+                  >
+                    <option value="">Default</option>
+                    {HARNESSES.map((h) => (
+                      <option key={h} value={h}>
+                        {h === "mock" ? "mock (dry run)" : h}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </Field>
+              <Field label="Model">
+                {(id) => (
+                  <input
+                    id={id}
+                    value={options.model}
+                    onChange={(e) => set("model", e.target.value)}
+                    placeholder="Default"
+                    className={FIELD_CLASS}
+                  />
+                )}
+              </Field>
+              <Field label="Worker">
+                {(id) => (
+                  <select
+                    id={id}
+                    value={options.worker}
+                    onChange={(e) => set("worker", e.target.value)}
+                    className={FIELD_CLASS}
+                  >
+                    <option value="">Default ({factory.foreman})</option>
+                    {Object.keys(factory.workers).map((w) => (
+                      <option key={w} value={w}>
+                        {w}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </Field>
+              <Field label="Runner">
+                {(id) => (
+                  <select
+                    id={id}
+                    value={options.runner}
+                    onChange={(e) => set("runner", e.target.value)}
+                    className={FIELD_CLASS}
+                  >
+                    <option value="">Default</option>
+                    {Object.keys(factory.runners).map((r) => (
+                      <option key={r} value={r}>
+                        {r}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </Field>
+            </>
+          )}
           {hasRepo && (
             <Field label="Start from branch">
               {(id) => (

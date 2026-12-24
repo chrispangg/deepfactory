@@ -49,6 +49,8 @@ services:
       SPECFOUNDRY_SECRETS_FILE: /data/.env.secrets
       # Set to "auto" to use each worker's configured harness (claude-code / codex), or "mock" for smoke tests
       SPECFOUNDRY_HARNESS: ${SPECFOUNDRY_HARNESS:-auto}
+      # How many stages a Blueprint task may run without an approval
+      SPECFOUNDRY_BLUEPRINT_MAX_STEPS: ${SPECFOUNDRY_BLUEPRINT_MAX_STEPS:-100}
       # Azure Container Apps Dynamic Sessions & Entra Service Principal credentials
       ACA_SESSION_POOL_ENDPOINT: ${ACA_SESSION_POOL_ENDPOINT:?Set ACA_SESSION_POOL_ENDPOINT}
       AZURE_ACR_REGISTRY: ${AZURE_ACR_REGISTRY:-}

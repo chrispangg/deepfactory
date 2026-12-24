@@ -16,7 +16,7 @@ import type {
   StateStore,
   TaskRecord,
 } from "@specfoundry/protocol";
-import type { CompiledFactory, ResolvedBlueprintStage } from "@specfoundry/spec";
+import type { BlueprintEdge, CompiledFactory, ResolvedBlueprintStage } from "@specfoundry/spec";
 import {
   authenticateCredentials,
   authenticateRequest,
@@ -43,11 +43,14 @@ import { MULTI_AGENT_MCP_PATH, MultiAgentMcpServer } from "./multi-agent-mcp.ts"
 import type { BlueprintOrchestrator } from "./orchestrator.ts";
 import { handlePlatformApiRequest } from "./platform-api.ts";
 import { ScorerEngine } from "./scorer-engine.ts";
+import { summarizeTaskStages, type TaskStage } from "./task-stages.ts";
 import { verifyAndNormalizeGitHubWebhook, verifyCustomWebhook } from "./webhook-ingress.ts";
 
 export interface BlueprintGraphNode {
   id: string;
   label: string;
+  /** The stage's `displayName` in factory.yaml. */
+  displayName?: string;
   kind: "start" | "end" | "leaf" | "scope";
   worker?: string;
   scopePath: string[];
@@ -149,16 +152,28 @@ export function buildBlueprintGraph(factory: CompiledFactory): BlueprintGraphPay
     });
   }
 
+  /** Replaces `end` with whatever follows the scope, which needs both conditions to hold. */
+  const leaveScope = (to: BlueprintEdge[], afterScope: BlueprintEdge[]): BlueprintEdge[] =>
+    to.flatMap((edge) => {
+      if (edge.stage !== "end") return [edge];
+      return afterScope.map((next) => {
+        const when = [edge.when, next.when].filter(Boolean).join(" ");
+        return { stage: next.stage, ...(when ? { when } : {}) };
+      });
+    });
+
   const walkStages = (
     stages: Record<string, ResolvedBlueprintStage>,
     scopePath: string[],
-    scopeEndTarget: string,
+    /** Where the work goes once this scope reaches its `end`. */
+    afterScope: BlueprintEdge[],
   ) => {
     for (const stage of Object.values(stages)) {
       if (stage.kind === "leaf") {
         nodes.push({
           id: stage.name,
           label: stage.name,
+          ...(stage.displayName ? { displayName: stage.displayName } : {}),
           kind: "leaf",
           worker: stage.worker,
           scopePath,
@@ -176,6 +191,7 @@ export function buildBlueprintGraph(factory: CompiledFactory): BlueprintGraphPay
         nodes.push({
           id: stage.name,
           label: stage.name,
+          ...(stage.displayName ? { displayName: stage.displayName } : {}),
           kind: "scope",
           worker: stage.worker,
           scopePath,
@@ -195,24 +211,22 @@ export function buildBlueprintGraph(factory: CompiledFactory): BlueprintGraphPay
             conditional: Boolean(innerStart.when),
           });
         }
-        walkStages(stage.stages, [...scopePath, stage.name], scopeEndTarget);
+        walkStages(stage.stages, [...scopePath, stage.name], leaveScope(stage.to, afterScope));
       }
 
-      for (let idx = 0; idx < stage.to.length; idx++) {
-        const edge = stage.to[idx]!;
-        const target = edge.stage === "end" ? scopeEndTarget : edge.stage;
+      leaveScope(stage.to, afterScope).forEach((edge, idx) => {
         edges.push({
-          id: `e-${stage.name}-${target}-${idx}`,
+          id: `e-${stage.name}-${edge.stage}-${idx}`,
           source: stage.name,
-          target,
+          target: edge.stage,
           ...(edge.when ? { when: edge.when } : {}),
           conditional: Boolean(edge.when),
         });
-      }
+      });
     }
   };
 
-  walkStages(factory.blueprint.stages, [], "__end__");
+  walkStages(factory.blueprint.stages, [], [{ stage: "__end__" }]);
   nodes.push({ id: "__end__", label: "End", kind: "end", scopePath: [], gates: [] });
 
   return {
@@ -395,6 +409,8 @@ export interface TaskListItem {
   task: TaskRecord;
   runsCount: number;
   activeStage?: string;
+  /** One entry for each Blueprint stage the task has run. */
+  stages: TaskStage[];
   openGate?: GateRecord;
   scores: ScoreRecord[];
 }
@@ -849,6 +865,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             task,
             runsCount: runs.length,
             ...(topFrame ? { activeStage: topFrame.currentStage } : {}),
+            stages: summarizeTaskStages(runs),
             ...(gates.find((g) => g.status === "open")
               ? { openGate: gates.find((g) => g.status === "open") }
               : {}),
@@ -921,7 +938,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         deps.stateStore.listEvents({ taskId }),
         deps.stateStore.listScoresForTask(taskId),
       ]);
-      return jsonResponse({ task, runs, gates, events, scores });
+      return jsonResponse({ task, runs, stages: summarizeTaskStages(runs), gates, events, scores });
     }
 
     if (pathname === "/api/gates" && req.method === "GET") {

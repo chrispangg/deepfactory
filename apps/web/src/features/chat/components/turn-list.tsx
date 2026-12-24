@@ -1,5 +1,6 @@
 import { ChevronRight, Loader2 } from "lucide-react";
 import { memo, type ReactNode } from "react";
+import { describeVisit } from "@/lib/stages";
 import { useLiveClock } from "@/lib/use-live-clock";
 import { cn } from "@/lib/utils";
 import { type Activity, splitTurn, type Turn, type TurnLead } from "../utils/build-chat";
@@ -164,6 +165,11 @@ function Lead({ lead }: { lead: TurnLead }) {
   );
 }
 
+/** Where the outline of stages sends someone who picks a run's stage. */
+export function stageHeadingId(runId: string): string {
+  return `stage-${runId}`;
+}
+
 export const TurnList = memo(function TurnList({
   turns,
   isOpen,
@@ -179,6 +185,15 @@ export const TurnList = memo(function TurnList({
     return (
       <div key={turn.id} className="space-y-4">
         {turn.lead && <Lead lead={turn.lead} />}
+        {turn.stage && (
+          <h3
+            id={stageHeadingId(turn.stage.runId)}
+            tabIndex={-1}
+            className="flex scroll-mt-4 items-center gap-3 rounded pt-1 text-xs text-zinc-400 outline-none after:h-px after:min-w-4 after:flex-1 after:bg-zinc-800 focus-visible:ring-2 focus-visible:ring-zinc-500"
+          >
+            {[turn.stage.label, describeVisit(turn.stage.visit)].filter(Boolean).join(", ")}
+          </h3>
+        )}
         {work.length > 0 && (
           <Fold label={`Worked for ${formatDuration(duration)}`}>
             <div className="mt-3 ml-[7px] space-y-4 border-l border-zinc-800 pl-3.5">

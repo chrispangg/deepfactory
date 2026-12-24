@@ -25,16 +25,31 @@ All Control Plane endpoints are served on port `4310` by default (`packages/core
 
 | Method | Path | Description |
 | --- | --- | --- |
-| `GET` | `/api/factory` | Returns live `CompiledFactory` IR and React Flow `blueprintGraph` (`nodes`, `edges`) |
+| `GET` | `/api/factory` | Returns live `CompiledFactory` IR and React Flow `blueprintGraph` (`nodes`, `edges`). `scopePath` lists the groups a node is in, outermost first, and a group's last stage links to whatever follows the group |
 | `GET` | `/api/events/stream` | Global SSE stream (`connected`, `task_updated`, `run_updated`, `message_updated`, `event`, `gate_opened`, `gate_answered`, `scores_updated`). Optional `?taskId=` and `?runId=` filters |
-| `GET` | `/api/tasks` | Lists Blueprint tasks (`?limit=50`) with active stage, open gate, and scores |
+| `GET` | `/api/tasks` | Lists Blueprint tasks (`?limit=50`), each with its `task`, [`stages`](#task-stages), open gate, and scores |
 | `POST` | `/api/tasks` | Starts a Blueprint task `{ prompt, startStage?, triggerSource?, repo? }`. Runs synchronously by default; pass `?sync=false` to run in background |
-| `GET` | `/api/tasks/:id` | Returns `{ task, runs, gates, events, scores }` for one task |
+| `GET` | `/api/tasks/:id` | Returns `{ task, stages, runs, gates, events, scores }` for one task |
 | `GET` | `/api/gates` | Lists open human gates (pass `?all=true` to include answered/expired gates) |
 | `POST` | `/api/gates/:id/respond` | Answers a gate `{ answer, note?, answeredBy? }` and resumes the Blueprint task |
 | `GET` | `/api/automations` | Lists configured automations and webhooks |
 | `POST` | `/api/automations/:name/trigger` | Manually dispatches a named automation with optional JSON body payload |
 | `GET` | `/api/scores` | Lists persisted scorer evaluations and summary (`total`, `passed`, `failed`, `passRate`, `avgScore`). Optional `?taskId=` filter |
+
+### Task Stages
+
+`stages` has one entry for each stage a task has reached, in the order it first reached them. Stages it hasn't reached are only in `blueprintGraph`.
+
+| Field | Description |
+| --- | --- |
+| `name` | Stage name from `factory.yaml` |
+| `scopePath` | The groups the stage is in, outermost first. Empty for a top-level stage |
+| `runId`, `status`, `startedAt` | The stage's latest run |
+| `leaseExpiresAt` | When that run's lease ends. A `running` run whose lease has passed has lost its server |
+| `visits` | How often the task reached the stage. Trying again after a failed or cancelled run isn't another visit |
+| `sentBackBy` | The later stage that sent the work back, if that started the latest visit |
+
+When a task fails, `task.errorMessage` can say why, such as [reaching the stage limit](/docs/foundry-config/blueprints#stage-limit).
 
 ## Cloud Agent Runs (`/api/v1/runs`)
 

@@ -137,6 +137,17 @@ worker:
   pollIntervalMs: 500
 ```
 
+### `blueprint`
+
+Limit how many stages a Blueprint task can run before it stops:
+
+```yaml title="runtime.yaml"
+blueprint:
+  maxSteps: 100 # default
+```
+
+See [Stage Limit](/docs/foundry-config/blueprints#stage-limit) for what counts.
+
 ### `llm`
 
 Configure the LLM client powering `LlmBlueprintEvaluator` and `LlmScorerJudge`:

@@ -2,11 +2,13 @@
 
 import { Search, X } from "lucide-react";
 import { type ReactNode, useId, useMemo, useState } from "react";
+import { getStageNames } from "@/lib/stages";
 import { useLiveClock } from "@/lib/use-live-clock";
-import type { FactoryInfo, GateRecord } from "@/types/api";
+import { cn } from "@/lib/utils";
+import type { FactoryResponse, GateRecord } from "@/types/api";
 import { useOpenedRequests } from "../hooks/use-opened-requests";
 import { groupRequests, matchesSearch, type RequestItem } from "@/lib/requests";
-import type { StartRunPayload } from "../utils/run-options";
+import type { StartBlueprintPayload, StartRunPayload } from "../utils/run-options";
 import { PromptBox } from "./prompt-box";
 import { RequestRow } from "./request-row";
 
@@ -42,17 +44,18 @@ function Section({
 
 export function RequestsHome({
   requests,
-  factory,
+  factoryData: { factory, blueprintGraph },
   isSampleMode,
   canWrite,
   approvingGateIds,
   search,
   onSearchChange,
   onStart,
+  onStartBlueprint,
   onApprove,
 }: {
   requests: RequestItem[];
-  factory: FactoryInfo;
+  factoryData: FactoryResponse;
   isSampleMode: boolean;
   /** False for viewers, who can look but not start or approve anything. */
   canWrite: boolean;
@@ -61,6 +64,7 @@ export function RequestsHome({
   search: string | null;
   onSearchChange: (search: string | null) => void;
   onStart: (payload: StartRunPayload) => Promise<void>;
+  onStartBlueprint: (payload: StartBlueprintPayload) => Promise<void>;
   onApprove: (gate: GateRecord) => void;
 }) {
   const nowMs = useLiveClock(true, 30_000);
@@ -75,11 +79,19 @@ export function RequestsHome({
   const isEmpty = groups.needsYou.length + groups.working.length + groups.done.length === 0;
   const doneLimit = showAllDone || query ? groups.done.length : RECENT_DONE;
 
+  const hasProgressColumn = useMemo(
+    () =>
+      getStageNames(blueprintGraph).length > 0 || requests.some((request) => request.subAgents),
+    [blueprintGraph, requests],
+  );
+
   const renderRow = (request: RequestItem, isDone = false) => (
     <RequestRow
       key={request.id}
       request={request}
+      hasProgressColumn={hasProgressColumn}
       isDone={isDone}
+      isSampleMode={isSampleMode}
       nowMs={nowMs}
       canApprove={canWrite}
       isApproving={Boolean(request.gate && approvingGateIds.has(request.gate.id))}
@@ -89,10 +101,20 @@ export function RequestsHome({
 
   return (
     <div className="h-full overflow-y-auto">
-      <div className="mx-auto max-w-[54rem] space-y-9 px-4 py-6 sm:px-6 sm:py-9">
+      <div
+        className={cn(
+          "mx-auto space-y-9 px-4 py-6 sm:px-6 sm:py-9",
+          hasProgressColumn ? "max-w-[67.5rem]" : "max-w-[54rem]",
+        )}
+      >
         <h1 className="sr-only">Runs</h1>
         {canWrite ? (
-          <PromptBox factory={factory} onStart={onStart} />
+          <PromptBox
+            factory={factory}
+            blueprintGraph={blueprintGraph}
+            onStart={onStart}
+            onStartBlueprint={onStartBlueprint}
+          />
         ) : (
           <p className="rounded-xl border border-zinc-800 px-4 py-3.5 text-sm text-zinc-400">
             Your account can view runs, but not start or approve them.

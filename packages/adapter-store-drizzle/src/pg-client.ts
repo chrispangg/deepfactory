@@ -8,6 +8,7 @@ const MIGRATION_FILES = [
   "0002_webhook_deliveries_pg.sql",
   "0003_cloud_agent_runs_pg.sql",
   "0004_slices_9_10_pg.sql",
+  "0005_task_error_pg.sql",
 ] as const;
 
 export function splitSqlStatements(sqlText: string): string[] {

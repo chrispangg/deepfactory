@@ -65,6 +65,7 @@ function mapTaskRow(row: Record<string, unknown>): TaskRecord {
     prompt: String(row.prompt),
     status: String(row.status) as TaskStatus,
     scopeStack: parseJson<ScopeFrame[]>(row.scope_stack),
+    ...(row.error_message ? { errorMessage: String(row.error_message) } : {}),
     createdAt: asIso(row.created_at),
     updatedAt: asIso(row.updated_at),
   };
@@ -188,8 +189,8 @@ export class PgStateStore implements StateStore {
   async createTask(task: TaskRecord): Promise<void> {
     await this.pg.query(
       `INSERT INTO tasks
-       (id, snapshot_id, trigger_source, trigger_payload, prompt, status, scope_stack, lease_owner, lease_expires_at, created_at, updated_at)
-       VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7::jsonb, $8, $9::timestamptz, $10::timestamptz, $11::timestamptz)`,
+       (id, snapshot_id, trigger_source, trigger_payload, prompt, status, scope_stack, error_message, lease_owner, lease_expires_at, created_at, updated_at)
+       VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7::jsonb, $8, $9, $10::timestamptz, $11::timestamptz, $12::timestamptz)`,
       [
         task.id,
         task.snapshotId,
@@ -198,6 +199,7 @@ export class PgStateStore implements StateStore {
         task.prompt,
         task.status,
         JSON.stringify(task.scopeStack),
+        task.errorMessage ?? null,
         null,
         null,
         task.createdAt,
@@ -221,7 +223,7 @@ export class PgStateStore implements StateStore {
 
   async updateTask(
     id: string,
-    patch: Partial<Pick<TaskRecord, "status" | "scopeStack" | "updatedAt">>,
+    patch: Partial<Pick<TaskRecord, "status" | "scopeStack" | "errorMessage" | "updatedAt">>,
   ): Promise<void> {
     const sets: string[] = [];
     const params: unknown[] = [];
@@ -234,6 +236,10 @@ export class PgStateStore implements StateStore {
     if (patch.scopeStack !== undefined) {
       sets.push(`scope_stack = $${idx++}::jsonb`);
       params.push(JSON.stringify(patch.scopeStack));
+    }
+    if (patch.errorMessage !== undefined) {
+      sets.push(`error_message = $${idx++}`);
+      params.push(patch.errorMessage);
     }
     sets.push(`updated_at = $${idx++}::timestamptz`);
     params.push(patch.updatedAt ?? new Date().toISOString());

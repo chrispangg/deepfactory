@@ -1,8 +1,28 @@
 import { isSafeHttpUrl } from "./utils";
-import type { EnrichedGate, GateRecord, RunRecord, TaskListItem } from "@/types/api";
+import {
+  buildStageSteps,
+  getCurrentSteps,
+  type StageState,
+  type StageStep,
+  toStageName,
+} from "./stages";
+import type {
+  BlueprintGraphPayload,
+  EnrichedGate,
+  GateRecord,
+  RunRecord,
+  TaskListItem,
+} from "@/types/api";
+
+/** How many runs the pages load. The server sends the most recently updated ones. */
+export const RUN_LIST_LIMIT = 100;
+
+/** A working run renews its lease every 20 seconds or so, so this long past it means nobody does. */
+const STALLED_AFTER_MS = 60_000;
 
 export type RequestState =
   | "approval"
+  | "stalled"
   | "failed"
   | "pr"
   | "working"
@@ -10,6 +30,15 @@ export type RequestState =
   | "queued"
   | "stopped"
   | "done";
+
+/** How far along the runs are that another run started. */
+export interface SubAgentProgress {
+  total: number;
+  finished: number;
+  failed: number;
+  /** Titles of the ones still going. */
+  active: string[];
+}
 
 /** One thing someone asked for: a standalone run, or every step of a Blueprint task. */
 export interface RequestItem {
@@ -19,8 +48,17 @@ export interface RequestItem {
   runIds: string[];
   taskId?: string;
   gate?: GateRecord;
-  stageName?: string;
+  /** Every Blueprint stage. Missing for a run on its own and when the history isn't loaded. */
+  stages?: StageStep[];
+  /** The stages it is at, or was at when it failed or stopped. Empty once it has finished. */
+  currentStages: StageStep[];
+  /** What its current run handed to other agents. */
+  subAgents?: SubAgentProgress;
   errorMessage?: string;
+  /** The error says where it stopped, so nobody else needs to. */
+  hasTaskError?: boolean;
+  /** When it was last known to be working. Only for `stalled`. */
+  lastSeenAt?: string;
   pr?: { url: string; number?: number };
   filesChanged: number;
   /** When it reached this state. */
@@ -55,7 +93,43 @@ function isActive(run: RunRecord): boolean {
   return run.status === "queued" || run.status === "running" || run.status === "cancelling";
 }
 
-function activeState(run: RunRecord | undefined): RequestState {
+export function summarizeSubAgents(children: RunRecord[]): SubAgentProgress | undefined {
+  if (children.length === 0) return undefined;
+  const active = children.filter((run) => isActive(run) || run.status === "paused_on_gate");
+  return {
+    total: children.length,
+    finished: children.length - active.length,
+    failed: children.filter((run) => run.status === "failed").length,
+    active: active.map((run) => toTitle(run.title ?? "") || run.id),
+  };
+}
+
+export function describeSubAgents({ total, finished, failed }: SubAgentProgress): string {
+  const count =
+    total === 1
+      ? `1 sub-agent ${finished === 1 ? "finished" : "working"}`
+      : `${finished} of ${total} sub-agents finished`;
+  return failed > 0 ? `${count}, ${failed} failed` : count;
+}
+
+/** When a run went quiet, if whatever was working on it seems to be gone. */
+function findStall(
+  run: Pick<RunRecord, "status" | "leaseExpiresAt"> | undefined,
+  loadedAt: number | undefined,
+): string | undefined {
+  if (!run?.leaseExpiresAt || loadedAt === undefined) return undefined;
+  if (run.status !== "running" && run.status !== "cancelling") return undefined;
+  return loadedAt - Date.parse(run.leaseExpiresAt) > STALLED_AFTER_MS
+    ? run.leaseExpiresAt
+    : undefined;
+}
+
+/** Whether a run's lease has run out, which only loading it again can confirm. */
+export function mayHaveStalled(run: RunRecord): boolean {
+  return findStall(run, Date.now() + STALLED_AFTER_MS) !== undefined;
+}
+
+function activeState(run: RunRecord | undefined): "stopping" | "queued" | "working" {
   if (run?.status === "cancelling") return "stopping";
   if (run?.status === "queued") return "queued";
   return "working";
@@ -72,7 +146,11 @@ function buildItem(
     runs: RunRecord[];
     taskId?: string;
     gate?: GateRecord;
-    stageName?: string;
+    stages?: StageStep[];
+    currentStages?: StageStep[];
+    subAgents?: SubAgentProgress;
+    taskError?: string;
+    lastSeenAt?: string;
   },
 ): RequestItem {
   const { runs, gate, state } = input;
@@ -88,8 +166,12 @@ function buildItem(
     runIds: runs.map((r) => r.id),
     taskId: input.taskId,
     gate,
-    stageName: input.stageName,
-    errorMessage: state === "failed" ? failedRun?.errorMessage : undefined,
+    stages: input.stages,
+    currentStages: input.currentStages ?? [],
+    subAgents: input.subAgents,
+    errorMessage: state === "failed" ? (input.taskError ?? failedRun?.errorMessage) : undefined,
+    hasTaskError: state === "failed" && input.taskError !== undefined,
+    lastSeenAt: input.lastSeenAt,
     pr: prRun?.gitOutcome?.prUrl
       ? { url: prRun.gitOutcome.prUrl, number: prRun.gitOutcome.prNumber }
       : undefined,
@@ -111,16 +193,39 @@ function buildItem(
   };
 }
 
+interface RequestContext {
+  graph?: BlueprintGraphPayload;
+  getSubAgents?: (run: RunRecord) => SubAgentProgress | undefined;
+  /** When the runs were loaded. Leave out for sample data, whose clock stopped long ago. */
+  loadedAt?: number;
+}
+
+/** Runs are newest first. */
 export function buildTaskRequest(
   taskId: string,
   runs: RunRecord[],
   item: TaskListItem | undefined,
   enrichedGate: EnrichedGate | undefined,
+  { graph, getSubAgents, loadedAt }: RequestContext = {},
 ): RequestItem {
   const task = item?.task;
   const newest = runs[0];
   const active = runs.find(isActive);
   const gate = enrichedGate?.gate ?? item?.openGate;
+  const latest = active ?? newest;
+  const stageName = toStageName(
+    active?.stageName ?? gate?.stageName ?? item?.activeStage ?? newest?.stageName,
+  );
+  const trackStages = (state?: StageState) => {
+    const current = state && stageName ? [{ name: stageName, state }] : [];
+    const isFinished = task?.status === "completed";
+    // Without the history, stages that did run would look skipped, so say only where it is.
+    const history =
+      item?.stages ??
+      (latest && current[0] ? [{ ...latest, name: current[0].name, runId: latest.id, visits: 1 }] : []);
+    const stages = buildStageSteps({ graph, history, current, isFinished });
+    return { stages: item?.stages && stages, currentStages: stages && getCurrentSteps(stages) };
+  };
   const base = {
     id: taskId,
     taskId,
@@ -128,11 +233,14 @@ export function buildTaskRequest(
     title: toTitle(
       task?.prompt ?? enrichedGate?.taskPrompt ?? newest?.title?.replace(/^\[[^\]]+\]\s*/, "") ?? "",
     ) || taskId,
+    subAgents: latest && getSubAgents?.(latest),
+    taskError: task?.errorMessage,
   };
 
   if (gate || task?.status === "waiting_on_gate") {
     return buildItem({
       ...base,
+      ...trackStages("approval"),
       gate,
       state: "approval",
       since: gate?.createdAt ?? task?.updatedAt ?? "",
@@ -141,25 +249,45 @@ export function buildTaskRequest(
 
   // A follow-up can set a step running again after its task has finished.
   if (active || task?.status === "queued" || task?.status === "running") {
+    const lastSeenAt = findStall(
+      active ?? item?.stages?.find(({ name }) => name === stageName),
+      loadedAt,
+    );
+    const state = lastSeenAt
+      ? "stalled"
+      : !active && task?.status === "queued"
+        ? "queued"
+        : activeState(active);
     return buildItem({
       ...base,
-      state: !active && task?.status === "queued" ? "queued" : activeState(active),
-      stageName: active?.stageName ?? item?.activeStage,
+      ...trackStages(state),
+      lastSeenAt,
+      state,
       since: task?.createdAt ?? startOf(active!),
     });
   }
 
   if (!task) {
-    return buildItem({ ...base, state: settledRunState(newest!), since: endOf(newest!) });
+    const state = settledRunState(newest!);
+    return buildItem({
+      ...base,
+      ...trackStages(state === "failed" || state === "stopped" ? state : undefined),
+      state,
+      since: endOf(newest!),
+    });
   }
 
   // The server saves a stopped task as failed; only its last step says it was cancelled.
+  const lastStatus =
+    newest?.status ?? item?.stages?.find(({ name }) => name === item.activeStage)?.status;
   const stopped =
-    task.status === "cancelled" || (task.status === "failed" && newest?.status === "cancelled");
+    task.status === "cancelled" || (task.status === "failed" && lastStatus === "cancelled");
   const hasPr = runs.some((r) => isSafeHttpUrl(r.gitOutcome?.prUrl));
+  const ended = stopped ? "stopped" : task.status === "failed" ? "failed" : undefined;
   return buildItem({
     ...base,
-    state: stopped ? "stopped" : task.status === "failed" ? "failed" : hasPr ? "pr" : "done",
+    ...trackStages(ended),
+    state: ended ?? (hasPr ? "pr" : "done"),
     since:
       newest && Date.parse(endOf(newest)) > Date.parse(task.updatedAt)
         ? endOf(newest)
@@ -167,15 +295,45 @@ export function buildTaskRequest(
   });
 }
 
-export function buildRunRequest(run: RunRecord): RequestItem {
+export function buildRunRequest(
+  run: RunRecord,
+  { getSubAgents, loadedAt }: Omit<RequestContext, "graph"> = {},
+): RequestItem {
   const prompt = typeof run.inputs?.prompt === "string" ? run.inputs.prompt : "";
-  const base = { id: run.id, runs: [run], title: toTitle(run.title || prompt) || run.id };
+  const base = {
+    id: run.id,
+    runs: [run],
+    title: toTitle(run.title || prompt) || run.id,
+    subAgents: getSubAgents?.(run),
+  };
   if (run.status === "paused_on_gate") {
     return buildItem({ ...base, state: "approval", since: endOf(run) });
+  }
+  const lastSeenAt = findStall(run, loadedAt);
+  if (lastSeenAt) {
+    return buildItem({ ...base, state: "stalled", since: run.startedAt, lastSeenAt });
   }
   return isActive(run)
     ? buildItem({ ...base, state: activeState(run), since: run.startedAt })
     : buildItem({ ...base, state: settledRunState(run), since: endOf(run) });
+}
+
+/**
+ * Reads sub-agents from the loaded runs. When some could be missing from that list, it says nothing
+ * instead of counting too few.
+ */
+function createSubAgentLookup(runs: RunRecord[]): NonNullable<RequestContext["getSubAgents"]> {
+  const byParent = new Map<string, RunRecord[]>();
+  for (const run of runs) {
+    if (!run.parentRunId) continue;
+    byParent.set(run.parentRunId, [...(byParent.get(run.parentRunId) ?? []), run]);
+  }
+  const loadedSince =
+    runs.length < RUN_LIST_LIMIT ? 0 : Math.min(...runs.map((run) => Date.parse(run.updatedAt ?? endOf(run))));
+  return (run) =>
+    Date.parse(startOf(run)) >= loadedSince
+      ? summarizeSubAgents(byParent.get(run.id) ?? [])
+      : undefined;
 }
 
 /** Hides benchmark runs and sub-agent runs, which nobody asked for directly. */
@@ -183,7 +341,14 @@ export function buildRequests(input: {
   runs: RunRecord[];
   tasks: TaskListItem[];
   openGates: EnrichedGate[];
+  graph?: BlueprintGraphPayload;
+  loadedAt?: number;
 }): RequestItem[] {
+  const context: RequestContext = {
+    graph: input.graph,
+    getSubAgents: createSubAgentLookup(input.runs),
+    loadedAt: input.loadedAt,
+  };
   const runs = input.runs
     .filter((r) => !r.parentRunId && !r.triggerSource?.startsWith("benchmark:"))
     .sort((a, b) => Date.parse(startOf(b)) - Date.parse(startOf(a)));
@@ -198,9 +363,15 @@ export function buildRequests(input: {
 
   return [
     ...[...taskIds].map((id) =>
-      buildTaskRequest(id, runsByTask.get(id) ?? [], taskById.get(id), gateByTask.get(id)),
+      buildTaskRequest(
+        id,
+        runsByTask.get(id) ?? [],
+        taskById.get(id),
+        gateByTask.get(id),
+        context,
+      ),
     ),
-    ...runs.filter((r) => !r.taskId).map(buildRunRequest),
+    ...runs.filter((r) => !r.taskId).map((run) => buildRunRequest(run, context)),
   ];
 }
 
@@ -215,7 +386,11 @@ export function groupRequests(
 ): RequestGroups {
   const groups: RequestGroups = { needsYou: [], working: [], done: [] };
   for (const request of requests) {
-    if (request.state === "approval" || (needsOpening(request) && !isOpened(request))) {
+    if (
+      request.state === "approval" ||
+      request.state === "stalled" ||
+      (needsOpening(request) && !isOpened(request))
+    ) {
       groups.needsYou.push(request);
     } else if (
       request.state === "working" ||

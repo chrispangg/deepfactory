@@ -51,6 +51,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   prompt TEXT NOT NULL,
   status TEXT NOT NULL,
   scope_stack_json TEXT NOT NULL,
+  error_message TEXT,
   lease_owner TEXT,
   lease_expires_at TEXT,
   created_at TEXT NOT NULL,
@@ -207,6 +208,8 @@ CREATE TABLE IF NOT EXISTS webhook_deliveries (
 );
 `;
 
+const EXTRA_TASK_COLUMNS: Array<[string, string]> = [["error_message", "TEXT"]];
+
 const EXTRA_RUN_COLUMNS: Array<[string, string]> = [
   ["title", "TEXT"],
   ["trigger_source", "TEXT NOT NULL DEFAULT 'blueprint'"],
@@ -238,6 +241,7 @@ function mapTaskRow(row: typeof schema.tasks.$inferSelect): TaskRecord {
     prompt: row.prompt,
     status: row.status as TaskStatus,
     scopeStack: JSON.parse(row.scopeStackJson) as ScopeFrame[],
+    ...(row.errorMessage ? { errorMessage: row.errorMessage } : {}),
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -331,15 +335,21 @@ export class SqliteStateStore implements StateStore {
   }
 
   private ensureLegacyColumns(): void {
-    const existing = new Set(
-      this.sqlite
-        .query<{ name: string }, []>("PRAGMA table_info(runs)")
-        .all()
-        .map((c) => c.name),
-    );
-    for (const [col, def] of EXTRA_RUN_COLUMNS) {
-      if (!existing.has(col)) {
-        this.sqlite.exec(`ALTER TABLE runs ADD COLUMN ${col} ${def}`);
+    const extraColumns: Array<[table: string, columns: Array<[string, string]>]> = [
+      ["runs", EXTRA_RUN_COLUMNS],
+      ["tasks", EXTRA_TASK_COLUMNS],
+    ];
+    for (const [table, columns] of extraColumns) {
+      const existing = new Set(
+        this.sqlite
+          .query<{ name: string }, []>(`PRAGMA table_info(${table})`)
+          .all()
+          .map((c) => c.name),
+      );
+      for (const [col, def] of columns) {
+        if (!existing.has(col)) {
+          this.sqlite.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
+        }
       }
     }
   }
@@ -388,6 +398,7 @@ export class SqliteStateStore implements StateStore {
         prompt: task.prompt,
         status: task.status,
         scopeStackJson: JSON.stringify(task.scopeStack),
+        errorMessage: task.errorMessage ?? null,
         createdAt: task.createdAt,
         updatedAt: task.updatedAt,
       })
@@ -411,13 +422,14 @@ export class SqliteStateStore implements StateStore {
 
   async updateTask(
     id: string,
-    patch: Partial<Pick<TaskRecord, "status" | "scopeStack" | "updatedAt">>,
+    patch: Partial<Pick<TaskRecord, "status" | "scopeStack" | "errorMessage" | "updatedAt">>,
   ): Promise<void> {
     const values: Partial<typeof schema.tasks.$inferInsert> = {
       updatedAt: patch.updatedAt ?? new Date().toISOString(),
     };
     if (patch.status !== undefined) values.status = patch.status;
     if (patch.scopeStack !== undefined) values.scopeStackJson = JSON.stringify(patch.scopeStack);
+    if (patch.errorMessage !== undefined) values.errorMessage = patch.errorMessage;
     if (patch.status && patch.status !== "running") {
       values.leaseOwner = null;
       values.leaseExpiresAt = null;

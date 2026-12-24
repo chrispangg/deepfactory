@@ -1369,6 +1369,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
         secretProvider: rt.secretProvider,
         harnesses: rt.harnesses,
         forceHarnessType: rt.forceHarnessType,
+        maxSteps: rt.maxBlueprintSteps,
         evaluator: rt.evaluator,
         scorerEngine: rt.scorerEngine,
         notifiers: rt.notifiers,
@@ -1413,6 +1414,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
         );
       } else {
         io.stdout(`\nTask ${outcome.task.id} finished with status=${outcome.task.status}\n`);
+        if (outcome.task.errorMessage) io.stdout(`  ${outcome.task.errorMessage}\n`);
         for (const s of outcome.scores) {
           io.stdout(
             `  [score:${s.passed ? "PASS" : "FAIL"}] ${s.scorerName}: ${s.label} (${s.score}) — ${s.rationale}\n`,
@@ -1498,6 +1500,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
           secretProvider: rt.secretProvider,
           harnesses: rt.harnesses,
           forceHarnessType: rt.forceHarnessType,
+          maxSteps: rt.maxBlueprintSteps,
           notifiers: rt.notifiers,
           onEvent: (_taskId, event) => {
             if (!flags.json) {
@@ -1535,6 +1538,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
           );
         } else {
           io.stdout(`\nTask ${outcome.task.id} status=${outcome.task.status}\n`);
+          if (outcome.task.errorMessage) io.stdout(`  ${outcome.task.errorMessage}\n`);
           for (const s of outcome.scores) {
             io.stdout(
               `  [score:${s.passed ? "PASS" : "FAIL"}] ${s.scorerName}: ${s.label} (${s.score}) — ${s.rationale}\n`,
@@ -1762,6 +1766,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
         secretProvider: rt.secretProvider,
         harnesses: rt.harnesses,
         forceHarnessType: rt.forceHarnessType,
+        maxSteps: rt.maxBlueprintSteps,
         evaluator: rt.evaluator,
         scorerEngine: rt.scorerEngine,
         notifiers: rt.notifiers,
@@ -1874,6 +1879,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       codeForges: rt.codeForges,
       runEngine,
       forceHarnessType: rt.forceHarnessType,
+      maxSteps: rt.maxBlueprintSteps,
       evaluator: rt.evaluator,
       scorerEngine: rt.scorerEngine,
       notifiers: rt.notifiers,

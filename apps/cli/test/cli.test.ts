@@ -330,6 +330,8 @@ describe("apps/cli", () => {
           "server:",
           "  host: 0.0.0.0",
           "  port: 4399",
+          "blueprint:",
+          "  maxSteps: ${MAX_STEPS:-40}",
           "",
         ].join("\n"),
         "utf8",
@@ -347,6 +349,7 @@ describe("apps/cli", () => {
         expect(rt.forceHarnessType).toBe("mock");
         expect(rt.host).toBe("0.0.0.0");
         expect(rt.port).toBe(4399);
+        expect(rt.maxBlueprintSteps).toBe(40);
         expect(Object.keys(rt.harnesses)).toEqual([
           "claude-code",
           "codex",
@@ -357,6 +360,19 @@ describe("apps/cli", () => {
         ]);
       } finally {
         await rt.close();
+      }
+
+      const withLimit = (maxSteps: string) =>
+        bootstrapRuntime({
+          factoryDir: SAMPLE_FACTORY,
+          runtimePath: runtimeYamlPath,
+          env: { SPECFOUNDRY_BLUEPRINT_MAX_STEPS: maxSteps },
+        });
+      const limited = await withLimit("250");
+      expect(limited.maxBlueprintSteps).toBe(250);
+      await limited.close();
+      for (const invalid of ["0", "-5", "2.5", "lots"]) {
+        await expect(withLimit(invalid)).rejects.toThrow("must be a whole number above 0");
       }
 
       // Running CLI `run` with `--runtime` uses the profile end-to-end and persists to custom.db

@@ -69,6 +69,7 @@ Produce a concise technical specification covering:
 
 | Property | Required | Description |
 | --- | --- | --- |
+| `displayName` | No | Name shown in the Control Plane. Without it, `spec-review` shows as "Spec review". |
 | `worker` | No | Worker name from `workers/`. Defaults to the enclosing scope's or blueprint's `worker`. |
 | `inputs` | No | Description of upstream context injected into this stage. |
 | `outputs` | No | Expected deliverable used by downstream routing evaluators and scorers. |
@@ -83,6 +84,14 @@ When a stage has multiple conditional `to:` edges or conditional `when:` gates:
 
 - **LLM Evaluator (`LlmBlueprintEvaluator`)** — Used automatically when `llm.provider` is `anthropic` or `openai` (or when `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` is present and harness is not `mock`). Falls back to deterministic routing on API errors.
 - **Deterministic Evaluator (`DeterministicBlueprintEvaluator`)** — Used when `llm.provider: heuristic` or `SPECFOUNDRY_HARNESS=mock`.
+
+## Stage Limit
+
+A task fails if it runs 100 stages without an approval, so that a loop such as `review -> implement -> review` can't run forever.
+
+Every visit to a stage counts, groups don't, and answering an approval starts the count again.
+
+The task's chat and the CLI say where it stopped. If the Blueprint is meant to run that long, raise the limit with [`blueprint.maxSteps`](/docs/self-hosting/runtime-yaml#blueprint) in `runtime.yaml` or `SPECFOUNDRY_BLUEPRINT_MAX_STEPS`.
 
 ## Running and Resuming Blueprints
 

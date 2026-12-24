@@ -20,6 +20,7 @@ export const tasks = sqliteTable(
     prompt: text("prompt").notNull(),
     status: text("status").notNull(),
     scopeStackJson: text("scope_stack_json").notNull(),
+    errorMessage: text("error_message"),
     leaseOwner: text("lease_owner"),
     leaseExpiresAt: text("lease_expires_at"),
     createdAt: text("created_at").notNull(),
