@@ -180,7 +180,8 @@ sequenceDiagram
   Worker->>Sandbox: Capture git diff, untracked files, headSha, harness session state
   Worker->>Artifacts: put(snapshots/<runId>/<msgId>.json)
   opt autoCreatePr && commits/changes present (a Blueprint task does this once, after its last run)
-    Worker->>Sandbox: git push origin specfoundry/<runId>
+    Sandbox->>Worker: new commits, as a git bundle
+    Worker->>Worker: git push specfoundry/<runId> from a temporary repository
     Worker->>API: CodeForgeAdapter.ensurePullRequest()
   end
   Worker->>Sandbox: release(handle)

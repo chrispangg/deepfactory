@@ -1,10 +1,15 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LocalSandboxProvider } from "@specfoundry/adapter-sandbox-docker";
 import { EnvSecretProvider } from "@specfoundry/adapter-secrets-env";
-import type { CodeForgeAdapter, RunRepoSpec, SandboxHandle } from "@specfoundry/protocol";
+import type {
+  CodeForgeAdapter,
+  RunRepoSpec,
+  SandboxExecRequest,
+  SandboxHandle,
+} from "@specfoundry/protocol";
 import {
   AzureDevOpsCodeForgeAdapter,
   execInSandbox,
@@ -146,7 +151,11 @@ const hydrate = (repoSpec: RunRepoSpec, extra: { repoCache?: RepoCacheAdapter } 
     ...extra,
   });
 
-async function push(repoSpec: RunRepoSpec, repoMeta: Awaited<ReturnType<typeof hydrate>>) {
+async function push(
+  repoSpec: RunRepoSpec,
+  repoMeta: Awaited<ReturnType<typeof hydrate>>,
+  codeForge: CodeForgeAdapter = github,
+) {
   writeFileSync(join(handle.workspaceDir, "new.txt"), "work\n");
   return pushBranchAndOpenPr({
     sandbox,
@@ -157,7 +166,7 @@ async function push(repoSpec: RunRepoSpec, repoMeta: Awaited<ReturnType<typeof h
     repoSpec,
     repoMeta,
     gitOutcome: { filesChanged: 1, insertions: 1, deletions: 0 },
-    codeForge: github,
+    codeForge,
     secretScope: scope,
   });
 }
@@ -285,6 +294,149 @@ describe("cloning and pushing", () => {
     expect(stranger.sawToken()).toBe(false);
   });
 
+});
+
+describe("pushing to the forge", () => {
+  const repoSpec = { owner: "acme", name: "app" };
+  const branch = "specfoundry/run-1";
+  let bare: string;
+  let teammate: string;
+
+  /** Commits to `target` on the forge as somebody else. */
+  function commitAsTeammate(target: string, file: string) {
+    git(teammate, "fetch", "-q");
+    git(teammate, "checkout", "-q", "-B", target, `origin/${target}`);
+    writeFileSync(join(teammate, file), `${file}\n`);
+    git(teammate, "add", "-A");
+    git(teammate, "commit", "-qm", file);
+    git(teammate, "push", "-q", "origin", target);
+  }
+  const filesOnBranch = () => git(bare, "ls-tree", "--name-only", branch).split("\n");
+
+  beforeEach(() => {
+    bare = createRepo(join(dir, "forge"), "acme/app");
+    teammate = join(dir, "teammate");
+    git(dir, "clone", "-q", bare, teammate);
+    for (const file of ["a.txt", "b.txt", "c.txt"]) commitAsTeammate("main", file);
+  });
+
+  test("nothing in the sandbox sees the token once an agent may have been there", async () => {
+    const meta = await hydrate(repoSpec);
+    const seen: string[] = [];
+    const { execStream, putFiles } = sandbox;
+    sandbox.execStream = (h: SandboxHandle, req: SandboxExecRequest) => {
+      seen.push(JSON.stringify([req.cmd, req.env]));
+      return execStream.call(sandbox, h, req);
+    };
+    sandbox.putFiles = (h, files) => {
+      seen.push(JSON.stringify(files));
+      return putFiles.call(sandbox, h, files);
+    };
+
+    expect((await push(repoSpec, meta)).pushed).toBe(true);
+    expect(forge.requests.some((r) => r.path.endsWith("git-receive-pack") && r.headers.includes(BASIC))).toBe(true);
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.join("\n")).not.toContain(TOKEN);
+    expect(seen.join("\n")).not.toContain(BASIC.slice("Basic ".length));
+  });
+
+  test("the agent's hooks and git settings have no say in it", async () => {
+    createRepo(join(dir, "stranger"), "acme/app");
+    const meta = await hydrate(repoSpec);
+    const hook = join(handle.workspaceDir, ".git/hooks/pre-push");
+    writeFileSync(hook, "#!/bin/sh\nexit 1\n");
+    chmodSync(hook, 0o755);
+    git(handle.workspaceDir, "config", `url.${stranger.url}/.insteadOf`, `${forge.url}/`);
+    git(handle.workspaceDir, "config", "http.proxy", stranger.url);
+    stranger.requests.length = 0;
+
+    expect((await push(repoSpec, meta)).pushed).toBe(true);
+    expect(filesOnBranch()).toEqual(["README.md", "a.txt", "b.txt", "c.txt", "new.txt"]);
+    expect(stranger.requests).toEqual([]);
+  });
+
+  test("the pushed commit is the one that's reported, with its history", async () => {
+    const meta = await hydrate(repoSpec);
+    writeFileSync(join(handle.workspaceDir, "mine.txt"), "mine\n");
+    git(handle.workspaceDir, "add", "-A");
+    git(handle.workspaceDir, "commit", "-qm", "the agent's own commit");
+
+    const { headSha } = await push(repoSpec, meta);
+    expect(git(bare, "rev-parse", branch)).toBe(headSha!);
+    expect(git(bare, "log", "--format=%s", `main..${branch}`).split("\n")).toEqual([
+      "Work",
+      "the agent's own commit",
+    ]);
+    expect(git(handle.workspaceDir, "status", "--porcelain")).toBe("");
+  });
+
+  test("a later turn adds to the branch, also after it was merged", async () => {
+    await push(repoSpec, await hydrate(repoSpec));
+    git(teammate, "fetch", "-q");
+    git(teammate, "checkout", "-q", "main");
+    git(teammate, "merge", "-q", "--no-ff", "-m", "merge it", `origin/${branch}`);
+    git(teammate, "push", "-q", "origin", "main");
+    commitAsTeammate("main", "d.txt");
+
+    for (const catchUp of [false, true]) {
+      rmSync(handle.workspaceDir, { recursive: true });
+      mkdirSync(handle.workspaceDir);
+      const meta = await hydrate(repoSpec);
+      if (catchUp) git(handle.workspaceDir, "merge", "-q", "origin/main", "-m", "catch up");
+      writeFileSync(join(handle.workspaceDir, `turn-${catchUp}.txt`), "more\n");
+      expect((await push(repoSpec, meta)).pushed).toBe(true);
+    }
+    expect(filesOnBranch()).toEqual(expect.arrayContaining(["d.txt", "turn-false.txt", "turn-true.txt"]));
+  });
+
+  test("a branch that main has moved past can still be fast-forwarded", async () => {
+    await push(repoSpec, await hydrate(repoSpec));
+    git(teammate, "fetch", "-q");
+    git(teammate, "checkout", "-q", "main");
+    git(teammate, "merge", "-q", `origin/${branch}`);
+    git(teammate, "push", "-q", "origin", "main");
+    commitAsTeammate("main", "d.txt");
+    commitAsTeammate("main", "e.txt");
+
+    rmSync(handle.workspaceDir, { recursive: true });
+    mkdirSync(handle.workspaceDir);
+    const meta = await hydrate(repoSpec);
+    git(handle.workspaceDir, "merge", "-q", "--ff-only", "origin/main");
+    writeFileSync(join(handle.workspaceDir, "later.txt"), "later\n");
+    expect((await push(repoSpec, meta)).pushed).toBe(true);
+    expect(filesOnBranch()).toContain("later.txt");
+  });
+
+  test("trying again after the push went through still opens the pull request", async () => {
+    const meta = await hydrate(repoSpec);
+    const failing = Object.assign(Object.create(github), {
+      createOrUpdatePullRequest: async () => {
+        throw new Error("the forge is down");
+      },
+    }) as CodeForgeAdapter;
+    await expect(push(repoSpec, meta, failing)).rejects.toThrow("the forge is down");
+    expect((await push(repoSpec, meta)).prNumber).toBe(7);
+  });
+
+  test("a teammate's commits on the branch are never overwritten", async () => {
+    await push(repoSpec, await hydrate(repoSpec));
+    rmSync(handle.workspaceDir, { recursive: true });
+    mkdirSync(handle.workspaceDir);
+    const meta = await hydrate(repoSpec);
+    commitAsTeammate(branch, "theirs.txt");
+    writeFileSync(join(handle.workspaceDir, "later.txt"), "later\n");
+
+    await expect(push(repoSpec, meta)).rejects.toThrow("git push failed");
+    expect(filesOnBranch()).toContain("theirs.txt");
+  });
+
+  test("a repository without any commits gets its first", async () => {
+    git(join(dir, "forge"), "init", "-q", "--bare", "acme/empty.git");
+    git(join(dir, "forge/acme/empty.git"), "config", "http.receivepack", "true");
+    const spec = { owner: "acme", name: "empty" };
+    expect((await push(spec, await hydrate(spec))).pushed).toBe(true);
+    expect(git(join(dir, "forge/acme/empty.git"), "ls-tree", "--name-only", branch)).toBe("new.txt");
+  });
 });
 
 describe("which addresses get the token", () => {

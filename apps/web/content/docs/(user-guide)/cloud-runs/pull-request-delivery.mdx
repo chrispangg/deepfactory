@@ -38,7 +38,7 @@ specfoundry agent run "Add idempotency key header support" \
 When a run finishes with `autoCreatePr: true`:
 
 1. Any dirty files (excluding internal `.specfoundry-*` files) are staged and committed as `SpecFoundry Agent <agent@specfoundry.local>` with the run title as the commit message. The name of a Blueprint stage is left out, here and in the PR title.
-2. If `HEAD` differs from the base branch, SpecFoundry pushes `HEAD:refs/heads/<workingBranch>` to the address it cloned from. The token goes [only to the forge's own host](#where-the-token-goes) and is **never written into `.git/config`**.
+2. If `HEAD` differs from the base branch, SpecFoundry copies the new commits out of the sandbox, and [the server pushes them](#where-the-push-happens) to `<workingBranch>` at the address it cloned from.
 3. The configured `CodeForgeAdapter` checks for an existing open PR/MR for that branch:
    - If one exists, it updates the PR title and description in place (idempotent across follow-up turns).
    - Otherwise, it opens a new PR/MR targeting `baseBranch`.
@@ -87,6 +87,16 @@ SpecFoundry wires three first-party `CodeForgeAdapter`s out of the box in `apps/
 <Callout type="info" title="Private repository cloning">
 SpecFoundry also uses the token to clone, even when `autoCreatePr` is `false`.
 </Callout>
+
+## Where the Push Happens
+
+The server pushes from a new, temporary repository of its own. The token is never in the sandbox once an agent has started, and the push doesn't use the sandbox's git settings, hooks or programs.
+
+- **Before the agent starts,** the token is used once inside the sandbox, to clone. It isn't saved there.
+- **The server needs `git`.** The Docker image has it. If you run SpecFoundry without Docker, install it.
+- **`pre-push` hooks don't run.** Put those checks in CI.
+- **Git LFS files aren't uploaded.** If an agent adds or changes one, GitHub refuses the push and the run fails with its message.
+- **A repository on another host** gets no token, so its push still happens in the sandbox.
 
 ## Where the Token Goes
 
