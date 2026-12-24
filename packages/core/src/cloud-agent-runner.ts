@@ -1483,7 +1483,7 @@ export class CloudAgentRunEngine {
           signal: runAbort.signal,
         });
       }
-      // The agent's process and the repository's git hooks get these. Anything in the sandbox's own
+      // The agent and the repository's commit hooks get these. Anything in the sandbox's own
       // environment could be read there for as long as it runs.
       const secretEnv = pickSecrets(resolvedSecrets, modelAccess);
 
@@ -1869,7 +1869,7 @@ export class CloudAgentRunEngine {
             gitOutcome,
             codeForge: this.codeForges[forgeName],
             secretScope,
-            hookEnv: secretEnv,
+            commitEnv: secretEnv,
             onBeforePush: async () => {
               await checkLease();
               if (this.isStopping) {

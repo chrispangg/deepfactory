@@ -71,8 +71,9 @@ export class CodexHarnessAdapter implements HarnessAdapter {
       { method: "initialized" },
       { id: CONFIG_REQUEST_ID, method: "config/read", params: { includeLayers: false } },
     ];
-    // Codex stops when its input ends, so keep that open until it has answered.
-    const script = '{ printf "%s\\n" "$2"; sleep 30; } | "$1" app-server';
+    // Codex stops when its input ends, so keep that open until it has answered. If Codex exits first,
+    // the next empty line ends this too.
+    const script = '{ printf "%s\\n" "$2"; for i in $(seq 30); do sleep 1; echo; done; } | "$1" app-server';
     const input = requests.map((request) => JSON.stringify(request)).join("\n");
     const config = parseConfigReply(
       await run(["sh", "-c", script, "sh", this.binary, input], { until: `"id":${CONFIG_REQUEST_ID},` }),
