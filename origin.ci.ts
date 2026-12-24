@@ -24,7 +24,8 @@ origin(({ event }) => ({
   on: { pull_request: true, push: { branches: ["main"] } },
   jobs: {
     types: bunJob("Types", ["bun run typecheck"]),
-    unit: bunJob("Unit tests", ["bun test"]),
+    // Most tests wait for servers and timers, so three files at a time fit on the job's two CPUs.
+    unit: bunJob("Unit tests", ["bun test --parallel=3"]),
     build: bunJob("Web build", ["bun run build:web"], { outputs: ["apps/web/out/**"] }),
     docs: bunJob("Docs check", ["bun run docs:check"]),
     imports: {
