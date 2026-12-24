@@ -5,6 +5,7 @@ import type {
   SecretProvider,
   SecretScope,
 } from "@specfoundry/protocol";
+import { createForgeFetch } from "./git-auth.ts";
 
 export type ForgeFetchLike = (input: string | URL, init?: RequestInit) => Promise<Response>;
 
@@ -29,7 +30,7 @@ export class GitHubCodeForgeAdapter implements CodeForgeAdapter {
   private readonly secretProvider: SecretProvider;
   private readonly tokenSecretNames: string[];
   private readonly apiBaseUrl: string;
-  private readonly webBaseUrl: string;
+  readonly webBaseUrl: string;
   private readonly fetchImpl: ForgeFetchLike;
 
   constructor(options: GitHubForgeOptions) {
@@ -37,7 +38,7 @@ export class GitHubCodeForgeAdapter implements CodeForgeAdapter {
     this.tokenSecretNames = options.tokenSecretNames ?? ["GITHUB_TOKEN", "GH_TOKEN"];
     this.apiBaseUrl = (options.apiBaseUrl ?? "https://api.github.com").replace(/\/+$/, "");
     this.webBaseUrl = (options.webBaseUrl ?? "https://github.com").replace(/\/+$/, "");
-    this.fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init));
+    this.fetchImpl = createForgeFetch(options.fetchImpl);
   }
 
   getCloneUrl(owner: string, repo: string): string {

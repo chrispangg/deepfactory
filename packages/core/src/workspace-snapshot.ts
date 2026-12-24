@@ -8,6 +8,7 @@ import type {
   SecretScope,
 } from "@specfoundry/protocol";
 import { SecretRedactor } from "./auth-guardrails.ts";
+import { findMovedRepo, resolveGitAuth } from "./git-auth.ts";
 import { findSecretFiles } from "./git-patch.ts";
 
 export interface WorkspaceSnapshotBundle {
@@ -126,14 +127,6 @@ export function createWorkspaceShell(
   };
 }
 
-function buildGitAuthArgs(headers: Record<string, string>): string[] {
-  const args: string[] = [];
-  for (const [k, v] of Object.entries(headers)) {
-    args.push("-c", `http.extraHeader=${k}: ${v}`);
-  }
-  return args;
-}
-
 function parseNumstat(numstat: string): { filesChanged: number; insertions: number; deletions: number } {
   let filesChanged = 0;
   let insertions = 0;
@@ -162,6 +155,8 @@ export interface RepoCacheAdapter {
 }
 
 export interface HydrateRepoResult {
+  /** Where the repository was cloned from, and where its work is pushed. */
+  cloneUrl: string;
   baseBranch: string;
   workingBranch: string;
   baseSha?: string;
@@ -175,8 +170,8 @@ export interface HydrateRepoResult {
 
 /**
  * Clones the configured repository into `handle.workspaceDir` and checks out a dedicated
- * working branch (`specfoundry/<runId>` by default). Auth headers are passed ephemerally
- * via `-c http.extraHeader=...` and never persisted into `.git/config`.
+ * working branch (`specfoundry/<runId>` by default). Auth headers go only to the forge's own host,
+ * and are never persisted into `.git/config`.
  *
  * When `repoCache` is provided and the sandbox runs locally (`sandbox.id === "local"`),
  * accelerates cloning with `git clone --reference-if-able <mirrorPath>`, falling back
@@ -211,15 +206,14 @@ export async function hydrateWorkspaceRepo(params: {
     repoSpec.workingBranch?.trim() ||
     `specfoundry/${runId.replace(/[^a-zA-Z0-9._-]/g, "-")}`;
 
-  const authHeaders = codeForge ? await codeForge.resolveGitAuthHeaders(secretScope) : {};
-  const authArgs = buildGitAuthArgs(authHeaders);
+  let auth = await resolveGitAuth(codeForge, cloneUrl, secretScope);
 
   // Only pass host-filesystem --reference-if-able mirrors to local sandboxes;
   // remote/containerized sandboxes (e.g. Docker without bind mounts, Azure ACA) clone directly.
   let mirrorPath: string | undefined;
   if (repoCache && sandbox.id === "local") {
     try {
-      mirrorPath = await repoCache.ensureMirror(cloneUrl, authHeaders);
+      mirrorPath = await repoCache.ensureMirror(auth.url, auth.headers);
     } catch {
       mirrorPath = undefined;
     }
@@ -229,12 +223,13 @@ export async function hydrateWorkspaceRepo(params: {
     const refArgs = refPath ? ["--reference-if-able", refPath] : [];
     const branchArgs = [
       "git",
-      ...authArgs,
+      ...auth.args,
       "clone",
       ...refArgs,
       "--branch",
       baseBranch,
-      cloneUrl,
+      "--",
+      auth.url,
       ".",
     ];
     let res = await execInSandbox(sandbox, handle, branchArgs, {
@@ -244,7 +239,7 @@ export async function hydrateWorkspaceRepo(params: {
 
     if (res.exitCode !== 0) {
       // Fallback to repository default branch if explicit baseBranch wasn't found
-      const defaultBranchArgs = ["git", ...authArgs, "clone", ...refArgs, cloneUrl, "."];
+      const defaultBranchArgs = ["git", ...auth.args, "clone", ...refArgs, "--", auth.url, "."];
       res = await execInSandbox(sandbox, handle, defaultBranchArgs, {
         cwd: handle.workspaceDir,
         signal,
@@ -260,9 +255,21 @@ export async function hydrateWorkspaceRepo(params: {
     cloneRes = await runCloneAttempt(undefined);
   }
 
+  if (cloneRes.exitCode !== 0 && auth.args.length > 0) {
+    const movedTo = await findMovedRepo(auth);
+    if (movedTo) {
+      auth = await resolveGitAuth(codeForge, movedTo, secretScope);
+      cloneRes = await runCloneAttempt(undefined);
+    }
+  }
+
   if (cloneRes.exitCode !== 0) {
+    const hint =
+      codeForge && !auth.isForgeHost && /^https?:/i.test(auth.url)
+        ? ` The ${codeForge.forge} token wasn't sent, because this address isn't on ${codeForge.webBaseUrl}.`
+        : "";
     throw new Error(
-      `Failed to clone repository '${cloneUrl}': ${cloneRes.stderr.trim() || cloneRes.stdout.trim()}`,
+      `Failed to clone repository '${auth.url}': ${cloneRes.stderr.trim() || cloneRes.stdout.trim()}${hint}`,
     );
   }
 
@@ -299,6 +306,7 @@ export async function hydrateWorkspaceRepo(params: {
   });
 
   return {
+    cloneUrl: auth.url,
     baseBranch,
     workingBranch,
     baseSha,
@@ -836,14 +844,14 @@ export async function pushBranchAndOpenPr(params: {
     if (merged.exitCode === 0) return gitOutcome;
   }
 
-  const authHeaders = codeForge ? await codeForge.resolveGitAuthHeaders(secretScope) : {};
-  const authArgs = buildGitAuthArgs(authHeaders);
+  const auth = await resolveGitAuth(codeForge, repoMeta.cloneUrl, secretScope);
   await params.onBeforePush?.();
 
   const pushRes = await execInSandbox(
     sandbox,
     handle,
-    ["git", ...authArgs, "push", "-u", "origin", `HEAD:refs/heads/${repoMeta.workingBranch}`],
+    // Not `origin`, because the agent can change where that points.
+    ["git", ...auth.args, "push", auth.url, `HEAD:refs/heads/${repoMeta.workingBranch}`],
     { cwd: handle.workspaceDir },
   );
 

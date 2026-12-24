@@ -114,6 +114,7 @@ function createFakeAgent(): { binary: string; seen: string } {
 
 const fakeForge: CodeForgeAdapter = {
   forge: "github",
+  webBaseUrl: "https://github.com",
   getCloneUrl: () => "",
   resolveGitAuthHeaders: async () => ({}),
   createOrUpdatePullRequest: async () => ({ url: "https://example.com/pr/1", number: 1 }) as never,
