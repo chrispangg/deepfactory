@@ -35,7 +35,22 @@ With the `docker` provider, `instanceShape` limits each sandbox's CPUs and memor
 
 SpecFoundry reads these numbers from the Docker daemon that runs the sandboxes, so they're right for Docker-in-Docker and remote daemons too. To stop the warning, lower `instanceShape`.
 
-The limit is for one sandbox. Sandboxes that run at the same time share the host, so on a small server lower [`worker.concurrency`](/docs/concepts/cloud-agent-runs#one-limit-per-server) as well.
+Without an `instanceShape`, a sandbox gets 2 CPUs and 4 GB, or [what the server's `limits` say](/docs/self-hosting/runtime-yaml#limits). Your factory's runners may ask for more than that. [A repository's own factory](/docs/self-hosting/security-and-networking#factories-that-come-from-a-repository) may not.
+
+The size is for one sandbox. Sandboxes that run at the same time share the host, so on a small server lower [`worker.concurrency`](/docs/concepts/cloud-agent-runs#one-limit-per-server) as well.
+
+### Time and Disk
+
+A run may work for 2 hours and write 10 GB of files. Change both with [`limits`](/docs/self-hosting/runtime-yaml#limits) in `runtime.yaml`, or with `SPECFOUNDRY_MAX_RUN_HOURS` and `SPECFOUNDRY_MAX_RUN_DISK_GB`.
+
+At a limit, SpecFoundry stops everything in the sandbox, saves the work and marks the run as failed. The run says which limit it reached. A reply continues from the saved files, in a new sandbox with new limits.
+
+- **Time** counts from when the sandbox starts, and includes waiting for child runs. It applies to every sandbox provider.
+- **Disk** counts what the run writes, not its image. It applies to the `docker` provider only.
+
+**The disk limit isn't exact.** Most Docker installs can't hold a container to a size, so SpecFoundry measures each sandbox every few seconds. An agent that writes quickly can go past the limit before it's stopped, so keep more free space than the limit. For an exact limit, Docker needs the `overlay2` storage driver on an XFS disk mounted with `pquota`. SpecFoundry then also has Docker enforce the limit, with 1 GB on top so that work can still be saved.
+
+If Docker's disk has less than 2 GB left, SpecFoundry stops one run at a time: runs from a repository's own factory first, then the one that uses the most. This check needs [the sandbox's own network](#egressproxy-networking), so it's off with `useInternalNetwork: false`.
 
 ## Default Sandbox Image
 
@@ -131,17 +146,17 @@ Containerized and remote sandboxes fall back automatically to direct `git clone`
 
 Every Docker sandbox gets a network of its own that leads only to a proxy, with or without a `networkPolicy`. For each run, `DockerSandboxProvider`:
 
-1. Starts an HTTP/HTTPS `EgressProxy` in the Control Plane's process. It applies the worker's `networkPolicy`, and records every allowed and blocked host.
+1. Starts an HTTP/HTTPS `EgressProxy` in the Control Plane's process. It applies the worker's `networkPolicy`, and records every allowed and blocked host. It has a password of its own, so other runs can't use it.
 2. Creates a Docker network without a route to the internet, the Docker host or the Control Plane.
 3. Starts a small forwarder container on that network, which passes connections on to the proxy and nowhere else. It uses the Control Plane's own image, or the default sandbox image when the Control Plane runs outside Docker.
-4. Points `HTTP_PROXY` and `HTTPS_PROXY` in the sandbox at the forwarder.
+4. Points `HTTP_PROXY` and `HTTPS_PROXY` in the sandbox at the forwarder, with the password in the address.
 
 The network, the forwarder and the proxy go away with the sandbox. This needs Docker Engine 20.10 or later. With an older one, runs fail with a message that says so.
 
 ### What Agents Can Reach
 
 - **The internet** — Over HTTP and HTTPS, for programs that use the proxy settings. `git`, `curl`, `npm`, `pip` and the agents in the default image do. Other protocols, such as SSH or a direct database connection, are blocked, so clone over `https://`.
-- **Private networks** — Blocked unless you list the host in `allowedHosts` or, for every worker, in [`sandbox.privateHosts`](/docs/self-hosting/runtime-yaml#sandbox-sandboxprovider).
+- **Private networks** — Blocked unless you list the host in `allowedHosts` or, for every worker, in [`sandbox.privateHosts`](/docs/self-hosting/runtime-yaml#sandbox-sandboxprovider). For [a repository's own factory](/docs/self-hosting/security-and-networking#factories-that-come-from-a-repository), only `sandbox.privateHosts` counts.
 - **The Control Plane and its host** — Only the [multi-agent tools](/docs/cloud-runs/multi-agent-orchestration), with the run's own token. `allowedHosts` can't open anything else on them.
 - **Servers the agent starts** — Work as usual on `localhost`.
 
