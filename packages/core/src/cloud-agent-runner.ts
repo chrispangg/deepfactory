@@ -1083,6 +1083,7 @@ export class CloudAgentRunEngine {
         artifacts: this.artifactStore,
         sandbox: this.sandboxProvider,
         handle: workspace.handle,
+        childRunId,
         changes: changes ?? { files: [], leftOut: [] },
         startSnapshotKeys: readStartSnapshotKeys(child),
         allowConflicts: opts.allowConflicts,

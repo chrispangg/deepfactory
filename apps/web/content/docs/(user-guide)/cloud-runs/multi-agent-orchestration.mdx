@@ -38,10 +38,35 @@ If the parent has finished, the child starts from the files its last message lef
 
 | Situation | What happens |
 | --- | --- |
-| Two children changed the same lines | Nothing is applied, and the conflicting files are listed. With `allowConflicts`, the changes are applied with conflict markers for the parent to resolve |
+| A child's changes conflict with the parent's, or with another child's | Nothing is applied, and [the conflicts are listed](#when-changes-conflict) |
 | A child failed or was cancelled | The work it had saved can be reviewed. Applying it needs `allowUnfinished` |
-| A child changed a file that holds a secret | The file is left out and listed in `leftOut` |
+| A child changed a file that holds a secret, or added files past 25 MiB in total | Those files are left out and listed in `leftOut` |
+| A child moved a submodule to another commit | The submodule stays where the parent has it, and is listed in `leftOut` |
+| A child's changes are over 25 MiB without those files | They can't be applied, and the error names the largest files |
 | A child is still running | Its changes can't be read or applied yet |
+
+### When Changes Conflict
+
+Edits to different files, or to different parts of one text file, are merged. If one side renamed a file that the other edited, the edits go to the renamed file, and `moved` says which.
+
+Anything else is a conflict. Nothing is applied until the parent calls `apply_child_changes` again with `allowConflicts`. It then finds both versions in its workspace:
+
+| Conflict | What the parent gets |
+| --- | --- |
+| Both changed the same lines | Conflict markers in the file |
+| Both changed a binary file or a link | Its own version, and the child's next to it, such as `logo.png~<child-run-id>`. `otherVersion` has the path |
+| One deleted a file that the other changed | The changed file |
+| Both renamed a file differently | The file under both names |
+| Both gave different files the same name | Conflict markers if they are text. Otherwise one next to the other, as above |
+| One has a file or link where the other has a folder or another kind of file | Both. One of them gets `~this-run` or `~<child-run-id>` added to its name |
+
+The parent decides what to keep, and deletes the rest. Files that git ignores are never overwritten: if a child added a file with the same name, nothing is applied.
+
+<Callout>
+This needs git 2.38 or newer in the sandbox image. With an older one, a child's changes are applied only if they fit the parent's files exactly. If they don't, nothing changes, and the parent is told to make them itself.
+</Callout>
+
+### Who Can Read and Apply Changes
 
 An agent can only read and apply the changes of its own direct children. The git token stays on the Control Plane.
 

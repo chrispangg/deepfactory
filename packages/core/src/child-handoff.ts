@@ -1,5 +1,5 @@
 import type { ArtifactStore, SandboxHandle, SandboxProvider } from "@specfoundry/protocol";
-import { splitPatch, type PatchFile } from "./git-patch.ts";
+import { isSubmoduleChange, splitPatch, type PatchFile } from "./git-patch.ts";
 import {
   createWorkspaceShell,
   INDEX_FILE,
@@ -10,6 +10,7 @@ import {
   type HydrateRepoResult,
   type WorkspaceSnapshotBundle,
 } from "./workspace-snapshot.ts";
+import { mergeTrees, type MergeConflict, type MovedChanges } from "./workspace-merge.ts";
 
 const MAX_DIFF_CHARS = 30_000;
 const MAX_LISTED_FILES = 500;
@@ -17,7 +18,7 @@ const MAX_MIB = MAX_SNAPSHOT_BYTES / 1024 / 1024;
 
 export interface Handoff {
   files: PatchFile[];
-  /** Files that changed but aren't handed over: they hold a secret, or were too large to save. */
+  /** Files that changed but aren't handed over: they hold a secret, were too large to save, or are a submodule. */
   leftOut: string[];
 }
 
@@ -34,7 +35,9 @@ export interface ChildChanges {
 export interface ApplyResult {
   applied: boolean;
   files: string[];
-  conflicts: string[];
+  conflicts: MergeConflict[];
+  /** Changes that went to another file, because the other side had renamed theirs. */
+  moved?: MovedChanges[];
   reason?: string;
 }
 
@@ -49,12 +52,13 @@ export async function readHandoff(
   if (!git || git.restorePatch === undefined) return null;
 
   const secretFiles = new Set(git.secretFiles ?? []);
-  const files = splitPatch(Buffer.from(git.restorePatch, "base64")).filter(
+  const changes = splitPatch(Buffer.from(git.restorePatch, "base64")).filter(
     (f) => !secretFiles.has(f.path),
   );
+  const submodules = changes.filter(isSubmoduleChange);
   return {
-    files,
-    leftOut: [...secretFiles, ...(git.unsavedFiles ?? [])],
+    files: changes.filter((f) => !submodules.includes(f)),
+    leftOut: [...secretFiles, ...(git.unsavedFiles ?? []), ...submodules.map((f) => f.path)],
     ...(git.baseSha ? { baseSha: git.baseSha } : {}),
   };
 }
@@ -184,81 +188,115 @@ export function describeChanges(
 /**
  * Merges a child's changes into its parent's workspace, as uncommitted changes. What the parent
  * staged stays as it was. If anything conflicts, nothing changes unless `allowConflicts` is set.
+ * Then the workspace gets both versions of everything that conflicts.
  */
 export async function applyChildChanges(params: {
   artifacts: ArtifactStore;
   sandbox: SandboxProvider;
   handle: SandboxHandle;
-  changes: Handoff;
+  childRunId: string;
+  changes: Handoff & { baseSha?: string };
   /** What the child started from. Merging needs the files these hold. */
   startSnapshotKeys: string[];
   allowConflicts?: boolean;
 }): Promise<ApplyResult> {
-  const { artifacts, sandbox, handle, changes, startSnapshotKeys, allowConflicts } = params;
+  const { artifacts, sandbox, handle, childRunId, changes, startSnapshotKeys } = params;
   const files = changes.files.map((f) => f.path);
-  if (files.length === 0) return { applied: false, files, conflicts: [], reason: "There are no changes." };
+  const refuse = (reason: string, conflicts: MergeConflict[] = []): ApplyResult => ({
+    applied: false,
+    files,
+    conflicts,
+    reason,
+  });
+  if (files.length === 0) return refuse("There are no changes.");
   const patch = joinPatch(changes.files);
 
-  // A parent that was replied to is in a new sandbox, whose repository may lack those files. Without
-  // them, git can still apply changes to lines the parent hasn't touched.
+  // A parent that was replied to is in a new sandbox, whose repository may lack those files.
   await buildStartCommits({ artifacts, sandbox, handle, snapshotKeys: startSnapshotKeys }).catch(
     () => {},
   );
 
   const shell = createWorkspaceShell(sandbox, handle);
-  const tryApply = async (...flags: string[]) => {
+  /** Puts the workspace as it is now in the shell's own index. */
+  const stageWorkspace = async () => {
     const parentIndex = await shell.run(["git", "rev-parse", "--git-path", "index"]);
     // Git compares files with the index's own date to catch quick edits, so the copy keeps it.
     await shell.attempt(["cp", "-p", parentIndex, INDEX_FILE]);
     await shell.run(["git", "add", "--all", "--", ".", ":(exclude).specfoundry-*"], { ownIndex: true });
-    const res = await shell.attempt(
-      ["git", "apply", "--3way", "--whitespace=nowarn", ...flags, PATCH_FILE],
-      { ownIndex: true },
-    );
-    const unmerged = await shell.run(["git", "diff", "--name-only", "--diff-filter=U", "-z"], {
+  };
+  /** All or nothing. Returns what git has against it, if anything. */
+  const applyPatch = async () => {
+    const res = await shell.attempt(["git", "apply", "--index", "--whitespace=nowarn", PATCH_FILE], {
       ownIndex: true,
     });
-    return {
-      ok: res.exitCode === 0,
-      conflicts: unmerged.split("\0").filter(Boolean),
-      errors: res.stderr
-        .split("\n")
-        .filter((line) => line.startsWith("error:"))
-        .map((line) => line.slice("error:".length).trim())
-        .join(" "),
-    };
+    if (res.exitCode === 0) return undefined;
+    const errors = res.stderr.split("\n").filter((line) => line.startsWith("error:"));
+    return errors.map((line) => line.slice("error:".length).trim()).join("; ") || res.stderr.trim();
   };
 
   try {
     await sandbox.putFiles(handle, { [PATCH_FILE]: patch });
-    const trial = await tryApply("--cached");
-    if (!trial.ok && (trial.conflicts.length === 0 || !allowConflicts)) {
+    await stageWorkspace();
+    const base = changes.baseSha;
+    const hasBase =
+      base !== undefined &&
+      (await shell.attempt(["git", "cat-file", "-e", `${base}^{commit}`])).exitCode === 0;
+    const parentTree = await shell.run(["git", "write-tree"], { ownIndex: true });
+    const merge = hasBase
+      ? await mergeTrees(shell, base, [
+          { tree: parentTree, label: "this-run", who: "you" },
+          { tree: await writePatchedTree(shell, base), label: childRunId, who: "the child" },
+        ])
+      : undefined;
+
+    if (!merge) {
+      await stageWorkspace();
+      const problem = await applyPatch();
+      if (!problem) return { applied: true, files, conflicts: [] };
+      const cause = hasBase
+        ? "Merging takes git 2.38 or newer, so git here"
+        : "The files the child started from are gone, so git";
+      return refuse(
+        `${cause} can only apply changes that fit exactly. These don't, so nothing was applied, also with allowConflicts: ${problem}. Read them with get_child_changes and make them yourself.`,
+      );
+    }
+    const { conflicts } = merge;
+    if (conflicts.length > 0 && !params.allowConflicts) {
       return {
-        applied: false,
-        files,
-        conflicts: trial.conflicts,
-        reason:
-          trial.conflicts.length > 0
-            ? "These files changed in both places. Nothing was applied."
-            : `Git couldn't merge the changes, so nothing was applied. ${trial.errors}`.trim(),
+        ...refuse("These files changed in both places. Nothing was applied.", conflicts),
+        ...(merge.moved.length > 0 ? { moved: merge.moved } : {}),
       };
     }
 
-    const result = await tryApply();
-    if (!result.ok && result.conflicts.length === 0) {
-      return {
-        applied: false,
-        files,
-        conflicts: [],
-        reason: `The workspace changed while the changes were being applied, so nothing was. ${result.errors}`.trim(),
-      };
-    }
+    await shell.run([
+      "git",
+      "diff",
+      "--binary",
+      "--full-index",
+      "--no-renames",
+      "--no-ext-diff",
+      "--no-textconv",
+      "--no-color",
+      "--src-prefix=a/",
+      "--dst-prefix=b/",
+      `--output=${PATCH_FILE}`,
+      parentTree,
+      merge.tree,
+    ]);
+    await stageWorkspace();
+    const isEmpty = parentTree === merge.tree;
+    const problem = isEmpty ? undefined : await applyPatch();
+    if (problem) return refuse(`Git couldn't change your files, so nothing was applied: ${problem}`);
     return {
       applied: true,
       files,
-      conflicts: result.conflicts,
-      ...(result.conflicts.length > 0
-        ? { reason: "The conflicting files now have conflict markers. Resolve them before you finish." }
+      conflicts,
+      ...(merge.moved.length > 0 ? { moved: merge.moved } : {}),
+      ...(conflicts.length > 0
+        ? {
+            reason:
+              "Both versions of the conflicting files are now in your workspace: between conflict markers, or as a second file named in otherVersion. Resolve them and delete the second files before you finish.",
+          }
         : {}),
     };
   } finally {
