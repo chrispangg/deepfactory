@@ -8,6 +8,7 @@ import {
   parseYamlMapping,
   readFileNoSymlink,
 } from "./parser.ts";
+import { findUnknownExtensionKeys, readParallelStages, SPECFOUNDRY_EXTENSION } from "./parallel-stages.ts";
 import { validateAgainstSchema } from "./schema-validator.ts";
 import type {
   AutomationTrigger,
@@ -894,6 +895,8 @@ export function compileFactory(rootDirInput: string, options: CompileOptions = {
     }
   }
 
+  diagnostics.push(...findUnknownExtensionKeys(factoryData[SPECFOUNDRY_EXTENSION], "the factory"));
+
   // 8. Validate & compile Blueprint
   let resolvedBlueprint: ResolvedBlueprint | undefined;
   if (hasBlueprint) {
@@ -1648,7 +1651,8 @@ function compileBlueprint(
     rawStages: Record<string, Record<string, unknown>>,
     scopePath: string[],
     ancestorWorkers: Set<string>,
-  ): { start: BlueprintEdge[]; stages: Record<string, ResolvedBlueprintStage> } {
+    extension: unknown,
+  ): { start: BlueprintEdge[]; stages: Record<string, ResolvedBlueprintStage>; parallel?: string[][] } {
     const start = normalizeBlueprintEdges(rawStart.to);
     const siblingNames = new Set(Object.keys(rawStages));
     const scopeLabel = scopePath.length === 0 ? "blueprint" : `scope '${scopePath.join("/")}'`;
@@ -1751,6 +1755,7 @@ function compileBlueprint(
           stageRaw.stages as Record<string, Record<string, unknown>>,
           [...scopePath, stageName],
           nextAncestors,
+          stageRaw[SPECFOUNDRY_EXTENSION],
         );
 
         stageIndex[stageName] = { scopePath, worker: stageWorker, kind: "scope" };
@@ -1769,11 +1774,15 @@ function compileBlueprint(
           gates,
           start: nested.start,
           stages: nested.stages,
+          ...(nested.parallel ? { parallel: nested.parallel } : {}),
           to: edges,
           ...(ext ? { extensions: ext } : {}),
         };
       } else {
         // Leaf stage
+        diagnostics.push(
+          ...findUnknownExtensionKeys(stageRaw[SPECFOUNDRY_EXTENSION], `stage '${stageName}'`),
+        );
         let promptText = "";
         let promptFile: string | undefined;
 
@@ -1871,7 +1880,14 @@ function compileBlueprint(
       });
     }
 
-    return { start, stages };
+    const { parallel, diagnostics: problems } = readParallelStages({
+      extension,
+      where: scopeLabel,
+      start,
+      stages,
+    });
+    diagnostics.push(...problems);
+    return { start, stages, ...(parallel ? { parallel } : {}) };
   }
 
   const rootAncestors = new Set<string>([rootWorker]);
@@ -1880,6 +1896,7 @@ function compileBlueprint(
     rawBlueprint.stages as Record<string, Record<string, unknown>>,
     [],
     rootAncestors,
+    rawBlueprint[SPECFOUNDRY_EXTENSION],
   );
 
   const bExt = extractExtensions(rawBlueprint);
@@ -1887,6 +1904,7 @@ function compileBlueprint(
     worker: rootWorker,
     start: compiledRoot.start,
     stages: compiledRoot.stages,
+    ...(compiledRoot.parallel ? { parallel: compiledRoot.parallel } : {}),
     stageIndex,
     ...(bExt ? { extensions: bExt } : {}),
   };

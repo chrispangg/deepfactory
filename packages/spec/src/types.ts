@@ -162,6 +162,11 @@ export interface BlueprintScopeStage {
   gates: BlueprintGate[];
   start: BlueprintEdge[];
   stages: Record<string, ResolvedBlueprintStage>;
+  /**
+   * Lists of stages that run at the same time, from `x-specfoundry.parallel`. Each list follows the
+   * order of the stages' `to`, and the server merges their work before it goes on.
+   */
+  parallel?: string[][];
   to: BlueprintEdge[];
   extensions?: Record<string, unknown>;
 }
@@ -172,6 +177,8 @@ export interface ResolvedBlueprint {
   worker: string;
   start: BlueprintEdge[];
   stages: Record<string, ResolvedBlueprintStage>;
+  /** Like `parallel` of a group, for the stages at the top. */
+  parallel?: string[][];
   /** Flat index of every stage name across nested scopes for O(1) lookup. */
   stageIndex: Record<string, { scopePath: string[]; worker: string; kind: "leaf" | "scope" }>;
   extensions?: Record<string, unknown>;

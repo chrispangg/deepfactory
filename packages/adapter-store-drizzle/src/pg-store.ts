@@ -173,6 +173,12 @@ const RUN_TREE = `WITH RECURSIVE tree(id) AS (
   SELECT runs.id FROM runs JOIN tree ON runs.parent_run_id = tree.id
 )`;
 
+/** Runs of a task that someone has answered an approval of, and that wait for no other. */
+const ANSWERED_RUNS = `SELECT id FROM runs
+  WHERE task_id = $1 AND status = 'paused_on_gate' AND NOT EXISTS (
+    SELECT 1 FROM gates WHERE gates.run_id = runs.id AND gates.status = 'open'
+  )`;
+
 /**
  * Multi-replica PostgreSQL StateStore supporting self-hosted Postgres & Azure PostgreSQL Flexible Server.
  * Uses `FOR UPDATE SKIP LOCKED` for contention-free task/run leases and optional `NOTIFY` fan-out.
@@ -347,7 +353,6 @@ export class PgStateStore implements StateStore {
       );
       if (moved.rows.length === 0) return false;
       const store = new PgStateStore(pg);
-      await store.updateTask(taskId, task);
       if (run) {
         await store.createRun(run.record);
         await store.insertRunMessage(run.message);
@@ -356,6 +361,8 @@ export class PgStateStore implements StateStore {
         await store.updateRun(gate.runId, { status: "paused_on_gate" });
         await store.createGate(gate);
       }
+      const answered = task.status === "waiting_on_gate" && (await pg.query(ANSWERED_RUNS, [taskId]));
+      await store.updateTask(taskId, answered && answered.rows.length > 0 ? { ...task, status: undefined } : task);
       return true;
     });
   }
@@ -413,14 +420,13 @@ export class PgStateStore implements StateStore {
     });
   }
 
-  async retryTask({ taskId, version, scopeStack, budget, retriedAt, resume }: TaskRetry): Promise<boolean> {
+  async retryTask({ taskId, version, scopeStack, budget, retriedAt, reopen = [], waits, push }: TaskRetry): Promise<boolean> {
     return this.pg.transaction(async (pg) => {
-      const waits = resume?.kind === "gate";
       const moved = await pg.query(
         `UPDATE tasks
          SET status = $1, scope_stack = $2::jsonb, budget = $3::jsonb, retried_at = $4::timestamptz, error_message = NULL,
              version = version + 1, lease_owner = NULL, lease_expires_at = $5::timestamptz, updated_at = $4::timestamptz
-         WHERE id = $6 AND version = $7 AND status IN ('failed', 'cancelled') AND NOT EXISTS (
+         WHERE id = $6 AND version = $7 AND status IN ('failed', 'cancelled', 'waiting_on_gate') AND NOT EXISTS (
            SELECT 1 FROM runs
            WHERE runs.task_id = tasks.id AND runs.status IN ('queued', 'running', 'cancelling')
          )
@@ -437,12 +443,13 @@ export class PgStateStore implements StateStore {
       );
       if (moved.rows.length === 0) return false;
       const store = new PgStateStore(pg);
-      if (resume?.kind === "gate") {
-        await pg.query(`UPDATE gates SET status = 'open' WHERE id = $1`, [resume.gateId]);
-        await store.updateRun(resume.runId, { status: "paused_on_gate" });
-      } else if (resume) {
-        await store.updateRun(resume.runId, { gitOutcome: resume.gitOutcome });
-        if (resume.requeue) await store.requeueRun(resume.runId);
+      for (const { gateId, runId } of reopen) {
+        await pg.query(`UPDATE gates SET status = 'open' WHERE id = $1`, [gateId]);
+        await store.updateRun(runId, { status: "paused_on_gate" });
+      }
+      if (push) {
+        await store.updateRun(push.runId, { gitOutcome: push.gitOutcome });
+        if (push.requeue) await store.requeueRun(push.runId);
       }
       return true;
     });
