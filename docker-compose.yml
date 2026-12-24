@@ -77,6 +77,11 @@ services:
       SPECFOUNDRY_DOCKER_PROXY_HOST: ${SPECFOUNDRY_DOCKER_PROXY_HOST:-host.docker.internal}
       SPECFOUNDRY_DOCKER_INTERNAL_NETWORK: ${SPECFOUNDRY_DOCKER_INTERNAL_NETWORK:-true}
       DOCKER_HOST: ${DOCKER_HOST:-}
+      # Without API keys, anyone who can reach the port can use the server. These three are passed on
+      # only when .env sets them, because an empty value would hide one from runtime.yaml or the secrets file.
+      SPECFOUNDRY_API_KEYS:
+      SPECFOUNDRY_SESSION_SECRET:
+      GITHUB_TOKEN:
       # Coding harness credentials (used by every harness except mock)
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}

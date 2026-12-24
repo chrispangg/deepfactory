@@ -25,7 +25,7 @@ When at least one key is present (or `SPECFOUNDRY_AUTH_ENABLED=true` / `auth.ena
 
 Open `https://<your-domain>/api/health` in a private browser window. It works without signing in, and should show `"authEnabled":true`.
 
-If it shows `false`, anyone who can reach the server can read every run, start runs that use your provider keys, and open pull requests with your git token. Set `SPECFOUNDRY_API_KEYS` on the `control-plane` service itself: a value in `.env` or Dokploy's **Environment** tab does nothing unless the Compose file passes it on. If the server was public while auth was off, replace those keys.
+If it shows `false`, anyone who can reach the server can read every run, start runs that use your provider keys, and open pull requests with your git token. Set `SPECFOUNDRY_API_KEYS`, then deploy again. The repository's Compose files pass it on from `.env` or Dokploy's **Environment** tab. If you use your own Compose file, [list it there too](/docs/self-hosting/dokploy-and-coolify#raw-compose-files), or the value does nothing. If the server was public while auth was off, replace those keys.
 
 ### Supported Credential Methods
 

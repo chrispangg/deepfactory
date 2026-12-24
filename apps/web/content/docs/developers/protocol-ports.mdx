@@ -92,6 +92,6 @@ All coding harnesses and orchestrator transitions normalize onto a single discri
 | `user_message` | `messageId`, `content`, `author?` | `CloudAgentRunEngine` |
 | `run_status` | `status`, `reason?` | `CloudAgentRunEngine` |
 | `run_completed` | `status`, `summary?`, `outputs?` | `HarnessAdapter` / Engine |
-| `error` | `code`, `message`, `fatal` | `HarnessAdapter` / Engine |
+| `error` | `code`, `message`, `fatal` (`false` shows it as a warning) | `HarnessAdapter` / Engine |
 
 `ExecStreamChunk` is the lower-level sandbox output stream: `{ stream: "stdout", data }`, `{ stream: "stderr", data }`, or `{ stream: "exit", code }`.

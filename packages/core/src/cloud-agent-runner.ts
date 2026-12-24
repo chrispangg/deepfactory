@@ -1227,6 +1227,19 @@ export class CloudAgentRunEngine {
         activeTurn = turn;
         this.onMessageUpdated?.(turn.message);
 
+        if (isFirstTurn && handle.warnings?.length) {
+          // Every reply starts a new sandbox, so without this check a long chat would repeat them.
+          const shown = new Set(
+            (await this.stateStore.listEvents({ runId })).map(({ event }) =>
+              event.kind === "error" ? event.message : undefined,
+            ),
+          );
+          for (const { code, message } of handle.warnings) {
+            if (shown.has(message)) continue;
+            await this.emit(runId, { kind: "error", code, message, fatal: false }, emitMeta);
+          }
+        }
+
         if (
           isFirstTurn &&
           !sessionId &&

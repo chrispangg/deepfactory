@@ -120,7 +120,7 @@ function formatNormalizedEvent(event: NormalizedEvent): string {
     case "run_completed":
       return `[done:${event.status}]${event.summary ? ` ${event.summary}` : ""}`;
     case "error":
-      return `[error:${event.code}] ${event.message}`;
+      return `[${event.fatal === false ? "warning" : "error"}:${event.code}] ${event.message}`;
     case "stage_transition":
       return `[stage] ${event.fromStage ?? "start"} -> ${event.toStage}${event.reason ? ` (${event.reason})` : ""}`;
     case "gate_opened":
@@ -1290,7 +1290,13 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
         networkPolicy: worker.networkPolicy,
       });
 
+      const printEvent = (event: NormalizedEvent) =>
+        io.stdout(flags.json ? `${JSON.stringify(event)}\n` : `${formatNormalizedEvent(event)}\n`);
+
       try {
+        for (const warning of handle.warnings ?? []) {
+          printEvent({ kind: "error", ...warning, fatal: false });
+        }
         const stagedFiles = harness.buildStagedFiles({
           systemPrompt: worker.prompt,
           skills: worker.skills,
@@ -1323,7 +1329,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
             for (const line of lines) {
               const event = harness.parseOutputLine(line);
               if (!event) continue;
-              io.stdout(flags.json ? `${JSON.stringify(event)}\n` : `${formatNormalizedEvent(event)}\n`);
+              printEvent(event);
             }
           } else if (chunk.stream === "stderr" && chunk.data.trim()) {
             io.stderr(chunk.data);
@@ -1334,9 +1340,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
 
         if (lineBuf.trim()) {
           const event = harness.parseOutputLine(lineBuf);
-          if (event) {
-            io.stdout(flags.json ? `${JSON.stringify(event)}\n` : `${formatNormalizedEvent(event)}\n`);
-          }
+          if (event) printEvent(event);
         }
 
         return exitCode;

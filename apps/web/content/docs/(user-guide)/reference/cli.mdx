@@ -77,6 +77,8 @@ List standalone Cloud Agent Runs. Supports `--status <csv>` (e.g. `running,queue
 
 Print normalized events for a run. Supports `--server`, `--token`, and `--json`.
 
+A line that starts with `[error:<code>]` is an error. One that starts with `[warning:<code>]` is a problem the run carried on through, such as a [smaller sandbox](/docs/foundry-config/runners-and-sandboxes#sandbox-size).
+
 ### `specfoundry agent diff <run-id> [dir]`
 
 Print the captured unified git diff and list of untracked files for a run. Supports `--server`, `--token`, and `--json`.

@@ -309,6 +309,37 @@ describe("a Blueprint task", () => {
   });
 });
 
+test("stages that give the same warning show it once per message", () => {
+  const warn = { kind: "error", message: "Smaller sandbox", fatal: false };
+  const stage = (id: string, stageName: string) => run(id, { taskId: "t1", stageName });
+  const source = blueprint(
+    "completed",
+    [
+      { run: stage("r1", "triage") },
+      {
+        run: stage("r2", "spec"),
+        messages: [message("r2", 1, 2), message("r2", 2, 10)],
+      },
+    ],
+    [
+      event("r1", 1, 1, warn),
+      event("r2", 1, 3, warn),
+      event("r2", 2, 4, say("Done")),
+      event("r2", 3, 11, warn),
+    ],
+  );
+  const shown = buildChat(source).turns.map((turn) => [
+    turn.stage?.label,
+    turn.lead?.kind,
+    turn.activity.map((a) => a.kind),
+  ]);
+  expect(shown).toEqual([
+    ["Triage", "message", ["warning"]],
+    ["Spec", undefined, ["text"]],
+    [undefined, "message", ["warning"]],
+  ]);
+});
+
 describe("splitTurn", () => {
   const split = (events: EventRecord[]) => {
     const { work, closing } = splitTurn(buildChat(standalone(run("r1"), [], events)).turns[0]!);
@@ -323,6 +354,15 @@ describe("splitTurn", () => {
         event("r1", 3, 3, say("Done")),
       ]),
     ).toEqual([["text", "tools"], ["text"]]);
+  });
+
+  test("keeps warnings in view", () => {
+    const warn = event("r1", 1, 1, { kind: "error", message: "Smaller sandbox", fatal: false });
+    expect(split([warn, event("r1", 2, 2, use("c1")), event("r1", 3, 3, say("Done"))])).toEqual([
+      ["tools"],
+      ["warning", "text"],
+    ]);
+    expect(split([warn, event("r1", 2, 2, say("Done"))])).toEqual([[], ["warning", "text"]]);
   });
 
   test("never folds a turn that was only talk", () => {

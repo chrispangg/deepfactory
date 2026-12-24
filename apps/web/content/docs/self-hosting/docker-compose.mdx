@@ -37,6 +37,18 @@ SPECFOUNDRY_FACTORY_HOST_DIR=/srv/factories/acme-engineering
 SPECFOUNDRY_HARNESS=auto
 ANTHROPIC_API_KEY=sk-ant-...
 SPECFOUNDRY_API_KEYS=admin:admin:sf_key_replace_me
+GITHUB_TOKEN=ghp_...
+```
+
+`SPECFOUNDRY_API_KEYS`, `SPECFOUNDRY_SESSION_SECRET` and `GITHUB_TOKEN` reach the server only when they're set. Without API keys, sign-in is off. To check it, see [Checking That Auth Is On](/docs/self-hosting/security-and-networking#checking-that-auth-is-on).
+
+A variable in `.env` does nothing unless the Compose file lists it under the service's `environment:`. To pass on one it doesn't list, such as `GITLAB_TOKEN`, add it in `docker-compose.override.yml`:
+
+```yaml title="docker-compose.override.yml"
+services:
+  control-plane:
+    environment:
+      GITLAB_TOKEN:
 ```
 
 If `/factory/factory.yaml` is missing at container startup, `deploy/docker/entrypoint.sh` falls back automatically to `/app/examples/sample-factory`.

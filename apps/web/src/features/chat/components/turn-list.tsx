@@ -1,4 +1,4 @@
-import { ChevronRight, Loader2 } from "lucide-react";
+import { ChevronRight, Loader2, TriangleAlert } from "lucide-react";
 import { memo, type ReactNode } from "react";
 import { describeVisit } from "@/lib/stages";
 import { useLiveClock } from "@/lib/use-live-clock";
@@ -81,6 +81,16 @@ function ActivityList({ items }: { items: Activity[] }) {
         return (
           <p key={item.id} className="font-mono text-xs leading-5 break-words text-rose-300">
             {item.text}
+          </p>
+        );
+      case "warning":
+        return (
+          <p key={item.id} className="flex gap-2 text-[13px] leading-5 text-amber-300">
+            <TriangleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+            <span className="min-w-0 break-words">
+              <span className="sr-only">Warning: </span>
+              {item.text}
+            </span>
           </p>
         );
       default:

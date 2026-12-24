@@ -209,7 +209,9 @@ export class BenchmarkEngine {
             .map((e) => {
               const ev = e.event;
               if (ev.kind === "assistant_text") return `[assistant] ${ev.text}`;
-              if (ev.kind === "error") return `[error:${ev.code}] ${ev.message}`;
+              if (ev.kind === "error") {
+                return `[${ev.fatal === false ? "warning" : "error"}:${ev.code}] ${ev.message}`;
+              }
               if (ev.kind === "run_completed") return `[run_completed status=${ev.status}] ${ev.summary ?? ""}`;
               return `[${ev.kind}]`;
             })

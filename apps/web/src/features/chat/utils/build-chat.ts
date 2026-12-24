@@ -19,6 +19,8 @@ import type { ToolStep } from "./describe-steps";
 export type Activity =
   | { kind: "text"; id: string; text: string; at: string }
   | { kind: "error"; id: string; text: string; at: string }
+  /** A problem the agent worked on through, such as a sandbox smaller than its runner asked for. */
+  | { kind: "warning"; id: string; text: string; at: string }
   | { kind: "tools"; id: string; steps: ToolStep[]; at: string };
 
 export type TurnLead =
@@ -107,7 +109,12 @@ function toEntries(records: EventRecord[], gates: GateRecord[]): Entry[] {
         entries.push({
           at,
           runId,
-          activity: { kind: "error", id, text: text(event.message) || text(event.code), at },
+          activity: {
+            kind: event.fatal === false ? "warning" : "error",
+            id,
+            text: text(event.message) || text(event.code),
+            at,
+          },
         });
         return;
       case "tool_use":
@@ -196,6 +203,7 @@ function toTurns(
   let stageRunId: string | undefined;
   const turns: Turn[] = [];
   const steps = new Map<string, ToolStep>();
+  let shownWarnings = new Set<string>();
 
   const byTime = entries
     .map((entry, index) => ({ entry, index, ms: Date.parse(entry.at) }))
@@ -205,6 +213,7 @@ function toTurns(
 
   for (const entry of byTime) {
     if ("lead" in entry) {
+      shownWarnings = new Set();
       turns.push({
         id: entry.id,
         lead: entry.lead,
@@ -237,7 +246,13 @@ function toTurns(
       continue;
     }
     if ("activity" in entry) {
-      turn.activity.push(entry.activity);
+      const { activity } = entry;
+      if (activity.kind === "warning") {
+        // Each stage of a task has its own turn and sandbox, and can give the same warning.
+        if (shownWarnings.has(activity.text)) continue;
+        shownWarnings.add(activity.text);
+      }
+      turn.activity.push(activity);
       continue;
     }
     const step = { ...entry.tool };
@@ -331,11 +346,15 @@ export function buildChat(source: ChatSource, graph?: BlueprintGraphPayload): Ch
   };
 }
 
-/** Splits a finished turn into the work to fold away and the closing words to keep in view. */
-export function splitTurn({ activity }: Turn): { work: Activity[]; closing: Activity[] } {
-  if (activity.every((item) => item.kind === "text")) return { work: [], closing: activity };
+/** Splits a finished turn into the work to fold away, and the warnings and closing words to keep in view. */
+export function splitTurn(turn: Turn): { work: Activity[]; closing: Activity[] } {
+  const warnings = turn.activity.filter((item) => item.kind === "warning");
+  const activity = turn.activity.filter((item) => item.kind !== "warning");
+  if (activity.every((item) => item.kind === "text")) {
+    return { work: [], closing: [...warnings, ...activity] };
+  }
   const end = activity.at(-1)?.kind === "text" ? activity.length - 1 : activity.length;
-  return { work: activity.slice(0, end), closing: activity.slice(end) };
+  return { work: activity.slice(0, end), closing: [...warnings, ...activity.slice(end)] };
 }
 
 export function repoName(repo: RunRepoSpec | undefined): string | undefined {

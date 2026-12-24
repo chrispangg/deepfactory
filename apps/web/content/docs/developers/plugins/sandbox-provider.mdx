@@ -87,3 +87,4 @@ export class ExampleSandboxProvider implements SandboxProvider {
 9. **Set `containerIsolation` only if it's true** — Harnesses then switch off their CLI's own sandbox and permission checks. Leave it unset if commands could reach a host or another run's files.
 10. **Keep files and processes with one user** — If commands run as a non-root user, files from `putFiles` must belong to that user, including restored sessions. Stop commands as that user too: in an ordinary container, root can't read another user's `/proc/<pid>/environ`.
 11. **Never follow links on the host** — The agent can leave a link to any path in its sandbox. Read files as a stream or archive, as `DockerSandboxProvider` does, instead of unpacking them on the Control Plane's disk.
+12. **Report what you changed in `warnings`** — If a sandbox differs from what its runner asked for, such as less memory, return `warnings: [{ code, message }]` on the handle from `allocate`. The run shows each message once.

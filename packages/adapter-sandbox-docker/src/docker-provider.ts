@@ -13,6 +13,7 @@ import type {
 import { DEFAULT_SANDBOX_IMAGE } from "@specfoundry/protocol";
 import type { ResolvedRunner } from "@specfoundry/spec";
 import { EgressProxy } from "./egress-proxy.ts";
+import { type DockerHost, fitToHost, type InstanceShape, parseDockerHost } from "./host-limits.ts";
 
 const EXEC_ID_ENV = "SPECFOUNDRY_EXEC_ID";
 
@@ -354,6 +355,17 @@ export class DockerSandboxProvider implements SandboxProvider {
     };
   }
 
+  /** Asks the daemon that runs the sandboxes, which can be on another machine or have fewer CPUs than this one. */
+  private async readDockerHost(): Promise<DockerHost | undefined> {
+    const info = await this.executor.run([
+      this.docker,
+      "info",
+      "--format",
+      "{{.NCPU}} {{.MemTotal}}",
+    ]);
+    return info.exitCode === 0 ? parseDockerHost(info.stdout) : undefined;
+  }
+
   async allocate(req: SandboxAllocateRequest): Promise<SandboxHandle> {
     const args: string[] = [
       this.docker,
@@ -369,11 +381,11 @@ export class DockerSandboxProvider implements SandboxProvider {
       `specfoundry.run=${req.runId}`,
     ];
 
-    const shape = req.target.metadata?.instanceShape as
-      | { vcpus?: number; memoryGb?: number }
-      | undefined;
-    if (shape?.vcpus) args.push("--cpus", String(shape.vcpus));
-    if (shape?.memoryGb) args.push("--memory", `${shape.memoryGb}g`);
+    const shape = req.target.metadata?.instanceShape as InstanceShape | undefined;
+    const limits = shape
+      ? fitToHost(req.target.runnerName, shape, await this.readDockerHost())
+      : undefined;
+    if (limits) args.push(...limits.args);
 
     let proxy: EgressProxy | undefined;
     let networkName: string | undefined;
@@ -477,6 +489,7 @@ export class DockerSandboxProvider implements SandboxProvider {
       taskId: req.taskId,
       runId: req.runId,
       workspaceDir: this.workspaceDir,
+      ...(limits?.warning ? { warnings: [limits.warning] } : {}),
       ...(proxy ? { metadata: { proxyPort: proxy.port, networkName } } : {}),
     };
     try {

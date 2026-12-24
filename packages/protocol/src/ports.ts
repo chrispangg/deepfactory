@@ -50,7 +50,14 @@ export interface SandboxHandle {
    * `workspaceDir`. Absent when the sandbox has a filesystem of its own.
    */
   rootDir?: string;
+  /** Shown in the run, for example when the sandbox is smaller than its runner asked for. */
+  warnings?: SandboxWarning[];
   metadata?: Record<string, unknown>;
+}
+
+export interface SandboxWarning {
+  code: string;
+  message: string;
 }
 
 /** Where an absolute sandbox path really is, given `SandboxHandle.rootDir`. Leaves relative paths alone. */

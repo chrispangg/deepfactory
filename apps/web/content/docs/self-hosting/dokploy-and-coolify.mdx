@@ -22,7 +22,9 @@ In Dokploy, create a new **Compose** service inside your project:
 <Step>
 ### Configure environment variables
 
-Paste the production values into Dokploy's **Environment** tab:
+Paste the production values into Dokploy's **Environment** tab. Dokploy saves them as the `.env` file next to the Compose file, and SpecFoundry only gets the ones the Compose file passes on.
+
+Both Compose files in the repository pass on every variable below. If you paste your own (a **Raw** Compose service), see [Raw Compose Files](#raw-compose-files).
 
 ```bash title="Dokploy Environment"
 POSTGRES_USER=specfoundry
@@ -30,12 +32,10 @@ POSTGRES_PASSWORD=<strong-random-password>
 POSTGRES_DB=specfoundry
 
 CONTROL_PLANE_URL=https://foundry.example.com
-SPECFOUNDRY_INTERNAL_URL=http://control-plane:4310
 
 # Enable native Control Plane auth + RBAC before exposing publicly
 SPECFOUNDRY_API_KEYS=admin:admin:<32-char-secret>,ops:operator:<32-char-secret>,ro:viewer:<32-char-secret>
 SPECFOUNDRY_SESSION_SECRET=<64-hex-random-secret>
-SPECFOUNDRY_MCP_SECRET=<64-hex-random-secret>
 
 # Harness & provider keys
 SPECFOUNDRY_HARNESS=auto
@@ -43,6 +43,8 @@ ANTHROPIC_API_KEY=sk-ant-...
 OPENAI_API_KEY=sk-...
 GEMINI_API_KEY=...
 GITHUB_TOKEN=ghp_...
+# The sample factory's workers need this, even as a placeholder
+NPM_READ_TOKEN=placeholder
 GITHUB_WEBHOOK_SECRET=<webhook-secret>
 
 # Optional: mount your factory repo on the VPS host
@@ -72,9 +74,30 @@ Click **Deploy**. The first deploy also builds the 2.5 GB [sandbox image](/docs/
 curl -s https://foundry.example.com/api/health
 ```
 
-Open `https://foundry.example.com` — the **Sign In** gate appears automatically when `SPECFOUNDRY_API_KEYS` is configured.
+The answer should include `"authEnabled":true`, and `https://foundry.example.com` should ask you to sign in. If it says `false`, `SPECFOUNDRY_API_KEYS` didn't reach the server, and anyone can use it. Check that the Compose file passes it on.
 </Step>
 </Steps>
+
+### Raw Compose Files
+
+A value set only in the **Environment** tab does nothing. List each variable under `environment:` in the `control-plane` service too:
+
+```yaml title="docker-compose.yml"
+services:
+  control-plane:
+    environment:
+      SPECFOUNDRY_API_KEYS:
+      SPECFOUNDRY_SESSION_SECRET:
+      GITHUB_TOKEN:
+```
+
+A name with nothing after the colon takes its value from the **Environment** tab, and is left out when it isn't set there. After a change, deploy again.
+
+This also applies to variables the repository's Compose files don't list, such as `GITLAB_TOKEN` or `SPECFOUNDRY_WORKER_CONCURRENCY`.
+
+### Small Servers
+
+You don't need to edit the sample factory's runner, which asks for 4 CPUs and 8 GB. On a smaller server, sandboxes get what the server can give and the run shows a warning. See [Sandbox Size](/docs/foundry-config/runners-and-sandboxes#sandbox-size).
 
 ## Deploying on Coolify
 
@@ -89,7 +112,7 @@ In Coolify, create a **Docker Compose** resource pointing to the SpecFoundry rep
 ### Set service domain & environment variables
 
 1. Assign your FQDN (`https://foundry.example.com:4310`) to the `control-plane` service in Coolify so Caddy/Traefik terminates TLS and forwards to container port `4310`.
-2. Add the same environment variables shown above (`POSTGRES_PASSWORD`, `SPECFOUNDRY_API_KEYS`, `SPECFOUNDRY_SESSION_SECRET`, `SPECFOUNDRY_HARNESS=auto`, and harness API keys).
+2. Add the same environment variables shown above (`POSTGRES_PASSWORD`, `SPECFOUNDRY_API_KEYS`, `SPECFOUNDRY_SESSION_SECRET`, `GITHUB_TOKEN`, `SPECFOUNDRY_HARNESS=auto`, and harness API keys).
 3. Ensure `specfoundry_pgdata` and `specfoundry_data` remain persistent volumes across redeployments.
 </Step>
 

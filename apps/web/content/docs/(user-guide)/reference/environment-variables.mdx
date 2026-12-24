@@ -5,6 +5,8 @@ description: Every environment variable supported by the SpecFoundry Control Pla
 
 Environment variables configure both the default runtime bootstrap (when no `runtime.yaml` is passed) and `${VAR:-default}` placeholders inside `runtime.yaml` and `docker-compose.yml`.
 
+With Docker Compose, Dokploy or Coolify, the server only gets variables that the Compose file lists under `environment:` in the `control-plane` service. Setting any other one in `.env` or an **Environment** tab does nothing until you [add it there](/docs/self-hosting/dokploy-and-coolify#raw-compose-files).
+
 ## Server, Factory & Runtime Selection
 
 | Variable | Default | Description |
