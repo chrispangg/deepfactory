@@ -83,3 +83,11 @@ Historical design RFCs remain available in [`docs/DESIGN.md`](./docs/DESIGN.md) 
 - `apps/cli` (`@specfoundry/cli`) — `specfoundry` CLI and runtime provider composition root.
 - `apps/web` (`@specfoundry/web`) — Next.js 16 App Router Control Plane UI (Bulletproof React) + Fumadocs documentation (`/docs`), supporting default static export (`apps/web/out`) and `NEXT_OUTPUT=standalone`.
 - `examples/` & `deploy/` — `examples/sample-factory`, swappable `runtime.*.yaml` profiles, multi-stage `Dockerfile`, `docker-compose.yml`, `deploy/sandbox/Dockerfile` (default sandbox image), `deploy/dokploy/docker-compose.azure-aca.yml`, and `deploy/azure-aca/main.bicep`.
+
+## Contributing
+
+See [`CONTRIBUTING.md`](./CONTRIBUTING.md) for setup, checks, and signing off your commits.
+
+## License
+
+SpecFoundry is licensed under the [Apache License 2.0](./LICENSE). It includes work from other projects under their own licenses, listed in [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md).

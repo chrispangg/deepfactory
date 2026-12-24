@@ -271,6 +271,47 @@ export function resolveEffectiveRuntimeProfile(
   return profile;
 }
 
+export function createSecretProvider(
+  profile: RuntimeProfileConfig,
+  factoryDir: string,
+  env: Record<string, string | undefined>,
+  getAzureTokenProvider = () => new ManagedIdentityTokenProvider({ env }),
+): SecretProvider {
+  if (profile.secrets.provider === "env") {
+    const dotenvPath = profile.secrets.dotenvPath
+      ? resolveMaybeRelative(factoryDir, profile.secrets.dotenvPath)
+      : join(factoryDir, ".env.secrets");
+    return new EnvSecretProvider({ env, dotenvPath });
+  }
+  if (profile.secrets.provider === "azure-key-vault") {
+    return new AzureKeyVaultSecretProvider({
+      vaultUrl: profile.secrets.vaultUrl,
+      tokenProvider: getAzureTokenProvider(),
+    });
+  }
+  throw new Error(
+    `Unsupported secrets provider '${(profile.secrets as { provider: string }).provider}'.`,
+  );
+}
+
+export function createCodeForges(
+  secretProvider: SecretProvider,
+  env: Record<string, string | undefined>,
+): Record<string, CodeForgeAdapter> {
+  return {
+    github: new GitHubCodeForgeAdapter({ secretProvider }),
+    gitlab: new GitLabCodeForgeAdapter({
+      secretProvider,
+      ...(env.GITLAB_BASE_URL ? { baseUrl: env.GITLAB_BASE_URL } : {}),
+    }),
+    "azure-devops": new AzureDevOpsCodeForgeAdapter({
+      secretProvider,
+      ...(env.AZURE_DEVOPS_BASE_URL ? { baseUrl: env.AZURE_DEVOPS_BASE_URL } : {}),
+      ...(env.AZURE_DEVOPS_PROJECT ? { project: env.AZURE_DEVOPS_PROJECT } : {}),
+    }),
+  };
+}
+
 export async function bootstrapRuntime(
   options: RuntimeBootstrapOptions,
 ): Promise<BootstrappedRuntime> {
@@ -354,21 +395,11 @@ export async function bootstrapRuntime(
 
   // 3. SecretProvider
   let secretProvider: SecretProvider;
-  if (profile.secrets.provider === "env") {
-    const dotenvPath = profile.secrets.dotenvPath
-      ? resolveMaybeRelative(options.factoryDir, profile.secrets.dotenvPath)
-      : join(options.factoryDir, ".env.secrets");
-    secretProvider = new EnvSecretProvider({ env, dotenvPath });
-  } else if (profile.secrets.provider === "azure-key-vault") {
-    secretProvider = new AzureKeyVaultSecretProvider({
-      vaultUrl: profile.secrets.vaultUrl,
-      tokenProvider: getAzureTokenProvider(),
-    });
-  } else {
+  try {
+    secretProvider = createSecretProvider(profile, options.factoryDir, env, getAzureTokenProvider);
+  } catch (error) {
     await closeStateStore();
-    throw new Error(
-      `Unsupported secrets provider '${(profile.secrets as { provider: string }).provider}'.`,
-    );
+    throw error;
   }
 
   // 4. SandboxProvider
@@ -446,18 +477,7 @@ export async function bootstrapRuntime(
     profile.server?.port ??
     (env.SPECFOUNDRY_PORT ? Number(env.SPECFOUNDRY_PORT) : 4310);
 
-  const codeForges: Record<string, CodeForgeAdapter> = {
-    github: new GitHubCodeForgeAdapter({ secretProvider }),
-    gitlab: new GitLabCodeForgeAdapter({
-      secretProvider,
-      ...(env.GITLAB_BASE_URL ? { baseUrl: env.GITLAB_BASE_URL } : {}),
-    }),
-    "azure-devops": new AzureDevOpsCodeForgeAdapter({
-      secretProvider,
-      ...(env.AZURE_DEVOPS_BASE_URL ? { baseUrl: env.AZURE_DEVOPS_BASE_URL } : {}),
-      ...(env.AZURE_DEVOPS_PROJECT ? { project: env.AZURE_DEVOPS_PROJECT } : {}),
-    }),
-  };
+  const codeForges = createCodeForges(secretProvider, env);
 
   // Wire LLM-backed BlueprintEvaluator & ScorerJudge when configured (or auto-detected outside mock mode)
   let llmClient: LlmCompletionClient | undefined;

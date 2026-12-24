@@ -15,6 +15,8 @@ After each turn, including one that fails, a `WorkspaceSnapshotBundle` v2 is per
 
 Submitting a follow-up allocates a fresh sandbox, re-hydrates the repository, puts the saved changes back as uncommitted changes, restores the harness session files, and resumes the CLI session (`resumeSessionId`).
 
+A follow-up uses [the factory version the run started with](/docs/concepts/cloud-agent-runs#which-factory-version-a-run-uses). To use a changed worker or skill, start a new run.
+
 ### How Saved Changes Are Restored
 
 The saved changes are merged into the working branch, so the follow-up also gets commits pushed to it since the last turn.

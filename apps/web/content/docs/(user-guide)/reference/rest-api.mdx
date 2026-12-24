@@ -72,7 +72,7 @@ When a task fails for a reason that isn't a failed run, `task.errorMessage` says
 | --- | --- | --- |
 | `GET` | `/api/v1/runs` | Lists runs. Query params: `status` (CSV), `harness`, `parentRunId`, `standalone=true`, `limit` (default `50`) |
 | `POST` | `/api/v1/runs` | Enqueues a new run (`202`, or `?sync=true` for `201`). Body: `{ prompt, title?, worker?, harness?, model?, reasoningLevel?, runner?, repo?, triggerSource?, externalRef?, parentRunId?, author?, budget? }`. A `worker` that isn't in the factory is refused (`400`) |
-| `GET` | `/api/v1/runs/:id` | Returns `{ run, messages, eventsCount, scores, children, mailbox }` |
+| `GET` | `/api/v1/runs/:id` | Returns `{ run, messages, eventsCount, scores, children, mailbox }`. `run.factorySnapshotId` names [the factory version the run uses](/docs/concepts/cloud-agent-runs#which-factory-version-a-run-uses), except for a Blueprint's stages, which use their task's `snapshotId` |
 | `GET` | `/api/v1/runs/:id/events` | Lists normalized events for a run. Optional `?afterSeq=<n>` |
 | `GET` | `/api/v1/runs/:id/stream` | Per-run SSE stream; replays backlog honoring `?afterSeq=` or `Last-Event-ID`, then streams live frames |
 | `GET` | `/api/v1/runs/:id/diff` | Returns `{ runId, snapshotKey, stats, unifiedDiff, untrackedFiles }`, compared with the commit the run's branch started from |
@@ -96,7 +96,7 @@ When a task fails for a reason that isn't a failed run, `task.errorMessage` says
 | `POST` | `/api/v1/benchmarks/:slug/run` | Runs a benchmark suite (`201`). Optional body `{ configFilter?, taskFilter? }` |
 | `GET` | `/api/v1/analytics/spend` | Aggregates up to 500 recent runs into `{ totals, byWorker, byModel, byDay }` |
 | `GET` | `/api/v1/factory/files` | Lists all editable Open Factory Spec files under the factory root, or reads a single file with `?path=<relPath>` |
-| `PUT` | `/api/v1/factory/files` | Validates `{ path, content, validateOnly? }` against the full `v0.2.0` compiler in an isolated temp overlay; saves and hot-reloads when `validateOnly` is false |
+| `PUT` | `/api/v1/factory/files` | Validates `{ path, content, validateOnly? }` against the full `v0.2.0` compiler in an isolated temp overlay; saves when `validateOnly` is false. [Whatever starts next](/docs/foundry-config/studio-and-analytics#when-a-change-takes-effect) uses the change, without a restart |
 | `GET` | `/api/v1/webhooks/deliveries` | Lists configured custom webhooks and recent recorded webhook deliveries (`?limit=50`, max `500`) |
 
 ## Multi-Agent MCP & External Webhooks

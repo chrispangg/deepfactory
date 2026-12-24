@@ -87,12 +87,14 @@ test.describe("sample data", () => {
     await expectNoSidewaysScroll(page);
   });
 
-  test("the panel opens and closes from the keyboard", async ({ page }) => {
+  test("the panel opens and closes from the keyboard", async ({ page, isMobile }) => {
     await page.goto("/chat?id=task_01j9done_oauth");
     const review = page.getByRole("button", { name: "Review changes" });
     await review.focus();
     await page.keyboard.press("Enter");
     await expect(changesPanel(page)).toBeFocused();
+    // The panel covers the button, so closing it has to show the button before focusing it.
+    if (isMobile) await expect(page.getByText("Hide changes")).toBeHidden();
     await page.keyboard.press("Escape");
     await expect(changesPanel(page)).toBeHidden();
     await expect(review).toBeFocused();
@@ -245,6 +247,23 @@ test.describe("live", () => {
     await expect(messageBox(page)).toBeInViewport();
     await expect(page.getByRole("button", { name: "Jump to latest" })).toBeHidden();
     await expectNoSidewaysScroll(page);
+  });
+
+  test("new output leaves a reader who just scrolled up where they are", async ({ page, request }) => {
+    // Scroll events come a frame late. Holding them back lets the new output always come first.
+    await page.addInitScript(() => {
+      window.addEventListener("scroll", (event) => event.stopImmediatePropagation(), true);
+    });
+    const steps = Array.from({ length: 80 }, (_, i) => `${i + 1}. Check cart ${i + 1}`).join("\n");
+    const id = await startRun(request, `Check each cart\n${steps}`);
+    await page.goto(`/chat?id=${id}`);
+    await expect(status(page)).toHaveText("Finished");
+
+    await messages(page).evaluate((el) => el.scrollTo(0, 0));
+    await request.post(`/api/v1/runs/${id}/followups`, { data: { content: "Check gift cards too" } });
+    await expect(messages(page).getByText("Finished: Check gift cards too")).toBeVisible();
+    expect(await messages(page).evaluate((el) => el.scrollTop)).toBe(0);
+    await expect(page.getByRole("button", { name: "Jump to latest" })).toBeVisible();
   });
 
   test("asking for changes from the message box reruns the step", async ({ page, request }) => {
