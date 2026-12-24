@@ -1,12 +1,16 @@
 # Sandboxes
 
-To run the checks that need real Docker, set `SPECFOUNDRY_TEST_DOCKER_IMAGE` to an image with `sh` and `git`.
+To run the checks that need real Docker, set `SPECFOUNDRY_TEST_DOCKER_IMAGE` to an image with `sh`, `git` and no entrypoint. Include its tag, because a name without one is read as a runner's name. The `services` check does this for every pull request that changes this code.
 
 ## Providers and network
 
 - `EgressProxy` (`networkPolicy: {}` gives a 403), the `RepoMirrorCache` git mirror, and `LocalSandboxProvider` and `DockerSandboxProvider` conformance: `packages/adapter-sandbox-docker/test/sandbox.test.ts`.
 - Link escapes: `packages/adapter-sandbox-docker/test/links.test.ts`.
 - Aborts: `packages/adapter-sandbox-docker/test/stop.test.ts`.
+
+## A whole task
+
+- A Blueprint task that clones, works and opens its one pull request from containers, recovery after its server is killed, and Stop with a child run and another task's sandbox next to it: `apps/cli/test/docker.test.ts`.
 
 ## Size
 

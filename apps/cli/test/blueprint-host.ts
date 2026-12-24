@@ -29,7 +29,7 @@ import { serveGit } from "../../../test/git-http.ts";
 
 /** Starts, stops and kills real `specfoundry serve` processes. */
 const POSTGRES_URL = process.env.SPECFOUNDRY_TEST_POSTGRES_URL;
-/** An image with `sh` and `git`. Set it to also check sandboxes on a real Docker daemon. */
+/** An image with `sh` and `git`, and a tag. Set it to also check sandboxes on a real Docker daemon. */
 export const DOCKER_IMAGE = process.env.SPECFOUNDRY_TEST_DOCKER_IMAGE;
 export const DATABASES = POSTGRES_URL ? (["sqlite", "postgres"] as const) : (["sqlite"] as const);
 export const LEASE_SEC = 2;
@@ -59,6 +59,23 @@ if [ "$stage" = merge ] && [ ! -e "$CONTROL/leave-conflicts" ]; then
 fi
 say=$(cat "$CONTROL/say-$stage-$visit" 2>/dev/null || echo "$stage finished")
 echo "{\\"kind\\":\\"assistant_text\\",\\"text\\":\\"$say\\"}"
+`;
+
+/**
+ * The agent for Docker sandboxes, which can't see the control folder. It adds its stage to work.txt,
+ * or to a file of its own if the stage's name starts with "own-". At a stage called "wait", it waits
+ * until the test creates /tmp/go in its container.
+ */
+const DOCKER_AGENT = `
+stage=$(printf '%s\\n' "$1" | sed -n 's/^Blueprint Stage: //p')
+case "$stage" in own-*) file="$stage.txt" ;; *) file=work.txt ;; esac
+echo "$stage" >> "$file"
+echo '{"kind":"session_init","sessionId":"session-1"}'
+if [ "$stage" = wait ]; then
+  touch /tmp/waiting
+  while [ ! -e /tmp/go ]; do sleep 0.1; done
+fi
+echo "{\\"kind\\":\\"assistant_text\\",\\"text\\":\\"$stage finished\\"}"
 `;
 
 export const cleanups: Array<() => unknown> = [];
@@ -99,7 +116,7 @@ const GIT_AUTH = `Basic ${Buffer.from(`oauth2:${FORGE_TOKEN}`).toString("base64"
  * A GitLab server with the bare repositories in `root`. Git needs the token. It counts the pushes,
  * and the merge requests that are opened and updated.
  */
-function startForge(root: string) {
+function startForge(root: string, hostname: string) {
   const toReply = (iid: number) => ({ iid, web_url: `http://forge.test/mr/${iid}` });
   const forge = {
     url: "",
@@ -141,8 +158,16 @@ function startForge(root: string) {
     },
   });
   cleanups.push(() => server.stop(true));
-  forge.url = `http://127.0.0.1:${server.port}`;
+  forge.url = `http://${hostname}:${server.port}`;
   return forge;
+}
+
+/** This machine's address on Docker's own network, which works here and in containers. */
+function findDockerHost(): string {
+  const format = "{{(index .IPAM.Config 0).Gateway}}";
+  const proc = Bun.spawnSync(["docker", "network", "inspect", "bridge", "--format", format]);
+  if (proc.exitCode !== 0) throw new Error(`docker network inspect: ${proc.stderr}`);
+  return proc.stdout.toString().trim();
 }
 
 /** An OpenAI-compatible API that replies with whatever the test decides. */
@@ -189,8 +214,9 @@ interface StartOptions {
   prompt?: string;
   startStage?: string;
   opensPr?: boolean;
-  budget?: TaskBudget;
+  /** Whether the task works on the repository. A Docker sandbox with a network policy can't reach it. */
   hasRepo?: boolean;
+  budget?: TaskBudget;
 }
 
 export async function createHost(options: HostOptions) {
@@ -228,7 +254,7 @@ export async function createHost(options: HostOptions) {
   git(checkout, "commit", "--quiet", "-m", "Initial commit");
   git(checkout, "push", "--quiet", remote, "main");
 
-  const forge = startForge(dir);
+  const forge = startForge(dir, sandbox === "docker" ? findDockerHost() : "127.0.0.1");
   const cloneUrl = `${forge.url}/acme/app.git`;
   const databaseUrl = database === "postgres" ? await createPostgresDatabase() : undefined;
   const dbPath = join(dir, "state.db");
@@ -246,7 +272,7 @@ export async function createHost(options: HostOptions) {
         custom: [
           sandbox === "local"
             ? { type: "scripted", binary: agent, argsTemplate: ["{{prompt}}", "{{systemPromptFile}}"] }
-            : { type: "scripted", binary: "sleep", argsTemplate: ["600"] },
+            : { type: "scripted", binary: "sh", argsTemplate: ["-c", DOCKER_AGENT, "sh", "{{prompt}}"] },
         ],
       },
       llm: options.model
@@ -410,8 +436,8 @@ export async function createHost(options: HostOptions) {
           prompt = "Do the thing",
           startStage,
           opensPr = true,
+          hasRepo = true,
           budget,
-          hasRepo = sandbox === "local",
         }: StartOptions = {}): Promise<string> {
           const repo = {
             cloneUrl,
@@ -425,7 +451,6 @@ export async function createHost(options: HostOptions) {
             prompt,
             ...(startStage ? { startStage } : {}),
             ...(budget ? { budget } : {}),
-            // A container can't reach the forge, which only listens on this machine.
             ...(hasRepo ? { repo } : {}),
           })) as { task: TaskRecord };
           return task.id;

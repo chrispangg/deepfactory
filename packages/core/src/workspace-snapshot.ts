@@ -477,7 +477,8 @@ async function captureRestorePatch(params: {
     // A repository without any added files has no index yet.
     // Git compares files with the index's own date to catch quick edits, so the copy keeps it.
     await shell.attempt(["cp", "-p", agentIndex, INDEX_FILE]);
-    await shell.run(["git", "add", "--update", "--", "."], { ownIndex: true });
+    // With a path, Git 2.47 and later fail when nothing is tracked yet.
+    await shell.run(["git", "add", "--update"], { ownIndex: true });
     if (newFiles.length > 0) {
       await sandbox.putFiles(handle, { [PATHS_FILE]: newFiles.map((p) => `${p}\0`).join("") });
       await shell.run(

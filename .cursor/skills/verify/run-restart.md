@@ -7,4 +7,4 @@ For a Blueprint's own stages, see [blueprint-restart.md](blueprint-restart.md).
 - The decision table: `packages/core/test/interrupted-run.test.ts`.
 - The claims: `packages/adapter-store-drizzle/test/task-step.test.ts`. Set `SPECFOUNDRY_TEST_POSTGRES_URL` for PostgreSQL too.
 
-Removing a leftover container and network needs a check on real Docker.
+Removing a leftover container and network needs a check on real Docker. `apps/cli/test/docker.test.ts` does that for Blueprint stages only.
