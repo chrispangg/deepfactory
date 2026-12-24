@@ -56,6 +56,7 @@ function createTestEnv(options?: {
   env?: Record<string, string>;
   factoryPatch?: (f: CompiledFactory) => CompiledFactory;
   githubFetch?: (input: string | URL, init?: RequestInit) => Promise<Response>;
+  githubCommentRoles?: string;
 }) {
   const dir = makeTempDir();
   const compiled = compileFactory(SAMPLE_FACTORY);
@@ -109,6 +110,7 @@ function createTestEnv(options?: {
     runEngine,
     codeForges: { github: githubForge },
     secretProvider,
+    ...(options?.githubCommentRoles ? { githubCommentRoles: options.githubCommentRoles } : {}),
   });
 
   return {
@@ -263,6 +265,7 @@ describe("Interactive PR Comment Follow-ups, Slack & Teams Triggers, and Run-Mod
         },
         comment: {
           body: "/specfoundry tighten webhook signature validation",
+          author_association: "MEMBER",
           user: { login: "alice", type: "User" },
         },
       });
@@ -320,6 +323,7 @@ describe("Interactive PR Comment Follow-ups, Slack & Teams Triggers, and Run-Mod
           body: "@specfoundry also cover empty signature header",
           path: "src/webhook.ts",
           line: 42,
+          author_association: "COLLABORATOR",
           user: { login: "bob", type: "User" },
         },
       });
@@ -887,5 +891,131 @@ describe("Interactive PR Comment Follow-ups, Slack & Teams Triggers, and Run-Mod
     } finally {
       env.stateStore.close();
     }
+  });
+});
+
+describe("whose GitHub comments start agents", () => {
+  const onComment = (f: CompiledFactory): CompiledFactory => ({
+    ...f,
+    automations: {
+      answer: {
+        ...Object.values(f.automations)[0]!,
+        name: "answer",
+        triggers: ["comment_created", "review_comment_created", "pull_request_review"].map((event) => ({
+          provider: "github",
+          event,
+        })) as never,
+        extensions: { "x-mode": "run" },
+      },
+    },
+  });
+  const comment = { body: "/specfoundry add tests", user: { login: "someone", type: "User" } };
+  const events: Array<[string, (association?: string) => Record<string, unknown>]> = [
+    [
+      "issue_comment",
+      (author_association) => ({
+        action: "created",
+        issue: { number: 5, title: "PR", pull_request: {} },
+        comment: { ...comment, author_association },
+      }),
+    ],
+    [
+      "pull_request_review_comment",
+      (author_association) => ({
+        action: "created",
+        pull_request: { number: 5, author_association: "OWNER" },
+        comment: { ...comment, author_association },
+      }),
+    ],
+    [
+      "pull_request_review",
+      (author_association) => ({
+        action: "submitted",
+        pull_request: { number: 5, author_association: "OWNER" },
+        review: { ...comment, author_association },
+      }),
+    ],
+  ];
+
+  async function deliver(
+    env: ReturnType<typeof createTestEnv>,
+    event: string,
+    payload: Record<string, unknown>,
+  ) {
+    const body = JSON.stringify({ repository: { full_name: "acme-eng/app" }, ...payload });
+    const res = await env.handler(
+      new Request("http://127.0.0.1/webhooks/github", {
+        method: "POST",
+        headers: {
+          "x-github-event": event,
+          "x-github-delivery": crypto.randomUUID(),
+          "x-hub-signature-256": signGitHub("gh-webhook-secret", body),
+        },
+        body,
+      }),
+    );
+    expect(res.status).toBe(200);
+    return {
+      body: (await res.json()) as { ignored?: string },
+      runs: await env.stateStore.listRuns({ limit: 100 }),
+    };
+  }
+
+  function createEnv(githubCommentRoles?: string) {
+    const env = createTestEnv({
+      factoryPatch: onComment,
+      githubFetch: async () => Response.json({}, { status: 201 }),
+      ...(githubCommentRoles ? { githubCommentRoles } : {}),
+    });
+    // Whether a run starts is all that matters here. Going on would clone from GitHub.
+    env.sandboxProvider.allocate = async () => {
+      throw new Error("no sandbox in this test");
+    };
+    return env;
+  }
+
+  for (const [event, payload] of events) {
+    test(`${event}: only owners, members and collaborators do by default`, async () => {
+      const env = createEnv();
+      try {
+        for (const role of [
+          "NONE",
+          "CONTRIBUTOR",
+          "FIRST_TIMER",
+          "FIRST_TIME_CONTRIBUTOR",
+          "MANNEQUIN",
+          "owner ",
+          undefined,
+        ]) {
+          const { body, runs } = await deliver(env, event, payload(role));
+          expect(runs).toEqual([]);
+          expect(body.ignored).toContain("OWNER, MEMBER, COLLABORATOR");
+        }
+        let started = 0;
+        for (const role of ["OWNER", "MEMBER", "COLLABORATOR"]) {
+          const { body, runs } = await deliver(env, event, payload(role));
+          expect(body.ignored).toBeUndefined();
+          expect(runs.length).toBeGreaterThan(started);
+          started = runs.length;
+        }
+      } finally {
+        env.stateStore.close();
+      }
+    });
+  }
+
+  test("the server's owner can let contributors in", async () => {
+    const env = createEnv("OWNER, contributor");
+    const [event, payload] = events[0]!;
+    try {
+      expect((await deliver(env, event, payload("MEMBER"))).runs).toEqual([]);
+      expect((await deliver(env, event, payload("CONTRIBUTOR"))).runs.length).toBeGreaterThan(0);
+    } finally {
+      env.stateStore.close();
+    }
+  });
+
+  test("a role that GitHub doesn't have stops the server from starting", () => {
+    expect(() => createTestEnv({ githubCommentRoles: "OWNER,ADMIN" })).toThrow("'ADMIN'");
   });
 });

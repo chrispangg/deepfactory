@@ -57,8 +57,8 @@ COPY examples ./examples
 COPY deploy/docker/entrypoint.sh /app/deploy/docker/entrypoint.sh
 
 RUN chmod +x /app/deploy/docker/entrypoint.sh \
-  && printf '#!/usr/bin/env bash\nexec bun run /app/apps/cli/src/index.ts "$@"\n' > /usr/local/bin/specfoundry \
-  && chmod +x /usr/local/bin/specfoundry \
+  && chmod +x /app/apps/cli/src/index.ts \
+  && ln -s /app/apps/cli/src/index.ts /usr/local/bin/specfoundry \
   && mkdir -p /data/artifacts /data/repo-cache
 
 ENV NODE_ENV=production \
