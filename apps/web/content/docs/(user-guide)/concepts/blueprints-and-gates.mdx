@@ -98,7 +98,7 @@ budgets:
   maxTaskCostUsd: 20
 ```
 
-Once a task reaches its limit, no stage or child run starts. Those already working finish, so a task can use more than its limit. Agents report what they used as they go or only at the end of a turn, depending on the agent.
+Once a task reaches its limit, no stage or child run starts. Those already working finish, so a task can use more than its limit. What an agent uses counts once its turn ends, so the total leaves out those still working.
 
 The task then fails and says so, unless only approvals and the pull request are left, which cost nothing. **Try again** in the chat allows as much again. From the CLI, set the new total:
 

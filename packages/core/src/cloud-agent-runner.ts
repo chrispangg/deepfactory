@@ -75,6 +75,7 @@ import {
   type RepoCacheAdapter,
   type WorkspaceSnapshotBundle,
 } from "./workspace-snapshot.ts";
+import { describeLeftoverConflicts } from "./workspace-merge.ts";
 
 export interface MultiAgentMcpConfig {
   /** Base URL reachable from inside sandboxes (e.g. http://127.0.0.1:3000 or http://host.docker.internal:3000). */
@@ -1083,6 +1084,7 @@ export class CloudAgentRunEngine {
         artifacts: this.artifactStore,
         sandbox: this.sandboxProvider,
         handle: workspace.handle,
+        childRunId,
         changes: changes ?? { files: [], leftOut: [] },
         startSnapshotKeys: readStartSnapshotKeys(child),
         allowConflicts: opts.allowConflicts,
@@ -1360,6 +1362,7 @@ export class CloudAgentRunEngine {
       if (captured.gitOutcome) {
         latestGitOutcome = { ...latestGitOutcome, ...captured.gitOutcome };
       }
+      return captured.bundle;
     };
 
     // Everything that can throw belongs in here. The worker pool drops errors from this method, so
@@ -1756,7 +1759,20 @@ export class CloudAgentRunEngine {
         await checkLease();
 
         // Capture workspace snapshot after every turn for seamless continuation & diff inspection
-        await saveTurn(handle, turn);
+        const { git } = await saveTurn(handle, turn);
+        const leftover =
+          git?.restorePatch &&
+          describeLeftoverConflicts({
+            patch: Buffer.from(git.restorePatch, "base64"),
+            otherPaths: git.unsavedFiles ?? [],
+          });
+        if (leftover) {
+          await this.emit(
+            runId,
+            { kind: "error", code: "CONFLICTS_NOT_RESOLVED", message: leftover, fatal: false },
+            emitMeta,
+          );
+        }
 
         const msgEndIso = new Date().toISOString();
         const turnInterrupted = control.turnAbort.signal.aborted && !runAbort.signal.aborted;
