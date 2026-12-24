@@ -4,14 +4,14 @@
  * `ask <text> [url] [token]` calls the model, and always says that it used one token.
  */
 const { spawnSync } = require("node:child_process");
+const { request } = require("node:http");
 
-async function ask([text, url = process.env.ANTHROPIC_BASE_URL, token = process.env.ANTHROPIC_API_KEY]) {
-  const reply = await fetch(`${url}/v1/messages`, {
-    method: "POST",
-    headers: { "x-api-key": token },
-    body: JSON.stringify({ model: "claude-sonnet-5-5", messages: [{ role: "user", content: text }] }),
+function ask([text, url = process.env.ANTHROPIC_BASE_URL, token = process.env.ANTHROPIC_API_KEY]) {
+  // Unlike `fetch`, this waits for as long as it takes.
+  const req = request(`${url}/v1/messages`, { method: "POST", headers: { "x-api-key": token } }, (reply) => {
+    reply.pipe(process.stdout);
   });
-  console.log(await reply.text());
+  req.end(JSON.stringify({ model: "claude-sonnet-5-5", messages: [{ role: "user", content: text }] }));
 }
 
 function run(prompt) {

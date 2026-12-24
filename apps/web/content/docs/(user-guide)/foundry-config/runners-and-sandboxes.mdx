@@ -142,7 +142,7 @@ The network, the forwarder and the proxy go away with the sandbox. This needs Do
 
 - **The internet** — Over HTTP and HTTPS, for programs that use the proxy settings. `git`, `curl`, `npm`, `pip` and the agents in the default image do. Other protocols, such as SSH or a direct database connection, are blocked, so clone over `https://`.
 - **Private networks** — Blocked unless you list the host in `allowedHosts` or, for every worker, in [`sandbox.privateHosts`](/docs/self-hosting/runtime-yaml#sandbox-sandboxprovider).
-- **The Control Plane and its host** — Only the [multi-agent tools](/docs/cloud-runs/multi-agent-orchestration), with the run's own token. `allowedHosts` can't open anything else on them.
+- **The Control Plane and its host** — Only the [multi-agent tools](/docs/cloud-runs/multi-agent-orchestration) and the run's [models](/docs/foundry-config/workers-and-harnesses#provider-keys), with the run's own tokens. `allowedHosts` can't open anything else on them.
 - **Servers the agent starts** — Work as usual on `localhost`.
 
 Scripts that use Node.js's own `fetch` ignore the proxy settings until you set `NODE_USE_ENV_PROXY=1`, for example in your runner's image. It needs Node.js 22.21 or 24 and later.

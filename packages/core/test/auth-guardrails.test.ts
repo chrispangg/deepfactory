@@ -287,20 +287,25 @@ budgets:
     });
   });
 
-  test("refuses to start with a task limit that isn't a number", () => {
-    const parse = (budgets: string) =>
+  test("refuses to start with a task limit or a model price that isn't a number", () => {
+    const parse = (settings: string) =>
       parseRuntimeYaml(
         `
 state: { provider: sqlite }
 artifacts: { provider: local-fs }
 secrets: { provider: env }
 sandbox: { provider: local }
-budgets: { ${budgets} }
+${settings}
 `,
       );
-    expect(() => parse("maxTaskTokens: 200k")).toThrow("'budgets.maxTaskTokens' must be a number");
-    expect(() => parse("maxTaskCostUsd: -1")).toThrow("'budgets.maxTaskCostUsd' must be a number");
-    expect(parse("maxTaskTokens: 0").budgets).toEqual({ maxTaskTokens: 0 });
+    expect(() => parse("budgets: { maxTaskTokens: 200k }")).toThrow("'budgets.maxTaskTokens' must be a number");
+    expect(() => parse("budgets: { maxTaskCostUsd: -1 }")).toThrow("'budgets.maxTaskCostUsd' must be a number");
+    expect(parse("budgets: { maxTaskTokens: 0 }").budgets).toEqual({ maxTaskTokens: 0 });
+
+    expect(() => parse("modelPrices: { my-model: { input: 1 } }")).toThrow("'modelPrices.my-model' must have");
+    expect(() => parse("modelPrices: { my-model: { input: 1, output: cheap } }")).toThrow("as numbers from 0 up");
+    const prices = parse("modelPrices: { my-model: { input: 1, output: 2.5 } }").modelPrices;
+    expect(prices).toEqual({ "my-model": { input: 1, output: 2.5 } });
   });
 
   test("enforces Bearer, X-API-Key, SSE ?token=, viewer vs operator RBAC, and exempt routes", async () => {

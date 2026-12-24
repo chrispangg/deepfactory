@@ -223,6 +223,21 @@ budgets:
 
 Leave a key out for no limit. The server doesn't start if a task limit isn't a number.
 
+### `modelPrices`
+
+SpecFoundry has a list of public model prices. Add models that aren't on it, or prices that differ for you, in US dollars for a million tokens:
+
+```yaml title="runtime.yaml"
+modelPrices:
+  my-company/coder-large:
+    input: 0.5
+    output: 2
+    cacheRead: 0.05
+    cacheWrite: 0.6
+```
+
+Use the model's name as the agent sends it to the provider. `cacheRead` and `cacheWrite` are for input that the provider had cached or adds to its cache. Without them, it costs as much as other input. OpenRouter reports the real cost of each request, so its models need no price here.
+
 ### `server`
 
 Configure the HTTP server and Multi-Agent MCP bridge:

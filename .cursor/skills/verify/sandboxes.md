@@ -31,4 +31,4 @@ If they fail with "can't reach this server", containers can't talk to each other
 - Matching tags, the missing-image error, and running, stopping and owning files as the `specfoundry.user`: `packages/adapter-sandbox-docker/test/sandbox-image.test.ts`.
 - Which keys and model an agent gets: `packages/core/test/harness-launch.test.ts`.
 
-After changing the image or an agent's flags, also start each agent in a real Docker sandbox: `verify` doesn't run them.
+After changing the image or an agent's flags, also start each agent in a real Docker sandbox, as [model-keys.md](model-keys.md) says: `verify` doesn't run them.

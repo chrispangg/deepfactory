@@ -130,4 +130,4 @@ curl http://localhost:4310/api/v1/runs/<run-id>/files
 
 ## Token & Cost Telemetry
 
-Harnesses emit `usage` events (`inputTokens`, `outputTokens`, `cachedInputTokens`, `costUsd`) that accumulate onto `run.usage` in real time. **Details** in the chat shows token counts, USD spend, and elapsed time, and every run counts towards [Spend Analytics](/docs/foundry-config/studio-and-analytics).
+After each model reply, the server adds a `usage` event (`inputTokens`, `outputTokens`, `cachedInputTokens`, `costUsd`) and updates `run.usage`. `inputTokens` includes cached input. See [who counts](/docs/foundry-config/studio-and-analytics#run-budget-guardrails). **Details** in the chat shows token counts, USD spend, and elapsed time, and every run counts towards [Spend Analytics](/docs/foundry-config/studio-and-analytics).

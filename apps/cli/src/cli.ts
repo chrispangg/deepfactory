@@ -1421,6 +1421,13 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
 
         let lineBuf = "";
         let exitCode = 0;
+        const printLine = (line: string) => {
+          const event = harness.parseOutputLine(line);
+          // An agent whose models the server calls could say anything about its usage.
+          if (!event || (event.kind === "usage" && access.endpoints)) return;
+          if (event.kind === "run_completed" && access.endpoints) delete event.usage;
+          printEvent(event);
+        };
 
         for await (const chunk of sandbox.execStream(handle, {
           cmd: cmdSpec.cmd,
@@ -1430,11 +1437,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
             lineBuf += chunk.data;
             const lines = lineBuf.split("\n");
             lineBuf = lines.pop() ?? "";
-            for (const line of lines) {
-              const event = harness.parseOutputLine(line);
-              if (!event || (event.kind === "usage" && access.endpoints)) continue;
-              printEvent(event);
-            }
+            for (const line of lines) printLine(line);
           } else if (chunk.stream === "stderr" && chunk.data.trim()) {
             io.stderr(chunk.data);
           } else if (chunk.stream === "exit") {
@@ -1442,10 +1445,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
           }
         }
 
-        if (lineBuf.trim()) {
-          const event = harness.parseOutputLine(lineBuf);
-          if (event && !(event.kind === "usage" && access.endpoints)) printEvent(event);
-        }
+        if (lineBuf.trim()) printLine(lineBuf);
 
         return exitCode;
       } finally {
