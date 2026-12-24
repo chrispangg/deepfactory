@@ -32,7 +32,7 @@ import {
 } from "./auth-guardrails.ts";
 import { AutomationDispatcher } from "./automation-dispatcher.ts";
 import { summarizeBenchmarkTrials, type BenchmarkEngine } from "./benchmark-engine.ts";
-import type { CloudAgentRunEngine, RunWorkerPool } from "./cloud-agent-runner.ts";
+import { type CloudAgentRunEngine, type RunWorkerPool, UnknownWorkerError } from "./cloud-agent-runner.ts";
 import { CronScheduler } from "./cron.ts";
 import {
   handleGitHubPrCommentTrigger,
@@ -432,6 +432,12 @@ function publishOutcome(eventBus: ControlPlaneEventBus, outcome: RunTaskOutcome)
   }
 }
 
+/** Slack and Teams show the person this text. They'd hide an error status behind one of their own. */
+function answerUnknownWorker(err: unknown) {
+  if (!(err instanceof UnknownWorkerError)) throw err;
+  return { ok: true as const, status: 200, body: { type: "message", text: err.message } };
+}
+
 export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request) => Promise<Response> {
   const eventBus = deps.eventBus ?? new ControlPlaneEventBus();
   let currentFactory = deps.factory;
@@ -583,7 +589,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         stateStore: deps.stateStore,
         runEngine: deps.runEngine,
         sync: url.searchParams.get("sync") === "true",
-      });
+      }).catch(answerUnknownWorker);
       if (!result.ok) {
         return jsonResponse({ error: result.error }, result.status);
       }
@@ -608,7 +614,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         stateStore: deps.stateStore,
         runEngine: deps.runEngine,
         sync: url.searchParams.get("sync") === "true",
-      });
+      }).catch(answerUnknownWorker);
       if (!result.ok) {
         return jsonResponse({ error: result.error }, result.status);
       }
