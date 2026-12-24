@@ -108,6 +108,8 @@ export function startFakeProvider(key: string): FakeProvider {
     port: 0,
     idleTimeout: 0,
     async fetch(req) {
+      // Cursor's cloud machines send this to every new port, to see what listens there.
+      if (req.method === "HEAD") return new Response();
       const { pathname, search } = new URL(req.url);
       const text = await req.text();
       const body = text ? JSON.parse(text) : {};
