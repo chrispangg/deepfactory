@@ -15,7 +15,7 @@ Environment variables configure both the default runtime bootstrap (when no `run
 | `SPECFOUNDRY_FACTORY_HOST_DIR` | `./examples/sample-factory` | Host directory mounted at `/factory:ro` by `docker-compose.yml` |
 | `SPECFOUNDRY_RUNTIME` | — | Path to a `runtime.yaml` profile |
 | `CONTROL_PLANE_URL` | `http://localhost:4310` | Public Control Plane URL embedded in gate notification links |
-| `SPECFOUNDRY_INTERNAL_URL` | `http://<host>:<port>` | Control Plane URL reachable from inside sandboxes for `/api/v1/mcp/multi-agent` |
+| `SPECFOUNDRY_INTERNAL_URL` | `http://<host>:<port>` | Control Plane URL that sandboxes use for `/api/v1/mcp/multi-agent`. See [Sandbox Reachability](/docs/cloud-runs/multi-agent-orchestration#configuring-sandbox-reachability) |
 | `SPECFOUNDRY_MCP_SECRET` | Random per boot | Shared HMAC-SHA256 secret for signing run-scoped MCP tokens across replicas |
 
 ## Authentication & CLI Remote Access

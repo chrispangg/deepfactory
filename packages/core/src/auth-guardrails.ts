@@ -475,6 +475,10 @@ export class SecretRedactor {
     }
   }
 
+  hasSecretIn(bytes: Uint8Array): boolean {
+    return this.pattern !== null && new TextDecoder().decode(bytes).search(this.pattern) !== -1;
+  }
+
   redactUnknown(value: unknown, seen = new WeakSet<object>()): unknown {
     if (!this.pattern) return value;
     if (typeof value === "string") return this.redactString(value);

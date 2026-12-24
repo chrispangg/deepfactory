@@ -3,7 +3,7 @@ title: Pull Request Delivery
 description: Deliver Cloud Agent Run changes as branches and draft or ready pull requests on GitHub, GitLab, and Azure DevOps.
 ---
 
-Pull request delivery is **opt-in per run** (`autoCreatePr: false` by default) so exploratory audits and dry runs never push branches unexpectedly.
+Pull request delivery is **opt-in per run** (`autoCreatePr: false` by default) so exploratory audits and dry runs never push branches unexpectedly. [Child runs](/docs/cloud-runs/multi-agent-orchestration#how-files-move-between-runs) don't push: their work is delivered by their parent's pull request.
 
 ## Enabling PR Delivery
 

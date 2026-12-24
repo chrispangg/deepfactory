@@ -21,6 +21,12 @@ SPECFOUNDRY_SESSION_SECRET=<64-hex-random-secret>
 
 When at least one key is present (or `SPECFOUNDRY_AUTH_ENABLED=true` / `auth.enabled: true`), every `/api/*` and `/api/v1/*` endpoint (except `/api/health`, `/api/auth/*`, and the public `/api/search` docs index) requires authentication.
 
+### Checking That Auth Is On
+
+Open `https://<your-domain>/api/health` in a private browser window. It works without signing in, and should show `"authEnabled":true`.
+
+If it shows `false`, anyone who can reach the server can read every run, start runs that use your provider keys, and open pull requests with your git token. Set `SPECFOUNDRY_API_KEYS` on the `control-plane` service itself: a value in `.env` or Dokploy's **Environment** tab does nothing unless the Compose file passes it on. If the server was public while auth was off, replace those keys.
+
 ### Supported Credential Methods
 
 1. `Authorization: Bearer <api-key>` (CLI `--token`, scripts, CI)
@@ -47,6 +53,12 @@ Even when auth is disabled locally, `server.ts` rejects cross-site browser mutat
 - **Automatic Secret Redaction (`SecretRedactor`)** — Every secret resolved for a run (6+ characters) is compiled into a redaction matcher covering both literal values and base64 / base64url encodings. Matches are replaced with `[REDACTED]` across `assistant_text`, `tool_use`, `tool_result`, `error`, `run_completed`, and `run_status` events **before** database persistence or SSE broadcast, and in the agent's session files before they're saved in a snapshot.
 - **Ephemeral Git Auth** — `CodeForgeAdapter` tokens are passed via `-c http.extraHeader=Authorization: ...` and never persisted into `.git/config`.
 - **Run Budget Caps** — Configure `budgets.maxRunCostUsd` and `budgets.maxRunTokens` in `runtime.yaml` (or per run) to abort runaway turns automatically.
+
+## What Child Runs Can Reach
+
+A run's token only opens `/api/v1/mcp/multi-agent`, and only for that run and its direct children and parent. With auth enabled, it can't read other runs, start unrelated ones, or sign in.
+
+When a parent and child [exchange files](/docs/cloud-runs/multi-agent-orchestration#how-files-move-between-runs), files that git ignores and files that hold one of the run's secrets are left out. Only secrets SpecFoundry knows about are found, so don't leave other keys in files that git tracks or would add.
 
 ## If a Run Token Reached a Repository
 

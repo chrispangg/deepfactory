@@ -8,6 +8,7 @@ import type {
   SecretScope,
 } from "@specfoundry/protocol";
 import { SecretRedactor } from "./auth-guardrails.ts";
+import { findSecretFiles } from "./git-patch.ts";
 
 export interface WorkspaceSnapshotBundle {
   version: 2;
@@ -33,6 +34,8 @@ export interface WorkspaceSnapshotBundle {
     restorePatch?: string;
     /** New files the snapshot leaves out: past the size limit, or in a nested git repository. */
     unsavedFiles?: string[];
+    /** Changed files that hold one of the run's secrets. They're never handed to another run. */
+    secretFiles?: string[];
     stats: {
       filesChanged: number;
       insertions: number;
@@ -73,30 +76,43 @@ export async function execInSandbox(
   return { exitCode, stdout, stderr };
 }
 
-const SNAPSHOT_IDENTITY = [
+export const SNAPSHOT_IDENTITY = [
   "-c",
   "user.name=SpecFoundry",
   "-c",
   "user.email=agent@specfoundry.local",
 ];
-const PATCH_FILE = ".specfoundry-snapshot.patch";
+export const PATCH_FILE = ".specfoundry-snapshot.patch";
 const PATHS_FILE = ".specfoundry-snapshot.paths";
-const INDEX_FILE = ".specfoundry-snapshot.index";
+export const INDEX_FILE = ".specfoundry-snapshot.index";
 
 /** Runs commands in the workspace, throwing when one fails. Uses its own git index when asked to. */
-function createWorkspaceShell(sandbox: SandboxProvider, handle: SandboxHandle, signal?: AbortSignal) {
-  const attempt = (cmd: string[], opts: { ownIndex?: boolean } = {}) =>
+export function createWorkspaceShell(
+  sandbox: SandboxProvider,
+  handle: SandboxHandle,
+  signal?: AbortSignal,
+) {
+  interface Options {
+    ownIndex?: boolean;
+    env?: Record<string, string>;
+  }
+  const attempt = (cmd: string[], { ownIndex, env }: Options = {}) =>
     execInSandbox(sandbox, handle, cmd, {
       cwd: handle.workspaceDir,
       signal,
-      ...(opts.ownIndex
-        ? { env: { GIT_INDEX_FILE: `${handle.workspaceDir}/${INDEX_FILE}` } }
+      ...(ownIndex || env
+        ? {
+            env: {
+              ...(ownIndex ? { GIT_INDEX_FILE: `${handle.workspaceDir}/${INDEX_FILE}` } : {}),
+              ...env,
+            },
+          }
         : {}),
     });
 
   return {
     attempt,
-    async run(cmd: string[], opts?: { ownIndex?: boolean }): Promise<string> {
+    async run(cmd: string[], opts?: Options): Promise<string> {
       const res = await attempt(cmd, opts);
       if (res.exitCode !== 0) {
         const detail = res.stderr.trim() || res.stdout.trim() || `exit code ${res.exitCode}`;
@@ -149,6 +165,8 @@ export interface HydrateRepoResult {
   baseBranch: string;
   workingBranch: string;
   baseSha?: string;
+  /** The remote commit under `baseSha`, for a child run whose `baseSha` holds its parent's files. */
+  remoteBaseSha?: string;
   /** Tip of the working branch after checkout. Differs from `baseSha` once a turn has been pushed. */
   startSha?: string;
   /** Host mirror path used via `--reference-if-able` when accelerated by `RepoCacheAdapter`. */
@@ -289,6 +307,18 @@ export async function hydrateWorkspaceRepo(params: {
   };
 }
 
+/** Writes the tree that `PATCH_FILE` makes from `baseSha`, and returns its hash. */
+export async function writePatchedTree(
+  shell: ReturnType<typeof createWorkspaceShell>,
+  baseSha: string,
+): Promise<string> {
+  await shell.run(["git", "read-tree", baseSha], { ownIndex: true });
+  await shell.run(["git", "apply", "--cached", "--whitespace=nowarn", PATCH_FILE], {
+    ownIndex: true,
+  });
+  return shell.run(["git", "write-tree"], { ownIndex: true });
+}
+
 /**
  * Puts a snapshot's changes back into a freshly cloned workspace, as uncommitted changes.
  *
@@ -305,11 +335,7 @@ async function restoreGitChanges(
     return;
   }
 
-  await shell.run(["git", "read-tree", git.baseSha], { ownIndex: true });
-  await shell.run(["git", "apply", "--cached", "--whitespace=nowarn", PATCH_FILE], {
-    ownIndex: true,
-  });
-  const tree = await shell.run(["git", "write-tree"], { ownIndex: true });
+  const tree = await writePatchedTree(shell, git.baseSha);
 
   // The start commit is gone from the remote once its branch is merged and deleted.
   const startSha = git.startSha ?? git.headSha;
@@ -414,7 +440,8 @@ export async function restoreWorkspaceSnapshot(params: {
   return { missingFiles, hasSession: Object.keys(sessionFiles).length > 0 };
 }
 
-const DEFAULT_MAX_SNAPSHOT_BYTES = 25 * 1024 * 1024; // 25 MiB
+/** Limit for new files in a snapshot, and for all the changes one run passes to another. */
+export const MAX_SNAPSHOT_BYTES = 25 * 1024 * 1024;
 const MAX_SESSION_BYTES = 100 * 1024 * 1024;
 
 /**
@@ -437,7 +464,8 @@ async function captureRestorePatch(params: {
     const base = params.base ?? (await shell.run(["git", "hash-object", "-t", "tree", "/dev/null"]));
     const agentIndex = await shell.run(["git", "rev-parse", "--git-path", "index"]);
     // A repository without any added files has no index yet.
-    await shell.attempt(["cp", agentIndex, INDEX_FILE]);
+    // Git compares files with the index's own date to catch quick edits, so the copy keeps it.
+    await shell.attempt(["cp", "-p", agentIndex, INDEX_FILE]);
     await shell.run(["git", "add", "--update", "--", "."], { ownIndex: true });
     if (newFiles.length > 0) {
       await sandbox.putFiles(handle, { [PATHS_FILE]: newFiles.map((p) => `${p}\0`).join("") });
@@ -452,6 +480,7 @@ async function captureRestorePatch(params: {
         "diff",
         "--cached",
         "--binary",
+        "--full-index",
         "--no-renames",
         "--no-ext-diff",
         "--no-textconv",
@@ -511,7 +540,7 @@ export async function captureWorkspaceSnapshot(params: {
   harnessType: string;
   harnessSessionId?: string;
   sessionStatePaths: string[];
-  /** Removes the run's secrets from the session files. */
+  /** Removes the run's secrets from the session files, and finds the changed files that hold one. */
   redactor?: SecretRedactor;
   repoMeta?: HydrateRepoResult;
   maxSnapshotBytes?: number;
@@ -531,14 +560,15 @@ export async function captureWorkspaceSnapshot(params: {
     sessionStatePaths,
     repoMeta,
   } = params;
-  const maxBytes = params.maxSnapshotBytes ?? DEFAULT_MAX_SNAPSHOT_BYTES;
+  const redactor = params.redactor ?? new SecretRedactor();
+  const maxBytes = params.maxSnapshotBytes ?? MAX_SNAPSHOT_BYTES;
 
   // 1. Capture harness session state files
   const sessionFiles = await captureSessionFiles(
     sandbox,
     handle,
     sessionStatePaths,
-    params.redactor ?? new SecretRedactor(),
+    redactor,
   );
 
   // 2. Capture git state if workspace is a git repository
@@ -636,6 +666,12 @@ export async function captureWorkspaceSnapshot(params: {
       newFiles: untrackedPaths.filter((p) => !unsaved.has(p)),
     });
 
+    const secretFiles = await findSecretFiles({
+      patch: restorePatch,
+      redactor,
+      readFiles: (paths) => sandbox.getFiles(handle, paths),
+    });
+
     let startSha = repoMeta?.startSha;
     if (startSha) {
       const sharedRes = await execInSandbox(
@@ -657,6 +693,7 @@ export async function captureWorkspaceSnapshot(params: {
       untrackedFiles,
       restorePatch: Buffer.from(restorePatch).toString("base64"),
       ...(unsavedFiles.length > 0 ? { unsavedFiles } : {}),
+      ...(secretFiles.length > 0 ? { secretFiles } : {}),
       stats: outcomeStats,
     };
 

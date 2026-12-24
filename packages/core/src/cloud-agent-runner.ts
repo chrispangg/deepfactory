@@ -12,6 +12,7 @@ import type {
   RunMessageRecord,
   RunRecord,
   RunRepoSpec,
+  SandboxHandle,
   SandboxProvider,
   SecretProvider,
   StateStore,
@@ -32,6 +33,15 @@ import {
   SecretRedactor,
   type RunBudgetConfig,
 } from "./auth-guardrails.ts";
+import {
+  applyChildChanges,
+  assertHandoffFits,
+  describeChanges,
+  readHandoff,
+  startFromParent,
+  type ApplyResult,
+  type ChildChanges,
+} from "./child-handoff.ts";
 import { resolveEnvironmentAuth, resolveWorkerModel } from "./harness-launch.ts";
 import {
   buildHookStagedFiles,
@@ -82,6 +92,8 @@ export interface CreateCloudRunRequest {
   scopePath?: string[];
   resumeSessionId?: string;
   restoreSnapshotKey?: string;
+  /** Snapshots that make up the parent's files, which a child run starts from. */
+  startSnapshotKeys?: string[];
   /** Optional factory snapshot override for Blueprint runs. */
   factory?: CompiledFactory;
   /** Optional per-run token / USD cost budget override. */
@@ -183,6 +195,11 @@ function extractRunBudget(inputs: Record<string, unknown> | undefined): RunBudge
   };
 }
 
+function readStartSnapshotKeys(run: RunRecord): string[] {
+  const keys = run.inputs?.startSnapshotKeys;
+  return Array.isArray(keys) ? keys.map(String) : [];
+}
+
 /** Staged files hold the run's access token, and an agent may commit anything in its workspace. */
 function assertStagedOutsideWorkspace(
   paths: string[],
@@ -224,6 +241,28 @@ function resolveRunner(factory: CompiledFactory | undefined, runnerName?: string
   };
 }
 
+/** Where a child's files came from, for whoever started it. */
+export interface ChildStart {
+  /** Parent files the child doesn't have: they hold a secret, or were too large. */
+  leftOut: string[];
+  /** Set when the child couldn't get the parent's current files. */
+  warning?: string;
+}
+
+/** The sandbox of a run in progress. Work on its files takes turns, because it shares temporary files. */
+interface ActiveWorkspace {
+  handle: SandboxHandle;
+  repoMeta?: HydrateRepoResult;
+  redactor: SecretRedactor;
+  lastTask: Promise<unknown>;
+}
+
+function inTurn<T>(workspace: ActiveWorkspace, task: () => Promise<T>): Promise<T> {
+  const result = workspace.lastTask.then(task);
+  workspace.lastTask = result.catch(() => {});
+  return result;
+}
+
 interface ActiveExecutionControl {
   runAbort: AbortController;
   turnAbort: AbortController;
@@ -247,6 +286,8 @@ export class CloudAgentRunEngine {
   private readonly onMessageUpdated?: CloudAgentRunEngineOptions["onMessageUpdated"];
   private readonly activeControllers = new Map<string, ActiveExecutionControl>();
   private readonly activeRedactors = new Map<string, SecretRedactor>();
+  private readonly activeWorkspaces = new Map<string, ActiveWorkspace>();
+  private readonly waitingRuns = new Map<string, number>();
   private wakeCallback?: () => void;
 
   constructor(options: CloudAgentRunEngineOptions) {
@@ -364,6 +405,7 @@ export class CloudAgentRunEngine {
         prompt,
         ...(req.resumeSessionId ? { resumed: true } : {}),
         ...(req.budget ? { budget: req.budget } : {}),
+        ...(req.startSnapshotKeys ? { startSnapshotKeys: req.startSnapshotKeys } : {}),
       },
       createdAt: now,
       startedAt: now,
@@ -521,11 +563,21 @@ export class CloudAgentRunEngine {
     return this.stateStore.listRuns({ parentRunId, limit: 100 });
   }
 
+  /**
+   * Starts a run for another run. The child gets a copy of the parent's files as they are now, and
+   * leaves its changes for the parent to apply: it has a branch of its own and opens no pull
+   * request. Pass `repo` for an independent run from a clean clone instead.
+   */
   async spawnChildRun(
     parentRunId: string,
-    req: Omit<CreateCloudRunRequest, "parentRunId">,
-    opts?: { deferWake?: boolean },
-  ): Promise<{ run: RunRecord; message: RunMessageRecord; mailbox: RunMailboxMessage }> {
+    req: Omit<CreateCloudRunRequest, "parentRunId" | "startSnapshotKeys">,
+    opts?: { deferWake?: boolean; claimImmediately?: { leaseOwner: string } },
+  ): Promise<{
+    run: RunRecord;
+    message: RunMessageRecord;
+    mailbox: RunMailboxMessage;
+    start?: ChildStart;
+  }> {
     const parent = await this.stateStore.getRun(parentRunId);
     if (!parent) {
       throw new Error(`Parent run '${parentRunId}' not found.`);
@@ -544,12 +596,24 @@ export class CloudAgentRunEngine {
       }
     }
 
+    const { snapshotKeys, ...start }: ChildStart & { snapshotKeys?: string[] } =
+      !req.repo && parent.repoSpec ? await this.saveFilesForChild(parent) : { leftOut: [] };
+
     const created = await this.enqueueRun(
       {
         ...req,
         parentRunId,
         triggerSource: `parent:${parentRunId}`,
-        repo: req.repo ?? parent.repoSpec,
+        ...(req.repo || parent.repoSpec
+          ? {
+              repo: req.repo ?? {
+                ...parent.repoSpec,
+                workingBranch: undefined,
+                autoCreatePr: false,
+              },
+            }
+          : {}),
+        ...(snapshotKeys ? { startSnapshotKeys: snapshotKeys } : {}),
         author: req.author ?? `parent:${parentRunId}`,
       },
       opts,
@@ -563,7 +627,128 @@ export class CloudAgentRunEngine {
       createdAt: new Date().toISOString(),
     });
 
-    return { ...created, mailbox };
+    return {
+      ...created,
+      mailbox,
+      ...(start.leftOut.length > 0 || start.warning ? { start } : {}),
+    };
+  }
+
+  /** Finds or makes the snapshot a new child starts from. */
+  private async saveFilesForChild(
+    parent: RunRecord,
+  ): Promise<ChildStart & { snapshotKeys?: string[] }> {
+    const workspace = this.activeWorkspaces.get(parent.id);
+    let snapshotKey = parent.workspaceSnapshotKey;
+    let earlierKeys = readStartSnapshotKeys(parent);
+    let warning: string | undefined;
+    if (workspace) {
+      const { handle, repoMeta, redactor } = workspace;
+      const saved = await inTurn(workspace, () =>
+        captureWorkspaceSnapshot({
+          artifacts: this.artifactStore,
+          sandbox: this.sandboxProvider,
+          handle,
+          runId: parent.id,
+          messageId: `for-child-${randomUUID().slice(0, 8)}`,
+          harnessType: parent.harnessType,
+          sessionStatePaths: [],
+          redactor,
+          // The child clones from the remote, which doesn't have the commit this run's own parent left it.
+          repoMeta: repoMeta && { ...repoMeta, baseSha: repoMeta.remoteBaseSha ?? repoMeta.baseSha },
+        }),
+      );
+      snapshotKey = saved.snapshotKey;
+      earlierKeys = [];
+    } else if (parent.status === "running" || parent.status === "cancelling") {
+      warning = snapshotKey
+        ? "The parent is running on another server, so the child starts from the files its last message left. It doesn't have changes made since."
+        : "The parent is running on another server, so the child starts from a clean clone, without the parent's changes.";
+    }
+    if (!snapshotKey) return { leftOut: [], ...(warning ? { warning } : {}) };
+
+    const handoff = await readHandoff(this.artifactStore, snapshotKey);
+    if (!handoff?.baseSha) {
+      return {
+        leftOut: [],
+        warning: "The parent's files couldn't be copied, so the child starts from a clean clone.",
+      };
+    }
+    assertHandoffFits(handoff);
+    return { snapshotKeys: [...earlierKeys, snapshotKey], leftOut: handoff.leftOut, ...(warning ? { warning } : {}) };
+  }
+
+  private async getFinishedChild(parentRunId: string, childRunId: string): Promise<RunRecord> {
+    const child = await this.stateStore.getRun(childRunId);
+    if (!child || child.parentRunId !== parentRunId) {
+      throw new Error(`Run '${childRunId}' isn't a child of run '${parentRunId}'.`);
+    }
+    if (child.status !== "succeeded" && child.status !== "failed" && child.status !== "cancelled") {
+      throw new Error(`Child run '${childRunId}' hasn't finished (status: ${child.status}).`);
+    }
+    return child;
+  }
+
+  /** What a finished child changed, compared with the files it started from. */
+  async getChildChanges(
+    parentRunId: string,
+    childRunId: string,
+    opts?: { path?: string; offset?: number },
+  ): Promise<ChildChanges & { status: RunRecord["status"] }> {
+    const child = await this.getFinishedChild(parentRunId, childRunId);
+    const handoff = child.workspaceSnapshotKey
+      ? await readHandoff(this.artifactStore, child.workspaceSnapshotKey)
+      : null;
+    return { status: child.status, ...describeChanges(handoff ?? { files: [], leftOut: [] }, opts) };
+  }
+
+  /** Merges a finished child's changes into the workspace of its running parent. */
+  async applyChildChanges(
+    parentRunId: string,
+    childRunId: string,
+    opts: { allowConflicts?: boolean; allowUnfinished?: boolean } = {},
+  ): Promise<ApplyResult & { leftOut: string[] }> {
+    const child = await this.getFinishedChild(parentRunId, childRunId);
+    if (child.status !== "succeeded" && !opts.allowUnfinished) {
+      throw new Error(
+        `Child run '${childRunId}' ended as ${child.status}, so its changes may be incomplete. Review them first, then set allowUnfinished to apply them anyway.`,
+      );
+    }
+    const workspace = this.activeWorkspaces.get(parentRunId);
+    if (!workspace) {
+      throw new Error(`Run '${parentRunId}' has no workspace on this server to apply changes to.`);
+    }
+    const changes = child.workspaceSnapshotKey
+      ? await readHandoff(this.artifactStore, child.workspaceSnapshotKey)
+      : null;
+    const result = await inTurn(workspace, () =>
+      applyChildChanges({
+        artifacts: this.artifactStore,
+        sandbox: this.sandboxProvider,
+        handle: workspace.handle,
+        changes: changes ?? { files: [], leftOut: [] },
+        startSnapshotKeys: readStartSnapshotKeys(child),
+        allowConflicts: opts.allowConflicts,
+      }),
+    );
+    return { ...result, leftOut: changes?.leftOut ?? [] };
+  }
+
+  /** Marks a run as doing nothing but wait for its children, so a worker can use its slot for them. */
+  async whileWaiting<T>(runId: string, wait: () => Promise<T>): Promise<T> {
+    this.waitingRuns.set(runId, (this.waitingRuns.get(runId) ?? 0) + 1);
+    this.wakeCallback?.();
+    try {
+      return await wait();
+    } finally {
+      const left = (this.waitingRuns.get(runId) ?? 1) - 1;
+      if (left > 0) this.waitingRuns.set(runId, left);
+      else this.waitingRuns.delete(runId);
+    }
+  }
+
+  isWaiting(runId: string): boolean {
+    return this.waitingRuns.has(runId);
   }
 
   async postMailboxMessage(params: {
@@ -707,6 +892,7 @@ export class CloudAgentRunEngine {
     let budgetExceededReason: string | undefined;
     let redactor = new SecretRedactor();
     let repoMeta: HydrateRepoResult | undefined;
+    let workspace: ActiveWorkspace | undefined;
     let activeTurn: { message: RunMessageRecord; saved: boolean } | undefined;
 
     // Never fails the turn. If the session is lost, the next reply that needs it says so.
@@ -728,18 +914,20 @@ export class CloudAgentRunEngine {
         const { rootDir } = sandbox;
         await runSessionCommand(sandbox, harness.buildSessionExport({ sessionId, rootDir }));
       }
-      const captured = await captureWorkspaceSnapshot({
-        artifacts: this.artifactStore,
-        sandbox: this.sandboxProvider,
-        handle: sandbox,
-        runId,
-        messageId: turn.message.id,
-        harnessType: harness.type,
-        harnessSessionId: sessionId,
-        sessionStatePaths: harness.sessionStatePaths,
-        redactor,
-        repoMeta,
-      });
+      const capture = () =>
+        captureWorkspaceSnapshot({
+          artifacts: this.artifactStore,
+          sandbox: this.sandboxProvider,
+          handle: sandbox,
+          runId,
+          messageId: turn.message.id,
+          harnessType: harness.type,
+          harnessSessionId: sessionId,
+          sessionStatePaths: harness.sessionStatePaths,
+          redactor,
+          repoMeta,
+        });
+      const captured = await (workspace ? inTurn(workspace, capture) : capture());
       turn.saved = true;
       latestSnapshotKey = captured.snapshotKey;
       if (captured.gitOutcome) {
@@ -831,6 +1019,9 @@ export class CloudAgentRunEngine {
 
       // Phase A: Hydrate repository if configured
       if (initialRun.repoSpec) {
+        // A request the agent left open mustn't change files while they're committed.
+        this.activeWorkspaces.delete(runId);
+        await workspace?.lastTask;
         const forgeName = initialRun.repoSpec.codeForge ?? "github";
         const codeForge = this.codeForges[forgeName];
         repoMeta = await hydrateWorkspaceRepo({
@@ -843,6 +1034,17 @@ export class CloudAgentRunEngine {
           secretScope,
           signal: runAbort.signal,
         });
+        const snapshotKeys = readStartSnapshotKeys(initialRun);
+        if (snapshotKeys.length > 0) {
+          repoMeta = await startFromParent({
+            artifacts: this.artifactStore,
+            sandbox: this.sandboxProvider,
+            handle,
+            snapshotKeys,
+            repoMeta,
+            signal: runAbort.signal,
+          });
+        }
       }
 
       // Restore prior snapshot for cloud-to-cloud follow-up or Blueprint stage continuation
@@ -883,7 +1085,9 @@ export class CloudAgentRunEngine {
           url: mcpUrl,
           headers: { Authorization: `Bearer ${mcpRunToken}` },
         };
-        stagedSystemPrompt = `${stagedSystemPrompt.trim()}${buildMultiAgentSystemPromptHint(runId)}`;
+        stagedSystemPrompt = `${stagedSystemPrompt.trim()}${buildMultiAgentSystemPromptHint(runId, {
+          isChild: readStartSnapshotKeys(initialRun).length > 0,
+        })}`;
       }
 
       const workerHooks = worker?.hooks ?? [];
@@ -922,6 +1126,9 @@ export class CloudAgentRunEngine {
         const { rootDir } = handle;
         await runSessionCommand(handle, harness.buildSessionImport({ sessionId, rootDir }));
       }
+
+      workspace = { handle, repoMeta, redactor, lastTask: Promise.resolve() };
+      this.activeWorkspaces.set(runId, workspace);
 
       const reportLostSession = () =>
         this.emit(
@@ -1168,6 +1375,9 @@ export class CloudAgentRunEngine {
         repoMeta &&
         latestGitOutcome
       ) {
+        // A request the agent left open mustn't change files while they're committed.
+        this.activeWorkspaces.delete(runId);
+        await workspace?.lastTask;
         const forgeName = initialRun.repoSpec.codeForge ?? "github";
         latestGitOutcome = await pushBranchAndOpenPr({
           sandbox: this.sandboxProvider,
@@ -1219,6 +1429,8 @@ export class CloudAgentRunEngine {
     } finally {
       clearInterval(heartbeat);
       this.activeControllers.delete(runId);
+      this.activeWorkspaces.delete(runId);
+      await workspace?.lastTask;
       if (handle) {
         await this.sandboxProvider.release(handle).catch(() => {});
       }
@@ -1374,11 +1586,16 @@ export class RunWorkerPool {
     return this.active.size;
   }
 
+  /** Runs that only wait for their children don't count, or the children could never start. */
+  private get busyCount(): number {
+    return [...this.active].filter((runId) => !this.engine.isWaiting(runId)).length;
+  }
+
   async tick(): Promise<void> {
     if (!this.running || this.polling) return;
     this.polling = true;
     try {
-      while (this.running && this.active.size < this.concurrency) {
+      while (this.running && this.busyCount < this.concurrency) {
         const claimed = await this.stateStore.claimNextRunnableRun(this.workerId, this.leaseTtlMs);
         if (!claimed) break;
 

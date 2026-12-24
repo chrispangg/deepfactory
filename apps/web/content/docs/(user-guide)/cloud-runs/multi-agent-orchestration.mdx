@@ -3,7 +3,7 @@ title: Multi-Agent Orchestration & Mailbox
 description: Spawn child Cloud Agent Runs with spawnableBy permissions, exchange durable mailbox messages, and let sandboxed agents delegate autonomously via MCP.
 ---
 
-SpecFoundry supports hierarchical multi-agent execution: a parent Cloud Agent Run (such as a `foreman` or lead `implementer`) can spawn parallel child runs, wait for their completion, inspect their diffs, and exchange durable messages through `run_mailbox`.
+SpecFoundry supports hierarchical multi-agent execution: a parent Cloud Agent Run (such as a `foreman` or lead `implementer`) can spawn parallel child runs, wait for them, review and apply their changes, and exchange durable messages through `run_mailbox`.
 
 ## Permission Boundaries (`spawnableBy`)
 
@@ -20,6 +20,35 @@ spawnableBy:
 
 When `spawnChildRun` targets a factory worker whose `spawnableBy` list is non-empty, SpecFoundry verifies that the caller's `workerName` is listed and rejects unauthorized spawns with `403 Forbidden`.
 
+## How Files Move Between Runs
+
+Each child run has its own sandbox and workspace. Files move between runs only when a child starts and when its parent applies its changes.
+
+**What a child starts with.** A child gets a copy of its parent's files as they are when it's spawned: commits that were never pushed, uncommitted edits, and new files. These are left out:
+
+- files that git ignores, such as `.env` or `node_modules`
+- files that hold one of the run's secrets
+- new files past 25 MiB in total
+
+`spawn_child_run` lists the files left out for the last two reasons under `start.leftOut`. The spawn fails if the changes are over 25 MiB without them.
+
+If the parent has finished, the child starts from the files its last message left.
+
+**What comes back.** A child never pushes and never opens a pull request. When it finishes, its parent reads the changes with `get_child_changes` and merges them with `apply_child_changes`. The parent's run then opens one pull request with everything. Changes the parent doesn't apply stay out of the pull request, and you can still see them in the child's own chat.
+
+| Situation | What happens |
+| --- | --- |
+| Two children changed the same lines | Nothing is applied, and the conflicting files are listed. With `allowConflicts`, the changes are applied with conflict markers for the parent to resolve |
+| A child failed or was cancelled | The work it had saved can be reviewed. Applying it needs `allowUnfinished` |
+| A child changed a file that holds a secret | The file is left out and listed in `leftOut` |
+| A child is still running | Its changes can't be read or applied yet |
+
+An agent can only read and apply the changes of its own direct children. The git token stays on the Control Plane.
+
+<Callout>
+To start a child from a clean clone instead, pass `repo` when you spawn it over REST. It then has nothing from its parent, and opens its own pull request if you set `autoCreatePr`.
+</Callout>
+
 ## In-Sandbox Multi-Agent MCP Bridge
 
 When `specfoundry serve` starts, it automatically wires a Streamable HTTP JSON-RPC 2.0 MCP server at `POST /api/v1/mcp/multi-agent` and injects it into every sandboxed run as the `specfoundry-agents` MCP server with a stateless, run-scoped HMAC-SHA256 bearer token (`sf_run_<payload>.<sig>`).
@@ -32,24 +61,42 @@ A token stops working when its run ends, and after 24 hours at most. A follow-up
 
 | MCP Tool | Arguments | Purpose |
 | --- | --- | --- |
-| `spawn_child_run` | `prompt`, `title?`, `worker?`, `harness?`, `model?`, `wait?` | Launch a child run asynchronously (`wait: false`, default) or block until it finishes (`wait: true`) |
+| `spawn_child_run` | `prompt`, `title?`, `worker?`, `harness?`, `model?`, `wait?` | Launch a child run asynchronously (`wait: false`, default) or wait up to 110 seconds for it to finish (`wait: true`) |
+| `get_child_changes` | `runId`, `path?`, `offset?` | List the files a finished child changed, with the diff. Long diffs come in pages: pass `nextOffset` as `offset` |
+| `apply_child_changes` | `runId`, `allowConflicts?`, `allowUnfinished?` | Merge a finished child's changes into the caller's workspace, as uncommitted changes |
 | `list_child_runs` | — | List all child runs spawned by the current run with status, summary, and git outcome |
 | `get_child_run` | `runId` | Inspect detailed status, diff stats, usage, and errors for a direct child or parent run |
-| `wait_for_children` | `runIds?`, `timeoutSec?` (`1`–`120`, default `60`) | Block until target children (or all children) reach a terminal status and return their result mailbox messages |
+| `wait_for_children` | `runIds?`, `timeoutSec?` (`1`–`110`, default `60`) | Block until target children (or all children) reach a terminal status and return their result mailbox messages |
 | `send_mailbox_message` | `toRunId`, `body`, `kind?` (`message` \| `question` \| `status` \| `result`) | Post a durable message to a direct child or parent run |
 | `read_mailbox` | `unreadOnly?`, `markAsRead?` | Read mailbox messages (including automatic `result` reports posted when child runs finish) |
 
+### Several Children on a Small Server
+
+`SPECFOUNDRY_WORKER_CONCURRENCY` (default `4`) limits how many runs work at once. A parent inside `wait_for_children` doesn't count, so children can start even when the limit is `1`.
+
+On a server with 2 CPUs, a limit of `1` or `2` keeps children from slowing each other down. Each waiting parent keeps its sandbox, so allow memory for those too.
+
+### Tool Support in Codex
+
+Codex sends these tools, and its own `spawn_agent`, in a format that some model providers reject or ignore. If a run through a provider such as OpenRouter fails with ``No endpoints found that support the native `namespace` tool type``, that provider can't be used for child runs with Codex.
+
 ### Configuring Sandbox Reachability
 
-Inside Docker or multi-replica deployments, configure `server.internalUrl` (or `SPECFOUNDRY_INTERNAL_URL`) and `server.mcpTokenSecret` (or `SPECFOUNDRY_MCP_SECRET`) so sandboxes can reach `/api/v1/mcp/multi-agent` and verify tokens across replicas:
+With Docker sandboxes, this works without configuration for workers whose `networkPolicy` has `allowedHosts`. Their requests go through a proxy inside the Control Plane that runs them, including on Dokploy and Coolify.
+
+To use another address, set `server.internalUrl` (or `SPECFOUNDRY_INTERNAL_URL`). It has to work from the Control Plane container, such as its Compose service name. Set `server.mcpTokenSecret` (or `SPECFOUNDRY_MCP_SECRET`) if more than one replica can receive the requests:
 
 ```yaml title="runtime.yaml"
 server:
   host: 0.0.0.0
   port: 4310
-  internalUrl: http://host.docker.internal:4310
+  internalUrl: http://control-plane:4310
   mcpTokenSecret: ${SPECFOUNDRY_MCP_SECRET}
 ```
+
+A worker without a `networkPolicy` has no proxy, so it needs an address that works from inside its sandbox.
+
+With several replicas, a run's requests need to reach the replica that runs it. On any other one, `apply_child_changes` fails, and a new child starts from the files the parent's last message left.
 
 ## CLI & REST Orchestration
 
