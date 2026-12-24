@@ -43,6 +43,24 @@ specfoundry validate examples/sample-factory --json
 
 Keys under `x-specfoundry` that this version doesn't know give a warning, because they are ignored. `INVALID_PARALLEL_STAGES` means that a list of [stages that run at the same time](/docs/foundry-config/blueprints#stages-that-run-at-the-same-time) breaks a rule, and says which.
 
+### Check a repo's own factory
+
+A repo can keep a factory in a folder called `factory/`. Runs don't use it yet, but you can already check one:
+
+```bash
+specfoundry validate /srv/specfoundry/factory --repo acme/shop --branch new-review-stage
+```
+
+```text title="Output"
+The factory in acme/shop (new-review-stage, 1f3c9ab) isn't allowed to run:
+  - The secret "NPM_READ_TOKEN" hasn't been given to this repo.
+  - The host "example.com" isn't on this server's list.
+```
+
+It reads the folder at the branch's latest commit and checks it against [the limits for repo factories](/docs/self-hosting/security-and-networking#limits-on-a-repos-own-factory). Nothing runs. The first folder is the server's own factory. Leave it out to check against the built-in lists only.
+
+For a private repo, set the same git token the server uses, such as `GITHUB_TOKEN`.
+
 ## `specfoundry inspect`
 
 Prints the fully flattened `CompiledFactory` IR after applying `workerDefaults`, `scorerDefaults`, skill inheritance, and `runnerHash` calculation:

@@ -74,9 +74,9 @@ With Docker Compose, Dokploy or Coolify, the server only gets variables that the
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `GITHUB_TOKEN` / `GH_TOKEN` | — | GitHub PAT for private clones, PR creation, and PR comment replies |
-| `GITLAB_TOKEN` / `GITLAB_BASE_URL` | `https://gitlab.com` | GitLab access token and optional self-hosted instance URL |
-| `AZURE_DEVOPS_PAT` / `AZURE_DEVOPS_BASE_URL` / `AZURE_DEVOPS_PROJECT` | `https://dev.azure.com` | Azure DevOps PAT, base URL, and optional default project |
+| `GITHUB_TOKEN` / `GH_TOKEN` | — | GitHub PAT for private clones, PR creation, and PR comment replies. Sent [only to GitHub](/docs/cloud-runs/pull-request-delivery#where-the-token-goes) |
+| `GITLAB_TOKEN` / `GITLAB_BASE_URL` | `https://gitlab.com` | GitLab access token and optional self-hosted instance URL. The token is sent only to that address |
+| `AZURE_DEVOPS_PAT` / `AZURE_DEVOPS_BASE_URL` / `AZURE_DEVOPS_PROJECT` | `https://dev.azure.com` | Azure DevOps PAT, base URL, and optional default project. The PAT is sent only to that address |
 | `GITHUB_WEBHOOK_SECRET` | — | HMAC-SHA256 secret for `POST /webhooks/github` |
 | `SLACK_SIGNING_SECRET` | — | Signing secret for `POST /webhooks/slack` |
 | `TEAMS_WEBHOOK_SECRET` | — | HMAC secret for `POST /webhooks/teams` |
