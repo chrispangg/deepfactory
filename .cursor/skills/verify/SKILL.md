@@ -115,6 +115,7 @@ What each feature's tests cover, and what `verify` doesn't check, is in one file
 | [cloud-agent-runs.md](cloud-agent-runs.md) | `/api/v1/runs`, `specfoundry agent`, snapshots, replies, failed runs |
 | [code-forges.md](code-forges.md) | GitHub, GitLab or Azure DevOps pull requests |
 | [factory-studio.md](factory-studio.md) | The factory file editor |
+| [factory-versions.md](factory-versions.md) | Which version of the factory a run, reply, retry or child run uses |
 | [guardrails.md](guardrails.md) | Sign-in, roles, secret redaction, a run's budget |
 | [harnesses.md](harnesses.md) | Claude Code, Codex, OpenCode, Gemini CLI, custom and mock agents |
 | [home.md](home.md) | `/`, the prompt box and request rows |

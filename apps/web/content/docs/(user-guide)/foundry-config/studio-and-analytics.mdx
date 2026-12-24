@@ -44,7 +44,13 @@ When you click **Validate** or **Save** in Factory Studio (or call `PUT /api/v1/
 1. SpecFoundry validates the path against the factory root boundary — path traversal (`..`), absolute paths, and symlinks are rejected with `403`.
 2. It copies the factory tree into an isolated temporary directory, applies your draft, and runs the full `@specfoundry/spec` `v0.2.0` compiler (`compileFactory`).
 3. If any schema or semantic error occurs, the API returns `400` with line-accurate `diagnostics[]` and **does not touch the file on disk**.
-4. When `validateOnly: false` (Save) passes validation, SpecFoundry writes the file and immediately hot-reloads the live `CompiledFactory` and Blueprint graph in the Control Plane server.
+4. When `validateOnly: false` (Save) passes validation, SpecFoundry writes the file, and the server uses the changed factory from then on.
+
+### When a Change Takes Effect
+
+A save needs no restart. It applies to every run, task, automation, webhook, schedule and benchmark that starts after it. Runs and tasks that had already started, and replies to them, [keep the version they started with](/docs/concepts/cloud-agent-runs#which-factory-version-a-run-uses).
+
+With several servers, a save only reaches the one that received it. Restart the others to load the change.
 
 <Callout type="info" title="Read-only GitOps mounts">
 In Docker Compose deployments that mount the factory directory read-only (`:ro`), Factory Studio can browse files and run `validateOnly: true` checks, while writes fail safely at the filesystem layer. Remove `:ro` only if you want direct in-browser editing on a mutable factory volume.
