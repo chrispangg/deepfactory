@@ -16,7 +16,7 @@ Each run progresses through durable statuses persisted in `StateStore`:
 | `paused_on_gate` | Blueprint stage paused awaiting human approval |
 | `cancelling` | Cancellation requested; `AbortSignal` dispatched to active sandbox process |
 | `succeeded` | Completed cleanly, workspace snapshot captured, optional PR opened |
-| `failed` | Missing secret, non-zero exit, fatal harness error, sandbox failure, workspace that couldn't be restored, or exceeded budget cap |
+| `failed` | Missing secret, non-zero exit, a failure the agent reports, sandbox failure, workspace that couldn't be restored, or exceeded budget cap |
 | `cancelled` | Stopped cleanly by user request or interrupt |
 
 ## Execution Pipeline

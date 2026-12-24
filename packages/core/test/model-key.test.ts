@@ -15,6 +15,7 @@ import {
   CustomCliHarnessAdapter,
   GeminiCliHarnessAdapter,
   OpenCodeHarnessAdapter,
+  PiHarnessAdapter,
 } from "../src/index.ts";
 import { REPLY_TEXT, startFakeProvider } from "./fake-provider.ts";
 
@@ -189,6 +190,36 @@ const AGENTS: Array<
     model: "deepseek/deepseek-flash",
     secrets: { DEEPSEEK_API_KEY: KEY },
   })],
+  ["Pi with Anthropic", (url) => ({
+    harness: withUpstream(new PiHarnessAdapter(), () => url),
+    model: "anthropic/claude-sonnet-5-5",
+    secrets: { ANTHROPIC_API_KEY: KEY },
+  })],
+  ["Pi with OpenAI", (url) => ({
+    harness: withUpstream(new PiHarnessAdapter(), () => `${url}/v1`),
+    model: "openai/gpt-5.5",
+    secrets: { OPENAI_API_KEY: KEY },
+  })],
+  ["Pi with Gemini", (url) => ({
+    harness: withUpstream(new PiHarnessAdapter(), () => url),
+    model: "google/gemini-3.8-flash",
+    secrets: { GEMINI_API_KEY: KEY },
+  })],
+  ["Pi with OpenRouter", (url) => ({
+    harness: withUpstream(new PiHarnessAdapter(), () => `${url}/api/v1`),
+    model: "openrouter/deepseek/deepseek-v4-flash",
+    secrets: { OPENROUTER_API_KEY: KEY },
+  })],
+  ["Pi with Claude on OpenRouter", (url) => ({
+    harness: withUpstream(new PiHarnessAdapter(), () => `${url}/api`),
+    model: "openrouter/anthropic/claude-sonnet-5.5",
+    secrets: { OPENROUTER_API_KEY: KEY },
+  })],
+  ["Pi with DeepSeek", (url) => ({
+    harness: withUpstream(new PiHarnessAdapter(), () => url),
+    model: "deepseek/deepseek-flash",
+    secrets: { DEEPSEEK_API_KEY: KEY },
+  })],
 ];
 
 describe("a run whose model the server calls", () => {
@@ -299,6 +330,7 @@ describe("which provider an agent uses", () => {
   const claude = new ClaudeCodeHarnessAdapter();
   const gemini = new GeminiCliHarnessAdapter();
   const openCode = new OpenCodeHarnessAdapter();
+  const pi = new PiHarnessAdapter();
   const codex = new CodexHarnessAdapter();
   const codexConfig = (config: object) => `${JSON.stringify({ id: 2, result: { config } })}\n`;
   const openRouter = { base_url: "https://openrouter.ai/api/v1", env_key: "OPENROUTER_API_KEY" };
@@ -315,6 +347,18 @@ describe("which provider an agent uses", () => {
       { id: "openai", upstream: "https://api.openai.com/v1" },
       { id: "deepseek", upstream: "https://api.deepseek.com" },
     ]);
+    expect(await find(pi, { ANTHROPIC_API_KEY: KEY, ANTHROPIC_AUTH_TOKEN: "first", OPENAI_API_KEY: KEY })).toEqual([
+      { id: "anthropic", api: "anthropic", upstream: "https://api.anthropic.com", keyName: "ANTHROPIC_AUTH_TOKEN" },
+      { id: "openai", api: "openai", upstream: "https://api.openai.com/v1", keyName: "OPENAI_API_KEY" },
+    ]);
+    for (const [model, api, upstream] of [
+      ["openrouter/anthropic/claude-opus-5.5:high", "anthropic", "https://openrouter.ai/api"],
+      ["openrouter/~anthropic/claude-opus-latest", "anthropic", "https://openrouter.ai/api"],
+      ["openrouter/anthropic/claude-opus-5.5:batch", "openai", "https://openrouter.ai/api/v1"],
+      ["openrouter/openai/gpt-5.5", "openai", "https://openrouter.ai/api/v1"],
+    ]) {
+      expect(await find(pi, { OPENROUTER_API_KEY: KEY }, model)).toMatchObject([{ id: "openrouter", api, upstream }]);
+    }
     expect(await find(codex, { OPENAI_API_KEY: KEY }, "", codexConfig({}))).toMatchObject([
       { id: "openai", upstream: "https://api.openai.com/v1", keyName: "OPENAI_API_KEY" },
     ]);
@@ -334,6 +378,10 @@ describe("which provider an agent uses", () => {
     ["Gemini CLI has no GEMINI_API_KEY", gemini, {}],
     ["OpenCode has no API key for 'openai'", openCode, { ANTHROPIC_API_KEY: KEY }, "openai/gpt-5.5"],
     ["the server doesn't support OpenCode's provider 'mine'", openCode, { OPENAI_API_KEY: KEY }, "mine/model"],
+    ["Pi has no API key the server knows", pi, {}, ""],
+    ["Pi has no API key for 'openai'", pi, { ANTHROPIC_API_KEY: KEY }, "openai/gpt-5.5"],
+    ["Pi signs in with a Claude subscription", pi, { ANTHROPIC_API_KEY: KEY, ANTHROPIC_OAUTH_TOKEN: "login" }, ""],
+    ["the server doesn't support Pi's provider 'mistral'", pi, { OPENAI_API_KEY: KEY }, "mistral/devstral"],
     ["Codex has no API key", codex, {}, "", codexConfig({})],
     ["Codex has no key for 'openrouter'", codex, {}, "", onOpenRouter],
     ["Codex didn't say which model provider it uses", codex, { OPENAI_API_KEY: KEY }],

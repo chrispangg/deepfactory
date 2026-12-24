@@ -19,11 +19,12 @@ const codex = { harnessType: "codex", model: "gpt-5-codex" };
 
 describe("an agent's name", () => {
   test("is the product's, or the one runtime.yaml gives it", () => {
-    expect(["claude-code", "codex", "opencode", "gemini-cli", "mock"].map(getAgentName)).toEqual([
+    expect(["claude-code", "codex", "opencode", "gemini-cli", "pi", "mock"].map(getAgentName)).toEqual([
       "Claude Code",
       "Codex",
       "OpenCode",
       "Gemini CLI",
+      "Pi",
       "Practice agent",
     ]);
     expect(getAgentName("our-agent")).toBe("our-agent");

@@ -40,6 +40,7 @@ test.describe("sample data", () => {
       "Codex",
       "OpenCode",
       "Gemini CLI",
+      "Pi",
       "Practice agent (dry run)",
     ]);
     await page.getByLabel("Worker").selectOption("implementer");

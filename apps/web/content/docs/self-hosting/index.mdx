@@ -28,7 +28,7 @@ The root `Dockerfile` produces a lean Bun runtime image with zero Node.js bloat 
 
 ## Sandbox Image
 
-Agents don't run in the Control Plane image. They run in a second image, `specfoundry-agents:1`, built from `deploy/sandbox/Dockerfile` with the agent CLIs inside. `docker compose up --build` builds both. See [Default Sandbox Image](/docs/foundry-config/runners-and-sandboxes#default-sandbox-image).
+Agents don't run in the Control Plane image. They run in a second image, `specfoundry-agents:2`, built from `deploy/sandbox/Dockerfile` with the agent CLIs inside. `docker compose up --build` builds both. See [Default Sandbox Image](/docs/foundry-config/runners-and-sandboxes#default-sandbox-image).
 
 ## Explore Self-Hosting Guides
 
