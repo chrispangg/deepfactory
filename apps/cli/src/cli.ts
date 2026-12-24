@@ -1849,7 +1849,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
         if (!flags.json) io.stdout(`${formatNormalizedEvent(event)}\n`);
       });
       const dispatcher = new AutomationDispatcher({
-        factory: compiled.factory,
+        getFactory: () => compiled.factory,
         orchestrator,
         runSync: true,
       });

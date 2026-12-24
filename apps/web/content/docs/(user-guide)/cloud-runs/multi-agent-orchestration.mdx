@@ -20,6 +20,8 @@ spawnableBy:
 
 When `spawnChildRun` targets a factory worker whose `spawnableBy` list is non-empty, SpecFoundry verifies that the caller's `workerName` is listed and rejects unauthorized spawns with `403 Forbidden`.
 
+The workers and their `spawnableBy` lists come from [the factory version the parent started with](/docs/concepts/cloud-agent-runs#which-factory-version-a-run-uses), and the child uses that version too.
+
 ## How Files Move Between Runs
 
 Each child run has its own sandbox and workspace. Files move between runs only when a child starts and when its parent applies its changes.

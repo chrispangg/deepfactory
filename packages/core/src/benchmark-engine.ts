@@ -197,6 +197,7 @@ export class BenchmarkEngine {
               ...(reasoningFromConfig ? { reasoningLevel: reasoningFromConfig } : {}),
               triggerSource: `benchmark:${suite.slug}:${config.name}`,
               externalRef: `${benchmarkRunId}:${config.name}:${task.slug}`,
+              factory,
             },
             { deferWake: true },
           );
