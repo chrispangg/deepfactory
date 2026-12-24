@@ -84,4 +84,24 @@ describe("packages/adapter-harness-claude", () => {
       asking.buildCommand({ ...request, containerIsolation: true }).env.IS_SANDBOX,
     ).toBeUndefined();
   });
+
+  test("uses a gateway bearer token and blanks ANTHROPIC_API_KEY when a base URL is set", () => {
+    const adapter = new ClaudeCodeHarnessAdapter();
+    const spec = adapter.buildCommand({
+      prompt: "Hi",
+      authEnv: {
+        ANTHROPIC_BASE_URL: "https://openrouter.ai/api",
+        ANTHROPIC_AUTH_TOKEN: "sk-or-test",
+        ANTHROPIC_API_KEY: "sk-ant-test",
+      },
+    });
+    expect(spec.env.ANTHROPIC_AUTH_TOKEN).toBe("sk-or-test");
+    expect(spec.env.ANTHROPIC_BASE_URL).toBe("https://openrouter.ai/api");
+    expect(spec.env.ANTHROPIC_API_KEY).toBe("");
+    expect(adapter.environmentAuthKeys).toContain("ANTHROPIC_BASE_URL");
+    expect(adapter.environmentAuthKeys).toContain("ANTHROPIC_AUTH_TOKEN");
+
+    const direct = adapter.buildCommand({ prompt: "Hi", authEnv: { ANTHROPIC_API_KEY: "k" } });
+    expect(direct.env.ANTHROPIC_API_KEY).toBe("k");
+  });
 });

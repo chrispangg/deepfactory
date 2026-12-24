@@ -48,7 +48,19 @@ export interface RuntimeNotifierConfig {
 export interface RuntimeHarnessesConfig {
   /** Optional harness override (e.g. "mock", "claude-code", "codex", "opencode", "gemini-cli", or "auto" to use each worker's spec harness). */
   defaultOverride?: string;
-  adapters?: Record<string, { binary?: string; runtimeDir?: string }>;
+  adapters?: Record<
+    string,
+    {
+      binary?: string;
+      runtimeDir?: string;
+      /** OpenAI-compatible base URL for the codex adapter (defaults to OPENAI_BASE_URL). */
+      baseUrl?: string;
+      /** Wire protocol for the codex custom provider: "responses" (default) or "chat". */
+      wireApi?: "responses" | "chat";
+      /** Provider id for the codex custom provider (default "openai-compatible"). */
+      providerName?: string;
+    }
+  >;
   /** Declarative custom CLI harnesses loaded from runtime.yaml without writing TypeScript. */
   custom?: CustomHarnessConfig[];
 }

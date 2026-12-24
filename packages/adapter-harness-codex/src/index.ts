@@ -11,6 +11,12 @@ export interface CodexAdapterOptions {
   runtimeDir?: string;
   binary?: string;
   fullAuto?: boolean;
+  /** OpenAI-compatible API base URL (e.g. https://openrouter.ai/api/v1). Defaults to OPENAI_BASE_URL. */
+  baseUrl?: string;
+  /** Wire protocol used with the custom provider. Codex removed "chat"; default "responses". */
+  wireApi?: "responses" | "chat";
+  /** Provider id written to `model_providers.<id>`. Reserved ids: openai, ollama, lmstudio. */
+  providerName?: string;
 }
 
 function tomlString(value: string): string {
@@ -24,8 +30,11 @@ export class CodexHarnessAdapter implements HarnessAdapter {
   private readonly runtimeDir: string;
   private readonly binary: string;
   private readonly fullAuto: boolean;
+  private readonly baseUrl?: string;
+  private readonly wireApi: string;
+  private readonly providerName: string;
 
-  readonly environmentAuthKeys = ["OPENAI_API_KEY"];
+  readonly environmentAuthKeys = ["OPENAI_API_KEY", "OPENAI_BASE_URL"];
 
   constructor(options: CodexAdapterOptions = {}) {
     this.runtimeDir = (options.runtimeDir ?? "/run/factory/codex").replace(/\/+$/, "");
@@ -33,6 +42,10 @@ export class CodexHarnessAdapter implements HarnessAdapter {
     this.sessionStatePaths = [`${this.runtimeDir}/sessions`];
     this.binary = options.binary ?? "codex";
     this.fullAuto = options.fullAuto ?? true;
+    const configured = (options.baseUrl ?? "").trim();
+    this.baseUrl = configured.length > 0 ? configured.replace(/\/+$/, "") : undefined;
+    this.wireApi = options.wireApi ?? "responses";
+    this.providerName = options.providerName ?? "openai-compatible";
   }
 
   buildStagedFiles(ctx: HarnessStageContext): Record<string, string> {
@@ -54,6 +67,20 @@ export class CodexHarnessAdapter implements HarnessAdapter {
     const tomlLines: string[] = [
       `model_instructions_file = ${tomlString(`${runtimeDir}/instructions.md`)}`,
     ];
+
+    // Custom OpenAI-compatible endpoint (OpenRouter, LiteLLM, vLLM, ...). Codex only honors
+    // model_provider/model_providers in its user-level config, which is this file via CODEX_HOME.
+    if (this.baseUrl) {
+      tomlLines.push(
+        `model_provider = ${tomlString(this.providerName)}`,
+        "",
+        `[model_providers.${this.providerName}]`,
+        `name = ${tomlString(this.providerName)}`,
+        `base_url = ${tomlString(this.baseUrl)}`,
+        `wire_api = ${tomlString(this.wireApi)}`,
+        `env_key = ${tomlString("OPENAI_API_KEY")}`,
+      );
+    }
 
     for (const name of Object.keys(ctx.mcpServers).sort()) {
       const entry = ctx.mcpServers[name]!;
@@ -113,6 +140,7 @@ export class CodexHarnessAdapter implements HarnessAdapter {
         // `codex exec` reads its key only from CODEX_API_KEY.
         ...(req.authEnv.OPENAI_API_KEY ? { CODEX_API_KEY: req.authEnv.OPENAI_API_KEY } : {}),
         ...req.authEnv,
+        ...(this.baseUrl ? { OPENAI_BASE_URL: this.baseUrl } : {}),
         CODEX_HOME: runtimeDir,
       },
     };

@@ -70,4 +70,38 @@ describe("packages/adapter-harness-codex", () => {
       expect(env.CODEX_API_KEY).toBe("test");
     }
   });
+
+  test("points Codex at an OpenAI-compatible endpoint when a base URL is configured", () => {
+    const adapter = new CodexHarnessAdapter({ baseUrl: "https://openrouter.ai/api/v1/" });
+    const files = adapter.buildStagedFiles({
+      systemPrompt: "Be helpful",
+      skills: [],
+      mcpServers: {},
+    });
+    const config = files["/run/factory/codex/config.toml"] ?? "";
+    expect(config).toContain('model_provider = "openai-compatible"');
+    expect(config).toContain("[model_providers.openai-compatible]");
+    expect(config).toContain('base_url = "https://openrouter.ai/api/v1"');
+    expect(config).toContain('wire_api = "responses"');
+    expect(config).toContain('env_key = "OPENAI_API_KEY"');
+    expect(adapter.environmentAuthKeys).toContain("OPENAI_BASE_URL");
+
+    const spec = adapter.buildCommand({
+      prompt: "Hi",
+      model: "openai/gpt-5.6-sol",
+      authEnv: { OPENAI_API_KEY: "sk-or-test" },
+    });
+    expect(spec.env.OPENAI_BASE_URL).toBe("https://openrouter.ai/api/v1");
+    expect(spec.env.CODEX_API_KEY).toBe("sk-or-test");
+  });
+
+  test("keeps the default provider when no base URL is configured", () => {
+    const adapter = new CodexHarnessAdapter();
+    const files = adapter.buildStagedFiles({
+      systemPrompt: "Be helpful",
+      skills: [],
+      mcpServers: {},
+    });
+    expect(files["/run/factory/codex/config.toml"] ?? "").not.toContain("model_providers");
+  });
 });

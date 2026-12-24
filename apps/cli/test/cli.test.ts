@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { runCli } from "../src/cli.ts";
-import { bootstrapRuntime, resolveEffectiveRuntimeProfile } from "../src/runtime.ts";
+import { bootstrapRuntime, createHarnessesFromConfig, resolveEffectiveRuntimeProfile } from "../src/runtime.ts";
 
 const SAMPLE_FACTORY = resolve(import.meta.dir, "../../../examples/sample-factory");
 
@@ -661,6 +661,26 @@ describe("apps/cli", () => {
       server.stop(true);
       stateStore.close();
       rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test("wires OPENAI_BASE_URL into the codex harness staging", () => {
+    const previous = process.env.OPENAI_BASE_URL;
+    process.env.OPENAI_BASE_URL = "https://openrouter.ai/api/v1/";
+    try {
+      const harnesses = createHarnessesFromConfig();
+      const codex = harnesses.codex!;
+      const files = codex.buildStagedFiles({
+        systemPrompt: "Be helpful",
+        skills: [],
+        mcpServers: {},
+      });
+      const config = files["/run/factory/codex/config.toml"] ?? "";
+      expect(config).toContain('model_provider = "openai-compatible"');
+      expect(config).toContain('base_url = "https://openrouter.ai/api/v1"');
+    } finally {
+      if (previous === undefined) delete process.env.OPENAI_BASE_URL;
+      else process.env.OPENAI_BASE_URL = previous;
     }
   });
 });

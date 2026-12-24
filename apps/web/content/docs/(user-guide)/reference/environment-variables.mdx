@@ -49,7 +49,10 @@ Environment variables configure both the default runtime bootstrap (when no `run
 | `SPECFOUNDRY_WORKER_LEASE_TTL_SEC` | `60` | Run lease duration in seconds |
 | `SPECFOUNDRY_WORKER_POLL_MS` | `500` | Worker pool polling interval in milliseconds |
 | `ANTHROPIC_API_KEY` | — | Anthropic API key for `claude-code` and Anthropic LLM evaluator/judge |
-| `OPENAI_API_KEY` | — | OpenAI API key for `codex` and OpenAI LLM evaluator/judge |
+| `ANTHROPIC_BASE_URL` | — | Anthropic-compatible gateway base URL for `claude-code` (e.g. `https://openrouter.ai/api`). Claude Code appends `/v1/messages` |
+| `ANTHROPIC_AUTH_TOKEN` | — | Bearer token for an Anthropic-compatible gateway (used with `ANTHROPIC_BASE_URL`; `ANTHROPIC_API_KEY` is sent blank so the gateway credential wins) |
+| `OPENAI_API_KEY` | — | OpenAI API key for `codex`, an OpenAI-compatible gateway (e.g. an OpenRouter key), and OpenAI LLM evaluator/judge |
+| `OPENAI_BASE_URL` | — | OpenAI-compatible base URL for `codex` (e.g. `https://openrouter.ai/api/v1`). Stages a `model_providers` block in Codex's `config.toml` |
 | `GEMINI_API_KEY` | — | Gemini API key for `gemini-cli` |
 | `NPM_READ_TOKEN` | `placeholder` in `.env.example` | Secret the sample factory's workers require. Their runs fail while it is empty |
 

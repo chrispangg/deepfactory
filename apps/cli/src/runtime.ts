@@ -109,6 +109,7 @@ export function createHarnessesFromConfig(
   const openCodeCfg = profile?.harnesses?.adapters?.opencode;
   const geminiCfg = profile?.harnesses?.adapters?.["gemini-cli"];
   const mockCfg = profile?.harnesses?.adapters?.mock;
+  const codexBaseUrl = codexCfg?.baseUrl ?? process.env.OPENAI_BASE_URL;
 
   const harnesses: Record<string, HarnessAdapter> = {
     "claude-code": new ClaudeCodeHarnessAdapter({
@@ -118,6 +119,9 @@ export function createHarnessesFromConfig(
     codex: new CodexHarnessAdapter({
       ...(codexCfg?.binary ? { binary: codexCfg.binary } : {}),
       ...(codexCfg?.runtimeDir ? { runtimeDir: codexCfg.runtimeDir } : {}),
+      ...(codexBaseUrl ? { baseUrl: codexBaseUrl } : {}),
+      ...(codexCfg?.wireApi ? { wireApi: codexCfg.wireApi } : {}),
+      ...(codexCfg?.providerName ? { providerName: codexCfg.providerName } : {}),
     }),
     opencode: new OpenCodeHarnessAdapter({
       ...(openCodeCfg?.binary ? { binary: openCodeCfg.binary } : {}),

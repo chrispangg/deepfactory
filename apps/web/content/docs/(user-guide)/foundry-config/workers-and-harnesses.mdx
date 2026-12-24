@@ -79,6 +79,17 @@ The key is visible to the agent and to any command it runs. If the worker has a 
 
 When a run uses a different harness from its worker, the worker's `model` and `reasoningLevel` are ignored, because they belong to the other CLI. Set the run's own model, or leave it out to use the CLI's default.
 
+### OpenAI-Compatible & Anthropic-Compatible Endpoints
+
+Both CLIs can be routed to a gateway such as OpenRouter, LiteLLM, or a self-hosted inference server by setting base-URL environment variables on the Control Plane (they are passed into the sandbox like the provider keys):
+
+| Harness | Variables | Notes |
+| --- | --- | --- |
+| `codex` | `OPENAI_BASE_URL=https://openrouter.ai/api/v1` + `OPENAI_API_KEY=<key>` | Stages a `model_provider = "openai-compatible"` block in the run's `config.toml` (`wire_api = "responses"`, `env_key = "OPENAI_API_KEY"`). Codex model ids must be full gateway slugs, e.g. `openai/gpt-5.6-sol` |
+| `claude-code` | `ANTHROPIC_BASE_URL=https://openrouter.ai/api` + `ANTHROPIC_AUTH_TOKEN=<key>` | Use the bare origin — Claude Code appends `/v1/messages`. `ANTHROPIC_API_KEY` is forced to an empty string so the bearer token wins |
+
+Add the gateway host (`openrouter.ai`) to `networkPolicy.allowedHosts` in `factory.yaml`, otherwise the sandbox EgressProxy blocks the calls. Model names for a gateway are the gateway's slugs (e.g. `anthropic/claude-sonnet-4.6`), not the bare provider names.
+
 ### Permissions and Sandboxing
 
 Agents never stop to ask for permission. What limits them depends on the sandbox:

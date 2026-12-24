@@ -19,7 +19,11 @@ export interface ClaudeCodeAdapterOptions {
 export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
   readonly type = "claude-code";
   readonly sessionStatePaths = ["/root/.claude/projects", "/home/agent/.claude/projects"];
-  readonly environmentAuthKeys = ["ANTHROPIC_API_KEY"];
+  readonly environmentAuthKeys = [
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_BASE_URL",
+    "ANTHROPIC_AUTH_TOKEN",
+  ];
 
   private readonly runtimeDir: string;
   private readonly binary: string;
@@ -110,6 +114,12 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
     }
     if (req.reasoningLevel) {
       env.CLAUDE_CODE_EFFORT_LEVEL = req.reasoningLevel;
+    }
+    // Anthropic-compatible gateway (e.g. OpenRouter's https://openrouter.ai/api) authenticates with
+    // a bearer ANTHROPIC_AUTH_TOKEN. A real ANTHROPIC_API_KEY alongside it makes Claude Code treat
+    // the request as direct-Anthropic, so blank it as the gateway instructions require.
+    if (env.ANTHROPIC_BASE_URL && env.ANTHROPIC_AUTH_TOKEN) {
+      env.ANTHROPIC_API_KEY = "";
     }
 
     return { cmd, env };
