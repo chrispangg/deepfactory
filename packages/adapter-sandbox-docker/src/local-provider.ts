@@ -73,12 +73,14 @@ export class LocalSandboxProvider implements SandboxProvider {
     let proxy: EgressProxy | null = null;
     const proxyEnv: Record<string, string> = {};
     if (req.networkPolicy !== undefined && req.networkPolicy !== null) {
-      proxy = new EgressProxy(req.networkPolicy, { serverUrls: req.serverUrls });
+      proxy = new EgressProxy(req.networkPolicy, {
+        serverUrls: req.serverUrls,
+        trustsAllowedHosts: req.isServerFactory,
+      });
       await proxy.start();
-      proxyEnv.HTTP_PROXY = proxy.url;
-      proxyEnv.HTTPS_PROXY = proxy.url;
-      proxyEnv.http_proxy = proxy.url;
-      proxyEnv.https_proxy = proxy.url;
+      for (const name of ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"]) {
+        proxyEnv[name] = proxy.getUrl();
+      }
     }
 
     const sandboxId = `local-${req.runId}-${Date.now()}`;
@@ -97,7 +99,7 @@ export class LocalSandboxProvider implements SandboxProvider {
       runId: req.runId,
       workspaceDir,
       rootDir,
-      ...(proxy ? { metadata: { proxyUrl: proxy.url } } : {}),
+      ...(proxy ? { metadata: { proxyPort: proxy.port } } : {}),
     };
   }
 

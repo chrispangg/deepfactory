@@ -4,7 +4,8 @@ import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { GateRecord, RunMessageRecord, RunRecord, StateStore } from "@specfoundry/protocol";
+import type { FactorySource, GateRecord, RunMessageRecord, RunRecord, StateStore } from "@specfoundry/protocol";
+import { getRepoKey } from "@specfoundry/protocol";
 import type { CompiledFactory } from "@specfoundry/spec";
 import { SQL } from "bun";
 import { connectPgStateStore, SqliteStateStore } from "../src/index.ts";
@@ -113,6 +114,27 @@ describe.each(DATABASES)("state store (%s)", (database) => {
     expect(await store.listRunMessages("run-1")).toMatchObject([{ seq: 1, content: "Go" }]);
   });
 
+  test("keeps the repo that a task's and a run's factory came from", async () => {
+    const store = await openStore(database);
+    const factorySource: FactorySource = {
+      codeForge: "github",
+      owner: "acme",
+      name: "shop",
+      branch: "main",
+      commit: "abc123",
+    };
+    await createTask(store);
+    const task = (await store.getTask("task"))!;
+    expect(task).not.toHaveProperty("factorySource");
+    await store.createTask({ ...task, id: "repo-task", factorySource });
+    expect((await store.getTask("repo-task"))?.factorySource).toEqual(factorySource);
+
+    await store.createRun(createRun("server-run"));
+    await store.createRun(createRun("repo-run", { factorySource }));
+    expect(await store.getRun("server-run")).not.toHaveProperty("factorySource");
+    expect((await store.getRun("repo-run"))?.factorySource).toEqual(factorySource);
+  });
+
   test("saves nothing of a step that fails halfway", async () => {
     const store = await openStore(database);
     await createTask(store);
@@ -156,6 +178,21 @@ describe.each(DATABASES)("state store (%s)", (database) => {
     expect(await store.claimRun("stage", "me", 60_000)).toBe(true);
     expect(await store.claimRun("stage", "someone", 60_000)).toBe(false);
     expect((await store.getRun("stage"))?.leaseOwner).toBe("me");
+  });
+
+  test("passes over the runs of repos that have their share, however their names are spelled", async () => {
+    const store = await openStore(database);
+    const source: FactorySource = { codeForge: "azure-devops", owner: "\u00c9cole", name: "Shop", branch: "main", commit: "abc" };
+    await store.createRun(createRun("busy-repo", { factorySource: source }));
+    await store.createRun(createRun("other-repo", { factorySource: { ...source, name: "other" } }));
+    await store.createRun(createRun("server"));
+    const exceptRepos = [getRepoKey({ ...source, owner: "\u00e9COLE", branch: "next" }), "github/x/y"];
+    const claimed: Array<string | undefined> = [];
+    for (let i = 0; i < 3; i++) {
+      claimed.push((await store.claimNextRunnableRun("pool", 60_000, { exceptRepos }))?.id);
+    }
+    expect(claimed).toEqual(["other-repo", "server", undefined]);
+    expect((await store.claimNextRunnableRun("pool", 60_000, { exceptRepos: [] }))?.id).toBe("busy-repo");
   });
 
   test("a stopped run can be queued again", async () => {

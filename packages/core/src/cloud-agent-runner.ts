@@ -3,6 +3,7 @@ import { posix } from "node:path";
 import type {
   ArtifactStore,
   CodeForgeAdapter,
+  FactorySource,
   HarnessAdapter,
   HarnessCommandSpec,
   NormalizedEvent,
@@ -13,6 +14,7 @@ import type {
   RunRecord,
   RunRepoSpec,
   SandboxHandle,
+  SandboxLimits,
   SandboxProvider,
   SecretProvider,
   StateStore,
@@ -20,7 +22,7 @@ import type {
   TaskRecord,
   UsageMetrics,
 } from "@specfoundry/protocol";
-import { DEFAULT_SANDBOX_IMAGE, resolveInSandbox } from "@specfoundry/protocol";
+import { DEFAULT_SANDBOX_IMAGE, getRepoKey, resolveInSandbox } from "@specfoundry/protocol";
 import {
   computeRunnerHash,
   type CompiledFactory,
@@ -52,6 +54,8 @@ import { addSecondAttemptNote, planCutOffRun, SERVER_STOPPED } from "./interrupt
 import { ModelConnector, type ModelAccess } from "./model-access.ts";
 import { ModelGateway, type ModelSession } from "./model-gateway.ts";
 import type { ModelCall, ModelPrices } from "./model-usage.ts";
+import { LimitedSandbox, type ReachedLimit } from "./limited-sandbox.ts";
+import { DEFAULT_RUN_LIMITS, MAX_CHILD_RUNS } from "./run-limits.ts";
 import { RunSlots, type RunSlot } from "./run-slots.ts";
 import {
   buildMultiAgentSystemPromptHint,
@@ -110,6 +114,8 @@ export interface CreateCloudRunRequest {
   startSnapshotKeys?: string[];
   /** Optional factory snapshot override for Blueprint runs. */
   factory?: CompiledFactory;
+  /** The repo `factory` came from, unless it's the server's own. A child run takes its parent's. */
+  factorySource?: FactorySource;
   /** Optional per-run token / USD cost budget override. */
   budget?: RunBudgetConfig;
 }
@@ -140,9 +146,12 @@ export interface CloudAgentRunEngineOptions {
   forceHarnessType?: string;
   /** Lease duration in ms for worker heartbeats (default 60_000). */
   leaseTtlMs?: number;
+  /** What one run may use. Defaults to `DEFAULT_RUN_LIMITS`. */
+  limits?: Partial<SandboxLimits>;
   /**
    * How many queued runs and Blueprint stages work at once on this server. Runs started directly
-   * with `executeRun` don't count. Without it, there is no limit.
+   * with `executeRun` don't count, unless their factory comes from a repo. Without it, there is no
+   * limit.
    */
   concurrency?: number;
   /** Optional in-sandbox Multi-Agent MCP bridge configuration. */
@@ -194,6 +203,9 @@ function describeMissingFiles(paths: string[]): string {
 
 const SESSION_NOT_RESTORED_MESSAGE =
   "The earlier conversation couldn't be restored, so the agent started a new one. It has the code changes made so far, but it can't see the earlier messages. Repeat anything from them that it still needs.";
+
+const LOST_WORK_NOTE =
+  " The changes from this turn couldn't be saved, so the next reply starts without them.";
 
 /** Events that show the agent got to work, unlike the ones a CLI can send before it gives up. */
 const AGENT_ACTIVITY: ReadonlySet<NormalizedEvent["kind"]> = new Set([
@@ -334,6 +346,7 @@ export class CloudAgentRunEngine {
   private readonly repoCache?: RepoCacheAdapter;
   private readonly forceHarnessType?: string;
   private readonly leaseTtlMs: number;
+  private readonly limits: SandboxLimits;
   private readonly budgets?: RunBudgetConfig & TaskBudget;
   private multiAgentMcp?: MultiAgentMcpConfig;
   private readonly onRunEvent?: CloudAgentRunEngineOptions["onRunEvent"];
@@ -350,8 +363,10 @@ export class CloudAgentRunEngine {
   private readonly pushes = new Set<Promise<void>>();
   private isStopping = false;
   private hasReleasedRuns = false;
-  /** Stops a Blueprint stage from waiting for its turn. */
-  private readonly stagesInLine = new Map<string, AbortController>();
+  /** Child runs of repos' factories are counted and saved one at a time. */
+  private lastChildStart: Promise<unknown> = Promise.resolve();
+  /** Stops a run from waiting for its turn. */
+  private readonly runsInLine = new Map<string, AbortController>();
   readonly slots: RunSlots;
   private wakeCallback?: () => void;
 
@@ -366,6 +381,7 @@ export class CloudAgentRunEngine {
     this.repoCache = options.repoCache;
     this.forceHarnessType = options.forceHarnessType;
     this.leaseTtlMs = options.leaseTtlMs ?? 60_000;
+    this.limits = { ...DEFAULT_RUN_LIMITS, ...options.limits };
     this.slots = new RunSlots(options.concurrency);
     this.budgets = options.budgets;
     this.modelGateway = new ModelGateway(options.modelPrices);
@@ -408,6 +424,8 @@ export class CloudAgentRunEngine {
       throw new Error("Field 'prompt' is required.");
     }
 
+    const parent = req.parentRunId ? await this.stateStore.getRun(req.parentRunId) : null;
+    const factorySource = req.factorySource ?? parent?.factorySource;
     const effectiveFactory = req.factory ?? this.factory;
     const worker = findWorker(effectiveFactory, req.worker?.trim());
 
@@ -453,6 +471,7 @@ export class CloudAgentRunEngine {
       triggerSource: req.triggerSource ?? (req.taskId ? "blueprint" : "api"),
       ...(req.externalRef ? { externalRef: req.externalRef } : {}),
       ...(effectiveFactory ? { factoryName: effectiveFactory.name } : {}),
+      ...(factorySource ? { factorySource } : {}),
       workerName: req.worker?.trim() || worker?.name || "adhoc",
       harnessType,
       ...(model ? { model } : {}),
@@ -487,14 +506,16 @@ export class CloudAgentRunEngine {
       status: "queued" as const,
       createdAt: now,
     };
-    let message: RunMessageRecord;
-    if (opts?.save) {
-      message = { id: `msg-${randomUUID().slice(0, 8)}`, seq: 1, ...firstMessage };
-      await opts.save(run, message);
-    } else {
+    const save = async (): Promise<RunMessageRecord> => {
+      if (opts?.save) {
+        const message = { id: `msg-${randomUUID().slice(0, 8)}`, seq: 1, ...firstMessage };
+        await opts.save(run, message);
+        return message;
+      }
       await this.stateStore.createRun(run);
-      message = await this.stateStore.appendRunMessage(firstMessage);
-    }
+      return this.stateStore.appendRunMessage(firstMessage);
+    };
+    const message = await (parent?.factorySource ? this.saveChildInTurn(parent, save) : save());
 
     const emitMeta = { taskId: run.taskId, stageName: run.stageName };
     await this.emit(
@@ -613,7 +634,7 @@ export class CloudAgentRunEngine {
       ctrl.runAbort.abort();
       ctrl.turnAbort.abort();
     }
-    this.stagesInLine.get(run.id)?.abort();
+    this.runsInLine.get(run.id)?.abort();
 
     await this.emit(
       run.id,
@@ -843,13 +864,25 @@ export class CloudAgentRunEngine {
     // A server that stopped halfway through this may have left its sandbox behind.
     await this.releaseLeftoverSandbox(runId);
     const target = await sandbox.resolveRunner(resolveRunner(factory, run.runnerName));
-    const handle = await sandbox.allocate({
-      taskId: options.taskId,
-      runId,
-      target,
-      env: {},
-      networkPolicy: findNetworkPolicy(factory, run.workerName),
-    });
+    let reachedLimit: ReachedLimit | undefined;
+    const limited = await LimitedSandbox.allocate(
+      sandbox,
+      {
+        taskId: options.taskId,
+        runId,
+        target,
+        isServerFactory: !run.factorySource,
+        env: {},
+        networkPolicy: findNetworkPolicy(factory, run.workerName),
+      },
+      {
+        limits: this.limits,
+        onLimit: (limit) => {
+          reachedLimit = limit;
+        },
+      },
+    );
+    const { handle } = limited;
     try {
       const repoMeta = await hydrateWorkspaceRepo({
         sandbox,
@@ -888,6 +921,7 @@ export class CloudAgentRunEngine {
         codeForge,
         secretScope,
         onBeforePush: async () => {
+          if (reachedLimit) throw new Error(reachedLimit.message);
           await options.onBeforePush();
           await this.stateStore.updateRun(runId, {
             repoSpec,
@@ -900,7 +934,7 @@ export class CloudAgentRunEngine {
       await this.stateStore.updateRun(runId, { gitOutcome });
       this.onRunUpdated?.((await this.stateStore.getRun(runId))!);
     } finally {
-      await sandbox.release(handle).catch(() => {});
+      await limited.release();
     }
   }
 
@@ -942,6 +976,7 @@ export class CloudAgentRunEngine {
       );
     }
 
+    await this.assertMayStartChild(parent);
     const reachedLimit = await this.findReachedLimit(parent);
     if (reachedLimit) {
       throw new Error(`${reachedLimit} No child runs can start any more. Finish with what you have.`);
@@ -989,6 +1024,38 @@ export class CloudAgentRunEngine {
       mailbox,
       ...(start.leftOut.length > 0 || start.warning ? { start } : {}),
     };
+  }
+
+  private saveChildInTurn<T>(parent: RunRecord, save: () => Promise<T>): Promise<T> {
+    const saved = this.lastChildStart.then(async () => {
+      await this.assertMayStartChild(parent);
+      return save();
+    });
+    this.lastChildStart = saved.catch(() => {});
+    return saved;
+  }
+
+  /** Keeps a factory from a repo from filling the server with runs. */
+  private async assertMayStartChild(parent: RunRecord): Promise<void> {
+    if (!parent.factorySource) return;
+    if (parent.parentRunId) {
+      throw new Error("A child run can't start child runs of its own when its factory comes from a repo.");
+    }
+    const task = parent.taskId ? await this.stateStore.getTask(parent.taskId) : null;
+    const runs = task
+      ? await this.stateStore.listRunTree(task.id)
+      : await this.stateStore.listRuns({ parentRunId: parent.id, limit: 1000 });
+    // A retry or a reply is new work that a person asked for.
+    const reply = (await this.stateStore.listRunMessages(parent.id))
+      .filter((message) => message.startedAt && message.seq > 1)
+      .at(-1);
+    const since = [task?.retriedAt ?? "", reply?.startedAt ?? ""].sort().at(-1)!;
+    const children = runs.filter((run) => run.parentRunId && run.createdAt! >= since);
+    if (children.length >= MAX_CHILD_RUNS) {
+      throw new Error(
+        `This task has started ${MAX_CHILD_RUNS} child runs, the most it may start when its factory comes from a repo. Finish with what you have.`,
+      );
+    }
   }
 
   /** What a task has used, and the limit that applies to it. */
@@ -1219,12 +1286,7 @@ export class CloudAgentRunEngine {
     leaseOwner: string,
     opts: { factoryOverride: CompiledFactory; beforeStart: () => Promise<void> },
   ): Promise<RunRecord> {
-    const inLine = new AbortController();
-    this.stagesInLine.set(runId, inLine);
-    const slot = await this.slots.take(inLine.signal).finally(() => this.stagesInLine.delete(runId));
-    if (!slot) return (await this.stateStore.getRun(runId))!;
-    slot.runId = runId;
-    try {
+    return this.withSlot((await this.stateStore.getRun(runId))!, async () => {
       await opts.beforeStart();
       // Someone may have stopped it through another server.
       if (!(await this.stateStore.claimRun(runId, leaseOwner, this.leaseTtlMs))) {
@@ -1232,7 +1294,20 @@ export class CloudAgentRunEngine {
       }
       // Until now this was when the stage got in line, and the wait isn't part of its working time.
       await this.stateStore.updateRun(runId, { startedAt: new Date().toISOString() });
-      return await this.executeRun(runId, leaseOwner, { factoryOverride: opts.factoryOverride });
+      return this.executeRun(runId, leaseOwner, { factoryOverride: opts.factoryOverride, hasSlot: true });
+    });
+  }
+
+  /** Waits for a place for the run. If it's stopped before then, `work` doesn't start. */
+  private async withSlot(run: RunRecord, work: () => Promise<RunRecord>): Promise<RunRecord> {
+    const inLine = new AbortController();
+    this.runsInLine.set(run.id, inLine);
+    const repo = run.factorySource && getRepoKey(run.factorySource);
+    const slot = await this.slots.take(inLine.signal, repo).finally(() => this.runsInLine.delete(run.id));
+    if (!slot) return (await this.stateStore.getRun(run.id))!;
+    slot.runId = run.id;
+    try {
+      return await work();
     } finally {
       slot.release();
     }
@@ -1246,8 +1321,18 @@ export class CloudAgentRunEngine {
   async executeRun(
     runId: string,
     leaseOwner = `local-worker:${randomUUID().slice(0, 8)}`,
-    opts?: { factoryOverride?: CompiledFactory },
+    opts?: {
+      factoryOverride?: CompiledFactory;
+      /** Set when the caller holds a place for the run. */
+      hasSlot?: boolean;
+    },
   ): Promise<RunRecord> {
+    if (!opts?.hasSlot) {
+      const run = await this.stateStore.getRun(runId);
+      if (run?.factorySource) {
+        return this.withSlot(run, () => this.executeRun(runId, leaseOwner, { ...opts, hasSlot: true }));
+      }
+    }
     if (!(await this.holdRun(runId, leaseOwner))) return (await this.stateStore.getRun(runId))!;
     const initialRun = (await this.stateStore.getRun(runId))!;
 
@@ -1326,7 +1411,8 @@ export class CloudAgentRunEngine {
       purpose: "worker" as const,
     };
 
-    let handle: Awaited<ReturnType<SandboxProvider["allocate"]>> | null = null;
+    let sandbox: LimitedSandbox | undefined;
+    let handle: SandboxHandle | null = null;
     let sessionId = initialRun.harnessSessionId;
     let latestSnapshotKey = initialRun.workspaceSnapshotKey;
     let latestGitOutcome: RunGitOutcome | undefined = initialRun.repoSpec?.autoCreatePr
@@ -1338,28 +1424,15 @@ export class CloudAgentRunEngine {
     let finalStatus: RunRecord["status"] = "succeeded";
     let errorCode: string | undefined;
     let errorMessage: string | undefined;
-    let budgetExceededReason: string | undefined;
     let isFinished = false;
     const effectiveBudget = resolveEffectiveBudget(this.budgets, extractRunBudget(initialRun.inputs));
+    let reachedLimit: ReachedLimit | undefined;
     let redactor = new SecretRedactor();
     let repoMeta: HydrateRepoResult | undefined;
     let workspace: ActiveWorkspace | undefined;
     let modelSession: ModelSession | undefined;
     let activeTurn: { message: RunMessageRecord; saved: boolean } | undefined;
 
-    /** Adds what a model reply, or an agent's turn, used, and stops the run at its limit. */
-    const countUsage = async (usage: UsageMetrics) => {
-      await this.emit(runId, { kind: "usage", usage }, emitMeta);
-      cumulativeUsage = mergeUsage(cumulativeUsage, usage);
-      const budgetCheck = checkRunBudget(cumulativeUsage, effectiveBudget);
-      if (!budgetCheck.exceeded || budgetExceededReason || isFinished) return;
-      budgetExceededReason = budgetCheck.reason;
-      const message = budgetCheck.reason;
-      await this.emit(runId, { kind: "error", code: "BUDGET_EXCEEDED", message, fatal: true }, emitMeta);
-      modelSession?.setRoutes([]);
-      runAbort.abort();
-      control.turnAbort.abort();
-    };
     const unpricedModels = new Set<string>();
     const warnAboutPrice = async (model: string) => {
       if (unpricedModels.has(model)) return;
@@ -1370,31 +1443,57 @@ export class CloudAgentRunEngine {
       const message = `SpecFoundry doesn't know what '${model}' costs, so limits in dollars don't count it. Add it to 'modelPrices' in runtime.yaml.`;
       await this.emit(runId, { kind: "error", code: "MODEL_PRICE_UNKNOWN", message, fatal: false }, emitMeta);
     };
+    const stopAtLimit = async (limit: ReachedLimit) => {
+      if (reachedLimit || takenOver) return;
+      reachedLimit = limit;
+      try {
+        await this.emit(runId, { kind: "error", ...limit, fatal: true }, emitMeta);
+      } finally {
+        modelSession?.setRoutes([]);
+        runAbort.abort();
+        control.turnAbort.abort();
+      }
+    };
+    /** Adds what a model reply, or an agent's turn, used, and stops the run at its limit. */
+    const countUsage = async (usage: UsageMetrics) => {
+      await this.emit(runId, { kind: "usage", usage }, emitMeta);
+      cumulativeUsage = mergeUsage(cumulativeUsage, usage);
+      const budgetCheck = checkRunBudget(cumulativeUsage, effectiveBudget);
+      if (budgetCheck.exceeded && !isFinished) {
+        await stopAtLimit({ code: "BUDGET_EXCEEDED", message: budgetCheck.reason });
+      }
+    };
+    const failAtLimit = ({ code, message }: ReachedLimit) => {
+      finalStatus = "failed";
+      errorCode = code;
+      errorMessage = message;
+    };
 
     // Never fails the turn. If the session is lost, the next reply that needs it says so.
     const runSessionCommand = async (
-      sandbox: NonNullable<typeof handle>,
+      target: SandboxHandle,
       { cmd, env }: HarnessCommandSpec,
     ) => {
-      await execInSandbox(this.sandboxProvider, sandbox, cmd, {
-        cwd: sandbox.workspaceDir,
+      await execInSandbox(this.sandboxProvider, target, cmd, {
+        cwd: target.workspaceDir,
         env,
       }).catch(() => {});
     };
 
     const saveTurn = async (
-      sandbox: NonNullable<typeof handle>,
+      target: SandboxHandle,
       turn: NonNullable<typeof activeTurn>,
     ) => {
+      await sandbox?.stopped;
       if (sessionId && harness.buildSessionExport) {
-        const { rootDir } = sandbox;
-        await runSessionCommand(sandbox, harness.buildSessionExport({ sessionId, rootDir }));
+        const { rootDir } = target;
+        await runSessionCommand(target, harness.buildSessionExport({ sessionId, rootDir }));
       }
       const capture = () =>
         captureWorkspaceSnapshot({
           artifacts: this.artifactStore,
           sandbox: this.sandboxProvider,
-          handle: sandbox,
+          handle: target,
           runId,
           messageId: turn.message.id,
           harnessType: harness.type,
@@ -1472,16 +1571,22 @@ export class CloudAgentRunEngine {
       if (modelSession) serverUrls.push(modelSession.url);
       await this.stateStore.updateRun(runId, { sandboxTarget: target.targetRef });
 
-      handle = await this.sandboxProvider.allocate({
-        taskId: initialRun.taskId,
-        runId,
-        target,
-        // Secrets go to the agent's own process, because the sandbox's environment can be read by
-        // anything in it for as long as it exists.
-        env: { SPECFOUNDRY_RUN_ID: runId },
-        networkPolicy: findNetworkPolicy(effectiveFactory, initialRun.workerName),
-        serverUrls,
-      });
+      sandbox = await LimitedSandbox.allocate(
+        this.sandboxProvider,
+        {
+          taskId: initialRun.taskId,
+          runId,
+          target,
+          isServerFactory: !initialRun.factorySource,
+          // Secrets go to the agent's own process, because the sandbox's environment can be read by
+          // anything in it for as long as it exists.
+          env: { SPECFOUNDRY_RUN_ID: runId },
+          networkPolicy: findNetworkPolicy(effectiveFactory, initialRun.workerName),
+          serverUrls,
+        },
+        { limits: this.limits, onLimit: (limit) => void stopAtLimit(limit).catch(() => {}) },
+      );
+      handle = sandbox.handle;
       if (mcpUrl) mcpUrl = handle.serverUrls?.[0] ?? mcpUrl;
 
       let modelAccess: ModelAccess = { authEnv };
@@ -1569,6 +1674,7 @@ export class CloudAgentRunEngine {
         };
         stagedSystemPrompt = `${stagedSystemPrompt.trim()}${buildMultiAgentSystemPromptHint(runId, {
           isChild: readStartSnapshotKeys(initialRun).length > 0,
+          ...(initialRun.factorySource ? { maxChildRuns: initialRun.parentRunId ? 0 : MAX_CHILD_RUNS } : {}),
         })}`;
       }
 
@@ -1621,10 +1727,8 @@ export class CloudAgentRunEngine {
 
       // Phase B: Execute all queued turns inside this live sandbox
       while (true) {
-        if (budgetExceededReason) {
-          finalStatus = "failed";
-          errorCode = "BUDGET_EXCEEDED";
-          errorMessage = budgetExceededReason;
+        if (reachedLimit) {
+          failAtLimit(reachedLimit);
           break;
         }
         if (runAbort.signal.aborted) {
@@ -1726,7 +1830,7 @@ export class CloudAgentRunEngine {
             lastSummary = redactor.redactString(event.summary);
           }
           if (usage && !modelAccess.endpoints) await countUsage(usage);
-          return !budgetExceededReason;
+          return !reachedLimit;
         };
 
         // Until the agent gets to work, hold its events back: if the session can't be
@@ -1764,13 +1868,13 @@ export class CloudAgentRunEngine {
               const ok = await receiveEvent(event);
               if (!ok) break;
             }
-            if (budgetExceededReason) break;
+            if (reachedLimit) break;
           } else if (chunk.stream === "exit") {
             exitCode = chunk.code;
           }
         }
 
-        if (!budgetExceededReason && lineBuf.trim()) {
+        if (!reachedLimit && lineBuf.trim()) {
           const event = harness.parseOutputLine(lineBuf);
           if (event) {
             await receiveEvent(event);
@@ -1799,8 +1903,8 @@ export class CloudAgentRunEngine {
 
         const msgEndIso = new Date().toISOString();
         const turnInterrupted = control.turnAbort.signal.aborted && !runAbort.signal.aborted;
-        const turnCancelled = runAbort.signal.aborted && !budgetExceededReason;
-        const turnStatus: RunMessageRecord["status"] = budgetExceededReason
+        const turnCancelled = runAbort.signal.aborted && !reachedLimit;
+        const turnStatus: RunMessageRecord["status"] = reachedLimit
           ? "failed"
           : turnCancelled
             ? "cancelled"
@@ -1831,10 +1935,8 @@ export class CloudAgentRunEngine {
         });
         activeTurn = undefined;
 
-        if (budgetExceededReason) {
-          finalStatus = "failed";
-          errorCode = "BUDGET_EXCEEDED";
-          errorMessage = budgetExceededReason;
+        if (reachedLimit) {
+          failAtLimit(reachedLimit);
           break;
         }
         if (turnCancelled) {
@@ -1883,6 +1985,7 @@ export class CloudAgentRunEngine {
             secretScope,
             commitEnv: modelAccess.authEnv,
             onBeforePush: async () => {
+              if (reachedLimit) throw new Error(reachedLimit.message);
               await checkLease();
               if (this.isStopping) {
                 takenOver = true;
@@ -1918,20 +2021,16 @@ export class CloudAgentRunEngine {
         });
       }
 
-      if (budgetExceededReason) {
-        finalStatus = "failed";
-        errorCode = "BUDGET_EXCEEDED";
-        errorMessage = budgetExceededReason;
+      if (reachedLimit) {
+        failAtLimit(reachedLimit);
+        if (lostWork) errorMessage += LOST_WORK_NOTE;
       } else if (takenOver || runAbort.signal.aborted) {
         finalStatus = "cancelled";
       } else {
         finalStatus = "failed";
         errorCode = "RUN_EXECUTION_ERROR";
         errorMessage = redactor.redactString(err instanceof Error ? err.message : String(err));
-        if (lostWork) {
-          errorMessage +=
-            " The changes from this turn couldn't be saved, so the next reply starts without them.";
-        }
+        if (lostWork) errorMessage += LOST_WORK_NOTE;
         await this.emit(
           runId,
           {
@@ -1948,9 +2047,7 @@ export class CloudAgentRunEngine {
       this.activeControllers.delete(runId);
       this.activeWorkspaces.delete(runId);
       await workspace?.lastTask;
-      if (handle) {
-        await this.sandboxProvider.release(handle).catch(() => {});
-      }
+      await sandbox?.release();
       isFinished = true;
       await modelSession?.close();
     }
@@ -2162,14 +2259,15 @@ export class RunWorkerPool {
   private async startRun(slot: RunSlot, filter?: { parentRunIds: string[] }): Promise<boolean> {
     let claimed: RunRecord | null = null;
     try {
-      claimed = await this.stateStore.claimNextRunnableRun(this.workerId, this.leaseTtlMs, filter);
+      claimed = await this.engine.slots.fill(slot, (exceptRepos) =>
+        this.stateStore.claimNextRunnableRun(this.workerId, this.leaseTtlMs, { ...filter, exceptRepos }),
+      );
     } finally {
       if (!claimed) slot.release();
     }
     if (!claimed) return false;
-    slot.runId = claimed.id;
     void this.engine
-      .executeRun(claimed.id, this.workerId)
+      .executeRun(claimed.id, this.workerId, { hasSlot: true })
       .catch(() => {
         // Errors are recorded on the RunRecord inside executeRun
       })

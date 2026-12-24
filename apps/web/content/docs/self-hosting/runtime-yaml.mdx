@@ -1,6 +1,6 @@
 ---
 title: runtime.yaml Reference
-description: Complete schema reference for runtime.yaml profiles covering state, artifacts, secrets, sandbox, harnesses, worker pool, LLM, notifiers, auth, budgets, and server.
+description: Complete schema reference for runtime.yaml profiles covering state, artifacts, secrets, sandbox, harnesses, worker pool, LLM, notifiers, auth, budgets, limits, and server.
 ---
 
 A `runtime.yaml` file binds your portable Open Factory Spec directory to concrete infrastructure providers (`packages/core/src/runtime-config.ts`). Pass it via `--runtime <path>` or `SPECFOUNDRY_RUNTIME`.
@@ -97,7 +97,7 @@ sandbox:
   clientSecret: ${AZURE_CLIENT_SECRET:-}
 ```
 
-With `docker`, sandboxes [can't reach private networks](/docs/foundry-config/runners-and-sandboxes#what-agents-can-reach) unless a worker's `allowedHosts` or `privateHosts` names the host. `privateHosts` also takes text with commas, as in `${SPECFOUNDRY_SANDBOX_PRIVATE_HOSTS:-}`. A worker with `allowedHosts` still needs the host in that list too.
+With `docker`, sandboxes [can't reach private networks](/docs/foundry-config/runners-and-sandboxes#what-agents-can-reach) unless a worker's `allowedHosts` or `privateHosts` names the host. `privateHosts` also takes text with commas, as in `${SPECFOUNDRY_SANDBOX_PRIVATE_HOSTS:-}`. A worker with `allowedHosts` still needs the host in that list too. For [a repository's own factory](/docs/self-hosting/security-and-networking#factories-that-come-from-a-repository), only `privateHosts` opens private hosts.
 
 ## Optional Sections
 
@@ -222,6 +222,28 @@ budgets:
 | `maxTaskCostUsd`, `maxTaskTokens` | A whole Blueprint task, with its child runs | [Nothing new starts, and running agents finish](/docs/concepts/blueprints-and-gates#a-limit-for-the-whole-task) |
 
 Leave a key out for no limit. The server doesn't start if a task limit isn't a number.
+
+### `limits`
+
+Limit what one run may use of the server:
+
+```yaml title="runtime.yaml"
+limits:
+  vcpus: 2 # these are the defaults
+  memoryGb: 4
+  diskGb: 10
+  hours: 2
+```
+
+| Key | What it limits | At the limit |
+| --- | --- | --- |
+| `vcpus`, `memoryGb` | [The sandbox's size](/docs/foundry-config/runners-and-sandboxes#sandbox-size). Your factory's runners can ask for more, a repository's own factory can't | The agent works more slowly, or a process that needs more memory is ended |
+| `diskGb` | Files the run writes | [The run is stopped](/docs/foundry-config/runners-and-sandboxes#time-and-disk), and its work is saved |
+| `hours` | How long the run works | The same |
+
+Size and disk need the `docker` provider. `hours` works with all of them. `SPECFOUNDRY_MAX_RUN_HOURS` and `SPECFOUNDRY_MAX_RUN_DISK_GB` win over this file.
+
+The server doesn't start if a limit isn't a number above 0, or if a key is misspelt.
 
 ### `modelPrices`
 

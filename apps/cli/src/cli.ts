@@ -221,6 +221,7 @@ function createOrchestrator(rt: Runtime, onEvent: (event: NormalizedEvent) => vo
   return new BlueprintOrchestrator({
     ...adapters,
     runEngine: new CloudAgentRunEngine({
+      limits: rt.profile.limits,
       ...adapters,
       budgets: rt.profile.budgets,
       modelPrices: rt.profile.modelPrices,
@@ -554,6 +555,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
 
       try {
         const engine = new CloudAgentRunEngine({
+          limits: rt.profile.limits,
           factory,
           stateStore: rt.stateStore,
           artifactStore: rt.artifactStore,
@@ -764,6 +766,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       }
       try {
         const engine = new CloudAgentRunEngine({
+          limits: rt.profile.limits,
           stateStore: rt.stateStore,
           artifactStore: rt.artifactStore,
           sandboxProvider: rt.sandboxProvider,
@@ -834,6 +837,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       }
       try {
         const engine = new CloudAgentRunEngine({
+          limits: rt.profile.limits,
           factory,
           stateStore: rt.stateStore,
           artifactStore: rt.artifactStore,
@@ -908,6 +912,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       }
       try {
         const engine = new CloudAgentRunEngine({
+          limits: rt.profile.limits,
           stateStore: rt.stateStore,
           artifactStore: rt.artifactStore,
           sandboxProvider: rt.sandboxProvider,
@@ -1050,6 +1055,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       }
       try {
         const engine = new CloudAgentRunEngine({
+          limits: rt.profile.limits,
           factory,
           stateStore: rt.stateStore,
           artifactStore: rt.artifactStore,
@@ -1232,6 +1238,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       }
       try {
         const runEngine = new CloudAgentRunEngine({
+          limits: rt.profile.limits,
           factory: compiled.factory,
           stateStore: rt.stateStore,
           artifactStore: rt.artifactStore,
@@ -1380,6 +1387,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
         env: {},
         networkPolicy: worker.networkPolicy,
         serverUrls: models ? [models.url] : [],
+        isServerFactory: true,
       });
 
       try {
@@ -1946,6 +1954,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
 
     const eventBus = new ControlPlaneEventBus();
     const runEngine = new CloudAgentRunEngine({
+      limits: rt.profile.limits,
       factory: compiled.factory,
       stateStore: rt.stateStore,
       artifactStore: rt.artifactStore,

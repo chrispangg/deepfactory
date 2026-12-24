@@ -70,6 +70,8 @@ describe.skipIf(!DOCKER_IMAGE)("a real Docker sandbox", () => {
       target: await provider.resolveRunner(runner),
       env: {},
       networkPolicy,
+      // So that not even a trusted factory opens this machine.
+      isServerFactory: true,
       serverUrls: serverUrls(),
     });
     try {
@@ -147,7 +149,7 @@ describe.skipIf(!DOCKER_IMAGE)("a real Docker sandbox", () => {
         `node -e 'require("http").createServer((q, r) => r.end("mine")).listen(${server.port})' & ` +
         `sleep 1; curl -s -m 3 http://localhost:${server.port}/`;
       expect(await sh(script)).toBe("mine");
-    }));
+    }), 30_000);
 
   for (const [name, policy, other] of [
     ["any public host with no networkPolicy", null, "200"],

@@ -113,9 +113,27 @@ Two agents behave differently in a Docker sandbox:
 - Codex's own sandbox is switched off, because it can't start inside a container.
 - Claude Code is told it's in a sandbox (`IS_SANDBOX=1`), so that it also starts in images that run as root.
 
+Each run can also use only so much [CPU, memory, disk and time](/docs/foundry-config/runners-and-sandboxes#sandbox-size), so one agent can't take the whole server.
+
 In the `local` sandbox there is no container. Codex keeps its own sandbox there, but the other agents can change any file your user can. Use `local` only with prompts and repositories you trust. See [Permissions and Sandboxing](/docs/foundry-config/workers-and-harnesses#permissions-and-sandboxing).
 
 Agents can't read the provider keys they use, except in the cases where [the agent calls its model itself](/docs/foundry-config/workers-and-harnesses#when-the-agent-calls-its-model-itself), and in the `local` sandbox. For those, use keys with a spending limit, and a `networkPolicy` to limit where an agent could send them.
+
+## Factories That Come From a Repository
+
+Anyone who can push to a repository can change the factory in it. So SpecFoundry holds its runs to limits that the factory can't change:
+
+| Limit | A repository's own factory | The server's factory |
+| --- | --- | --- |
+| CPU and memory | Never more than [`limits`](/docs/self-hosting/runtime-yaml#limits) | Its runners can ask for more |
+| Disk and time | `limits` | `limits` |
+| Places on each server | Half of [`worker.concurrency`](/docs/concepts/cloud-agent-runs#one-limit-per-server) for all runs of the repository together, and at least one | All of them |
+| Child runs | 10 for each task or request. Child runs can't start their own | No limit |
+| Hosts on private networks | Only those in `SPECFOUNDRY_SANDBOX_PRIVATE_HOSTS` or `sandbox.privateHosts` | Also those in a worker's `allowedHosts` |
+
+**Is your GitLab on a private network?** Add its host to `SPECFOUNDRY_SANDBOX_PRIVATE_HOSTS` before its repositories run their own factory. Otherwise their sandboxes can't reach it. The same goes for private package registries. Every repository's factory can then reach these hosts, so list only what all of them may use.
+
+These limits need Docker sandboxes with `useInternalNetwork: true`. With `false`, nothing keeps a sandbox from private networks. The `local` provider limits only time, places and child runs. So does `azure-aca-sessions`, where the session pool sets the size and the network.
 
 ## Docker Socket, Docker-in-Docker or Azure ACA
 

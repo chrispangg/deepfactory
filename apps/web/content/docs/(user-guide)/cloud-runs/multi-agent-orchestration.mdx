@@ -24,6 +24,8 @@ A child started without a worker gets its parent's worker, with the same secrets
 
 A child follows its own worker's `networkPolicy`, which can allow more than its parent's. Use `spawnableBy` to decide who may start such a worker. Factories with a Blueprint can't set `spawnableBy`, so there any worker can start any other.
 
+When [a repository brings its own factory](/docs/self-hosting/security-and-networking#factories-that-come-from-a-repository), each task or request can start 10 child runs, and child runs can't start their own. A reply or a retry can start 10 more.
+
 ## How Files Move Between Runs
 
 Each child run has its own sandbox and workspace. Files move between runs only when a child starts and when its parent applies its changes.

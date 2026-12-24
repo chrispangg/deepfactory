@@ -166,7 +166,7 @@ test("removes the containers and networks a stopped server left for a run", asyn
   await provider.releaseLeftover("run-1");
   expect(commands).toEqual([
     ["docker", "ps", "-aq", "--filter", "label=specfoundry.run=run-1"],
-    ["docker", "rm", "-f", "left-1", "left-2"],
+    ["docker", "rm", "-f", "-v", "left-1", "left-2"],
     ["docker", "network", "ls", "--format", "{{.Name}}", "--filter", "name=specfoundry-net-run-1-"],
     ["docker", "ps", "-aq", "--filter", "network=net-1"],
     ["docker", "network", "disconnect", "-f", "net-1", "server"],
