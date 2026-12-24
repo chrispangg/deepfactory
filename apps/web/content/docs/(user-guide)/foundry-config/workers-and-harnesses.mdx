@@ -41,7 +41,7 @@ Every worker inherits unset fields (`harness`, `runner`, `secrets`, `mcpServers`
 | `harness` | Execution harness `{ type, model, reasoningLevel?, auth?: { source: "environment" \| "secret", secretName? } }`. |
 | `model` | Model-only execution string when not targeting a specific CLI harness. |
 | `runner` | Name of a runner defined in `runners/<name>.yaml`. |
-| `secrets` | Additional secret names injected into the sandbox environment (merged with `workerDefaults.secrets`). |
+| `secrets` | Additional secret names passed to the agent, and to what it runs, as environment variables (merged with `workerDefaults.secrets`). |
 | `mcpServers` | Additional MCP server entries merged with `factory.yaml` `mcpServers`. |
 | `requiredRepos` | Repositories this worker operates on. |
 | `hooks` | Hook sources (`{ format, path, strict?, onAsk?, allowDeferred? }`) staged into the sandbox. |

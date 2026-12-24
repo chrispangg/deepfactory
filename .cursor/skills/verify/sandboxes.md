@@ -1,10 +1,22 @@
 # Sandboxes
 
-To run the checks that need real Docker, set `SPECFOUNDRY_TEST_DOCKER_IMAGE` to an image with `sh` and `git`.
+To run the checks that need real Docker, set `SPECFOUNDRY_TEST_DOCKER_IMAGE` to an image with `sh`, `curl`, `git` and Node.js, such as `specfoundry-agents:1`. The network checks also need internet access.
+
+If they fail with "can't reach this server", containers can't talk to each other or to the host. A `DROP` policy in `iptables-legacy` does that on some cloud machines.
 
 ## Providers and network
 
 - `EgressProxy` (`networkPolicy: {}` gives a 403), the `RepoMirrorCache` git mirror, and `LocalSandboxProvider` and `DockerSandboxProvider` conformance: `packages/adapter-sandbox-docker/test/sandbox.test.ts`.
+- What a real Docker sandbox reaches: only the server addresses its run may call, not the rest of the server or the host, whatever its `networkPolicy`. Also long waits, hang-ups and large requests: `packages/adapter-sandbox-docker/test/isolation.test.ts`.
+  Without a container this tests a server that runs on the Docker host. After changing the network or the proxy, also run it as a server in a container, from the Compose image (`docker compose build control-plane`):
+
+  ```bash
+  docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+    -e SPECFOUNDRY_TEST_DOCKER_IMAGE=specfoundry-agents:1 --entrypoint bun \
+    specfoundry-control-plane test packages/adapter-sandbox-docker/test/isolation.test.ts
+  ```
+- Which addresses count as private: `packages/adapter-sandbox-docker/test/private-addresses.test.ts`.
+- A worker's secrets reach the agent, but not the sandbox's own environment: `packages/core/test/staged-config.test.ts`.
 - Link escapes: `packages/adapter-sandbox-docker/test/links.test.ts`.
 - Aborts: `packages/adapter-sandbox-docker/test/stop.test.ts`.
 

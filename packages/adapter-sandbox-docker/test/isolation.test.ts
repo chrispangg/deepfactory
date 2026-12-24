@@ -64,7 +64,7 @@ describe.skipIf(!DOCKER_IMAGE)("a real Docker sandbox", () => {
     networkPolicy: NetworkPolicy | null,
     run: (sh: (script: string) => Promise<string>, handle: SandboxHandle) => Promise<void>,
   ) {
-    const provider = new DockerSandboxProvider();
+    const provider = new DockerSandboxProvider({ controlPlaneContainer: "auto" });
     const handle = await provider.allocate({
       runId: `isolation-${crypto.randomUUID()}`,
       target: await provider.resolveRunner(runner),
@@ -149,10 +149,16 @@ describe.skipIf(!DOCKER_IMAGE)("a real Docker sandbox", () => {
       expect(await sh(script)).toBe("mine");
     }));
 
-  test("still reaches the internet when nothing says otherwise", () =>
-    withSandbox(null, async (sh) => {
-      const code = await sh("curl -s -m 20 -o /dev/null -w '%{http_code}' https://registry.npmjs.org/");
-      expect(code).toBe("200");
-      expect(await sh("git ls-remote https://github.com/octocat/Hello-World HEAD")).toContain("HEAD");
-    }), 60_000);
+  for (const [name, policy, other] of [
+    ["any public host with no networkPolicy", null, "200"],
+    ["only its allowedHosts", { allowedHosts: ["registry.npmjs.org", "github.com"] }, "000"],
+  ] as Array<[string, NetworkPolicy | null, string]>) {
+    test(`reaches ${name}`, () =>
+      withSandbox(policy, async (sh) => {
+        const getStatus = (url: string) => sh(`curl -s -m 20 -o /dev/null -w '%{http_code}' ${url}`);
+        expect(await getStatus("https://registry.npmjs.org/")).toBe("200");
+        expect(await sh("git ls-remote https://github.com/octocat/Hello-World HEAD")).toContain("HEAD");
+        expect(await getStatus("https://nodejs.org/en")).toBe(other);
+      }), 90_000);
+  }
 });

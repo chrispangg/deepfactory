@@ -86,7 +86,7 @@ Select the sandbox provider in `runtime.yaml` (`sandbox.provider`), via `SPECFOU
 
 | Provider | Isolation | `networkPolicy` Enforcement | Best For |
 | --- | --- | --- | --- |
-| `docker` | Sibling or DinD Docker container per run | Strict (`--internal` network + `EgressProxy`) | Self-hosted VPS, Docker Compose, Dokploy, Coolify, local dev |
+| `docker` | Sibling or DinD Docker container per run | Strict (a network of its own + `EgressProxy`) | Self-hosted VPS, Docker Compose, Dokploy, Coolify, local dev |
 | `local` | Temp directory on host OS | None (trusts host) | Fast smoke tests, CI unit tests, `mock` harness |
 | `azure-aca-sessions` | Hyper-V microVM session pool | Enforced by ACA environment | Hybrid Dokploy + Azure or full Azure ACA deployments |
 
@@ -129,11 +129,24 @@ Containerized and remote sandboxes fall back automatically to direct `git clone`
 
 ## `EgressProxy` Networking
 
-When a worker declares a `networkPolicy`, `DockerSandboxProvider`:
+Every Docker sandbox gets a network of its own that leads only to a proxy, with or without a `networkPolicy`. For each run, `DockerSandboxProvider`:
 
-1. Starts a per-run HTTP/HTTPS `CONNECT` `EgressProxy` on the Control Plane host.
-2. Attaches the sandbox container to a dedicated `--internal` Docker bridge network (`useInternalNetwork: true`, default) with zero direct internet route.
-3. Injects `HTTP_PROXY` / `HTTPS_PROXY` pointing at the Control Plane container (auto-detected via `controlPlaneContainer: auto` inside Docker Compose / Dokploy, or `containerProxyHost`).
-4. Records every allowed and blocked host in the proxy audit log.
+1. Starts an HTTP/HTTPS `EgressProxy` in the Control Plane's process. It applies the worker's `networkPolicy`, and records every allowed and blocked host.
+2. Creates a Docker network without a route to the internet, the Docker host or the Control Plane.
+3. Starts a small forwarder container on that network, which passes connections on to the proxy and nowhere else. It uses the Control Plane's own image, or the default sandbox image when the Control Plane runs outside Docker.
+4. Points `HTTP_PROXY` and `HTTPS_PROXY` in the sandbox at the forwarder.
+
+The network, the forwarder and the proxy go away with the sandbox. This needs Docker Engine 20.10 or later. With an older one, runs fail with a message that says so.
+
+### What Agents Can Reach
+
+- **The internet** — Over HTTP and HTTPS, for programs that use the proxy settings. `git`, `curl`, `npm`, `pip` and the agents in the default image do. Other protocols, such as SSH or a direct database connection, are blocked, so clone over `https://`.
+- **Private networks** — Blocked unless you list the host in `allowedHosts` or, for every worker, in [`sandbox.privateHosts`](/docs/self-hosting/runtime-yaml#sandbox-sandboxprovider).
+- **The Control Plane and its host** — Only the [multi-agent tools](/docs/cloud-runs/multi-agent-orchestration), with the run's own token. `allowedHosts` can't open anything else on them.
+- **Servers the agent starts** — Work as usual on `localhost`.
+
+Scripts that use Node.js's own `fetch` ignore the proxy settings until you set `NODE_USE_ENV_PROXY=1`, for example in your runner's image. It needs Node.js 22.21 or 24 and later.
+
+A runner's `setupCommands` run while its image is built, on Docker's normal network, so none of this applies to them.
 
 See [Security & Networking](/docs/self-hosting/security-and-networking) for Docker socket vs DinD and proxy topology details.

@@ -83,11 +83,19 @@ Diffs and snapshots saved by earlier versions can still show these files to anyo
 
 ## `EgressProxy` & `networkPolicy`
 
-When running with `DockerSandboxProvider`, SpecFoundry enforces `factory.yaml` / worker `networkPolicy` strictly:
+With `DockerSandboxProvider`, a sandbox reaches the network only through its run's own proxy:
 
-- Each run with a `networkPolicy` gets an ephemeral HTTP/HTTPS `CONNECT` `EgressProxy` listening on the Control Plane host.
-- When `useInternalNetwork: true` (default), the sandbox container connects **only** to a per-run `--internal` Docker bridge network with no default route to the internet. Outbound traffic must flow through `EgressProxy`, which allows only `allowedHosts` and always blocks `deniedHosts`.
-- Inside Docker Compose / Dokploy, set `controlPlaneContainer: auto` (default) so `DockerSandboxProvider` connects the Control Plane container to the run's `--internal` network automatically.
+- **Internet** — The proxy applies the worker's `networkPolicy`. With `allowedHosts`, only those hosts are open. `deniedHosts` are always blocked. Without a `networkPolicy`, every public host is open.
+- **Control Plane** — Sandboxes can call the multi-agent endpoint with their run's token. The rest of the API, the web interface and other ports on the server stay closed to them, even if `allowedHosts` names the server.
+- **Docker host, other containers and private networks** — Closed, including PostgreSQL and cloud metadata services. To let agents use a host on your private network, such as a package registry, add it to the worker's `allowedHosts` or to [`sandbox.privateHosts`](/docs/self-hosting/runtime-yaml#sandbox-sandboxprovider).
+
+A public address of the server counts as the internet, so [turn on sign-in](/docs/self-hosting/security-and-networking#enabling-auth) if it has one.
+
+Keep `useInternalNetwork: true` (default). With `false`, sandboxes share Docker's normal network and can reach the Docker host and everything it can. See [How It Works](/docs/foundry-config/runners-and-sandboxes#egressproxy-networking).
+
+### Secrets in a Sandbox
+
+A worker's secrets go to the agent's process and what it starts. They aren't in the environment of the sandbox itself.
 
 ## What Limits an Agent
 
@@ -106,7 +114,7 @@ Agents can read the [provider keys](/docs/foundry-config/workers-and-harnesses#p
 
 | Isolation Model | Threat Profile | Recommendation |
 | --- | --- | --- |
-| **Host `/var/run/docker.sock`** | Control Plane has root-equivalent Docker access on the host; sandboxes are unprivileged sibling containers on `--internal` networks | Best for trusted single-tenant VPS deployments (default `docker-compose.yml`) |
+| **Host `/var/run/docker.sock`** | Control Plane has root-equivalent Docker access on the host; sandboxes are sibling containers without the socket, each on a network of its own | Best for trusted single-tenant VPS deployments (default `docker-compose.yml`) |
 | **Isolated DinD (`--profile dind`)** | Keeps host Docker socket out of Control Plane; isolates sandbox daemon inside `dind` container | Good middle ground when sharing a host VPS with other workloads |
 | **Azure ACA Dynamic Sessions** | Zero Docker socket anywhere; each agent runs in a dedicated Hyper-V microVM | Strongest multi-tenant / enterprise sandbox isolation (`deploy/dokploy/docker-compose.azure-aca.yml`) |
 
