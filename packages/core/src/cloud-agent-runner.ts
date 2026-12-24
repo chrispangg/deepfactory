@@ -49,7 +49,7 @@ import {
   resolveDefaultHarnessRuntimeDir,
 } from "./hooks-staging.ts";
 import { addSecondAttemptNote, planCutOffRun, SERVER_STOPPED } from "./interrupted-run.ts";
-import { ModelConnector, pickSecrets, type ModelAccess } from "./model-access.ts";
+import { ModelConnector, type ModelAccess } from "./model-access.ts";
 import { ModelGateway, type ModelSession } from "./model-gateway.ts";
 import type { ModelCall, ModelPrices } from "./model-usage.ts";
 import { RunSlots, type RunSlot } from "./run-slots.ts";
@@ -1483,9 +1483,6 @@ export class CloudAgentRunEngine {
           signal: runAbort.signal,
         });
       }
-      // The agent and the repository's commit hooks get these. Anything in the sandbox's own
-      // environment could be read there for as long as it runs.
-      const secretEnv = pickSecrets(resolvedSecrets, modelAccess);
 
       // Phase A: Hydrate repository if configured
       if (initialRun.repoSpec) {
@@ -1869,7 +1866,7 @@ export class CloudAgentRunEngine {
             gitOutcome,
             codeForge: this.codeForges[forgeName],
             secretScope,
-            commitEnv: secretEnv,
+            commitEnv: modelAccess.authEnv,
             onBeforePush: async () => {
               await checkLease();
               if (this.isStopping) {

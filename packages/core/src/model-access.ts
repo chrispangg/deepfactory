@@ -157,11 +157,6 @@ export class ModelConnector {
   }
 }
 
-/** A worker's secrets, as the agent gets them. */
-export function pickSecrets(secrets: Record<string, string>, { authEnv }: ModelAccess): Record<string, string> {
-  return Object.fromEntries(Object.keys(secrets).map((name) => [name, authEnv[name]!]));
-}
-
 function anySignal(run: AbortSignal | undefined, step: AbortSignal): AbortSignal {
   return AbortSignal.any([step, AbortSignal.timeout(TEST_TIMEOUT_MS), ...(run ? [run] : [])]);
 }
