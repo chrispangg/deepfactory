@@ -122,7 +122,7 @@ Agents can read the [provider keys](/docs/foundry-config/workers-and-harnesses#p
 | --- | --- | --- |
 | **Host `/var/run/docker.sock`** | Control Plane has root-equivalent Docker access on the host; sandboxes are sibling containers without the socket, each on a network of its own | Best for trusted single-tenant VPS deployments (default `docker-compose.yml`) |
 | **[Docker-in-Docker](/docs/self-hosting/docker-compose#docker-in-docker)** | Control Plane has no host socket, but the second Docker is a privileged container, so a break-out into it still reaches the host | Keeps agents' containers and images apart from the host's. Not a stronger wall than the default |
-| **Azure ACA Dynamic Sessions** | Zero Docker socket anywhere; each agent runs in a dedicated Hyper-V microVM | Strongest multi-tenant / enterprise sandbox isolation (`deploy/dokploy/docker-compose.azure-aca.yml`) |
+| **Azure ACA Dynamic Sessions** | Zero Docker socket anywhere; each agent runs in a dedicated Hyper-V microVM. A worker's `networkPolicy` has no effect there | Strongest multi-tenant / enterprise sandbox isolation (`deploy/dokploy/docker-compose.azure-aca.yml`) |
 
 ## Reverse Proxy & TLS Checklist
 

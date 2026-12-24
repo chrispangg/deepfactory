@@ -88,7 +88,7 @@ Select the sandbox provider in `runtime.yaml` (`sandbox.provider`), via `SPECFOU
 | --- | --- | --- | --- |
 | `docker` | Docker container per run | Strict (a network of its own + `EgressProxy`) | Self-hosted VPS, Docker Compose, Dokploy, Coolify, local dev |
 | `local` | Temp directory on host OS | None (trusts host) | Fast smoke tests, CI unit tests, `mock` harness |
-| `azure-aca-sessions` | Hyper-V microVM session pool | Enforced by ACA environment | Hybrid Dokploy + Azure or full Azure ACA deployments |
+| `azure-aca-sessions` | Hyper-V microVM session pool | None. A worker's `networkPolicy` has no effect, so limit the network on the session pool | Hybrid Dokploy + Azure or full Azure ACA deployments |
 
 The `local` provider gives each run a temp directory. The agent works in `workspace/`. Prompts, MCP settings, and the run's access token go in `root/` beside it, where the agent won't commit them by accident.
 
