@@ -126,6 +126,7 @@ When using `docker-compose.yml` on Linux VPS hosts, verify `SPECFOUNDRY_CONTROL_
 ## Upgrades & Rollbacks
 
 - **Schema safety** — `PgStateStore` runs idempotent DDL migrations automatically on startup (`autoMigrate: true`), so upgrading the container image upgrades PostgreSQL cleanly without manual migration commands.
+- **Worker names** — A run or child run that names a worker your factory doesn't have is now refused. It used to start without that worker's settings. A child run without a name now gets [its parent's worker](/docs/cloud-runs/multi-agent-orchestration#permission-boundaries-spawnableby), not the foreman.
 - **Running tasks** — You can redeploy while a Blueprint is running. The stage in progress [starts again once](/docs/concepts/blueprints-and-gates#server-restarts), so a second redeploy during the same stage fails the task. Tasks an older version left on "running" also continue, about a minute after the upgrade. Stop the ones you no longer want before you upgrade.
 - **Approvals and conditions** — Blueprints with several gates on a stage, gates on a group, or conditions on a start or a group [now follow all of them](/docs/concepts/blueprints-and-gates#blueprints-written-for-earlier-versions), so tasks may ask for approvals they didn't before.
 - **Pull requests** — A Blueprint opens its pull request [after the last stage](/docs/concepts/blueprints-and-gates#pull-requests-in-earlier-versions), not when a group finishes. Blueprints whose last stage has a gate now open one too.
