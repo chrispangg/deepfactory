@@ -441,17 +441,29 @@ export class SqliteStateStore implements StateStore {
   async claimNextRunnableTask(leaseOwner: string, leaseTtlMs: number): Promise<TaskRecord | null> {
     const nowIso = new Date().toISOString();
     const expiresIso = new Date(Date.now() + leaseTtlMs).toISOString();
+    const idleSinceIso = new Date(Date.now() - leaseTtlMs).toISOString();
 
     const claimTx = this.sqlite.transaction((): TaskRecord | null => {
       const candidate = this.sqlite
-        .query<{ id: string }, [string]>(
+        .query<{ id: string }, [string, string, string, string]>(
           `SELECT id FROM tasks
-           WHERE status IN ('queued', 'running')
-             AND (lease_expires_at IS NULL OR lease_expires_at < ?)
+           WHERE (
+               status IN ('queued', 'running')
+               OR (status = 'waiting_on_gate' AND NOT EXISTS (
+                 SELECT 1 FROM gates
+                 WHERE gates.task_id = tasks.id AND (gates.status = 'open' OR gates.answered_at > ?)
+               ))
+             )
+             AND (
+               lease_expires_at <= ?
+               OR (lease_expires_at IS NULL AND updated_at <= ? AND NOT EXISTS (
+                 SELECT 1 FROM runs WHERE runs.task_id = tasks.id AND runs.lease_expires_at > ?
+               ))
+             )
            ORDER BY updated_at ASC
            LIMIT 1`,
         )
-        .get(nowIso);
+        .get(idleSinceIso, nowIso, idleSinceIso, nowIso);
 
       if (!candidate) return null;
 
@@ -468,6 +480,25 @@ export class SqliteStateStore implements StateStore {
     });
 
     return claimTx();
+  }
+
+  async leaseTask(id: string, leaseOwner: string, leaseTtlMs: number): Promise<boolean> {
+    const now = Date.now();
+    const res = this.sqlite
+      .query(
+        `UPDATE tasks
+         SET lease_owner = ?, lease_expires_at = ?
+         WHERE id = ? AND status IN ('queued', 'running')
+           AND (lease_owner = ? OR lease_expires_at IS NULL OR lease_expires_at <= ?)`,
+      )
+      .run(
+        leaseOwner,
+        new Date(now + leaseTtlMs).toISOString(),
+        id,
+        leaseOwner,
+        new Date(now).toISOString(),
+      );
+    return res.changes > 0;
   }
 
   async createRun(run: RunRecord): Promise<void> {

@@ -103,6 +103,7 @@ When using `docker-compose.yml` on Linux VPS hosts, verify `SPECFOUNDRY_CONTROL_
 ## Upgrades & Rollbacks
 
 - **Schema safety** — `PgStateStore` runs idempotent DDL migrations automatically on startup (`autoMigrate: true`), so upgrading the container image upgrades PostgreSQL cleanly without manual migration commands.
+- **Running tasks** — You can redeploy while a Blueprint is running. The stage in progress [starts again once](/docs/concepts/blueprints-and-gates#server-restarts), so a second redeploy during the same stage fails the task. Tasks an older version left on "running" also continue, about a minute after the upgrade. Stop the ones you no longer want before you upgrade.
 - **Sandbox image** — Redeploy with a build, so the agents' [sandbox image](/docs/foundry-config/runners-and-sandboxes#default-sandbox-image) is updated too.
 - **Factory updates** — Keep your factory directory in Git on the VPS (`git pull`) and restart `control-plane` (or mount writable and validate/save live in **Factory Studio** at `/settings/admin/studio`).
 - **Backups** — Back up the `specfoundry_pgdata` PostgreSQL volume and `specfoundry_data` (`/data/artifacts` for workspace snapshots and gate checkpoints).

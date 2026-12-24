@@ -239,7 +239,7 @@ export interface WorkspaceSnapshotBundle {
 ### 3.4 Cancellation, Interrupts & Lease Recovery
 
 1. **Lease Heartbeat:** While a `RunWorker` holds a run, it renews `lease_expires_at` every `leaseTtlMs / 3` (e.g. every 20s on a 60s lease) and checks `cancel_requested_at`.
-2. **Crash Recovery:** If a Control Plane container crashes or restarts in Dokploy/Compose, its lease expires after `leaseTtlMs` and another (or restarted) worker automatically reclaims the run (or marks it `failed` with `WORKER_LEASE_EXPIRED` if non-idempotent mid-turn — configurable via `retryOnCrash`, default `false` to prevent double-pushing/double-spending, with full snapshot recovery available via follow-up!).
+2. **Crash Recovery:** A Blueprint task whose server stopped is claimed by another (or the restarted) server once its lease has expired, or at once after a clean stop. A stage that was cut short starts again once from the files it began with; if it is cut short again, or may already have opened a pull request, it fails with `SERVER_STOPPED_NOT_RESTARTED`. Standalone runs aren't recovered yet: a crash leaves them `running`.
 3. **Hard Cancel (`POST /api/v1/runs/:id/cancel`):**
    - Sets `cancel_requested_at = NOW()` and `status = 'cancelling'` in DB.
    - Publishes `{ type: "cancel", runId }` on the local event bus + Postgres `NOTIFY`.

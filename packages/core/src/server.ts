@@ -40,7 +40,8 @@ import {
   verifyAndHandleTeamsWebhook,
 } from "./interactive-triggers.ts";
 import { MULTI_AGENT_MCP_PATH, MultiAgentMcpServer } from "./multi-agent-mcp.ts";
-import type { BlueprintOrchestrator } from "./orchestrator.ts";
+import type { BlueprintOrchestrator, RunTaskOutcome } from "./orchestrator.ts";
+import { TaskRecoveryLoop } from "./task-recovery.ts";
 import { handlePlatformApiRequest } from "./platform-api.ts";
 import { ScorerEngine } from "./scorer-engine.ts";
 import { summarizeTaskStages, type TaskStage } from "./task-stages.ts";
@@ -259,8 +260,13 @@ export interface ControlPlaneDeps {
   benchmarkEngine?: BenchmarkEngine;
   /** Optional background RunWorkerPool managed by startControlPlaneServer. */
   workerPool?: RunWorkerPool;
-  /** Whether startControlPlaneServer starts workerPool when provided. Defaults to true. */
+  /**
+   * Whether startControlPlaneServer starts workerPool when provided, and carries on with Blueprint
+   * tasks that a stopped server left unfinished. Defaults to true.
+   */
   enableWorker?: boolean;
+  /** How many of those tasks to work on at once. Defaults to 4. */
+  taskRecoveryConcurrency?: number;
   /** Shared HMAC secret for /api/v1/mcp/multi-agent run-scoped bearer tokens. */
   mcpTokenSecret?: string;
   /** Control plane base URL reachable from inside sandboxes for /api/v1/mcp/multi-agent. */
@@ -415,25 +421,24 @@ export interface TaskListItem {
   scores: ScoreRecord[];
 }
 
+function publishOutcome(eventBus: ControlPlaneEventBus, outcome: RunTaskOutcome): void {
+  const taskId = outcome.task.id;
+  eventBus.publish({ type: "task_updated", taskId, payload: outcome.task });
+  if (outcome.openGate) {
+    eventBus.publish({ type: "gate_opened", taskId, payload: outcome.openGate });
+  }
+  if (outcome.scores.length > 0) {
+    eventBus.publish({ type: "scores_updated", taskId, payload: outcome.scores });
+  }
+}
+
 export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request) => Promise<Response> {
   const eventBus = deps.eventBus ?? new ControlPlaneEventBus();
   let currentFactory = deps.factory;
   let blueprintGraph = buildBlueprintGraph(currentFactory);
   const authConfig = resolveControlPlaneAuthConfig(deps.auth);
 
-  const broadcastOutcome = (outcome: {
-    task: TaskRecord;
-    openGate?: GateRecord;
-    scores: ScoreRecord[];
-  }) => {
-    eventBus.publish({ type: "task_updated", taskId: outcome.task.id, payload: outcome.task });
-    if (outcome.openGate) {
-      eventBus.publish({ type: "gate_opened", taskId: outcome.task.id, payload: outcome.openGate });
-    }
-    if (outcome.scores.length > 0) {
-      eventBus.publish({ type: "scores_updated", taskId: outcome.task.id, payload: outcome.scores });
-    }
-  };
+  const broadcastOutcome = (outcome: RunTaskOutcome) => publishOutcome(eventBus, outcome);
 
   const executeTaskAndBroadcast = async (taskId: string) => {
     const outcome = await deps.orchestrator.runUntilBlocked(taskId);
@@ -1621,15 +1626,7 @@ export function startControlPlaneServer(options: StartServerOptions) {
       orchestrator: options.orchestrator,
       runEngine: options.runEngine,
       runSync: true,
-      onTaskUpdated: (outcome) => {
-        eventBus.publish({ type: "task_updated", taskId: outcome.task.id, payload: outcome.task });
-        if (outcome.openGate) {
-          eventBus.publish({ type: "gate_opened", taskId: outcome.task.id, payload: outcome.openGate });
-        }
-        if (outcome.scores.length > 0) {
-          eventBus.publish({ type: "scores_updated", taskId: outcome.task.id, payload: outcome.scores });
-        }
-      },
+      onTaskUpdated: (outcome) => publishOutcome(eventBus, outcome),
       onRunUpdated: (run) => {
         eventBus.publish({ type: "run_updated", runId: run.id, payload: run });
       },
@@ -1671,10 +1668,18 @@ export function startControlPlaneServer(options: StartServerOptions) {
     workerPool.start();
   }
 
+  const taskRecovery = new TaskRecoveryLoop({
+    orchestrator: options.orchestrator,
+    concurrency: options.taskRecoveryConcurrency,
+    onOutcome: (outcome) => publishOutcome(eventBus, outcome),
+  });
+  if (options.enableWorker !== false) taskRecovery.start();
+
   const origStop = server.stop.bind(server);
   server.stop = (closeActiveConnections?: boolean) => {
     cronScheduler?.stop();
     workerPool?.stop();
+    taskRecovery.stop();
     return origStop(closeActiveConnections);
   };
 

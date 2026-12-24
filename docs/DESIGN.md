@@ -492,7 +492,7 @@ Every harness normalizes stdout into one unified event union stored in `events` 
 
 ### 8.3 Blueprint Execution Loop
 
-1. **Claim:** A worker loop claims a `queued` or runnable `running` task via row lease (`SKIP LOCKED` on Postgres, transaction on SQLite).
+1. **Claim:** The server that starts or resumes a task takes a row lease and renews it while it works. `TaskRecoveryLoop` claims `queued` and `running` tasks, and `waiting_on_gate` tasks whose gate was answered, when no server holds their lease (`SKIP LOCKED` on Postgres, transaction on SQLite).
 2. **Stage Dispatch:** Inspect the top frame of `scope_stack`:
    - If the stage is an **inline nested scope**, push a new frame onto `scope_stack` initialized at `nested.start.to`.
    - If the stage is a **leaf stage** with `stage.worker === previousStage.worker` in the same scope, reuse the sandbox (or restore from checkpoint) and invoke `--resume <sessionId>`.

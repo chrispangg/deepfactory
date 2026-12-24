@@ -232,6 +232,7 @@ export class PgStateStore implements StateStore {
     if (patch.status !== undefined) {
       sets.push(`status = $${idx++}`);
       params.push(patch.status);
+      if (patch.status !== "running") sets.push("lease_owner = NULL", "lease_expires_at = NULL");
     }
     if (patch.scopeStack !== undefined) {
       sets.push(`scope_stack = $${idx++}::jsonb`);
@@ -252,22 +253,49 @@ export class PgStateStore implements StateStore {
     const now = new Date();
     const nowIso = now.toISOString();
     const expiresIso = new Date(now.getTime() + leaseTtlMs).toISOString();
+    const idleSinceIso = new Date(now.getTime() - leaseTtlMs).toISOString();
 
     const res = await this.pg.query(
       `UPDATE tasks
        SET lease_owner = $1, lease_expires_at = $2::timestamptz, status = 'running', updated_at = $3::timestamptz
        WHERE id = (
          SELECT id FROM tasks
-         WHERE status IN ('queued', 'running')
-           AND (lease_expires_at IS NULL OR lease_expires_at <= $3::timestamptz)
+         WHERE (
+             status IN ('queued', 'running')
+             OR (status = 'waiting_on_gate' AND NOT EXISTS (
+               SELECT 1 FROM gates
+               WHERE gates.task_id = tasks.id
+                 AND (gates.status = 'open' OR gates.answered_at > $4::timestamptz)
+             ))
+           )
+           AND (
+             lease_expires_at <= $3::timestamptz
+             OR (lease_expires_at IS NULL AND updated_at <= $4::timestamptz AND NOT EXISTS (
+               SELECT 1 FROM runs
+               WHERE runs.task_id = tasks.id AND runs.lease_expires_at > $3::timestamptz
+             ))
+           )
          ORDER BY updated_at ASC
          LIMIT 1
          FOR UPDATE SKIP LOCKED
        )
        RETURNING *`,
-      [leaseOwner, expiresIso, nowIso],
+      [leaseOwner, expiresIso, nowIso, idleSinceIso],
     );
     return res.rows[0] ? mapTaskRow(res.rows[0]) : null;
+  }
+
+  async leaseTask(id: string, leaseOwner: string, leaseTtlMs: number): Promise<boolean> {
+    const now = new Date();
+    const res = await this.pg.query(
+      `UPDATE tasks
+       SET lease_owner = $1, lease_expires_at = $2::timestamptz
+       WHERE id = $3 AND status IN ('queued', 'running')
+         AND (lease_owner = $1 OR lease_expires_at IS NULL OR lease_expires_at <= $4::timestamptz)
+       RETURNING id`,
+      [leaseOwner, new Date(now.getTime() + leaseTtlMs).toISOString(), id, now.toISOString()],
+    );
+    return res.rows.length > 0;
   }
 
   async createRun(run: RunRecord): Promise<void> {

@@ -36,6 +36,8 @@ When `RunWorkerPool` claims a queued run, `CloudAgentRunEngine` executes six det
 
 In multi-replica PostgreSQL deployments, `PgStateStore` uses `FOR UPDATE SKIP LOCKED` and `LISTEN/NOTIFY` so replicas never double-execute a run.
 
+Blueprint tasks have a lease of their own. If a server stops, another one, or the same one after a restart, [continues its Blueprint tasks](/docs/concepts/blueprints-and-gates#server-restarts), up to `worker.concurrency` at a time. Runs outside a Blueprint aren't continued: one that was `running` when its server crashed stays that way, so launch it again.
+
 You can separate HTTP ingress from sandbox execution with `SPECFOUNDRY_WORKER_MODE=api` on web replicas and `SPECFOUNDRY_WORKER_MODE=worker` on worker nodes.
 
 ## Next Steps

@@ -142,6 +142,24 @@ describe("images with a specfoundry.user label", () => {
   });
 });
 
+test("removes the containers a stopped server left for a run", async () => {
+  const commands: string[][] = [];
+  const provider = new DockerSandboxProvider({
+    executor: {
+      async run(cmd) {
+        commands.push(cmd);
+        return { exitCode: 0, stdout: cmd[1] === "ps" ? "left-1\nleft-2\n" : "", stderr: "" };
+      },
+      async *stream() {},
+    },
+  });
+  await provider.releaseLeftover("run-1");
+  expect(commands).toEqual([
+    ["docker", "ps", "-aq", "--filter", "label=specfoundry.run=run-1"],
+    ["docker", "rm", "-f", "left-1", "left-2"],
+  ]);
+});
+
 test("images without the label keep running as the image's own user", async () => {
   const docker = new FakeDocker();
   const { provider, handle } = await allocate(docker);

@@ -91,6 +91,8 @@ export interface SandboxProvider {
   getFiles(handle: SandboxHandle, paths: string[]): Promise<Record<string, Uint8Array>>;
   execStream(handle: SandboxHandle, req: SandboxExecRequest): AsyncIterable<ExecStreamChunk>;
   release(handle: SandboxHandle): Promise<void>;
+  /** Removes what a stopped server left of a run's sandbox, if sandboxes can outlive the server. */
+  releaseLeftover?(runId: string): Promise<void>;
 }
 
 // ---------------------------------------------------------------------------
@@ -213,6 +215,12 @@ export interface ScopeFrame {
   scopeWorker: string;
   activeSessionId?: string;
   activeCheckpointKey?: string;
+  /**
+   * The task's latest run when it reached `currentStage`, or null if it had none. A later run
+   * belongs to this visit to the stage, which the stage's name can't tell when a stage repeats.
+   * Tasks saved by versions before this field don't have it.
+   */
+  previousRunId?: string | null;
 }
 
 export interface FactorySnapshotRecord {
@@ -428,7 +436,17 @@ export interface StateStore {
   getTask(id: string): Promise<TaskRecord | null>;
   listTasks(limit?: number): Promise<TaskRecord[]>;
   updateTask(id: string, patch: Partial<Pick<TaskRecord, "status" | "scopeStack" | "errorMessage" | "updatedAt">>): Promise<void>;
+  /**
+   * Leases one unfinished task that nobody is working on: its lease has run out, or it has none, no
+   * run of it has a live lease, and it hasn't changed for `leaseTtlMs`. Includes a task still
+   * marked as waiting although its approval has been answered. Two callers never get the same task.
+   */
   claimNextRunnableTask(leaseOwner: string, leaseTtlMs: number): Promise<TaskRecord | null>;
+  /**
+   * Takes or renews the lease on an unfinished task. Returns false, and changes nothing, if someone
+   * else holds it. A `leaseTtlMs` of 0 lets anyone claim the task at once.
+   */
+  leaseTask(id: string, leaseOwner: string, leaseTtlMs: number): Promise<boolean>;
 
   createRun(run: RunRecord): Promise<void>;
   getRun(id: string): Promise<RunRecord | null>;

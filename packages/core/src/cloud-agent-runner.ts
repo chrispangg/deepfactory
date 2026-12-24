@@ -559,6 +559,40 @@ export class CloudAgentRunEngine {
     return run;
   }
 
+  /**
+   * Ends a run that a stopped server left unfinished. Its agent may still be working in a leftover
+   * sandbox, so this also ends the run's token and removes that sandbox.
+   */
+  async endInterruptedRun(
+    runId: string,
+    status: "succeeded" | "failed" | "cancelled",
+    error?: { code: string; message: string },
+  ): Promise<RunRecord> {
+    const finishedAt = new Date().toISOString();
+    for (const message of await this.stateStore.listRunMessages(runId)) {
+      if (message.status !== "queued" && message.status !== "running") continue;
+      const settled = { status: status === "cancelled" ? status : ("failed" as const), finishedAt };
+      await this.stateStore.updateRunMessage(message.id, settled);
+      this.onMessageUpdated?.({ ...message, ...settled });
+    }
+    await this.stateStore.updateRun(runId, {
+      status,
+      ...(error ? { errorCode: error.code, errorMessage: error.message } : {}),
+      finishedAt,
+    });
+    const run = (await this.stateStore.getRun(runId))!;
+    const emitMeta = { taskId: run.taskId, stageName: run.stageName };
+    if (error) await this.emit(runId, { kind: "error", ...error, fatal: true }, emitMeta);
+    await this.emit(
+      runId,
+      { kind: "run_status", status, ...(error ? { reason: error.message } : {}) },
+      emitMeta,
+    );
+    this.onRunUpdated?.(run);
+    await this.sandboxProvider.releaseLeftover?.(runId).catch(() => {});
+    return run;
+  }
+
   async listChildRuns(parentRunId: string): Promise<RunRecord[]> {
     return this.stateStore.listRuns({ parentRunId, limit: 100 });
   }
@@ -856,6 +890,16 @@ export class CloudAgentRunEngine {
     };
     this.activeControllers.set(runId, control);
 
+    // Another server ends this run if it takes over the run's task, for example because this
+    // server froze. What this server does after that must not count.
+    let takenOver = false;
+    const checkTakenOver = (fresh: RunRecord | null) => {
+      if (!fresh || !["succeeded", "failed", "cancelled"].includes(fresh.status)) return;
+      takenOver = true;
+      runAbort.abort();
+      control.turnAbort.abort();
+    };
+
     // Background lease heartbeat + cross-replica cancel polling
     const heartbeatMs = Math.max(1_000, Math.floor(this.leaseTtlMs / 3));
     const heartbeat = setInterval(() => {
@@ -863,6 +907,7 @@ export class CloudAgentRunEngine {
         try {
           await this.stateStore.renewRunLease(runId, leaseOwner, this.leaseTtlMs);
           const fresh = await this.stateStore.getRun(runId);
+          checkTakenOver(fresh);
           if (fresh?.cancelRequestedAt && !runAbort.signal.aborted) {
             runAbort.abort();
             control.turnAbort.abort();
@@ -1157,7 +1202,8 @@ export class CloudAgentRunEngine {
         }
 
         const freshRun = await this.stateStore.getRun(runId);
-        if (freshRun?.cancelRequestedAt) {
+        checkTakenOver(freshRun);
+        if (takenOver || freshRun?.cancelRequestedAt) {
           finalStatus = "cancelled";
           break;
         }
@@ -1391,6 +1437,8 @@ export class CloudAgentRunEngine {
           codeForge: this.codeForges[forgeName],
           secretScope,
         });
+        // Removing the sandbox can take a while, and a restart must not lose track of the PR.
+        await this.stateStore.updateRun(runId, { gitOutcome: latestGitOutcome });
       }
     } catch (err) {
       // A turn cut short by an error still leaves work in the sandbox, which is about to be released.
@@ -1434,6 +1482,11 @@ export class CloudAgentRunEngine {
       if (handle) {
         await this.sandboxProvider.release(handle).catch(() => {});
       }
+    }
+
+    if (takenOver) {
+      this.activeRedactors.delete(runId);
+      return (await this.stateStore.getRun(runId))!;
     }
 
     const safeErrorMessage = errorMessage ? redactor.redactString(errorMessage) : undefined;

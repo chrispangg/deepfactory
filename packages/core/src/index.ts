@@ -157,6 +157,7 @@ export {
   type RunTaskOutcome,
   type StartTaskRequest,
 } from "./orchestrator.ts";
+export { TaskRecoveryLoop, type TaskRecoveryLoopOptions } from "./task-recovery.ts";
 export {
   CustomCliHarnessAdapter,
   GeminiCliHarnessAdapter,

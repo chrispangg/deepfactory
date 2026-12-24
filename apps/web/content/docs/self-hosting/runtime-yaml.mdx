@@ -137,6 +137,10 @@ worker:
   pollIntervalMs: 500
 ```
 
+These settings also decide how [Blueprint tasks continue after a restart](/docs/concepts/blueprints-and-gates#server-restarts): servers in `all` and `worker` mode continue up to `concurrency` tasks at once, and after a crash they first wait `leaseTtlSec`.
+
+Runs and tasks being worked on renew their lease, so a long stage is never taken over.
+
 ### `blueprint`
 
 Limit how many stages a Blueprint task can run before it stops:

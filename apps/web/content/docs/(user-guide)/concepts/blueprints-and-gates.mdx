@@ -17,6 +17,25 @@ Every Blueprint task persists:
 
 Because Blueprint stages run on top of `CloudAgentRunEngine`, every stage inherits git repo hydration, cross-stage diff snapshots, `/api/v1/runs/:id/diff` and `/files` inspection, budget guardrails, and cancellation.
 
+## Server Restarts
+
+A task carries on after its server stops, whether it crashed or you redeployed it. After a normal stop, the next server picks the task up within seconds. After a crash, it waits until the task's lease runs out (`worker.leaseTtlSec`, 60 seconds by default).
+
+| The server stopped | What happens next |
+| --- | --- |
+| Between stages | The task goes on to the next stage. Finished stages never run again. |
+| While a stage's agent was working | The stage starts again once, in a new sandbox, from the files it began with. Anything that attempt changed is lost, and the agent is told that this is a second attempt. |
+| During the second attempt too | The task fails, and the reason shows in the app. |
+| While waiting for an approval | The task keeps waiting. An answer already saved is used. |
+| While a stage was pushing its branch or opening its pull request | The task fails and names the branch to check, because there may already be a pull request. |
+| While a stage had a child run that opens its own pull request | The task fails, because a second attempt could open another one. |
+
+When a task fails this way, the work from its finished stages is kept.
+
+The new attempt can't undo what the first one did outside its files, such as a deployment or a branch the agent pushed itself. Child runs that the first attempt started aren't picked up again.
+
+With several servers on one PostgreSQL database, a server only takes over a task when no other server is working on it.
+
 ## Nested Scopes and Same-Worker Resume
 
 Stages in `factory.yaml` can be **leaf stages** (single worker prompt) or **scope stages** (containing their own `start` edges and child `stages`).

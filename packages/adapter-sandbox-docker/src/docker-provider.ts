@@ -659,4 +659,11 @@ export class DockerSandboxProvider implements SandboxProvider {
       await state.proxy.stop();
     }
   }
+
+  async releaseLeftover(runId: string): Promise<void> {
+    const label = `label=specfoundry.run=${runId}`;
+    const found = await this.executor.run([this.docker, "ps", "-aq", "--filter", label]);
+    const containerIds = found.stdout.split(/\s+/).filter(Boolean);
+    if (containerIds.length > 0) await this.executor.run([this.docker, "rm", "-f", ...containerIds]);
+  }
 }

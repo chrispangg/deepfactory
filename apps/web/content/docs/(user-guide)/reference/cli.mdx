@@ -125,7 +125,7 @@ Answer an open gate and resume the paused Blueprint task.
 | `--answer <val>` | Required response value (e.g. `approved`, `revise`) |
 | `--note <text>` | Optional reviewer note injected into the resumed stage |
 | `--by <user>` | Reviewer identity (defaults to `$USER` or `cli-user`) |
-| `--no-resume` | Record the answer without immediately running the next stage |
+| `--no-resume` | Record the answer without immediately running the next stage. A running server on the same database continues the task once the lease time has passed |
 
 ### `specfoundry runs [dir]`
 

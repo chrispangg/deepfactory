@@ -89,7 +89,7 @@ When a stage has multiple conditional `to:` edges or conditional `when:` gates:
 
 A task fails if it runs 100 stages without an approval, so that a loop such as `review -> implement -> review` can't run forever.
 
-Every visit to a stage counts, groups don't, and answering an approval starts the count again.
+Every visit to a stage counts, groups don't, and answering an approval starts the count again. A [server restart](/docs/concepts/blueprints-and-gates#server-restarts) doesn't.
 
 The task's chat and the CLI say where it stopped. If the Blueprint is meant to run that long, raise the limit with [`blueprint.maxSteps`](/docs/self-hosting/runtime-yaml#blueprint) in `runtime.yaml` or `SPECFOUNDRY_BLUEPRINT_MAX_STEPS`.
 
@@ -112,4 +112,6 @@ specfoundry gate list examples/sample-factory
 specfoundry gate respond <gate-id> --answer approved --note "Schema looks safe" --dir examples/sample-factory --harness mock --sandbox local
 ```
 
-Pass `--no-resume` to record the gate answer without immediately executing the next stage.
+Pass `--no-resume` to record the gate answer without immediately executing the next stage. If a server is running on the same database, it continues the task once the lease time has passed (60 seconds by default).
+
+If the server restarts while a Blueprint is running, the task [carries on or fails with a reason](/docs/concepts/blueprints-and-gates#server-restarts).

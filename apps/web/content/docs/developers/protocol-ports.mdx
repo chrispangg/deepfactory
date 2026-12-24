@@ -30,6 +30,7 @@ export interface SandboxProvider {
   getFiles(handle: SandboxHandle, paths: string[]): Promise<Record<string, Uint8Array>>;
   execStream(handle: SandboxHandle, req: SandboxExecRequest): AsyncIterable<ExecStreamChunk>;
   release(handle: SandboxHandle): Promise<void>;
+  releaseLeftover?(runId: string): Promise<void>;
 }
 ```
 
@@ -39,6 +40,7 @@ Key invariants:
 - A sandbox that shares the host's filesystem returns `rootDir` on its `SandboxHandle`: a directory outside `workspaceDir` that stands in for `/`. Sandboxes with a filesystem of their own leave it out.
 - `getFiles` returns every file below a path that is a folder, keyed by the folder's path plus the file's path inside it. It leaves out missing paths, links, and anything else that isn't a regular file.
 - `putFiles` and `getFiles` must never follow a link out of the sandbox. The agent controls what's in there, and a link followed on the host exposes the Control Plane's own files and secrets.
+- `releaseLeftover` removes the sandbox a crashed server left for a run. Leave it out if sandboxes can't outlive the server's process.
 - `capabilities.containerIsolation` says that each run has a container or VM of its own. The engine passes it to `buildCommand`. Leave it unset for sandboxes that share the host.
 - `execStream` must honor `req.signal` (`AbortSignal`) for cooperative run cancellation and always emit a terminal `{ stream: "exit", code }` chunk.
 - When `req.signal` aborts, `execStream` must stop the command inside the sandbox before the stream ends. A reply can start in the same sandbox straight away, and a leftover agent would edit the same files and lock the conversation.

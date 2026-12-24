@@ -1883,6 +1883,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       evaluator: rt.evaluator,
       scorerEngine: rt.scorerEngine,
       notifiers: rt.notifiers,
+      leaseTtlMs: rt.workerConfig.leaseTtlMs,
       onEvent: (taskId, event, meta) => {
         eventBus.publish({ type: "event", taskId, runId: meta.runId, payload: { event, ...meta } });
       },
@@ -1915,6 +1916,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       benchmarkEngine,
       workerPool,
       enableWorker,
+      taskRecoveryConcurrency: rt.workerConfig.concurrency,
       mcpTokenSecret: rt.profile.server?.mcpTokenSecret ?? process.env.SPECFOUNDRY_MCP_SECRET,
       mcpControlPlaneUrl: rt.profile.server?.internalUrl ?? process.env.SPECFOUNDRY_INTERNAL_URL,
       auth: rt.profile.auth,
@@ -1945,7 +1947,10 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
     await new Promise<void>((resolveStop) => {
       const stop = () => {
         server.stop(true);
-        void rt.close().finally(resolveStop);
+        void orchestrator
+          .stop()
+          .then(() => rt.close())
+          .finally(resolveStop);
       };
       process.once("SIGINT", stop);
       process.once("SIGTERM", stop);
