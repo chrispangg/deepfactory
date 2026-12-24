@@ -1,6 +1,6 @@
 ---
 title: Contributing
-description: Local development setup (Bun + Node.js 22), running the full verification gate, and pull request hygiene.
+description: Local development setup (Bun + Node.js 22), running the full verification gate, pull request hygiene, and licensing.
 ---
 
 ## Prerequisites
@@ -11,8 +11,10 @@ description: Local development setup (Bun + Node.js 22), running the full verifi
 
 ## Local Development Workflow
 
+SpecFoundry doesn't have a public repository yet. Replace `<repository-url>` with the address of the repository you were given access to.
+
 ```bash
-git clone https://github.com/specfoundry/specfoundry.git
+git clone <repository-url> specfoundry
 cd specfoundry
 bun install
 ```
@@ -115,3 +117,13 @@ cd apps/web && npx @fumadocs/cli@latest agent
 - Keep `apps/web/src/features/*` strictly isolated (no cross-feature imports, no barrel files).
 - Update the matching Fumadocs MDX pages under `apps/web/content/docs/` in the **same PR** whenever you change CLI commands/flags, REST endpoints, `runtime.yaml` keys, environment variables, Open Factory Spec support, or adapters.
 - Register every new MDX file in its folder's `meta.json` and confirm `bun run verify` is green.
+- Sign off every commit with `git commit -s`. `CONTRIBUTING.md` in the repository root explains what that certifies.
+- If you copy code or files from another project, check that its license allows it and add its notice to `THIRD_PARTY_NOTICES.md`.
+
+## License
+
+SpecFoundry is licensed under the Apache License 2.0 (`LICENSE`). `THIRD_PARTY_NOTICES.md` lists the work it includes from other projects, such as the Open Factory Spec schemas (MIT).
+
+The Control Plane image holds both files in `/app`.
+
+Give every new `package.json` the field `"license": "Apache-2.0"`.
