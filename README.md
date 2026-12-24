@@ -46,18 +46,18 @@ These use the `mock` harness. To run real agents in Docker without Compose, buil
 Common CLI workflows against any Open Factory Spec `v0.2.0` directory:
 
 ```bash
-bun run apps/cli/src/index.ts validate examples/sample-factory
-bun run apps/cli/src/index.ts inspect examples/sample-factory --worker implementer
-bun run apps/cli/src/index.ts agent run "Audit retry handling" examples/sample-factory --repo owner/repo --branch main --harness mock --sandbox local
-bun run apps/cli/src/index.ts agent list examples/sample-factory
-bun run apps/cli/src/index.ts agent followup <run-id> "Add regression tests" examples/sample-factory --harness mock --sandbox local
-bun run apps/cli/src/index.ts agent diff <run-id> examples/sample-factory
-bun run apps/cli/src/index.ts run "Add database schema migration" examples/sample-factory --harness mock --sandbox local
-bun run apps/cli/src/index.ts gate list examples/sample-factory
-bun run apps/cli/src/index.ts gate respond <gate-id> --answer approved --dir examples/sample-factory --harness mock --sandbox local
-bun run apps/cli/src/index.ts benchmark list examples/sample-factory
-bun run apps/cli/src/index.ts runners build examples/sample-factory --registry acme.azurecr.io --push --dry-run
-bun run apps/cli/src/index.ts doctor examples/sample-factory --runtime examples/runtime.local.yaml
+./apps/cli/src/index.ts validate examples/sample-factory
+./apps/cli/src/index.ts inspect examples/sample-factory --worker implementer
+./apps/cli/src/index.ts agent run "Audit retry handling" examples/sample-factory --repo owner/repo --branch main --harness mock --sandbox local
+./apps/cli/src/index.ts agent list examples/sample-factory
+./apps/cli/src/index.ts agent followup <run-id> "Add regression tests" examples/sample-factory --harness mock --sandbox local
+./apps/cli/src/index.ts agent diff <run-id> examples/sample-factory
+./apps/cli/src/index.ts run "Add database schema migration" examples/sample-factory --harness mock --sandbox local
+./apps/cli/src/index.ts gate list examples/sample-factory
+./apps/cli/src/index.ts gate respond <gate-id> --answer approved --dir examples/sample-factory --harness mock --sandbox local
+./apps/cli/src/index.ts benchmark list examples/sample-factory
+./apps/cli/src/index.ts runners build examples/sample-factory --registry acme.azurecr.io --push --dry-run
+./apps/cli/src/index.ts doctor examples/sample-factory --runtime examples/runtime.local.yaml
 ```
 
 ## Documentation (`/docs`)
