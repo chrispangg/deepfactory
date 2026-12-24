@@ -208,6 +208,11 @@ export const benchmarkTrials = sqliteTable(
   (t) => [index("idx_benchmark_trials_run").on(t.benchmarkRunId)],
 );
 
+export const settings = sqliteTable("settings", {
+  name: text("name").primaryKey(),
+  value: text("value").notNull(),
+});
+
 export const webhookDeliveries = sqliteTable(
   "webhook_deliveries",
   {

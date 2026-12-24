@@ -1,0 +1,50 @@
+schemaVersion: "0.2.0"
+name: storefront
+description: How agents work on the storefront.
+
+repositories:
+  - owner: your-org
+    name: storefront-demo
+
+codeForges:
+  - github
+
+workerDefaults:
+  harness:
+    type: claude-code
+    model: claude-sonnet-4-6
+    auth:
+      source: environment
+
+blueprint:
+  worker: foreman
+  start: { to: plan }
+  stages:
+    plan:
+      worker: builder
+      prompt: { file: stages/plan.md }
+      outputs: The files to change, how the change will be tested, and anything unclear.
+      gates:
+        plan_ok:
+          when: The change affects prices, payments or stored orders.
+          prompt: Is this plan safe to build?
+          outputs: "'approved' to build it, or 'revise' with what to change."
+      to:
+        - { stage: build, when: The plan is approved or needs no approval. }
+        - { stage: plan, when: The answer was 'revise'. }
+    build:
+      worker: builder
+      prompt: Make the planned change with a test that fails without it. Run `node --test`.
+      outputs: What changed, and the test results.
+      to: check
+    check:
+      worker: reviewer
+      prompt: { file: stages/check.md }
+      outputs: "'pass', or 'fail' with what to fix."
+      to:
+        - { stage: handoff, when: The check passed. }
+        - { stage: build, when: The check failed. }
+    handoff:
+      worker: foreman
+      prompt: Say what changed in three sentences or fewer.
+      to: end

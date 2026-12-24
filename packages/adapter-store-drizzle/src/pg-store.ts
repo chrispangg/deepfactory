@@ -1230,6 +1230,19 @@ export class PgStateStore implements StateStore {
     return res.rows.length > 0;
   }
 
+  async getSetting(name: string): Promise<string | null> {
+    const res = await this.pg.query(`SELECT value FROM settings WHERE name = $1`, [name]);
+    return res.rows[0] ? String(res.rows[0].value) : null;
+  }
+
+  async saveSettingOnce(name: string, value: string): Promise<string> {
+    await this.pg.query(
+      `INSERT INTO settings (name, value) VALUES ($1, $2) ON CONFLICT (name) DO NOTHING`,
+      [name, value],
+    );
+    return (await this.getSetting(name))!;
+  }
+
   async listWebhookDeliveries(limit = 50): Promise<WebhookDeliveryRecord[]> {
     const res = await this.pg.query(
       `SELECT webhook_name, delivery_id, received_at

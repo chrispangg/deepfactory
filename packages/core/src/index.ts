@@ -183,6 +183,7 @@ export {
   type HookPolicySummary,
   type HookStagingErrorCode,
 } from "./hooks-staging.ts";
+export { readAdminKey, setUpSignIn, type SignIn } from "./sign-in.ts";
 export {
   buildRepoFactoryLimits,
   confineRepoFactory,

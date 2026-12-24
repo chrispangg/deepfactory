@@ -131,6 +131,7 @@ describe("Slice 6: Runtime profiles & Azure ACA end-to-end portability", () => {
       // Compose leaves out a variable with no value in the file when .env doesn't set it.
       expect(services["control-plane"]!.environment).toMatchObject({
         SPECFOUNDRY_API_KEYS: null,
+        SPECFOUNDRY_AUTH_ENABLED: null,
         SPECFOUNDRY_SESSION_SECRET: null,
         GITHUB_TOKEN: null,
       });
