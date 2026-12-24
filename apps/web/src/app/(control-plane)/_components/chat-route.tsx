@@ -6,6 +6,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import { useControlPlane } from "@/app/provider";
 import { Button } from "@/components/ui/button";
+import { BlueprintGraph } from "@/features/blueprints/components/blueprint-graph";
 import { ChangesView } from "@/features/changes/components/changes-view";
 import { buildFileChanges, countChanges } from "@/features/changes/utils/run-changes";
 import { ChatView } from "@/features/chat/components/chat-view";
@@ -19,6 +20,7 @@ import { browserStorage } from "@/lib/browser-storage";
 import { HOME_ROUTE } from "@/lib/control-plane-routes";
 import { buildRequests } from "@/lib/requests";
 import { SAMPLE_MODE_WRITE_NOTICE } from "@/lib/sample-data";
+import { fitsBlueprint } from "@/lib/stages";
 
 const SIDEBAR_KEY = "specfoundry:chat-sidebar";
 
@@ -37,12 +39,17 @@ function ChatLoader({ id, headerStart }: { id: string; headerStart: ReactNode })
   const {
     isSampleMode,
     authState,
+    factoryData,
     loadSnapshot,
     refreshCloudRuns,
     handleCreateCloudRun,
     setBanner,
   } = useControlPlane();
-  const { chat, source, error: loadError, reload } = useChat(id, isSampleMode);
+  const { chat, source, error: loadError, reload } = useChat(
+    id,
+    isSampleMode,
+    factoryData?.blueprintGraph,
+  );
   const { diff, files, loading } = useChanges(chat?.changesRun, isSampleMode);
   const totals = useMemo(() => countChanges(buildFileChanges(diff, files)), [diff, files]);
 
@@ -96,6 +103,8 @@ function ChatLoader({ id, headerStart }: { id: string; headerStart: ReactNode })
     );
   }
 
+  const graph = factoryData?.blueprintGraph;
+  const ranStages = source.kind === "task" ? source.detail.stages : undefined;
   return (
     <ChatView
       chat={chat}
@@ -109,6 +118,11 @@ function ChatLoader({ id, headerStart }: { id: string; headerStart: ReactNode })
       renderChanges={(buttons) => (
         <ChangesView diff={diff} files={files} loading={loading} actions={buttons} />
       )}
+      renderGraph={
+        graph && ranStages && fitsBlueprint(graph, ranStages)
+          ? (props) => <BlueprintGraph graph={graph} {...props} />
+          : undefined
+      }
       headerStart={headerStart}
       error={error}
       isStale={loadError !== null}
@@ -130,13 +144,20 @@ function ChatLoader({ id, headerStart }: { id: string; headerStart: ReactNode })
 export function ChatPageClient() {
   const router = useRouter();
   const id = useSearchParams().get("id");
-  const { isSampleMode, authState, cloudRuns, tasks, gates } = useControlPlane();
+  const { isSampleMode, authState, factoryData, cloudRuns, runsLoadedAt, tasks, gates } = useControlPlane();
   const [isSidebarOpen, setIsSidebarOpen] = useState(
     () => browserStorage.get(SIDEBAR_KEY) !== "closed",
   );
   const requests = useMemo(
-    () => buildRequests({ runs: cloudRuns, tasks, openGates: gates }),
-    [cloudRuns, tasks, gates],
+    () =>
+      buildRequests({
+        runs: cloudRuns,
+        tasks,
+        openGates: gates,
+        graph: factoryData?.blueprintGraph,
+        loadedAt: runsLoadedAt,
+      }),
+    [cloudRuns, runsLoadedAt, tasks, gates, factoryData],
   );
 
   useEffect(() => {

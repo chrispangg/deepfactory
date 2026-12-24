@@ -14,7 +14,17 @@ Each request opens as one chat at `/chat?id=<id>`, where the ID is a run or a Bl
 - **Changes** — [Every file the run changed](#changes-by-file). The button shows the lines added and removed.
 - **Details** (the info button) — Run ID, status, tokens, cost, agent, branch, scores, sub-agents, messages between agents and raw events. For a Blueprint, choose a stage at the top. You can also [score a run](/docs/foundry-config/scorers-and-benchmarks) or interrupt a turn here.
 
-The sidebar lists the same runs as the [home page](/docs/cloud-runs/launching-runs#your-runs). On a phone, use the back arrow to return to the list. Changes and Details fill the screen.
+### Blueprint Stages
+
+A Blueprint's chat shows its top-level stages above the conversation, with the current stage and its groups below them. That line also says when a stage has run before and which stage sent the work back.
+
+- **All stages** — Every stage in its group, with how long it took and how often it ran. The current group starts open. Select a stage that has run to go to it in the conversation.
+- **Open graph** (in All stages) — The whole Blueprint as a graph. Yellow lines show work that was sent back. Select a stage that has run to go to it in the conversation. Phones have the list only.
+- **Sub-agents** — How many of the current stage's sub-agents have finished. Select it to see them in **Details**.
+
+A dash marks a stage the run went past without using. "Stopped responding" means the server running the stage hasn't been heard from for at least a minute, and may have stopped. Another server, or the same one once it's back, [continues the task](/docs/concepts/blueprints-and-gates#server-restarts).
+
+The sidebar lists the same runs as the [home page](/docs/cloud-runs/launching-runs#your-runs). On a phone, use the back arrow to return to the list. Changes, Details and All stages fill the screen.
 
 The page follows new output while you're at the bottom. If you scroll up it stays put, and an arrow takes you back to the latest message.
 

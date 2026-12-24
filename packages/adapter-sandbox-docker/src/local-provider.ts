@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, posix, resolve, sep } from "node:path";
 import type {
@@ -25,6 +25,10 @@ interface ActiveLocalSandbox {
   rootDir: string;
   env: Record<string, string>;
   proxy: EgressProxy | null;
+}
+
+function dirPrefix(runId: string): string {
+  return `specfoundry-local-${runId}-`;
 }
 
 /**
@@ -59,7 +63,7 @@ export class LocalSandboxProvider implements SandboxProvider {
   async allocate(req: SandboxAllocateRequest): Promise<SandboxHandle> {
     const parent = this.baseTempDir ?? tmpdir();
     mkdirSync(parent, { recursive: true });
-    const sandboxDir = mkdtempSync(join(parent, `specfoundry-local-${req.runId}-`));
+    const sandboxDir = mkdtempSync(join(parent, dirPrefix(req.runId)));
     // Side by side, so nothing staged for the agent is in the repository it works in.
     const workspaceDir = join(sandboxDir, "workspace");
     const rootDir = join(sandboxDir, "root");
@@ -220,5 +224,13 @@ export class LocalSandboxProvider implements SandboxProvider {
       await state.proxy.stop();
     }
     rmSync(state.sandboxDir, { recursive: true, force: true });
+  }
+
+  async releaseLeftover(runId: string): Promise<void> {
+    const parent = this.baseTempDir ?? tmpdir();
+    for (const name of readdirSync(parent)) {
+      if (!name.startsWith(dirPrefix(runId))) continue;
+      rmSync(join(parent, name), { recursive: true, force: true });
+    }
   }
 }

@@ -127,7 +127,7 @@ harnesses:
 
 ### `worker`
 
-Control background `RunWorkerPool` behavior:
+Control how a server picks up work:
 
 ```yaml title="runtime.yaml"
 worker:
@@ -136,6 +136,23 @@ worker:
   leaseTtlSec: 60
   pollIntervalMs: 500
 ```
+
+These settings also decide how [runs](/docs/concepts/cloud-agent-runs#server-restarts) and [Blueprint tasks](/docs/concepts/blueprints-and-gates#server-restarts) continue after a restart: servers in `all` and `worker` mode continue them, and after a crash they first wait `leaseTtlSec`.
+
+`concurrency` is [one limit for queued runs and Blueprint stages](/docs/concepts/cloud-agent-runs#one-limit-per-server). On a server with 2 CPUs, use `1` or `2`. A Blueprint's stages run on the server that started the task, so the limit counts in `api` mode too.
+
+Runs and tasks being worked on renew their lease, so a long stage is never taken over.
+
+### `blueprint`
+
+Limit how many stages a Blueprint task can run before it stops:
+
+```yaml title="runtime.yaml"
+blueprint:
+  maxSteps: 100 # default
+```
+
+See [Stage Limit](/docs/foundry-config/blueprints#stage-limit) for what counts.
 
 ### `llm`
 
@@ -201,6 +218,6 @@ Configure the HTTP server and Multi-Agent MCP bridge:
 server:
   host: 0.0.0.0
   port: ${SPECFOUNDRY_PORT:-4310}
-  internalUrl: http://host.docker.internal:4310
+  internalUrl: http://control-plane:4310
   mcpTokenSecret: ${SPECFOUNDRY_MCP_SECRET}
 ```

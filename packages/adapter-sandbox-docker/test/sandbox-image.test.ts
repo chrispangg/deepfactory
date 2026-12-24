@@ -142,6 +142,38 @@ describe("images with a specfoundry.user label", () => {
   });
 });
 
+test("removes the containers and networks a stopped server left for a run", async () => {
+  const commands: string[][] = [];
+  const provider = new DockerSandboxProvider({
+    controlPlaneContainer: "server",
+    executor: {
+      async run(cmd) {
+        commands.push(cmd);
+        const command = cmd.join(" ");
+        const stdout = command.includes("network=net-1")
+          ? "server\nother-server\n"
+          : command.includes(" ps ")
+            ? "left-1\nleft-2\n"
+            : command.includes("network ls")
+              ? "net-1\n"
+              : "";
+        return { exitCode: 0, stdout, stderr: "" };
+      },
+      async *stream() {},
+    },
+  });
+  await provider.releaseLeftover("run-1");
+  expect(commands).toEqual([
+    ["docker", "ps", "-aq", "--filter", "label=specfoundry.run=run-1"],
+    ["docker", "rm", "-f", "left-1", "left-2"],
+    ["docker", "network", "ls", "--format", "{{.Name}}", "--filter", "name=specfoundry-net-run-1-"],
+    ["docker", "ps", "-aq", "--filter", "network=net-1"],
+    ["docker", "network", "disconnect", "-f", "net-1", "server"],
+    ["docker", "network", "disconnect", "-f", "net-1", "other-server"],
+    ["docker", "network", "rm", "net-1"],
+  ]);
+});
+
 test("images without the label keep running as the image's own user", async () => {
   const docker = new FakeDocker();
   const { provider, handle } = await allocate(docker);

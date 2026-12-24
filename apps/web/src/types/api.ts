@@ -1,6 +1,7 @@
 export interface BlueprintGraphNode {
   id: string;
   label: string;
+  displayName?: string;
   kind: "start" | "end" | "leaf" | "scope";
   worker?: string;
   scopePath: string[];
@@ -102,6 +103,8 @@ export interface TaskRecord {
   prompt: string;
   status: "queued" | "running" | "waiting_on_gate" | "completed" | "failed" | "cancelled";
   scopeStack: ScopeFrame[];
+  /** Why the task failed, when none of its runs can say. */
+  errorMessage?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -124,6 +127,8 @@ export interface RunGitOutcome {
   filesChanged: number;
   insertions: number;
   deletions: number;
+  /** A Blueprint task started pushing this run's work. Alone, it doesn't say how that ended. */
+  pushStarted?: boolean;
   pushed?: boolean;
   prUrl?: string;
   prNumber?: number;
@@ -320,10 +325,27 @@ export interface ScoreRecord {
   createdAt: string;
 }
 
+/** One run of a Blueprint stage. */
+/** Where a task stands on one stage. `runId` to `leaseExpiresAt` describe the stage's latest run. */
+export interface StageRun {
+  name: string;
+  scopePath: string[];
+  runId: string;
+  status: RunStatus;
+  startedAt: string;
+  leaseExpiresAt?: string;
+  /** How often work reached the stage. Trying again after a failure isn't another visit. */
+  visits: number;
+  /** The later stage that returned the work, when that started the latest run. */
+  sentBackBy?: string;
+}
+
 export interface TaskListItem {
   task: TaskRecord;
   runsCount: number;
   activeStage?: string;
+  /** One entry per stage the task has run, in the order it first reached them. */
+  stages?: StageRun[];
   openGate?: GateRecord;
   scores: ScoreRecord[];
 }
@@ -331,6 +353,7 @@ export interface TaskListItem {
 export interface TaskDetailResponse {
   task: TaskRecord;
   runs: RunRecord[];
+  stages?: StageRun[];
   gates: GateRecord[];
   events: EventRecord[];
   scores: ScoreRecord[];

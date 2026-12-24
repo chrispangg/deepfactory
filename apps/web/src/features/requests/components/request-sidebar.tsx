@@ -3,7 +3,8 @@ import Link from "next/link";
 import { type ReactNode, useId, useMemo } from "react";
 import { Button } from "@/components/ui/button";
 import { chatRoute, HOME_ROUTE, SETTINGS_ROUTE } from "@/lib/control-plane-routes";
-import { groupRequests, type RequestItem } from "@/lib/requests";
+import { describeSubAgents, groupRequests, type RequestItem } from "@/lib/requests";
+import { describeStep } from "@/lib/stages";
 import { cn } from "@/lib/utils";
 import { useOpenedRequests } from "../hooks/use-opened-requests";
 import { REQUEST_ICONS } from "./request-row";
@@ -11,6 +12,17 @@ import { REQUEST_ICONS } from "./request-row";
 const RECENT_DONE = 15;
 const LINK_CLASS =
   "flex h-8 items-center gap-2.5 rounded-md px-2 text-[13px] text-zinc-300 outline-none hover:bg-zinc-900 hover:text-zinc-100 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-zinc-500";
+
+/** Where the work is, for what is still going on or waiting for someone. */
+function describeProgress(request: RequestItem): string {
+  const { state, currentStages, subAgents, pr } = request;
+  if (request.isOpeningPr) return "Opening the PR";
+  if (state === "stalled") return "Stopped responding";
+  if (state === "pr" && pr?.number) return `PR #${pr.number}`;
+  if (state === "working" && subAgents?.active.length) return describeSubAgents(subAgents);
+  const stage = currentStages[0];
+  return stage ? [stage.label, describeStep(stage)].filter(Boolean).join(", ") : "";
+}
 
 function Group({ title, count, children }: { title: string; count?: number; children: ReactNode }) {
   const id = useId();
@@ -43,7 +55,8 @@ export function RequestSidebar({
   const isOpened = useOpenedRequests(requests, isSampleMode, currentId);
   const groups = useMemo(() => groupRequests(requests, isOpened), [requests, isOpened]);
 
-  const renderItem = (request: RequestItem) => {
+  const renderItem = (request: RequestItem, showProgress = false) => {
+    const progress = showProgress ? describeProgress(request) : "";
     const { icon: Icon, className } = REQUEST_ICONS[request.state];
     const isCurrent =
       currentId !== null && (request.id === currentId || request.runIds.includes(currentId));
@@ -53,10 +66,17 @@ export function RequestSidebar({
           href={chatRoute(request.id)}
           title={request.title}
           aria-current={isCurrent ? "page" : undefined}
-          className={cn(LINK_CLASS, isCurrent && "bg-zinc-800/80 text-zinc-100 hover:bg-zinc-800")}
+          className={cn(
+            LINK_CLASS,
+            progress && "h-auto items-start py-1.5",
+            isCurrent && "bg-zinc-800/80 text-zinc-100 hover:bg-zinc-800",
+          )}
         >
-          <Icon className={cn("size-3.5 shrink-0", className)} aria-hidden />
-          <span className="min-w-0 truncate">{request.title}</span>
+          <Icon className={cn("size-3.5 shrink-0", progress && "mt-0.75", className)} aria-hidden />
+          <span className="min-w-0">
+            <span className="block truncate">{request.title}</span>
+            {progress && <span className="block truncate text-xs text-zinc-400">{progress}</span>}
+          </span>
         </Link>
       </li>
     );
@@ -97,16 +117,16 @@ export function RequestSidebar({
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-2 pb-4">
           {groups.needsYou.length > 0 && (
             <Group title="Needs you" count={groups.needsYou.length}>
-              {groups.needsYou.map(renderItem)}
+              {groups.needsYou.map((request) => renderItem(request, true))}
             </Group>
           )}
           {groups.working.length > 0 && (
             <Group title="Working" count={groups.working.length}>
-              {groups.working.map(renderItem)}
+              {groups.working.map((request) => renderItem(request, true))}
             </Group>
           )}
           {groups.done.length > 0 && (
-            <Group title="Done">{groups.done.slice(0, RECENT_DONE).map(renderItem)}</Group>
+            <Group title="Done">{groups.done.slice(0, RECENT_DONE).map((request) => renderItem(request))}</Group>
           )}
         </div>
       </nav>

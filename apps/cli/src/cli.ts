@@ -120,7 +120,7 @@ function formatNormalizedEvent(event: NormalizedEvent): string {
     case "run_completed":
       return `[done:${event.status}]${event.summary ? ` ${event.summary}` : ""}`;
     case "error":
-      return `[error:${event.code}] ${event.message}`;
+      return `[${event.fatal === false ? "warning" : "error"}:${event.code}] ${event.message}`;
     case "stage_transition":
       return `[stage] ${event.fromStage ?? "start"} -> ${event.toStage}${event.reason ? ` (${event.reason})` : ""}`;
     case "gate_opened":
@@ -1290,7 +1290,13 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
         networkPolicy: worker.networkPolicy,
       });
 
+      const printEvent = (event: NormalizedEvent) =>
+        io.stdout(flags.json ? `${JSON.stringify(event)}\n` : `${formatNormalizedEvent(event)}\n`);
+
       try {
+        for (const warning of handle.warnings ?? []) {
+          printEvent({ kind: "error", ...warning, fatal: false });
+        }
         const stagedFiles = harness.buildStagedFiles({
           systemPrompt: worker.prompt,
           skills: worker.skills,
@@ -1323,7 +1329,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
             for (const line of lines) {
               const event = harness.parseOutputLine(line);
               if (!event) continue;
-              io.stdout(flags.json ? `${JSON.stringify(event)}\n` : `${formatNormalizedEvent(event)}\n`);
+              printEvent(event);
             }
           } else if (chunk.stream === "stderr" && chunk.data.trim()) {
             io.stderr(chunk.data);
@@ -1334,9 +1340,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
 
         if (lineBuf.trim()) {
           const event = harness.parseOutputLine(lineBuf);
-          if (event) {
-            io.stdout(flags.json ? `${JSON.stringify(event)}\n` : `${formatNormalizedEvent(event)}\n`);
-          }
+          if (event) printEvent(event);
         }
 
         return exitCode;
@@ -1369,6 +1373,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
         secretProvider: rt.secretProvider,
         harnesses: rt.harnesses,
         forceHarnessType: rt.forceHarnessType,
+        maxSteps: rt.maxBlueprintSteps,
         evaluator: rt.evaluator,
         scorerEngine: rt.scorerEngine,
         notifiers: rt.notifiers,
@@ -1413,6 +1418,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
         );
       } else {
         io.stdout(`\nTask ${outcome.task.id} finished with status=${outcome.task.status}\n`);
+        if (outcome.task.errorMessage) io.stdout(`  ${outcome.task.errorMessage}\n`);
         for (const s of outcome.scores) {
           io.stdout(
             `  [score:${s.passed ? "PASS" : "FAIL"}] ${s.scorerName}: ${s.label} (${s.score}) — ${s.rationale}\n`,
@@ -1498,6 +1504,8 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
           secretProvider: rt.secretProvider,
           harnesses: rt.harnesses,
           forceHarnessType: rt.forceHarnessType,
+          maxSteps: rt.maxBlueprintSteps,
+          evaluator: rt.evaluator,
           notifiers: rt.notifiers,
           onEvent: (_taskId, event) => {
             if (!flags.json) {
@@ -1535,6 +1543,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
           );
         } else {
           io.stdout(`\nTask ${outcome.task.id} status=${outcome.task.status}\n`);
+          if (outcome.task.errorMessage) io.stdout(`  ${outcome.task.errorMessage}\n`);
           for (const s of outcome.scores) {
             io.stdout(
               `  [score:${s.passed ? "PASS" : "FAIL"}] ${s.scorerName}: ${s.label} (${s.score}) — ${s.rationale}\n`,
@@ -1762,6 +1771,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
         secretProvider: rt.secretProvider,
         harnesses: rt.harnesses,
         forceHarnessType: rt.forceHarnessType,
+        maxSteps: rt.maxBlueprintSteps,
         evaluator: rt.evaluator,
         scorerEngine: rt.scorerEngine,
         notifiers: rt.notifiers,
@@ -1846,6 +1856,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       harnesses: rt.harnesses,
       codeForges: rt.codeForges,
       forceHarnessType: rt.forceHarnessType,
+      concurrency: rt.workerConfig.concurrency,
       leaseTtlMs: rt.workerConfig.leaseTtlMs,
       budgets: rt.profile.budgets,
       onRunEvent: (runId, event, meta) => {
@@ -1874,9 +1885,11 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       codeForges: rt.codeForges,
       runEngine,
       forceHarnessType: rt.forceHarnessType,
+      maxSteps: rt.maxBlueprintSteps,
       evaluator: rt.evaluator,
       scorerEngine: rt.scorerEngine,
       notifiers: rt.notifiers,
+      leaseTtlMs: rt.workerConfig.leaseTtlMs,
       onEvent: (taskId, event, meta) => {
         eventBus.publish({ type: "event", taskId, runId: meta.runId, payload: { event, ...meta } });
       },
@@ -1885,7 +1898,6 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
     const workerPool = new RunWorkerPool({
       engine: runEngine,
       stateStore: rt.stateStore,
-      concurrency: rt.workerConfig.concurrency,
       leaseTtlMs: rt.workerConfig.leaseTtlMs,
       pollIntervalMs: rt.workerConfig.pollIntervalMs,
     });
@@ -1939,7 +1951,10 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
     await new Promise<void>((resolveStop) => {
       const stop = () => {
         server.stop(true);
-        void rt.close().finally(resolveStop);
+        void orchestrator
+          .stop()
+          .then(() => rt.close())
+          .finally(resolveStop);
       };
       process.once("SIGINT", stop);
       process.once("SIGTERM", stop);

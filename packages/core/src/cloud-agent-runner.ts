@@ -12,6 +12,7 @@ import type {
   RunMessageRecord,
   RunRecord,
   RunRepoSpec,
+  SandboxHandle,
   SandboxProvider,
   SecretProvider,
   StateStore,
@@ -32,11 +33,22 @@ import {
   SecretRedactor,
   type RunBudgetConfig,
 } from "./auth-guardrails.ts";
+import {
+  applyChildChanges,
+  assertHandoffFits,
+  describeChanges,
+  readHandoff,
+  startFromParent,
+  type ApplyResult,
+  type ChildChanges,
+} from "./child-handoff.ts";
 import { resolveEnvironmentAuth, resolveWorkerModel } from "./harness-launch.ts";
 import {
   buildHookStagedFiles,
   resolveDefaultHarnessRuntimeDir,
 } from "./hooks-staging.ts";
+import { addSecondAttemptNote, planCutOffRun, SERVER_STOPPED } from "./interrupted-run.ts";
+import { RunSlots, type RunSlot } from "./run-slots.ts";
 import {
   buildMultiAgentSystemPromptHint,
   createRunScopedToken,
@@ -48,6 +60,7 @@ import {
   execInSandbox,
   hydrateWorkspaceRepo,
   pushBranchAndOpenPr,
+  removeLegacyStagedFiles,
   restoreWorkspaceSnapshot,
   type HydrateRepoResult,
   type RepoCacheAdapter,
@@ -82,6 +95,8 @@ export interface CreateCloudRunRequest {
   scopePath?: string[];
   resumeSessionId?: string;
   restoreSnapshotKey?: string;
+  /** Snapshots that make up the parent's files, which a child run starts from. */
+  startSnapshotKeys?: string[];
   /** Optional factory snapshot override for Blueprint runs. */
   factory?: CompiledFactory;
   /** Optional per-run token / USD cost budget override. */
@@ -114,6 +129,11 @@ export interface CloudAgentRunEngineOptions {
   forceHarnessType?: string;
   /** Lease duration in ms for worker heartbeats (default 60_000). */
   leaseTtlMs?: number;
+  /**
+   * How many queued runs and Blueprint stages work at once on this server. Runs started directly
+   * with `executeRun` don't count. Without it, there is no limit.
+   */
+  concurrency?: number;
   /** Optional in-sandbox Multi-Agent MCP bridge configuration. */
   multiAgentMcp?: MultiAgentMcpConfig;
   /** Optional default per-run token / USD cost budget guardrails. */
@@ -145,6 +165,12 @@ function mergeUsage(prev: UsageMetrics | undefined, next: UsageMetrics | undefin
 function deriveTitle(prompt: string): string {
   const firstLine = prompt.trim().split(/\r?\n/)[0] ?? prompt.trim();
   return firstLine.length <= 72 ? firstLine : `${firstLine.slice(0, 69)}...`;
+}
+
+/** The run's title without the name of its Blueprint stage, which says nothing about the change. */
+function getPullRequestTitle({ id, title, stageName, inputs }: RunRecord): string {
+  if (!title) return deriveTitle(String(inputs?.prompt ?? id));
+  return stageName ? title.replace(`[${stageName}] `, "") : title;
 }
 
 function describeMissingFiles(paths: string[]): string {
@@ -181,6 +207,11 @@ function extractRunBudget(inputs: Record<string, unknown> | undefined): RunBudge
     ...(maxRunCostUsd !== undefined ? { maxRunCostUsd } : {}),
     ...(maxRunTokens !== undefined ? { maxRunTokens } : {}),
   };
+}
+
+function readStartSnapshotKeys(run: RunRecord): string[] {
+  const keys = run.inputs?.startSnapshotKeys;
+  return Array.isArray(keys) ? keys.map(String) : [];
 }
 
 /** Staged files hold the run's access token, and an agent may commit anything in its workspace. */
@@ -224,10 +255,41 @@ function resolveRunner(factory: CompiledFactory | undefined, runnerName?: string
   };
 }
 
+/** Where a child's files came from, for whoever started it. */
+export interface ChildStart {
+  /** Parent files the child doesn't have: they hold a secret, or were too large. */
+  leftOut: string[];
+  /** Set when the child couldn't get the parent's current files. */
+  warning?: string;
+}
+
+/** The sandbox of a run in progress. Work on its files takes turns, because it shares temporary files. */
+interface ActiveWorkspace {
+  handle: SandboxHandle;
+  repoMeta?: HydrateRepoResult;
+  redactor: SecretRedactor;
+  lastTask: Promise<unknown>;
+}
+
+function inTurn<T>(workspace: ActiveWorkspace, task: () => Promise<T>): Promise<T> {
+  const result = workspace.lastTask.then(task);
+  workspace.lastTask = result.catch(() => {});
+  return result;
+}
+
 interface ActiveExecutionControl {
   runAbort: AbortController;
   turnAbort: AbortController;
 }
+
+const RUN_POLL_MS = 200;
+
+function isLeaseLive(run: RunRecord): boolean {
+  return run.leaseExpiresAt !== undefined && Date.parse(run.leaseExpiresAt) > Date.now();
+}
+
+/** Another server took over the run, or this one gave it up to stop. What it did after that must not count. */
+class RunReleasedError extends Error {}
 
 export class CloudAgentRunEngine {
   private readonly factory?: CompiledFactory;
@@ -247,6 +309,16 @@ export class CloudAgentRunEngine {
   private readonly onMessageUpdated?: CloudAgentRunEngineOptions["onMessageUpdated"];
   private readonly activeControllers = new Map<string, ActiveExecutionControl>();
   private readonly activeRedactors = new Map<string, SecretRedactor>();
+  private readonly activeWorkspaces = new Map<string, ActiveWorkspace>();
+  /** Who holds the lease of each run in progress. */
+  private readonly leaseOwners = new Map<string, string>();
+  /** Pushes that must finish before the server stops. */
+  private readonly pushes = new Set<Promise<void>>();
+  private isStopping = false;
+  private hasReleasedRuns = false;
+  /** Stops a Blueprint stage from waiting for its turn. */
+  private readonly stagesInLine = new Map<string, AbortController>();
+  readonly slots: RunSlots;
   private wakeCallback?: () => void;
 
   constructor(options: CloudAgentRunEngineOptions) {
@@ -260,6 +332,7 @@ export class CloudAgentRunEngine {
     this.repoCache = options.repoCache;
     this.forceHarnessType = options.forceHarnessType;
     this.leaseTtlMs = options.leaseTtlMs ?? 60_000;
+    this.slots = new RunSlots(options.concurrency);
     this.budgets = options.budgets;
     this.multiAgentMcp = options.multiAgentMcp;
     this.onRunEvent = options.onRunEvent;
@@ -285,7 +358,12 @@ export class CloudAgentRunEngine {
 
   async enqueueRun(
     req: CreateCloudRunRequest,
-    opts?: { deferWake?: boolean; claimImmediately?: { leaseOwner: string } },
+    opts?: {
+      deferWake?: boolean;
+      claimImmediately?: { leaseOwner: string };
+      /** Saves the new run and its first message, for a caller that saves more along with them. */
+      save?: (run: RunRecord, message: RunMessageRecord) => Promise<void>;
+    },
   ): Promise<{
     run: RunRecord;
     message: RunMessageRecord;
@@ -364,21 +442,29 @@ export class CloudAgentRunEngine {
         prompt,
         ...(req.resumeSessionId ? { resumed: true } : {}),
         ...(req.budget ? { budget: req.budget } : {}),
+        ...(req.startSnapshotKeys ? { startSnapshotKeys: req.startSnapshotKeys } : {}),
       },
       createdAt: now,
       startedAt: now,
       updatedAt: now,
     };
 
-    await this.stateStore.createRun(run);
-    const message = await this.stateStore.appendRunMessage({
+    const firstMessage = {
       runId,
-      role: "user",
+      role: "user" as const,
       ...(req.author ? { author: req.author } : {}),
       content: prompt,
-      status: "queued",
+      status: "queued" as const,
       createdAt: now,
-    });
+    };
+    let message: RunMessageRecord;
+    if (opts?.save) {
+      message = { id: `msg-${randomUUID().slice(0, 8)}`, seq: 1, ...firstMessage };
+      await opts.save(run, message);
+    } else {
+      await this.stateStore.createRun(run);
+      message = await this.stateStore.appendRunMessage(firstMessage);
+    }
 
     const emitMeta = { taskId: run.taskId, stageName: run.stageName };
     await this.emit(
@@ -447,14 +533,7 @@ export class CloudAgentRunEngine {
       existing.status === "failed" ||
       existing.status === "cancelled"
     ) {
-      await this.stateStore.updateRun(runId, {
-        status: "queued",
-        cancelRequestedAt: undefined,
-        errorCode: undefined,
-        errorMessage: undefined,
-        finishedAt: undefined,
-        updatedAt: now,
-      });
+      await this.stateStore.requeueRun(runId);
       updatedRun = (await this.stateStore.getRun(runId)) ?? { ...existing, status: "queued" };
       await this.emit(runId, {
         kind: "run_status",
@@ -493,6 +572,7 @@ export class CloudAgentRunEngine {
       ctrl.runAbort.abort();
       ctrl.turnAbort.abort();
     }
+    this.stagesInLine.get(runId)?.abort();
 
     await this.emit(runId, {
       kind: "run_status",
@@ -517,15 +597,292 @@ export class CloudAgentRunEngine {
     return run;
   }
 
+  /**
+   * Waits for pull requests that are being opened, and starts no more of them. The next server can't
+   * tell whether one was opened.
+   */
+  async finishPushes(): Promise<void> {
+    this.isStopping = true;
+    await Promise.all(this.pushes);
+  }
+
+  /** Gives up the leases of the runs in progress, so that the next server can carry on at once. */
+  async releaseRuns(): Promise<void> {
+    this.hasReleasedRuns = true;
+    await Promise.allSettled(
+      [...this.leaseOwners].map(([runId, owner]) => this.stateStore.renewRunLease(runId, owner, 0)),
+    );
+  }
+
+  /**
+   * Takes one run that a stopped server left unfinished, and ends it or puts it back in line.
+   * Returns null if there is none, or a promise that settles once that is done.
+   */
+  async recoverNextRun(runId?: string): Promise<{ settled: Promise<void> } | null> {
+    if (this.isStopping) return null;
+    const owner = `recovery-${randomUUID().slice(0, 8)}`;
+    const run = await this.stateStore.claimCutOffRun(owner, this.leaseTtlMs, runId);
+    return run && { settled: this.settleCutOffRun(run, owner) };
+  }
+
+  private async settleCutOffRun(run: RunRecord, owner: string): Promise<void> {
+    const messages = await this.stateStore.listRunMessages(run.id);
+    const childRuns = await this.listChildRuns(run.id);
+    const plan = planCutOffRun({ run, messages, childRuns });
+    const snapshotKey = messages.filter((m) => m.snapshotKey).at(-1)?.snapshotKey;
+    if (snapshotKey && snapshotKey !== run.workspaceSnapshotKey) {
+      await this.saveTurnResult(run.id, snapshotKey);
+    }
+    await this.clearCutOffTurn(run.id, messages);
+    // That can take a while, and another server may have claimed the run since.
+    if (!(await this.stateStore.renewRunLease(run.id, owner, this.leaseTtlMs / 2))) return;
+    if (plan.action === "end") {
+      const { cancelRequestedAt } = (await this.stateStore.getRun(run.id))!;
+      await (cancelRequestedAt
+        ? this.finishInterruptedRun(run.id, "cancelled")
+        : this.finishInterruptedRun(run.id, plan.status, plan.error));
+      return;
+    }
+
+    if (plan.restarts?.status === "running") {
+      await this.stateStore.updateRunMessage(plan.restarts.id, { status: "queued" });
+      this.onMessageUpdated?.({ ...plan.restarts, status: "queued" });
+    }
+    if (!(await this.stateStore.restartRun(run.id, owner, plan.restarts?.id))) {
+      const fresh = await this.stateStore.getRun(run.id);
+      if (fresh?.leaseOwner === owner) await this.finishInterruptedRun(run.id, "cancelled");
+      return;
+    }
+    const emitMeta = { taskId: run.taskId, stageName: run.stageName };
+    if (plan.restarts) {
+      const notice = { code: SERVER_STOPPED, message: plan.reason, fatal: false };
+      await this.emit(run.id, { kind: "error", ...notice }, emitMeta);
+    }
+    await this.emit(run.id, { kind: "run_status", status: "queued", reason: plan.reason }, emitMeta);
+    this.onRunUpdated?.((await this.stateStore.getRun(run.id))!);
+    this.wakeCallback?.();
+  }
+
+  /** The engine saves a turn on its message first, so the server can stop before the run has it. */
+  async saveTurnResult(runId: string, workspaceSnapshotKey: string): Promise<void> {
+    let summary = "";
+    let harnessSessionId: string | undefined;
+    for (const { event } of await this.stateStore.listEvents({ runId })) {
+      if (event.kind === "session_init") harnessSessionId = event.sessionId;
+      if (event.kind === "assistant_text") summary = event.text;
+      if (event.kind === "run_completed" && event.summary) summary = event.summary;
+    }
+    await this.stateStore.updateRun(runId, {
+      workspaceSnapshotKey,
+      outputs: { summary },
+      ...(harnessSessionId ? { harnessSessionId } : {}),
+    });
+    const diff = await this.getRunDiff(runId);
+    if (!diff?.branchName) return;
+    const { gitOutcome } = (await this.stateStore.getRun(runId))!;
+    const { stats, branchName, baseSha, headSha } = diff;
+    await this.stateStore.updateRun(runId, {
+      gitOutcome: { ...gitOutcome, ...stats, branchName, baseSha, headSha },
+    });
+  }
+
+  /**
+   * Removes the sandbox of a cut-off turn, where its agent may still be working, and stops the child
+   * runs it started, and theirs. If the turn starts again, it starts its own, and nobody would
+   * collect the work of these.
+   */
+  private async clearCutOffTurn(runId: string, messages: RunMessageRecord[]): Promise<void> {
+    await this.releaseLeftoverSandbox(runId);
+    const turnStart = messages.find((m) => m.status === "running")?.startedAt;
+    if (turnStart) await this.stopChildRuns(runId, turnStart);
+  }
+
+  private async stopChildRuns(parentRunId: string, since = ""): Promise<void> {
+    for (const child of await this.stateStore.listRuns({ parentRunId, limit: 1000 })) {
+      if (child.createdAt! < since) continue;
+      if (child.status === "queued" || child.status === "running") await this.cancelRun(child.id);
+      await this.stopChildRuns(child.id);
+    }
+  }
+
+  /** Ends a stage's run that a stopped server left unfinished, which also ends the run's token. */
+  async endInterruptedRun(
+    runId: string,
+    status: "succeeded" | "failed" | "cancelled",
+    error?: { code: string; message: string },
+  ): Promise<RunRecord> {
+    await this.clearCutOffTurn(runId, await this.stateStore.listRunMessages(runId));
+    return this.finishInterruptedRun(runId, status, error);
+  }
+
+  private async finishInterruptedRun(
+    runId: string,
+    status: "succeeded" | "failed" | "cancelled",
+    error?: { code: string; message: string },
+  ): Promise<RunRecord> {
+    const finishedAt = new Date().toISOString();
+    for (const message of await this.stateStore.listRunMessages(runId)) {
+      if (message.status !== "queued" && message.status !== "running") continue;
+      const settled = { status: status === "cancelled" ? status : ("failed" as const), finishedAt };
+      await this.stateStore.updateRunMessage(message.id, settled);
+      this.onMessageUpdated?.({ ...message, ...settled });
+    }
+    await this.stateStore.updateRun(runId, {
+      status,
+      ...(error ? { errorCode: error.code, errorMessage: error.message } : {}),
+      finishedAt,
+    });
+    const run = (await this.stateStore.getRun(runId))!;
+    const emitMeta = { taskId: run.taskId, stageName: run.stageName };
+    if (error) await this.emit(runId, { kind: "error", ...error, fatal: true }, emitMeta);
+    await this.emit(
+      runId,
+      { kind: "run_status", status, ...(error ? { reason: error.message } : {}) },
+      emitMeta,
+    );
+    await this.reportToParent(run);
+    this.onRunUpdated?.(run);
+    return run;
+  }
+
+  /** Tells the parent of a child run how it ended. */
+  private async reportToParent(run: RunRecord): Promise<void> {
+    if (!run.parentRunId) return;
+    const summary = typeof run.outputs?.summary === "string" ? run.outputs.summary : "";
+    await this.stateStore.postMailboxMessage({
+      fromRunId: run.id,
+      toRunId: run.parentRunId,
+      kind: "result",
+      body:
+        run.status === "succeeded"
+          ? summary || `Child run ${run.id} completed successfully.`
+          : `Child run ${run.id} ended with status=${run.status}${run.errorMessage ? `: ${run.errorMessage}` : ""}`,
+      createdAt: run.finishedAt!,
+    });
+  }
+
+  /** Removes the sandboxes a stopped server left for a run. Nobody may be working on the run. */
+  async releaseLeftoverSandbox(runId: string): Promise<void> {
+    await this.sandboxProvider.releaseLeftover?.(runId).catch(() => {});
+  }
+
+  /**
+   * Pushes the work a finished Blueprint run saved, and opens its pull request. The run's sandbox is
+   * gone by then, so this puts the files back in a new one. The run gets `gitOutcome.pushStarted`
+   * just before the push and `gitOutcome.pushed` after it. With only the first, there may be a pull
+   * request that nobody saved.
+   */
+  async openPullRequest(
+    runId: string,
+    options: {
+      factory?: CompiledFactory;
+      repo: RunRepoSpec;
+      taskId: string;
+      /** Throw from this to leave everything as it is. */
+      onBeforePush: () => Promise<void>;
+    },
+  ): Promise<void> {
+    const run = (await this.stateStore.getRun(runId))!;
+    const snapshotKey = run.workspaceSnapshotKey;
+    if (!snapshotKey) return;
+    // Nothing else tells the app that the task is past its last stage.
+    this.onRunUpdated?.(run);
+    const factory = options.factory ?? this.factory;
+    const { networkPolicy } = factory?.workers[run.workerName] ?? {};
+    const repoSpec = { ...options.repo, autoCreatePr: true };
+    const codeForge = this.codeForges[repoSpec.codeForge ?? "github"];
+    const secretScope = {
+      factoryName: factory?.name ?? "specfoundry",
+      workerName: run.workerName,
+      purpose: "worker" as const,
+    };
+    const sandbox = this.sandboxProvider;
+
+    // A server that stopped halfway through this may have left its sandbox behind.
+    await this.releaseLeftoverSandbox(runId);
+    const target = await sandbox.resolveRunner(resolveRunner(factory, run.runnerName));
+    const handle = await sandbox.allocate({
+      taskId: options.taskId,
+      runId,
+      target,
+      env: {},
+      networkPolicy,
+    });
+    try {
+      const repoMeta = await hydrateWorkspaceRepo({
+        sandbox,
+        handle,
+        runId,
+        repoSpec,
+        codeForge,
+        repoCache: this.repoCache,
+        secretScope,
+      });
+      const { missingFiles } = await restoreWorkspaceSnapshot({
+        artifacts: this.artifactStore,
+        sandbox,
+        handle,
+        snapshotKey,
+        filesOnly: true,
+      });
+      await removeLegacyStagedFiles(sandbox, handle);
+
+      const head = await execInSandbox(sandbox, handle, ["git", "rev-parse", "HEAD"], {
+        cwd: handle.workspaceDir,
+      });
+      const summary = typeof run.outputs?.summary === "string" ? run.outputs.summary : "";
+      const savedOutcome = { filesChanged: 0, insertions: 0, deletions: 0, ...run.gitOutcome };
+      const gitOutcome = await pushBranchAndOpenPr({
+        sandbox,
+        handle,
+        runId,
+        title: getPullRequestTitle(run),
+        body: [
+          `Automated changes from SpecFoundry task \`${options.taskId}\`.`,
+          ...(summary ? [`### Summary\n\n${summary}`] : []),
+          ...(missingFiles.length > 0 ? [`### Missing files\n\n${describeMissingFiles(missingFiles)}`] : []),
+        ].join("\n\n"),
+        summary,
+        repoSpec,
+        repoMeta,
+        gitOutcome: { ...savedOutcome, headSha: head.stdout.trim() },
+        codeForge,
+        secretScope,
+        onBeforePush: async () => {
+          await options.onBeforePush();
+          await this.stateStore.updateRun(runId, {
+            repoSpec,
+            gitOutcome: { ...savedOutcome, pushStarted: true },
+          });
+        },
+      });
+      if (!gitOutcome.pushed) return;
+      await this.stateStore.updateRun(runId, { gitOutcome });
+      this.onRunUpdated?.((await this.stateStore.getRun(runId))!);
+    } finally {
+      await sandbox.release(handle).catch(() => {});
+    }
+  }
+
   async listChildRuns(parentRunId: string): Promise<RunRecord[]> {
     return this.stateStore.listRuns({ parentRunId, limit: 100 });
   }
 
+  /**
+   * Starts a run for another run. The child gets a copy of the parent's files as they are now, and
+   * leaves its changes for the parent to apply: it has a branch of its own and opens no pull
+   * request. Pass `repo` for an independent run from a clean clone instead.
+   */
   async spawnChildRun(
     parentRunId: string,
-    req: Omit<CreateCloudRunRequest, "parentRunId">,
-    opts?: { deferWake?: boolean },
-  ): Promise<{ run: RunRecord; message: RunMessageRecord; mailbox: RunMailboxMessage }> {
+    req: Omit<CreateCloudRunRequest, "parentRunId" | "startSnapshotKeys">,
+    opts?: { deferWake?: boolean; claimImmediately?: { leaseOwner: string } },
+  ): Promise<{
+    run: RunRecord;
+    message: RunMessageRecord;
+    mailbox: RunMailboxMessage;
+    start?: ChildStart;
+  }> {
     const parent = await this.stateStore.getRun(parentRunId);
     if (!parent) {
       throw new Error(`Parent run '${parentRunId}' not found.`);
@@ -544,12 +901,24 @@ export class CloudAgentRunEngine {
       }
     }
 
+    const { snapshotKeys, ...start }: ChildStart & { snapshotKeys?: string[] } =
+      !req.repo && parent.repoSpec ? await this.saveFilesForChild(parent) : { leftOut: [] };
+
     const created = await this.enqueueRun(
       {
         ...req,
         parentRunId,
         triggerSource: `parent:${parentRunId}`,
-        repo: req.repo ?? parent.repoSpec,
+        ...(req.repo || parent.repoSpec
+          ? {
+              repo: req.repo ?? {
+                ...parent.repoSpec,
+                workingBranch: undefined,
+                autoCreatePr: false,
+              },
+            }
+          : {}),
+        ...(snapshotKeys ? { startSnapshotKeys: snapshotKeys } : {}),
         author: req.author ?? `parent:${parentRunId}`,
       },
       opts,
@@ -563,7 +932,119 @@ export class CloudAgentRunEngine {
       createdAt: new Date().toISOString(),
     });
 
-    return { ...created, mailbox };
+    return {
+      ...created,
+      mailbox,
+      ...(start.leftOut.length > 0 || start.warning ? { start } : {}),
+    };
+  }
+
+  /** Finds or makes the snapshot a new child starts from. */
+  private async saveFilesForChild(
+    parent: RunRecord,
+  ): Promise<ChildStart & { snapshotKeys?: string[] }> {
+    const workspace = this.activeWorkspaces.get(parent.id);
+    let snapshotKey = parent.workspaceSnapshotKey;
+    let earlierKeys = readStartSnapshotKeys(parent);
+    let warning: string | undefined;
+    if (workspace) {
+      const { handle, repoMeta, redactor } = workspace;
+      const saved = await inTurn(workspace, () =>
+        captureWorkspaceSnapshot({
+          artifacts: this.artifactStore,
+          sandbox: this.sandboxProvider,
+          handle,
+          runId: parent.id,
+          messageId: `for-child-${randomUUID().slice(0, 8)}`,
+          harnessType: parent.harnessType,
+          sessionStatePaths: [],
+          redactor,
+          // The child clones from the remote, which doesn't have the commit this run's own parent left it.
+          repoMeta: repoMeta && { ...repoMeta, baseSha: repoMeta.remoteBaseSha ?? repoMeta.baseSha },
+        }),
+      );
+      snapshotKey = saved.snapshotKey;
+      earlierKeys = [];
+    } else if (parent.status === "running" || parent.status === "cancelling") {
+      warning = snapshotKey
+        ? "The parent is running on another server, so the child starts from the files its last message left. It doesn't have changes made since."
+        : "The parent is running on another server, so the child starts from a clean clone, without the parent's changes.";
+    }
+    if (!snapshotKey) return { leftOut: [], ...(warning ? { warning } : {}) };
+
+    const handoff = await readHandoff(this.artifactStore, snapshotKey);
+    if (!handoff?.baseSha) {
+      return {
+        leftOut: [],
+        warning: "The parent's files couldn't be copied, so the child starts from a clean clone.",
+      };
+    }
+    assertHandoffFits(handoff);
+    return { snapshotKeys: [...earlierKeys, snapshotKey], leftOut: handoff.leftOut, ...(warning ? { warning } : {}) };
+  }
+
+  private async getFinishedChild(parentRunId: string, childRunId: string): Promise<RunRecord> {
+    const child = await this.stateStore.getRun(childRunId);
+    if (!child || child.parentRunId !== parentRunId) {
+      throw new Error(`Run '${childRunId}' isn't a child of run '${parentRunId}'.`);
+    }
+    if (child.status !== "succeeded" && child.status !== "failed" && child.status !== "cancelled") {
+      throw new Error(`Child run '${childRunId}' hasn't finished (status: ${child.status}).`);
+    }
+    return child;
+  }
+
+  /** What a finished child changed, compared with the files it started from. */
+  async getChildChanges(
+    parentRunId: string,
+    childRunId: string,
+    opts?: { path?: string; offset?: number },
+  ): Promise<ChildChanges & { status: RunRecord["status"] }> {
+    const child = await this.getFinishedChild(parentRunId, childRunId);
+    const handoff = child.workspaceSnapshotKey
+      ? await readHandoff(this.artifactStore, child.workspaceSnapshotKey)
+      : null;
+    return { status: child.status, ...describeChanges(handoff ?? { files: [], leftOut: [] }, opts) };
+  }
+
+  /** Merges a finished child's changes into the workspace of its running parent. */
+  async applyChildChanges(
+    parentRunId: string,
+    childRunId: string,
+    opts: { allowConflicts?: boolean; allowUnfinished?: boolean } = {},
+  ): Promise<ApplyResult & { leftOut: string[] }> {
+    const child = await this.getFinishedChild(parentRunId, childRunId);
+    if (child.status !== "succeeded" && !opts.allowUnfinished) {
+      throw new Error(
+        `Child run '${childRunId}' ended as ${child.status}, so its changes may be incomplete. Review them first, then set allowUnfinished to apply them anyway.`,
+      );
+    }
+    const workspace = this.activeWorkspaces.get(parentRunId);
+    if (!workspace) {
+      throw new Error(`Run '${parentRunId}' has no workspace on this server to apply changes to.`);
+    }
+    const changes = child.workspaceSnapshotKey
+      ? await readHandoff(this.artifactStore, child.workspaceSnapshotKey)
+      : null;
+    const result = await inTurn(workspace, () =>
+      applyChildChanges({
+        artifacts: this.artifactStore,
+        sandbox: this.sandboxProvider,
+        handle: workspace.handle,
+        changes: changes ?? { files: [], leftOut: [] },
+        startSnapshotKeys: readStartSnapshotKeys(child),
+        allowConflicts: opts.allowConflicts,
+      }),
+    );
+    return { ...result, leftOut: changes?.leftOut ?? [] };
+  }
+
+  /** Marks a run as doing nothing but wait for its children, so that they can use its place. */
+  async whileWaiting<T>(runId: string, wait: () => Promise<T>): Promise<T> {
+    return this.slots.whileWaiting(runId, () => {
+      this.wakeCallback?.();
+      return wait();
+    });
   }
 
   async postMailboxMessage(params: {
@@ -635,17 +1116,66 @@ export class CloudAgentRunEngine {
   }
 
   /**
+   * Makes sure only this caller works on the run. If another worker got to it first, this waits
+   * until that one is done and returns false.
+   */
+  private async holdRun(runId: string, leaseOwner: string): Promise<boolean> {
+    while (true) {
+      const run = await this.stateStore.getRun(runId);
+      if (!run) throw new Error(`Run '${runId}' not found.`);
+      if (run.status === "queued") {
+        if (await this.stateStore.claimRun(runId, leaseOwner, this.leaseTtlMs)) return true;
+      } else if (run.status !== "running" && run.status !== "cancelling") {
+        return false;
+      } else if (run.leaseOwner === leaseOwner) {
+        return true;
+      } else if (!isLeaseLive(run)) {
+        await (await this.recoverNextRun(runId))?.settled;
+      }
+      await Bun.sleep(RUN_POLL_MS);
+    }
+  }
+
+  /**
+   * Runs a queued Blueprint stage once this server has a place for it. `beforeStart` runs when its
+   * turn comes, and can throw to leave the stage queued.
+   */
+  async executeStage(
+    runId: string,
+    leaseOwner: string,
+    opts: { factoryOverride: CompiledFactory; beforeStart: () => Promise<void> },
+  ): Promise<RunRecord> {
+    const inLine = new AbortController();
+    this.stagesInLine.set(runId, inLine);
+    const slot = await this.slots.take(inLine.signal).finally(() => this.stagesInLine.delete(runId));
+    if (!slot) return (await this.stateStore.getRun(runId))!;
+    slot.runId = runId;
+    try {
+      await opts.beforeStart();
+      // Someone may have stopped it through another server.
+      if (!(await this.stateStore.claimRun(runId, leaseOwner, this.leaseTtlMs))) {
+        return (await this.stateStore.getRun(runId))!;
+      }
+      // Until now this was when the stage got in line, and the wait isn't part of its working time.
+      await this.stateStore.updateRun(runId, { startedAt: new Date().toISOString() });
+      return await this.executeRun(runId, leaseOwner, { factoryOverride: opts.factoryOverride });
+    } finally {
+      slot.release();
+    }
+  }
+
+  /**
    * Executes all currently queued messages for a run (standalone or Blueprint stage) inside a sandbox,
    * supporting repo hydration, snapshot restore/capture, live follow-up chaining,
    * in-sandbox Multi-Agent MCP bridge injection, lease heartbeats, cancellation, and opt-in GitHub PR delivery.
    */
   async executeRun(
     runId: string,
-    leaseOwner = "local-worker",
+    leaseOwner = `local-worker:${randomUUID().slice(0, 8)}`,
     opts?: { factoryOverride?: CompiledFactory },
   ): Promise<RunRecord> {
-    const initialRun = await this.stateStore.getRun(runId);
-    if (!initialRun) throw new Error(`Run '${runId}' not found.`);
+    if (!(await this.holdRun(runId, leaseOwner))) return (await this.stateStore.getRun(runId))!;
+    const initialRun = (await this.stateStore.getRun(runId))!;
 
     const emitMeta = { taskId: initialRun.taskId, stageName: initialRun.stageName };
     const effectiveFactory = opts?.factoryOverride ?? this.factory;
@@ -671,12 +1201,30 @@ export class CloudAgentRunEngine {
     };
     this.activeControllers.set(runId, control);
 
+    // Another server takes over this run or its task if this one doesn't respond, for example
+    // because it froze. What this server does after that must not count.
+    let takenOver = false;
+    this.leaseOwners.set(runId, leaseOwner);
+    const checkLease = async () => {
+      if (
+        !takenOver &&
+        !this.hasReleasedRuns &&
+        (await this.stateStore.renewRunLease(runId, leaseOwner, this.leaseTtlMs))
+      ) {
+        return;
+      }
+      takenOver = true;
+      runAbort.abort();
+      control.turnAbort.abort();
+      throw new RunReleasedError();
+    };
+
     // Background lease heartbeat + cross-replica cancel polling
     const heartbeatMs = Math.max(1_000, Math.floor(this.leaseTtlMs / 3));
     const heartbeat = setInterval(() => {
       void (async () => {
         try {
-          await this.stateStore.renewRunLease(runId, leaseOwner, this.leaseTtlMs);
+          await checkLease();
           const fresh = await this.stateStore.getRun(runId);
           if (fresh?.cancelRequestedAt && !runAbort.signal.aborted) {
             runAbort.abort();
@@ -697,7 +1245,9 @@ export class CloudAgentRunEngine {
     let handle: Awaited<ReturnType<SandboxProvider["allocate"]>> | null = null;
     let sessionId = initialRun.harnessSessionId;
     let latestSnapshotKey = initialRun.workspaceSnapshotKey;
-    let latestGitOutcome: RunGitOutcome | undefined = initialRun.gitOutcome;
+    let latestGitOutcome: RunGitOutcome | undefined = initialRun.repoSpec?.autoCreatePr
+      ? { filesChanged: 0, insertions: 0, deletions: 0, ...initialRun.gitOutcome, pushStarted: false }
+      : initialRun.gitOutcome;
     let cumulativeUsage: UsageMetrics | undefined = initialRun.usage;
     let lastSummary =
       typeof initialRun.outputs?.summary === "string" ? initialRun.outputs.summary : "";
@@ -707,6 +1257,7 @@ export class CloudAgentRunEngine {
     let budgetExceededReason: string | undefined;
     let redactor = new SecretRedactor();
     let repoMeta: HydrateRepoResult | undefined;
+    let workspace: ActiveWorkspace | undefined;
     let activeTurn: { message: RunMessageRecord; saved: boolean } | undefined;
 
     // Never fails the turn. If the session is lost, the next reply that needs it says so.
@@ -728,18 +1279,20 @@ export class CloudAgentRunEngine {
         const { rootDir } = sandbox;
         await runSessionCommand(sandbox, harness.buildSessionExport({ sessionId, rootDir }));
       }
-      const captured = await captureWorkspaceSnapshot({
-        artifacts: this.artifactStore,
-        sandbox: this.sandboxProvider,
-        handle: sandbox,
-        runId,
-        messageId: turn.message.id,
-        harnessType: harness.type,
-        harnessSessionId: sessionId,
-        sessionStatePaths: harness.sessionStatePaths,
-        redactor,
-        repoMeta,
-      });
+      const capture = () =>
+        captureWorkspaceSnapshot({
+          artifacts: this.artifactStore,
+          sandbox: this.sandboxProvider,
+          handle: sandbox,
+          runId,
+          messageId: turn.message.id,
+          harnessType: harness.type,
+          harnessSessionId: sessionId,
+          sessionStatePaths: harness.sessionStatePaths,
+          redactor,
+          repoMeta,
+        });
+      const captured = await (workspace ? inTurn(workspace, capture) : capture());
       turn.saved = true;
       latestSnapshotKey = captured.snapshotKey;
       if (captured.gitOutcome) {
@@ -755,6 +1308,7 @@ export class CloudAgentRunEngine {
         status: "running",
         startedAt: initialRun.startedAt || startIso,
         updatedAt: startIso,
+        ...(latestGitOutcome ? { gitOutcome: latestGitOutcome } : {}),
       });
       await this.emit(runId, { kind: "run_status", status: "running" }, emitMeta);
       this.onRunUpdated?.((await this.stateStore.getRun(runId))!);
@@ -831,6 +1385,9 @@ export class CloudAgentRunEngine {
 
       // Phase A: Hydrate repository if configured
       if (initialRun.repoSpec) {
+        // A request the agent left open mustn't change files while they're committed.
+        this.activeWorkspaces.delete(runId);
+        await workspace?.lastTask;
         const forgeName = initialRun.repoSpec.codeForge ?? "github";
         const codeForge = this.codeForges[forgeName];
         repoMeta = await hydrateWorkspaceRepo({
@@ -843,6 +1400,17 @@ export class CloudAgentRunEngine {
           secretScope,
           signal: runAbort.signal,
         });
+        const snapshotKeys = readStartSnapshotKeys(initialRun);
+        if (snapshotKeys.length > 0) {
+          repoMeta = await startFromParent({
+            artifacts: this.artifactStore,
+            sandbox: this.sandboxProvider,
+            handle,
+            snapshotKeys,
+            repoMeta,
+            signal: runAbort.signal,
+          });
+        }
       }
 
       // Restore prior snapshot for cloud-to-cloud follow-up or Blueprint stage continuation
@@ -883,7 +1451,9 @@ export class CloudAgentRunEngine {
           url: mcpUrl,
           headers: { Authorization: `Bearer ${mcpRunToken}` },
         };
-        stagedSystemPrompt = `${stagedSystemPrompt.trim()}${buildMultiAgentSystemPromptHint(runId)}`;
+        stagedSystemPrompt = `${stagedSystemPrompt.trim()}${buildMultiAgentSystemPromptHint(runId, {
+          isChild: readStartSnapshotKeys(initialRun).length > 0,
+        })}`;
       }
 
       const workerHooks = worker?.hooks ?? [];
@@ -907,14 +1477,7 @@ export class CloudAgentRunEngine {
       };
       assertStagedOutsideWorkspace(Object.keys(stagedFiles), handle.workspaceDir, harness.type);
       if (latestSnapshotKey) {
-        // Earlier versions staged files in the workspace, so their snapshots bring them back.
-        // `git clean` only removes untracked files, so it leaves anything the repository has there.
-        await execInSandbox(
-          this.sandboxProvider,
-          handle,
-          ["git", "clean", "-fdxq", "--", ".sandbox-root", ".specfoundry-mock"],
-          { cwd: handle.workspaceDir, signal: runAbort.signal },
-        );
+        await removeLegacyStagedFiles(this.sandboxProvider, handle, runAbort.signal);
       }
       await this.sandboxProvider.putFiles(handle, stagedFiles);
 
@@ -922,6 +1485,9 @@ export class CloudAgentRunEngine {
         const { rootDir } = handle;
         await runSessionCommand(handle, harness.buildSessionImport({ sessionId, rootDir }));
       }
+
+      workspace = { handle, repoMeta, redactor, lastTask: Promise.resolve() };
+      this.activeWorkspaces.set(runId, workspace);
 
       const reportLostSession = () =>
         this.emit(
@@ -949,6 +1515,7 @@ export class CloudAgentRunEngine {
           break;
         }
 
+        await checkLease();
         const freshRun = await this.stateStore.getRun(runId);
         if (freshRun?.cancelRequestedAt) {
           finalStatus = "cancelled";
@@ -956,13 +1523,22 @@ export class CloudAgentRunEngine {
         }
 
         const messages = await this.stateStore.listRunMessages(runId);
+        if (messages.length === 0) {
+          // The server stopped after it saved the run, and before its first message.
+          const content = String(initialRun.inputs?.prompt ?? "");
+          const createdAt = new Date().toISOString();
+          messages.push(
+            await this.stateStore.appendRunMessage({ runId, role: "user", content, status: "queued", createdAt }),
+          );
+        }
         const nextMsg = messages.find((m) => m.status === "queued");
         if (!nextMsg) break;
 
         control.turnAbort = new AbortController();
         const combinedAbort = AbortSignal.any([runAbort.signal, control.turnAbort.signal]);
 
-        const msgStartIso = new Date().toISOString();
+        // A second attempt keeps the first start, because the chat puts a message there.
+        const msgStartIso = nextMsg.startedAt ?? new Date().toISOString();
         await this.stateStore.updateRunMessage(nextMsg.id, {
           status: "running",
           startedAt: msgStartIso,
@@ -973,6 +1549,19 @@ export class CloudAgentRunEngine {
         };
         activeTurn = turn;
         this.onMessageUpdated?.(turn.message);
+
+        if (isFirstTurn && handle.warnings?.length) {
+          // Every reply starts a new sandbox, so without this check a long chat would repeat them.
+          const shown = new Set(
+            (await this.stateStore.listEvents({ runId })).map(({ event }) =>
+              event.kind === "error" ? event.message : undefined,
+            ),
+          );
+          for (const { code, message } of handle.warnings) {
+            if (shown.has(message)) continue;
+            await this.emit(runId, { kind: "error", code, message, fatal: false }, emitMeta);
+          }
+        }
 
         if (
           isFirstTurn &&
@@ -987,7 +1576,10 @@ export class CloudAgentRunEngine {
         isFirstTurn = false;
 
         const cmdSpec = harness.buildCommand({
-          prompt: nextMsg.content,
+          prompt:
+            nextMsg.startedAt && nextMsg.id === initialRun.restartedMessageId
+              ? addSecondAttemptNote(nextMsg.content)
+              : nextMsg.content,
           model: initialRun.model,
           reasoningLevel: initialRun.reasoningLevel,
           resumeSessionId: sessionId,
@@ -1001,6 +1593,7 @@ export class CloudAgentRunEngine {
 
         let announcedSessionId: string | undefined;
         const processParsedEvent = async (event: NormalizedEvent): Promise<boolean> => {
+          if (takenOver) return false;
           if (event.kind === "session_init") {
             if (event.sessionId === announcedSessionId) return true;
             announcedSessionId = event.sessionId;
@@ -1098,6 +1691,7 @@ export class CloudAgentRunEngine {
           }
         }
         await flushHeldEvents();
+        await checkLease();
 
         // Capture workspace snapshot after every turn for seamless continuation & diff inspection
         await saveTurn(handle, turn);
@@ -1168,24 +1762,51 @@ export class CloudAgentRunEngine {
         repoMeta &&
         latestGitOutcome
       ) {
+        // A request the agent left open mustn't change files while they're committed.
+        this.activeWorkspaces.delete(runId);
+        await workspace?.lastTask;
         const forgeName = initialRun.repoSpec.codeForge ?? "github";
-        latestGitOutcome = await pushBranchAndOpenPr({
-          sandbox: this.sandboxProvider,
-          handle,
-          runId,
-          title: initialRun.title ?? deriveTitle(String(initialRun.inputs?.prompt ?? runId)),
-          summary: lastSummary,
-          repoSpec: initialRun.repoSpec,
-          repoMeta,
-          gitOutcome: latestGitOutcome,
-          codeForge: this.codeForges[forgeName],
-          secretScope,
-        });
+        const gitOutcome = latestGitOutcome;
+        const push = Promise.withResolvers<void>();
+        try {
+          const pushed = await pushBranchAndOpenPr({
+            sandbox: this.sandboxProvider,
+            handle,
+            runId,
+            title: getPullRequestTitle(initialRun),
+            summary: lastSummary,
+            repoSpec: initialRun.repoSpec,
+            repoMeta,
+            gitOutcome,
+            codeForge: this.codeForges[forgeName],
+            secretScope,
+            onBeforePush: async () => {
+              await checkLease();
+              if (this.isStopping) {
+                takenOver = true;
+                throw new RunReleasedError();
+              }
+              this.pushes.add(push.promise);
+              await this.stateStore.updateRun(runId, {
+                gitOutcome: { ...gitOutcome, pushStarted: true, pushed: false },
+              });
+              // A server that takes over from here on sees that this push started.
+              await checkLease();
+            },
+          });
+          if (pushed !== gitOutcome) latestGitOutcome = { ...pushed, pushStarted: true };
+          // Removing the sandbox can take a while, and a restart must not lose track of the PR.
+          await this.stateStore.updateRun(runId, { gitOutcome: latestGitOutcome });
+        } finally {
+          push.resolve();
+          this.pushes.delete(push.promise);
+        }
       }
     } catch (err) {
+      if (!takenOver) await checkLease().catch(() => {});
       // A turn cut short by an error still leaves work in the sandbox, which is about to be released.
       let lostWork = false;
-      if (handle && activeTurn && !activeTurn.saved) {
+      if (!takenOver && handle && activeTurn && !activeTurn.saved) {
         await saveTurn(handle, activeTurn).catch(() => {
           lostWork = true;
         });
@@ -1195,7 +1816,7 @@ export class CloudAgentRunEngine {
         finalStatus = "failed";
         errorCode = "BUDGET_EXCEEDED";
         errorMessage = budgetExceededReason;
-      } else if (runAbort.signal.aborted) {
+      } else if (takenOver || runAbort.signal.aborted) {
         finalStatus = "cancelled";
       } else {
         finalStatus = "failed";
@@ -1219,9 +1840,19 @@ export class CloudAgentRunEngine {
     } finally {
       clearInterval(heartbeat);
       this.activeControllers.delete(runId);
+      this.activeWorkspaces.delete(runId);
+      await workspace?.lastTask;
       if (handle) {
         await this.sandboxProvider.release(handle).catch(() => {});
       }
+    }
+
+    if (!takenOver) await checkLease().catch(() => {});
+    // While the server stops, `releaseRuns` still needs it.
+    if (!this.isStopping) this.leaseOwners.delete(runId);
+    if (takenOver) {
+      this.activeRedactors.delete(runId);
+      return (await this.stateStore.getRun(runId))!;
     }
 
     const safeErrorMessage = errorMessage ? redactor.redactString(errorMessage) : undefined;
@@ -1271,21 +1902,8 @@ export class CloudAgentRunEngine {
       this.activeRedactors.delete(runId);
     }
 
-    // Notify parent run via durable mailbox when a child run finishes
-    if (initialRun.parentRunId) {
-      await this.stateStore.postMailboxMessage({
-        fromRunId: runId,
-        toRunId: initialRun.parentRunId,
-        kind: "result",
-        body:
-          finalStatus === "succeeded"
-            ? safeSummary || `Child run ${runId} completed successfully.`
-            : `Child run ${runId} ended with status=${finalStatus}${safeErrorMessage ? `: ${safeErrorMessage}` : ""}`,
-        createdAt: finishedAt,
-      });
-    }
-
     const finalRun = (await this.stateStore.getRun(runId))!;
+    await this.reportToParent(finalRun);
     this.onRunUpdated?.(finalRun);
     return finalRun;
   }
@@ -1316,7 +1934,6 @@ export interface RunWorkerPoolOptions {
   engine: CloudAgentRunEngine;
   stateStore: StateStore;
   workerId?: string;
-  concurrency?: number;
   pollIntervalMs?: number;
   leaseTtlMs?: number;
 }
@@ -1324,25 +1941,27 @@ export interface RunWorkerPoolOptions {
 /**
  * Durable background worker pool that claims queued Cloud Agent Runs via
  * `StateStore.claimNextRunnableRun` (`FOR UPDATE SKIP LOCKED` on Postgres,
- * transactional claim on SQLite) and executes them concurrently.
+ * transactional claim on SQLite) and executes them concurrently, within the engine's limit.
+ * Blueprint stages share that limit, so the pool takes its turn between them.
  */
 export class RunWorkerPool {
   private readonly engine: CloudAgentRunEngine;
   private readonly stateStore: StateStore;
   private readonly workerId: string;
-  private readonly concurrency: number;
   private readonly pollIntervalMs: number;
   private readonly leaseTtlMs: number;
-  private readonly active = new Set<string>();
+  /** The place for the next run, once it's this pool's turn. */
+  private slot: RunSlot | null = null;
+  private inLine: AbortController | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
   private polling = false;
+  private lookAgain = false;
   private running = false;
 
   constructor(options: RunWorkerPoolOptions) {
     this.engine = options.engine;
     this.stateStore = options.stateStore;
     this.workerId = options.workerId ?? `worker-${randomUUID().slice(0, 8)}`;
-    this.concurrency = Math.max(1, options.concurrency ?? 4);
     this.pollIntervalMs = options.pollIntervalMs ?? 500;
     this.leaseTtlMs = options.leaseTtlMs ?? 60_000;
     this.engine.setWakeCallback(() => this.wake());
@@ -1363,6 +1982,9 @@ export class RunWorkerPool {
       clearInterval(this.timer);
       this.timer = null;
     }
+    this.inLine?.abort();
+    this.slot?.release();
+    this.slot = null;
   }
 
   wake(): void {
@@ -1370,31 +1992,83 @@ export class RunWorkerPool {
     void this.tick();
   }
 
-  get activeCount(): number {
-    return this.active.size;
-  }
-
   async tick(): Promise<void> {
-    if (!this.running || this.polling) return;
+    if (!this.running) return;
+    this.lookAgain = true;
+    if (this.polling) return;
     this.polling = true;
     try {
-      while (this.running && this.active.size < this.concurrency) {
-        const claimed = await this.stateStore.claimNextRunnableRun(this.workerId, this.leaseTtlMs);
-        if (!claimed) break;
-
-        this.active.add(claimed.id);
-        void this.engine
-          .executeRun(claimed.id, this.workerId)
-          .catch(() => {
-            // Errors are recorded on the RunRecord inside executeRun
-          })
-          .finally(() => {
-            this.active.delete(claimed.id);
-            if (this.running) void this.tick();
-          });
+      while (this.running && this.lookAgain) {
+        this.lookAgain = false;
+        await this.recoverRuns();
+        const started = (await this.startChildRun()) || (await this.startNextRun());
+        if (started) this.lookAgain = true;
       }
+    } catch {
+      // The next look tries again.
     } finally {
       this.polling = false;
     }
+  }
+
+  /** Deciding what becomes of a run doesn't need a place. If its agent starts again, that does. */
+  private async recoverRuns(): Promise<void> {
+    while (true) {
+      const recovered = await this.engine.recoverNextRun();
+      if (!recovered) return;
+      // Its lease runs out if this fails, so a later look finds the run again.
+      void recovered.settled.catch(() => {});
+    }
+  }
+
+  /** Uses a place that a waiting parent lent, so this doesn't have to stand in line. */
+  private async startChildRun(): Promise<boolean> {
+    const slot = this.engine.slots.takeLent();
+    if (!slot) return false;
+    return this.startRun(slot, { parentRunIds: this.engine.slots.waitingRunIds });
+  }
+
+  private async startNextRun(): Promise<boolean> {
+    if (!this.slot) {
+      this.joinLine();
+      return false;
+    }
+    const slot = this.slot;
+    this.slot = null;
+    return this.startRun(slot);
+  }
+
+  private joinLine(): void {
+    if (this.inLine) return;
+    const inLine = new AbortController();
+    this.inLine = inLine;
+    void this.engine.slots.take(inLine.signal).then((slot) => {
+      this.inLine = null;
+      if (!slot) return;
+      if (!this.running) return slot.release();
+      this.slot = slot;
+      void this.tick();
+    });
+  }
+
+  private async startRun(slot: RunSlot, filter?: { parentRunIds: string[] }): Promise<boolean> {
+    let claimed: RunRecord | null = null;
+    try {
+      claimed = await this.stateStore.claimNextRunnableRun(this.workerId, this.leaseTtlMs, filter);
+    } finally {
+      if (!claimed) slot.release();
+    }
+    if (!claimed) return false;
+    slot.runId = claimed.id;
+    void this.engine
+      .executeRun(claimed.id, this.workerId)
+      .catch(() => {
+        // Errors are recorded on the RunRecord inside executeRun
+      })
+      .finally(() => {
+        slot.release();
+        void this.tick();
+      });
+    return true;
   }
 }

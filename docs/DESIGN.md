@@ -482,9 +482,11 @@ Every harness normalizes stdout into one unified event union stored in `events` 
 
 1. **`factory_snapshots`**: `id`, `factory_name`, `git_sha`, `compiled_ir_json`, `created_at`
    - Pins every task to the exact compiled factory definition at launch time.
-2. **`tasks`**: `id`, `snapshot_id`, `trigger_source`, `trigger_payload_json`, `prompt`, `status` (`queued | running | waiting_on_gate | completed | failed | cancelled`), `scope_stack_json`, `lease_owner`, `lease_expires_at`, `created_at`, `updated_at`
+2. **`tasks`**: `id`, `snapshot_id`, `trigger_source`, `trigger_payload_json`, `prompt`, `status` (`queued | running | waiting_on_gate | completed | failed | cancelled`), `scope_stack_json`, `version`, `lease_owner`, `lease_expires_at`, `created_at`, `updated_at`
+   - `version` counts the saved steps. `commitTaskStep` saves the next position with its run or gate only if `version` and `lease_owner` still match.
    - `scope_stack_json`: ordered stack of `{ scopePath, currentStage, scopeWorker, activeSessionId, activeSandboxCheckpointKey }`. Handles flat blueprints and arbitrarily nested scopes cleanly.
-3. **`runs`**: `id`, `task_id`, `parent_run_id`, `scope_path`, `stage_name`, `worker_name`, `harness_type`, `harness_session_id`, `sandbox_target`, `status`, `inputs_json`, `outputs_json`, `usage_json`, `started_at`, `finished_at`
+3. **`runs`**: `id`, `task_id`, `parent_run_id`, `scope_path`, `stage_name`, `worker_name`, `harness_type`, `harness_session_id`, `sandbox_target`, `status`, `inputs_json`, `outputs_json`, `usage_json`, `restarted_message_id`, `started_at`, `finished_at`
+   - `restarted_message_id` is the message whose turn started again after a server stopped. It starts again only once.
 4. **`gates`**: `id`, `task_id`, `run_id`, `stage_name`, `gate_name`, `prompt`, `expected_outputs`, `status` (`open | answered | expired`), `response_answer`, `response_note`, `answered_by`, `checkpoint_key`, `created_at`, `answered_at`
 5. **`events`**: `id`, `task_id`, `run_id`, `stage_name`, `seq`, `kind`, `payload_json`, `ts`
    - Tagged by `(task_id, run_id, stage_name)` so `workers`, `stages`, and `scopeMode: task` scorers query the exact same log.
@@ -492,7 +494,7 @@ Every harness normalizes stdout into one unified event union stored in `events` 
 
 ### 8.3 Blueprint Execution Loop
 
-1. **Claim:** A worker loop claims a `queued` or runnable `running` task via row lease (`SKIP LOCKED` on Postgres, transaction on SQLite).
+1. **Claim:** The server that starts or resumes a task takes a row lease and renews it while it works. `TaskRecoveryLoop` claims `queued` and `running` tasks, and `waiting_on_gate` tasks whose gate was answered, when no server holds their lease (`SKIP LOCKED` on Postgres, transaction on SQLite).
 2. **Stage Dispatch:** Inspect the top frame of `scope_stack`:
    - If the stage is an **inline nested scope**, push a new frame onto `scope_stack` initialized at `nested.start.to`.
    - If the stage is a **leaf stage** with `stage.worker === previousStage.worker` in the same scope, reuse the sandbox (or restore from checkpoint) and invoke `--resume <sessionId>`.

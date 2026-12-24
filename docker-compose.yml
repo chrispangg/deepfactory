@@ -70,11 +70,18 @@ services:
       SPECFOUNDRY_SANDBOX: ${SPECFOUNDRY_SANDBOX:-}
       # Default to "mock" for zero-key first boot; set to "auto" to use each worker's spec harness (claude-code / codex)
       SPECFOUNDRY_HARNESS: ${SPECFOUNDRY_HARNESS:-mock}
+      # How many stages a Blueprint task may run without an approval
+      SPECFOUNDRY_BLUEPRINT_MAX_STEPS: ${SPECFOUNDRY_BLUEPRINT_MAX_STEPS:-100}
       # Container-aware sibling Docker sandbox networking (Dokploy / host Docker Engine)
       SPECFOUNDRY_CONTROL_PLANE_CONTAINER: ${SPECFOUNDRY_CONTROL_PLANE_CONTAINER:-auto}
       SPECFOUNDRY_DOCKER_PROXY_HOST: ${SPECFOUNDRY_DOCKER_PROXY_HOST:-host.docker.internal}
       SPECFOUNDRY_DOCKER_INTERNAL_NETWORK: ${SPECFOUNDRY_DOCKER_INTERNAL_NETWORK:-true}
       DOCKER_HOST: ${DOCKER_HOST:-}
+      # Without API keys, anyone who can reach the port can use the server. These three are passed on
+      # only when .env sets them, because an empty value would hide one from runtime.yaml or the secrets file.
+      SPECFOUNDRY_API_KEYS:
+      SPECFOUNDRY_SESSION_SECRET:
+      GITHUB_TOKEN:
       # Coding harness credentials (used by every harness except mock)
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}

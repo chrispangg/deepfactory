@@ -1,0 +1,26 @@
+schemaVersion: "0.2.0"
+name: approvals-factory
+repositories: []
+workerDefaults:
+  harness: { type: claude-code, model: none }
+blueprint:
+  worker: foreman
+  start: { to: plan }
+  stages:
+    plan:
+      worker: builder
+      prompt: Plan the change.
+      gates:
+        security: { prompt: Is the plan **safe**?, outputs: "'approved' or 'revise'" }
+        legal: { prompt: Does the plan meet our **licence terms**?, outputs: "'approved' or 'revise'" }
+      to: build
+    build:
+      worker: builder
+      start: { to: code }
+      stages:
+        code: { worker: builder, prompt: Write the change., to: check }
+        check: { worker: builder, prompt: Test the change., to: end }
+      gates:
+        signoff: { prompt: Is the whole build **ready to ship**?, outputs: "'approved' or 'revise'" }
+      to: ship
+    ship: { worker: builder, prompt: Ship the change., to: end }

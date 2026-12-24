@@ -61,7 +61,7 @@ function renderTranscript(events: EventRecord[]): string {
         case "run_completed":
           return `[run_completed status=${e.status}] ${e.summary ?? ""}`;
         case "error":
-          return `[error:${e.code}] ${e.message}`;
+          return `[${e.fatal === false ? "warning" : "error"}:${e.code}] ${e.message}`;
         case "gate_answered":
           return `[gate:${e.gateName}] ${e.answer}${e.note ? ` (${e.note})` : ""}`;
         default:

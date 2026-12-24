@@ -82,6 +82,7 @@ export interface BootstrappedRuntime {
     leaseTtlMs: number;
     pollIntervalMs: number;
   };
+  maxBlueprintSteps?: number;
   forceHarnessType?: string;
   host: string;
   port: number;
@@ -521,6 +522,14 @@ export async function bootstrapRuntime(
       Number(env.SPECFOUNDRY_WORKER_POLL_MS) || profile.worker?.pollIntervalMs || 500,
   };
 
+  const maxStepsSetting = env.SPECFOUNDRY_BLUEPRINT_MAX_STEPS?.trim() || profile.blueprint?.maxSteps;
+  const maxBlueprintSteps = maxStepsSetting === undefined ? undefined : Number(maxStepsSetting);
+  if (maxBlueprintSteps !== undefined && !(Number.isInteger(maxBlueprintSteps) && maxBlueprintSteps > 0)) {
+    throw new Error(
+      `blueprint.maxSteps (SPECFOUNDRY_BLUEPRINT_MAX_STEPS) must be a whole number above 0, not '${maxStepsSetting}'.`,
+    );
+  }
+
   const runtimeInfo: ControlPlaneRuntimeInfo = {
     state: stateStore.id,
     artifacts: artifactStore.id,
@@ -542,6 +551,7 @@ export async function bootstrapRuntime(
     evaluator,
     scorerEngine,
     workerConfig,
+    maxBlueprintSteps,
     forceHarnessType,
     host,
     port,

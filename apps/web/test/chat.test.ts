@@ -1,14 +1,14 @@
 import { describe, expect, test } from "bun:test";
+import { formatDuration } from "../src/lib/format-duration";
 import { buildChat, splitTurn } from "../src/features/chat/utils/build-chat";
 import { type ChatSource, loadSampleChat, withLiveEvents } from "../src/features/chat/utils/chat-source";
 import { buildContinuePayload, describeContinue } from "../src/features/chat/utils/continue-run";
 import {
   describeRunningStep,
   describeSteps,
-  formatDuration,
   type ToolStep,
 } from "../src/features/chat/utils/describe-steps";
-import { SAMPLE_CLOUD_RUNS, SAMPLE_TASKS } from "../src/lib/sample-data";
+import { SAMPLE_CLOUD_RUNS, SAMPLE_FACTORY, SAMPLE_TASKS } from "../src/lib/sample-data";
 import type { EventRecord, GateRecord, RunMessageRecord, RunRecord, TaskRecord } from "../src/types/api";
 
 const at = (second: number) => new Date(Date.UTC(2026, 11, 22, 10, 0, second)).toISOString();
@@ -236,6 +236,63 @@ describe("a Blueprint task", () => {
     ]);
   });
 
+  test("marks where each stage starts and follows the work through the Blueprint", () => {
+    const stage = (id: string, stageName: string, patch: Partial<RunRecord> = {}) => ({
+      run: run(id, { taskId: "t1", stageName, ...patch }),
+    });
+    const source = blueprint(
+      "running",
+      [
+        stage("r1", "triage"),
+        stage("r2", "spec"),
+        stage("r3", "spec", { status: "running" }),
+      ],
+      [
+        event("r1", 1, 2, say("Looking")),
+        event("r2", 1, 5, say("Writing")),
+        event("r2", 2, 30, { kind: "gate_answered", gateId: "g1", answer: "revise" }),
+        event("r3", 1, 31, say("Rewriting")),
+        event("r3", 2, 32, say("Nearly there")),
+      ],
+      [{ ...gate, status: "answered" }],
+    );
+    if (source.kind === "task") {
+      const stage = { scopePath: [], startedAt: at(1) };
+      source.detail.stages = [
+        { ...stage, name: "triage", runId: "r1", status: "succeeded", visits: 1 },
+        { ...stage, name: "spec", runId: "r3", status: "running", visits: 2 },
+      ];
+    }
+    const chat = buildChat(source, SAMPLE_FACTORY.blueprintGraph);
+    expect(chat.turns.map((t) => [t.stage?.label, t.stage?.visit, t.lead?.kind, t.activity.length])).toEqual([
+      ["Triage", 1, "message", 1],
+      ["Spec", 1, undefined, 1],
+      ["Spec", 2, "answer", 2],
+    ]);
+    expect(chat.request.stages).toMatchObject([
+      { name: "triage", state: "done" },
+      { name: "spec", state: "working", visits: 2 },
+      { name: "implement", state: "todo" },
+      { name: "handoff", state: "todo" },
+    ]);
+  });
+
+  test("names a stage's groups, and doesn't count a second try as another visit", () => {
+    const stage = (id: string, status: RunRecord["status"]) => ({
+      run: run(id, { taskId: "t1", stageName: "unit-tests", scopePath: ["verify"], status }),
+    });
+    const source = blueprint(
+      "running",
+      [stage("r1", "failed"), stage("r2", "succeeded"), stage("r3", "running")],
+      ["r1", "r2", "r3"].map((id, index) => event(id, 1, index + 1, say("Testing"))),
+    );
+    expect(buildChat(source).turns.map((turn) => turn.stage)).toEqual([
+      { runId: "r1", label: "Verify › Unit tests", visit: 1 },
+      { runId: "r2", label: "Verify › Unit tests", visit: 1 },
+      { runId: "r3", label: "Verify › Unit tests", visit: 2 },
+    ]);
+  });
+
   test("a stopped step reads as stopped, though the server saves the task as failed", () => {
     const source = blueprint("failed", [{ run: run("r1", { taskId: "t1", status: "cancelled" }) }]);
     expect(buildChat(source).request.state).toBe("stopped");
@@ -252,6 +309,37 @@ describe("a Blueprint task", () => {
   });
 });
 
+test("stages that give the same warning show it once per message", () => {
+  const warn = { kind: "error", message: "Smaller sandbox", fatal: false };
+  const stage = (id: string, stageName: string) => run(id, { taskId: "t1", stageName });
+  const source = blueprint(
+    "completed",
+    [
+      { run: stage("r1", "triage") },
+      {
+        run: stage("r2", "spec"),
+        messages: [message("r2", 1, 2), message("r2", 2, 10)],
+      },
+    ],
+    [
+      event("r1", 1, 1, warn),
+      event("r2", 1, 3, warn),
+      event("r2", 2, 4, say("Done")),
+      event("r2", 3, 11, warn),
+    ],
+  );
+  const shown = buildChat(source).turns.map((turn) => [
+    turn.stage?.label,
+    turn.lead?.kind,
+    turn.activity.map((a) => a.kind),
+  ]);
+  expect(shown).toEqual([
+    ["Triage", "message", ["warning"]],
+    ["Spec", undefined, ["text"]],
+    [undefined, "message", ["warning"]],
+  ]);
+});
+
 describe("splitTurn", () => {
   const split = (events: EventRecord[]) => {
     const { work, closing } = splitTurn(buildChat(standalone(run("r1"), [], events)).turns[0]!);
@@ -266,6 +354,15 @@ describe("splitTurn", () => {
         event("r1", 3, 3, say("Done")),
       ]),
     ).toEqual([["text", "tools"], ["text"]]);
+  });
+
+  test("keeps warnings in view", () => {
+    const warn = event("r1", 1, 1, { kind: "error", message: "Smaller sandbox", fatal: false });
+    expect(split([warn, event("r1", 2, 2, use("c1")), event("r1", 3, 3, say("Done"))])).toEqual([
+      ["tools"],
+      ["warning", "text"],
+    ]);
+    expect(split([warn, event("r1", 2, 2, say("Done"))])).toEqual([[], ["warning", "text"]]);
   });
 
   test("never folds a turn that was only talk", () => {

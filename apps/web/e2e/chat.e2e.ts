@@ -98,6 +98,76 @@ test.describe("sample data", () => {
     await expect(review).toBeFocused();
   });
 
+  test("All stages lists every stage, and picking one shows it in the chat", async ({
+    page,
+    isMobile,
+  }) => {
+    await page.goto("/chat?id=task_01j9run_egress");
+    const opener = page.getByRole("button", { name: "All stages" });
+    await opener.click();
+    const panel = page.getByRole("complementary", { name: "Stages panel" });
+    const stages = panel.getByRole("list", { name: "All stages" }).getByRole("listitem");
+    await expect(stages).toHaveText([/^Triage done/, /^Spec done/, /^Implement/, /^Handoff/]);
+    await expect(stages.nth(2)).toHaveAttribute("aria-current", "step");
+    await expectNoSidewaysScroll(page);
+
+    await stages.nth(1).getByRole("button").click();
+    const heading = messages(page).getByRole("heading", { name: "Spec", exact: true });
+    await expect(heading).toBeFocused();
+    await expect(heading).toBeInViewport();
+    // Only the conversation scrolls: the header and message box stay put.
+    await expect(page.getByRole("heading", { level: 1 })).toBeInViewport();
+    expect(await page.locator("main").evaluate((main) => main.scrollTop)).toBe(0);
+    await expect(panel).toBeVisible({ visible: !isMobile });
+    if (isMobile) await opener.click();
+    await page.keyboard.press("Escape");
+    await expect(panel).toBeHidden();
+    await expect(opener).toBeFocused();
+  });
+
+  test("the graph fills the chat, and picking a stage goes back to it", async ({
+    page,
+    isMobile,
+  }) => {
+    await page.goto("/chat?id=task_01j9run_egress");
+    const opener = page.getByRole("button", { name: "All stages" });
+    await opener.click();
+    const openGraph = page.getByRole("button", { name: "Open graph" });
+    if (isMobile) {
+      // A phone has the list of stages instead.
+      await expect(page.getByRole("list", { name: "All stages" })).toBeVisible();
+      await expect(openGraph).toHaveCount(0);
+      return;
+    }
+    // Short enough that the chat has to scroll to reach the first stage.
+    await page.setViewportSize({ width: 1280, height: 420 });
+    await openGraph.click();
+    const graph = page.getByRole("group", { name: "Blueprint graph" });
+    for (const name of ["Triage", "Spec", "Implement", "Handoff"]) {
+      await expect(graph.getByText(name, { exact: true })).toBeInViewport();
+    }
+    await expect(messageBox(page)).toBeHidden();
+    await expect(graph.getByRole("button", { name: "Handoff" })).toHaveCount(0);
+
+    await graph.getByRole("button", { name: "Triage done" }).click();
+    const heading = messages(page).getByRole("heading", { name: "Triage", exact: true });
+    await expect(heading).toBeFocused();
+    await expect(heading).toBeInViewport();
+    await expect(page.getByRole("complementary", { name: "Stages panel" })).toBeVisible();
+
+    await openGraph.click();
+    await page.keyboard.press("Escape");
+    await expect(graph).toBeHidden();
+    await expect(opener).toBeFocused();
+    await expect(heading).toBeInViewport();
+  });
+
+  test("the sub-agent count opens them under Details", async ({ page }) => {
+    await page.goto("/chat?id=task_01j9run_egress");
+    await page.getByRole("button", { name: /sub-agents? / }).click();
+    await expect(page.getByRole("complementary", { name: "Details panel" })).toBeVisible();
+  });
+
   test("nothing pretends to work, and typed text stays", async ({ page }) => {
     await page.goto("/chat?id=task_01j9spec_checkout");
     await messageBox(page).fill("Keep the old table");

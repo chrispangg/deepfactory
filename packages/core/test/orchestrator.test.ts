@@ -7,7 +7,7 @@ import { LocalSandboxProvider } from "@specfoundry/adapter-sandbox-docker";
 import { EnvSecretProvider } from "@specfoundry/adapter-secrets-env";
 import { LocalFsArtifactStore, SqliteStateStore } from "@specfoundry/adapter-store-drizzle";
 import type { GateNotifier, GateRecord, TaskSummary } from "@specfoundry/protocol";
-import { compileFactory, type CompiledFactory } from "@specfoundry/spec";
+import { compileFactory, type CompiledFactory, type ResolvedBlueprintStage } from "@specfoundry/spec";
 import { BlueprintOrchestrator, DeterministicBlueprintEvaluator } from "../src/index.ts";
 
 const SAMPLE_FACTORY = resolve(import.meta.dir, "../../../examples/sample-factory");
@@ -231,6 +231,69 @@ describe("BlueprintOrchestrator", () => {
       "review_scope:polish",
     ]);
 
+    store.close();
+  });
+
+  test("a task that reaches the stage limit fails, says why, and doesn't count groups", async () => {
+    const dir = makeTempDir();
+    const store = new SqliteStateStore(join(dir, "limit.db"));
+    const compiled = compileFactory(SAMPLE_FACTORY);
+    if (!compiled.ok) throw new Error("Expected sample-factory to compile");
+    const leaf = (name: string, next: string): ResolvedBlueprintStage => ({
+      kind: "leaf",
+      name,
+      worker: "implementer",
+      prompt: name,
+      gates: [],
+      to: [{ stage: next }],
+    });
+    const factory = (lastStage: string): CompiledFactory => ({
+      ...compiled.factory,
+      scorers: {},
+      blueprint: {
+        worker: "task-worker",
+        start: [{ stage: "build" }],
+        stages: {
+          build: {
+            kind: "scope",
+            name: "build",
+            worker: "implementer",
+            start: [{ stage: "code" }],
+            stages: { code: leaf("code", "check"), check: leaf("check", "end") },
+            gates: [],
+            to: [{ stage: "release" }],
+          },
+          release: leaf("release", lastStage),
+        },
+        stageIndex: {
+          build: { scopePath: [], worker: "implementer", kind: "scope" },
+          code: { scopePath: ["build"], worker: "implementer", kind: "leaf" },
+          check: { scopePath: ["build"], worker: "implementer", kind: "leaf" },
+          release: { scopePath: [], worker: "implementer", kind: "leaf" },
+        },
+      },
+    });
+    const orch = new BlueprintOrchestrator({
+      stateStore: store,
+      artifactStore: new LocalFsArtifactStore(join(dir, "artifacts")),
+      sandboxProvider: new LocalSandboxProvider(),
+      secretProvider: new EnvSecretProvider({}),
+      harnesses: { mock: new MockHarnessAdapter() },
+      forceHarnessType: "mock",
+      evaluator: new DeterministicBlueprintEvaluator(),
+      maxSteps: 3,
+    });
+    const execute = async (lastStage: string) => {
+      const task = await orch.startTask(factory(lastStage), { prompt: "Ship it" });
+      return (await orch.runUntilBlocked(task.id)).task;
+    };
+
+    expect((await execute("end")).status).toBe("completed");
+
+    const looping = await execute("build");
+    expect(looping.status).toBe("failed");
+    expect(looping.errorMessage).toStartWith("Stopped before 'code' after 3 stages");
+    expect(await store.listRunsForTask(looping.id)).toHaveLength(3);
     store.close();
   });
 

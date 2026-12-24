@@ -121,6 +121,20 @@ describe("Slice 6: Runtime profiles & Azure ACA end-to-end portability", () => {
     );
   });
 
+  test("every Compose file passes keys and the GitHub token on, but only when they're set", () => {
+    for (const file of ["docker-compose.yml", "deploy/dokploy/docker-compose.azure-aca.yml"]) {
+      const { services } = parseYaml(readFileSync(resolve(EXAMPLES_DIR, "..", file), "utf8")) as {
+        services: Record<string, { environment: Record<string, unknown> }>;
+      };
+      // Compose leaves out a variable with no value in the file when .env doesn't set it.
+      expect(services["control-plane"]!.environment).toMatchObject({
+        SPECFOUNDRY_API_KEYS: null,
+        SPECFOUNDRY_SESSION_SECRET: null,
+        GITHUB_TOKEN: null,
+      });
+    }
+  });
+
   test("executes unmodified examples/sample-factory end-to-end on Azure ACA + Blob + Key Vault + Teams profile", async () => {
     const dir = mkdtempSync(join(tmpdir(), "specfoundry-azure-e2e-"));
     tempDirs.push(dir);

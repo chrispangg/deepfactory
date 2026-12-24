@@ -294,11 +294,11 @@ describe("a run's access token", () => {
     };
 
     const { run } = await engine.enqueueRun({ prompt: "go", harness: "codex" }, { deferWake: true });
-    await stateStore.updateRun(run.id, { status: "running" });
+    await stateStore.claimRun(run.id, "worker", 60_000);
     const leaked = createRunScopedToken(run.id, "fake-signing-secret");
     expect(await call(leaked)).toBe(200);
 
-    await engine.executeRun(run.id);
+    await engine.executeRun(run.id, "worker");
     expect(await call(leaked)).toBe(401);
 
     await engine.submitFollowUp(run.id, { content: "again" }, { deferWake: true });

@@ -193,11 +193,11 @@ describe("Cloud Agent Runs (Slices 7 & 8)", () => {
       sandboxProvider,
       secretProvider,
       harnesses: { "git-mutator": new WorkspaceMutatingHarness() },
+      concurrency: 2,
     });
     const pool = new RunWorkerPool({
       engine,
       stateStore,
-      concurrency: 2,
       pollIntervalMs: 40,
     });
     pool.start();
@@ -270,8 +270,9 @@ describe("Cloud Agent Runs (Slices 7 & 8)", () => {
       sandboxProvider,
       secretProvider,
       harnesses: { sleeper: new SleepingHarness() },
+      concurrency: 1,
     });
-    const pool = new RunWorkerPool({ engine, stateStore, concurrency: 1, pollIntervalMs: 30 });
+    const pool = new RunWorkerPool({ engine, stateStore, pollIntervalMs: 30 });
     pool.start();
 
     try {

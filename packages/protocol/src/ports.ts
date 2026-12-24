@@ -50,7 +50,14 @@ export interface SandboxHandle {
    * `workspaceDir`. Absent when the sandbox has a filesystem of its own.
    */
   rootDir?: string;
+  /** Shown in the run, for example when the sandbox is smaller than its runner asked for. */
+  warnings?: SandboxWarning[];
   metadata?: Record<string, unknown>;
+}
+
+export interface SandboxWarning {
+  code: string;
+  message: string;
 }
 
 /** Where an absolute sandbox path really is, given `SandboxHandle.rootDir`. Leaves relative paths alone. */
@@ -91,6 +98,8 @@ export interface SandboxProvider {
   getFiles(handle: SandboxHandle, paths: string[]): Promise<Record<string, Uint8Array>>;
   execStream(handle: SandboxHandle, req: SandboxExecRequest): AsyncIterable<ExecStreamChunk>;
   release(handle: SandboxHandle): Promise<void>;
+  /** Removes what a stopped server left of a run's sandbox, if sandboxes can outlive the server. */
+  releaseLeftover?(runId: string): Promise<void>;
 }
 
 // ---------------------------------------------------------------------------
@@ -213,6 +222,12 @@ export interface ScopeFrame {
   scopeWorker: string;
   activeSessionId?: string;
   activeCheckpointKey?: string;
+  /**
+   * The task's latest run when it reached `currentStage`, or null if it had none. A later run
+   * belongs to this visit to the stage, which the stage's name can't tell when a stage repeats.
+   * Tasks saved by versions before this field don't have it.
+   */
+  previousRunId?: string | null;
 }
 
 export interface FactorySnapshotRecord {
@@ -231,6 +246,10 @@ export interface TaskRecord {
   prompt: string;
   status: TaskStatus;
   scopeStack: ScopeFrame[];
+  /** Why the task failed, when none of its runs can say. */
+  errorMessage?: string;
+  /** Goes up by one with every step that `StateStore.commitTaskStep` saves. */
+  version: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -264,6 +283,11 @@ export interface RunGitOutcome {
   filesChanged: number;
   insertions: number;
   deletions: number;
+  /**
+   * False from when an agent starts, and true from just before its work is pushed. True without
+   * `pushed` means nobody knows how that ended. Earlier versions didn't set it for every run.
+   */
+  pushStarted?: boolean;
   pushed?: boolean;
   prUrl?: string;
   prNumber?: number;
@@ -297,6 +321,8 @@ export interface RunRecord {
   leaseOwner?: string;
   leaseExpiresAt?: string;
   cancelRequestedAt?: string;
+  /** The message whose turn starts again, or did, because the server stopped during it. */
+  restartedMessageId?: string;
   errorCode?: string;
   errorMessage?: string;
   createdAt?: string;
@@ -417,23 +443,83 @@ export interface WebhookDeliveryRecord {
   receivedAt: string;
 }
 
+/** One move of a task, saved as a whole or not at all. */
+export interface TaskStep {
+  taskId: string;
+  /** Who holds the task's lease. */
+  leaseOwner: string;
+  /** The task's version when this step was decided. */
+  version: number;
+  task: Partial<Pick<TaskRecord, "status" | "scopeStack" | "errorMessage">>;
+  /** The run that starts next, with its first message. */
+  run?: { record: RunRecord; message: RunMessageRecord };
+  /** The approval to ask for. Its run becomes `paused_on_gate`. */
+  gate?: GateRecord;
+}
+
 export interface StateStore {
   readonly id: string;
   saveSnapshot(snapshot: FactorySnapshotRecord): Promise<void>;
   getSnapshot(id: string): Promise<FactorySnapshotRecord | null>;
 
-  createTask(task: TaskRecord): Promise<void>;
+  createTask(task: Omit<TaskRecord, "version">): Promise<void>;
   getTask(id: string): Promise<TaskRecord | null>;
   listTasks(limit?: number): Promise<TaskRecord[]>;
-  updateTask(id: string, patch: Partial<Pick<TaskRecord, "status" | "scopeStack" | "updatedAt">>): Promise<void>;
+  updateTask(id: string, patch: Partial<Pick<TaskRecord, "status" | "scopeStack" | "errorMessage" | "updatedAt">>): Promise<void>;
+  /**
+   * Leases one unfinished task that nobody is working on: its lease has run out, or it has none, no
+   * run of it has a live lease, and it hasn't changed for `leaseTtlMs`. Includes a task still
+   * marked as waiting although its approval has been answered. Two callers never get the same task.
+   */
   claimNextRunnableTask(leaseOwner: string, leaseTtlMs: number): Promise<TaskRecord | null>;
+  /**
+   * Takes or renews the lease on an unfinished task. Returns false, and changes nothing, if someone
+   * else holds it. A `leaseTtlMs` of 0 lets anyone claim the task at once.
+   */
+  leaseTask(id: string, leaseOwner: string, leaseTtlMs: number): Promise<boolean>;
+  /**
+   * Saves a step in one transaction. Returns false, and changes nothing, if the lease went to
+   * someone else or the task isn't at `version` any more.
+   */
+  commitTaskStep(step: TaskStep): Promise<boolean>;
 
   createRun(run: RunRecord): Promise<void>;
   getRun(id: string): Promise<RunRecord | null>;
   listRuns(filter?: RunListFilter): Promise<RunRecord[]>;
   updateRun(id: string, patch: Partial<RunRecord>): Promise<void>;
   listRunsForTask(taskId: string): Promise<RunRecord[]>;
-  claimNextRunnableRun(leaseOwner: string, leaseTtlMs: number): Promise<RunRecord | null>;
+  /**
+   * Leases the oldest queued run that is free to start. A Blueprint task starts its own stages, so
+   * a run of one is only free once the task has ended, when it holds a reply. A child run isn't
+   * free while its parent may have lost its server. Pass `parentRunIds` to look only at the child
+   * runs of those runs.
+   */
+  claimNextRunnableRun(
+    leaseOwner: string,
+    leaseTtlMs: number,
+    filter?: { parentRunIds?: string[] },
+  ): Promise<RunRecord | null>;
+  /** Leases this run. Returns false if it isn't queued any more. */
+  claimRun(id: string, leaseOwner: string, leaseTtlMs: number): Promise<boolean>;
+  /** Queues an ended run again, without its error or the request to stop it. */
+  requeueRun(id: string): Promise<void>;
+  /**
+   * Leases a run whose server stopped while it was "running" or "cancelling", unless it belongs to
+   * an unfinished Blueprint task, which takes care of its own. This ends the run's access token.
+   *
+   * The lease is only for deciding what becomes of the run, and is half as long as usual. Working
+   * runs renew theirs well before that, so a run with half a lease or less may have lost its
+   * server. Its child runs aren't handed out until that is settled, except to stop them.
+   *
+   * A run that an earlier version started without a lease is only handed out if someone stopped it
+   * or `runId` asks for it, and after a whole lease without an update.
+   */
+  claimCutOffRun(leaseOwner: string, leaseTtlMs: number, runId?: string): Promise<RunRecord | null>;
+  /**
+   * Queues a run from `claimCutOffRun` again. Returns false, and changes nothing, if someone else
+   * holds its lease or asked for it to stop.
+   */
+  restartRun(id: string, leaseOwner: string, restartedMessageId?: string): Promise<boolean>;
   renewRunLease(runId: string, leaseOwner: string, leaseTtlMs: number): Promise<boolean>;
   requestRunCancel(runId: string, requestedAt: string): Promise<RunRecord | null>;
 

@@ -20,6 +20,7 @@ import type {
   StateStore,
   TaskRecord,
   TaskStatus,
+  TaskStep,
   UsageMetrics,
   WebhookDeliveryRecord,
 } from "@specfoundry/protocol";
@@ -36,6 +37,8 @@ export interface PgQueryResult<T = Record<string, unknown>> {
  */
 export interface PgQueryExecutor {
   query<T = Record<string, unknown>>(text: string, params?: unknown[]): Promise<PgQueryResult<T>>;
+  /** Runs `use` in one transaction, which is undone if `use` throws. */
+  transaction<T>(use: (pg: PgQueryExecutor) => Promise<T>): Promise<T>;
   close?(): Promise<void> | void;
 }
 
@@ -65,6 +68,8 @@ function mapTaskRow(row: Record<string, unknown>): TaskRecord {
     prompt: String(row.prompt),
     status: String(row.status) as TaskStatus,
     scopeStack: parseJson<ScopeFrame[]>(row.scope_stack),
+    ...(row.error_message ? { errorMessage: String(row.error_message) } : {}),
+    version: Number(row.version ?? 0),
     createdAt: asIso(row.created_at),
     updatedAt: asIso(row.updated_at),
   };
@@ -98,6 +103,7 @@ function mapRunRow(row: Record<string, unknown>): RunRecord {
     ...(row.lease_owner ? { leaseOwner: String(row.lease_owner) } : {}),
     ...(row.lease_expires_at ? { leaseExpiresAt: asIso(row.lease_expires_at) } : {}),
     ...(row.cancel_requested_at ? { cancelRequestedAt: asIso(row.cancel_requested_at) } : {}),
+    ...(row.restarted_message_id ? { restartedMessageId: String(row.restarted_message_id) } : {}),
     ...(row.error_code ? { errorCode: String(row.error_code) } : {}),
     ...(row.error_message ? { errorMessage: String(row.error_message) } : {}),
     ...(row.created_at ? { createdAt: asIso(row.created_at) } : {}),
@@ -142,6 +148,20 @@ function mapGateRow(row: Record<string, unknown>): GateRecord {
   };
 }
 
+/** Whether no unfinished Blueprint task takes care of the run. */
+const RUN_IS_FREE = `(task_id IS NULL OR EXISTS (
+  SELECT 1 FROM tasks
+  WHERE tasks.id = runs.task_id AND tasks.status IN ('completed', 'failed', 'cancelled')
+))`;
+
+/** `halfLease` is the parameter that holds the time half a lease from now. */
+const parentMayBeCutOff = (halfLease: string) => `EXISTS (
+  SELECT 1 FROM runs AS parent
+  WHERE parent.id = runs.parent_run_id
+    AND parent.status IN ('running', 'cancelling')
+    AND parent.lease_expires_at <= ${halfLease}::timestamptz
+)`;
+
 /**
  * Multi-replica PostgreSQL StateStore supporting self-hosted Postgres & Azure PostgreSQL Flexible Server.
  * Uses `FOR UPDATE SKIP LOCKED` for contention-free task/run leases and optional `NOTIFY` fan-out.
@@ -185,11 +205,11 @@ export class PgStateStore implements StateStore {
     };
   }
 
-  async createTask(task: TaskRecord): Promise<void> {
+  async createTask(task: Omit<TaskRecord, "version">): Promise<void> {
     await this.pg.query(
       `INSERT INTO tasks
-       (id, snapshot_id, trigger_source, trigger_payload, prompt, status, scope_stack, lease_owner, lease_expires_at, created_at, updated_at)
-       VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7::jsonb, $8, $9::timestamptz, $10::timestamptz, $11::timestamptz)`,
+       (id, snapshot_id, trigger_source, trigger_payload, prompt, status, scope_stack, error_message, lease_owner, lease_expires_at, created_at, updated_at)
+       VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7::jsonb, $8, $9, $10::timestamptz, $11::timestamptz, $12::timestamptz)`,
       [
         task.id,
         task.snapshotId,
@@ -198,6 +218,7 @@ export class PgStateStore implements StateStore {
         task.prompt,
         task.status,
         JSON.stringify(task.scopeStack),
+        task.errorMessage ?? null,
         null,
         null,
         task.createdAt,
@@ -221,7 +242,7 @@ export class PgStateStore implements StateStore {
 
   async updateTask(
     id: string,
-    patch: Partial<Pick<TaskRecord, "status" | "scopeStack" | "updatedAt">>,
+    patch: Partial<Pick<TaskRecord, "status" | "scopeStack" | "errorMessage" | "updatedAt">>,
   ): Promise<void> {
     const sets: string[] = [];
     const params: unknown[] = [];
@@ -230,10 +251,15 @@ export class PgStateStore implements StateStore {
     if (patch.status !== undefined) {
       sets.push(`status = $${idx++}`);
       params.push(patch.status);
+      if (patch.status !== "running") sets.push("lease_owner = NULL", "lease_expires_at = NULL");
     }
     if (patch.scopeStack !== undefined) {
       sets.push(`scope_stack = $${idx++}::jsonb`);
       params.push(JSON.stringify(patch.scopeStack));
+    }
+    if (patch.errorMessage !== undefined) {
+      sets.push(`error_message = $${idx++}`);
+      params.push(patch.errorMessage);
     }
     sets.push(`updated_at = $${idx++}::timestamptz`);
     params.push(patch.updatedAt ?? new Date().toISOString());
@@ -246,22 +272,72 @@ export class PgStateStore implements StateStore {
     const now = new Date();
     const nowIso = now.toISOString();
     const expiresIso = new Date(now.getTime() + leaseTtlMs).toISOString();
+    const idleSinceIso = new Date(now.getTime() - leaseTtlMs).toISOString();
 
     const res = await this.pg.query(
       `UPDATE tasks
        SET lease_owner = $1, lease_expires_at = $2::timestamptz, status = 'running', updated_at = $3::timestamptz
        WHERE id = (
          SELECT id FROM tasks
-         WHERE status IN ('queued', 'running')
-           AND (lease_expires_at IS NULL OR lease_expires_at <= $3::timestamptz)
+         WHERE (
+             status IN ('queued', 'running')
+             OR (status = 'waiting_on_gate' AND NOT EXISTS (
+               SELECT 1 FROM gates
+               WHERE gates.task_id = tasks.id
+                 AND (gates.status = 'open' OR gates.answered_at > $4::timestamptz)
+             ))
+           )
+           AND (
+             lease_expires_at <= $3::timestamptz
+             OR (lease_expires_at IS NULL AND updated_at <= $4::timestamptz AND NOT EXISTS (
+               SELECT 1 FROM runs
+               WHERE runs.task_id = tasks.id AND runs.lease_expires_at > $3::timestamptz
+             ))
+           )
          ORDER BY updated_at ASC
          LIMIT 1
          FOR UPDATE SKIP LOCKED
        )
        RETURNING *`,
-      [leaseOwner, expiresIso, nowIso],
+      [leaseOwner, expiresIso, nowIso, idleSinceIso],
     );
     return res.rows[0] ? mapTaskRow(res.rows[0]) : null;
+  }
+
+  async leaseTask(id: string, leaseOwner: string, leaseTtlMs: number): Promise<boolean> {
+    const now = new Date();
+    const res = await this.pg.query(
+      `UPDATE tasks
+       SET lease_owner = $1, lease_expires_at = $2::timestamptz
+       WHERE id = $3 AND status IN ('queued', 'running')
+         AND (lease_owner = $1 OR lease_expires_at IS NULL OR lease_expires_at <= $4::timestamptz)
+       RETURNING id`,
+      [leaseOwner, new Date(now.getTime() + leaseTtlMs).toISOString(), id, now.toISOString()],
+    );
+    return res.rows.length > 0;
+  }
+
+  async commitTaskStep({ taskId, leaseOwner, version, task, run, gate }: TaskStep): Promise<boolean> {
+    return this.pg.transaction(async (pg) => {
+      const moved = await pg.query(
+        `UPDATE tasks SET version = version + 1
+         WHERE id = $1 AND version = $2 AND lease_owner = $3
+         RETURNING id`,
+        [taskId, version, leaseOwner],
+      );
+      if (moved.rows.length === 0) return false;
+      const store = new PgStateStore(pg);
+      await store.updateTask(taskId, task);
+      if (run) {
+        await store.createRun(run.record);
+        await store.insertRunMessage(run.message);
+      }
+      if (gate) {
+        await store.updateRun(gate.runId, { status: "paused_on_gate" });
+        await store.createGate(gate);
+      }
+      return true;
+    });
   }
 
   async createRun(run: RunRecord): Promise<void> {
@@ -449,7 +525,11 @@ export class PgStateStore implements StateStore {
     return res.rows.map(mapRunRow);
   }
 
-  async claimNextRunnableRun(leaseOwner: string, leaseTtlMs: number): Promise<RunRecord | null> {
+  async claimNextRunnableRun(
+    leaseOwner: string,
+    leaseTtlMs: number,
+    { parentRunIds }: { parentRunIds?: string[] } = {},
+  ): Promise<RunRecord | null> {
     const now = new Date();
     const nowIso = now.toISOString();
     const expiresIso = new Date(now.getTime() + leaseTtlMs).toISOString();
@@ -459,18 +539,92 @@ export class PgStateStore implements StateStore {
        SET status = 'running', lease_owner = $1, lease_expires_at = $2::timestamptz, updated_at = $3::timestamptz
        WHERE id = (
          SELECT id FROM runs
-         WHERE task_id IS NULL
+         WHERE ${RUN_IS_FREE}
            AND status = 'queued'
            AND cancel_requested_at IS NULL
            AND (lease_expires_at IS NULL OR lease_expires_at <= $3::timestamptz)
+           AND NOT ${parentMayBeCutOff("$4")}
+           ${parentRunIds ? `AND parent_run_id IN (${parentRunIds.map((_, i) => `$${i + 5}`).join(", ")})` : ""}
          ORDER BY updated_at ASC
          LIMIT 1
          FOR UPDATE SKIP LOCKED
        )
        RETURNING *`,
-      [leaseOwner, expiresIso, nowIso],
+      [
+        leaseOwner,
+        expiresIso,
+        nowIso,
+        new Date(now.getTime() + leaseTtlMs / 2).toISOString(),
+        ...(parentRunIds ?? []),
+      ],
     );
     return res.rows[0] ? mapRunRow(res.rows[0]) : null;
+  }
+
+  async claimRun(id: string, leaseOwner: string, leaseTtlMs: number): Promise<boolean> {
+    const now = Date.now();
+    const res = await this.pg.query(
+      `UPDATE runs
+       SET status = 'running', lease_owner = $1, lease_expires_at = $2::timestamptz, updated_at = $3::timestamptz
+       WHERE id = $4 AND status = 'queued' AND cancel_requested_at IS NULL
+       RETURNING id`,
+      [leaseOwner, new Date(now + leaseTtlMs).toISOString(), new Date(now).toISOString(), id],
+    );
+    return res.rows.length > 0;
+  }
+
+  async requeueRun(id: string): Promise<void> {
+    await this.pg.query(
+      `UPDATE runs
+       SET status = 'queued', lease_owner = NULL, lease_expires_at = NULL, cancel_requested_at = NULL,
+           error_code = NULL, error_message = NULL, updated_at = $1::timestamptz
+       WHERE id = $2`,
+      [new Date().toISOString(), id],
+    );
+  }
+
+  async claimCutOffRun(leaseOwner: string, leaseTtlMs: number, runId?: string): Promise<RunRecord | null> {
+    const now = Date.now();
+    const res = await this.pg.query(
+      `UPDATE runs
+       SET lease_owner = $1, lease_expires_at = $2::timestamptz,
+           finished_at = $3::timestamptz, updated_at = $3::timestamptz
+       WHERE id = (
+         SELECT id FROM runs
+         WHERE ${RUN_IS_FREE}
+           AND status IN ('running', 'cancelling')
+           AND (lease_expires_at <= $3::timestamptz OR (
+             lease_expires_at IS NULL AND updated_at <= $4::timestamptz
+             ${runId ? "" : "AND status = 'cancelling'"}
+           ))
+           AND (status = 'cancelling' OR NOT ${parentMayBeCutOff("$2")})
+           ${runId ? "AND id = $5" : ""}
+         ORDER BY updated_at ASC
+         LIMIT 1
+         FOR UPDATE SKIP LOCKED
+       )
+       RETURNING *`,
+      [
+        leaseOwner,
+        new Date(now + leaseTtlMs / 2).toISOString(),
+        new Date(now).toISOString(),
+        new Date(now - leaseTtlMs).toISOString(),
+        ...(runId ? [runId] : []),
+      ],
+    );
+    return res.rows[0] ? mapRunRow(res.rows[0]) : null;
+  }
+
+  async restartRun(id: string, leaseOwner: string, restartedMessageId?: string): Promise<boolean> {
+    const res = await this.pg.query(
+      `UPDATE runs
+       SET status = 'queued', lease_owner = NULL, lease_expires_at = NULL,
+           restarted_message_id = COALESCE($1, restarted_message_id), updated_at = $2::timestamptz
+       WHERE id = $3 AND lease_owner = $4 AND status = 'running' AND cancel_requested_at IS NULL
+       RETURNING id`,
+      [restartedMessageId ?? null, new Date().toISOString(), id, leaseOwner],
+    );
+    return res.rows.length > 0;
   }
 
   async renewRunLease(runId: string, leaseOwner: string, leaseTtlMs: number): Promise<boolean> {
@@ -533,6 +687,14 @@ export class PgStateStore implements StateStore {
     );
     const seq = Number(res.rows[0]?.seq ?? 1);
     return { id, seq, ...msg };
+  }
+
+  private async insertRunMessage(msg: RunMessageRecord): Promise<void> {
+    await this.pg.query(
+      `INSERT INTO run_messages (id, run_id, seq, role, author, content, status, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::timestamptz)`,
+      [msg.id, msg.runId, msg.seq, msg.role, msg.author ?? null, msg.content, msg.status, msg.createdAt],
+    );
   }
 
   async listRunMessages(runId: string): Promise<RunMessageRecord[]> {

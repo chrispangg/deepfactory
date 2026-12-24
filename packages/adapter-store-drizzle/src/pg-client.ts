@@ -8,6 +8,9 @@ const MIGRATION_FILES = [
   "0002_webhook_deliveries_pg.sql",
   "0003_cloud_agent_runs_pg.sql",
   "0004_slices_9_10_pg.sql",
+  "0005_task_error_pg.sql",
+  "0006_task_version_pg.sql",
+  "0007_run_restart_pg.sql",
 ] as const;
 
 export function splitSqlStatements(sqlText: string): string[] {
@@ -60,11 +63,9 @@ export interface BunPgOptions {
 export class BunPgQueryExecutor implements PgQueryExecutor {
   private readonly sql: SQL;
 
-  constructor(options: BunPgOptions) {
-    this.sql = new SQL({
-      url: options.url,
-      max: options.max ?? 10,
-    });
+  constructor(options: BunPgOptions | { sql: SQL }) {
+    this.sql =
+      "sql" in options ? options.sql : new SQL({ url: options.url, max: options.max ?? 10 });
   }
 
   async query<T = Record<string, unknown>>(
@@ -82,6 +83,10 @@ export class BunPgQueryExecutor implements PgQueryExecutor {
       rows,
       ...(typeof count === "number" ? { rowCount: count } : { rowCount: rows.length }),
     };
+  }
+
+  async transaction<T>(use: (pg: PgQueryExecutor) => Promise<T>): Promise<T> {
+    return (await this.sql.begin((sql) => use(new BunPgQueryExecutor({ sql })))) as T;
   }
 
   async close(): Promise<void> {

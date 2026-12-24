@@ -86,11 +86,14 @@ export interface MultiAgentMcpToolDef {
   inputSchema: Record<string, unknown>;
 }
 
+/** Shorter than the server's 120-second idle timeout, which would drop the connection first. */
+const MAX_WAIT_SEC = 110;
+
 export const MULTI_AGENT_MCP_TOOLS: MultiAgentMcpToolDef[] = [
   {
     name: "spawn_child_run",
     description:
-      "Spawn a child Cloud Agent Run to handle a delegated subtask in parallel or synchronously. Respects factory spawnableBy permissions and posts results back to your mailbox upon completion.",
+      "Spawn a child Cloud Agent Run to handle a delegated subtask in parallel or synchronously. The child works on a copy of your files as they are now, including uncommitted and new ones but not files git ignores. Its changes stay out of your workspace and your pull request until you call apply_child_changes. Respects factory spawnableBy permissions and posts results back to your mailbox upon completion.",
     inputSchema: {
       type: "object",
       required: ["prompt"],
@@ -118,7 +121,7 @@ export const MULTI_AGENT_MCP_TOOLS: MultiAgentMcpToolDef[] = [
         wait: {
           type: "boolean",
           description:
-            "If true, execute/wait for the child run to finish and return its summary immediately. Defaults to false (async background spawn).",
+            `If true, wait up to ${MAX_WAIT_SEC} seconds for the child run to finish and return its summary. If it takes longer, it keeps going: call wait_for_children. Defaults to false (async background spawn).`,
         },
       },
     },
@@ -135,7 +138,7 @@ export const MULTI_AGENT_MCP_TOOLS: MultiAgentMcpToolDef[] = [
   {
     name: "get_child_run",
     description:
-      "Inspect detailed status, output summary, diff stats, and the workspace unified diff (truncated to 40k characters) plus untracked files for a specific child run (or parent run).",
+      "Inspect detailed status, output summary, git outcome, and error diagnostics for a specific child run (or parent run).",
     inputSchema: {
       type: "object",
       required: ["runId"],
@@ -143,6 +146,43 @@ export const MULTI_AGENT_MCP_TOOLS: MultiAgentMcpToolDef[] = [
         runId: {
           type: "string",
           description: "The ID of the child (or parent) run to inspect.",
+        },
+      },
+    },
+  },
+  {
+    name: "get_child_changes",
+    description:
+      "Read what a finished child run changed: the files, and the diff against the files it started from. Use it to review a child's work before apply_child_changes.",
+    inputSchema: {
+      type: "object",
+      required: ["runId"],
+      properties: {
+        runId: { type: "string", description: "The ID of your child run." },
+        path: { type: "string", description: "Only show this file." },
+        offset: {
+          type: "number",
+          description: "Where to continue a long diff. Use nextOffset from the previous call.",
+        },
+      },
+    },
+  },
+  {
+    name: "apply_child_changes",
+    description:
+      "Merge a finished child run's changes into your workspace, as uncommitted changes. If any file conflicts with your changes or another child's, nothing is applied and the conflicts are listed.",
+    inputSchema: {
+      type: "object",
+      required: ["runId"],
+      properties: {
+        runId: { type: "string", description: "The ID of your child run." },
+        allowConflicts: {
+          type: "boolean",
+          description: "Apply anyway, leaving conflict markers in the files for you to resolve.",
+        },
+        allowUnfinished: {
+          type: "boolean",
+          description: "Apply the changes of a child that failed or was cancelled.",
         },
       },
     },
@@ -203,7 +243,7 @@ export const MULTI_AGENT_MCP_TOOLS: MultiAgentMcpToolDef[] = [
         },
         timeoutSec: {
           type: "number",
-          description: "Maximum seconds to wait (1 to 120, default 60).",
+          description: `Maximum seconds to wait (1 to ${MAX_WAIT_SEC}, default 60).`,
         },
       },
     },
@@ -272,26 +312,14 @@ function isTerminalStatus(status: RunRecord["status"]): boolean {
   return status === "succeeded" || status === "failed" || status === "cancelled";
 }
 
-/** A child's diff can be far larger than a tool result should carry; the patch is cut, not dropped. */
-const MAX_DIFF_CHARS = 40_000;
-
-/**
- * Truncates a unified diff to `limit` characters at a line boundary and says how much was left out.
- * The full patch stays available from `GET /api/v1/runs/:id/diff`.
- */
-export function truncateDiff(text: string, limit = MAX_DIFF_CHARS): string {
-  if (text.length <= limit) return text;
-  const cut = text.lastIndexOf("\n", limit);
-  const head = text.slice(0, cut > 0 ? cut : limit);
-  return `${head}\n… [diff truncated: showing ${head.length} of ${text.length} characters]`;
-}
-
 export interface MultiAgentMcpServerOptions {
   stateStore: StateStore;
   runEngine: CloudAgentRunEngine;
   tokenSecret: string;
   /** Polling interval in ms used by wait_for_children (default 200ms). */
   pollIntervalMs?: number;
+  /** Longest a spawn_child_run call with `wait` stays open. */
+  maxWaitMs?: number;
 }
 
 /**
@@ -304,12 +332,14 @@ export class MultiAgentMcpServer {
   private readonly runEngine: CloudAgentRunEngine;
   private readonly tokenSecret: string;
   private readonly pollIntervalMs: number;
+  private readonly maxWaitMs: number;
 
   constructor(options: MultiAgentMcpServerOptions) {
     this.stateStore = options.stateStore;
     this.runEngine = options.runEngine;
     this.tokenSecret = options.tokenSecret;
     this.pollIntervalMs = options.pollIntervalMs ?? 200;
+    this.maxWaitMs = options.maxWaitMs ?? MAX_WAIT_SEC * 1000;
   }
 
   private async assertRelatedRun(callerRun: RunRecord, targetRunId: string): Promise<RunRecord> {
@@ -428,6 +458,8 @@ export class MultiAgentMcpServer {
       if (!prompt) throw new Error("Tool argument 'prompt' is required.");
 
       const wait = args.wait === true;
+      // Claimed up front when waiting, or a worker could start the same run a second time.
+      const leaseOwner = `mcp-parent:${callerRun.id}`;
       const spawned = await this.runEngine.spawnChildRun(
         callerRun.id,
         {
@@ -437,21 +469,30 @@ export class MultiAgentMcpServer {
           ...(typeof args.harness === "string" ? { harness: args.harness } : {}),
           ...(typeof args.model === "string" ? { model: args.model } : {}),
         },
-        { deferWake: wait },
+        wait ? { deferWake: true, claimImmediately: { leaseOwner } } : {},
       );
+      const details = {
+        mailboxMessageId: spawned.mailbox.id,
+        ...(spawned.start ? { start: spawned.start } : {}),
+      };
 
       if (wait) {
-        const finalRun = await this.runEngine.executeRun(spawned.run.id, `mcp-parent:${callerRun.id}`);
+        const execution = this.runEngine.executeRun(spawned.run.id, leaseOwner);
+        const timeout = Promise.withResolvers<null>();
+        const timer = setTimeout(() => timeout.resolve(null), this.maxWaitMs);
+        const finalRun = await Promise.race([execution, timeout.promise]).finally(() =>
+          clearTimeout(timer),
+        );
+        if (finalRun) return { run: summarizeRunForMcp(finalRun), ...details };
+        execution.catch(() => {});
         return {
-          run: summarizeRunForMcp(finalRun),
-          mailboxMessageId: spawned.mailbox.id,
+          run: summarizeRunForMcp((await this.stateStore.getRun(spawned.run.id)) ?? spawned.run),
+          ...details,
+          note: "The child is still working. Call wait_for_children to wait for it.",
         };
       }
 
-      return {
-        run: summarizeRunForMcp(spawned.run),
-        mailboxMessageId: spawned.mailbox.id,
-      };
+      return { run: summarizeRunForMcp(spawned.run), ...details };
     }
 
     if (toolName === "list_child_runs") {
@@ -470,15 +511,25 @@ export class MultiAgentMcpServer {
       return {
         run: summarizeRunForMcp(target),
         diffStats: diff?.stats ?? null,
-        ...(diff
-          ? {
-              branchName: diff.branchName ?? null,
-              baseSha: diff.baseSha ?? null,
-              unifiedDiff: truncateDiff(diff.unifiedDiff),
-              untrackedFiles: diff.untrackedFiles,
-            }
-          : {}),
       };
+    }
+
+    if (toolName === "get_child_changes") {
+      const runId = typeof args.runId === "string" ? args.runId.trim() : "";
+      if (!runId) throw new Error("Tool argument 'runId' is required.");
+      return this.runEngine.getChildChanges(callerRun.id, runId, {
+        ...(typeof args.path === "string" ? { path: args.path } : {}),
+        ...(typeof args.offset === "number" ? { offset: args.offset } : {}),
+      });
+    }
+
+    if (toolName === "apply_child_changes") {
+      const runId = typeof args.runId === "string" ? args.runId.trim() : "";
+      if (!runId) throw new Error("Tool argument 'runId' is required.");
+      return this.runEngine.applyChildChanges(callerRun.id, runId, {
+        allowConflicts: args.allowConflicts === true,
+        allowUnfinished: args.allowUnfinished === true,
+      });
     }
 
     if (toolName === "send_mailbox_message") {
@@ -528,7 +579,7 @@ export class MultiAgentMcpServer {
         ? args.runIds.map(String).filter(Boolean)
         : undefined;
       const timeoutSec = Math.min(
-        120,
+        MAX_WAIT_SEC,
         Math.max(1, typeof args.timeoutSec === "number" ? args.timeoutSec : 60),
       );
       const deadline = Date.now() + timeoutSec * 1000;
@@ -540,35 +591,40 @@ export class MultiAgentMcpServer {
         }
       }
 
-      while (true) {
-        const children = await this.runEngine.listChildRuns(callerRun.id);
-        const scoped = requestedIds
-          ? children.filter((c) => requestedIds.includes(c.id))
-          : children;
+      return this.runEngine.whileWaiting(callerRun.id, async () => {
+        while (true) {
+          const children = await this.runEngine.listChildRuns(callerRun.id);
+          const scoped = requestedIds
+            ? children.filter((c) => requestedIds.includes(c.id))
+            : children;
 
-        const allDone = scoped.every((c) => isTerminalStatus(c.status));
-        if (allDone || Date.now() >= deadline) {
-          const mailbox = await this.runEngine.listMailboxMessages(callerRun.id);
-          const childIds = new Set(scoped.map((c) => c.id));
-          return {
-            completed: allDone,
-            timedOut: !allDone,
-            children: scoped.map(summarizeRunForMcp),
-            results: mailbox.filter(
-              (m) => m.toRunId === callerRun.id && childIds.has(m.fromRunId) && m.kind === "result",
-            ),
-          };
+          const allDone = scoped.every((c) => isTerminalStatus(c.status));
+          if (allDone || Date.now() >= deadline) {
+            const mailbox = await this.runEngine.listMailboxMessages(callerRun.id);
+            const childIds = new Set(scoped.map((c) => c.id));
+            return {
+              completed: allDone,
+              timedOut: !allDone,
+              children: scoped.map(summarizeRunForMcp),
+              results: mailbox.filter(
+                (m) => m.toRunId === callerRun.id && childIds.has(m.fromRunId) && m.kind === "result",
+              ),
+            };
+          }
+
+          await new Promise((r) => setTimeout(r, this.pollIntervalMs));
         }
-
-        await new Promise((r) => setTimeout(r, this.pollIntervalMs));
-      }
+      });
     }
 
     throw new Error(`Unknown MCP tool '${toolName}'.`);
   }
 }
 
-export function buildMultiAgentSystemPromptHint(runId: string): string {
+export function buildMultiAgentSystemPromptHint(
+  runId: string,
+  opts: { isChild?: boolean } = {},
+): string {
   return [
     "",
     "# Multi-Agent Orchestration (SpecFoundry)",
@@ -576,7 +632,13 @@ export function buildMultiAgentSystemPromptHint(runId: string): string {
     "When a task benefits from parallel or specialized delegation, you can call:",
     "- `spawn_child_run` to launch a child sub-agent run (set `wait: true` to block for its result, or `wait: false` to run in parallel)",
     "- `wait_for_children` / `list_child_runs` / `get_child_run` to track child progress and outcomes",
-    "- `get_child_run` returns each child's `unifiedDiff` and `untrackedFiles`: apply that patch to your own workspace (`git apply`) when you need the child's changes, since every child runs in its own sandbox",
+    "- `get_child_changes` to review what a finished child changed, then `apply_child_changes` to merge it into your workspace",
     "- `read_mailbox` / `send_mailbox_message` to exchange durable messages with child runs or your parent run",
+    "A child starts with a copy of your files as they are when you spawn it, except files git ignores. Give parallel children different files to change. A child's work is lost from the final result unless you apply it.",
+    ...(opts.isChild
+      ? [
+          "You are a child run yourself. Your workspace is a copy of your parent's files. Leave your changes in it: your parent reviews and applies them after you finish. Don't push or open a pull request.",
+        ]
+      : []),
   ].join("\n");
 }

@@ -5,6 +5,8 @@ description: Every environment variable supported by the SpecFoundry Control Pla
 
 Environment variables configure both the default runtime bootstrap (when no `runtime.yaml` is passed) and `${VAR:-default}` placeholders inside `runtime.yaml` and `docker-compose.yml`.
 
+With Docker Compose, Dokploy or Coolify, the server only gets variables that the Compose file lists under `environment:` in the `control-plane` service. Setting any other one in `.env` or an **Environment** tab does nothing until you [add it there](/docs/self-hosting/dokploy-and-coolify#raw-compose-files).
+
 ## Server, Factory & Runtime Selection
 
 | Variable | Default | Description |
@@ -15,7 +17,7 @@ Environment variables configure both the default runtime bootstrap (when no `run
 | `SPECFOUNDRY_FACTORY_HOST_DIR` | `./examples/sample-factory` | Host directory mounted at `/factory:ro` by `docker-compose.yml` |
 | `SPECFOUNDRY_RUNTIME` | — | Path to a `runtime.yaml` profile |
 | `CONTROL_PLANE_URL` | `http://localhost:4310` | Public Control Plane URL embedded in gate notification links |
-| `SPECFOUNDRY_INTERNAL_URL` | `http://<host>:<port>` | Control Plane URL reachable from inside sandboxes for `/api/v1/mcp/multi-agent` |
+| `SPECFOUNDRY_INTERNAL_URL` | `http://<host>:<port>` | Control Plane URL that sandboxes use for `/api/v1/mcp/multi-agent`. See [Sandbox Reachability](/docs/cloud-runs/multi-agent-orchestration#configuring-sandbox-reachability) |
 | `SPECFOUNDRY_MCP_SECRET` | Random per boot | Shared HMAC-SHA256 secret for signing run-scoped MCP tokens across replicas |
 
 ## Authentication & CLI Remote Access
@@ -44,10 +46,11 @@ Environment variables configure both the default runtime bootstrap (when no `run
 | --- | --- | --- |
 | `SPECFOUNDRY_HARNESS` | `auto` (`mock` in Compose) | Override harness for all workers (`auto`, `mock`, `claude-code`, `codex`, `opencode`, `gemini-cli`, or custom type) |
 | `SPECFOUNDRY_LLM_PROVIDER` | Auto-detected | Evaluator & scorer judge provider (`anthropic`, `openai`, `heuristic`) |
-| `SPECFOUNDRY_WORKER_MODE` | `all` | Run mode: `all` (API + worker pool), `api` (enqueue only), or `worker` (poll & execute only) |
-| `SPECFOUNDRY_WORKER_CONCURRENCY` | `4` | Maximum concurrent runs executed per `RunWorkerPool` replica |
-| `SPECFOUNDRY_WORKER_LEASE_TTL_SEC` | `60` | Run lease duration in seconds |
+| `SPECFOUNDRY_WORKER_MODE` | `all` | Run mode: `all` (API + worker pool), `api` (enqueue only), or `worker` (poll & execute only). Servers in `api` mode don't continue runs or Blueprint tasks after a restart |
+| `SPECFOUNDRY_WORKER_CONCURRENCY` | `4` | How many agents one server runs at once. Queued runs, child runs and Blueprint stages [share it](/docs/concepts/cloud-agent-runs#one-limit-per-server) |
+| `SPECFOUNDRY_WORKER_LEASE_TTL_SEC` | `60` | Run and Blueprint task lease duration in seconds. After a crash, a server waits this long before it continues a run or Blueprint task |
 | `SPECFOUNDRY_WORKER_POLL_MS` | `500` | Worker pool polling interval in milliseconds |
+| `SPECFOUNDRY_BLUEPRINT_MAX_STEPS` | `100` | Stages a Blueprint task can run without an approval before it [stops](/docs/foundry-config/blueprints#stage-limit) |
 | `ANTHROPIC_API_KEY` | — | Anthropic API key for `claude-code` and Anthropic LLM evaluator/judge |
 | `ANTHROPIC_BASE_URL` | — | Anthropic-compatible gateway base URL for `claude-code` (e.g. `https://openrouter.ai/api`). Claude Code appends `/v1/messages` |
 | `ANTHROPIC_AUTH_TOKEN` | — | Bearer token for an Anthropic-compatible gateway (used with `ANTHROPIC_BASE_URL`; `ANTHROPIC_API_KEY` is sent blank so the gateway credential wins) |

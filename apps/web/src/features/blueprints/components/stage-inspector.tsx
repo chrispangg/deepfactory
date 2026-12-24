@@ -11,14 +11,16 @@ import {
   Terminal,
   Wrench,
 } from "lucide-react";
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import { Textarea } from "@/components/ui/textarea";
+import { getStageLabel } from "@/lib/stages";
 import type {
   BlueprintGraphNode,
+  BlueprintGraphPayload,
   EventRecord,
   FactoryInfo,
   TaskDetailResponse,
@@ -26,6 +28,7 @@ import type {
 
 interface StageInspectorProps {
   stage: BlueprintGraphNode | null;
+  graph: BlueprintGraphPayload;
   factory: FactoryInfo;
   taskDetail: TaskDetailResponse | null;
   onRespondGate: (gateId: string, answer: string, note?: string) => Promise<void>;
@@ -103,6 +106,7 @@ function renderEventLine(ev: EventRecord): { tag: string; tone: string; body: st
 
 export function StageInspector({
   stage,
+  graph,
   factory,
   taskDetail,
   onRespondGate,
@@ -117,13 +121,20 @@ export function StageInspector({
         <Terminal className="mb-3 h-8 w-8 text-zinc-600" />
         <p className="font-medium text-zinc-200">Select a Blueprint stage</p>
         <p className="mt-1 max-w-[240px] text-xs text-zinc-500">
-          Click any node on the canvas to inspect worker bindings, runs, human gates, and live
+          Select a stage to see its worker bindings, runs, human gates, and live
           transcripts.
         </p>
       </div>
     );
   }
 
+  // A group also links to its own first stage, which the graph shows inside it.
+  const childNames = new Set(
+    graph.nodes.filter((node) => node.scopePath.includes(stage.id)).map((node) => node.id),
+  );
+  const nextStages = graph.edges.filter(
+    ({ source, target }) => source === stage.id && !childNames.has(target),
+  );
   const worker = stage.worker ? factory.workers[stage.worker] : undefined;
   const stageRuns = (taskDetail?.runs ?? []).filter((r) => r.stageName === stage.id);
   const stageEvents = (taskDetail?.events ?? []).filter((ev) => ev.stageName === stage.id);
@@ -144,7 +155,7 @@ export function StageInspector({
         {/* Header */}
         <div>
           <div className="flex items-center justify-between gap-2">
-            <h2 className="font-mono text-base font-semibold text-zinc-100">{stage.label}</h2>
+            <h2 className="font-mono text-base font-semibold text-zinc-100">{stage.displayName ?? stage.label}</h2>
             <Badge variant="outline" className="font-mono text-[10px] uppercase">
               {stage.kind}
             </Badge>
@@ -218,6 +229,38 @@ export function StageInspector({
             <div className="rounded-lg border border-zinc-800 bg-zinc-900/60 p-3 text-xs leading-relaxed text-zinc-300 whitespace-pre-wrap">
               {stage.prompt}
             </div>
+          </div>
+        )}
+
+        {stage.gates.length > 0 && (
+          <div className="space-y-1.5">
+            <h3 className="text-[11px] font-medium uppercase tracking-wider text-zinc-400">
+              Approvals
+            </h3>
+            {stage.gates.map((gate) => (
+              <p key={gate.name} className="text-xs leading-relaxed text-zinc-300">
+                <span className="font-mono text-zinc-200">{gate.name}</span>
+                {gate.when ? `: ${gate.when}` : ": every time"}
+              </p>
+            ))}
+          </div>
+        )}
+
+        {nextStages.length > 0 && (
+          <div className="space-y-1.5">
+            <h3 className="text-[11px] font-medium uppercase tracking-wider text-zinc-400">
+              Next
+            </h3>
+            <dl className="space-y-1.5 text-xs leading-relaxed">
+              {nextStages.map((edge) => (
+                <Fragment key={edge.id}>
+                  <dt className="text-zinc-200">
+                    {edge.target === "__end__" ? "Finish" : getStageLabel(graph, edge.target)}
+                  </dt>
+                  {edge.when && <dd className="text-zinc-400">{edge.when}</dd>}
+                </Fragment>
+              ))}
+            </dl>
           </div>
         )}
 

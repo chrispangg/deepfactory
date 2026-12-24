@@ -2,11 +2,14 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { defineConfig, devices } from "@playwright/test";
-import { AUTH_URL, OPEN_URL, OPERATOR_KEY, SCRIPTED_URL, VIEWER_KEY } from "./e2e/servers";
+import { APPROVALS_URL, AUTH_URL, OPEN_URL, OPERATOR_KEY, SCRIPTED_URL, VIEWER_KEY } from "./e2e/servers";
 
 const repoRoot = resolve(import.meta.dirname, "../..");
 
-function serve(url: string, { apiKeys = "", agent = "mock" } = {}) {
+function serve(
+  url: string,
+  { apiKeys = "", agent = "mock", factory = "examples/sample-factory" } = {},
+) {
   const state = mkdtempSync(join(tmpdir(), "specfoundry-e2e-"));
   const runtime = join(state, "runtime.yaml");
   writeFileSync(
@@ -29,7 +32,7 @@ function serve(url: string, { apiKeys = "", agent = "mock" } = {}) {
   );
   return {
     command: [
-      "bun run apps/cli/src/index.ts serve examples/sample-factory",
+      `bun run apps/cli/src/index.ts serve ${factory}`,
       `--host 127.0.0.1 --port ${new URL(url).port} --runtime "${runtime}"`,
       `--harness ${agent} --web-dir apps/web/out`,
     ].join(" "),
@@ -66,5 +69,6 @@ export default defineConfig({
     serve(OPEN_URL),
     serve(AUTH_URL, { apiKeys: `vera:viewer:${VIEWER_KEY},omar:operator:${OPERATOR_KEY}` }),
     serve(SCRIPTED_URL, { agent: "scripted" }),
+    serve(APPROVALS_URL, { agent: "scripted", factory: "apps/web/e2e/approvals-factory" }),
   ],
 });

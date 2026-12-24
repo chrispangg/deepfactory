@@ -179,7 +179,7 @@ sequenceDiagram
   Note over Worker,Artifacts: Phase C: Snapshot, Diff & Optional PR Delivery
   Worker->>Sandbox: Capture git diff, untracked files, headSha, harness session state
   Worker->>Artifacts: put(snapshots/<runId>/<msgId>.json)
-  opt autoCreatePr && commits/changes present
+  opt autoCreatePr && commits/changes present (a Blueprint task does this once, after its last run)
     Worker->>Sandbox: git push origin specfoundry/<runId>
     Worker->>API: CodeForgeAdapter.ensurePullRequest()
   end
@@ -239,7 +239,8 @@ export interface WorkspaceSnapshotBundle {
 ### 3.4 Cancellation, Interrupts & Lease Recovery
 
 1. **Lease Heartbeat:** While a `RunWorker` holds a run, it renews `lease_expires_at` every `leaseTtlMs / 3` (e.g. every 20s on a 60s lease) and checks `cancel_requested_at`.
-2. **Crash Recovery:** If a Control Plane container crashes or restarts in Dokploy/Compose, its lease expires after `leaseTtlMs` and another (or restarted) worker automatically reclaims the run (or marks it `failed` with `WORKER_LEASE_EXPIRED` if non-idempotent mid-turn — configurable via `retryOnCrash`, default `false` to prevent double-pushing/double-spending, with full snapshot recovery available via follow-up!).
+2. **Crash Recovery:** A Blueprint task whose server stopped is claimed by another (or the restarted) server once its lease has expired, or at once after a clean stop. A stage that was cut short starts again once from the files it began with; if it is cut short again, it fails with `SERVER_STOPPED_NOT_RESTARTED`. The task's pull request is opened after the last stage, outside any run; a crash after `gitOutcome.pushStarted` was saved and before `pushed` was fails the task.
+   Runs without an unfinished task are claimed with `claimCutOffRun`, and `planCutOffRun` decides what becomes of them. The same run is queued again (`restartRun`) rather than replaced, because its chat and links use its id. `restartedMessageId` is saved in the same statement, so each message starts again at most once.
 3. **Hard Cancel (`POST /api/v1/runs/:id/cancel`):**
    - Sets `cancel_requested_at = NOW()` and `status = 'cancelling'` in DB.
    - Publishes `{ type: "cancel", runId }` on the local event bus + Postgres `NOTIFY`.
@@ -292,7 +293,9 @@ export interface WorkspaceSnapshotBundle {
 3. **`StateStore` Additions:**
    - `getRun(id: string): Promise<RunRecord | null>`
    - `listRuns(filter?: RunListFilter): Promise<RunRecord[]>`
-   - `claimNextRunnableRun(leaseOwner: string, leaseTtlMs: number): Promise<RunRecord | null>`
+   - `claimNextRunnableRun(leaseOwner: string, leaseTtlMs: number, filter?: { parentRunIds?: string[] }): Promise<RunRecord | null>`
+   - `claimCutOffRun(leaseOwner: string, leaseTtlMs: number, runId?: string): Promise<RunRecord | null>`
+   - `restartRun(id: string, leaseOwner: string, restartedMessageId?: string): Promise<boolean>`
    - `renewRunLease(runId: string, leaseOwner: string, leaseTtlMs: number): Promise<boolean>`
    - `requestRunCancel(runId: string, requestedAt: string): Promise<RunRecord | null>`
    - `appendRunMessage(msg: Omit<RunMessageRecord, "id" | "seq">): Promise<RunMessageRecord>`
@@ -473,7 +476,7 @@ worker:
   pollIntervalMs: 1000
 ```
 
-- **Small VPS / Docker Compose / Dokploy (`mode: all`):** Zero extra containers needed — the existing `control-plane` service runs both the HTTP/SSE API and an in-process `RunWorkerPool` (default concurrency `4`).
+- **Small VPS / Docker Compose / Dokploy (`mode: all`):** Zero extra containers needed — the existing `control-plane` service runs both the HTTP/SSE API and an in-process `RunWorkerPool`. `concurrency` (default `4`) is one limit for queued runs and Blueprint stages (`RunSlots`).
 - **Scaled Deployment (`mode: api` + `mode: worker` replicas):** Scale API and Worker containers independently against the same PostgreSQL + ArtifactStore (`Azure Blob` or shared volume). PostgreSQL `FOR UPDATE SKIP LOCKED` prevents double-claiming, and PostgreSQL `LISTEN/NOTIFY` fans out live events and cancel signals across replicas.
 
 ### 7.2 Relationship to Blueprint Tasks & LLM Evaluators

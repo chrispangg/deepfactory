@@ -138,6 +138,12 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
+  /** Returns as soon as the task exists, unlike `createTask`, which waits for it to stop. */
+  startTask: (body: { prompt: string; repo?: RunRepoSpec; triggerSource?: string }) =>
+    requestJson<{ task: TaskRecord }>("/api/tasks?sync=false", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
   listOpenGates: () => requestJson<{ gates: EnrichedGate[] }>("/api/gates"),
   respondToGate: (
     gateId: string,

@@ -13,6 +13,7 @@ import type {
 import { DEFAULT_SANDBOX_IMAGE } from "@specfoundry/protocol";
 import type { ResolvedRunner } from "@specfoundry/spec";
 import { EgressProxy } from "./egress-proxy.ts";
+import { type DockerHost, fitToHost, type InstanceShape, parseDockerHost } from "./host-limits.ts";
 
 const EXEC_ID_ENV = "SPECFOUNDRY_EXEC_ID";
 
@@ -190,6 +191,10 @@ export const MISSING_DEFAULT_IMAGE = [
 
 const CONTROL_PLANE_PROXY_ALIAS = "specfoundry-proxy";
 
+function networkPrefix(runId: string): string {
+  return `specfoundry-net-${runId}-`.replace(/[^a-zA-Z0-9_.-]/g, "-");
+}
+
 function resolveContainerPath(workspaceDir: string, filePath: string): string {
   if (filePath.startsWith("/")) return posix.normalize(filePath);
   return posix.normalize(posix.join(workspaceDir, filePath));
@@ -354,6 +359,17 @@ export class DockerSandboxProvider implements SandboxProvider {
     };
   }
 
+  /** Asks the daemon that runs the sandboxes, which can be on another machine or have fewer CPUs than this one. */
+  private async readDockerHost(): Promise<DockerHost | undefined> {
+    const info = await this.executor.run([
+      this.docker,
+      "info",
+      "--format",
+      "{{.NCPU}} {{.MemTotal}}",
+    ]);
+    return info.exitCode === 0 ? parseDockerHost(info.stdout) : undefined;
+  }
+
   async allocate(req: SandboxAllocateRequest): Promise<SandboxHandle> {
     const args: string[] = [
       this.docker,
@@ -369,11 +385,11 @@ export class DockerSandboxProvider implements SandboxProvider {
       `specfoundry.run=${req.runId}`,
     ];
 
-    const shape = req.target.metadata?.instanceShape as
-      | { vcpus?: number; memoryGb?: number }
-      | undefined;
-    if (shape?.vcpus) args.push("--cpus", String(shape.vcpus));
-    if (shape?.memoryGb) args.push("--memory", `${shape.memoryGb}g`);
+    const shape = req.target.metadata?.instanceShape as InstanceShape | undefined;
+    const limits = shape
+      ? fitToHost(req.target.runnerName, shape, await this.readDockerHost())
+      : undefined;
+    if (limits) args.push(...limits.args);
 
     let proxy: EgressProxy | undefined;
     let networkName: string | undefined;
@@ -388,7 +404,7 @@ export class DockerSandboxProvider implements SandboxProvider {
       let proxyHost = this.containerProxyHost;
 
       if (this.useInternalNetwork) {
-        networkName = `specfoundry-net-${req.runId}-${Date.now()}`.replace(/[^a-zA-Z0-9_.-]/g, "-");
+        networkName = `${networkPrefix(req.runId)}${Date.now()}`;
         const netRes = await this.executor.run([
           this.docker,
           "network",
@@ -477,6 +493,7 @@ export class DockerSandboxProvider implements SandboxProvider {
       taskId: req.taskId,
       runId: req.runId,
       workspaceDir: this.workspaceDir,
+      ...(limits?.warning ? { warnings: [limits.warning] } : {}),
       ...(proxy ? { metadata: { proxyPort: proxy.port, networkName } } : {}),
     };
     try {
@@ -657,6 +674,32 @@ export class DockerSandboxProvider implements SandboxProvider {
     }
     if (state.proxy) {
       await state.proxy.stop();
+    }
+  }
+
+  async releaseLeftover(runId: string): Promise<void> {
+    const label = `label=specfoundry.run=${runId}`;
+    const found = await this.executor.run([this.docker, "ps", "-aq", "--filter", label]);
+    const containerIds = found.stdout.split(/\s+/).filter(Boolean);
+    if (containerIds.length > 0) await this.executor.run([this.docker, "rm", "-f", ...containerIds]);
+
+    const listed = await this.executor.run([
+      this.docker,
+      "network",
+      "ls",
+      "--format",
+      "{{.Name}}",
+      "--filter",
+      `name=${networkPrefix(runId)}`,
+    ]);
+    for (const network of listed.stdout.split(/\s+/).filter(Boolean)) {
+      // A network can't be removed while a server is attached to it, and it may not be this one.
+      const filter = `network=${network}`;
+      const attached = await this.executor.run([this.docker, "ps", "-aq", "--filter", filter]);
+      for (const container of attached.stdout.split(/\s+/).filter(Boolean)) {
+        await this.executor.run([this.docker, "network", "disconnect", "-f", network, container]);
+      }
+      await this.executor.run([this.docker, "network", "rm", network]);
     }
   }
 }

@@ -25,6 +25,7 @@ import type {
   StateStore,
   TaskRecord,
   TaskStatus,
+  TaskStep,
   UsageMetrics,
   WebhookDeliveryRecord,
 } from "@specfoundry/protocol";
@@ -51,6 +52,8 @@ CREATE TABLE IF NOT EXISTS tasks (
   prompt TEXT NOT NULL,
   status TEXT NOT NULL,
   scope_stack_json TEXT NOT NULL,
+  error_message TEXT,
+  version INTEGER NOT NULL DEFAULT 0,
   lease_owner TEXT,
   lease_expires_at TEXT,
   created_at TEXT NOT NULL,
@@ -85,6 +88,7 @@ CREATE TABLE IF NOT EXISTS runs (
   lease_owner TEXT,
   lease_expires_at TEXT,
   cancel_requested_at TEXT,
+  restarted_message_id TEXT,
   error_code TEXT,
   error_message TEXT,
   created_at TEXT NOT NULL DEFAULT '',
@@ -207,6 +211,11 @@ CREATE TABLE IF NOT EXISTS webhook_deliveries (
 );
 `;
 
+const EXTRA_TASK_COLUMNS: Array<[string, string]> = [
+  ["error_message", "TEXT"],
+  ["version", "INTEGER NOT NULL DEFAULT 0"],
+];
+
 const EXTRA_RUN_COLUMNS: Array<[string, string]> = [
   ["title", "TEXT"],
   ["trigger_source", "TEXT NOT NULL DEFAULT 'blueprint'"],
@@ -221,11 +230,38 @@ const EXTRA_RUN_COLUMNS: Array<[string, string]> = [
   ["lease_owner", "TEXT"],
   ["lease_expires_at", "TEXT"],
   ["cancel_requested_at", "TEXT"],
+  ["restarted_message_id", "TEXT"],
   ["error_code", "TEXT"],
   ["error_message", "TEXT"],
   ["created_at", "TEXT NOT NULL DEFAULT ''"],
   ["updated_at", "TEXT NOT NULL DEFAULT ''"],
 ];
+
+/** Whether no unfinished Blueprint task takes care of the run. */
+const RUN_IS_FREE = `(task_id IS NULL OR EXISTS (
+  SELECT 1 FROM tasks
+  WHERE tasks.id = runs.task_id AND tasks.status IN ('completed', 'failed', 'cancelled')
+))`;
+
+/** Takes the time half a lease from now. */
+const PARENT_MAY_BE_CUT_OFF = `EXISTS (
+  SELECT 1 FROM runs AS parent
+  WHERE parent.id = runs.parent_run_id
+    AND parent.status IN ('running', 'cancelling')
+    AND parent.lease_expires_at <= ?
+)`;
+
+function toTaskValues(
+  patch: Partial<Pick<TaskRecord, "status" | "scopeStack" | "errorMessage" | "updatedAt">>,
+): Partial<typeof schema.tasks.$inferInsert> {
+  return {
+    updatedAt: patch.updatedAt ?? new Date().toISOString(),
+    ...(patch.status !== undefined ? { status: patch.status } : {}),
+    ...(patch.scopeStack !== undefined ? { scopeStackJson: JSON.stringify(patch.scopeStack) } : {}),
+    ...(patch.errorMessage !== undefined ? { errorMessage: patch.errorMessage } : {}),
+    ...(patch.status && patch.status !== "running" ? { leaseOwner: null, leaseExpiresAt: null } : {}),
+  };
+}
 
 function mapTaskRow(row: typeof schema.tasks.$inferSelect): TaskRecord {
   return {
@@ -238,6 +274,8 @@ function mapTaskRow(row: typeof schema.tasks.$inferSelect): TaskRecord {
     prompt: row.prompt,
     status: row.status as TaskStatus,
     scopeStack: JSON.parse(row.scopeStackJson) as ScopeFrame[],
+    ...(row.errorMessage ? { errorMessage: row.errorMessage } : {}),
+    version: row.version,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -271,6 +309,7 @@ function mapRunRow(row: typeof schema.runs.$inferSelect): RunRecord {
     ...(row.leaseOwner ? { leaseOwner: row.leaseOwner } : {}),
     ...(row.leaseExpiresAt ? { leaseExpiresAt: row.leaseExpiresAt } : {}),
     ...(row.cancelRequestedAt ? { cancelRequestedAt: row.cancelRequestedAt } : {}),
+    ...(row.restartedMessageId ? { restartedMessageId: row.restartedMessageId } : {}),
     ...(row.errorCode ? { errorCode: row.errorCode } : {}),
     ...(row.errorMessage ? { errorMessage: row.errorMessage } : {}),
     ...(row.createdAt ? { createdAt: row.createdAt } : {}),
@@ -331,15 +370,21 @@ export class SqliteStateStore implements StateStore {
   }
 
   private ensureLegacyColumns(): void {
-    const existing = new Set(
-      this.sqlite
-        .query<{ name: string }, []>("PRAGMA table_info(runs)")
-        .all()
-        .map((c) => c.name),
-    );
-    for (const [col, def] of EXTRA_RUN_COLUMNS) {
-      if (!existing.has(col)) {
-        this.sqlite.exec(`ALTER TABLE runs ADD COLUMN ${col} ${def}`);
+    const extraColumns: Array<[table: string, columns: Array<[string, string]>]> = [
+      ["runs", EXTRA_RUN_COLUMNS],
+      ["tasks", EXTRA_TASK_COLUMNS],
+    ];
+    for (const [table, columns] of extraColumns) {
+      const existing = new Set(
+        this.sqlite
+          .query<{ name: string }, []>(`PRAGMA table_info(${table})`)
+          .all()
+          .map((c) => c.name),
+      );
+      for (const [col, def] of columns) {
+        if (!existing.has(col)) {
+          this.sqlite.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
+        }
       }
     }
   }
@@ -377,7 +422,7 @@ export class SqliteStateStore implements StateStore {
     };
   }
 
-  async createTask(task: TaskRecord): Promise<void> {
+  async createTask(task: Omit<TaskRecord, "version">): Promise<void> {
     this.db
       .insert(schema.tasks)
       .values({
@@ -388,6 +433,7 @@ export class SqliteStateStore implements StateStore {
         prompt: task.prompt,
         status: task.status,
         scopeStackJson: JSON.stringify(task.scopeStack),
+        errorMessage: task.errorMessage ?? null,
         createdAt: task.createdAt,
         updatedAt: task.updatedAt,
       })
@@ -411,35 +457,37 @@ export class SqliteStateStore implements StateStore {
 
   async updateTask(
     id: string,
-    patch: Partial<Pick<TaskRecord, "status" | "scopeStack" | "updatedAt">>,
+    patch: Partial<Pick<TaskRecord, "status" | "scopeStack" | "errorMessage" | "updatedAt">>,
   ): Promise<void> {
-    const values: Partial<typeof schema.tasks.$inferInsert> = {
-      updatedAt: patch.updatedAt ?? new Date().toISOString(),
-    };
-    if (patch.status !== undefined) values.status = patch.status;
-    if (patch.scopeStack !== undefined) values.scopeStackJson = JSON.stringify(patch.scopeStack);
-    if (patch.status && patch.status !== "running") {
-      values.leaseOwner = null;
-      values.leaseExpiresAt = null;
-    }
-
-    this.db.update(schema.tasks).set(values).where(eq(schema.tasks.id, id)).run();
+    this.db.update(schema.tasks).set(toTaskValues(patch)).where(eq(schema.tasks.id, id)).run();
   }
 
   async claimNextRunnableTask(leaseOwner: string, leaseTtlMs: number): Promise<TaskRecord | null> {
     const nowIso = new Date().toISOString();
     const expiresIso = new Date(Date.now() + leaseTtlMs).toISOString();
+    const idleSinceIso = new Date(Date.now() - leaseTtlMs).toISOString();
 
     const claimTx = this.sqlite.transaction((): TaskRecord | null => {
       const candidate = this.sqlite
-        .query<{ id: string }, [string]>(
+        .query<{ id: string }, [string, string, string, string]>(
           `SELECT id FROM tasks
-           WHERE status IN ('queued', 'running')
-             AND (lease_expires_at IS NULL OR lease_expires_at < ?)
+           WHERE (
+               status IN ('queued', 'running')
+               OR (status = 'waiting_on_gate' AND NOT EXISTS (
+                 SELECT 1 FROM gates
+                 WHERE gates.task_id = tasks.id AND (gates.status = 'open' OR gates.answered_at > ?)
+               ))
+             )
+             AND (
+               lease_expires_at <= ?
+               OR (lease_expires_at IS NULL AND updated_at <= ? AND NOT EXISTS (
+                 SELECT 1 FROM runs WHERE runs.task_id = tasks.id AND runs.lease_expires_at > ?
+               ))
+             )
            ORDER BY updated_at ASC
            LIMIT 1`,
         )
-        .get(nowIso);
+        .get(idleSinceIso, nowIso, idleSinceIso, nowIso);
 
       if (!candidate) return null;
 
@@ -458,7 +506,57 @@ export class SqliteStateStore implements StateStore {
     return claimTx();
   }
 
+  async leaseTask(id: string, leaseOwner: string, leaseTtlMs: number): Promise<boolean> {
+    const now = Date.now();
+    const res = this.sqlite
+      .query(
+        `UPDATE tasks
+         SET lease_owner = ?, lease_expires_at = ?
+         WHERE id = ? AND status IN ('queued', 'running')
+           AND (lease_owner = ? OR lease_expires_at IS NULL OR lease_expires_at <= ?)`,
+      )
+      .run(
+        leaseOwner,
+        new Date(now + leaseTtlMs).toISOString(),
+        id,
+        leaseOwner,
+        new Date(now).toISOString(),
+      );
+    return res.changes > 0;
+  }
+
+  async commitTaskStep({ taskId, leaseOwner, version, task, run, gate }: TaskStep): Promise<boolean> {
+    return this.sqlite.transaction((): boolean => {
+      const moved = this.db
+        .update(schema.tasks)
+        .set({ ...toTaskValues(task), version: version + 1 })
+        .where(
+          and(
+            eq(schema.tasks.id, taskId),
+            eq(schema.tasks.version, version),
+            eq(schema.tasks.leaseOwner, leaseOwner),
+          ),
+        )
+        .returning({ id: schema.tasks.id })
+        .get();
+      if (!moved) return false;
+      if (run) {
+        this.insertRun(run.record);
+        this.insertRunMessage(run.message);
+      }
+      if (gate) {
+        this.patchRun(gate.runId, { status: "paused_on_gate" });
+        this.insertGate(gate);
+      }
+      return true;
+    })();
+  }
+
   async createRun(run: RunRecord): Promise<void> {
+    this.insertRun(run);
+  }
+
+  private insertRun(run: RunRecord): void {
     const now = new Date().toISOString();
     this.db
       .insert(schema.runs)
@@ -528,6 +626,10 @@ export class SqliteStateStore implements StateStore {
   }
 
   async updateRun(id: string, patch: Partial<RunRecord>): Promise<void> {
+    this.patchRun(id, patch);
+  }
+
+  private patchRun(id: string, patch: Partial<RunRecord>): void {
     const values: Partial<typeof schema.runs.$inferInsert> = {
       updatedAt: patch.updatedAt ?? new Date().toISOString(),
     };
@@ -574,22 +676,29 @@ export class SqliteStateStore implements StateStore {
     return rows.map(mapRunRow);
   }
 
-  async claimNextRunnableRun(leaseOwner: string, leaseTtlMs: number): Promise<RunRecord | null> {
+  async claimNextRunnableRun(
+    leaseOwner: string,
+    leaseTtlMs: number,
+    { parentRunIds }: { parentRunIds?: string[] } = {},
+  ): Promise<RunRecord | null> {
     const nowIso = new Date().toISOString();
     const expiresIso = new Date(Date.now() + leaseTtlMs).toISOString();
+    const halfLeaseIso = new Date(Date.now() + leaseTtlMs / 2).toISOString();
 
     const claimTx = this.sqlite.transaction((): RunRecord | null => {
       const candidate = this.sqlite
-        .query<{ id: string }, [string]>(
+        .query<{ id: string }, string[]>(
           `SELECT id FROM runs
-           WHERE task_id IS NULL
+           WHERE ${RUN_IS_FREE}
              AND status = 'queued'
              AND cancel_requested_at IS NULL
              AND (lease_expires_at IS NULL OR lease_expires_at <= ?)
+             AND NOT ${PARENT_MAY_BE_CUT_OFF}
+             ${parentRunIds ? `AND parent_run_id IN (${parentRunIds.map(() => "?").join(", ")})` : ""}
            ORDER BY updated_at ASC
            LIMIT 1`,
         )
-        .get(nowIso);
+        .get(nowIso, halfLeaseIso, ...(parentRunIds ?? []));
 
       if (!candidate) return null;
 
@@ -606,6 +715,83 @@ export class SqliteStateStore implements StateStore {
     });
 
     return claimTx();
+  }
+
+  async claimRun(id: string, leaseOwner: string, leaseTtlMs: number): Promise<boolean> {
+    const now = Date.now();
+    const res = this.sqlite
+      .query(
+        `UPDATE runs
+         SET status = 'running', lease_owner = ?, lease_expires_at = ?, updated_at = ?
+         WHERE id = ? AND status = 'queued' AND cancel_requested_at IS NULL`,
+      )
+      .run(leaseOwner, new Date(now + leaseTtlMs).toISOString(), new Date(now).toISOString(), id);
+    return res.changes > 0;
+  }
+
+  async requeueRun(id: string): Promise<void> {
+    this.db
+      .update(schema.runs)
+      .set({
+        status: "queued",
+        leaseOwner: null,
+        leaseExpiresAt: null,
+        cancelRequestedAt: null,
+        errorCode: null,
+        errorMessage: null,
+        updatedAt: new Date().toISOString(),
+      })
+      .where(eq(schema.runs.id, id))
+      .run();
+  }
+
+  async claimCutOffRun(leaseOwner: string, leaseTtlMs: number, runId?: string): Promise<RunRecord | null> {
+    const now = Date.now();
+    const nowIso = new Date(now).toISOString();
+    const halfLeaseIso = new Date(now + leaseTtlMs / 2).toISOString();
+    const idleSinceIso = new Date(now - leaseTtlMs).toISOString();
+    // One statement, so no other server can claim the run in between.
+    const claimed = this.sqlite
+      .query<{ id: string }, string[]>(
+        `UPDATE runs
+         SET lease_owner = ?, lease_expires_at = ?, finished_at = ?, updated_at = ?
+         WHERE id = (
+           SELECT id FROM runs
+           WHERE ${RUN_IS_FREE}
+             AND status IN ('running', 'cancelling')
+             AND (lease_expires_at <= ? OR (
+               lease_expires_at IS NULL AND updated_at <= ? ${runId ? "" : "AND status = 'cancelling'"}
+             ))
+             AND (status = 'cancelling' OR NOT ${PARENT_MAY_BE_CUT_OFF})
+             ${runId ? "AND id = ?" : ""}
+           ORDER BY updated_at ASC
+           LIMIT 1
+         )
+         RETURNING id`,
+      )
+      .get(
+        leaseOwner,
+        halfLeaseIso,
+        nowIso,
+        nowIso,
+        nowIso,
+        idleSinceIso,
+        halfLeaseIso,
+        ...(runId ? [runId] : []),
+      );
+    return claimed ? this.getRun(claimed.id) : null;
+  }
+
+  async restartRun(id: string, leaseOwner: string, restartedMessageId?: string): Promise<boolean> {
+    const res = this.sqlite
+      .query(
+        `UPDATE runs
+         SET status = 'queued', lease_owner = NULL, lease_expires_at = NULL,
+             restarted_message_id = COALESCE(?, restarted_message_id), updated_at = ?
+         WHERE id = ? AND lease_owner = ? AND status = 'running' AND cancel_requested_at IS NULL`,
+      )
+      .run(restartedMessageId ?? null, new Date().toISOString(), id, leaseOwner);
+    return res.changes > 0;
   }
 
   async renewRunLease(runId: string, leaseOwner: string, leaseTtlMs: number): Promise<boolean> {
@@ -658,14 +844,18 @@ export class SqliteStateStore implements StateStore {
       .where(eq(schema.runMessages.runId, msg.runId))
       .get();
     const seq = (row?.maxSeq ?? 0) + 1;
-    const id = `msg-${randomUUID().slice(0, 8)}`;
+    const message = { id: `msg-${randomUUID().slice(0, 8)}`, seq, ...msg };
+    this.insertRunMessage(message);
+    return message;
+  }
 
+  private insertRunMessage(msg: RunMessageRecord): void {
     this.db
       .insert(schema.runMessages)
       .values({
-        id,
+        id: msg.id,
         runId: msg.runId,
-        seq,
+        seq: msg.seq,
         role: msg.role,
         author: msg.author ?? null,
         content: msg.content,
@@ -676,8 +866,6 @@ export class SqliteStateStore implements StateStore {
         finishedAt: msg.finishedAt ?? null,
       })
       .run();
-
-    return { id, seq, ...msg };
   }
 
   async listRunMessages(runId: string): Promise<RunMessageRecord[]> {
@@ -702,6 +890,10 @@ export class SqliteStateStore implements StateStore {
   }
 
   async createGate(gate: GateRecord): Promise<void> {
+    this.insertGate(gate);
+  }
+
+  private insertGate(gate: GateRecord): void {
     this.db
       .insert(schema.gates)
       .values({

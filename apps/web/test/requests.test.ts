@@ -8,11 +8,14 @@ import {
 } from "../src/features/requests/utils/opened-requests";
 import {
   buildRequests,
+  describeSubAgents,
   formatAge,
   groupRequests,
   matchesSearch,
+  RUN_LIST_LIMIT,
 } from "../src/lib/requests";
 import {
+  buildBlueprintPayload,
   buildStartPayload,
   countChangedOptions,
   DEFAULT_RUN_OPTIONS,
@@ -50,7 +53,9 @@ function task(
       triggerSource: "web",
       prompt: `Task ${id}\nMore detail`,
       status,
-      scopeStack: [],
+      scopeStack: patch.activeStage
+        ? [{ scopePath: [], currentStage: patch.activeStage, scopeWorker: "implementer" }]
+        : [],
       createdAt: at(0),
       updatedAt: at(10),
     },
@@ -94,7 +99,7 @@ describe("buildRequests", () => {
       id: "t1",
       title: "Task t1",
       state: "working",
-      stageName: "spec",
+      currentStages: [{ name: "spec", state: "working" }],
       runIds: ["r2", "r1"],
     });
   });
@@ -154,6 +159,125 @@ describe("buildRequests", () => {
   test("ignores a pull request link that isn't http", () => {
     const gitOutcome = { ...pr, prUrl: "javascript:alert(1)" } as RunRecord["gitOutcome"];
     expect(only([run("r1", { gitOutcome })])).toMatchObject({ state: "done", pr: undefined });
+  });
+});
+
+describe("Blueprint stages", () => {
+  const stage = (name: string, status: RunRecord["status"] = "succeeded") => ({
+    name,
+    scopePath: [],
+    visits: 1,
+    runId: `run-${name}`,
+    status,
+    startedAt: at(1),
+  });
+  const list = (tasks: TaskListItem[], runs: RunRecord[] = []) =>
+    buildRequests({ runs, tasks, openGates: [], graph: SAMPLE_FACTORY.blueprintGraph })[0]!;
+  const states = (request: ReturnType<typeof list>) => request.stages?.map((step) => step.state);
+
+  test("come from the task's history, even when its runs are too old to be loaded", () => {
+    const stages = [stage("triage"), stage("spec", "failed")];
+    const failed = list([task("t1", "failed", { stages, activeStage: "spec" })]);
+    expect(failed).toMatchObject({
+      state: "failed",
+      currentStages: [{ name: "spec" }],
+    });
+    expect(states(failed)).toEqual(["done", "failed", "todo", "todo"]);
+
+    const stopped = [stage("triage"), stage("spec", "cancelled")];
+    expect(list([task("t1", "failed", { stages: stopped, activeStage: "spec" })]).state).toBe(
+      "stopped",
+    );
+  });
+
+  test("don't show a finished task as being anywhere", () => {
+    const stages = [stage("triage"), stage("handoff")];
+    const done = list([task("t1", "completed", { stages })]);
+    expect(done.currentStages).toEqual([]);
+    expect(states(done)).toEqual(["done", "skipped", "skipped", "done"]);
+  });
+
+  test("are left out when the server didn't send a history", () => {
+    const runs = [run("r1", { taskId: "t1", stageName: "implement", status: "running" })];
+    expect(list([task("t1", "running")], runs)).toMatchObject({
+      currentStages: [{ label: "Implement", state: "working" }],
+      stages: undefined,
+    });
+  });
+
+  test("keep the reason the task gives for failing, and where it stopped", () => {
+    const failed = task("t1", "failed", { stages: [stage("triage")], activeStage: "spec" });
+    failed.task.errorMessage = "Stopped before 'spec' after 100 stages.";
+    expect(list([failed])).toMatchObject({
+      errorMessage: "Stopped before 'spec' after 100 stages.",
+      hasTaskError: true,
+      currentStages: [{ name: "spec", neverStarted: true }],
+    });
+  });
+
+  test("are all done while the pull request is being opened, and when that fails", () => {
+    const stages = [stage("triage"), stage("handoff")];
+    const runs = [run("r1", { taskId: "t1", stageName: "handoff" })];
+    const opening = list([task("t1", "running", { stages })], runs);
+    expect(opening).toMatchObject({ state: "working", isOpeningPr: true, currentStages: [] });
+    expect(states(opening)).toEqual(["done", "skipped", "skipped", "done"]);
+
+    const failed = task("t1", "failed", { stages });
+    failed.task.errorMessage = "The branch couldn't be pushed.";
+    const request = list([failed], runs);
+    expect(request).toMatchObject({ state: "failed", currentStages: [], isOpeningPr: undefined });
+    expect(request.errorMessage).toBe("The branch couldn't be pushed.");
+    expect(states(request)).toEqual(["done", "skipped", "skipped", "done"]);
+  });
+});
+
+describe("a run nobody is working on any more", () => {
+  const quiet = { status: "running", leaseExpiresAt: at(10) } as const;
+  const load = (minute: number, runs: RunRecord[], tasks: TaskListItem[] = []) =>
+    buildRequests({ runs, tasks, openGates: [], loadedAt: Date.parse(at(minute)) })[0]!;
+
+  test("stopped responding once its lease is well past", () => {
+    expect(load(10, [run("r1", quiet)]).state).toBe("working");
+    expect(load(12, [run("r1", quiet)])).toMatchObject({ state: "stalled", lastSeenAt: at(10) });
+    expect(load(12, [run("r1", { ...quiet, status: "succeeded" })]).state).toBe("done");
+  });
+
+  test("counts for a task, even when its run is too old to be loaded", () => {
+    const step = run("r1", { ...quiet, taskId: "t1", stageName: "spec" });
+    const stages = [{ ...quiet, name: "spec", scopePath: [], visits: 1, runId: "r1", startedAt: at(1) }];
+    const item = task("t1", "running", { stages, activeStage: "spec" });
+    for (const runs of [[step], []]) {
+      const request = load(12, runs, [item]);
+      expect(request).toMatchObject({ state: "stalled", currentStages: [{ state: "stalled" }] });
+      expect(groupRequests([request], () => true).needsYou).toHaveLength(1);
+    }
+  });
+
+  test("is never claimed for sample data", () => {
+    expect(build([run("r1", quiet)])[0]!.state).toBe("working");
+  });
+});
+
+describe("sub-agents", () => {
+  const parent = run("r1", { status: "running", startedAt: at(1), updatedAt: at(20) });
+  const children = [
+    run("c1", { parentRunId: "r1", updatedAt: at(5) }),
+    run("c2", { parentRunId: "r1", status: "failed", updatedAt: at(6) }),
+    run("c3", { parentRunId: "r1", status: "running", title: "Check refunds", updatedAt: at(7) }),
+  ];
+
+  test("count towards the run that started them", () => {
+    const { subAgents } = only([parent, ...children]);
+    expect(subAgents).toEqual({ total: 3, finished: 2, failed: 1, active: ["Check refunds"] });
+    expect(describeSubAgents(subAgents!)).toBe("2 of 3 sub-agents finished, 1 failed");
+  });
+
+  test("aren't counted when older ones may be missing from the list", () => {
+    const newer = Array.from({ length: RUN_LIST_LIMIT - 2 }, (_, i) =>
+      run(`n${i}`, { updatedAt: at(9) }),
+    );
+    const [request] = build([parent, children[2]!, ...newer]).filter(({ id }) => id === "r1");
+    expect(request!.subAgents).toBeUndefined();
   });
 });
 
@@ -246,6 +370,36 @@ describe("prompt box choices", () => {
       openPr: true,
     });
     expect(parseRunOptions("{", factory)).toEqual(DEFAULT_RUN_OPTIONS);
+  });
+
+  test("a Blueprint gets the repository but none of the agent settings", () => {
+    const options = {
+      ...DEFAULT_RUN_OPTIONS,
+      mode: "blueprint" as const,
+      repo: OTHER_REPO,
+      otherRepo: "a/b",
+      model: "m",
+      worker: "implementer",
+    };
+    expect(buildBlueprintPayload(" Fix it ", options, factory)).toEqual({
+      prompt: "Fix it",
+      repo: {
+        codeForge: "github",
+        owner: "a",
+        name: "b",
+        baseBranch: "main",
+        autoCreatePr: false,
+        prDraft: true,
+      },
+      triggerSource: "web",
+    });
+    expect(countChangedOptions(options)).toBe(0);
+  });
+
+  test("starts with one agent and remembers the last pick", () => {
+    expect(parseRunOptions(null, factory).mode).toBe("agent");
+    expect(parseRunOptions('{"mode":"blueprint"}', factory).mode).toBe("blueprint");
+    expect(parseRunOptions('{"mode":"swarm"}', factory).mode).toBe("agent");
   });
 
   test("counts choices hidden behind Options", () => {

@@ -77,6 +77,8 @@ List standalone Cloud Agent Runs. Supports `--status <csv>` (e.g. `running,queue
 
 Print normalized events for a run. Supports `--server`, `--token`, and `--json`.
 
+A line that starts with `[error:<code>]` is an error. One that starts with `[warning:<code>]` is a problem the run carried on through, such as a [smaller sandbox](/docs/foundry-config/runners-and-sandboxes#sandbox-size).
+
 ### `specfoundry agent diff <run-id> [dir]`
 
 Print the captured unified git diff and list of untracked files for a run. Supports `--server`, `--token`, and `--json`.
@@ -118,14 +120,14 @@ List currently open human approval gates.
 
 ### `specfoundry gate respond <gate-id> --answer <val>`
 
-Answer an open gate and resume the paused Blueprint task.
+Answer an open gate and resume the paused Blueprint task. If [another gate](/docs/concepts/blueprints-and-gates#where-an-answer-leads) opens next, the command prints it.
 
 | Flag | Description |
 | --- | --- |
 | `--answer <val>` | Required response value (e.g. `approved`, `revise`) |
 | `--note <text>` | Optional reviewer note injected into the resumed stage |
 | `--by <user>` | Reviewer identity (defaults to `$USER` or `cli-user`) |
-| `--no-resume` | Record the answer without immediately running the next stage |
+| `--no-resume` | Record the answer without immediately running the next stage. A running server on the same database continues the task once the lease time has passed |
 
 ### `specfoundry runs [dir]`
 

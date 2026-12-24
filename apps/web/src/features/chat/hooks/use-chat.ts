@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, api } from "@/lib/api-client";
 import { getSampleRunDiff, getSampleRunFiles } from "@/lib/sample-data";
-import type { EventRecord, RunDiffResponse, RunFilesResponse, RunRecord } from "@/types/api";
+import { useLeaseCheck } from "@/lib/use-lease-check";
+import type {
+  BlueprintGraphPayload,
+  EventRecord,
+  RunDiffResponse,
+  RunFilesResponse,
+  RunRecord,
+} from "@/types/api";
 import { buildChat } from "../utils/build-chat";
 import {
   type ChatSource,
@@ -33,10 +40,13 @@ interface StreamMessage {
   payload: unknown;
 }
 
+function runsOf(source: ChatSource | null): RunRecord[] {
+  if (!source) return [];
+  return source.kind === "task" ? source.detail.runs : [source.detail.run];
+}
+
 function runIdsOf(source: ChatSource | null): Set<string> {
-  if (!source) return new Set();
-  const runs = source.kind === "task" ? source.detail.runs : [source.detail.run];
-  return new Set(runs.map((r) => r.id));
+  return new Set(runsOf(source).map((r) => r.id));
 }
 
 export interface Changes {
@@ -45,7 +55,11 @@ export interface Changes {
   loading: boolean;
 }
 
-export function useChat(id: string, isSampleMode: boolean) {
+export function useChat(
+  id: string,
+  isSampleMode: boolean,
+  graph: BlueprintGraphPayload | undefined,
+) {
   const [source, setSource] = useState<ChatSource | null>(() =>
     isSampleMode ? loadSampleChat(id) : null,
   );
@@ -93,6 +107,8 @@ export function useChat(id: string, isSampleMode: boolean) {
   useEffect(() => {
     void reload();
   }, [reload]);
+
+  useLeaseCheck(isSampleMode ? undefined : runsOf(source), reload);
 
   // The event that asked for a failed reload won't come again, so keep trying until one works.
   useEffect(() => {
@@ -171,7 +187,7 @@ export function useChat(id: string, isSampleMode: boolean) {
   }, [isSampleMode, streamUrl, taskId, reload]);
 
   const current = useMemo(() => (source ? withLiveEvents(source, live) : null), [source, live]);
-  const chat = useMemo(() => (current ? buildChat(current) : null), [current]);
+  const chat = useMemo(() => (current ? buildChat(current, graph) : null), [current, graph]);
 
   return { source: current, chat, error, reload };
 }

@@ -39,7 +39,7 @@ test("starting a run sends the choices and remembers them", async ({ page }) => 
 
   await promptBox(page).fill(title);
   await page.getByRole("button", { name: "Options" }).click();
-  await page.getByLabel("Agent").selectOption("mock");
+  await page.getByLabel("Agent", { exact: true }).selectOption("mock");
   await page.getByLabel("Worker").selectOption("implementer");
   const sent = page.waitForRequest(
     (request) => request.method() === "POST" && request.url().endsWith("/api/v1/runs"),
@@ -165,6 +165,33 @@ test("search filters as you type and closes", async ({ page }) => {
   await expect(page.getByText('No recent runs match "nothing like this".')).toBeVisible();
   await page.getByRole("button", { name: "Close search" }).click();
   await expect(section(page, "Needs you")).toBeVisible();
+});
+
+test("choosing Blueprint starts a task, and is remembered", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.getByRole("radio", { name: "One agent" })).toBeChecked();
+  await page.getByText("Blueprint", { exact: true }).click();
+  await promptBox(page).fill(title);
+  const sent = page.waitForRequest(
+    (request) => request.method() === "POST" && request.url().includes("/api/tasks"),
+  );
+  await page.getByRole("button", { name: "Start run" }).click();
+  expect((await sent).postDataJSON()).toMatchObject({ prompt: title });
+  await page.waitForURL("**/chat?id=*");
+  await page.goto("/");
+  await expect(page.getByRole("radio", { name: "Blueprint" })).toBeChecked();
+});
+
+test("each Blueprint run shows its own stages", async ({ page, request }) => {
+  await createWaitingTask(request);
+  await page.goto(searchFor(title));
+  await expect(row(page)).toContainText(
+    "Stages: Triage done, Spec needs approval, Implement still to come, Handoff still to come",
+  );
+  await page.getByRole("button", { name: `Approve: ${title}` }).click();
+  await expect(row(page)).toContainText(
+    "Stages: Triage done, Spec done, Implement done, Handoff done",
+  );
 });
 
 test("sample data shows every group and never pretends to approve", async ({ page }) => {

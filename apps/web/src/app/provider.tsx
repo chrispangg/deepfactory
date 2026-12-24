@@ -13,6 +13,7 @@ import {
 } from "react";
 import { api, isApiUnavailableError, type AuthMeResponse } from "@/lib/api-client";
 import { blueprintRoute, chatRoute } from "@/lib/control-plane-routes";
+import { RUN_LIST_LIMIT } from "@/lib/requests";
 import {
   getSampleTaskDetail,
   SAMPLE_CLOUD_RUNS,
@@ -22,6 +23,7 @@ import {
   SAMPLE_OPEN_GATES,
   SAMPLE_TASKS,
 } from "@/lib/sample-data";
+import { useLeaseCheck } from "@/lib/use-lease-check";
 import type {
   BlueprintGraphNode,
   EnrichedGate,
@@ -43,6 +45,11 @@ export interface CreateCloudRunPayload {
   repo?: RunRepoSpec;
   triggerSource?: string;
 }
+
+export type StartBlueprintPayload = Pick<
+  CreateCloudRunPayload,
+  "prompt" | "repo" | "triggerSource"
+>;
 
 function formatStateStoreLabels(provider?: string): { badge: string; name: string } {
   if (!provider) return { badge: "Durable FSM", name: "the configured StateStore" };
@@ -70,6 +77,8 @@ interface ControlPlaneContextValue {
   stateStoreName: string;
   tasks: TaskListItem[];
   cloudRuns: RunRecord[];
+  /** When `cloudRuns` was loaded. Missing for sample data. */
+  runsLoadedAt: number | undefined;
   selectedTaskId: string | null;
   taskDetail: TaskDetailResponse | null;
   selectedStageId: string | null;
@@ -94,6 +103,7 @@ interface ControlPlaneContextValue {
   handleCreateTask: (prompt: string, startStage?: string) => Promise<void>;
   handleRespondGate: (gateId: string, answer: string, note?: string) => Promise<void>;
   handleCreateCloudRun: (payload: CreateCloudRunPayload) => Promise<void>;
+  handleStartBlueprint: (payload: StartBlueprintPayload) => Promise<void>;
   handleRunBenchmarkSuite: (suiteSlug: string) => Promise<void>;
   openRunDetail: (runId: string) => void;
   inspectTask: (taskId: string, stageName?: string) => void;
@@ -108,6 +118,7 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
   const [factoryData, setFactoryData] = useState<FactoryResponse | null>(null);
   const [tasks, setTasks] = useState<TaskListItem[]>([]);
   const [cloudRuns, setCloudRuns] = useState<RunRecord[]>([]);
+  const [runsLoadedAt, setRunsLoadedAt] = useState<number>();
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [taskDetail, setTaskDetail] = useState<TaskDetailResponse | null>(null);
   const [selectedStageId, setSelectedStageId] = useState<string | null>(null);
@@ -141,6 +152,7 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
       setTasks(SAMPLE_TASKS);
       setGates(SAMPLE_OPEN_GATES);
       setCloudRuns(SAMPLE_CLOUD_RUNS);
+      setRunsLoadedAt(undefined);
       setSnapshotRevision((n) => n + 1);
       setError(null);
 
@@ -173,8 +185,9 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
   const refreshCloudRuns = useCallback(async () => {
     if (isSampleModeRef.current) return;
     try {
-      const { runs } = await api.listRuns({ limit: 100 });
+      const { runs } = await api.listRuns({ limit: RUN_LIST_LIMIT });
       setCloudRuns(runs);
+      setRunsLoadedAt(Date.now());
     } catch {
       // Non-fatal if /api/v1/runs is unavailable
     }
@@ -193,13 +206,14 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
           api.getFactory(),
           api.listTasks(),
           api.listOpenGates(),
-          api.listRuns({ limit: 100 }).catch(() => ({ runs: [] as RunRecord[] })),
+          api.listRuns({ limit: RUN_LIST_LIMIT }).catch(() => ({ runs: [] as RunRecord[] })),
         ]);
         if (hRes && !("mode" in hRes)) setHealthData(hRes);
         setFactoryData(fRes);
         setTasks(tRes.tasks);
         setGates(gRes.gates);
         setCloudRuns(rRes.runs);
+        setRunsLoadedAt(Date.now());
         setSnapshotRevision((n) => n + 1);
         setError(null);
         hasLiveDataRef.current = true;
@@ -309,9 +323,17 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
     es.addEventListener("task_updated", refresh);
     es.addEventListener("run_updated", (event) => {
       const { payload } = JSON.parse((event as MessageEvent<string>).data) as { payload: RunRecord };
-      const isNewTask =
-        payload.taskId && !tasksRef.current.some(({ task }) => task.id === payload.taskId);
-      if (isNewTask) refresh();
+      // The server doesn't announce that a task moved to its next stage, only the stage's new run.
+      // It announces the last run again when it starts to open the pull request.
+      const isNewStep =
+        payload.taskId &&
+        !tasksRef.current.some(
+          ({ task, stages }) =>
+            task.id === payload.taskId &&
+            (!payload.stageName || stages?.some(({ runId }) => runId === payload.id)),
+        );
+      const isStepDone = payload.taskId && payload.status === "succeeded";
+      if (isNewStep || isStepDone) refresh();
       else void refreshCloudRuns();
     });
     es.addEventListener("message_updated", () => void refreshCloudRuns());
@@ -326,6 +348,8 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
       es.close();
     };
   }, [authChecked, requiresLogin, isSampleMode, loadSnapshot, refreshCloudRuns]);
+
+  useLeaseCheck(isSampleMode ? undefined : cloudRuns, refreshCloudRuns);
 
   const handleAuthenticated = useCallback((me: AuthMeResponse) => {
     setAuthState(me);
@@ -411,7 +435,7 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
         if (result.openGate) {
           setSelectedStageId(result.openGate.stageName);
           setBanner(
-            `Gate answered '${answer}'. Stage looped and opened gate '${result.openGate.gateName}' (${result.openGate.id}).`,
+            `Gate answered '${answer}'. Task ${result.task.id} is now waiting at gate '${result.openGate.gateName}' (${result.openGate.id}).`,
           );
         } else {
           setBanner(
@@ -441,6 +465,19 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
       await refreshCloudRuns();
     },
     [refreshCloudRuns, router],
+  );
+
+  const handleStartBlueprint = useCallback(
+    async (payload: StartBlueprintPayload) => {
+      if (isSampleModeRef.current) {
+        setBanner(SAMPLE_MODE_WRITE_NOTICE);
+        return;
+      }
+      const { task } = await api.startTask(payload);
+      router.push(chatRoute(task.id));
+      await loadSnapshot(task.id);
+    },
+    [loadSnapshot, router],
   );
 
   const handleRunBenchmarkSuite = useCallback(
@@ -514,6 +551,7 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
       stateStoreName,
       tasks,
       cloudRuns,
+      runsLoadedAt,
       selectedTaskId,
       taskDetail,
       selectedStageId,
@@ -536,6 +574,7 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
       handleCreateTask,
       handleRespondGate,
       handleCreateCloudRun,
+      handleStartBlueprint,
       handleRunBenchmarkSuite,
       openRunDetail,
       inspectTask,
@@ -554,6 +593,7 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
       stateStoreName,
       tasks,
       cloudRuns,
+      runsLoadedAt,
       selectedTaskId,
       taskDetail,
       selectedStageId,
@@ -573,6 +613,7 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
       handleCreateTask,
       handleRespondGate,
       handleCreateCloudRun,
+      handleStartBlueprint,
       handleRunBenchmarkSuite,
       openRunDetail,
       inspectTask,

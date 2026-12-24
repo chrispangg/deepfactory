@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { assertArtifactStoreConformance } from "@specfoundry/protocol";
+import { assertArtifactStoreConformance, type TaskStatus } from "@specfoundry/protocol";
 import { compileFactory } from "@specfoundry/spec";
 import {
   LocalFsArtifactStore,
@@ -59,7 +60,7 @@ describe("packages/adapter-store-drizzle", () => {
         status: "queued",
         scopeStack: [{ scopePath: [], currentStage: "triage", scopeWorker: "foreman" }],
         createdAt: now,
-        updatedAt: now,
+        updatedAt: new Date(Date.now() - 60_000).toISOString(),
       });
 
       // Lease claim succeeds once and prevents a second worker from double-claiming
@@ -142,12 +143,109 @@ describe("packages/adapter-store-drizzle", () => {
     }
   });
 
+  test("SqliteStateStore opens a database from before tasks kept an error, then saves one", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "specfoundry-sqlite-old-"));
+    tempDirs.push(dir);
+    const dbPath = join(dir, "state.db");
+    new SqliteStateStore(dbPath).close();
+    const old = new Database(dbPath);
+    old.exec("ALTER TABLE tasks DROP COLUMN error_message");
+    old.exec(
+      `INSERT INTO factory_snapshots (id, factory_name, compiled_ir_json, created_at) VALUES ('s', 'f', '{}', '2026-12-01');
+       INSERT INTO tasks (id, snapshot_id, trigger_source, prompt, status, scope_stack_json, created_at, updated_at)
+       VALUES ('old', 's', 'cli', 'Old task', 'running', '[]', '2026-12-01', '2026-12-01');`,
+    );
+    old.close();
+
+    const store = new SqliteStateStore(dbPath);
+    expect(await store.getTask("old")).not.toHaveProperty("errorMessage");
+    await store.updateTask("old", { status: "failed", errorMessage: "Reached the limit." });
+    expect(await store.getTask("old")).toMatchObject({
+      status: "failed",
+      errorMessage: "Reached the limit.",
+    });
+    store.close();
+  });
+
+  test("SqliteStateStore only hands over tasks that nobody is working on", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "specfoundry-leases-"));
+    tempDirs.push(dir);
+    const store = new SqliteStateStore(join(dir, "state.db"));
+    const compiled = compileFactory(SAMPLE_FACTORY);
+    if (!compiled.ok) throw new Error("The sample factory doesn't compile");
+    const TTL = 30_000;
+    const at = (msFromNow: number) => new Date(Date.now() + msFromNow).toISOString();
+    const base = { snapshotId: "snap-1", triggerSource: "cli", prompt: "Test", scopeStack: [] };
+    const claim = async () => (await store.claimNextRunnableTask("claimer", TTL))?.id;
+    try {
+      await store.saveSnapshot({
+        id: "snap-1",
+        factoryName: compiled.factory.name,
+        compiledIr: compiled.factory,
+        createdAt: at(0),
+      });
+      const createTask = async (id: string, status: TaskStatus, updatedAt: string) => {
+        await store.createTask({ ...base, id, status, createdAt: updatedAt, updatedAt });
+      };
+
+      // Another server created it and is about to start it.
+      await createTask("new", "queued", at(0));
+      expect(await claim()).toBeUndefined();
+
+      await createTask("leased", "running", at(-60_000));
+      expect(await store.leaseTask("leased", "owner", TTL)).toBe(true);
+      expect(await store.leaseTask("leased", "owner", TTL)).toBe(true);
+      expect(await store.leaseTask("leased", "someone-else", TTL)).toBe(false);
+      expect(await claim()).toBeUndefined();
+      await store.leaseTask("leased", "owner", 0);
+      expect(await claim()).toBe("leased");
+      expect(await store.leaseTask("leased", "owner", TTL)).toBe(false);
+
+      // Earlier versions lease the run but not its task.
+      await createTask("old-version", "running", at(-60_000));
+      const run = { taskId: "old-version", scopePath: [], workerName: "w", harnessType: "mock" };
+      await store.createRun({
+        ...run,
+        id: "run-1",
+        status: "running",
+        startedAt: at(-60_000),
+        leaseOwner: "old-server",
+        leaseExpiresAt: at(TTL),
+      });
+      expect(await claim()).toBeUndefined();
+      await store.updateRun("run-1", { leaseExpiresAt: at(-1) });
+      expect(await claim()).toBe("old-version");
+
+      await createTask("waiting", "waiting_on_gate", at(-60_000));
+      const gate = { taskId: "waiting", runId: "run-1", stageName: "s", gateName: "g", prompt: "?" };
+      await store.createGate({
+        ...gate,
+        id: "gate-1",
+        expectedOutputs: "",
+        status: "open",
+        createdAt: at(-60_000),
+      });
+      expect(await claim()).toBeUndefined();
+      await store.answerGate("gate-1", { responseAnswer: "approved", answeredAt: at(0) });
+      expect(await claim()).toBeUndefined();
+      await store.answerGate("gate-1", { responseAnswer: "approved", answeredAt: at(-TTL - 1) });
+      expect(await claim()).toBe("waiting");
+
+      await createTask("finished", "completed", at(-60_000));
+      expect(await store.leaseTask("finished", "owner", TTL)).toBe(false);
+      expect(await claim()).toBeUndefined();
+    } finally {
+      store.close();
+    }
+  });
+
   test("PgStateStore issues FOR UPDATE SKIP LOCKED leases, pg_notify fan-out, and ON CONFLICT delivery deduplication", async () => {
     const queries: Array<{ text: string; params?: unknown[] }> = [];
     const seenDeliveries = new Set<string>();
     let claimedOnce = false;
 
     const fakePg: PgQueryExecutor = {
+      transaction: (use) => use(fakePg),
       async query(text, params) {
         queries.push({ text, params });
         if (text.includes("FOR UPDATE SKIP LOCKED")) {
@@ -208,6 +306,7 @@ describe("packages/adapter-store-drizzle", () => {
     const executed: string[] = [];
     let closed = false;
     const fakePg: PgQueryExecutor = {
+      transaction: (use) => use(fakePg),
       async query(text) {
         executed.push(text);
         return { rows: [] };
@@ -228,6 +327,7 @@ describe("packages/adapter-store-drizzle", () => {
     expect(executed.some((s) => s.includes("CREATE TABLE IF NOT EXISTS tasks"))).toBe(true);
     expect(executed.some((s) => s.includes("CREATE TABLE IF NOT EXISTS webhook_deliveries"))).toBe(true);
     expect(executed.some((s) => s.includes("CREATE TABLE IF NOT EXISTS run_messages"))).toBe(true);
+    expect(executed.some((s) => s.includes("tasks ADD COLUMN IF NOT EXISTS error_message"))).toBe(true);
     expect(executed.some((s) => s.includes("CREATE TABLE IF NOT EXISTS run_mailbox"))).toBe(true);
     expect(executed.some((s) => s.includes("CREATE TABLE IF NOT EXISTS benchmark_runs"))).toBe(true);
     expect(executed.some((s) => s.includes("CREATE TABLE IF NOT EXISTS benchmark_trials"))).toBe(true);

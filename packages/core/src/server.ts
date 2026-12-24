@@ -16,7 +16,7 @@ import type {
   StateStore,
   TaskRecord,
 } from "@specfoundry/protocol";
-import type { CompiledFactory, ResolvedBlueprintStage } from "@specfoundry/spec";
+import type { BlueprintEdge, CompiledFactory, ResolvedBlueprintStage } from "@specfoundry/spec";
 import {
   authenticateCredentials,
   authenticateRequest,
@@ -40,14 +40,18 @@ import {
   verifyAndHandleTeamsWebhook,
 } from "./interactive-triggers.ts";
 import { MULTI_AGENT_MCP_PATH, MultiAgentMcpServer } from "./multi-agent-mcp.ts";
-import type { BlueprintOrchestrator } from "./orchestrator.ts";
+import type { BlueprintOrchestrator, RunTaskOutcome } from "./orchestrator.ts";
+import { TaskRecoveryLoop } from "./task-recovery.ts";
 import { handlePlatformApiRequest } from "./platform-api.ts";
 import { ScorerEngine } from "./scorer-engine.ts";
+import { summarizeTaskStages, type TaskStage } from "./task-stages.ts";
 import { verifyAndNormalizeGitHubWebhook, verifyCustomWebhook } from "./webhook-ingress.ts";
 
 export interface BlueprintGraphNode {
   id: string;
   label: string;
+  /** The stage's `displayName` in factory.yaml. */
+  displayName?: string;
   kind: "start" | "end" | "leaf" | "scope";
   worker?: string;
   scopePath: string[];
@@ -149,16 +153,28 @@ export function buildBlueprintGraph(factory: CompiledFactory): BlueprintGraphPay
     });
   }
 
+  /** Replaces `end` with whatever follows the scope, which needs both conditions to hold. */
+  const leaveScope = (to: BlueprintEdge[], afterScope: BlueprintEdge[]): BlueprintEdge[] =>
+    to.flatMap((edge) => {
+      if (edge.stage !== "end") return [edge];
+      return afterScope.map((next) => {
+        const when = [edge.when, next.when].filter(Boolean).join(" ");
+        return { stage: next.stage, ...(when ? { when } : {}) };
+      });
+    });
+
   const walkStages = (
     stages: Record<string, ResolvedBlueprintStage>,
     scopePath: string[],
-    scopeEndTarget: string,
+    /** Where the work goes once this scope reaches its `end`. */
+    afterScope: BlueprintEdge[],
   ) => {
     for (const stage of Object.values(stages)) {
       if (stage.kind === "leaf") {
         nodes.push({
           id: stage.name,
           label: stage.name,
+          ...(stage.displayName ? { displayName: stage.displayName } : {}),
           kind: "leaf",
           worker: stage.worker,
           scopePath,
@@ -176,6 +192,7 @@ export function buildBlueprintGraph(factory: CompiledFactory): BlueprintGraphPay
         nodes.push({
           id: stage.name,
           label: stage.name,
+          ...(stage.displayName ? { displayName: stage.displayName } : {}),
           kind: "scope",
           worker: stage.worker,
           scopePath,
@@ -195,24 +212,22 @@ export function buildBlueprintGraph(factory: CompiledFactory): BlueprintGraphPay
             conditional: Boolean(innerStart.when),
           });
         }
-        walkStages(stage.stages, [...scopePath, stage.name], scopeEndTarget);
+        walkStages(stage.stages, [...scopePath, stage.name], leaveScope(stage.to, afterScope));
       }
 
-      for (let idx = 0; idx < stage.to.length; idx++) {
-        const edge = stage.to[idx]!;
-        const target = edge.stage === "end" ? scopeEndTarget : edge.stage;
+      leaveScope(stage.to, afterScope).forEach((edge, idx) => {
         edges.push({
-          id: `e-${stage.name}-${target}-${idx}`,
+          id: `e-${stage.name}-${edge.stage}-${idx}`,
           source: stage.name,
-          target,
+          target: edge.stage,
           ...(edge.when ? { when: edge.when } : {}),
           conditional: Boolean(edge.when),
         });
-      }
+      });
     }
   };
 
-  walkStages(factory.blueprint.stages, [], "__end__");
+  walkStages(factory.blueprint.stages, [], [{ stage: "__end__" }]);
   nodes.push({ id: "__end__", label: "End", kind: "end", scopePath: [], gates: [] });
 
   return {
@@ -245,7 +260,10 @@ export interface ControlPlaneDeps {
   benchmarkEngine?: BenchmarkEngine;
   /** Optional background RunWorkerPool managed by startControlPlaneServer. */
   workerPool?: RunWorkerPool;
-  /** Whether startControlPlaneServer starts workerPool when provided. Defaults to true. */
+  /**
+   * Whether startControlPlaneServer starts workerPool when provided, and carries on with Blueprint
+   * tasks that a stopped server left unfinished. Defaults to true.
+   */
   enableWorker?: boolean;
   /** Shared HMAC secret for /api/v1/mcp/multi-agent run-scoped bearer tokens. */
   mcpTokenSecret?: string;
@@ -395,8 +413,21 @@ export interface TaskListItem {
   task: TaskRecord;
   runsCount: number;
   activeStage?: string;
+  /** One entry for each Blueprint stage the task has run. */
+  stages: TaskStage[];
   openGate?: GateRecord;
   scores: ScoreRecord[];
+}
+
+function publishOutcome(eventBus: ControlPlaneEventBus, outcome: RunTaskOutcome): void {
+  const taskId = outcome.task.id;
+  eventBus.publish({ type: "task_updated", taskId, payload: outcome.task });
+  if (outcome.openGate) {
+    eventBus.publish({ type: "gate_opened", taskId, payload: outcome.openGate });
+  }
+  if (outcome.scores.length > 0) {
+    eventBus.publish({ type: "scores_updated", taskId, payload: outcome.scores });
+  }
 }
 
 export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request) => Promise<Response> {
@@ -405,19 +436,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
   let blueprintGraph = buildBlueprintGraph(currentFactory);
   const authConfig = resolveControlPlaneAuthConfig(deps.auth);
 
-  const broadcastOutcome = (outcome: {
-    task: TaskRecord;
-    openGate?: GateRecord;
-    scores: ScoreRecord[];
-  }) => {
-    eventBus.publish({ type: "task_updated", taskId: outcome.task.id, payload: outcome.task });
-    if (outcome.openGate) {
-      eventBus.publish({ type: "gate_opened", taskId: outcome.task.id, payload: outcome.openGate });
-    }
-    if (outcome.scores.length > 0) {
-      eventBus.publish({ type: "scores_updated", taskId: outcome.task.id, payload: outcome.scores });
-    }
-  };
+  const broadcastOutcome = (outcome: RunTaskOutcome) => publishOutcome(eventBus, outcome);
 
   const executeTaskAndBroadcast = async (taskId: string) => {
     const outcome = await deps.orchestrator.runUntilBlocked(taskId);
@@ -849,6 +868,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             task,
             runsCount: runs.length,
             ...(topFrame ? { activeStage: topFrame.currentStage } : {}),
+            stages: summarizeTaskStages(runs),
             ...(gates.find((g) => g.status === "open")
               ? { openGate: gates.find((g) => g.status === "open") }
               : {}),
@@ -921,7 +941,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         deps.stateStore.listEvents({ taskId }),
         deps.stateStore.listScoresForTask(taskId),
       ]);
-      return jsonResponse({ task, runs, gates, events, scores });
+      return jsonResponse({ task, runs, stages: summarizeTaskStages(runs), gates, events, scores });
     }
 
     if (pathname === "/api/gates" && req.method === "GET") {
@@ -1604,15 +1624,7 @@ export function startControlPlaneServer(options: StartServerOptions) {
       orchestrator: options.orchestrator,
       runEngine: options.runEngine,
       runSync: true,
-      onTaskUpdated: (outcome) => {
-        eventBus.publish({ type: "task_updated", taskId: outcome.task.id, payload: outcome.task });
-        if (outcome.openGate) {
-          eventBus.publish({ type: "gate_opened", taskId: outcome.task.id, payload: outcome.openGate });
-        }
-        if (outcome.scores.length > 0) {
-          eventBus.publish({ type: "scores_updated", taskId: outcome.task.id, payload: outcome.scores });
-        }
-      },
+      onTaskUpdated: (outcome) => publishOutcome(eventBus, outcome),
       onRunUpdated: (run) => {
         eventBus.publish({ type: "run_updated", runId: run.id, payload: run });
       },
@@ -1654,10 +1666,17 @@ export function startControlPlaneServer(options: StartServerOptions) {
     workerPool.start();
   }
 
+  const taskRecovery = new TaskRecoveryLoop({
+    orchestrator: options.orchestrator,
+    onOutcome: (outcome) => publishOutcome(eventBus, outcome),
+  });
+  if (options.enableWorker !== false) taskRecovery.start();
+
   const origStop = server.stop.bind(server);
   server.stop = (closeActiveConnections?: boolean) => {
     cronScheduler?.stop();
     workerPool?.stop();
+    taskRecovery.stop();
     return origStop(closeActiveConnections);
   };
 

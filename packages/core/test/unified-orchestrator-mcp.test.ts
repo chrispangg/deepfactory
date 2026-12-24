@@ -240,6 +240,8 @@ describe("Unified BlueprintOrchestrator + In-Sandbox Multi-Agent MCP Bridge", ()
         "spawn_child_run",
         "list_child_runs",
         "get_child_run",
+        "get_child_changes",
+        "apply_child_changes",
         "send_mailbox_message",
         "read_mailbox",
         "wait_for_children",

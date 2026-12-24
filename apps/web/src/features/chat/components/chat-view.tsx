@@ -1,6 +1,7 @@
 import {
   ArrowDown,
   ArrowLeft,
+  CircleAlert,
   CircleX,
   ExternalLink,
   FileDiff,
@@ -8,15 +9,20 @@ import {
   Info,
   Maximize2,
   Minimize2,
+  Workflow,
   X,
 } from "lucide-react";
 import Link from "next/link";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { StageOutline } from "@/components/stage-outline";
 import { Button } from "@/components/ui/button";
 import { chatRoute, HOME_ROUTE } from "@/lib/control-plane-routes";
-import type { RequestState } from "@/lib/requests";
+import { formatAge, type RequestState } from "@/lib/requests";
+import { getLeafSteps, type StageStep, withAnswerSent } from "@/lib/stages";
+import { useLiveClock } from "@/lib/use-live-clock";
+import { useMediaQuery, WIDE_SCREEN } from "@/lib/use-media-query";
 import { cn } from "@/lib/utils";
-import type { GateRecord } from "@/types/api";
+import type { GateRecord, RunRecord } from "@/types/api";
 import type { ChatActions } from "../hooks/use-chat-actions";
 import { useFollowOutput } from "../hooks/use-follow-output";
 import { type Chat, repoName } from "../utils/build-chat";
@@ -25,10 +31,12 @@ import { describeContinue } from "../utils/continue-run";
 import { Composer } from "./composer";
 import { DetailsPanel } from "./details-panel";
 import { Markdown } from "./markdown";
-import { LiveLine, TurnList, UserBubble } from "./turn-list";
+import { StageStrip } from "./stage-strip";
+import { LiveLine, stageHeadingId, TurnList, UserBubble } from "./turn-list";
 
 const STATE_LABELS: Record<RequestState, string> = {
   approval: "Waiting for your approval",
+  stalled: "Stopped responding",
   failed: "The run failed",
   pr: "The PR is ready",
   working: "Working",
@@ -39,6 +47,23 @@ const STATE_LABELS: Record<RequestState, string> = {
 };
 
 const APPROVE_CLASS = "bg-emerald-500 px-3 text-[13px] text-zinc-950 hover:bg-emerald-400";
+
+type Panel = "changes" | "details" | "stages" | "graph";
+
+const PANEL_LABELS: Record<Panel, string> = {
+  changes: "Changes panel",
+  details: "Details panel",
+  stages: "Stages panel",
+  graph: "Graph panel",
+};
+
+export interface ChatGraphProps {
+  steps: StageStep[];
+  visits: RunRecord[];
+  /** False for a stage with nothing in the chat to show. */
+  canSelect: (stage: { id: string }) => boolean;
+  onSelect: (stageName: string) => void;
+}
 
 export interface ChatAnswer {
   answer: "approved" | "revise";
@@ -57,6 +82,8 @@ interface ChatViewProps {
   pendingAnswer?: ChatAnswer;
   changes: { files: number; additions: number; deletions: number };
   renderChanges: (actions: ReactNode) => ReactNode;
+  /** Missing when the Blueprint no longer has the stages this task ran. */
+  renderGraph?: (props: ChatGraphProps) => ReactNode;
   /** Shown first in the header, such as a button that brings the sidebar back. */
   headerStart?: ReactNode;
   error: string | null;
@@ -89,6 +116,7 @@ export function ChatView({
   pendingAnswer,
   changes,
   renderChanges,
+  renderGraph,
   headerStart,
   error,
   isStale,
@@ -97,7 +125,7 @@ export function ChatView({
   onAnswer,
   onContinue,
 }: ChatViewProps) {
-  const [panel, setPanel] = useState<"changes" | "details" | null>(null);
+  const [panel, setPanel] = useState<Panel | null>(null);
   const [isExpanded, setIsExpanded] = useState(false);
   const [detailsRunId, setDetailsRunId] = useState(linkedRunId);
   const [isRetrying, setIsRetrying] = useState(false);
@@ -108,11 +136,18 @@ export function ChatView({
 
   const { request, activeRun, gate } = chat;
   const { state, pr } = request;
-  const isActive = state === "working" || state === "stopping" || state === "queued";
+  const stateLabel = request.isOpeningPr ? "Opening the pull request" : STATE_LABELS[state];
+  const isStalled = state === "stalled";
+  const isActive =
+    state === "working" || state === "stopping" || state === "queued" || isStalled;
   const isWaiting = state === "approval" && !pendingAnswer;
-  const { isBehind, jumpToLatest, onScroll } = useFollowOutput(scrollRef, chat, pendingAnswer);
+  const { isBehind, jumpToLatest, scrollToElement, onScroll } = useFollowOutput(
+    scrollRef,
+    chat,
+    pendingAnswer,
+  );
 
-  const togglePanel = (next: "changes" | "details") => {
+  const togglePanel = (next: Panel) => {
     if (panel === null) openerRef.current = document.activeElement as HTMLElement | null;
     setPanel((current) => (current === next ? null : next));
   };
@@ -132,6 +167,39 @@ export function ChatView({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [panel, closePanel]);
 
+  const isWideScreen = useMediaQuery(WIDE_SCREEN);
+  const showStage = (runId: string | undefined) => {
+    if (!runId) return;
+    // On a phone every panel covers the chat, and on a wide screen only the graph does.
+    if (!isWideScreen) setPanel(null);
+    else if (panel === "graph") setPanel("stages");
+    window.requestAnimationFrame(() => {
+      const heading = document.getElementById(stageHeadingId(runId));
+      if (!heading) return;
+      scrollToElement(heading);
+      heading.focus({ preventScroll: true });
+    });
+  };
+  const runIdsInChat = useMemo(
+    () => new Set(chat.turns.flatMap((turn) => turn.stage?.runId ?? [])),
+    [chat.turns],
+  );
+
+  const closeButton = useMemo(
+    () => (
+      <Button
+        size="icon"
+        variant="ghost"
+        className="text-zinc-400"
+        aria-label="Close"
+        title="Close (Esc)"
+        onClick={closePanel}
+      >
+        <X />
+      </Button>
+    ),
+    [closePanel],
+  );
   const panelButtons = useMemo(
     () => (
       <>
@@ -154,20 +222,11 @@ export function ChatView({
         >
           {isExpanded ? <Minimize2 /> : <Maximize2 />}
         </Button>
-        <Button
-          size="icon"
-          variant="ghost"
-          className="text-zinc-400"
-          aria-label="Close"
-          title="Close (Esc)"
-          onClick={closePanel}
-        >
-          <X />
-        </Button>
+        {closeButton}
       </>
     ),
     // The PR object is rebuilt on every event, and new buttons would redraw the whole diff.
-    [pr?.url, pr?.number, isExpanded, closePanel],
+    [pr?.url, pr?.number, isExpanded, closeButton],
   );
 
   const approve = () => {
@@ -237,7 +296,7 @@ export function ChatView({
       return (
         <Composer
           {...shared}
-          placeholder={canStop ? "Send a follow-up" : STATE_LABELS[state]}
+          placeholder={canStop ? "Send a follow-up" : stateLabel}
           disabled={!canStop}
           onSend={(text) => (canStop ? actions.send(activeRun.id, text) : Promise.resolve(false))}
           onStop={canStop ? () => void actions.stop(activeRun.id) : undefined}
@@ -267,9 +326,20 @@ export function ChatView({
     ? pendingAnswer.answer === "approved"
       ? "Approving"
       : "Sending your changes"
-    : isActive
-      ? STATE_LABELS[state]
+    : isActive && !isStalled
+      ? stateLabel
       : null;
+  const stages =
+    pendingAnswer && request.stages ? withAnswerSent(request.stages) : request.stages;
+  // The outline is short enough for a narrow panel, and is for moving around the chat beside it.
+  const isWide = panel === "graph" || (isExpanded && panel !== "stages");
+  const hasMessages = ({ runId }: StageStep) => runId !== undefined && runIdsInChat.has(runId);
+  const stepsInChat = new Map(
+    getLeafSteps(stages ?? [])
+      .filter(hasMessages)
+      .map((step) => [step.name, step]),
+  );
+  const nowMs = useLiveClock(isStalled, 30_000);
   const repo = repoName(chat.repoSpec);
   const fileCount = `${changes.files} ${changes.files === 1 ? "file" : "files"}`;
 
@@ -280,7 +350,7 @@ export function ChatView({
         className={cn(
           "flex min-w-0 flex-1 flex-col",
           panel && "max-lg:invisible",
-          panel && isExpanded && "lg:hidden",
+          panel && isWide && "lg:hidden",
         )}
       >
         <header className="flex h-12 shrink-0 items-center gap-2 border-b border-zinc-800 px-2 sm:px-3">
@@ -327,6 +397,18 @@ export function ChatView({
             </Button>
           </div>
         </header>
+        <StageStrip
+          steps={stages}
+          subAgents={request.subAgents}
+          isTimed={!isSampleMode}
+          isOutlineOpen={panel === "stages"}
+          onToggleOutline={() => togglePanel("stages")}
+          onShowSubAgents={() => {
+            // Details opens on the newest step, which is the one the count is about.
+            setDetailsRunId((activeRun ?? chat.runs.at(-1))?.id);
+            if (panel !== "details") togglePanel("details");
+          }}
+        />
 
         <div className="relative min-h-0 flex-1">
           <div
@@ -335,7 +417,7 @@ export function ChatView({
             tabIndex={0}
             role="region"
             aria-label="Messages"
-            className="h-full overflow-y-auto outline-none focus-visible:ring-1 focus-visible:ring-zinc-600 focus-visible:ring-inset"
+            className="relative h-full overflow-y-auto outline-none focus-visible:ring-1 focus-visible:ring-zinc-600 focus-visible:ring-inset"
           >
             <div className="mx-auto max-w-[44rem] space-y-6 px-4 py-6">
               {chat.parentRunId && (
@@ -383,6 +465,14 @@ export function ChatView({
                 </UserBubble>
               ))}
 
+              {isStalled && (
+                <p className="flex items-center gap-2 text-[13px] text-zinc-300">
+                  <CircleAlert className="size-4 shrink-0 text-amber-400" aria-hidden />
+                  Stopped responding
+                  {request.lastSeenAt && ` ${formatAge(request.lastSeenAt, nowMs)} ago`}. The server
+                  running it may have stopped.
+                </p>
+              )}
               {state === "stopped" && <p className="text-[13px] text-zinc-400">Stopped</p>}
               {state === "failed" && (
                 <section
@@ -483,15 +573,76 @@ export function ChatView({
         <aside
           ref={panelRef}
           tabIndex={-1}
-          aria-label={panel === "changes" ? "Changes panel" : "Details panel"}
+          aria-label={PANEL_LABELS[panel]}
           className={cn(
             "absolute inset-0 z-20 flex min-w-0 flex-col bg-zinc-950 outline-none lg:static",
-            isExpanded ? "lg:flex-1" : "lg:w-[43%] lg:shrink-0 lg:border-l lg:border-zinc-800",
+            isWide ? "lg:flex-1" : "lg:shrink-0 lg:border-l lg:border-zinc-800",
+            !isWide && (panel === "stages" ? "lg:w-[25rem]" : "lg:w-[43%]"),
           )}
         >
           <div className="min-h-0 flex-1">
             {panel === "changes" ? (
               renderChanges(panelButtons)
+            ) : panel === "stages" ? (
+              <section aria-label="Stages" className="flex h-full flex-col">
+                <div className="flex h-12 shrink-0 items-center justify-between border-b border-zinc-800 pr-2 pl-4">
+                  <h2 className="mr-auto text-sm font-medium text-zinc-100">Stages</h2>
+                  {renderGraph && isWideScreen && (
+                    <Button
+                      variant="ghost"
+                      className="h-8 px-2 text-[13px] text-zinc-300"
+                      onClick={() => setPanel("graph")}
+                    >
+                      <Workflow aria-hidden />
+                      Open graph
+                    </Button>
+                  )}
+                  {closeButton}
+                </div>
+                <div className="min-h-0 flex-1 overflow-y-auto">
+                  {stages && (
+                    <StageOutline
+                      steps={stages}
+                      runs={chat.runs}
+                      isTimed={!isSampleMode}
+                      canSelect={hasMessages}
+                      onSelect={(step) => showStage(step.runId)}
+                    />
+                  )}
+                </div>
+              </section>
+            ) : panel === "graph" ? (
+              <section aria-label="Graph" className="flex h-full flex-col">
+                <div className="flex h-12 shrink-0 items-center gap-2 border-b border-zinc-800 px-2 sm:px-3">
+                  <Button
+                    size="icon"
+                    variant="ghost"
+                    className="text-zinc-300"
+                    aria-label="Back to chat"
+                    title="Back to chat (Esc)"
+                    onClick={closePanel}
+                  >
+                    <ArrowLeft />
+                  </Button>
+                  <h2 className="min-w-0 truncate text-sm font-medium text-zinc-100">
+                    {request.title}
+                  </h2>
+                  {stages && (
+                    <span className="shrink-0 text-[13px] text-zinc-400">
+                      {getLeafSteps(stages).length} stages in this Blueprint
+                    </span>
+                  )}
+                </div>
+                <div className="min-h-0 flex-1">
+                  {stages &&
+                    renderGraph?.({
+                      steps: stages,
+                      visits: chat.runs,
+                      canSelect: ({ id }) => stepsInChat.has(id),
+                      onSelect: (name) => showStage(stepsInChat.get(name)?.runId),
+                    })}
+                </div>
+              </section>
             ) : (
               <section aria-label="Details" className="flex h-full flex-col">
                 <div className="flex h-12 shrink-0 items-center gap-1 border-b border-zinc-800 pr-2 pl-4">

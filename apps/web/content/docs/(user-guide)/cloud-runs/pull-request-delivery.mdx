@@ -3,7 +3,7 @@ title: Pull Request Delivery
 description: Deliver Cloud Agent Run changes as branches and draft or ready pull requests on GitHub, GitLab, and Azure DevOps.
 ---
 
-Pull request delivery is **opt-in per run** (`autoCreatePr: false` by default) so exploratory audits and dry runs never push branches unexpectedly.
+Pull request delivery is **opt-in per run** (`autoCreatePr: false` by default) so exploratory audits and dry runs never push branches unexpectedly. [Child runs](/docs/cloud-runs/multi-agent-orchestration#how-files-move-between-runs) don't push: their work is delivered by their parent's pull request.
 
 ## Enabling PR Delivery
 
@@ -37,12 +37,44 @@ specfoundry agent run "Add idempotency key header support" \
 
 When a run finishes with `autoCreatePr: true`:
 
-1. Any dirty files (excluding internal `.specfoundry-*` files) are staged and committed as `SpecFoundry Agent <agent@specfoundry.local>` with the run title as the commit message.
+1. Any dirty files (excluding internal `.specfoundry-*` files) are staged and committed as `SpecFoundry Agent <agent@specfoundry.local>` with the run title as the commit message. The name of a Blueprint stage is left out, here and in the PR title.
 2. If `HEAD` differs from the base branch, SpecFoundry pushes `HEAD:refs/heads/<workingBranch>` using ephemeral `-c http.extraHeader=Authorization: ...` headers — credentials are **never written into `.git/config`**.
 3. The configured `CodeForgeAdapter` checks for an existing open PR/MR for that branch:
    - If one exists, it updates the PR title and description in place (idempotent across follow-up turns).
    - Otherwise, it opens a new PR/MR targeting `baseBranch`.
 4. The resulting `prUrl`, `prNumber`, `branchName`, `headSha`, and diff stats are persisted on `run.gitOutcome` and the chat links to the pull request beside **Review changes**.
+
+`gitOutcome.pushStarted` is `false` while the agent works and `true` from just before the push. If the server crashes after that and before `gitOutcome.pushed` is saved, the run fails instead of [starting again](/docs/concepts/cloud-agent-runs#server-restarts), so it can't open a second pull request.
+
+### Blueprint Tasks
+
+A Blueprint opens [one pull request for the whole task](/docs/concepts/blueprints-and-gates#the-pull-request), after its last stage. It works as above, with these differences:
+
+- The work is one commit on the branch, even if the agents made commits of their own.
+- The description names the task and has the last stage's summary. It also lists files that were too large to save, because the pull request doesn't have them.
+- `gitOutcome` is on the task's last run.
+
+### When a Blueprint's Pull Request Can't Be Opened
+
+The task fails with the reason, such as a token that may not open pull requests or a branch that someone else pushed to. The work of every stage is saved with the task's last run.
+
+Fix the cause, then send that run a follow-up. The error names the run. If sign-in is on, the command needs one of the server's [API keys](/docs/self-hosting/security-and-networking) with the `operator` or `admin` role:
+
+```bash tab="From your computer"
+specfoundry agent followup <run-id> "Open the pull request" \
+  --server https://foundry.example.com \
+  --token <key>
+```
+
+```bash tab="In the server's container"
+bun run /app/apps/cli/src/index.ts agent followup <run-id> "Open the pull request" \
+  --server http://127.0.0.1:4310 \
+  --token <key>
+```
+
+Don't ask for it in the chat. A message there starts a new run, which doesn't have the saved work.
+
+The agent runs once more with the saved work, and the pull request opens when it finishes. The task itself stays failed. Add `--detach` if you don't want to wait for it.
 
 ## Supported Code Forges
 

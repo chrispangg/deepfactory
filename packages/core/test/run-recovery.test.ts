@@ -10,6 +10,7 @@ import type {
   HarnessCommandSpec,
   NormalizedEvent,
   RunRecord,
+  SandboxAllocateRequest,
   SandboxExecRequest,
   SandboxHandle,
 } from "@specfoundry/protocol";
@@ -19,6 +20,7 @@ import {
   CloudAgentRunEngine,
   type CloudAgentRunEngineOptions,
   RunWorkerPool,
+  ScorerEngine,
   type WorkspaceSnapshotBundle,
 } from "../src/index.ts";
 
@@ -182,6 +184,33 @@ test("a run whose agent CLI isn't in the image says which image has it", async (
   expect(finished?.status).toBe("failed");
   expect(finished?.errorMessage).toContain("is not installed");
   expect(finished?.errorMessage).toContain(DEFAULT_SANDBOX_IMAGE);
+});
+
+test("a sandbox's warnings show once, and don't lower the run's score", async () => {
+  const warning = { code: "SANDBOX_SIZE_LOWERED", message: "This sandbox gets 2 CPUs instead of 4." };
+  class SmallSandboxProvider extends LocalSandboxProvider {
+    override async allocate(req: SandboxAllocateRequest) {
+      return { ...(await super.allocate(req)), warnings: [warning] };
+    }
+  }
+  const factory = loadSampleFactory();
+  const { engine, stateStore } = createEngine({
+    factory,
+    sandboxProvider: new SmallSandboxProvider({ baseTempDir: createTempDir() }),
+    secretProvider: new EnvSecretProvider({ env: { NPM_READ_TOKEN: "unused" } }),
+  });
+  const { run } = await engine.enqueueRun({ prompt: "echo one", harness: "shell-script" });
+  await engine.executeRun(run.id);
+  await engine.submitFollowUp(run.id, { content: "echo two" });
+  expect(await engine.executeRun(run.id)).toMatchObject({ status: "succeeded" });
+
+  const errors = (await stateStore.listEvents({ runId: run.id }))
+    .map((e) => e.event)
+    .filter((event) => event.kind === "error" && event.code === warning.code);
+  expect(errors).toEqual([{ kind: "error", ...warning, fatal: false }]);
+
+  const [score] = await new ScorerEngine({ stateStore }).scoreRun(factory, run.id);
+  expect(score).toMatchObject({ passed: true });
 });
 
 describe("the reply after a failed one", () => {
