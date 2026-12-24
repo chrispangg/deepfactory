@@ -35,8 +35,10 @@ import { summarizeBenchmarkTrials, type BenchmarkEngine } from "./benchmark-engi
 import { type CloudAgentRunEngine, type RunWorkerPool, UnknownWorkerError } from "./cloud-agent-runner.ts";
 import { CronScheduler } from "./cron.ts";
 import {
+  explainIgnoredComment,
   handleGitHubPrCommentTrigger,
   parseAgentMentionCommand,
+  parseGitHubCommentRoles,
   verifyAndHandleSlackWebhook,
   verifyAndHandleTeamsWebhook,
 } from "./interactive-triggers.ts";
@@ -273,6 +275,8 @@ export interface ControlPlaneDeps {
   mcpTokenSecret?: string;
   /** Control plane base URL reachable from inside sandboxes for /api/v1/mcp/multi-agent. */
   mcpControlPlaneUrl?: string;
+  /** Whose GitHub comments may start agents. Falls back to SPECFOUNDRY_GITHUB_COMMENT_ROLES. */
+  githubCommentRoles?: string;
   /** Optional CodeForge adapters (e.g. GitHub PR comment replies). */
   codeForges?: Record<string, CodeForgeAdapter>;
   secretProvider?: SecretProvider;
@@ -489,6 +493,10 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
     return { method: req.method, path: pathname, headers, rawBody };
   };
 
+  const githubCommentRoles = parseGitHubCommentRoles(
+    deps.githubCommentRoles ?? process.env.SPECFOUNDRY_GITHUB_COMMENT_ROLES,
+  );
+
   const mcpTokenSecret =
     deps.mcpTokenSecret ??
     deps.runEngine?.getMultiAgentMcpConfig()?.tokenSecret ??
@@ -539,6 +547,17 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           duplicate: true,
           deliveryId: verified.event.deliveryId,
           event: verified.event.event,
+          dispatched: [],
+        });
+      }
+      const ignored = explainIgnoredComment(verified.event.payload, githubCommentRoles);
+      if (ignored) {
+        return jsonResponse({
+          accepted: true,
+          duplicate: false,
+          deliveryId: verified.event.deliveryId,
+          event: verified.event.event,
+          ignored,
           dispatched: [],
         });
       }

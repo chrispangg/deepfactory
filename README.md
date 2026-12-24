@@ -6,7 +6,7 @@ Run the exact same declarative GitOps software factory (`factory.yaml`, `workers
 
 ## Highlights
 
-- **Cloud Agent Runs (`/`)** — Launch sandboxed coding agents from the Web UI, CLI, REST, GitHub PR comments (`/specfoundry`), Slack, or Microsoft Teams with one live chat per request, changes grouped by file, multi-turn follow-ups, cooperative cancellation, and opt-in pull request delivery across **GitHub**, **GitLab**, and **Azure DevOps**.
+- **Cloud Agent Runs (`/`)** — Launch sandboxed coding agents from the Web UI, CLI, REST, GitHub PR comments (`/specfoundry`), Slack, or Microsoft Teams with one live chat per request that you can also read as terminal output, changes grouped by file, multi-turn follow-ups, cooperative cancellation, and opt-in pull request delivery across **GitHub**, **GitLab**, and **Azure DevOps**.
 - **Blueprints & Stateless Human Gates (`/settings/admin/blueprint`)** — Execute durable database-backed multi-stage DAGs with nested scopes, LLM or deterministic routing evaluators, same-worker session continuity, a configurable stage limit, stopping and retrying without repeating finished stages, and zero-idle-sandbox human approval gates.
 - **Multi-Agent Orchestration** — Automatically injects a run-scoped Streamable HTTP MCP bridge (`POST /api/v1/mcp/multi-agent`) into every sandbox so agents can spawn child runs (`spawnableBy`), wait for completion, apply their changes to one pull request, and exchange durable `run_mailbox` messages.
 - **Scorers, Benchmarks, Spend Analytics & Factory Studio (Settings → Admin, `/settings/admin/*`)** — Grade runs with LLM rubric judges, compare worker/model matrices, track token and USD spend by worker/model/day, inspect webhook deliveries, and validate/edit Open Factory Spec files in-browser.
@@ -46,18 +46,18 @@ These use the `mock` harness. To run real agents in Docker without Compose, buil
 Common CLI workflows against any Open Factory Spec `v0.2.0` directory:
 
 ```bash
-bun run apps/cli/src/index.ts validate examples/sample-factory
-bun run apps/cli/src/index.ts inspect examples/sample-factory --worker implementer
-bun run apps/cli/src/index.ts agent run "Audit retry handling" examples/sample-factory --repo owner/repo --branch main --harness mock --sandbox local
-bun run apps/cli/src/index.ts agent list examples/sample-factory
-bun run apps/cli/src/index.ts agent followup <run-id> "Add regression tests" examples/sample-factory --harness mock --sandbox local
-bun run apps/cli/src/index.ts agent diff <run-id> examples/sample-factory
-bun run apps/cli/src/index.ts run "Add database schema migration" examples/sample-factory --harness mock --sandbox local
-bun run apps/cli/src/index.ts gate list examples/sample-factory
-bun run apps/cli/src/index.ts gate respond <gate-id> --answer approved --dir examples/sample-factory --harness mock --sandbox local
-bun run apps/cli/src/index.ts benchmark list examples/sample-factory
-bun run apps/cli/src/index.ts runners build examples/sample-factory --registry acme.azurecr.io --push --dry-run
-bun run apps/cli/src/index.ts doctor examples/sample-factory --runtime examples/runtime.local.yaml
+./apps/cli/src/index.ts validate examples/sample-factory
+./apps/cli/src/index.ts inspect examples/sample-factory --worker implementer
+./apps/cli/src/index.ts agent run "Audit retry handling" examples/sample-factory --repo owner/repo --branch main --harness mock --sandbox local
+./apps/cli/src/index.ts agent list examples/sample-factory
+./apps/cli/src/index.ts agent followup <run-id> "Add regression tests" examples/sample-factory --harness mock --sandbox local
+./apps/cli/src/index.ts agent diff <run-id> examples/sample-factory
+./apps/cli/src/index.ts run "Add database schema migration" examples/sample-factory --harness mock --sandbox local
+./apps/cli/src/index.ts gate list examples/sample-factory
+./apps/cli/src/index.ts gate respond <gate-id> --answer approved --dir examples/sample-factory --harness mock --sandbox local
+./apps/cli/src/index.ts benchmark list examples/sample-factory
+./apps/cli/src/index.ts runners build examples/sample-factory --registry acme.azurecr.io --push --dry-run
+./apps/cli/src/index.ts doctor examples/sample-factory --runtime examples/runtime.local.yaml
 ```
 
 ## Documentation (`/docs`)

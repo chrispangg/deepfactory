@@ -6,7 +6,7 @@ CLI_ENTRY="/app/apps/cli/src/index.ts"
 if [[ $# -gt 0 ]]; then
   case "$1" in
     validate|inspect|run|gate|runs|scores|trigger|runners|serve|doctor|help|--help|-h)
-      exec bun run "$CLI_ENTRY" "$@"
+      exec "$CLI_ENTRY" "$@"
       ;;
     *)
       exec "$@"
@@ -36,4 +36,4 @@ if [[ -n "${SPECFOUNDRY_HARNESS:-}" ]]; then
   ARGS+=(--harness "$SPECFOUNDRY_HARNESS")
 fi
 
-exec bun run "$CLI_ENTRY" "${ARGS[@]}"
+exec "$CLI_ENTRY" "${ARGS[@]}"

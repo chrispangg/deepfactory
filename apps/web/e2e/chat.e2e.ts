@@ -427,6 +427,85 @@ test.describe("live", () => {
   });
 });
 
+test.describe("as a terminal", () => {
+  test.use({ baseURL: SCRIPTED_URL });
+
+  const showTerminal = (page: Page) => page.getByRole("button", { name: "Terminal" }).click();
+
+  test("a working run can be followed, messaged and stopped, and stays in step with the chat", async ({
+    page,
+    request,
+  }) => {
+    const id = await startRun(request, "Keep working on the cart");
+    await page.goto(`/chat?id=${id}`);
+    await messageBox(page).fill("Keep working, but skip refunds");
+    await showTerminal(page);
+    await expect(messages(page).getByText("> Keep working on the cart")).toBeVisible();
+    await expect(messages(page).getByText("Read src/cart.ts")).toBeVisible();
+    await expect(messages(page).getByText(/Running bun test cart/)).toBeVisible();
+
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await page.getByRole("button", { name: "Send now" }).click();
+    await expect(messages(page).getByText("> Keep working, but skip refunds")).toBeVisible();
+    await expect(messages(page).getByText("$ bun test cart")).toBeVisible();
+    await page.getByRole("button", { name: "Stop", exact: true }).click();
+    await expect(status(page)).toHaveText("Stopped");
+    await expectNoSidewaysScroll(page);
+
+    await page.reload();
+    await expect(messages(page).getByText("$ bun test cart").last()).toBeVisible();
+    await page.getByRole("button", { name: "Chat", exact: true }).click();
+    await expect(messages(page).getByText("$ bun test cart")).toHaveCount(0);
+    await expect(messages(page).getByText("Keep working, but skip refunds")).toBeVisible();
+  });
+
+  test("a long log starts at its end, in colour, and can't change the page", async ({
+    page,
+    request,
+  }) => {
+    const id = await startRun(request, "Print a long log");
+    await page.goto(`/chat?id=${id}`);
+    await showTerminal(page);
+    await expect(messages(page).getByText("$ bun test --all")).toBeVisible();
+    await expect(messages(page).getByText("cart 3000")).toBeVisible();
+    await expect(messages(page).getByText(/^pass$/).last()).toHaveClass("text-emerald-400");
+    await expect(messages(page).getByText("<img src=x onerror=alert(1)>")).toBeVisible();
+    await expect(messages(page).locator("img")).toHaveCount(0);
+    await expect(messages(page)).not.toContainText("New title");
+    await expect(messages(page)).toContainText("100% done");
+    await expect(messages(page)).not.toContainText("10%100%");
+
+    await expect(messages(page)).not.toContainText(/cart 1\s/);
+    await page.getByRole("button", { name: "Show earlier output" }).click();
+    await expect(messages(page)).toContainText(/cart 1\s/);
+    await expect(page.getByRole("button", { name: "Show earlier output" })).toBeHidden();
+    await expectNoSidewaysScroll(page);
+  });
+
+  test("a Blueprint shows its stages, takes an approval, and All stages still goes to one", async ({
+    page,
+    request,
+    isMobile,
+  }) => {
+    const { task } = await startTask(request, "Add a database schema migration for loyalty");
+    await page.goto(`/chat?id=${task.id}`);
+    await showTerminal(page);
+    await expect(messages(page).getByRole("heading", { name: "Spec", exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Approve" }).click();
+    await expect(status(page)).toHaveText("Finished");
+    await expect(messages(page).getByText("> Approved")).toBeVisible();
+
+    await page.getByRole("button", { name: "All stages" }).click();
+    await page
+      .getByRole("list", { name: "All stages" })
+      .getByRole("button", { name: /^Triage/ })
+      .click();
+    await expect(messages(page).getByRole("heading", { name: "Triage", exact: true })).toBeFocused();
+    if (!isMobile) await page.keyboard.press("Escape");
+    await expectNoSidewaysScroll(page);
+  });
+});
+
 test.describe("with sign-in on", () => {
   test.use({ baseURL: AUTH_URL });
 

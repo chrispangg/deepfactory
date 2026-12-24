@@ -3,4 +3,5 @@
 - `stopTask`, `retryTask` and `getTaskUsage` in `packages/core/src/orchestrator.ts`, `packages/core/src/task-limit.ts`, `POST /api/tasks/:id/{cancel,retry}` and `specfoundry task cancel|retry`.
 - Retrying each kind of failure without earlier stages, stopping with child runs, at an approval, against an answer and from another process, crashes around both, a worker limit of 1, and limits with child runs: `apps/cli/test/stop-and-retry.test.ts`.
 - The transactions: `packages/adapter-store-drizzle/test/task-step.test.ts`. Set `SPECFOUNDRY_TEST_POSTGRES_URL` for PostgreSQL too.
+- Stop removes the task's containers and networks on real Docker: `apps/cli/test/docker.test.ts`.
 - The chat's Stop, Continue and Try again: `apps/web/e2e/stop-and-retry.e2e.ts`.
