@@ -58,6 +58,7 @@ export async function pushFromServer(
       await runGit(repo, [...auth.args, "fetch", "--quiet", "--no-tags", auth.url, ...history]);
     }
     await runGit(repo, ["fetch", "--quiet", "--no-tags", bundleFile, "HEAD:refs/heads/work"]);
+    await refuseNewLfsFiles(repo);
     await runGit(repo, [...auth.args, "push", auth.url, `refs/heads/work:refs/heads/${branch}`]);
     return runGit(repo, ["rev-parse", "refs/heads/work"]);
   };
@@ -71,7 +72,7 @@ export async function pushFromServer(
       return await pushOnto("shallow", ["--depth=1", ...commits]);
     } catch {
       // Some servers don't hand out single commits, and git may need more history to see that the
-      // branch only moves forward.
+      // branch only moves forward, or that an LFS file is already on another branch.
       return await pushOnto("full", ["refs/heads/*:refs/base/*"]);
     }
   } finally {
@@ -79,11 +80,31 @@ export async function pushFromServer(
   }
 }
 
-async function runGit(cwd: string, args: string[]): Promise<string> {
+const LFS_POINTER = /^([0-9a-f]{40,64}) blob \d+\nversion https:\/\/git-lfs\.github\.com\/spec\/v1$/gm;
+
+/**
+ * Git LFS uploads its files from a hook in the workspace, so the branch would point at contents the
+ * forge never got. Uploading them here would mean trusting the repository's `.lfsconfig`, which can
+ * name any server.
+ */
+async function refuseNewLfsFiles(repo: string): Promise<void> {
+  const added = await runGit(repo, [
+    "rev-list", "--objects", "--filter=blob:limit=1024", "refs/heads/work", "--not", "--glob=refs/base",
+  ]);
+  const paths = new Map(added.split("\n").map((line) => [line.split(" ", 1)[0]!, line.slice(line.indexOf(" ") + 1)]));
+  const contents = await runGit(repo, ["cat-file", "--batch"], [...paths.keys()].join("\n"));
+  const files = [...contents.matchAll(LFS_POINTER)].map((match) => paths.get(match[1]!));
+  if (files.length === 0) return;
+  throw new Error(
+    `Nothing was pushed, because SpecFoundry can't upload files kept in Git LFS yet. The agent added or changed: ${files.join(", ")}.`,
+  );
+}
+
+async function runGit(cwd: string, args: string[], input = ""): Promise<string> {
   const proc = Bun.spawn(["git", "-c", "core.hooksPath=/dev/null", ...args], {
     cwd,
     env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
-    stdin: "ignore",
+    stdin: Buffer.from(input),
     stdout: "pipe",
     stderr: "pipe",
   });

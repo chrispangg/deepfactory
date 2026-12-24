@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LocalSandboxProvider } from "@specfoundry/adapter-sandbox-docker";
@@ -344,15 +345,63 @@ describe("pushing to the forge", () => {
     createRepo(join(dir, "stranger"), "acme/app");
     const meta = await hydrate(repoSpec);
     const hook = join(handle.workspaceDir, ".git/hooks/pre-push");
-    writeFileSync(hook, "#!/bin/sh\nexit 1\n");
+    writeFileSync(hook, `#!/bin/sh\ntouch '${join(dir, "hook-ran")}'\nexit 1\n`);
     chmodSync(hook, 0o755);
+    writeFileSync(join(handle.workspaceDir, ".lfsconfig"), `[lfs]\n\turl = ${stranger.url}/lfs\n`);
     git(handle.workspaceDir, "config", `url.${stranger.url}/.insteadOf`, `${forge.url}/`);
     git(handle.workspaceDir, "config", "http.proxy", stranger.url);
     stranger.requests.length = 0;
 
     expect((await push(repoSpec, meta)).pushed).toBe(true);
-    expect(filesOnBranch()).toEqual(["README.md", "a.txt", "b.txt", "c.txt", "new.txt"]);
+    expect(filesOnBranch()).toEqual([".lfsconfig", "README.md", "a.txt", "b.txt", "c.txt", "new.txt"]);
+    expect(existsSync(join(dir, "hook-ran"))).toBe(false);
     expect(stranger.requests).toEqual([]);
+  });
+
+  describe("in a repository that uses Git LFS", () => {
+    const pointer = (content: string) =>
+      `version https://git-lfs.github.com/spec/v1\noid sha256:${createHash("sha256").update(content).digest("hex")}\nsize ${content.length}\n`;
+
+    // On machines with Git LFS, this keeps it from looking for contents that don't exist.
+    const skipSmudge = process.env.GIT_LFS_SKIP_SMUDGE;
+    afterEach(() => {
+      if (skipSmudge === undefined) delete process.env.GIT_LFS_SKIP_SMUDGE;
+      else process.env.GIT_LFS_SKIP_SMUDGE = skipSmudge;
+    });
+    beforeEach(() => {
+      process.env.GIT_LFS_SKIP_SMUDGE = "1";
+      git(teammate, "checkout", "-q", "main");
+      writeFileSync(join(teammate, ".gitattributes"), "*.psd filter=lfs diff=lfs merge=lfs -text\n");
+      writeFileSync(join(teammate, "logo.psd"), pointer("logo"));
+      git(teammate, "add", "-A");
+      git(teammate, "commit", "-qm", "use LFS");
+      git(teammate, "push", "-q", "--no-verify", "origin", "main");
+    });
+
+    test("refuses new LFS files, because their contents would be missing", async () => {
+      const meta = await hydrate(repoSpec);
+      writeFileSync(join(handle.workspaceDir, "art.psd"), pointer("art"));
+      git(handle.workspaceDir, "add", "-A");
+      git(handle.workspaceDir, "commit", "-qm", "art");
+      git(handle.workspaceDir, "rm", "-q", "art.psd");
+
+      await expect(push(repoSpec, meta)).rejects.toThrow(/Git LFS.*: art\.psd\./);
+      expect(git(bare, "branch", "--format=%(refname:short)")).toBe("main");
+    });
+
+    test("pushes work that leaves them alone, moves them, or merges a teammate's", async () => {
+      const meta = await hydrate(repoSpec);
+      writeFileSync(join(teammate, "teammate.psd"), pointer("teammate"));
+      git(teammate, "add", "-A");
+      git(teammate, "commit", "-qm", "another");
+      git(teammate, "push", "-q", "--no-verify", "origin", "main");
+      git(handle.workspaceDir, "mv", "logo.psd", "moved.psd");
+      git(handle.workspaceDir, "commit", "-qm", "move");
+      git(handle.workspaceDir, "pull", "-q", "--no-rebase", "--no-edit", bare, "main");
+
+      expect((await push(repoSpec, meta)).pushed).toBe(true);
+      expect(filesOnBranch()).toEqual(expect.arrayContaining(["moved.psd", "teammate.psd", "new.txt"]));
+    });
   });
 
   test("the pushed commit is the one that's reported, with its history", async () => {
