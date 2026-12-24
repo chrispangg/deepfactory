@@ -44,6 +44,7 @@ export const runs = sqliteTable(
     triggerSource: text("trigger_source").notNull().default("blueprint"),
     externalRef: text("external_ref"),
     factoryName: text("factory_name"),
+    factorySnapshotId: text("factory_snapshot_id"),
     workerName: text("worker_name").notNull(),
     harnessType: text("harness_type").notNull(),
     model: text("model"),

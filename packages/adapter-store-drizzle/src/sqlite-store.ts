@@ -76,6 +76,7 @@ CREATE TABLE IF NOT EXISTS runs (
   trigger_source TEXT NOT NULL DEFAULT 'blueprint',
   external_ref TEXT,
   factory_name TEXT,
+  factory_snapshot_id TEXT,
   worker_name TEXT NOT NULL,
   harness_type TEXT NOT NULL,
   model TEXT,
@@ -228,6 +229,7 @@ const EXTRA_RUN_COLUMNS: Array<[string, string]> = [
   ["trigger_source", "TEXT NOT NULL DEFAULT 'blueprint'"],
   ["external_ref", "TEXT"],
   ["factory_name", "TEXT"],
+  ["factory_snapshot_id", "TEXT"],
   ["model", "TEXT"],
   ["reasoning_level", "TEXT"],
   ["runner_name", "TEXT"],
@@ -314,6 +316,7 @@ function mapRunRow(row: typeof schema.runs.$inferSelect): RunRecord {
     ...(row.triggerSource ? { triggerSource: row.triggerSource } : {}),
     ...(row.externalRef ? { externalRef: row.externalRef } : {}),
     ...(row.factoryName ? { factoryName: row.factoryName } : {}),
+    ...(row.factorySnapshotId ? { factorySnapshotId: row.factorySnapshotId } : {}),
     workerName: row.workerName,
     harnessType: row.harnessType,
     ...(row.model ? { model: row.model } : {}),
@@ -425,6 +428,7 @@ export class SqliteStateStore implements StateStore {
         compiledIrJson: JSON.stringify(snapshot.compiledIr),
         createdAt: snapshot.createdAt,
       })
+      .onConflictDoNothing()
       .run();
   }
 
@@ -698,6 +702,7 @@ export class SqliteStateStore implements StateStore {
         triggerSource: run.triggerSource ?? (run.taskId ? "blueprint" : "api"),
         externalRef: run.externalRef ?? null,
         factoryName: run.factoryName ?? null,
+        factorySnapshotId: run.factorySnapshotId ?? null,
         workerName: run.workerName,
         harnessType: run.harnessType,
         model: run.model ?? null,
@@ -762,6 +767,7 @@ export class SqliteStateStore implements StateStore {
       updatedAt: patch.updatedAt ?? new Date().toISOString(),
     };
     if (patch.title !== undefined) values.title = patch.title;
+    if (patch.factorySnapshotId !== undefined) values.factorySnapshotId = patch.factorySnapshotId;
     if (patch.model !== undefined) values.model = patch.model;
     if (patch.reasoningLevel !== undefined) values.reasoningLevel = patch.reasoningLevel;
     if (patch.runnerName !== undefined) values.runnerName = patch.runnerName;

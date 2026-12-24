@@ -342,6 +342,11 @@ export interface RunRecord {
   triggerSource?: string;
   externalRef?: string;
   factoryName?: string;
+  /**
+   * The saved factory this run started with. Blueprint stages don't have it, because they use the
+   * one of their task. Runs from earlier versions get it when they next start.
+   */
+  factorySnapshotId?: string;
   workerName: string;
   harnessType: string;
   model?: string;
@@ -514,6 +519,7 @@ export interface TaskRetry {
 
 export interface StateStore {
   readonly id: string;
+  /** Changes nothing if there is a snapshot with this id. */
   saveSnapshot(snapshot: FactorySnapshotRecord): Promise<void>;
   getSnapshot(id: string): Promise<FactorySnapshotRecord | null>;
 
