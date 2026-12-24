@@ -43,7 +43,9 @@ import {
   type ResolvedRunner,
 } from "@specfoundry/spec";
 import { checkRepoFactory } from "./check-repo.ts";
+import { findUnusedEnvFiles, loadEnvFile } from "./env-file.ts";
 import { bootstrapRuntime } from "./runtime.ts";
+import { requestServer } from "./server-request.ts";
 
 export interface CliIo {
   stdout: (text: string) => void;
@@ -56,6 +58,7 @@ const defaultIo: CliIo = {
 };
 
 const VALUE_FLAGS = new Set([
+  "env-file",
   "worker",
   "harness",
   "sandbox",
@@ -164,7 +167,10 @@ function parseFlags(args: string[]): { positional: string[]; flags: Record<strin
   const flags: Record<string, string | boolean> = {};
   for (let i = 0; i < args.length; i++) {
     const token = args[i]!;
-    if (token === "--json" || token === "--help" || token === "-h" || token === "--no-resume") {
+    const [, name, value] = /^--([^=]+)=(.*)$/s.exec(token) ?? [];
+    if (name && VALUE_FLAGS.has(name)) {
+      flags[name] = value!;
+    } else if (token === "--json" || token === "--help" || token === "-h" || token === "--no-resume") {
       flags[token.replace(/^-+/, "")] = true;
     } else if (token.startsWith("--") && VALUE_FLAGS.has(token.slice(2)) && i + 1 < args.length) {
       flags[token.slice(2)] = args[++i]!;
@@ -305,6 +311,8 @@ function printHelp(io: CliIo): void {
       "  specfoundry serve    [dir] [--runtime <runtime.yaml>] [--port 4310] [--host 0.0.0.0|127.0.0.1] [--harness auto|mock|claude-code|codex] [--sandbox local|docker|azure-aca-sessions] [--web-dir <dir>]",
       "  specfoundry doctor   [dir] [--runtime <runtime.yaml>]  Check local prerequisites and runtime profile",
       "",
+      "Any command takes --env-file <file> to read variables from a file. A .env file isn't read by itself.",
+      "",
     ].join("\n"),
   );
 }
@@ -432,7 +440,50 @@ function formatFactorySummary(factory: CompiledFactory): string {
   return lines.join("\n") + "\n";
 }
 
+/** The commands that can work on a server. */
+const SERVER_COMMANDS = new Set(["agent", "task"]);
+/** The ones that only show or change what's on this machine, where someone may expect a server's. */
+const LOCAL_RECORD_COMMANDS = new Set(["runs", "gate", "scores"]);
+const LOCAL_WORK_COMMANDS = new Set([...LOCAL_RECORD_COMMANDS, "run", "trigger", "benchmark", "doctor", "serve"]);
+
+/** Reads --env-file, and refuses what the command would otherwise ignore. Returns an error to show, if any. */
+function prepareCommand(command: string, flags: Record<string, string | boolean>, io: CliIo): string | undefined {
+  for (const flag of ["server", "token", "env-file"]) {
+    if (flags[flag] === true || flags[flag] === "") return `--${flag} needs a value.`;
+  }
+  const usesServer = SERVER_COMMANDS.has(command);
+  if (!usesServer && (flags.server || flags.token)) {
+    return `'specfoundry ${command}' only works on this machine, so it can't use --${flags.server ? "server" : "token"}.`;
+  }
+
+  if (typeof flags["env-file"] === "string") {
+    loadEnvFile(flags["env-file"]);
+  } else if (LOCAL_WORK_COMMANDS.has(command) || (usesServer && !resolveServer(flags).serverUrl)) {
+    const { files, signIn } = findUnusedEnvFiles();
+    if (command === "serve" && signIn) {
+      return `A .env file in this folder sets ${signIn}, but it's no longer read by itself, so this server would start without it. Add --env-file <file>, or set ${signIn} another way.`;
+    }
+    if (files.length > 0) {
+      io.stderr(`Note: ${files.join(" and ")} in this folder ${files.length > 1 ? "aren't" : "isn't"} used. To use one, add --env-file <file>.\n`);
+    }
+  }
+
+  if (LOCAL_RECORD_COMMANDS.has(command) && process.env.SPECFOUNDRY_SERVER_URL?.trim()) {
+    io.stderr(`Note: '${command}' uses what's on this machine, not SPECFOUNDRY_SERVER_URL.\n`);
+  }
+  return undefined;
+}
+
 export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<number> {
+  try {
+    return await runCommand(argv, io);
+  } catch (err) {
+    io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
+    return 1;
+  }
+}
+
+async function runCommand(argv: string[], io: CliIo): Promise<number> {
   const [command, ...rest] = argv;
   if (!command || command === "--help" || command === "-h" || command === "help") {
     printHelp(io);
@@ -443,6 +494,12 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
   if (flags.help || flags.h) {
     printHelp(io);
     return 0;
+  }
+
+  const problem = prepareCommand(command, flags, io);
+  if (problem) {
+    io.stderr(`${problem}\n`);
+    return 1;
   }
 
   // === agent <run|list|logs|diff|followup|cancel> ===
@@ -511,7 +568,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       if (serverUrl) {
         try {
           const syncQuery = flags.detach ? "" : "?sync=true";
-          const res = await fetch(`${serverUrl}/api/v1/runs${syncQuery}`, {
+          const res = await requestServer(`${serverUrl}/api/v1/runs${syncQuery}`, {
             method: "POST",
             headers: serverHeaders(true),
             body: JSON.stringify(payload),
@@ -609,7 +666,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       if (serverUrl) {
         const qs = new URLSearchParams({ standalone: "true", limit: String(limit) });
         if (statusFilter?.length) qs.set("status", statusFilter.join(","));
-        const res = await fetch(`${serverUrl}/api/v1/runs?${qs.toString()}`, {
+        const res = await requestServer(`${serverUrl}/api/v1/runs?${qs.toString()}`, {
           headers: serverHeaders(false),
         });
         const data = (await res.json()) as { runs?: Array<{ id: string; status: string; harnessType: string; title?: string; createdAt?: string }>; error?: string };
@@ -670,7 +727,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
         return 1;
       }
       if (serverUrl) {
-        const res = await fetch(`${serverUrl}/api/v1/runs/${encodeURIComponent(runId)}/events`, {
+        const res = await requestServer(`${serverUrl}/api/v1/runs/${encodeURIComponent(runId)}/events`, {
           headers: serverHeaders(false),
         });
         const data = (await res.json()) as { events?: Array<{ seq: number; event: NormalizedEvent }>; error?: string };
@@ -728,7 +785,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
         return 1;
       }
       if (serverUrl) {
-        const res = await fetch(`${serverUrl}/api/v1/runs/${encodeURIComponent(runId)}/diff`, {
+        const res = await requestServer(`${serverUrl}/api/v1/runs/${encodeURIComponent(runId)}/diff`, {
           headers: serverHeaders(false),
         });
         const data = (await res.json()) as { unifiedDiff?: string; untrackedFiles?: string[]; error?: string };
@@ -798,7 +855,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
 
       if (serverUrl) {
         const syncQuery = flags.detach ? "" : "?sync=true";
-        const res = await fetch(`${serverUrl}/api/v1/runs/${encodeURIComponent(runId)}/followups${syncQuery}`, {
+        const res = await requestServer(`${serverUrl}/api/v1/runs/${encodeURIComponent(runId)}/followups${syncQuery}`, {
           method: "POST",
           headers: serverHeaders(true),
           body: JSON.stringify({ content, author: typeof flags.by === "string" ? flags.by : undefined }),
@@ -876,7 +933,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
         return 1;
       }
       if (serverUrl) {
-        const res = await fetch(`${serverUrl}/api/v1/runs/${encodeURIComponent(runId)}/cancel`, {
+        const res = await requestServer(`${serverUrl}/api/v1/runs/${encodeURIComponent(runId)}/cancel`, {
           method: "POST",
           headers: serverHeaders(false),
         });
@@ -932,7 +989,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       }
       const scorerSlug = typeof flags.scorer === "string" ? flags.scorer : undefined;
       if (serverUrl) {
-        const res = await fetch(`${serverUrl}/api/v1/runs/${encodeURIComponent(runId)}/score`, {
+        const res = await requestServer(`${serverUrl}/api/v1/runs/${encodeURIComponent(runId)}/score`, {
           method: "POST",
           headers: serverHeaders(true),
           body: JSON.stringify(scorerSlug ? { scorerSlug } : {}),
@@ -1013,7 +1070,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       };
       if (serverUrl) {
         const syncQuery = flags.detach ? "" : "?sync=true";
-        const res = await fetch(
+        const res = await requestServer(
           `${serverUrl}/api/v1/runs/${encodeURIComponent(parentRunId)}/children${syncQuery}`,
           {
             method: "POST",
@@ -1089,7 +1146,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
             io.stderr("Provide a message body when using --to <target-run-id>.\n");
             return 1;
           }
-          const res = await fetch(
+          const res = await requestServer(
             `${serverUrl}/api/v1/runs/${encodeURIComponent(runId)}/mailbox`,
             {
               method: "POST",
@@ -1106,7 +1163,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
           else io.stdout(`Sent mailbox message ${data.message?.id ?? ""}: ${runId} -> ${toRunId}\n`);
           return 0;
         }
-        const res = await fetch(`${serverUrl}/api/v1/runs/${encodeURIComponent(runId)}/mailbox`, {
+        const res = await requestServer(`${serverUrl}/api/v1/runs/${encodeURIComponent(runId)}/mailbox`, {
           headers: serverHeaders(false),
         });
         const data = (await res.json()) as {
@@ -1503,7 +1560,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       const budget = parseBudgetFlags(flags);
       const { serverUrl, serverHeaders } = resolveServer(flags);
       if (serverUrl) {
-        const res = await fetch(`${serverUrl}/api/tasks/${encodeURIComponent(taskId)}/${subcommand}`, {
+        const res = await requestServer(`${serverUrl}/api/tasks/${encodeURIComponent(taskId)}/${subcommand}`, {
           method: "POST",
           headers: serverHeaders(true),
           body: JSON.stringify(subcommand === "retry" && budget ? { budget } : {}),

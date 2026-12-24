@@ -19,6 +19,8 @@ SPECFOUNDRY_API_KEYS=alice:admin:sf_key_admin_...,ci-runner:operator:sf_key_ops_
 SPECFOUNDRY_SESSION_SECRET=<64-hex-random-secret>
 ```
 
+That's the `.env` file next to `docker-compose.yml`. Without Compose, name it: `specfoundry serve --env-file .env`.
+
 When at least one key is present (or `SPECFOUNDRY_AUTH_ENABLED=true` / `auth.enabled: true`), every `/api/*` and `/api/v1/*` endpoint (except `/api/health`, `/api/auth/*`, and the public `/api/search` docs index) requires authentication.
 
 ### Checking That Auth Is On

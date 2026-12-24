@@ -68,15 +68,29 @@ bun run build:web
 | Check | What it runs |
 | --- | --- |
 | `types` | `bun run typecheck` |
-| `unit` | `bun test` |
+| `unit` | `bun test --parallel=3` |
 | `build` | `bun run build:web` |
 | `docs` | `bun run docs:check` |
 | `docs-changed` | `bun run docs:changed`, on pull requests only |
 | `imports` | `bun run imports:check` |
 | `sample` | `bun run validate:sample` and `bun run run:sample:mock` |
 | `browser` | `bun run test:web`, on the web app from `build` |
+| `services` | The tests that need Docker or PostgreSQL, when sandbox, database, server or CLI code changes |
 
-To read a job's log, run `origin pr checks <number> --log <check>`. Tests that need Docker or PostgreSQL are skipped there, so run those yourself when you change that code.
+To read a job's log, run `origin pr checks <number> --log <check>`.
+
+### Docker and PostgreSQL Tests
+
+`bun test` skips these unless you say where to run them. With Docker running and an empty PostgreSQL database:
+
+```bash
+bun run sandbox:build
+export SPECFOUNDRY_TEST_DOCKER_IMAGE=specfoundry-agents:1
+export SPECFOUNDRY_TEST_POSTGRES_URL=postgres://postgres@127.0.0.1:5432/postgres
+bun test
+```
+
+This tests with the default sandbox image. You can set another one that has `sh`, `git`, `curl` and Node.js, no entrypoint, and a tag in its name, but keep the default image too: each sandbox's network runs on it. The network tests need internet access. The tests create their own databases, so the user in the URL needs permission to do that. They use a scripted agent, so they need no model or keys.
 
 ### Docs With Every Change
 
