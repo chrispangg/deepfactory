@@ -46,6 +46,11 @@ function formatCost(costUsd: number): string {
   return `$${costUsd.toFixed(costUsd < 0.01 ? 4 : 2)}`;
 }
 
+function ofLimit(used: number, limit: number | undefined, format: (value: number) => string) {
+  if (limit) return `${format(used)} of ${format(limit)}`;
+  return used > 0 && format(used);
+}
+
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
     <section className="space-y-2.5 border-t border-zinc-800 px-4 py-4">
@@ -266,6 +271,21 @@ export function DetailsPanel({
           </div>
         )}
       </div>
+
+      {source.kind === "task" && source.detail.usage && (
+        <Section title="Whole task">
+          <dl>
+            <Row label="Tokens">
+              {ofLimit(source.detail.usage.tokens, source.detail.limit?.maxTaskTokens, (tokens) =>
+                tokens.toLocaleString(),
+              )}
+            </Row>
+            <Row label="Cost">
+              {ofLimit(source.detail.usage.costUsd, source.detail.limit?.maxTaskCostUsd, formatCost)}
+            </Row>
+          </dl>
+        </Section>
+      )}
 
       {scores.length > 0 && (
         <Section title="Scores">

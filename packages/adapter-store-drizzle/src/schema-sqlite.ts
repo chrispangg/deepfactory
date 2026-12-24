@@ -22,6 +22,8 @@ export const tasks = sqliteTable(
     scopeStackJson: text("scope_stack_json").notNull(),
     errorMessage: text("error_message"),
     version: integer("version").notNull().default(0),
+    budgetJson: text("budget_json"),
+    retriedAt: text("retried_at"),
     leaseOwner: text("lease_owner"),
     leaseExpiresAt: text("lease_expires_at"),
     createdAt: text("created_at").notNull(),

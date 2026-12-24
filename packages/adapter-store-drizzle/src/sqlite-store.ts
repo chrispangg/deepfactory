@@ -23,7 +23,9 @@ import type {
   ScopeFrame,
   ScoreRecord,
   StateStore,
+  TaskBudget,
   TaskRecord,
+  TaskRetry,
   TaskStatus,
   TaskStep,
   UsageMetrics,
@@ -33,6 +35,7 @@ import type { CompiledFactory } from "@specfoundry/spec";
 import * as schema from "./schema-sqlite.ts";
 
 const SQLITE_DDL = `
+PRAGMA busy_timeout = 5000;
 PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
 
@@ -54,6 +57,8 @@ CREATE TABLE IF NOT EXISTS tasks (
   scope_stack_json TEXT NOT NULL,
   error_message TEXT,
   version INTEGER NOT NULL DEFAULT 0,
+  budget_json TEXT,
+  retried_at TEXT,
   lease_owner TEXT,
   lease_expires_at TEXT,
   created_at TEXT NOT NULL,
@@ -214,6 +219,8 @@ CREATE TABLE IF NOT EXISTS webhook_deliveries (
 const EXTRA_TASK_COLUMNS: Array<[string, string]> = [
   ["error_message", "TEXT"],
   ["version", "INTEGER NOT NULL DEFAULT 0"],
+  ["budget_json", "TEXT"],
+  ["retried_at", "TEXT"],
 ];
 
 const EXTRA_RUN_COLUMNS: Array<[string, string]> = [
@@ -251,6 +258,13 @@ const PARENT_MAY_BE_CUT_OFF = `EXISTS (
     AND parent.lease_expires_at <= ?
 )`;
 
+/** Takes the task's id. */
+const RUN_TREE = `WITH RECURSIVE tree(id) AS (
+  SELECT id FROM runs WHERE task_id = ?
+  UNION
+  SELECT runs.id FROM runs JOIN tree ON runs.parent_run_id = tree.id
+)`;
+
 function toTaskValues(
   patch: Partial<Pick<TaskRecord, "status" | "scopeStack" | "errorMessage" | "updatedAt">>,
 ): Partial<typeof schema.tasks.$inferInsert> {
@@ -275,6 +289,8 @@ function mapTaskRow(row: typeof schema.tasks.$inferSelect): TaskRecord {
     status: row.status as TaskStatus,
     scopeStack: JSON.parse(row.scopeStackJson) as ScopeFrame[],
     ...(row.errorMessage ? { errorMessage: row.errorMessage } : {}),
+    ...(row.budgetJson ? { budget: JSON.parse(row.budgetJson) as TaskBudget } : {}),
+    ...(row.retriedAt ? { retriedAt: row.retriedAt } : {}),
     version: row.version,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
@@ -434,6 +450,7 @@ export class SqliteStateStore implements StateStore {
         status: task.status,
         scopeStackJson: JSON.stringify(task.scopeStack),
         errorMessage: task.errorMessage ?? null,
+        budgetJson: task.budget ? JSON.stringify(task.budget) : null,
         createdAt: task.createdAt,
         updatedAt: task.updatedAt,
       })
@@ -503,7 +520,7 @@ export class SqliteStateStore implements StateStore {
       return row ? mapTaskRow(row) : null;
     });
 
-    return claimTx();
+    return claimTx.immediate();
   }
 
   async leaseTask(id: string, leaseOwner: string, leaseTtlMs: number): Promise<boolean> {
@@ -511,17 +528,24 @@ export class SqliteStateStore implements StateStore {
     const res = this.sqlite
       .query(
         `UPDATE tasks
-         SET lease_owner = ?, lease_expires_at = ?
+         SET lease_owner = ?, lease_expires_at = ?, status = 'running', updated_at = ?
          WHERE id = ? AND status IN ('queued', 'running')
-           AND (lease_owner = ? OR lease_expires_at IS NULL OR lease_expires_at <= ?)`,
+           AND (lease_expires_at IS NULL OR lease_expires_at <= ?)`,
       )
       .run(
         leaseOwner,
         new Date(now + leaseTtlMs).toISOString(),
+        new Date(now).toISOString(),
         id,
-        leaseOwner,
         new Date(now).toISOString(),
       );
+    return res.changes > 0;
+  }
+
+  async renewTaskLease(id: string, leaseOwner: string, leaseTtlMs: number): Promise<boolean> {
+    const res = this.sqlite
+      .query("UPDATE tasks SET lease_expires_at = ? WHERE id = ? AND lease_owner = ? AND status = 'running'")
+      .run(new Date(Date.now() + leaseTtlMs).toISOString(), id, leaseOwner);
     return res.changes > 0;
   }
 
@@ -549,7 +573,98 @@ export class SqliteStateStore implements StateStore {
         this.insertGate(gate);
       }
       return true;
-    })();
+    }).immediate();
+  }
+
+  async stopTask(id: string, stoppedAt: string): Promise<RunRecord[] | null> {
+    const ids = this.sqlite.transaction((): string[] | null => {
+      const task = this.sqlite
+        .query("SELECT id FROM tasks WHERE id = ? AND status IN ('queued', 'running', 'waiting_on_gate')")
+        .get(id);
+      if (!task) return null;
+      const latestRun = this.db
+        .select()
+        .from(schema.runs)
+        .where(eq(schema.runs.taskId, id))
+        .orderBy(desc(schema.runs.startedAt))
+        .limit(1)
+        .get();
+      const outcome = latestRun && mapRunRow(latestRun).gitOutcome;
+      if (outcome?.pushStarted && !outcome.pushed) return null;
+
+      this.sqlite
+        .query(
+          `UPDATE tasks
+           SET status = 'cancelled', version = version + 1, lease_owner = NULL, lease_expires_at = NULL, updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(stoppedAt, id);
+      this.sqlite.query("UPDATE gates SET status = 'expired' WHERE task_id = ? AND status = 'open'").run(id);
+      // Its agent had finished, and only the approval was missing.
+      this.sqlite
+        .query(
+          `UPDATE runs SET status = 'succeeded', finished_at = ?, updated_at = ?
+           WHERE task_id = ? AND status = 'paused_on_gate'`,
+        )
+        .run(stoppedAt, stoppedAt, id);
+      const stopped = this.sqlite
+        .query<{ id: string }, string[]>(
+          `${RUN_TREE}
+           UPDATE runs
+           SET status = CASE status WHEN 'queued' THEN 'cancelled' ELSE 'cancelling' END,
+               finished_at = CASE status WHEN 'queued' THEN ? ELSE finished_at END,
+               cancel_requested_at = ?, updated_at = ?
+           WHERE id IN (SELECT id FROM tree) AND status IN ('queued', 'running')
+           RETURNING id`,
+        )
+        .all(id, stoppedAt, stoppedAt, stoppedAt);
+      for (const run of stopped) {
+        this.sqlite
+          .query(
+            `UPDATE run_messages SET status = 'cancelled', finished_at = ?
+             WHERE run_id = ? AND status = 'queued'
+               AND (SELECT status FROM runs WHERE id = run_id) = 'cancelled'`,
+          )
+          .run(stoppedAt, run.id);
+      }
+      return stopped.map((run) => run.id);
+    }).immediate();
+    if (!ids) return null;
+    return Promise.all(ids.map(async (runId) => (await this.getRun(runId))!));
+  }
+
+  async retryTask({ taskId, version, scopeStack, budget, retriedAt, resume }: TaskRetry): Promise<boolean> {
+    return this.sqlite.transaction((): boolean => {
+      const moved = this.sqlite
+        .query(
+          `UPDATE tasks
+           SET status = ?, scope_stack_json = ?, budget_json = ?, retried_at = ?, error_message = NULL,
+               version = version + 1, lease_owner = NULL, lease_expires_at = ?, updated_at = ?
+           WHERE id = ? AND version = ? AND status IN ('failed', 'cancelled') AND NOT EXISTS (
+             SELECT 1 FROM runs
+             WHERE runs.task_id = tasks.id AND runs.status IN ('queued', 'running', 'cancelling')
+           )`,
+        )
+        .run(
+          resume?.kind === "gate" ? "waiting_on_gate" : "running",
+          JSON.stringify(scopeStack),
+          budget ? JSON.stringify(budget) : null,
+          retriedAt,
+          resume?.kind === "gate" ? null : retriedAt,
+          retriedAt,
+          taskId,
+          version,
+        );
+      if (moved.changes === 0) return false;
+      if (resume?.kind === "gate") {
+        this.db.update(schema.gates).set({ status: "open" }).where(eq(schema.gates.id, resume.gateId)).run();
+        this.patchRun(resume.runId, { status: "paused_on_gate" });
+      } else if (resume) {
+        this.patchRun(resume.runId, { gitOutcome: resume.gitOutcome });
+        if (resume.requeue) this.resetRun(resume.runId);
+      }
+      return true;
+    }).immediate();
   }
 
   async createRun(run: RunRecord): Promise<void> {
@@ -666,6 +781,14 @@ export class SqliteStateStore implements StateStore {
     this.db.update(schema.runs).set(values).where(eq(schema.runs.id, id)).run();
   }
 
+  async listRunTree(taskId: string): Promise<RunRecord[]> {
+    const ids = this.sqlite
+      .query<{ id: string }, [string]>(`${RUN_TREE} SELECT id FROM tree`)
+      .all(taskId)
+      .map((row) => row.id);
+    return this.db.select().from(schema.runs).where(inArray(schema.runs.id, ids)).all().map(mapRunRow);
+  }
+
   async listRunsForTask(taskId: string): Promise<RunRecord[]> {
     const rows = this.db
       .select()
@@ -714,7 +837,7 @@ export class SqliteStateStore implements StateStore {
       return row ? mapRunRow(row) : null;
     });
 
-    return claimTx();
+    return claimTx.immediate();
   }
 
   async claimRun(id: string, leaseOwner: string, leaseTtlMs: number): Promise<boolean> {
@@ -730,6 +853,10 @@ export class SqliteStateStore implements StateStore {
   }
 
   async requeueRun(id: string): Promise<void> {
+    this.resetRun(id);
+  }
+
+  private resetRun(id: string): void {
     this.db
       .update(schema.runs)
       .set({
@@ -834,7 +961,7 @@ export class SqliteStateStore implements StateStore {
       return updated ? mapRunRow(updated) : null;
     });
 
-    return tx();
+    return tx.immediate();
   }
 
   async appendRunMessage(msg: Omit<RunMessageRecord, "id" | "seq">): Promise<RunMessageRecord> {
@@ -948,18 +1075,28 @@ export class SqliteStateStore implements StateStore {
       answeredBy?: string;
       answeredAt: string;
     },
-  ): Promise<void> {
-    this.db
-      .update(schema.gates)
-      .set({
-        status: "answered",
-        responseAnswer: answer.responseAnswer,
-        responseNote: answer.responseNote ?? null,
-        answeredBy: answer.answeredBy ?? null,
-        answeredAt: answer.answeredAt,
-      })
-      .where(eq(schema.gates.id, id))
-      .run();
+  ): Promise<boolean> {
+    return this.sqlite.transaction((): boolean => {
+      const gate = this.db
+        .update(schema.gates)
+        .set({
+          status: "answered",
+          responseAnswer: answer.responseAnswer,
+          responseNote: answer.responseNote ?? null,
+          answeredBy: answer.answeredBy ?? null,
+          answeredAt: answer.answeredAt,
+        })
+        .where(and(eq(schema.gates.id, id), eq(schema.gates.status, "open")))
+        .returning({ taskId: schema.gates.taskId })
+        .get();
+      if (!gate) return false;
+      this.db
+        .update(schema.tasks)
+        .set({ status: "running", updatedAt: answer.answeredAt })
+        .where(and(eq(schema.tasks.id, gate.taskId), eq(schema.tasks.status, "waiting_on_gate")))
+        .run();
+      return true;
+    }).immediate();
   }
 
   async appendEvent(input: Omit<EventRecord, "id" | "seq">): Promise<EventRecord> {

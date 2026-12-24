@@ -153,10 +153,17 @@ export {
 } from "./evaluator.ts";
 export {
   BlueprintOrchestrator,
+  TaskConflictError,
   type OrchestratorOptions,
   type RunTaskOutcome,
   type StartTaskRequest,
 } from "./orchestrator.ts";
+export {
+  describeReachedLimit,
+  parseTaskBudget,
+  TASK_LIMIT_REACHED,
+  type TaskUsage,
+} from "./task-limit.ts";
 export { TaskRecoveryLoop, type TaskRecoveryLoopOptions } from "./task-recovery.ts";
 export {
   CustomCliHarnessAdapter,

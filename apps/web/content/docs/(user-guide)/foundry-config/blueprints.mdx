@@ -91,7 +91,7 @@ For what happens after each answer to a gate, see [Where an Answer Leads](/docs/
 
 A task fails if it runs 100 stages without an approval, so that a loop such as `review -> implement -> review` can't run forever.
 
-Every visit to a stage counts, groups don't, and answering an approval starts the count again. A [server restart](/docs/concepts/blueprints-and-gates#server-restarts) doesn't.
+Every visit to a stage counts, groups don't, and answering an approval or [retrying the task](/docs/concepts/blueprints-and-gates#retrying-a-task) starts the count again. A [server restart](/docs/concepts/blueprints-and-gates#server-restarts) doesn't.
 
 The task's chat and the CLI say where it stopped. If the Blueprint is meant to run that long, raise the limit with [`blueprint.maxSteps`](/docs/self-hosting/runtime-yaml#blueprint) in `runtime.yaml` or `SPECFOUNDRY_BLUEPRINT_MAX_STEPS`.
 
@@ -119,3 +119,5 @@ Pass `--no-resume` to record the gate answer without immediately executing the n
 A task that opens a pull request does so [once, after the last stage](/docs/concepts/blueprints-and-gates#the-pull-request), wherever its groups and gates are.
 
 If the server restarts while a Blueprint is running, the task [carries on or fails with a reason](/docs/concepts/blueprints-and-gates#server-restarts).
+
+You can [stop a task](/docs/concepts/blueprints-and-gates#stopping-a-task), [retry one that failed](/docs/concepts/blueprints-and-gates#retrying-a-task) without repeating the stages that finished, and [limit what it may use](/docs/concepts/blueprints-and-gates#a-limit-for-the-whole-task).

@@ -28,13 +28,28 @@ All Control Plane endpoints are served on port `4310` by default (`packages/core
 | `GET` | `/api/factory` | Returns live `CompiledFactory` IR and React Flow `blueprintGraph` (`nodes`, `edges`). `scopePath` lists the groups a node is in, outermost first, and a group's last stage links to whatever follows the group |
 | `GET` | `/api/events/stream` | Global SSE stream (`connected`, `task_updated`, `run_updated`, `message_updated`, `event`, `gate_opened`, `gate_answered`, `scores_updated`). Optional `?taskId=` and `?runId=` filters |
 | `GET` | `/api/tasks` | Lists Blueprint tasks (`?limit=50`), each with its `task`, [`stages`](#task-stages), open gate, and scores |
-| `POST` | `/api/tasks` | Starts a Blueprint task `{ prompt, startStage?, triggerSource?, repo? }`. Runs synchronously by default; pass `?sync=false` to run in background |
-| `GET` | `/api/tasks/:id` | Returns `{ task, stages, runs, gates, events, scores }` for one task |
+| `POST` | `/api/tasks` | Starts a Blueprint task `{ prompt, startStage?, triggerSource?, repo?, budget? }`. Runs synchronously by default; pass `?sync=false` to run in background |
+| `GET` | `/api/tasks/:id` | Returns `{ task, stages, runs, gates, events, scores, usage, limit, reachedLimit? }` for one task |
+| `POST` | `/api/tasks/:id/cancel` | [Stops the task](/docs/concepts/blueprints-and-gates#stopping-a-task) and all its runs (`202`). Does nothing if it was already stopped |
+| `POST` | `/api/tasks/:id/retry` | [Retries a failed or stopped task](/docs/concepts/blueprints-and-gates#retrying-a-task) from where it ended (`202`, or `?sync=true` to wait). Optional body `{ budget? }` |
 | `GET` | `/api/gates` | Lists open human gates (pass `?all=true` to include answered/expired gates) |
 | `POST` | `/api/gates/:id/respond` | Answers a gate `{ answer, note?, answeredBy? }` and resumes the Blueprint task. The reply's `openGate` is the [next gate](/docs/concepts/blueprints-and-gates#where-an-answer-leads), if one opened. A gate's `stageName` is a group when the gate is on a group |
 | `GET` | `/api/automations` | Lists configured automations and webhooks |
 | `POST` | `/api/automations/:name/trigger` | Manually dispatches a named automation with optional JSON body payload |
 | `GET` | `/api/scores` | Lists persisted scorer evaluations and summary (`total`, `passed`, `failed`, `passRate`, `avgScore`). Optional `?taskId=` filter |
+
+### Stopping, Retrying and Limits
+
+`cancel` and `retry` return `{ task }`. When the task can't be stopped or retried right now, they return `409` with an `error` for people and a `code`:
+
+| `code` | Meaning |
+| --- | --- |
+| `TASK_CONFLICT` | The task has already ended, is still working, or its pull request is being opened |
+| `TASK_LIMIT_REACHED` | The task has used up its limit. Retry it with a higher `budget` |
+
+`budget` is `{ maxTaskTokens?, maxTaskCostUsd? }`, the most the whole task may use in total. It goes before the limit in `runtime.yaml`, and `0` means no limit.
+
+In `GET /api/tasks/:id`, `usage` is `{ tokens, costUsd }` for all the task's runs and their child runs. `limit` is the limit that applies, and `reachedLimit` is a sentence that is only there once the task has reached it.
 
 ### Task Stages
 

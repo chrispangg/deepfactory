@@ -3,13 +3,14 @@ import { formatDuration } from "../src/lib/format-duration";
 import { buildChat, splitTurn } from "../src/features/chat/utils/build-chat";
 import { type ChatSource, loadSampleChat, withLiveEvents } from "../src/features/chat/utils/chat-source";
 import { buildContinuePayload, describeContinue } from "../src/features/chat/utils/continue-run";
+import { getRaisedLimit } from "../src/features/chat/utils/retry-task";
 import {
   describeRunningStep,
   describeSteps,
   type ToolStep,
 } from "../src/features/chat/utils/describe-steps";
 import { SAMPLE_CLOUD_RUNS, SAMPLE_FACTORY, SAMPLE_TASKS } from "../src/lib/sample-data";
-import type { EventRecord, GateRecord, RunMessageRecord, RunRecord, TaskRecord } from "../src/types/api";
+import type { EventRecord, GateRecord, RunMessageRecord, RunRecord, TaskBudget, TaskRecord } from "../src/types/api";
 
 const at = (second: number) => new Date(Date.UTC(2026, 11, 22, 10, 0, second)).toISOString();
 
@@ -298,6 +299,22 @@ describe("a Blueprint task", () => {
     expect(buildChat(source).request.state).toBe("stopped");
   });
 
+  test("can be stopped as a whole until its pull request is being opened", () => {
+    const canStop = (status: TaskRecord["status"], scopeStack: TaskRecord["scopeStack"]) => {
+      const source = blueprint(status, [{ run: run("r1", { taskId: "t1" }) }]);
+      if (source.kind === "task") source.detail.task.scopeStack = scopeStack;
+      return buildChat(source).canStopTask;
+    };
+    const working = [{ scopePath: [], currentStage: "code", scopeWorker: "builder" }];
+    expect(canStop("queued", working)).toBe(true);
+    expect(canStop("running", working)).toBe(true);
+    expect(canStop("waiting_on_gate", working)).toBe(true);
+    expect(canStop("running", [])).toBe(false);
+    expect(canStop("failed", working)).toBe(false);
+    expect(canStop("cancelled", working)).toBe(false);
+    expect(buildChat(standalone(run("r1", { status: "running" }), [])).canStopTask).toBe(false);
+  });
+
   test("reads changes from the newest step that changed the repository", () => {
     const outcome = { filesChanged: 1, insertions: 1, deletions: 0 };
     const source = blueprint("completed", [
@@ -365,6 +382,24 @@ describe("splitTurn", () => {
     expect(split([warn, event("r1", 2, 2, say("Done"))])).toEqual([[], ["warning", "text"]]);
   });
 
+  test("leaves a restart notice between the two attempts when both only talked", () => {
+    const { work, closing } = splitTurn(
+      buildChat(
+        standalone(run("r1"), [], [
+          event("r1", 1, 1, say("First attempt")),
+          event("r1", 2, 2, { kind: "error", message: "The server stopped", fatal: false }),
+          event("r1", 3, 3, say("Second attempt")),
+        ]),
+      ).turns[0]!,
+    );
+    expect(work).toEqual([]);
+    expect(closing.map((a) => a.kind !== "tools" && a.text)).toEqual([
+      "First attempt",
+      "The server stopped",
+      "Second attempt",
+    ]);
+  });
+
   test("never folds a turn that was only talk", () => {
     expect(split([event("r1", 1, 1, say("One")), event("r1", 2, 2, say("Two"))])).toEqual([
       [],
@@ -429,6 +464,38 @@ describe("continuing a finished Blueprint", () => {
       triggerSource: "web",
       repo,
     });
+  });
+});
+
+describe("raising a task's limit", () => {
+  const raise = (
+    usage: { tokens: number; costUsd: number },
+    limit: TaskBudget,
+    scopeStack: TaskRecord["scopeStack"] = [{ scopePath: [], currentStage: "code", scopeWorker: "builder" }],
+  ) => {
+    const source = blueprint("failed", []);
+    if (source.kind !== "task") throw new Error("Expected a task");
+    return getRaisedLimit({ task: { ...source.detail.task, scopeStack }, usage, limit });
+  };
+
+  test("allows as much again, on top of what was used", () => {
+    expect(raise({ tokens: 1_200, costUsd: 0 }, { maxTaskTokens: 1_000 })).toEqual({
+      budget: { maxTaskTokens: 2_200 },
+      label: "1,000 more tokens",
+    });
+    expect(raise({ tokens: 9, costUsd: 5.5 }, { maxTaskTokens: 10, maxTaskCostUsd: 5 })).toEqual({
+      budget: { maxTaskCostUsd: 10.5 },
+      label: "$5.00 more",
+    });
+    expect(raise({ tokens: 10, costUsd: 5 }, { maxTaskTokens: 10, maxTaskCostUsd: 5 })?.label).toBe(
+      "10 more tokens and $5.00 more",
+    );
+  });
+
+  test("leaves the limit alone when it isn't in the way", () => {
+    expect(raise({ tokens: 999, costUsd: 0 }, { maxTaskTokens: 1_000 })).toBeUndefined();
+    expect(raise({ tokens: 999, costUsd: 9 }, {})).toBeUndefined();
+    expect(raise({ tokens: 1_200, costUsd: 0 }, { maxTaskTokens: 1_000 }, [])).toBeUndefined();
   });
 });
 

@@ -28,6 +28,7 @@ import { useFollowOutput } from "../hooks/use-follow-output";
 import { type Chat, repoName } from "../utils/build-chat";
 import type { ChatSource } from "../utils/chat-source";
 import { describeContinue } from "../utils/continue-run";
+import { getRaisedLimit } from "../utils/retry-task";
 import { Composer } from "./composer";
 import { DetailsPanel } from "./details-panel";
 import { Markdown } from "./markdown";
@@ -232,11 +233,20 @@ export function ChatView({
   const approve = () => {
     if (gate) void onAnswer(gate, { answer: "approved" });
   };
+  const raisedLimit = source.kind === "task" ? getRaisedLimit(source.detail) : undefined;
   const retry = async () => {
     setIsRetrying(true);
-    await actions.send(chat.id, retryMessage(chat));
+    await (chat.taskId
+      ? actions.retryTask(chat.taskId, raisedLimit?.budget)
+      : actions.send(chat.id, retryMessage(chat)));
     setIsRetrying(false);
   };
+  const retryButton = (label: string) =>
+    canWrite && (
+      <Button className="px-3 text-[13px]" disabled={isRetrying} onClick={() => void retry()}>
+        {raisedLimit ? `${label} with ${raisedLimit.label}` : label}
+      </Button>
+    );
 
   const changesToggle = (label: string, className?: string, variant?: "outline") => (
     <Button
@@ -259,6 +269,13 @@ export function ChatView({
       ) : null;
     }
     const shared = { chatId: chat.id, inputRef };
+    const canStopRun = activeRun !== undefined && activeRun.status !== "cancelling";
+    const onStop =
+      chat.taskId && chat.canStopTask
+        ? () => void actions.stopTask(chat.taskId!)
+        : canStopRun
+          ? () => void actions.stop(activeRun.id)
+          : undefined;
     if (pendingAnswer || (state === "approval" && !gate)) {
       return (
         <Composer
@@ -288,18 +305,18 @@ export function ChatView({
             </div>
           }
           onSend={(note) => onAnswer(gate, { answer: "revise", note })}
+          onStop={onStop}
         />
       );
     }
     if (isActive) {
-      const canStop = activeRun && activeRun.status !== "cancelling";
       return (
         <Composer
           {...shared}
-          placeholder={canStop ? "Send a follow-up" : stateLabel}
-          disabled={!canStop}
-          onSend={(text) => (canStop ? actions.send(activeRun.id, text) : Promise.resolve(false))}
-          onStop={canStop ? () => void actions.stop(activeRun.id) : undefined}
+          placeholder={canStopRun ? "Send a follow-up" : stateLabel}
+          disabled={!canStopRun}
+          onSend={(text) => (canStopRun ? actions.send(activeRun.id, text) : Promise.resolve(false))}
+          onStop={onStop}
         />
       );
     }
@@ -307,7 +324,11 @@ export function ChatView({
       return (
         <Composer
           {...shared}
-          placeholder="Start a new run to continue"
+          placeholder={
+            state === "failed" || state === "stopped"
+              ? "Or start a new run"
+              : "Start a new run to continue"
+          }
           hint={describeContinue(chat)}
           onSend={onContinue}
         />
@@ -473,7 +494,12 @@ export function ChatView({
                   running it may have stopped.
                 </p>
               )}
-              {state === "stopped" && <p className="text-[13px] text-zinc-400">Stopped</p>}
+              {state === "stopped" && (
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-3 text-[13px] text-zinc-400">
+                  Stopped
+                  {chat.taskId && retryButton("Continue")}
+                </div>
+              )}
               {state === "failed" && (
                 <section
                   aria-label="Failure"
@@ -489,15 +515,7 @@ export function ChatView({
                     </p>
                   )}
                   <div className="flex flex-wrap gap-2 empty:hidden">
-                    {canWrite && !chat.taskId && (
-                      <Button
-                        className="px-3 text-[13px]"
-                        disabled={isRetrying}
-                        onClick={() => void retry()}
-                      >
-                        Try again
-                      </Button>
-                    )}
+                    {retryButton("Try again")}
                     {changes.files > 0 &&
                       changesToggle(`See changes in ${fileCount}`, undefined, "outline")}
                   </div>

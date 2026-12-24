@@ -96,6 +96,12 @@ export interface ScopeFrame {
   activeSessionId?: string;
 }
 
+/** Limits on a whole task. 0 means no limit. */
+export interface TaskBudget {
+  maxTaskTokens?: number;
+  maxTaskCostUsd?: number;
+}
+
 export interface TaskRecord {
   id: string;
   snapshotId: string;
@@ -103,6 +109,10 @@ export interface TaskRecord {
   prompt: string;
   status: "queued" | "running" | "waiting_on_gate" | "completed" | "failed" | "cancelled";
   scopeStack: ScopeFrame[];
+  /** This task's own limit, which goes before the server's. */
+  budget?: TaskBudget;
+  /** When someone last asked for it to be tried again. */
+  retriedAt?: string;
   /** Why the task failed, when none of its runs can say. */
   errorMessage?: string;
   createdAt: string;
@@ -357,6 +367,11 @@ export interface TaskDetailResponse {
   gates: GateRecord[];
   events: EventRecord[];
   scores: ScoreRecord[];
+  /** What all its runs used, with their child runs. Missing for sample data. */
+  usage?: { tokens: number; costUsd: number };
+  limit?: TaskBudget;
+  /** Set when the limit keeps another stage from starting. */
+  reachedLimit?: string;
 }
 
 export interface EnrichedGate {

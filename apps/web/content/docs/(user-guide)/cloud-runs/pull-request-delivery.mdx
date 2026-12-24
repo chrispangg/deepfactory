@@ -58,23 +58,21 @@ A Blueprint opens [one pull request for the whole task](/docs/concepts/blueprint
 
 The task fails with the reason, such as a token that may not open pull requests or a branch that someone else pushed to. The work of every stage is saved with the task's last run.
 
-Fix the cause, then send that run a follow-up. The error names the run. If sign-in is on, the command needs one of the server's [API keys](/docs/self-hosting/security-and-networking) with the `operator` or `admin` role:
+Fix the cause, then select **Try again** in the task's chat. That only opens the pull request, and no agent runs. If the branch already has an open one, it's updated instead.
+
+You can also [retry the task](/docs/concepts/blueprints-and-gates#retrying-a-task) with a command. If sign-in is on, it needs one of the server's [API keys](/docs/self-hosting/security-and-networking) with the `operator` or `admin` role:
 
 ```bash tab="From your computer"
-specfoundry agent followup <run-id> "Open the pull request" \
+specfoundry task retry <task-id> \
   --server https://foundry.example.com \
   --token <key>
 ```
 
 ```bash tab="In the server's container"
-bun run /app/apps/cli/src/index.ts agent followup <run-id> "Open the pull request" \
+bun run /app/apps/cli/src/index.ts task retry <task-id> \
   --server http://127.0.0.1:4310 \
   --token <key>
 ```
-
-Don't ask for it in the chat. A message there starts a new run, which doesn't have the saved work.
-
-The agent runs once more with the saved work, and the pull request opens when it finishes. The task itself stays failed. Add `--detach` if you don't want to wait for it.
 
 ## Supported Code Forges
 

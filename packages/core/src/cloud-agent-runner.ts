@@ -16,6 +16,8 @@ import type {
   SandboxProvider,
   SecretProvider,
   StateStore,
+  TaskBudget,
+  TaskRecord,
   UsageMetrics,
 } from "@specfoundry/protocol";
 import { DEFAULT_SANDBOX_IMAGE, resolveInSandbox } from "@specfoundry/protocol";
@@ -55,6 +57,13 @@ import {
   MULTI_AGENT_MCP_PATH,
   MULTI_AGENT_MCP_SERVER_NAME,
 } from "./multi-agent-mcp.ts";
+import {
+  describeReachedLimit,
+  resolveTaskLimit,
+  sumTaskUsage,
+  TASK_LIMIT_REACHED,
+  type TaskUsage,
+} from "./task-limit.ts";
 import {
   captureWorkspaceSnapshot,
   execInSandbox,
@@ -137,7 +146,7 @@ export interface CloudAgentRunEngineOptions {
   /** Optional in-sandbox Multi-Agent MCP bridge configuration. */
   multiAgentMcp?: MultiAgentMcpConfig;
   /** Optional default per-run token / USD cost budget guardrails. */
-  budgets?: RunBudgetConfig;
+  budgets?: RunBudgetConfig & TaskBudget;
   onRunEvent?: (
     runId: string,
     event: NormalizedEvent,
@@ -302,7 +311,7 @@ export class CloudAgentRunEngine {
   private readonly repoCache?: RepoCacheAdapter;
   private readonly forceHarnessType?: string;
   private readonly leaseTtlMs: number;
-  private readonly budgets?: RunBudgetConfig;
+  private readonly budgets?: RunBudgetConfig & TaskBudget;
   private multiAgentMcp?: MultiAgentMcpConfig;
   private readonly onRunEvent?: CloudAgentRunEngineOptions["onRunEvent"];
   private readonly onRunUpdated?: CloudAgentRunEngineOptions["onRunUpdated"];
@@ -567,20 +576,30 @@ export class CloudAgentRunEngine {
       }
     }
 
-    const ctrl = this.activeControllers.get(runId);
+    await this.haltRun(updated);
+    return updated;
+  }
+
+  /** Tells the app about a run that was changed elsewhere. */
+  announceRun(run: RunRecord): void {
+    this.onRunUpdated?.(run);
+  }
+
+  /** Stops the work of a run that is saved as stopped, if this server does it, and tells the app. */
+  async haltRun(run: RunRecord): Promise<void> {
+    const ctrl = this.activeControllers.get(run.id);
     if (ctrl) {
       ctrl.runAbort.abort();
       ctrl.turnAbort.abort();
     }
-    this.stagesInLine.get(runId)?.abort();
+    this.stagesInLine.get(run.id)?.abort();
 
-    await this.emit(runId, {
-      kind: "run_status",
-      status: updated.status,
-      reason: "Cancellation requested by user.",
-    });
-    this.onRunUpdated?.(updated);
-    return updated;
+    await this.emit(
+      run.id,
+      { kind: "run_status", status: run.status, reason: "Cancellation requested by user." },
+      { taskId: run.taskId, stageName: run.stageName },
+    );
+    this.onRunUpdated?.(run);
   }
 
   async interruptRun(runId: string): Promise<RunRecord> {
@@ -639,8 +658,8 @@ export class CloudAgentRunEngine {
     if (plan.action === "end") {
       const { cancelRequestedAt } = (await this.stateStore.getRun(run.id))!;
       await (cancelRequestedAt
-        ? this.finishInterruptedRun(run.id, "cancelled")
-        : this.finishInterruptedRun(run.id, plan.status, plan.error));
+        ? this.finishRun(run.id, "cancelled")
+        : this.finishRun(run.id, plan.status, plan.error));
       return;
     }
 
@@ -650,7 +669,7 @@ export class CloudAgentRunEngine {
     }
     if (!(await this.stateStore.restartRun(run.id, owner, plan.restarts?.id))) {
       const fresh = await this.stateStore.getRun(run.id);
-      if (fresh?.leaseOwner === owner) await this.finishInterruptedRun(run.id, "cancelled");
+      if (fresh?.leaseOwner === owner) await this.finishRun(run.id, "cancelled");
       return;
     }
     const emitMeta = { taskId: run.taskId, stageName: run.stageName };
@@ -697,7 +716,8 @@ export class CloudAgentRunEngine {
     if (turnStart) await this.stopChildRuns(runId, turnStart);
   }
 
-  private async stopChildRuns(parentRunId: string, since = ""): Promise<void> {
+  /** Stops the unfinished child runs of a run, and theirs, that were created from `since` on. */
+  async stopChildRuns(parentRunId: string, since = ""): Promise<void> {
     for (const child of await this.stateStore.listRuns({ parentRunId, limit: 1000 })) {
       if (child.createdAt! < since) continue;
       if (child.status === "queued" || child.status === "running") await this.cancelRun(child.id);
@@ -712,10 +732,10 @@ export class CloudAgentRunEngine {
     error?: { code: string; message: string },
   ): Promise<RunRecord> {
     await this.clearCutOffTurn(runId, await this.stateStore.listRunMessages(runId));
-    return this.finishInterruptedRun(runId, status, error);
+    return this.finishRun(runId, status, error);
   }
 
-  private async finishInterruptedRun(
+  private async finishRun(
     runId: string,
     status: "succeeded" | "failed" | "cancelled",
     error?: { code: string; message: string },
@@ -780,6 +800,8 @@ export class CloudAgentRunEngine {
       taskId: string;
       /** Throw from this to leave everything as it is. */
       onBeforePush: () => Promise<void>;
+      /** Called once the run has `pushStarted`. Throw from this if the push must not go on after all. */
+      onPushStarted: () => Promise<void>;
     },
   ): Promise<void> {
     const run = (await this.stateStore.getRun(runId))!;
@@ -827,9 +849,6 @@ export class CloudAgentRunEngine {
       });
       await removeLegacyStagedFiles(sandbox, handle);
 
-      const head = await execInSandbox(sandbox, handle, ["git", "rev-parse", "HEAD"], {
-        cwd: handle.workspaceDir,
-      });
       const summary = typeof run.outputs?.summary === "string" ? run.outputs.summary : "";
       const savedOutcome = { filesChanged: 0, insertions: 0, deletions: 0, ...run.gitOutcome };
       const gitOutcome = await pushBranchAndOpenPr({
@@ -845,7 +864,7 @@ export class CloudAgentRunEngine {
         summary,
         repoSpec,
         repoMeta,
-        gitOutcome: { ...savedOutcome, headSha: head.stdout.trim() },
+        gitOutcome: savedOutcome,
         codeForge,
         secretScope,
         onBeforePush: async () => {
@@ -854,6 +873,7 @@ export class CloudAgentRunEngine {
             repoSpec,
             gitOutcome: { ...savedOutcome, pushStarted: true },
           });
+          await options.onPushStarted();
         },
       });
       if (!gitOutcome.pushed) return;
@@ -901,6 +921,11 @@ export class CloudAgentRunEngine {
       }
     }
 
+    const reachedLimit = await this.findReachedLimit(parent);
+    if (reachedLimit) {
+      throw new Error(`${reachedLimit} No child runs can start any more. Finish with what you have.`);
+    }
+
     const { snapshotKeys, ...start }: ChildStart & { snapshotKeys?: string[] } =
       !req.repo && parent.repoSpec ? await this.saveFilesForChild(parent) : { leftOut: [] };
 
@@ -923,6 +948,11 @@ export class CloudAgentRunEngine {
       },
       opts,
     );
+    // A stop finds the child runs that exist when it's saved, so it may have missed this one.
+    if ((await this.stateStore.getRun(parentRunId))?.cancelRequestedAt) {
+      await this.cancelRun(created.run.id);
+      throw new Error("This run was stopped, so it can't start child runs.");
+    }
 
     const mailbox = await this.stateStore.postMailboxMessage({
       fromRunId: parentRunId,
@@ -937,6 +967,28 @@ export class CloudAgentRunEngine {
       mailbox,
       ...(start.leftOut.length > 0 || start.warning ? { start } : {}),
     };
+  }
+
+  /** What a task has used, and the limit that applies to it. */
+  async getTaskUsage(task: TaskRecord): Promise<{ usage: TaskUsage; limit: TaskBudget }> {
+    return {
+      usage: sumTaskUsage(await this.stateStore.listRunTree(task.id)),
+      limit: resolveTaskLimit(this.budgets, task.budget),
+    };
+  }
+
+  /** Says why the task that a run belongs to, at any depth, may start nothing new. */
+  private async findReachedLimit(run: RunRecord): Promise<string | undefined> {
+    let top = run;
+    while (!top.taskId && top.parentRunId) {
+      const parent = await this.stateStore.getRun(top.parentRunId);
+      if (!parent) break;
+      top = parent;
+    }
+    const task = top.taskId ? await this.stateStore.getTask(top.taskId) : null;
+    if (!task) return undefined;
+    const { usage, limit } = await this.getTaskUsage(task);
+    return describeReachedLimit(usage, limit);
   }
 
   /** Finds or makes the snapshot a new child starts from. */
@@ -1192,6 +1244,16 @@ export class CloudAgentRunEngine {
       const failed = (await this.stateStore.getRun(runId))!;
       this.onRunUpdated?.(failed);
       return failed;
+    }
+
+    if (initialRun.parentRunId) {
+      const [first] = await this.stateStore.listRunMessages(runId);
+      const isReply = first !== undefined && first.status !== "queued";
+      const reachedLimit = isReply ? undefined : await this.findReachedLimit(initialRun);
+      if (reachedLimit) {
+        const message = `${reachedLimit} This child run didn't start.`;
+        return this.finishRun(runId, "failed", { code: TASK_LIMIT_REACHED, message });
+      }
     }
 
     const runAbort = new AbortController();
@@ -1790,8 +1852,12 @@ export class CloudAgentRunEngine {
               await this.stateStore.updateRun(runId, {
                 gitOutcome: { ...gitOutcome, pushStarted: true, pushed: false },
               });
-              // A server that takes over from here on sees that this push started.
+              // Whoever takes over or stops the run from here on sees that this push started.
               await checkLease();
+              if ((await this.stateStore.getRun(runId))?.cancelRequestedAt) {
+                runAbort.abort();
+                throw new Error("The run was stopped before its push.");
+              }
             },
           });
           if (pushed !== gitOutcome) latestGitOutcome = { ...pushed, pushStarted: true };

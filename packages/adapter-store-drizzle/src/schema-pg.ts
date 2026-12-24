@@ -36,6 +36,8 @@ export const pgTasks = pgTable(
     scopeStack: jsonb("scope_stack").notNull(),
     errorMessage: text("error_message"),
     version: integer("version").notNull().default(0),
+    budget: jsonb("budget"),
+    retriedAt: timestamp("retried_at", { withTimezone: true }),
     leaseOwner: text("lease_owner"),
     leaseExpiresAt: timestamp("lease_expires_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),

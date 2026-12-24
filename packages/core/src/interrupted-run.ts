@@ -9,13 +9,17 @@ export type InterruptedRunPlan =
   | { action: "end"; status: "succeeded" | "failed" | "cancelled"; error?: { code: string; message: string } }
   | { action: "restart"; prompt: string; reason: string };
 
-const SECOND_ATTEMPT_NOTE = [
-  "Note: The server restarted during an earlier attempt at this step, so you are starting it again.",
-  "The files are as they were before that attempt. Anything it did outside them, such as a pushed branch, a pull request or a deployment, may still be there. Check before you do it again. Child runs that it left unfinished were stopped.",
-].join("\n");
+const LEFT_BEHIND =
+  "The files are as they were before that attempt. Anything it did outside them, such as a pushed branch, a pull request or a deployment, may still be there. Check before you do it again. Child runs that it left unfinished were stopped.";
+const SECOND_ATTEMPT_NOTE = `Note: The server restarted during an earlier attempt at this step, so you are starting it again.\n${LEFT_BEHIND}`;
+const RETRY_NOTE = `Note: An earlier attempt at this step failed or was stopped, and someone asked to try it again.\n${LEFT_BEHIND}`;
 
 export function addSecondAttemptNote(prompt: string): string {
   return prompt.includes(SECOND_ATTEMPT_NOTE) ? prompt : `${prompt}\n\n${SECOND_ATTEMPT_NOTE}`;
+}
+
+export function addRetryNote(prompt: string): string {
+  return `${prompt}\n\n${RETRY_NOTE}`;
 }
 
 function isSameStage(a: RunRecord, b: RunRecord): boolean {

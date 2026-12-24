@@ -16,10 +16,12 @@ import {
   CloudAgentRunEngine,
   ControlPlaneEventBus,
   loadRuntimeProfile,
+  parseTaskBudget,
   resolveEnvironmentAuth,
   resolveWorkerModel,
   RunWorkerPool,
   startControlPlaneServer,
+  type RunTaskOutcome,
 } from "@specfoundry/core";
 import { DEFAULT_SANDBOX_IMAGE } from "@specfoundry/protocol";
 import type {
@@ -28,6 +30,8 @@ import type {
   RunRepoSpec,
   RunStatus,
   SandboxProvider,
+  TaskBudget,
+  TaskRecord,
 } from "@specfoundry/protocol";
 import {
   compileFactory,
@@ -81,6 +85,8 @@ const VALUE_FLAGS = new Set([
   "limit",
   "scorer",
   "to",
+  "max-task-tokens",
+  "max-task-cost-usd",
 ]);
 
 function formatExecution(exec: ExecutionModel): string {
@@ -196,6 +202,84 @@ function resolveSecretsPath(
     : join(factoryDir, ".env.secrets");
 }
 
+type Runtime = Awaited<ReturnType<typeof bootstrapRuntime>>;
+
+/** For commands that work on a task themselves, without a server. */
+function createOrchestrator(rt: Runtime, onEvent: (event: NormalizedEvent) => void): BlueprintOrchestrator {
+  const adapters = {
+    stateStore: rt.stateStore,
+    artifactStore: rt.artifactStore,
+    sandboxProvider: rt.sandboxProvider,
+    secretProvider: rt.secretProvider,
+    harnesses: rt.harnesses,
+    codeForges: rt.codeForges,
+    forceHarnessType: rt.forceHarnessType,
+  };
+  return new BlueprintOrchestrator({
+    ...adapters,
+    runEngine: new CloudAgentRunEngine({
+      ...adapters,
+      budgets: rt.profile.budgets,
+      onRunEvent: (_runId, event) => onEvent(event),
+    }),
+    maxSteps: rt.maxBlueprintSteps,
+    evaluator: rt.evaluator,
+    scorerEngine: rt.scorerEngine,
+    notifiers: rt.notifiers,
+    onEvent: (_taskId, event) => onEvent(event),
+  });
+}
+
+function resolveServer(flags: Record<string, string | boolean>) {
+  const serverUrl = (typeof flags.server === "string" ? flags.server : process.env.SPECFOUNDRY_SERVER_URL)
+    ?.trim()
+    .replace(/\/+$/, "");
+  const token = (typeof flags.token === "string" ? flags.token : process.env.SPECFOUNDRY_API_TOKEN)?.trim();
+  return {
+    serverUrl,
+    serverHeaders: (json = false): Record<string, string> => ({
+      ...(json ? { "content-type": "application/json" } : {}),
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+    }),
+  };
+}
+
+/** Throws if a limit isn't a number. */
+function parseBudgetFlags(flags: Record<string, string | boolean>): TaskBudget | undefined {
+  const read = (flag: string) => {
+    const raw = flags[flag];
+    if (raw === undefined) return undefined;
+    if (typeof raw !== "string" || !raw.trim()) throw new Error(`--${flag} needs a number.`);
+    return Number(raw.replaceAll(",", ""));
+  };
+  return parseTaskBudget({
+    maxTaskTokens: read("max-task-tokens"),
+    maxTaskCostUsd: read("max-task-cost-usd"),
+  });
+}
+
+function formatOutcome({ task, openGate, scores }: RunTaskOutcome): string {
+  if (openGate) {
+    return [
+      "",
+      `Task ${task.id} paused on gate ${openGate.id} (${openGate.gateName})`,
+      `  Prompt: ${openGate.prompt}`,
+      `  Expected: ${openGate.expectedOutputs}`,
+      `  Resume: specfoundry gate respond ${openGate.id} --answer <value> [--note "..."]`,
+      "",
+    ].join("\n");
+  }
+  return [
+    "",
+    `Task ${task.id} status=${task.status}`,
+    ...(task.errorMessage ? [`  ${task.errorMessage}`] : []),
+    ...scores.map(
+      (s) => `  [score:${s.passed ? "PASS" : "FAIL"}] ${s.scorerName}: ${s.label} (${s.score}) — ${s.rationale}`,
+    ),
+    "",
+  ].join("\n");
+}
+
 function printHelp(io: CliIo): void {
   io.stdout(
     [
@@ -204,9 +288,11 @@ function printHelp(io: CliIo): void {
       "Usage:",
       "  specfoundry validate [dir] [--json]                    Validate a Factory tree against v0.2.0 schemas & SPEC.md",
       "  specfoundry inspect  [dir] [--worker <name>] [--json]  Print resolved effective Factory IR",
-      "  specfoundry run      <prompt> [dir] [--worker <name>] [--start-stage <name>] [--runtime <runtime.yaml>] [--harness auto|claude-code|codex|mock] [--sandbox docker|local|azure-aca-sessions] [--db <path>] [--artifacts <dir>] [--json]",
+      "  specfoundry run      <prompt> [dir] [--worker <name>] [--start-stage <name>] [--runtime <runtime.yaml>] [--harness auto|claude-code|codex|mock] [--sandbox docker|local|azure-aca-sessions] [--max-task-tokens <n>] [--max-task-cost-usd <n>] [--db <path>] [--artifacts <dir>] [--json]",
       "  specfoundry agent    <run|list|logs|diff|followup|cancel|score|spawn|mailbox> ...  Launch & manage Cloud Agent Runs",
       "  specfoundry benchmark <list|run> [suite] [dir] [--harness ...] [--sandbox ...] [--json]  Run Open Factory Benchmark Suites",
+      "  specfoundry task cancel <task-id> [--server <url>] [--token <key>] [--dir <dir>] [--json]  Stop a task and all its runs",
+      "  specfoundry task retry  <task-id> [--max-task-tokens <n>] [--max-task-cost-usd <n>] [--no-resume] [--server <url>] [--token <key>] [--dir <dir>] [--json]  Retry a failed or stopped task from where it ended",
       "  specfoundry gate list [dir] [--runtime <runtime.yaml>] [--db <path>] [--json]     List open human gates",
       "  specfoundry gate respond <gate-id> --answer <val> [--note <text>] [--by <user>] [--no-resume] [--runtime <runtime.yaml>] [--harness ...] [--sandbox ...] [--dir <dir>] [--db <path>] [--artifacts <dir>] [--json]",
       "  specfoundry runs     [dir] [--task <id>] [--runtime <runtime.yaml>] [--db <path>] [--json]  Inspect persisted tasks and stage runs",
@@ -359,17 +445,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
   // === agent <run|list|logs|diff|followup|cancel> ===
   if (command === "agent") {
     const subcommand = positional[0];
-    const serverUrl =
-      (typeof flags.server === "string" ? flags.server : process.env.SPECFOUNDRY_SERVER_URL)
-        ?.trim()
-        .replace(/\/+$/, "");
-    const serverToken =
-      (typeof flags.token === "string" ? flags.token : process.env.SPECFOUNDRY_API_TOKEN)?.trim() ||
-      undefined;
-    const serverHeaders = (json = false): Record<string, string> => ({
-      ...(json ? { "content-type": "application/json" } : {}),
-      ...(serverToken ? { authorization: `Bearer ${serverToken}` } : {}),
-    });
+    const { serverUrl, serverHeaders } = resolveServer(flags);
 
     const parseRepoFlag = (raw: string): RunRepoSpec => {
       const baseBranch = typeof flags.branch === "string" ? flags.branch : undefined;
@@ -1366,29 +1442,18 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
     const streamedEvents: NormalizedEvent[] = [];
 
     try {
-      const orchestrator = new BlueprintOrchestrator({
-        stateStore: rt.stateStore,
-        artifactStore: rt.artifactStore,
-        sandboxProvider: rt.sandboxProvider,
-        secretProvider: rt.secretProvider,
-        harnesses: rt.harnesses,
-        forceHarnessType: rt.forceHarnessType,
-        maxSteps: rt.maxBlueprintSteps,
-        evaluator: rt.evaluator,
-        scorerEngine: rt.scorerEngine,
-        notifiers: rt.notifiers,
-        onEvent: (_taskId, event) => {
-          streamedEvents.push(event);
-          if (!flags.json) {
-            io.stdout(`${formatNormalizedEvent(event)}\n`);
-          }
-        },
+      const orchestrator = createOrchestrator(rt, (event) => {
+        streamedEvents.push(event);
+        if (!flags.json) {
+          io.stdout(`${formatNormalizedEvent(event)}\n`);
+        }
       });
 
       const task = await orchestrator.startTask(factory, {
         prompt,
         triggerSource: "cli",
         startStage: typeof flags["start-stage"] === "string" ? flags["start-stage"] : undefined,
+        budget: parseBudgetFlags(flags),
       });
 
       const outcome = await orchestrator.runUntilBlocked(task.id);
@@ -1406,24 +1471,8 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
             2,
           ) + "\n",
         );
-      } else if (outcome.openGate) {
-        io.stdout(
-          [
-            "",
-            `Task ${outcome.task.id} paused on gate ${outcome.openGate.id} (${outcome.openGate.gateName})`,
-            `  Prompt: ${outcome.openGate.prompt}`,
-            `  Expected: ${outcome.openGate.expectedOutputs}`,
-            `  Resume: specfoundry gate respond ${outcome.openGate.id} --answer <value> [--note "..."]`,
-          ].join("\n") + "\n",
-        );
       } else {
-        io.stdout(`\nTask ${outcome.task.id} finished with status=${outcome.task.status}\n`);
-        if (outcome.task.errorMessage) io.stdout(`  ${outcome.task.errorMessage}\n`);
-        for (const s of outcome.scores) {
-          io.stdout(
-            `  [score:${s.passed ? "PASS" : "FAIL"}] ${s.scorerName}: ${s.label} (${s.score}) — ${s.rationale}\n`,
-          );
-        }
+        io.stdout(formatOutcome(outcome));
       }
 
       return outcome.task.status === "failed" ? 1 : 0;
@@ -1432,6 +1481,59 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       return 1;
     } finally {
       await rt.close();
+    }
+  }
+
+  // === task cancel | task retry ===
+  if (command === "task") {
+    const [subcommand, taskId] = positional;
+    if ((subcommand !== "cancel" && subcommand !== "retry") || !taskId) {
+      io.stderr(
+        "Usage: specfoundry task <cancel|retry> <task-id> [--max-task-tokens <n>] [--max-task-cost-usd <n>] [--no-resume] [--server <url>] [--token <key>] [--dir <dir>] [--json]\n",
+      );
+      return 1;
+    }
+
+    let rt: Runtime | undefined;
+    try {
+      const budget = parseBudgetFlags(flags);
+      const { serverUrl, serverHeaders } = resolveServer(flags);
+      if (serverUrl) {
+        const res = await fetch(`${serverUrl}/api/tasks/${encodeURIComponent(taskId)}/${subcommand}`, {
+          method: "POST",
+          headers: serverHeaders(true),
+          body: JSON.stringify(subcommand === "retry" && budget ? { budget } : {}),
+        });
+        const data = (await res.json()) as { task?: TaskRecord; error?: string };
+        if (!data.task) throw new Error(data.error ?? `HTTP ${res.status}`);
+        io.stdout(flags.json ? `${JSON.stringify(data, null, 2)}\n` : `Task ${taskId} status=${data.task.status}\n`);
+        return 0;
+      }
+
+      rt = await bootstrapRuntime({
+        factoryDir: resolve(typeof flags.dir === "string" ? flags.dir : (positional[2] ?? ".")),
+        runtimePath: resolveRuntimeFlag(flags),
+        defaultSandbox: subcommand === "retry" ? "docker" : "local",
+        overrides: buildRuntimeOverrides(flags),
+      });
+      const orchestrator = createOrchestrator(rt, (event) => {
+        if (!flags.json) io.stdout(`${formatNormalizedEvent(event)}\n`);
+      });
+      const task =
+        subcommand === "cancel"
+          ? await orchestrator.stopTask(taskId)
+          : await orchestrator.retryTask(taskId, { budget });
+      const outcome: RunTaskOutcome =
+        subcommand === "cancel" || flags["no-resume"]
+          ? { task, scores: [] }
+          : await orchestrator.runUntilBlocked(taskId);
+      io.stdout(flags.json ? `${JSON.stringify(outcome, null, 2)}\n` : formatOutcome(outcome));
+      return outcome.task.status === "failed" ? 1 : 0;
+    } catch (err) {
+      io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
+      return 1;
+    } finally {
+      await rt?.close();
     }
   }
 
@@ -1497,21 +1599,10 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       }
 
       try {
-        const orchestrator = new BlueprintOrchestrator({
-          stateStore: rt.stateStore,
-          artifactStore: rt.artifactStore,
-          sandboxProvider: rt.sandboxProvider,
-          secretProvider: rt.secretProvider,
-          harnesses: rt.harnesses,
-          forceHarnessType: rt.forceHarnessType,
-          maxSteps: rt.maxBlueprintSteps,
-          evaluator: rt.evaluator,
-          notifiers: rt.notifiers,
-          onEvent: (_taskId, event) => {
-            if (!flags.json) {
-              io.stdout(`${formatNormalizedEvent(event)}\n`);
-            }
-          },
+        const orchestrator = createOrchestrator(rt, (event) => {
+          if (!flags.json) {
+            io.stdout(`${formatNormalizedEvent(event)}\n`);
+          }
         });
 
         const answeredGate = await orchestrator.respondToGate(gateId, {
@@ -1537,18 +1628,8 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
               2,
             ) + "\n",
           );
-        } else if (outcome.openGate) {
-          io.stdout(
-            `\nTask ${outcome.task.id} paused on gate ${outcome.openGate.id} (${outcome.openGate.gateName}): ${outcome.openGate.prompt}\n`,
-          );
         } else {
-          io.stdout(`\nTask ${outcome.task.id} status=${outcome.task.status}\n`);
-          if (outcome.task.errorMessage) io.stdout(`  ${outcome.task.errorMessage}\n`);
-          for (const s of outcome.scores) {
-            io.stdout(
-              `  [score:${s.passed ? "PASS" : "FAIL"}] ${s.scorerName}: ${s.label} (${s.score}) — ${s.rationale}\n`,
-            );
-          }
+          io.stdout(formatOutcome(outcome));
         }
         return outcome.task.status === "failed" ? 1 : 0;
       } catch (err) {
@@ -1764,20 +1845,8 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
     }
 
     try {
-      const orchestrator = new BlueprintOrchestrator({
-        stateStore: rt.stateStore,
-        artifactStore: rt.artifactStore,
-        sandboxProvider: rt.sandboxProvider,
-        secretProvider: rt.secretProvider,
-        harnesses: rt.harnesses,
-        forceHarnessType: rt.forceHarnessType,
-        maxSteps: rt.maxBlueprintSteps,
-        evaluator: rt.evaluator,
-        scorerEngine: rt.scorerEngine,
-        notifiers: rt.notifiers,
-        onEvent: (_taskId, event) => {
-          if (!flags.json) io.stdout(`${formatNormalizedEvent(event)}\n`);
-        },
+      const orchestrator = createOrchestrator(rt, (event) => {
+        if (!flags.json) io.stdout(`${formatNormalizedEvent(event)}\n`);
       });
       const dispatcher = new AutomationDispatcher({
         factory: compiled.factory,

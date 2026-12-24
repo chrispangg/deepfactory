@@ -76,6 +76,8 @@ export function Composer({
           <Button
             type="button"
             size="icon"
+            // While something waits for approval, Approve is the button to notice.
+            variant={approval ? "secondary" : "default"}
             aria-label="Stop"
             title="Stop"
             className="rounded-full"

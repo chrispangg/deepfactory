@@ -48,7 +48,9 @@ Type in the message box and press `Ctrl` or `⌘` + `Enter`. What happens depend
 | Finished, failed or stopped | Continues the run. After a failure, **Try again** asks the agent to diagnose and fix the error |
 | A Blueprint that has ended | Starts a new run, as described below |
 
-The square button stops the run.
+The square button stops the run. For a Blueprint, it stops [the whole task](/docs/concepts/blueprints-and-gates#stopping-a-task).
+
+If a Blueprint failed or was stopped, **Try again** or **Continue** [goes on where it ended](/docs/concepts/blueprints-and-gates#retrying-a-task).
 
 A Blueprint that has ended can't take replies, so your message starts a new run and its chat opens:
 
@@ -94,7 +96,10 @@ SpecFoundry propagates cooperative `AbortSignal` cancellation down into `Sandbox
 | Action | Endpoint | CLI | Behavior |
 | --- | --- | --- | --- |
 | **Cancel** | `POST /api/v1/runs/:id/cancel` | `specfoundry agent cancel <run-id>` | Marks the run `cancelling` (or immediately `cancelled` if still `queued`), aborts the active sandbox turn, records `cancelRequestedAt`, and transitions the run to `cancelled` |
+| **Cancel a task** | `POST /api/tasks/:id/cancel` | `specfoundry task cancel <task-id>` | Stops [a Blueprint task](/docs/concepts/blueprints-and-gates#stopping-a-task), with all its runs and their child runs |
 | **Interrupt** | `POST /api/v1/runs/:id/interrupt` | REST, or **Send now** in the chat | Interrupts an actively running turn (`409` if not currently `running`) so you can immediately steer the agent with a follow-up message |
+
+Cancelling a run outside a Blueprint doesn't stop its child runs. Cancel those on their own.
 
 If the run's server has crashed, the run stays `cancelling` until its lease runs out (60 seconds by default). A running server then removes the sandbox and ends the run as `cancelled`.
 

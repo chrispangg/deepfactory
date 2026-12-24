@@ -53,6 +53,7 @@ Even when auth is disabled locally, `server.ts` rejects cross-site browser mutat
 - **Automatic Secret Redaction (`SecretRedactor`)** — Every secret resolved for a run (6+ characters) is compiled into a redaction matcher covering both literal values and base64 / base64url encodings. Matches are replaced with `[REDACTED]` across `assistant_text`, `tool_use`, `tool_result`, `error`, `run_completed`, and `run_status` events **before** database persistence or SSE broadcast, and in the agent's session files before they're saved in a snapshot.
 - **Ephemeral Git Auth** — `CodeForgeAdapter` tokens are passed via `-c http.extraHeader=Authorization: ...` and never persisted into `.git/config`.
 - **Run Budget Caps** — Configure `budgets.maxRunCostUsd` and `budgets.maxRunTokens` in `runtime.yaml` (or per run) to abort runaway turns automatically.
+- **Task Limits** — Configure `budgets.maxTaskCostUsd` and `budgets.maxTaskTokens` to limit [a whole Blueprint task](/docs/concepts/blueprints-and-gates#a-limit-for-the-whole-task), with its child runs.
 
 ## What Child Runs Can Reach
 

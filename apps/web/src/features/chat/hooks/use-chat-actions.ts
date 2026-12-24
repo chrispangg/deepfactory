@@ -1,8 +1,9 @@
 import { useCallback, useMemo, useState } from "react";
 import { api } from "@/lib/api-client";
+import type { TaskBudget } from "@/types/api";
 
 /**
- * Everything you can do to a run from its chat. Each action resolves to false when it didn't go
+ * Everything you can do to a run or task from its chat. Each action resolves to false when it didn't go
  * through, and `error` says why.
  */
 export function useChatActions({
@@ -43,6 +44,9 @@ export function useChatActions({
       send: (runId: string, content: string) =>
         change(() => api.sendRunFollowUp(runId, { content, author: "web-user" })),
       stop: (runId: string) => change(() => api.cancelRun(runId)),
+      stopTask: (taskId: string) => change(() => api.cancelTask(taskId)),
+      retryTask: (taskId: string, budget?: TaskBudget) =>
+        change(() => api.retryTask(taskId, budget)),
       interrupt: (runId: string) => change(() => api.interruptRun(runId)),
       score: (runId: string) => change(() => api.scoreRun(runId)),
       startSubAgent: (runId: string, prompt: string) =>

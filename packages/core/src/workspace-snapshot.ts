@@ -789,7 +789,11 @@ export async function pushBranchAndOpenPr(params: {
     .map((l) => l.trim())
     .filter((l) => l.length > 0 && !l.includes(".specfoundry-"));
 
-  let headSha = gitOutcome.headSha;
+  // An earlier push that failed halfway may have added a commit since `gitOutcome` was saved.
+  const headRes = await execInSandbox(sandbox, handle, ["git", "rev-parse", "HEAD"], {
+    cwd: handle.workspaceDir,
+  });
+  let headSha = headRes.exitCode === 0 ? headRes.stdout.trim() : gitOutcome.headSha;
   if (dirtyLines.length > 0) {
     await execInSandbox(
       sandbox,

@@ -14,6 +14,7 @@ import type {
   ScoreRecord,
   SecretProvider,
   StateStore,
+  TaskBudget,
   TaskRecord,
 } from "@specfoundry/protocol";
 import type { BlueprintEdge, CompiledFactory, ResolvedBlueprintStage } from "@specfoundry/spec";
@@ -40,10 +41,11 @@ import {
   verifyAndHandleTeamsWebhook,
 } from "./interactive-triggers.ts";
 import { MULTI_AGENT_MCP_PATH, MultiAgentMcpServer } from "./multi-agent-mcp.ts";
-import type { BlueprintOrchestrator, RunTaskOutcome } from "./orchestrator.ts";
+import { TaskConflictError, type BlueprintOrchestrator, type RunTaskOutcome } from "./orchestrator.ts";
 import { TaskRecoveryLoop } from "./task-recovery.ts";
 import { handlePlatformApiRequest } from "./platform-api.ts";
 import { ScorerEngine } from "./scorer-engine.ts";
+import { parseTaskBudget } from "./task-limit.ts";
 import { summarizeTaskStages, type TaskStage } from "./task-stages.ts";
 import { verifyAndNormalizeGitHubWebhook, verifyCustomWebhook } from "./webhook-ingress.ts";
 
@@ -442,6 +444,21 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
     const outcome = await deps.orchestrator.runUntilBlocked(taskId);
     broadcastOutcome(outcome);
     return outcome;
+  };
+
+  const executeTaskInBackground = (taskId: string) => {
+    void executeTaskAndBroadcast(taskId).catch((err) => {
+      eventBus.publish({
+        type: "event",
+        taskId,
+        payload: {
+          kind: "error",
+          code: "ORCHESTRATOR_ERROR",
+          message: err instanceof Error ? err.message : String(err),
+          fatal: true,
+        } satisfies NormalizedEvent,
+      });
+    });
   };
 
   const dispatcher = new AutomationDispatcher({
@@ -880,7 +897,13 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
     }
 
     if (pathname === "/api/tasks" && req.method === "POST") {
-      let body: { prompt?: string; startStage?: string; triggerSource?: string; repo?: RunRepoSpec };
+      let body: {
+        prompt?: string;
+        startStage?: string;
+        triggerSource?: string;
+        repo?: RunRepoSpec;
+        budget?: unknown;
+      };
       try {
         body = (await req.json()) as typeof body;
       } catch {
@@ -893,11 +916,13 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       }
 
       try {
+        const budget = parseTaskBudget(body.budget);
         const task = await deps.orchestrator.startTask(deps.factory, {
           prompt,
           triggerSource: body.triggerSource ?? "web",
           ...(body.startStage ? { startStage: body.startStage } : {}),
           ...(body.repo ? { repo: body.repo } : {}),
+          ...(budget ? { budget } : {}),
         });
         eventBus.publish({ type: "task_updated", taskId: task.id, payload: task });
 
@@ -907,19 +932,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           return jsonResponse(outcome, 201);
         }
 
-        void executeTaskAndBroadcast(task.id).catch((err) => {
-          eventBus.publish({
-            type: "event",
-            taskId: task.id,
-            payload: {
-              kind: "error",
-              code: "ORCHESTRATOR_ERROR",
-              message: err instanceof Error ? err.message : String(err),
-              fatal: true,
-            } satisfies NormalizedEvent,
-          });
-        });
-
+        executeTaskInBackground(task.id);
         return jsonResponse({ task }, 201);
       } catch (err) {
         return jsonResponse(
@@ -935,13 +948,48 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       const task = await deps.stateStore.getTask(taskId);
       if (!task) return jsonResponse({ error: `Task '${taskId}' not found.` }, 404);
 
-      const [runs, gates, events, scores] = await Promise.all([
+      const [runs, gates, events, scores, usage] = await Promise.all([
         deps.stateStore.listRunsForTask(taskId),
         deps.stateStore.listGatesForTask(taskId),
         deps.stateStore.listEvents({ taskId }),
         deps.stateStore.listScoresForTask(taskId),
+        deps.orchestrator.getTaskUsage(task),
       ]);
-      return jsonResponse({ task, runs, stages: summarizeTaskStages(runs), gates, events, scores });
+      return jsonResponse({ task, runs, stages: summarizeTaskStages(runs), gates, events, scores, ...usage });
+    }
+
+    const taskActionMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/(cancel|retry)$/);
+    if (taskActionMatch && req.method === "POST") {
+      const taskId = decodeURIComponent(taskActionMatch[1]!);
+      if (!(await deps.stateStore.getTask(taskId))) {
+        return jsonResponse({ error: `Task '${taskId}' not found.` }, 404);
+      }
+      let budget: TaskBudget | undefined;
+      try {
+        const text = await req.text();
+        budget = text.trim() ? parseTaskBudget((JSON.parse(text) as { budget?: unknown }).budget) : undefined;
+      } catch (err) {
+        const error = err instanceof SyntaxError ? "Invalid JSON body." : (err as Error).message;
+        return jsonResponse({ error }, 400);
+      }
+
+      try {
+        if (taskActionMatch[2] === "cancel") {
+          const task = await deps.orchestrator.stopTask(taskId);
+          eventBus.publish({ type: "task_updated", taskId, payload: task });
+          return jsonResponse({ task }, 202);
+        }
+        const task = await deps.orchestrator.retryTask(taskId, { budget });
+        eventBus.publish({ type: "task_updated", taskId, payload: task });
+        if (url.searchParams.get("sync") === "true") {
+          return jsonResponse(await executeTaskAndBroadcast(taskId));
+        }
+        executeTaskInBackground(taskId);
+        return jsonResponse({ task }, 202);
+      } catch (err) {
+        if (!(err instanceof TaskConflictError)) throw err;
+        return jsonResponse({ error: err.message, code: err.code }, 409);
+      }
     }
 
     if (pathname === "/api/gates" && req.method === "GET") {

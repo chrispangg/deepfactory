@@ -132,7 +132,7 @@ describe.each(DATABASES)("state store (%s)", (database) => {
     await store.createGate({ ...gate, id: "taken" });
     const taken = { ...step, task: { status: "waiting_on_gate" }, gate: { ...gate, id: "taken" } } as const;
     await expect(store.commitTaskStep(taken)).rejects.toThrow();
-    expect(await store.getTask("task")).toMatchObject({ version: 0, status: "queued" });
+    expect(await store.getTask("task")).toMatchObject({ version: 0, status: "running" });
     expect((await store.getRun("run-1"))?.status).toBe("succeeded");
 
     expect(await store.commitTaskStep({ ...taken, gate })).toBe(true);
@@ -174,6 +174,123 @@ describe.each(DATABASES)("state store (%s)", (database) => {
       undefined,
     ]);
     expect(await store.claimRun("run", "me", 60_000)).toBe(true);
+  });
+
+  describe("stopping and retrying a task", () => {
+    const gate: GateRecord = {
+      id: "gate",
+      taskId: "task",
+      runId: "stage",
+      stageName: "one",
+      gateName: "ok",
+      prompt: "Ok?",
+      expectedOutputs: "",
+      status: "open",
+      createdAt: now,
+    };
+    const answer = { responseAnswer: "approved", answeredBy: "me", answeredAt: now };
+
+    test("stops the whole tree of runs at once, and nothing outside it", async () => {
+      const store = await openStore(database);
+      await createTask(store);
+      const create = async (id: string, extra: Partial<RunRecord>) => {
+        await store.createRun(createRun(id, extra));
+        await store.appendRunMessage(createMessage(id));
+      };
+      await create("done", { taskId: "task", status: "succeeded" });
+      await create("stage", { taskId: "task", status: "running" });
+      await create("child", { parentRunId: "stage" });
+      await create("grandchild", { parentRunId: "child", status: "running" });
+      await create("late-child", { parentRunId: "done" });
+      await create("other", {});
+      const ids = (runs: RunRecord[] | null) => runs?.map((run) => run.id).sort();
+      const tree = ["child", "done", "grandchild", "late-child", "stage"];
+      expect(ids(await store.listRunTree("task"))).toEqual(tree);
+
+      expect(ids(await store.stopTask("task", now))).toEqual(tree.filter((id) => id !== "done"));
+      const statuses = Object.fromEntries(
+        (await store.listRunTree("task")).map((run) => [run.id, run.status]),
+      );
+      expect(statuses).toEqual({
+        done: "succeeded",
+        stage: "cancelling",
+        child: "cancelled",
+        grandchild: "cancelling",
+        "late-child": "cancelled",
+      });
+      expect((await store.listRunMessages("child"))[0]?.status).toBe("cancelled");
+      expect((await store.listRunMessages("stage"))[0]?.status).toBe("queued");
+      expect((await store.getRun("other"))?.status).toBe("queued");
+
+      const task = (await store.getTask("task"))!;
+      expect([task.status, task.version]).toEqual(["cancelled", 1]);
+      expect(await store.stopTask("task", now)).toBeNull();
+      expect(await store.leaseTask("task", "someone", 60_000)).toBe(false);
+      expect(await store.renewTaskLease("task", "me", 60_000)).toBe(false);
+      const step = { taskId: "task", leaseOwner: "me", version: 0, task: { status: "completed" } } as const;
+      expect(await store.commitTaskStep(step)).toBe(false);
+    });
+
+    test("doesn't stop a task while its pull request is being opened", async () => {
+      const store = await openStore(database);
+      await createTask(store);
+      const outcome = { filesChanged: 1, insertions: 1, deletions: 0, pushStarted: true };
+      await store.createRun(
+        createRun("stage", { taskId: "task", status: "succeeded", gitOutcome: outcome }),
+      );
+      expect(await store.stopTask("task", now)).toBeNull();
+      expect((await store.getTask("task"))?.status).toBe("running");
+      await store.updateRun("stage", { gitOutcome: { ...outcome, pushed: true } });
+      expect(await store.stopTask("task", now)).toEqual([]);
+    });
+
+    test("closes an approval, and a retry opens it again", async () => {
+      const store = await openStore(database);
+      await createTask(store);
+      await store.createRun(createRun("stage", { taskId: "task", status: "succeeded" }));
+      const step = { taskId: "task", leaseOwner: "me", version: 0, gate } as const;
+      await store.commitTaskStep({ ...step, task: { status: "waiting_on_gate" } });
+
+      expect(await store.stopTask("task", now)).toEqual([]);
+      expect((await store.getGate("gate"))?.status).toBe("expired");
+      expect((await store.getRun("stage"))?.status).toBe("succeeded");
+      expect(await store.answerGate("gate", answer)).toBe(false);
+
+      const { version = 0, scopeStack } = (await store.getTask("task"))!;
+      const resume = { kind: "gate", gateId: "gate", runId: "stage" } as const;
+      const retry = { taskId: "task", version, scopeStack, retriedAt: now, resume };
+      expect(await store.retryTask({ ...retry, version: version - 1 })).toBe(false);
+      expect(await store.retryTask(retry)).toBe(true);
+      expect(await store.retryTask(retry)).toBe(false);
+      expect((await store.getTask("task"))?.status).toBe("waiting_on_gate");
+      expect((await store.getGate("gate"))?.status).toBe("open");
+      expect((await store.getRun("stage"))?.status).toBe("paused_on_gate");
+      expect(await store.answerGate("gate", answer)).toBe(true);
+      expect((await store.getTask("task"))?.status).toBe("running");
+    });
+
+    test("retries only an ended task with nothing at work, and keeps its new limit", async () => {
+      const store = await openStore(database);
+      await createTask(store);
+      await store.createRun(createRun("stage", { taskId: "task", status: "running" }));
+      const retry = async () => {
+        const { version = 0 } = (await store.getTask("task"))!;
+        const budget = { maxTaskTokens: 5, maxTaskCostUsd: 0.5 };
+        return store.retryTask({ taskId: "task", version, scopeStack: [frame("one")], budget, retriedAt: now });
+      };
+      expect(await retry()).toBe(false);
+      await store.stopTask("task", now);
+      expect(await retry()).toBe(false);
+      await store.updateRun("stage", { status: "cancelled" });
+      await store.updateTask("task", { errorMessage: "It broke" });
+
+      expect(await retry()).toBe(true);
+      const task = (await store.getTask("task"))!;
+      expect(task).toMatchObject({ status: "running", budget: { maxTaskTokens: 5, maxTaskCostUsd: 0.5 } });
+      expect(new Date(task.retriedAt!).toISOString()).toBe(now);
+      expect(task.errorMessage).toBeUndefined();
+      expect(await store.leaseTask("task", "someone", 60_000)).toBe(true);
+    });
   });
 
   describe("after a server stopped", () => {
@@ -265,7 +382,9 @@ test("SqliteStateStore opens a database from before tasks had a version", async 
   await createTask(store);
   store.close();
   const db = new Database(path);
-  db.exec("ALTER TABLE tasks DROP COLUMN version");
+  for (const column of ["version", "budget_json", "retried_at"]) {
+    db.exec(`ALTER TABLE tasks DROP COLUMN ${column}`);
+  }
   db.close();
 
   const upgraded = new SqliteStateStore(path);

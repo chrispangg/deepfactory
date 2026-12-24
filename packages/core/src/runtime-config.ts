@@ -1,7 +1,9 @@
 import { readFileSync } from "node:fs";
 import { parse } from "yaml";
+import type { TaskBudget } from "@specfoundry/protocol";
 import type { ControlPlaneAuthConfig, RunBudgetConfig } from "./auth-guardrails.ts";
 import type { CustomHarnessConfig } from "./custom-harnesses.ts";
+import { parseTaskBudget } from "./task-limit.ts";
 
 export type RuntimeStateConfig =
   | { provider: "sqlite"; path?: string }
@@ -85,7 +87,7 @@ export interface RuntimeProfileConfig {
   llm?: RuntimeLlmConfig;
   notifiers?: RuntimeNotifierConfig[];
   auth?: ControlPlaneAuthConfig;
-  budgets?: RunBudgetConfig;
+  budgets?: RunBudgetConfig & TaskBudget;
   server?: {
     host?: string;
     port?: number;
@@ -227,10 +229,13 @@ function normalizeInterpolatedProfile(raw: Record<string, unknown>): RuntimeProf
   }
 
   if (profile.budgets && typeof profile.budgets === "object") {
-    const maxCost = coerceNumber((profile.budgets as { maxRunCostUsd?: unknown }).maxRunCostUsd);
-    if (maxCost !== undefined) profile.budgets.maxRunCostUsd = maxCost;
-    const maxTokens = coerceNumber((profile.budgets as { maxRunTokens?: unknown }).maxRunTokens);
-    if (maxTokens !== undefined) profile.budgets.maxRunTokens = maxTokens;
+    for (const key of ["maxRunCostUsd", "maxRunTokens", "maxTaskCostUsd", "maxTaskTokens"] as const) {
+      const raw: unknown = profile.budgets[key];
+      const limit = coerceNumber(raw);
+      if (limit !== undefined) profile.budgets[key] = limit;
+      else if (raw === "") delete profile.budgets[key];
+    }
+    parseTaskBudget(profile.budgets, "budgets");
   }
   return profile;
 }

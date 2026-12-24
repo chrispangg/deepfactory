@@ -194,10 +194,11 @@ describe("packages/adapter-store-drizzle", () => {
 
       await createTask("leased", "running", at(-60_000));
       expect(await store.leaseTask("leased", "owner", TTL)).toBe(true);
-      expect(await store.leaseTask("leased", "owner", TTL)).toBe(true);
+      expect(await store.renewTaskLease("leased", "owner", TTL)).toBe(true);
+      expect(await store.renewTaskLease("leased", "someone-else", TTL)).toBe(false);
       expect(await store.leaseTask("leased", "someone-else", TTL)).toBe(false);
       expect(await claim()).toBeUndefined();
-      await store.leaseTask("leased", "owner", 0);
+      await store.renewTaskLease("leased", "owner", 0);
       expect(await claim()).toBe("leased");
       expect(await store.leaseTask("leased", "owner", TTL)).toBe(false);
 
@@ -226,10 +227,28 @@ describe("packages/adapter-store-drizzle", () => {
         createdAt: at(-60_000),
       });
       expect(await claim()).toBeUndefined();
-      await store.answerGate("gate-1", { responseAnswer: "approved", answeredAt: at(0) });
+      expect(await store.answerGate("gate-1", { responseAnswer: "approved", answeredAt: at(0) })).toBe(true);
+      expect(await store.answerGate("gate-1", { responseAnswer: "revise", answeredAt: at(0) })).toBe(false);
+      expect(await store.getGate("gate-1")).toMatchObject({ responseAnswer: "approved" });
+      expect((await store.getTask("waiting"))?.status).toBe("running");
       expect(await claim()).toBeUndefined();
-      await store.answerGate("gate-1", { responseAnswer: "approved", answeredAt: at(-TTL - 1) });
-      expect(await claim()).toBe("waiting");
+
+      // Earlier versions save the answer first, and that the task goes on after it.
+      for (const [id, answeredAt] of [["just-answered", at(0)], ["answered", at(-TTL - 1)]] as const) {
+        await createTask(id, "waiting_on_gate", at(-60_000));
+        await store.createGate({
+          ...gate,
+          id: `gate-${id}`,
+          taskId: id,
+          expectedOutputs: "",
+          status: "answered",
+          responseAnswer: "approved",
+          createdAt: at(-60_000),
+          answeredAt,
+        });
+      }
+      expect(await claim()).toBe("answered");
+      expect(await claim()).toBeUndefined();
 
       await createTask("finished", "completed", at(-60_000));
       expect(await store.leaseTask("finished", "owner", TTL)).toBe(false);

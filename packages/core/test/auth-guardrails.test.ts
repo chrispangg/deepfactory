@@ -270,8 +270,10 @@ auth:
 budgets:
   maxRunCostUsd: "2.5"
   maxRunTokens: "50000"
+  maxTaskTokens: "\${TASK_TOKENS}"
+  maxTaskCostUsd: "\${TASK_COST:-}"
 `,
-      { env: { ADMIN_KEY: "sk-runtime-admin" } },
+      { env: { ADMIN_KEY: "sk-runtime-admin", TASK_TOKENS: "200000" } },
     );
 
     expect(profile.auth?.enabled).toBe(true);
@@ -281,7 +283,24 @@ budgets:
     expect(profile.budgets).toEqual({
       maxRunCostUsd: 2.5,
       maxRunTokens: 50_000,
+      maxTaskTokens: 200_000,
     });
+  });
+
+  test("refuses to start with a task limit that isn't a number", () => {
+    const parse = (budgets: string) =>
+      parseRuntimeYaml(
+        `
+state: { provider: sqlite }
+artifacts: { provider: local-fs }
+secrets: { provider: env }
+sandbox: { provider: local }
+budgets: { ${budgets} }
+`,
+      );
+    expect(() => parse("maxTaskTokens: 200k")).toThrow("'budgets.maxTaskTokens' must be a number");
+    expect(() => parse("maxTaskCostUsd: -1")).toThrow("'budgets.maxTaskCostUsd' must be a number");
+    expect(parse("maxTaskTokens: 0").budgets).toEqual({ maxTaskTokens: 0 });
   });
 
   test("enforces Bearer, X-API-Key, SSE ?token=, viewer vs operator RBAC, and exempt routes", async () => {
@@ -367,6 +386,17 @@ budgets:
         }),
       );
       expect(viewerMutate.status).toBe(403);
+      for (const action of ["cancel", "retry"]) {
+        const request = (key: string) =>
+          ctx.handler(
+            new Request(`http://localhost/api/tasks/task-none/${action}`, {
+              method: "POST",
+              headers: { authorization: `Bearer ${key}` },
+            }),
+          );
+        expect((await request("sk-view-key-3")).status).toBe(403);
+        expect((await request("sk-op-key-2")).status).toBe(404);
+      }
 
       // RBAC: operator succeeds on mutations and auto-populates author from authenticated principal
       const opCreate = await ctx.handler(

@@ -285,7 +285,7 @@ export function buildTaskRequest(
     });
   }
 
-  // The server saves a stopped task as failed; only its last step says it was cancelled.
+  // Stopping only a task's run fails the task, and its last step says it was cancelled.
   const lastStatus =
     newest?.status ?? item?.stages?.find(({ name }) => name === item.activeStage)?.status;
   const stopped =

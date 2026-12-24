@@ -482,8 +482,9 @@ Every harness normalizes stdout into one unified event union stored in `events` 
 
 1. **`factory_snapshots`**: `id`, `factory_name`, `git_sha`, `compiled_ir_json`, `created_at`
    - Pins every task to the exact compiled factory definition at launch time.
-2. **`tasks`**: `id`, `snapshot_id`, `trigger_source`, `trigger_payload_json`, `prompt`, `status` (`queued | running | waiting_on_gate | completed | failed | cancelled`), `scope_stack_json`, `version`, `lease_owner`, `lease_expires_at`, `created_at`, `updated_at`
-   - `version` counts the saved steps. `commitTaskStep` saves the next position with its run or gate only if `version` and `lease_owner` still match.
+2. **`tasks`**: `id`, `snapshot_id`, `trigger_source`, `trigger_payload_json`, `prompt`, `status` (`queued | running | waiting_on_gate | completed | failed | cancelled`), `scope_stack_json`, `version`, `lease_owner`, `lease_expires_at`, `budget_json`, `retried_at`, `created_at`, `updated_at`
+   - `version` counts the saved steps. `commitTaskStep` saves the next position with its run or gate only if `version` and `lease_owner` still match. `stopTask` and `retryTask` raise it too, so a server that was busy with the task notices.
+   - `budget_json` is the task's own limit on tokens and cost, child runs included. `retried_at` starts the stage limit's count again.
    - `scope_stack_json`: ordered stack of `{ scopePath, currentStage, scopeWorker, activeSessionId, activeSandboxCheckpointKey }`. Handles flat blueprints and arbitrarily nested scopes cleanly.
 3. **`runs`**: `id`, `task_id`, `parent_run_id`, `scope_path`, `stage_name`, `worker_name`, `harness_type`, `harness_session_id`, `sandbox_target`, `status`, `inputs_json`, `outputs_json`, `usage_json`, `restarted_message_id`, `started_at`, `finished_at`
    - `restarted_message_id` is the message whose turn started again after a server stopped. It starts again only once.

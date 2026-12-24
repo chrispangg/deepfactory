@@ -13,7 +13,7 @@ Run the exact same GitOps factory definition (`factory.yaml`, `workers/`, `runne
 - **Blueprints & Human Gates** — Execute durable database-backed multi-stage DAGs with nested scopes, conditional routing evaluators, same-worker session continuity, and stateless human approval gates.
 - **Automations & Interactive Triggers** — Dispatch runs from GitHub webhooks, `/specfoundry` PR comments, Slack slash commands and mentions, Microsoft Teams outgoing webhooks, custom signed webhooks, or 5-field UTC cron schedules.
 - **Scorers, Benchmarks & Analytics** — Evaluate completed runs with LLM judges, run multi-configuration benchmark suites, inspect token and USD spend by worker/model/day, and edit factory files safely in Factory Studio.
-- **Security & Budget Guardrails** — Built-in API key and session-cookie authentication with RBAC (`admin`, `operator`, `viewer`), automatic secret redaction before persistence or broadcast, per-run token/USD caps, and `EgressProxy` outbound allowlists.
+- **Security & Budget Guardrails** — Built-in API key and session-cookie authentication with RBAC (`admin`, `operator`, `viewer`), automatic secret redaction before persistence or broadcast, token/USD caps per run and per Blueprint task, and `EgressProxy` outbound allowlists.
 
 ## Control Plane Surfaces
 

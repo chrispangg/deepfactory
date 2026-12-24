@@ -70,6 +70,10 @@ A token stops working when its run ends, and after 24 hours at most. A follow-up
 | `send_mailbox_message` | `toRunId`, `body`, `kind?` (`message` \| `question` \| `status` \| `result`) | Post a durable message to a direct child or parent run |
 | `read_mailbox` | `unreadOnly?`, `markAsRead?` | Read mailbox messages (including automatic `result` reports posted when child runs finish) |
 
+### Children of a Blueprint Task
+
+[Stopping a task](/docs/concepts/blueprints-and-gates#stopping-a-task) also stops its stages' child runs, and theirs. What they use counts towards [the task's limit](/docs/concepts/blueprints-and-gates#a-limit-for-the-whole-task). Once that is reached, `spawn_child_run` is refused, and a child that was waiting for its turn fails with `TASK_LIMIT_REACHED`.
+
 ### Several Children on a Small Server
 
 `SPECFOUNDRY_WORKER_CONCURRENCY` (default `4`) limits how many runs and Blueprint stages work at once. A parent inside `wait_for_children` lends its place to its children, so they can start even when the limit is `1`.

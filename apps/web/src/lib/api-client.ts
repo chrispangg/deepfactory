@@ -18,6 +18,7 @@ import type {
   ScoreRecord,
   ScoresResponse,
   SpendAnalyticsResponse,
+  TaskBudget,
   TaskDetailResponse,
   TaskListItem,
   TaskRecord,
@@ -143,6 +144,17 @@ export const api = {
     requestJson<{ task: TaskRecord }>("/api/tasks?sync=false", {
       method: "POST",
       body: JSON.stringify(body),
+    }),
+  /** Stops every run of the task, with their child runs. */
+  cancelTask: (taskId: string) =>
+    requestJson<{ task: TaskRecord }>(`/api/tasks/${encodeURIComponent(taskId)}/cancel`, {
+      method: "POST",
+    }),
+  /** Goes on where the task failed or was stopped, without repeating the stages before that. */
+  retryTask: (taskId: string, budget?: TaskBudget) =>
+    requestJson<{ task: TaskRecord }>(`/api/tasks/${encodeURIComponent(taskId)}/retry`, {
+      method: "POST",
+      body: JSON.stringify(budget ? { budget } : {}),
     }),
   listOpenGates: () => requestJson<{ gates: EnrichedGate[] }>("/api/gates"),
   respondToGate: (

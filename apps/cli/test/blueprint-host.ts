@@ -21,6 +21,7 @@ import type {
   RunMessageRecord,
   RunRecord,
   StateStore,
+  TaskBudget,
   TaskRecord,
 } from "@specfoundry/protocol";
 import { SQL } from "bun";
@@ -35,7 +36,8 @@ export const MCP_SECRET = "test-signing-secret";
 
 /**
  * Notes the stage it was started for, adds a line to work.txt, and prints what the test asked it to
- * say. It waits for as long as the test holds that stage, and fails if the test asked for that.
+ * say. It waits for as long as the test holds that stage, and fails if the test asked for that. It can
+ * also report how many tokens it used.
  */
 const AGENT = `#!/bin/sh
 stage=$(printf '%s\\n' "$1" | sed -n 's/^Blueprint Stage: //p')
@@ -44,6 +46,8 @@ echo "$stage" >> "$CONTROL/started"
 visit=$(grep -c "^$stage$" "$CONTROL/started")
 echo "$stage" >> work.txt
 echo '{"kind":"session_init","sessionId":"session-1"}'
+tokens=$(cat "$CONTROL/tokens-$stage" 2>/dev/null) &&
+  echo "{\\"kind\\":\\"usage\\",\\"usage\\":{\\"inputTokens\\":$tokens,\\"outputTokens\\":0}}"
 while [ -e "$CONTROL/hold-$stage" ]; do sleep 0.05; done
 [ -e "$CONTROL/fail-$stage" ] && exit 1
 say=$(cat "$CONTROL/say-$stage-$visit" 2>/dev/null || echo "$stage finished")
@@ -150,12 +154,15 @@ interface HostOptions {
   sandbox?: "local" | "docker";
   /** Answers the prompts Blueprint conditions send to a model. Without it, keywords decide. */
   model?: (prompt: string) => object;
+  /** The server's limits. */
+  budgets?: TaskBudget;
 }
 
 interface StartOptions {
   prompt?: string;
   startStage?: string;
   opensPr?: boolean;
+  budget?: TaskBudget;
 }
 
 export async function createHost(options: HostOptions) {
@@ -216,6 +223,7 @@ export async function createHost(options: HostOptions) {
       llm: options.model
         ? { provider: "openai", baseUrl: startModel(options.model) }
         : { provider: "heuristic" },
+      ...(options.budgets ? { budgets: options.budgets } : {}),
     }),
   );
 
@@ -257,6 +265,8 @@ export async function createHost(options: HostOptions) {
     allow: (stage: string) => rmSync(join(control, `fail-${stage}`)),
     say: (stage: string, visit: number, text: string) =>
       writeFileSync(join(control, `say-${stage}-${visit}`), text),
+    useTokens: (stage: string, tokens: number) =>
+      writeFileSync(join(control, `tokens-${stage}`), String(tokens)),
     waitForStage: (stage: string, visit = 1) =>
       waitFor(`${stage} to start`, () => host.started().filter((s) => s === stage).length >= visit),
 
@@ -347,6 +357,7 @@ export async function createHost(options: HostOptions) {
       };
       return {
         getTask,
+        url,
         cancel: (runId: string) => request(`/api/v1/runs/${runId}/cancel`, {}),
         crashed: () => proc.exited,
         crash: () => {
@@ -363,6 +374,7 @@ export async function createHost(options: HostOptions) {
           prompt = "Do the thing",
           startStage,
           opensPr = true,
+          budget,
         }: StartOptions = {}): Promise<string> {
           const repo = {
             cloneUrl: remote,
@@ -375,11 +387,15 @@ export async function createHost(options: HostOptions) {
           const { task } = (await request("/api/tasks?sync=false", {
             prompt,
             ...(startStage ? { startStage } : {}),
+            ...(budget ? { budget } : {}),
             // A container can't reach the repository, which is a folder on this machine.
             ...(sandbox === "local" ? { repo } : {}),
           })) as { task: TaskRecord };
           return task.id;
         },
+        stopTask: (taskId: string) => request(`/api/tasks/${taskId}/cancel`, {}),
+        retryTask: (taskId: string, budget?: TaskBudget) =>
+          request(`/api/tasks/${taskId}/retry`, budget ? { budget } : {}),
         /** Starts a run outside a Blueprint. `name` takes the place of a stage's name for the agent. */
         async startRun(name: string, { opensPr = true, parentId }: { opensPr?: boolean; parentId?: string } = {}) {
           const { run } = (await request(parentId ? `/api/v1/runs/${parentId}/children` : "/api/v1/runs", {

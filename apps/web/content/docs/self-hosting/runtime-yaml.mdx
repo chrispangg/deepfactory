@@ -202,13 +202,22 @@ auth:
 
 ### `budgets`
 
-Enforce default per-run token and USD cost caps:
+Limit what agents may use, in tokens or US dollars:
 
 ```yaml title="runtime.yaml"
 budgets:
   maxRunCostUsd: 5.0
   maxRunTokens: 500000
+  maxTaskCostUsd: 20.0
+  maxTaskTokens: 2000000
 ```
+
+| Key | What it limits | At the limit |
+| --- | --- | --- |
+| `maxRunCostUsd`, `maxRunTokens` | Each run by itself | [The run is stopped](/docs/foundry-config/studio-and-analytics#run-budget-guardrails) |
+| `maxTaskCostUsd`, `maxTaskTokens` | A whole Blueprint task, with its child runs | [Nothing new starts, and running agents finish](/docs/concepts/blueprints-and-gates#a-limit-for-the-whole-task) |
+
+Leave a key out for no limit. The server doesn't start if a task limit isn't a number.
 
 ### `server`
 

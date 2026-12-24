@@ -21,7 +21,7 @@ Because Blueprint stages run on top of `CloudAgentRunEngine`, every stage inheri
 
 Each server runs a limited number of agents at once, `4` by default. Stages, runs outside a Blueprint and replies all stand in one line, and whoever asks first goes first.
 
-A stage that waits for its turn is `queued`, and the app shows **Waiting to start**. It has no sandbox yet. You can stop it, which fails the task as stopping a running stage does.
+A stage that waits for its turn is `queued`, and the app shows **Waiting to start**. It has no sandbox yet. You can [stop the task](#stopping-a-task) meanwhile.
 
 The limit is [`worker.concurrency`](/docs/concepts/cloud-agent-runs#one-limit-per-server). A task needs a place only while an agent works, so one that waits for an approval doesn't hold up the others.
 
@@ -34,7 +34,7 @@ A task carries on after its server stops, whether it crashed or you redeployed i
 | Between stages | The task goes on to the next stage. Finished stages never run again. |
 | While a stage was waiting for a place | The stage waits again. This doesn't count as an attempt. |
 | While a stage's agent was working | The stage starts again once, in a new sandbox, from the files it began with. Anything that attempt changed is lost, and the agent is told that this is a second attempt. |
-| During the second attempt too | The task fails, and the reason shows in the app. |
+| During the second attempt too | The task fails, and the reason shows in the app. You can [retry it](#retrying-a-task). |
 | While waiting for an approval | The task keeps waiting. An answer already saved is used. |
 | After the last stage, before the pull request was opened | The pull request is opened. No stage runs again. |
 | While the branch was being pushed or the pull request opened | After a normal stop, the server finishes this first. After a crash, the task fails and names the branch to check, because there may already be a pull request. |
@@ -47,6 +47,72 @@ The new attempt can't undo what the first one did outside its files, such as a d
 After a restart, all unfinished tasks continue, and their stages wait for a place like any others.
 
 With several servers on one PostgreSQL database, a server only takes over a task when no other server is working on it. That server then runs the rest of the task's stages.
+
+## Stopping a Task
+
+Select the square button in the task's chat, or run:
+
+```bash
+specfoundry task cancel <task-id> --server https://foundry.example.com --token <key>
+```
+
+This ends the whole task. Its agents stop, and so do their child runs and the children of those. Anything that was waiting for a place never starts.
+
+You can stop a task at any point, including between stages and while it waits for an approval, which then can't be answered any more. The one exception is while its pull request is being opened, which ends the task by itself moments later.
+
+The work from finished stages is kept, and [retrying the task](#retrying-a-task) carries on from there.
+
+Stopping only a stage's run, with `specfoundry agent cancel` or `POST /api/v1/runs/{id}/cancel`, fails its task. Child runs of that stage keep going.
+
+## Retrying a Task
+
+A task that failed or was stopped can go on where it ended. Select **Try again** or **Continue** in its chat, or run:
+
+```bash
+specfoundry task retry <task-id> --server https://foundry.example.com --token <key>
+```
+
+Stages that finished don't run again, and approvals you gave still count:
+
+| The task ended | What a retry does |
+| --- | --- |
+| While a stage was working | Starts that stage again in a new sandbox, from the files the stage before it left. The agent is told that this isn't the first attempt |
+| At an approval | Asks for the same approval again |
+| Because its pull request couldn't be opened | Only opens the pull request. No agent runs |
+| At the [stage limit](/docs/foundry-config/blueprints#stage-limit) | Goes on with the next stage, and starts counting again |
+| At its [token or cost limit](#a-limit-for-the-whole-task) | Goes on with the next stage, if you raise the limit |
+
+The failed attempt's file changes are dropped, but not what it did elsewhere, such as a deployment. Its child runs that are still going are stopped.
+
+A task keeps the Blueprint it started with, so a retry doesn't pick up changes to `factory.yaml`. Start a new task for those.
+
+If a stage's run is still stopping, wait until it has ended. You can retry a task as often as you like, but only one retry goes ahead at a time.
+
+## A Limit for the Whole Task
+
+`maxTaskTokens` and `maxTaskCostUsd` limit what one task may use. They count every stage, failed attempts, and all child runs with their own children:
+
+```yaml title="runtime.yaml"
+budgets:
+  maxTaskTokens: 2000000
+  maxTaskCostUsd: 20
+```
+
+Once a task reaches its limit, no stage or child run starts. Those already working finish, so a task can use more than its limit. Agents report what they used as they go or only at the end of a turn, depending on the agent.
+
+The task then fails and says so, unless only approvals and the pull request are left, which cost nothing. **Try again** in the chat allows as much again. From the CLI, set the new total:
+
+```bash
+specfoundry task retry <task-id> --max-task-tokens 4000000 --server https://foundry.example.com --token <key>
+```
+
+Set a limit for one task with the same flags on `specfoundry run`, or with `budget` in `POST /api/tasks`. It goes before the one in `runtime.yaml`, and `0` means no limit.
+
+<Callout type="warn" title="Set the limit in tokens for Codex">
+Codex doesn't report what it costs, so `maxTaskCostUsd` doesn't count it.
+</Callout>
+
+To see what a task has used, open **Details** in its chat and look under **Whole task**. A limit on each single run is [set separately](/docs/foundry-config/studio-and-analytics#run-budget-guardrails).
 
 ## Nested Scopes and Same-Worker Resume
 
@@ -146,7 +212,7 @@ When the pull request opens has changed too: see [Pull Requests in Earlier Versi
 
 If a task was started with `autoCreatePr`, SpecFoundry opens one pull request, after the last stage has finished and every approval is given.
 
-It holds the work of all the stages. A task that fails or is stopped doesn't push anything.
+It holds the work of all the stages. A task that fails or is stopped doesn't push anything, unless you [retry it](#retrying-a-task) and it finishes.
 
 This happens in a new sandbox, after the last agent has gone. While it lasts, the app says **Opening the pull request**. No stage can link to the pull request, because it doesn't exist until they are all done.
 

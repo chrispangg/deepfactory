@@ -57,6 +57,8 @@ export interface Chat {
   runs: RunRecord[];
   /** The run to stop, interrupt or message. */
   activeRun?: RunRecord;
+  /** Stopping ends the whole task, also while no agent works. */
+  canStopTask: boolean;
   gate?: GateRecord;
   turns: Turn[];
   /** Messages the agent hasn't picked up yet. */
@@ -336,6 +338,12 @@ export function buildChat(source: ChatSource, graph?: BlueprintGraphPayload): Ch
       : text(source.detail.run.inputs?.prompt) || text(source.detail.messages[0]?.content),
     runs,
     activeRun,
+    // The server refuses while the pull request is being opened. In an ended task, a follow-up can
+    // still have a run at work, which stops on its own.
+    canStopTask:
+      isTask &&
+      ["queued", "running", "waiting_on_gate"].includes(source.detail.task.status) &&
+      !request.isOpeningPr,
     gate,
     turns: toTurns(entries, request.state === "working", toTurnStages(runs, graph)),
     queued,
@@ -351,7 +359,7 @@ export function splitTurn(turn: Turn): { work: Activity[]; closing: Activity[] }
   const warnings = turn.activity.filter((item) => item.kind === "warning");
   const activity = turn.activity.filter((item) => item.kind !== "warning");
   if (activity.every((item) => item.kind === "text")) {
-    return { work: [], closing: [...warnings, ...activity] };
+    return { work: [], closing: turn.activity };
   }
   const end = activity.at(-1)?.kind === "text" ? activity.length - 1 : activity.length;
   return { work: activity.slice(0, end), closing: [...warnings, ...activity.slice(end)] };

@@ -18,7 +18,9 @@ import type {
   ScopeFrame,
   ScoreRecord,
   StateStore,
+  TaskBudget,
   TaskRecord,
+  TaskRetry,
   TaskStatus,
   TaskStep,
   UsageMetrics,
@@ -69,6 +71,8 @@ function mapTaskRow(row: Record<string, unknown>): TaskRecord {
     status: String(row.status) as TaskStatus,
     scopeStack: parseJson<ScopeFrame[]>(row.scope_stack),
     ...(row.error_message ? { errorMessage: String(row.error_message) } : {}),
+    ...(row.budget != null ? { budget: parseJson<TaskBudget>(row.budget) } : {}),
+    ...(row.retried_at != null ? { retriedAt: asIso(row.retried_at) } : {}),
     version: Number(row.version ?? 0),
     createdAt: asIso(row.created_at),
     updatedAt: asIso(row.updated_at),
@@ -162,6 +166,13 @@ const parentMayBeCutOff = (halfLease: string) => `EXISTS (
     AND parent.lease_expires_at <= ${halfLease}::timestamptz
 )`;
 
+/** `$1` is the task's id. */
+const RUN_TREE = `WITH RECURSIVE tree(id) AS (
+  SELECT id FROM runs WHERE task_id = $1
+  UNION
+  SELECT runs.id FROM runs JOIN tree ON runs.parent_run_id = tree.id
+)`;
+
 /**
  * Multi-replica PostgreSQL StateStore supporting self-hosted Postgres & Azure PostgreSQL Flexible Server.
  * Uses `FOR UPDATE SKIP LOCKED` for contention-free task/run leases and optional `NOTIFY` fan-out.
@@ -208,8 +219,8 @@ export class PgStateStore implements StateStore {
   async createTask(task: Omit<TaskRecord, "version">): Promise<void> {
     await this.pg.query(
       `INSERT INTO tasks
-       (id, snapshot_id, trigger_source, trigger_payload, prompt, status, scope_stack, error_message, lease_owner, lease_expires_at, created_at, updated_at)
-       VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7::jsonb, $8, $9, $10::timestamptz, $11::timestamptz, $12::timestamptz)`,
+       (id, snapshot_id, trigger_source, trigger_payload, prompt, status, scope_stack, error_message, budget, created_at, updated_at)
+       VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7::jsonb, $8, $9::jsonb, $10::timestamptz, $11::timestamptz)`,
       [
         task.id,
         task.snapshotId,
@@ -219,8 +230,7 @@ export class PgStateStore implements StateStore {
         task.status,
         JSON.stringify(task.scopeStack),
         task.errorMessage ?? null,
-        null,
-        null,
+        task.budget ? JSON.stringify(task.budget) : null,
         task.createdAt,
         task.updatedAt,
       ],
@@ -308,11 +318,21 @@ export class PgStateStore implements StateStore {
     const now = new Date();
     const res = await this.pg.query(
       `UPDATE tasks
-       SET lease_owner = $1, lease_expires_at = $2::timestamptz
+       SET lease_owner = $1, lease_expires_at = $2::timestamptz, status = 'running', updated_at = $4::timestamptz
        WHERE id = $3 AND status IN ('queued', 'running')
-         AND (lease_owner = $1 OR lease_expires_at IS NULL OR lease_expires_at <= $4::timestamptz)
+         AND (lease_expires_at IS NULL OR lease_expires_at <= $4::timestamptz)
        RETURNING id`,
       [leaseOwner, new Date(now.getTime() + leaseTtlMs).toISOString(), id, now.toISOString()],
+    );
+    return res.rows.length > 0;
+  }
+
+  async renewTaskLease(id: string, leaseOwner: string, leaseTtlMs: number): Promise<boolean> {
+    const res = await this.pg.query(
+      `UPDATE tasks SET lease_expires_at = $1::timestamptz
+       WHERE id = $2 AND lease_owner = $3 AND status = 'running'
+       RETURNING id`,
+      [new Date(Date.now() + leaseTtlMs).toISOString(), id, leaseOwner],
     );
     return res.rows.length > 0;
   }
@@ -335,6 +355,94 @@ export class PgStateStore implements StateStore {
       if (gate) {
         await store.updateRun(gate.runId, { status: "paused_on_gate" });
         await store.createGate(gate);
+      }
+      return true;
+    });
+  }
+
+  async stopTask(id: string, stoppedAt: string): Promise<RunRecord[] | null> {
+    return this.pg.transaction(async (pg) => {
+      const task = await pg.query(
+        `SELECT id FROM tasks
+         WHERE id = $1 AND status IN ('queued', 'running', 'waiting_on_gate')
+         FOR UPDATE`,
+        [id],
+      );
+      if (task.rows.length === 0) return null;
+      // Locked as well, so that a push either shows up here or finds out that it must not start.
+      const latestRun = await pg.query(
+        `SELECT * FROM runs WHERE task_id = $1 ORDER BY started_at DESC LIMIT 1 FOR UPDATE`,
+        [id],
+      );
+      const outcome = latestRun.rows[0] && mapRunRow(latestRun.rows[0]).gitOutcome;
+      if (outcome?.pushStarted && !outcome.pushed) return null;
+
+      await pg.query(
+        `UPDATE tasks
+         SET status = 'cancelled', version = version + 1, lease_owner = NULL, lease_expires_at = NULL, updated_at = $2::timestamptz
+         WHERE id = $1`,
+        [id, stoppedAt],
+      );
+      await pg.query(`UPDATE gates SET status = 'expired' WHERE task_id = $1 AND status = 'open'`, [id]);
+      // Its agent had finished, and only the approval was missing.
+      await pg.query(
+        `UPDATE runs SET status = 'succeeded', finished_at = $2::timestamptz, updated_at = $2::timestamptz
+         WHERE task_id = $1 AND status = 'paused_on_gate'`,
+        [id, stoppedAt],
+      );
+      const stopped = await pg.query(
+        `${RUN_TREE}
+         UPDATE runs
+         SET status = CASE status WHEN 'queued' THEN 'cancelled' ELSE 'cancelling' END,
+             finished_at = CASE status WHEN 'queued' THEN $2::timestamptz ELSE finished_at END,
+             cancel_requested_at = $2::timestamptz, updated_at = $2::timestamptz
+         WHERE id IN (SELECT id FROM tree) AND status IN ('queued', 'running')
+         RETURNING *`,
+        [id, stoppedAt],
+      );
+      const runs = stopped.rows.map(mapRunRow);
+      for (const run of runs) {
+        if (run.status !== "cancelled") continue;
+        await pg.query(
+          `UPDATE run_messages SET status = 'cancelled', finished_at = $2::timestamptz
+           WHERE run_id = $1 AND status = 'queued'`,
+          [run.id, stoppedAt],
+        );
+      }
+      return runs;
+    });
+  }
+
+  async retryTask({ taskId, version, scopeStack, budget, retriedAt, resume }: TaskRetry): Promise<boolean> {
+    return this.pg.transaction(async (pg) => {
+      const waits = resume?.kind === "gate";
+      const moved = await pg.query(
+        `UPDATE tasks
+         SET status = $1, scope_stack = $2::jsonb, budget = $3::jsonb, retried_at = $4::timestamptz, error_message = NULL,
+             version = version + 1, lease_owner = NULL, lease_expires_at = $5::timestamptz, updated_at = $4::timestamptz
+         WHERE id = $6 AND version = $7 AND status IN ('failed', 'cancelled') AND NOT EXISTS (
+           SELECT 1 FROM runs
+           WHERE runs.task_id = tasks.id AND runs.status IN ('queued', 'running', 'cancelling')
+         )
+         RETURNING id`,
+        [
+          waits ? "waiting_on_gate" : "running",
+          JSON.stringify(scopeStack),
+          budget ? JSON.stringify(budget) : null,
+          retriedAt,
+          waits ? null : retriedAt,
+          taskId,
+          version,
+        ],
+      );
+      if (moved.rows.length === 0) return false;
+      const store = new PgStateStore(pg);
+      if (resume?.kind === "gate") {
+        await pg.query(`UPDATE gates SET status = 'open' WHERE id = $1`, [resume.gateId]);
+        await store.updateRun(resume.runId, { status: "paused_on_gate" });
+      } else if (resume) {
+        await store.updateRun(resume.runId, { gitOutcome: resume.gitOutcome });
+        if (resume.requeue) await store.requeueRun(resume.runId);
       }
       return true;
     });
@@ -515,6 +623,14 @@ export class PgStateStore implements StateStore {
     params.push(patch.updatedAt ?? new Date().toISOString());
     params.push(id);
     await this.pg.query(`UPDATE runs SET ${sets.join(", ")} WHERE id = $${idx}`, params);
+  }
+
+  async listRunTree(taskId: string): Promise<RunRecord[]> {
+    const res = await this.pg.query(
+      `${RUN_TREE} SELECT * FROM runs WHERE id IN (SELECT id FROM tree)`,
+      [taskId],
+    );
+    return res.rows.map(mapRunRow);
   }
 
   async listRunsForTask(taskId: string): Promise<RunRecord[]> {
@@ -784,19 +900,34 @@ export class PgStateStore implements StateStore {
       answeredBy?: string;
       answeredAt: string;
     },
-  ): Promise<void> {
-    await this.pg.query(
-      `UPDATE gates
-       SET status = 'answered', response_answer = $1, response_note = $2, answered_by = $3, answered_at = $4::timestamptz
-       WHERE id = $5`,
-      [
-        answer.responseAnswer,
-        answer.responseNote ?? null,
-        answer.answeredBy ?? null,
-        answer.answeredAt,
-        id,
-      ],
-    );
+  ): Promise<boolean> {
+    return this.pg.transaction(async (pg) => {
+      // Locked first, as everywhere else that changes both.
+      await pg.query(
+        `SELECT id FROM tasks WHERE id = (SELECT task_id FROM gates WHERE id = $1) FOR UPDATE`,
+        [id],
+      );
+      const gate = await pg.query(
+        `UPDATE gates
+         SET status = 'answered', response_answer = $1, response_note = $2, answered_by = $3, answered_at = $4::timestamptz
+         WHERE id = $5 AND status = 'open'
+         RETURNING task_id`,
+        [
+          answer.responseAnswer,
+          answer.responseNote ?? null,
+          answer.answeredBy ?? null,
+          answer.answeredAt,
+          id,
+        ],
+      );
+      if (gate.rows.length === 0) return false;
+      await pg.query(
+        `UPDATE tasks SET status = 'running', updated_at = $1::timestamptz
+         WHERE id = $2 AND status = 'waiting_on_gate'`,
+        [answer.answeredAt, gate.rows[0]!.task_id],
+      );
+      return true;
+    });
   }
 
   async appendEvent(event: Omit<EventRecord, "id" | "seq">): Promise<EventRecord> {

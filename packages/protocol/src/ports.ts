@@ -228,6 +228,15 @@ export interface ScopeFrame {
    * Tasks saved by versions before this field don't have it.
    */
   previousRunId?: string | null;
+  /** The last attempt at `currentStage` that someone retried. A later run belongs to the new attempt. */
+  retriedRunId?: string;
+}
+
+/** What a whole task may use, with all its child runs. Without a value, that isn't limited. */
+export interface TaskBudget {
+  /** Input and output tokens. */
+  maxTaskTokens?: number;
+  maxTaskCostUsd?: number;
 }
 
 export interface FactorySnapshotRecord {
@@ -248,7 +257,11 @@ export interface TaskRecord {
   scopeStack: ScopeFrame[];
   /** Why the task failed, when none of its runs can say. */
   errorMessage?: string;
-  /** Goes up by one with every step that `StateStore.commitTaskStep` saves. */
+  /** What this task may use, where that differs from the server's limits. */
+  budget?: TaskBudget;
+  /** When someone last retried it. Stages from before that don't count towards the stage limit. */
+  retriedAt?: string;
+  /** Goes up by one with every step that `StateStore.commitTaskStep` saves, and with a stop or retry. */
   version: number;
   createdAt: string;
   updatedAt: string;
@@ -364,6 +377,7 @@ export interface GateRecord {
   gateName: string;
   prompt: string;
   expectedOutputs: string;
+  /** "expired" when the task was stopped before anyone answered. */
   status: "open" | "answered" | "expired";
   responseAnswer?: string;
   responseNote?: string;
@@ -457,6 +471,22 @@ export interface TaskStep {
   gate?: GateRecord;
 }
 
+/** Puts a failed or stopped task back to work. */
+export interface TaskRetry {
+  taskId: string;
+  /** The task's version when this was decided. */
+  version: number;
+  scopeStack: ScopeFrame[];
+  budget?: TaskBudget;
+  retriedAt: string;
+  /** What to pick up again. Without it, the task goes on from `scopeStack`. */
+  resume?:
+    /** Opens the approval again that the task was stopped at. */
+    | { kind: "gate"; gateId: string; runId: string }
+    /** Pushes the run's work again. With `requeue`, the run does that itself. */
+    | { kind: "push"; runId: string; gitOutcome: RunGitOutcome; requeue: boolean };
+}
+
 export interface StateStore {
   readonly id: string;
   saveSnapshot(snapshot: FactorySnapshotRecord): Promise<void>;
@@ -473,21 +503,40 @@ export interface StateStore {
    */
   claimNextRunnableTask(leaseOwner: string, leaseTtlMs: number): Promise<TaskRecord | null>;
   /**
-   * Takes or renews the lease on an unfinished task. Returns false, and changes nothing, if someone
-   * else holds it. A `leaseTtlMs` of 0 lets anyone claim the task at once.
+   * Takes the lease on an unfinished task, which makes it "running". Returns false, and changes
+   * nothing, if someone holds it.
    */
   leaseTask(id: string, leaseOwner: string, leaseTtlMs: number): Promise<boolean>;
+  /**
+   * Returns false, and changes nothing, once the task has ended, waits, or isn't `leaseOwner`'s any
+   * more. A `leaseTtlMs` of 0 lets anyone claim the task at once.
+   */
+  renewTaskLease(id: string, leaseOwner: string, leaseTtlMs: number): Promise<boolean>;
   /**
    * Saves a step in one transaction. Returns false, and changes nothing, if the lease went to
    * someone else or the task isn't at `version` any more.
    */
   commitTaskStep(step: TaskStep): Promise<boolean>;
+  /**
+   * Stops an unfinished task in one transaction: the task ends as "cancelled", its open approvals
+   * expire, and all its runs and their child runs are asked to stop, or end if they were queued.
+   * Returns the runs this changed, or null if it changed nothing, because the task had ended or
+   * its latest run has `gitOutcome.pushStarted` without `pushed`.
+   */
+  stopTask(id: string, stoppedAt: string): Promise<RunRecord[] | null>;
+  /**
+   * Saves a retry in one transaction, after which anyone can lease the task at once. Returns false,
+   * and changes nothing, if the task isn't at `version`, hasn't ended, or has an unfinished run.
+   */
+  retryTask(retry: TaskRetry): Promise<boolean>;
 
   createRun(run: RunRecord): Promise<void>;
   getRun(id: string): Promise<RunRecord | null>;
   listRuns(filter?: RunListFilter): Promise<RunRecord[]>;
   updateRun(id: string, patch: Partial<RunRecord>): Promise<void>;
   listRunsForTask(taskId: string): Promise<RunRecord[]>;
+  /** The task's runs, their child runs, and so on down, in no particular order. */
+  listRunTree(taskId: string): Promise<RunRecord[]>;
   /**
    * Leases the oldest queued run that is free to start. A Blueprint task starts its own stages, so
    * a run of one is only free once the task has ended, when it holds a reply. A child run isn't
@@ -531,10 +580,11 @@ export interface StateStore {
   getGate(id: string): Promise<GateRecord | null>;
   listOpenGates(): Promise<GateRecord[]>;
   listGatesForTask(taskId: string): Promise<GateRecord[]>;
+  /** Answers an open approval and lets its task go on. Returns false if it isn't open any more. */
   answerGate(
     id: string,
     answer: { responseAnswer: string; responseNote?: string; answeredBy?: string; answeredAt: string },
-  ): Promise<void>;
+  ): Promise<boolean>;
 
   appendEvent(event: Omit<EventRecord, "id" | "seq">): Promise<EventRecord>;
   listEvents(filter: { taskId?: string; runId?: string; stageName?: string; afterSeq?: number }): Promise<EventRecord[]>;

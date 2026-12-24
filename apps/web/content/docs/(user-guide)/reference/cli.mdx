@@ -113,6 +113,26 @@ Start a durable Blueprint task (or direct single-worker execution when `--worker
 | --- | --- |
 | `--worker <name>` | Bypass Blueprint FSM and run a single worker directly (`docker` or `local` sandbox) |
 | `--start-stage <name>` | Start the Blueprint at a specific stage instead of `blueprint.start` |
+| `--max-task-tokens <n>` | The most tokens the [whole task](/docs/concepts/blueprints-and-gates#a-limit-for-the-whole-task) may use. `0` means no limit |
+| `--max-task-cost-usd <n>` | The most the whole task may cost |
+
+### `specfoundry task cancel <task-id>`
+
+[Stop a Blueprint task](/docs/concepts/blueprints-and-gates#stopping-a-task), with all its runs and their child runs. Supports `--server`, `--token`, `--dir`, and `--json`.
+
+Without `--server`, the command changes the database directly, and a server that is working on the task notices within seconds.
+
+### `specfoundry task retry <task-id>`
+
+[Retry a failed or stopped task](/docs/concepts/blueprints-and-gates#retrying-a-task) from where it ended. With `--server`, the server does the work and the command returns at once. Without it, the task runs in this process until it finishes or needs an approval.
+
+| Flag | Description |
+| --- | --- |
+| `--max-task-tokens <n>` | A new token limit for the whole task, counting what it has used so far |
+| `--max-task-cost-usd <n>` | A new cost limit for the whole task, counting what it has cost so far |
+| `--no-resume` | Save the retry without running it. A running server on the same database continues the task |
+| `--server <url>`, `--token <key>` | Use a running Control Plane |
+| `--dir <path>`, `--json` | Factory directory, and JSON output |
 
 ### `specfoundry gate list [dir]`
 
