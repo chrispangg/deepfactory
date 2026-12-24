@@ -188,6 +188,70 @@ describe.each(DATABASES)("stages that run at the same time (%s)", (database) => 
     expect(host.promptFor("ship")).not.toContain("Use fewer queries.");
   });
 
+  hostTest("tell the app at once when one needs an approval", TWO_APPROVALS, async (host) => {
+    host.hold("frontend");
+    const server = await host.serve();
+    const stream = await fetch(`${server.url}/api/events/stream`);
+    const taskId = await server.start();
+    const reader = stream.body!.getReader();
+    const decoder = new TextDecoder();
+    let seen = "";
+    while (!/event: gate_opened\ndata: .*"gateName":"api".*\n/.test(seen)) {
+      const { done, value } = await reader.read();
+      if (done) throw new Error("The stream ended");
+      seen += decoder.decode(value);
+    }
+    await reader.cancel();
+    expect((await server.getTask(taskId)).task.status).toBe("running");
+  });
+
+  hostTest("can be inspected and answered from the CLI", TWO_APPROVALS, async (host) => {
+    useOwnFiles(host, "backend", "frontend");
+    expect(await host.cli("inspect", host.factory)).toContain("At the same time: backend, frontend");
+    const run = JSON.parse(await host.cli("run", "Do it", host.factory, "--json"));
+    expect(run.openGates.map((gate: { gateName: string }) => gate.gateName).sort()).toEqual(["api", "page"]);
+    expect(run.openGate.id).toBe(run.openGates[0].id);
+
+    const [first, second] = run.openGates;
+    const dir = ["--dir", host.factory];
+    const answered = await host.cli("gate", "respond", first.id, "--answer", "approved", ...dir);
+    expect(answered).toContain(`paused on gate ${second.id}`);
+    expect(answered).not.toContain(`paused on gate ${first.id}`);
+    const done = await host.cli("gate", "respond", second.id, "--answer", "approved", ...dir);
+    expect(done).toContain("status=completed");
+  });
+
+  for (const [name, blueprint, first] of [
+    ["at the start of a task", TWO_APPROVALS, []],
+    ["after another stage", THREE, ["plan"]],
+  ] as const) {
+    hostTest(`merge when the base branch moves on between them, ${name}`, blueprint, async (host) => {
+      useOwnFiles(host, "backend", "frontend", "guide");
+      host.hold("backend");
+      const server = await host.serve({ concurrency: 1 });
+      const taskId = await server.start();
+      await host.waitForStage("backend");
+      host.commitToMain("README.md", "hello again\n");
+      host.commitToMain("new.txt", "new\n");
+      host.release("backend");
+      if (first.length === 0) {
+        for (const answered of await server.waitForGates(taskId, ["api", "page"])) {
+          await server.answer(answered, "approved");
+        }
+      }
+      await expectPushed(host, server, taskId, {
+        "work.txt": [...first, "ship"],
+        "backend.txt": ["backend"],
+        "frontend.txt": ["frontend"],
+        "README.md": ["hello again"],
+        "new.txt": ["new"],
+      });
+      expect(host.started()).not.toContain("merge");
+      const { gitOutcome } = (await server.listRuns(taskId)).at(-1)!;
+      expect(gitOutcome!.filesChanged).toBe(blueprint === THREE ? 4 : 3);
+    });
+  }
+
   hostTest("have an agent resolve what conflicts", THREE, async (host) => {
     useOwnFiles(host, "guide");
     host.say("backend", 1, "Added the API");
@@ -316,6 +380,64 @@ describe.each(DATABASES)("stages that run at the same time (%s)", (database) => 
     for (const text of ["#### build", "check finished", "#### guide", "guide finished"]) {
       expect(description).toContain(text);
     }
+  });
+
+  hostTest("retry a later stage of a group from that group's own work", GROUP_AS_BRANCH, async (host) => {
+    host.writeTo("code", "code.txt");
+    host.writeTo("check", "code.txt");
+    host.fail("check");
+    const server = await host.serve();
+    const taskId = await server.start();
+    expect((await server.waitForEnd(taskId)).status).toBe("failed");
+    host.allow("check");
+    await server.retryTask(taskId);
+    await expectPushed(host, server, taskId, { "code.txt": ["code", "check"], "work.txt": ["guide"] });
+    const stages = (await server.listRuns(taskId)).map((run) => run.stageName ?? "merge");
+    expect(stages.sort()).toEqual(["check", "check", "code", "guide", "merge"]);
+  });
+
+  for (const [moment, crashAt] of [
+    ["before the approval opens", 'before commitTaskStep "gateName":"signoff"'],
+    ["as the approval opens", 'after commitTaskStep "gateName":"signoff"'],
+    ["as the approval is answered", "after answerGate revise"],
+    ["as the group is sent back", 'after appendEvent "fromStage":"build"'],
+  ] as const) {
+    hostTest(`keep a group's approval after a crash ${moment}`, INSIDE_GROUP, async (host) => {
+      useOwnFiles(host, "backend", "frontend");
+      let server = await host.serve({ crashAt });
+      const taskId = await server.start();
+      if (moment.endsWith("opens")) {
+        await server.crashed();
+        server = await host.serve();
+      }
+      await server.answer(await server.waitForGate(taskId), "revise", "Use fewer colours.").catch(() => {});
+      if (!moment.endsWith("opens")) {
+        await server.crashed();
+        server = await host.serve();
+      }
+      const again = await server.waitForGate(taskId);
+      expect(host.started().sort()).toEqual(["backend", "backend", "frontend", "frontend"]);
+      for (const stage of ["backend", "frontend"]) expect(host.promptFor(stage)).toContain("Use fewer colours.");
+      await server.answer(again, "approved");
+      await expectPushed(host, server, taskId, {
+        "backend.txt": ["backend", "backend"],
+        "frontend.txt": ["frontend", "frontend"],
+        "work.txt": ["ship"],
+      });
+    });
+  }
+
+  hostTest("count towards the stage limit, but their merge doesn't", THREE, async (host) => {
+    useOwnFiles(host, "backend", "frontend", "guide");
+    const first = await host.serve({ maxSteps: 4 });
+    const taskId = await first.start();
+    const task = await first.waitForEnd(taskId);
+    expect(task.status).toBe("failed");
+    expect(task.errorMessage).toContain("Stopped before 'ship' after 4 stages");
+    await first.stop();
+
+    const second = await host.serve({ maxSteps: 5 });
+    expect((await second.waitForEnd(await second.start())).status).toBe("completed");
   });
 
   hostTest("can be inside a group, whose approval comes after the merge", INSIDE_GROUP, async (host) => {

@@ -269,6 +269,8 @@ export async function createHost(options: HostOptions) {
 
   const host = {
     forge,
+    /** The factory's folder. */
+    factory,
     started: () => readFileSync(join(control, "started"), "utf8").split("\n").filter(Boolean),
     promptFor: (stage: string) => readFileSync(join(control, `prompt-${stage}`), "utf8"),
     /** What the worker's file told the agent. */
@@ -510,6 +512,13 @@ export async function createHost(options: HostOptions) {
     sandboxes: () =>
       readdirSync(env.TMPDIR).flatMap((name) => /^specfoundry-local-(.+)-\w+$/.exec(name)?.[1] ?? []),
     hasBranch: (taskId: string) => git(remote, "branch", "--list", `specfoundry/${taskId}`) !== "",
+    /** Someone else's commit on the base branch. */
+    commitToMain(file: string, content: string): void {
+      writeFileSync(join(checkout, file), content);
+      git(checkout, "add", ".");
+      git(checkout, "commit", "--quiet", "-m", `Change ${file}`);
+      git(checkout, "push", "--quiet", remote, "HEAD:main");
+    },
     /** Pushes the work of these stages, as an earlier version did when a group's last stage finished. */
     pushEarly(taskId: string, stages: string[]): void {
       git(checkout, "checkout", "--quiet", "-b", `specfoundry/${taskId}`);

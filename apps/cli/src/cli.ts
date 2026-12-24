@@ -39,7 +39,7 @@ import {
   type CompiledFactory,
   type Diagnostic,
   type ExecutionModel,
-  type ResolvedBlueprintStage,
+  type ResolvedBlueprint,
   type ResolvedRunner,
 } from "@specfoundry/spec";
 import { bootstrapRuntime } from "./runtime.ts";
@@ -141,17 +141,17 @@ function formatNormalizedEvent(event: NormalizedEvent): string {
 }
 
 function formatBlueprintStages(
-  stages: Record<string, ResolvedBlueprintStage>,
+  { stages, parallel = [] }: Pick<ResolvedBlueprint, "stages" | "parallel">,
   indent = "  ",
 ): string[] {
-  const lines: string[] = [];
+  const lines = parallel.map((names) => `${indent}At the same time: ${names.join(", ")}`);
   for (const stage of Object.values(stages)) {
     const gates =
       stage.gates.length > 0 ? ` [gates: ${stage.gates.map((g) => g.name).join(", ")}]` : "";
     const edges = stage.to.map((e) => (e.when ? `${e.stage} (conditional)` : e.stage)).join(", ");
     lines.push(`${indent}- ${stage.name} (${stage.kind}, worker=${stage.worker})${gates} -> ${edges}`);
     if (stage.kind === "scope") {
-      lines.push(...formatBlueprintStages(stage.stages, `${indent}  `));
+      lines.push(...formatBlueprintStages(stage, `${indent}  `));
     }
   }
   return lines;
@@ -389,7 +389,7 @@ function formatFactorySummary(factory: CompiledFactory): string {
         .map((e) => e.stage)
         .join(", ")}):`,
     );
-    lines.push(...formatBlueprintStages(factory.blueprint.stages));
+    lines.push(...formatBlueprintStages(factory.blueprint));
   }
 
   if (Object.keys(factory.automations).length > 0) {
@@ -1962,6 +1962,12 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       leaseTtlMs: rt.workerConfig.leaseTtlMs,
       onEvent: (taskId, event, meta) => {
         eventBus.publish({ type: "event", taskId, runId: meta.runId, payload: { event, ...meta } });
+        if (event.kind !== "gate_opened") return;
+        // Other parallel stages may keep the task busy for a long time before it waits.
+        void rt.stateStore
+          .getGate(event.gateId)
+          .then((gate) => gate && eventBus.publish({ type: "gate_opened", taskId, payload: gate }))
+          .catch(() => {});
       },
     });
 
