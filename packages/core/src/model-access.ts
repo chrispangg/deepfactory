@@ -122,7 +122,7 @@ export class ModelConnector {
     const rootDir = handle.rootDir ? { rootDir: handle.rootDir } : {};
     await sandbox.putFiles(
       handle,
-      harness.buildStagedFiles({ systemPrompt: "", skills: [], mcpServers: {}, modelEndpoints: endpoints, ...rootDir }),
+      harness.buildStagedFiles({ systemPrompt: "Say hello.", skills: [], mcpServers: {}, modelEndpoints: endpoints, ...rootDir }),
     );
     const { cmd, env } = harness.buildCommand({
       prompt: "Say hello.",
@@ -133,23 +133,25 @@ export class ModelConnector {
       ...rootDir,
     });
 
+    let output = "";
     const reached = new AbortController();
     const endTest = session.startTest(() => reached.abort());
     try {
-      for await (const _ of sandbox.execStream(handle, {
+      for await (const chunk of sandbox.execStream(handle, {
         cmd,
         cwd: handle.rootDir ?? "/tmp",
         env,
         signal: anySignal(signal, reached.signal),
       })) {
-        // Only whether it calls the server matters.
+        if (chunk.stream !== "exit") output = (output + chunk.data).slice(-2000);
       }
     } finally {
       endTest();
     }
     signal?.throwIfAborted();
     if (!reached.signal.aborted) {
-      throw new ModelRouteError("it didn't call the server when tested, so something in its image sends it elsewhere");
+      const said = output.trim().split("\n").at(-1)!.slice(0, 200);
+      throw new ModelRouteError(`it didn't call the server when tested${said ? ` ("${said}")` : ""}`);
     }
 
     const leftovers = harness.sessionStatePaths.map((path) => resolveInSandbox(handle.rootDir, path));

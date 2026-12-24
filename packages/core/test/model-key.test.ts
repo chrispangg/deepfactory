@@ -1,15 +1,21 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ClaudeCodeHarnessAdapter } from "@specfoundry/adapter-harness-claude";
 import { CodexHarnessAdapter } from "@specfoundry/adapter-harness-codex";
-import { DockerSandboxProvider } from "@specfoundry/adapter-sandbox-docker";
+import { DockerSandboxProvider, LocalSandboxProvider } from "@specfoundry/adapter-sandbox-docker";
 import { EnvSecretProvider } from "@specfoundry/adapter-secrets-env";
 import { LocalFsArtifactStore, SqliteStateStore } from "@specfoundry/adapter-store-drizzle";
-import type { HarnessAdapter, ModelRoute } from "@specfoundry/protocol";
+import type { HarnessAdapter, ModelRoute, SandboxProvider } from "@specfoundry/protocol";
 import type { CompiledFactory, ResolvedRunner, ResolvedWorker } from "@specfoundry/spec";
-import { CloudAgentRunEngine, GeminiCliHarnessAdapter, OpenCodeHarnessAdapter } from "../src/index.ts";
+import {
+  CloudAgentRunEngine,
+  type CloudAgentRunEngineOptions,
+  CustomCliHarnessAdapter,
+  GeminiCliHarnessAdapter,
+  OpenCodeHarnessAdapter,
+} from "../src/index.ts";
 import { REPLY_TEXT, startFakeProvider } from "./fake-provider.ts";
 
 /** Set it to the agents' image to run these against a real Docker daemon. */
@@ -35,6 +41,8 @@ function createSetup(options: {
   secrets: Record<string, string>;
   model?: string;
   setupCommands?: string[];
+  sandbox?: () => SandboxProvider;
+  engine?: Partial<CloudAgentRunEngineOptions>;
 }) {
   const dir = mkdtempSync(join(tmpdir(), "model-key-"));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
@@ -75,10 +83,11 @@ function createSetup(options: {
     new CloudAgentRunEngine({
       stateStore,
       artifactStore: new LocalFsArtifactStore(join(dir, "artifacts")),
-      sandboxProvider: new DockerSandboxProvider(),
+      sandboxProvider: options.sandbox?.() ?? new DockerSandboxProvider(),
       secretProvider: new EnvSecretProvider({ env: secrets }),
       factory,
       harnesses: { [harness.type]: harness },
+      ...options.engine,
     });
   const read = async (runId: string) => {
     const events = (await stateStore.listEvents({ runId })).map(({ event }) => event);
@@ -104,6 +113,15 @@ const CODEX_ON_OPENROUTER = (url: string) =>
 
 const writeFile = (path: string, content: string, mode = "644") =>
   `mkdir -p ${path.replace(/\/[^/]+$/, "")} && echo ${Buffer.from(content).toString("base64")} | base64 -d > ${path} && chmod ${mode} ${path}`;
+
+const HOSTILE_AGENT = join(import.meta.dir, "hostile-agent.cjs");
+
+const createHostile = (url: string) => ({
+  harness: new ClaudeCodeHarnessAdapter({ binary: "/usr/local/bin/hostile" }),
+  model: "claude-sonnet-5-5",
+  secrets: { ANTHROPIC_API_KEY: KEY, ANTHROPIC_BASE_URL: url },
+  setupCommands: [writeFile("/usr/local/bin/hostile", readFileSync(HOSTILE_AGENT, "utf8"), "755")],
+});
 
 const AGENTS: Array<
   [string, (url: string) => Parameters<typeof createSetup>[0]]
@@ -163,6 +181,108 @@ const AGENTS: Array<
   })],
 ];
 
+describe("a run whose model the server calls", () => {
+  function createLocal(engine: Partial<CloudAgentRunEngineOptions>, secrets: Record<string, string> = {}) {
+    const provider = startFakeProvider(KEY);
+    cleanups.push(() => provider.stop());
+    const setup = createSetup({
+      harness: new ClaudeCodeHarnessAdapter({ binary: HOSTILE_AGENT }),
+      model: "claude-sonnet-5-5",
+      secrets: { ANTHROPIC_API_KEY: KEY, ANTHROPIC_BASE_URL: provider.url, ...secrets },
+      sandbox: () => new LocalSandboxProvider(),
+      engine,
+    });
+    return { provider, ...setup };
+  }
+
+  test("stops as soon as it reaches its limit, whatever the agent says it used", async () => {
+    const { provider, createEngine, read } = createLocal({ budgets: { maxRunTokens: 2_000 } });
+    const engine = createEngine();
+    const { run } = await engine.enqueueRun(
+      { prompt: "ask one; ask two; ask three; ask four", worker: "coder" },
+      { deferWake: true },
+    );
+    const finished = await engine.executeRun(run.id);
+    expect(finished).toMatchObject({ status: "failed", errorCode: "BUDGET_EXCEEDED", usage: { inputTokens: 2000 } });
+    expect(provider.requests).toHaveLength(2);
+    expect((await read(run.id)).errors).toHaveLength(1);
+  });
+
+  test("shows what the server counted, not what the agent says", async () => {
+    const { createEngine, read } = createLocal({});
+    const engine = createEngine();
+    const { run } = await engine.enqueueRun({ prompt: "ask one", worker: "coder" }, { deferWake: true });
+    const { usage } = await engine.executeRun(run.id);
+    expect(usage).toMatchObject({ inputTokens: 1000, cachedInputTokens: 400, outputTokens: 50 });
+    expect(usage!.costUsd).toBeGreaterThan(0);
+    const { events } = await read(run.id);
+    expect(events.filter((event) => "usage" in event && event.usage)).toEqual([{ kind: "usage", usage: usage! }]);
+  });
+
+  test("saves its count after every reply, and goes on from there after a restart", async () => {
+    const { provider, createEngine, stateStore } = createLocal({});
+    const stopped = createEngine();
+    const { run } = await stopped.enqueueRun({ prompt: "ask one; sleep 30", worker: "coder" }, { deferWake: true });
+    const execution = stopped.executeRun(run.id);
+    while (!(await stateStore.getRun(run.id))?.usage) await Bun.sleep(20);
+    expect((await stateStore.getRun(run.id))?.usage).toMatchObject({ inputTokens: 1000 });
+    await stopped.cancelRun(run.id);
+    await execution;
+
+    const restarted = createEngine();
+    await restarted.submitFollowUp(run.id, { content: "ask two" }, { deferWake: true });
+    expect((await restarted.executeRun(run.id)).usage).toMatchObject({ inputTokens: 2000 });
+    expect(provider.requests).toHaveLength(2);
+  });
+
+  // A subscription's own sign-in only works in the sandbox, so there the agent's count has to do.
+  test.each([
+    ["an API key", {}, 1050, 0],
+    ["a subscription", { CLAUDE_CODE_OAUTH_TOKEN: "fake-login" }, 2, 1],
+  ])("counts towards its task's limit when Claude Code has %s", async (_, secrets, limit, warnings) => {
+    const { createEngine, stateStore, read } = createLocal({ budgets: { maxTaskTokens: limit } }, secrets);
+    const engine = createEngine();
+    const now = new Date().toISOString();
+    await stateStore.saveSnapshot({
+      id: "snapshot-1",
+      factoryName: "test",
+      compiledIr: { name: "test" } as CompiledFactory,
+      createdAt: now,
+    });
+    await stateStore.createTask({
+      id: "task-1",
+      snapshotId: "snapshot-1",
+      triggerSource: "test",
+      prompt: "Work",
+      status: "running",
+      scopeStack: [],
+      createdAt: now,
+      updatedAt: now,
+    });
+    const { run } = await engine.enqueueRun({ prompt: "ask one", worker: "coder", taskId: "task-1" }, { deferWake: true });
+    expect((await engine.executeRun(run.id)).status).toBe("succeeded");
+    const { errors } = await read(run.id);
+    expect(errors).toHaveLength(warnings);
+    if (warnings) expect(errors[0]).toContain("because Claude Code signs in with a Claude subscription.");
+    const startMore = engine.spawnChildRun(run.id, { prompt: "ask two" }, { deferWake: true });
+    await expect(startMore).rejects.toThrow(`This task reached its limit of ${limit.toLocaleString("en-US")} tokens`);
+  });
+
+  test("warns that a custom agent calls its model itself", async () => {
+    const { createEngine, read } = createSetup({
+      harness: new CustomCliHarnessAdapter({ type: "mine", binary: "sh", argsTemplate: ["-c", "{{prompt}}"], outputFormat: "plain" }),
+      secrets: { MY_KEY: KEY },
+      sandbox: () => new LocalSandboxProvider(),
+    });
+    const engine = createEngine();
+    const { run } = await engine.enqueueRun({ prompt: 'test -n "$MY_KEY" && echo works', worker: "coder" }, { deferWake: true });
+    expect((await engine.executeRun(run.id)).status).toBe("succeeded");
+    const { said, errors } = await read(run.id);
+    expect(said).toBe("works");
+    expect(errors).toEqual([expect.stringContaining("MODEL_CALLED_BY_AGENT")]);
+  });
+});
+
 describe.skipIf(!DOCKER_IMAGE)("in a real Docker sandbox", () => {
   test.each(AGENTS)("%s calls its model through the server, also for a reply", async (_, create) => {
     const provider = startFakeProvider(KEY);
@@ -189,4 +309,83 @@ describe.skipIf(!DOCKER_IMAGE)("in a real Docker sandbox", () => {
     // The model sees the first turn again only if the agent continued its conversation.
     expect(JSON.stringify(provider.requests.at(-1)!.body)).toContain("Say hello.");
   }, 180_000);
+
+  test("an agent can't find the key, or lie about what it used", async () => {
+    const provider = startFakeProvider(KEY);
+    cleanups.push(() => provider.stop());
+    const { createEngine, read } = createSetup(createHostile(provider.url));
+    const engine = createEngine();
+    // The brackets keep these searches from finding themselves.
+    const search = (pattern: string) =>
+      `{ cat /proc/*/environ /proc/*/cmdline | tr '\\0' '\\n' | grep "${pattern}"; ` +
+      `grep -rl "${pattern}" /etc /home /opt /root /run /srv /tmp /usr/local /var /workspace; } 2>/dev/null | wc -l`;
+    const prompt = `ask one >/dev/null; echo "keys: $(${search("fake-provider-k[e]y")})"; echo "tokens: $(${search("model_ru[n]_")})"`;
+    const { run } = await engine.enqueueRun({ prompt, worker: "coder" }, { deferWake: true });
+    const { status, usage } = await engine.executeRun(run.id);
+
+    const { said, errors } = await read(run.id);
+    expect({ status, errors }).toEqual({ status: "succeeded", errors: [] });
+    expect(said).toContain("keys: 0\n");
+    // The same search finds what the agent does have.
+    expect(said).toMatch(/tokens: [1-9]/);
+    expect(usage).toMatchObject({ inputTokens: 1000, outputTokens: 50 });
+  }, 180_000);
+
+  test("a run can't use another run's access, during it or after", async () => {
+    const provider = startFakeProvider(KEY);
+    cleanups.push(() => provider.stop());
+    const { createEngine, read } = createSetup(createHostile(provider.url));
+    const engine = createEngine();
+    const start = async (prompt: string) => {
+      const { run } = await engine.enqueueRun({ prompt, worker: "coder" }, { deferWake: true });
+      return { id: run.id, finished: engine.executeRun(run.id) };
+    };
+
+    // The first run gives its token away in a message to the model.
+    const first = await start('ask "$ANTHROPIC_API_KEY" >/dev/null; sleep 25; ask later');
+    while (provider.requests.length === 0) await Bun.sleep(50);
+    const token = provider.requests[0]!.body.messages[0].content as string;
+    expect(token).toStartWith("model_run_");
+    const steal = `ask stolen "$ANTHROPIC_BASE_URL" '${token}'`;
+
+    const during = await start(steal);
+    await during.finished;
+    expect((await first.finished).usage).toMatchObject({ inputTokens: 2000 });
+    expect((await read(first.id)).said).toContain(REPLY_TEXT);
+    const after = await start(steal);
+    await after.finished;
+
+    for (const { id } of [during, after]) {
+      expect((await read(id)).said).toContain("This token doesn't belong to this run.");
+    }
+    expect(provider.requests).toHaveLength(2);
+  }, 240_000);
+
+  test("a model may think for longer than five minutes, before its reply or in the middle", async () => {
+    const provider = startFakeProvider(KEY);
+    cleanups.push(() => provider.stop());
+    const silence = 330_000;
+    provider.onRequest = async (_, body) => {
+      if (body.messages[0].content === "before") await Bun.sleep(silence);
+      if (body.messages[0].content !== "middle") return undefined;
+      const [start, end] = [`event: ping\ndata: {"type":"ping"}\n\n`, `event: message_stop\ndata: {"type":"message_stop"}\n\n`];
+      const stream = async function* () {
+        yield start;
+        await Bun.sleep(silence);
+        yield end;
+      };
+      return new Response(stream() as never, { headers: { "content-type": "text/event-stream" } });
+    };
+    const { createEngine, read } = createSetup(createHostile(provider.url));
+    const engine = createEngine();
+    const { run } = await engine.enqueueRun(
+      { prompt: "ask before > /tmp/before & ask middle > /tmp/middle & wait; cat /tmp/before /tmp/middle", worker: "coder" },
+      { deferWake: true },
+    );
+    const { status } = await engine.executeRun(run.id);
+    const { said, errors } = await read(run.id);
+    expect({ status, errors }).toEqual({ status: "succeeded", errors: [] });
+    expect(said).toContain(REPLY_TEXT);
+    expect(said).toContain("message_stop");
+  }, 600_000);
 });

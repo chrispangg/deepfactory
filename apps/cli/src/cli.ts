@@ -561,6 +561,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
           secretProvider: rt.secretProvider,
           harnesses: rt.harnesses,
           codeForges: rt.codeForges,
+          modelPrices: rt.profile.modelPrices,
           forceHarnessType: rt.forceHarnessType,
           onRunEvent: (_runId, event) => {
             if (!flags.json) io.stdout(`${formatNormalizedEvent(event)}\n`);
@@ -840,6 +841,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
           secretProvider: rt.secretProvider,
           harnesses: rt.harnesses,
           codeForges: rt.codeForges,
+          modelPrices: rt.profile.modelPrices,
           forceHarnessType: rt.forceHarnessType,
           onRunEvent: (_runId, event) => {
             if (!flags.json) io.stdout(`${formatNormalizedEvent(event)}\n`);
@@ -1055,6 +1057,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
           secretProvider: rt.secretProvider,
           harnesses: rt.harnesses,
           codeForges: rt.codeForges,
+          modelPrices: rt.profile.modelPrices,
           forceHarnessType: rt.forceHarnessType,
         });
         const spawned = await engine.spawnChildRun(parentRunId, payload, { deferWake: !flags.detach });
@@ -1236,6 +1239,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
           secretProvider: rt.secretProvider,
           harnesses: rt.harnesses,
           codeForges: rt.codeForges,
+          modelPrices: rt.profile.modelPrices,
           forceHarnessType: rt.forceHarnessType,
         });
         const benchEngine = new BenchmarkEngine({

@@ -79,6 +79,8 @@ export class ModelSession {
   private onTestCall?: () => void;
 
   constructor(
+    /** The first part of the path of its URL. A sandbox can call only its own run's. */
+    readonly id: string,
     /** Ends in "/". Each route's address is this plus its `id`. */
     readonly url: string,
     private readonly onCall: (call: ModelCall) => Promise<void>,
@@ -148,14 +150,15 @@ export class ModelGateway {
       fetch: (req) => this.handle(req),
       error: () => refuse(500, "The server couldn't handle this model request."),
     });
-    const session = new ModelSession(`http://127.0.0.1:${this.server.port}/`, onCall, async ({ token }) => {
-      this.sessions.delete(token);
+    const id = randomBytes(8).toString("hex");
+    const session = new ModelSession(id, `http://127.0.0.1:${this.server.port}/${id}/`, onCall, async () => {
+      this.sessions.delete(id);
       if (this.sessions.size > 0) return;
       const server = this.server;
       this.server = undefined;
       await server?.stop(true);
     });
-    this.sessions.set(session.token, session);
+    this.sessions.set(id, session);
     return session;
   }
 
@@ -163,12 +166,14 @@ export class ModelGateway {
     // Claude Code checks this way that the address works.
     if (req.method === "HEAD") return new Response(null);
 
-    const access = readToken(req.headers);
-    const session = access && this.sessions.get(access.token);
-    if (!session) return refuse(401, "This token doesn't belong to a run in progress.");
-
     const { pathname, search } = new URL(req.url);
-    const [, routeId = "", path = ""] = pathname.match(/^\/([\w-]+)(\/.*)$/) ?? [];
+    const [, sessionId = "", routeId = "", path = ""] = pathname.match(/^\/(\w+)\/([\w-]+)(\/.*)$/) ?? [];
+    const session = this.sessions.get(sessionId);
+    const access = readToken(req.headers);
+    if (!session || access?.token !== session.token) {
+      return refuse(401, "This token doesn't belong to this run.");
+    }
+
     const target = session.findRoute(routeId);
     if (!target) return refuse(404, `This run has no model provider '${routeId}'.`);
     const { api } = target.route;

@@ -527,11 +527,7 @@ export class GeminiCliHarnessAdapter implements HarnessAdapter {
 
     const env: Record<string, string> = {
       ...req.authEnv,
-      // Gemini CLI ignores system settings that root doesn't own, and on the host they belong to
-      // whoever runs SpecFoundry. It reads the same file from its home directory without that rule.
-      ...(req.rootDir
-        ? { GEMINI_CLI_HOME: runtimeDir }
-        : { GEMINI_CLI_SYSTEM_SETTINGS_PATH: `${runtimeDir}/.gemini/settings.json` }),
+      ...(req.rootDir ? { GEMINI_CLI_HOME: runtimeDir } : {}),
       GEMINI_SYSTEM_MD: `${runtimeDir}/GEMINI.md`,
     };
     const [endpoint] = req.modelEndpoints ?? [];
@@ -542,6 +538,13 @@ export class GeminiCliHarnessAdapter implements HarnessAdapter {
     }
     if (req.reasoningLevel) {
       env.GEMINI_REASONING_EFFORT = req.reasoningLevel;
+    }
+
+    if (!req.rootDir) {
+      // Gemini CLI only takes system settings that root owns, and these belong to the agent. So make
+      // them its user settings, unless the image has some. A link, because each turn stages them anew.
+      const script = 'mkdir -p ~/.gemini; ln -s "$0" ~/.gemini/settings.json 2>/dev/null; exec "$@"';
+      cmd.unshift("sh", "-c", script, `${runtimeDir}/.gemini/settings.json`);
     }
 
     return { cmd, env };

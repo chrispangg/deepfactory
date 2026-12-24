@@ -205,7 +205,7 @@ describe("Pluggable Harness Adapters (OpenCode, Gemini CLI, Custom Declarative C
       resumeSessionId: "gem-sess-9",
       authEnv: { GEMINI_API_KEY: "gem-key" },
     });
-    expect(cmd.cmd).toEqual([
+    expect(cmd.cmd.slice(cmd.cmd.indexOf("gemini"))).toEqual([
       "gemini",
       "-p",
       "Audit security",
@@ -217,7 +217,7 @@ describe("Pluggable Harness Adapters (OpenCode, Gemini CLI, Custom Declarative C
       "--resume",
       "gem-sess-9",
     ]);
-    expect(cmd.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH).toBe("/run/factory/gemini/.gemini/settings.json");
+    expect(cmd.cmd).toContain("/run/factory/gemini/.gemini/settings.json");
 
     expect(adapter.parseOutputLine(lines[0]!)).toEqual({
       kind: "session_init",
