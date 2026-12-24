@@ -7,7 +7,7 @@ import { useLiveClock } from "@/lib/use-live-clock";
 import type { RunDetailResponse, RunRecord, RunStatus } from "@/types/api";
 import type { ChatActions } from "../hooks/use-chat-actions";
 import type { ChatSource } from "../utils/chat-source";
-import { formatDuration } from "../utils/describe-steps";
+import { formatDuration } from "@/lib/format-duration";
 
 const STATUS_LABELS: Record<RunStatus, string> = {
   queued: "Waiting to start",

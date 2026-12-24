@@ -9,17 +9,20 @@ import {
   Info,
   Maximize2,
   Minimize2,
+  Workflow,
   X,
 } from "lucide-react";
 import Link from "next/link";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { StageOutline } from "@/components/stage-outline";
 import { Button } from "@/components/ui/button";
 import { chatRoute, HOME_ROUTE } from "@/lib/control-plane-routes";
 import { formatAge, type RequestState } from "@/lib/requests";
-import { withAnswerSent } from "@/lib/stages";
+import { getLeafSteps, type StageStep, withAnswerSent } from "@/lib/stages";
 import { useLiveClock } from "@/lib/use-live-clock";
+import { useMediaQuery, WIDE_SCREEN } from "@/lib/use-media-query";
 import { cn } from "@/lib/utils";
-import type { GateRecord } from "@/types/api";
+import type { GateRecord, RunRecord } from "@/types/api";
 import type { ChatActions } from "../hooks/use-chat-actions";
 import { useFollowOutput } from "../hooks/use-follow-output";
 import { type Chat, repoName } from "../utils/build-chat";
@@ -28,7 +31,6 @@ import { describeContinue } from "../utils/continue-run";
 import { Composer } from "./composer";
 import { DetailsPanel } from "./details-panel";
 import { Markdown } from "./markdown";
-import { StageOutline } from "./stage-outline";
 import { StageStrip } from "./stage-strip";
 import { LiveLine, stageHeadingId, TurnList, UserBubble } from "./turn-list";
 
@@ -46,13 +48,22 @@ const STATE_LABELS: Record<RequestState, string> = {
 
 const APPROVE_CLASS = "bg-emerald-500 px-3 text-[13px] text-zinc-950 hover:bg-emerald-400";
 
-type Panel = "changes" | "details" | "stages";
+type Panel = "changes" | "details" | "stages" | "graph";
 
 const PANEL_LABELS: Record<Panel, string> = {
   changes: "Changes panel",
   details: "Details panel",
   stages: "Stages panel",
+  graph: "Graph panel",
 };
+
+export interface ChatGraphProps {
+  steps: StageStep[];
+  visits: RunRecord[];
+  /** False for a stage with nothing in the chat to show. */
+  canSelect: (stage: { id: string }) => boolean;
+  onSelect: (stageName: string) => void;
+}
 
 export interface ChatAnswer {
   answer: "approved" | "revise";
@@ -71,6 +82,8 @@ interface ChatViewProps {
   pendingAnswer?: ChatAnswer;
   changes: { files: number; additions: number; deletions: number };
   renderChanges: (actions: ReactNode) => ReactNode;
+  /** Missing when the Blueprint no longer has the stages this task ran. */
+  renderGraph?: (props: ChatGraphProps) => ReactNode;
   /** Shown first in the header, such as a button that brings the sidebar back. */
   headerStart?: ReactNode;
   error: string | null;
@@ -103,6 +116,7 @@ export function ChatView({
   pendingAnswer,
   changes,
   renderChanges,
+  renderGraph,
   headerStart,
   error,
   isStale,
@@ -126,7 +140,11 @@ export function ChatView({
   const isActive =
     state === "working" || state === "stopping" || state === "queued" || isStalled;
   const isWaiting = state === "approval" && !pendingAnswer;
-  const { isBehind, jumpToLatest, onScroll } = useFollowOutput(scrollRef, chat, pendingAnswer);
+  const { isBehind, jumpToLatest, scrollToElement, onScroll } = useFollowOutput(
+    scrollRef,
+    chat,
+    pendingAnswer,
+  );
 
   const togglePanel = (next: Panel) => {
     if (panel === null) openerRef.current = document.activeElement as HTMLElement | null;
@@ -148,13 +166,17 @@ export function ChatView({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [panel, closePanel]);
 
-  const showStage = (runId: string) => {
-    // On a phone the panel covers the chat.
-    if (!window.matchMedia("(min-width: 64rem)").matches) setPanel(null);
+  const isWideScreen = useMediaQuery(WIDE_SCREEN);
+  const showStage = (runId: string | undefined) => {
+    if (!runId) return;
+    // On a phone every panel covers the chat, and on a wide screen only the graph does.
+    if (!isWideScreen) setPanel(null);
+    else if (panel === "graph") setPanel("stages");
     window.requestAnimationFrame(() => {
       const heading = document.getElementById(stageHeadingId(runId));
-      heading?.scrollIntoView();
-      heading?.focus({ preventScroll: true });
+      if (!heading) return;
+      scrollToElement(heading);
+      heading.focus({ preventScroll: true });
     });
   };
   const runIdsInChat = useMemo(
@@ -309,7 +331,13 @@ export function ChatView({
   const stages =
     pendingAnswer && request.stages ? withAnswerSent(request.stages) : request.stages;
   // The outline is short enough for a narrow panel, and is for moving around the chat beside it.
-  const isWide = isExpanded && panel !== "stages";
+  const isWide = panel === "graph" || (isExpanded && panel !== "stages");
+  const hasMessages = ({ runId }: StageStep) => runId !== undefined && runIdsInChat.has(runId);
+  const stepsInChat = new Map(
+    getLeafSteps(stages ?? [])
+      .filter(hasMessages)
+      .map((step) => [step.name, step]),
+  );
   const nowMs = useLiveClock(isStalled, 30_000);
   const repo = repoName(chat.repoSpec);
   const fileCount = `${changes.files} ${changes.files === 1 ? "file" : "files"}`;
@@ -557,7 +585,17 @@ export function ChatView({
             ) : panel === "stages" ? (
               <section aria-label="Stages" className="flex h-full flex-col">
                 <div className="flex h-12 shrink-0 items-center justify-between border-b border-zinc-800 pr-2 pl-4">
-                  <h2 className="text-sm font-medium text-zinc-100">Stages</h2>
+                  <h2 className="mr-auto text-sm font-medium text-zinc-100">Stages</h2>
+                  {renderGraph && isWideScreen && (
+                    <Button
+                      variant="ghost"
+                      className="h-8 px-2 text-[13px] text-zinc-300"
+                      onClick={() => setPanel("graph")}
+                    >
+                      <Workflow aria-hidden />
+                      Open graph
+                    </Button>
+                  )}
                   {closeButton}
                 </div>
                 <div className="min-h-0 flex-1 overflow-y-auto">
@@ -565,11 +603,43 @@ export function ChatView({
                     <StageOutline
                       steps={stages}
                       runs={chat.runs}
-                      runIdsInChat={runIdsInChat}
                       isTimed={!isSampleMode}
-                      onSelect={showStage}
+                      canSelect={hasMessages}
+                      onSelect={(step) => showStage(step.runId)}
                     />
                   )}
+                </div>
+              </section>
+            ) : panel === "graph" ? (
+              <section aria-label="Graph" className="flex h-full flex-col">
+                <div className="flex h-12 shrink-0 items-center gap-2 border-b border-zinc-800 px-2 sm:px-3">
+                  <Button
+                    size="icon"
+                    variant="ghost"
+                    className="text-zinc-300"
+                    aria-label="Back to chat"
+                    title="Back to chat (Esc)"
+                    onClick={closePanel}
+                  >
+                    <ArrowLeft />
+                  </Button>
+                  <h2 className="min-w-0 truncate text-sm font-medium text-zinc-100">
+                    {request.title}
+                  </h2>
+                  {stages && (
+                    <span className="shrink-0 text-[13px] text-zinc-400">
+                      {getLeafSteps(stages).length} stages in this Blueprint
+                    </span>
+                  )}
+                </div>
+                <div className="min-h-0 flex-1">
+                  {stages &&
+                    renderGraph?.({
+                      steps: stages,
+                      visits: chat.runs,
+                      canSelect: ({ id }) => stepsInChat.has(id),
+                      onSelect: (name) => showStage(stepsInChat.get(name)?.runId),
+                    })}
                 </div>
               </section>
             ) : (

@@ -11,6 +11,7 @@ import type {
   EnrichedGate,
   GateRecord,
   RunRecord,
+  TaskDetailResponse,
   TaskListItem,
 } from "@/types/api";
 
@@ -293,6 +294,22 @@ export function buildTaskRequest(
         ? endOf(newest)
         : task.updatedAt,
   });
+}
+
+/** The same for a task loaded on its own, with all its runs. */
+export function buildTaskDetailRequest(
+  { task, runs, stages, gates }: TaskDetailResponse,
+  context?: RequestContext,
+): RequestItem {
+  const item = {
+    task,
+    runsCount: runs.length,
+    activeStage: task.scopeStack.at(-1)?.currentStage,
+    stages,
+    openGate: gates.find((gate) => gate.status === "open"),
+    scores: [],
+  };
+  return buildTaskRequest(task.id, [...runs].reverse(), item, undefined, context);
 }
 
 export function buildRunRequest(

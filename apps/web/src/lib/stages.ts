@@ -1,4 +1,4 @@
-import type { BlueprintGraphPayload, StageRun } from "@/types/api";
+import type { BlueprintGraphEdge, BlueprintGraphPayload, StageRun } from "@/types/api";
 
 export type StageState =
   | "done"
@@ -103,8 +103,37 @@ function isActive(state: StageState): boolean {
 }
 
 /**
- * Stages the work can still reach from `from` by going forward. A link to somewhere it had been
- * before `from`, or to a stage the factory lists earlier, is a send-back that may never happen.
+ * Links that return the work to a stage it must already have been through. Where two stages lead
+ * to each other, the one the factory lists first counts as the earlier one.
+ */
+export function getSendBacks(graph: BlueprintGraphPayload): Set<string> {
+  const order = new Map(graph.nodes.map((node, index) => [node.id, index]));
+  const links = new Map<string, BlueprintGraphEdge[]>();
+  for (const edge of graph.edges) {
+    if (order.has(edge.target)) links.set(edge.source, [...(links.get(edge.source) ?? []), edge]);
+  }
+  const sendBacks = new Set<string>();
+  const finished = new Set<string>();
+  const open = new Set<string>();
+  const visit = (id: string) => {
+    open.add(id);
+    const next = (links.get(id) ?? []).sort(
+      (a, b) => order.get(a.target)! - order.get(b.target)!,
+    );
+    for (const edge of next) {
+      if (open.has(edge.target)) sendBacks.add(edge.id);
+      else if (!finished.has(edge.target)) visit(edge.target);
+    }
+    open.delete(id);
+    finished.add(id);
+  };
+  for (const { id } of graph.nodes) if (!finished.has(id)) visit(id);
+  return sendBacks;
+}
+
+/**
+ * Stages the work can still reach from `from` by going forward. A send-back, or a link to
+ * somewhere it had been before `from`, may never be followed.
  */
 function getStagesAhead(
   graph: BlueprintGraphPayload,
@@ -117,12 +146,12 @@ function getStagesAhead(
       .slice(0, position === -1 ? history.length : position)
       .flatMap((run) => [run.name, ...run.scopePath]),
   );
-  const order = new Map(graph.nodes.map((node, index) => [node.id, index]));
+  const sendBacks = getSendBacks(graph);
   const ahead = new Set<string>();
   const queue = [from];
   for (let id = queue.pop(); id !== undefined; id = queue.pop()) {
     for (const edge of graph.edges) {
-      if (edge.source !== id || order.get(edge.target)! <= order.get(id)!) continue;
+      if (edge.source !== id || sendBacks.has(edge.id)) continue;
       if (ahead.has(edge.target) || before.has(edge.target)) continue;
       ahead.add(edge.target);
       queue.push(edge.target);
@@ -162,6 +191,28 @@ function getGroupState(children: StageStep[]): StageState {
   return states.has("done") ? "done" : "skipped";
 }
 
+/** Whether the Blueprint still has every stage a task has been to, in the same groups. */
+export function fitsBlueprint(graph: BlueprintGraphPayload, history: StageRun[]): boolean {
+  const scopes = new Map(graph.nodes.map((node) => [node.id, node.scopePath.join("/")]));
+  return history.every(({ name, scopePath }) => scopes.get(name) === scopePath.join("/"));
+}
+
+/** The Blueprint's stages before any work has started. */
+export function getBlueprintSteps(graph: BlueprintGraphPayload): StageStep[] {
+  const buildLevel = (parent: string | undefined): StageStep[] =>
+    graph.nodes
+      .filter(({ kind, scopePath }) => (kind === "leaf" || kind === "scope") && scopePath.at(-1) === parent)
+      .map(({ id, label, displayName, scopePath, kind }) => ({
+        name: id,
+        label: stageLabel(label, displayName),
+        path: scopePath.map((name) => getStageLabel(graph, name)),
+        state: "todo",
+        visits: 0,
+        children: kind === "scope" ? buildLevel(id) : undefined,
+      }));
+  return buildLevel(undefined);
+}
+
 /**
  * Works out every stage's state from the stages a task has run, as a tree that follows the
  * Blueprint's groups. A task keeps the Blueprint it started with, so if it ran a stage that has
@@ -178,13 +229,13 @@ export function buildStageSteps(input: {
   const { graph, history, current, isFinished } = input;
   if (history.length === 0 && current.length === 0) return undefined;
 
-  const known = new Map(graph?.nodes.map((node) => [node.id, node]));
+  const known = new Set(graph?.nodes.map((node) => node.id));
   const isKnown =
-    history.every(
-      ({ name, scopePath }) => known.get(name)?.scopePath.join("/") === scopePath.join("/"),
-    ) && current.every(({ name }) => known.has(name));
+    graph !== undefined &&
+    fitsBlueprint(graph, history) &&
+    current.every(({ name }) => known.has(name));
   const nodes: TreeNode[] =
-    graph && isKnown
+    isKnown
       ? graph.nodes
           .filter((node) => node.kind === "scope" || node.kind === "leaf")
           .map(({ id, scopePath, kind }) => ({ name: id, scopePath, isGroup: kind === "scope" }))
@@ -193,7 +244,7 @@ export function buildStageSteps(input: {
   const runByName = new Map(history.map((run) => [run.name, run]));
   const currentState = new Map(current.map(({ name, state }) => [name, state]));
   const ahead = new Set(
-    graph && isKnown && !isFinished
+    isKnown && !isFinished
       ? current.flatMap(({ name }) => [...getStagesAhead(graph, history, name)])
       : [],
   );
@@ -227,6 +278,11 @@ export function buildStageSteps(input: {
         };
       });
   return buildLevel(0, undefined);
+}
+
+/** Every stage and group in the tree. */
+export function getAllSteps(steps: StageStep[]): StageStep[] {
+  return steps.flatMap((step) => [step, ...getAllSteps(step.children ?? [])]);
 }
 
 /** Every stage in the tree, without the groups. */

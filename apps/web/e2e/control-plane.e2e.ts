@@ -129,3 +129,21 @@ test.describe("with sign-in on", () => {
     consoleErrors.length = 0;
   });
 });
+
+test("picking a stage in Admin shows what it does and what comes next", async ({
+  page,
+  isMobile,
+}) => {
+  await useSampleData(page);
+  await page.goto("/settings/admin/blueprint");
+  const stages = isMobile
+    ? page.getByRole("list", { name: "All stages" })
+    : page.getByRole("group", { name: "Blueprint graph" });
+  await stages.getByRole("button", { name: /^Triage/ }).click();
+  await expect(page).toHaveURL(/stage=triage/);
+  await expect(page.getByRole("heading", { name: "Next" })).toBeVisible();
+  if (!isMobile) {
+    await expect(page.getByRole("heading", { name: "Next" })).toBeInViewport({ ratio: 1 });
+  }
+  await expect(page.getByRole("term").filter({ hasText: "Implement" })).toBeVisible();
+});

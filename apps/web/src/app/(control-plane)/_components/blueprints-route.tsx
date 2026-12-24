@@ -1,15 +1,20 @@
 "use client";
 
 import { CheckCircle2, Cpu, Loader2, Play, ShieldAlert, XCircle } from "lucide-react";
+import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useControlPlane } from "@/app/provider";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { BlueprintCanvas } from "@/features/blueprints/components/blueprint-canvas";
+import { StageOutline } from "@/components/stage-outline";
+import { BlueprintGraph } from "@/features/blueprints/components/blueprint-graph";
 import { RunTaskDialog } from "@/features/blueprints/components/run-task-dialog";
 import { StageInspector } from "@/features/blueprints/components/stage-inspector";
-import { ADMIN_ROUTES } from "@/lib/control-plane-routes";
+import { ADMIN_ROUTES, chatRoute } from "@/lib/control-plane-routes";
+import { buildTaskDetailRequest } from "@/lib/requests";
+import { fitsBlueprint, getBlueprintSteps } from "@/lib/stages";
+import { useMediaQuery, WIDE_SCREEN } from "@/lib/use-media-query";
 import type { TaskListItem } from "@/types/api";
 
 function TaskStatusPill({ status }: { status: TaskListItem["task"]["status"] }) {
@@ -56,6 +61,8 @@ export function BlueprintsPageClient() {
   const searchParams = useSearchParams();
   const {
     factoryData,
+    isSampleMode,
+    runsLoadedAt,
     stateStoreBadge,
     stateStoreName,
     stageNames,
@@ -88,7 +95,21 @@ export function BlueprintsPageClient() {
     }
   }, [stageParam, selectedStageId, setSelectedStageId]);
 
-  if (!factoryData) return null;
+  const isWideScreen = useMediaQuery(WIDE_SCREEN);
+  const graph = factoryData?.blueprintGraph;
+  const blueprintSteps = useMemo(() => graph && getBlueprintSteps(graph), [graph]);
+  const hasChanged = Boolean(
+    graph && taskDetail?.stages && !fitsBlueprint(graph, taskDetail.stages),
+  );
+  const steps = useMemo(
+    () =>
+      taskDetail && !hasChanged
+        ? buildTaskDetailRequest(taskDetail, { graph, loadedAt: runsLoadedAt }).stages
+        : undefined,
+    [graph, taskDetail, hasChanged, runsLoadedAt],
+  );
+
+  if (!factoryData || !graph) return null;
   const factory = factoryData.factory;
 
   const handlePickTask = (taskId: string) => {
@@ -200,29 +221,53 @@ export function BlueprintsPageClient() {
         </div>
       </aside>
 
-      {/* Center: Interactive React Flow Blueprint Graph */}
-      <section className="relative h-[540px] shrink-0 border-b border-zinc-800/90 lg:h-full lg:min-h-0 lg:flex-1 lg:border-r lg:border-b-0">
+      <section
+        aria-label="Stages"
+        className="flex min-w-0 shrink-0 flex-col border-b border-zinc-800/90 lg:h-full lg:min-h-0 lg:border-r lg:border-b-0"
+      >
         {taskDetail && (
-          <div className="pointer-events-none absolute top-3 right-3 left-3 z-10 flex max-w-lg items-center gap-2 rounded-lg border border-zinc-800/90 bg-zinc-950/90 px-3 py-1.5 text-xs backdrop-blur">
-            <span className="shrink-0 font-mono font-semibold text-zinc-200">
-              {taskDetail.task.id}
-            </span>
+          <div className="flex shrink-0 items-center gap-2 border-b border-zinc-800/70 px-3 py-2 text-xs">
             <TaskStatusPill status={taskDetail.task.status} />
-            <span className="min-w-0 truncate text-zinc-400">{taskDetail.task.prompt}</span>
+            <Link
+              href={chatRoute(taskDetail.task.id)}
+              className="min-w-0 truncate text-zinc-200 hover:underline"
+            >
+              {taskDetail.task.prompt}
+            </Link>
           </div>
         )}
-        <BlueprintCanvas
-          graph={factoryData.blueprintGraph}
-          taskDetail={taskDetail}
-          selectedStageId={selectedStageId}
-          onSelectStage={handlePickStage}
-        />
+        {hasChanged && (
+          <p className="shrink-0 border-b border-zinc-800/70 px-3 py-2 text-xs text-zinc-400">
+            The Blueprint has changed since this task ran, so its progress isn&apos;t shown here.
+          </p>
+        )}
+        {isWideScreen ? (
+          <div className="min-h-0 flex-1">
+            <BlueprintGraph
+              // Shows the current stage again when another task is picked.
+              key={taskDetail?.task.id}
+              graph={graph}
+              steps={steps}
+              visits={hasChanged ? undefined : taskDetail?.runs}
+              selectedStage={selectedStageId}
+              onSelect={handlePickStage}
+            />
+          </div>
+        ) : (
+          <StageOutline
+            steps={steps ?? blueprintSteps ?? []}
+            runs={taskDetail?.runs ?? []}
+            isTimed={!isSampleMode}
+            onSelect={(step) => handlePickStage(step.name)}
+          />
+        )}
       </section>
 
       {/* Right: Stage Inspector & Transcript */}
       <aside className="min-h-0 bg-zinc-950 lg:h-full">
         <StageInspector
           stage={selectedStageNode}
+          graph={graph}
           factory={factory}
           taskDetail={taskDetail}
           onRespondGate={handleRespondGate}

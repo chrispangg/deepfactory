@@ -1,6 +1,6 @@
 import {
   buildRunRequest,
-  buildTaskRequest,
+  buildTaskDetailRequest,
   type RequestItem,
   summarizeSubAgents,
 } from "@/lib/requests";
@@ -276,22 +276,8 @@ export function buildChat(source: ChatSource, graph?: BlueprintGraphPayload): Ch
   const newestFirst = [...runs].reverse();
   const getSubAgents = (run: RunRecord) =>
     summarizeSubAgents((isTask ? source.steps.get(run.id) : source.detail)?.children ?? []);
-  const activeStage = isTask ? source.detail.task.scopeStack.at(-1)?.currentStage : undefined;
   const request = isTask
-    ? buildTaskRequest(
-        source.detail.task.id,
-        newestFirst,
-        {
-          task: source.detail.task,
-          runsCount: runs.length,
-          activeStage,
-          stages: source.detail.stages,
-          openGate: gate,
-          scores: [],
-        },
-        undefined,
-        { graph, getSubAgents, loadedAt: source.loadedAt },
-      )
+    ? buildTaskDetailRequest(source.detail, { graph, getSubAgents, loadedAt: source.loadedAt })
     : buildRunRequest(source.detail.run, { getSubAgents, loadedAt: source.loadedAt });
 
   // A task writes the first message of each step itself, so only later ones came from a person.

@@ -2,12 +2,12 @@ import { ChevronRight, Loader2 } from "lucide-react";
 import { memo, type ReactNode } from "react";
 import { describeVisit } from "@/lib/stages";
 import { useLiveClock } from "@/lib/use-live-clock";
+import { formatDuration } from "@/lib/format-duration";
 import { cn } from "@/lib/utils";
 import { type Activity, splitTurn, type Turn, type TurnLead } from "../utils/build-chat";
 import {
   describeRunningStep,
   describeSteps,
-  formatDuration,
   summarizeInput,
   type ToolStep,
 } from "../utils/describe-steps";

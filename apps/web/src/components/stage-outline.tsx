@@ -1,6 +1,7 @@
 import { ChevronRight } from "lucide-react";
 import { useId, useState } from "react";
 import { StageIcon } from "@/components/stage-track";
+import { formatDuration } from "@/lib/format-duration";
 import {
   describeStep,
   describeVisit,
@@ -11,7 +12,6 @@ import {
 import { useLiveClock } from "@/lib/use-live-clock";
 import { cn } from "@/lib/utils";
 import type { RunRecord } from "@/types/api";
-import { formatDuration } from "../utils/describe-steps";
 
 const ROW_CLASS = "flex min-h-8 w-full items-center gap-2 rounded-md px-2 py-1 text-left";
 const BUTTON_CLASS =
@@ -20,10 +20,9 @@ const BUTTON_CLASS =
 interface OutlineContext {
   /** How long each stage's runs took, by stage name. */
   durations: ReadonlyMap<string, number>;
-  /** Runs with a heading in the chat to jump to. */
-  runIdsInChat: ReadonlySet<string>;
   nowMs?: number;
-  onSelect: (runId: string) => void;
+  canSelect: (step: StageStep) => boolean;
+  onSelect: (step: StageStep) => void;
 }
 
 function Label({ step }: { step: StageStep }) {
@@ -55,7 +54,7 @@ function Note({ children }: { children: string }) {
 }
 
 function Stage({ step, context }: { step: StageStep; context: OutlineContext }) {
-  const { durations, runIdsInChat, nowMs, onSelect } = context;
+  const { durations, nowMs, canSelect, onSelect } = context;
   const isCurrent = getCurrentSteps([step]).length > 0;
   const worked =
     step.state === "working"
@@ -79,15 +78,13 @@ function Stage({ step, context }: { step: StageStep; context: OutlineContext }) 
       {note && <Note>{note}</Note>}
     </>
   );
-  const { runId } = step;
   const rowClass = cn(ROW_CLASS, isCurrent && "bg-zinc-900");
   return (
     <li aria-current={isCurrent ? "step" : undefined}>
-      {runId && runIdsInChat.has(runId) ? (
+      {canSelect(step) ? (
         <button
           type="button"
-          title="Show in the chat"
-          onClick={() => onSelect(runId)}
+          onClick={() => onSelect(step)}
           className={cn(rowClass, BUTTON_CLASS)}
         >
           {content}
@@ -157,16 +154,16 @@ function OutlineItems({ steps, context }: { steps: StageStep[]; context: Outline
 export function StageOutline({
   steps,
   runs,
-  runIdsInChat,
   isTimed,
+  canSelect = () => true,
   onSelect,
 }: {
   steps: StageStep[];
   runs: RunRecord[];
-  runIdsInChat: ReadonlySet<string>;
   /** False for sample data, whose clock stopped long ago. */
   isTimed: boolean;
-  onSelect: (runId: string) => void;
+  canSelect?: (step: StageStep) => boolean;
+  onSelect: (step: StageStep) => void;
 }) {
   const isWorking = getCurrentSteps(steps).some((step) => step.state === "working");
   const nowMs = useLiveClock(isTimed && isWorking);
@@ -176,7 +173,7 @@ export function StageOutline({
     const ms = Date.parse(finishedAt) - Date.parse(startedAt);
     durations.set(stageName, (durations.get(stageName) ?? 0) + ms);
   }
-  const context = { durations, runIdsInChat, nowMs: isTimed ? nowMs : undefined, onSelect };
+  const context = { durations, nowMs: isTimed ? nowMs : undefined, canSelect, onSelect };
   return (
     <ul aria-label="All stages" className="p-2 text-[13px]">
       <OutlineItems steps={steps} context={context} />

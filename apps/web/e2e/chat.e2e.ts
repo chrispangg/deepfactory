@@ -125,6 +125,43 @@ test.describe("sample data", () => {
     await expect(opener).toBeFocused();
   });
 
+  test("the graph fills the chat, and picking a stage goes back to it", async ({
+    page,
+    isMobile,
+  }) => {
+    await page.goto("/chat?id=task_01j9run_egress");
+    const opener = page.getByRole("button", { name: "All stages" });
+    await opener.click();
+    const openGraph = page.getByRole("button", { name: "Open graph" });
+    if (isMobile) {
+      // A phone has the list of stages instead.
+      await expect(page.getByRole("list", { name: "All stages" })).toBeVisible();
+      await expect(openGraph).toHaveCount(0);
+      return;
+    }
+    // Short enough that the chat has to scroll to reach the first stage.
+    await page.setViewportSize({ width: 1280, height: 420 });
+    await openGraph.click();
+    const graph = page.getByRole("group", { name: "Blueprint graph" });
+    for (const name of ["Triage", "Spec", "Implement", "Handoff"]) {
+      await expect(graph.getByText(name, { exact: true })).toBeInViewport();
+    }
+    await expect(messageBox(page)).toBeHidden();
+    await expect(graph.getByRole("button", { name: "Handoff" })).toHaveCount(0);
+
+    await graph.getByRole("button", { name: "Triage done" }).click();
+    const heading = messages(page).getByRole("heading", { name: "Triage", exact: true });
+    await expect(heading).toBeFocused();
+    await expect(heading).toBeInViewport();
+    await expect(page.getByRole("complementary", { name: "Stages panel" })).toBeVisible();
+
+    await openGraph.click();
+    await page.keyboard.press("Escape");
+    await expect(graph).toBeHidden();
+    await expect(opener).toBeFocused();
+    await expect(heading).toBeInViewport();
+  });
+
   test("the sub-agent count opens them under Details", async ({ page }) => {
     await page.goto("/chat?id=task_01j9run_egress");
     await page.getByRole("button", { name: /sub-agents? / }).click();

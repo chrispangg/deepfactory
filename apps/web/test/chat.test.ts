@@ -1,11 +1,11 @@
 import { describe, expect, test } from "bun:test";
+import { formatDuration } from "../src/lib/format-duration";
 import { buildChat, splitTurn } from "../src/features/chat/utils/build-chat";
 import { type ChatSource, loadSampleChat, withLiveEvents } from "../src/features/chat/utils/chat-source";
 import { buildContinuePayload, describeContinue } from "../src/features/chat/utils/continue-run";
 import {
   describeRunningStep,
   describeSteps,
-  formatDuration,
   type ToolStep,
 } from "../src/features/chat/utils/describe-steps";
 import { SAMPLE_CLOUD_RUNS, SAMPLE_FACTORY, SAMPLE_TASKS } from "../src/lib/sample-data";

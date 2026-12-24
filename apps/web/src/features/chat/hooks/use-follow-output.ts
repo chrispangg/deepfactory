@@ -16,10 +16,20 @@ export function useFollowOutput(scrollRef: RefObject<HTMLElement | null>, ...out
 
   const onScroll = useCallback(() => {
     const el = scrollRef.current;
-    if (!el) return;
+    // Behind a panel it has no height, which would read as being at the bottom.
+    if (!el?.clientHeight) return;
     following.current = el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_BOTTOM_PX;
     setIsBehind(!following.current);
   }, [scrollRef]);
+
+  /** Updates `following` right away, as the scroll event comes after the resize that jumps down. */
+  const scrollToElement = useCallback(
+    (element: HTMLElement) => {
+      element.scrollIntoView();
+      onScroll();
+    },
+    [onScroll],
+  );
 
   useLayoutEffect(() => {
     if (following.current) jumpToLatest();
@@ -37,5 +47,5 @@ export function useFollowOutput(scrollRef: RefObject<HTMLElement | null>, ...out
     return () => observer.disconnect();
   }, [scrollRef, jumpToLatest]);
 
-  return { isBehind, jumpToLatest, onScroll };
+  return { isBehind, jumpToLatest, scrollToElement, onScroll };
 }

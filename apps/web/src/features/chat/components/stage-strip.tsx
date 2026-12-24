@@ -6,7 +6,7 @@ import type { SubAgentProgress } from "@/lib/requests";
 import { describeStep, getCurrentSteps, getTrackMarks, type StageStep } from "@/lib/stages";
 import { useLiveClock } from "@/lib/use-live-clock";
 import { cn } from "@/lib/utils";
-import { formatDuration } from "../utils/describe-steps";
+import { formatDuration } from "@/lib/format-duration";
 
 /** A Blueprint's top level, where the work is inside it, and how far its sub-agents are. */
 export function StageStrip({
