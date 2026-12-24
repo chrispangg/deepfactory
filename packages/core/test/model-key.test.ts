@@ -97,7 +97,7 @@ function createSetup(options: {
       errors: events.flatMap((event) => (event.kind === "error" ? [`${event.code}: ${event.message}`] : [])),
     };
   };
-  return { createEngine, stateStore, read };
+  return { createEngine, factory, stateStore, read };
 }
 
 const CODEX_ON_OPENROUTER = (url: string) =>
@@ -250,13 +250,13 @@ describe("a run whose model the server calls", () => {
     ["an API key", {}, 1050, 0],
     ["a subscription", { CLAUDE_CODE_OAUTH_TOKEN: "fake-login" }, 2, 1],
   ])("counts towards its task's limit when Claude Code has %s", async (_, secrets, limit, warnings) => {
-    const { createEngine, stateStore, read } = createLocal({ budgets: { maxTaskTokens: limit } }, secrets);
+    const { createEngine, factory, stateStore, read } = createLocal({ budgets: { maxTaskTokens: limit } }, secrets);
     const engine = createEngine();
     const now = new Date().toISOString();
     await stateStore.saveSnapshot({
       id: "snapshot-1",
       factoryName: "test",
-      compiledIr: { name: "test" } as CompiledFactory,
+      compiledIr: factory,
       createdAt: now,
     });
     await stateStore.createTask({
