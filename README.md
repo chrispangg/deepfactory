@@ -75,7 +75,7 @@ Historical design RFCs remain available in [`docs/DESIGN.md`](./docs/DESIGN.md) 
 - `packages/spec` (`@specfoundry/spec`) — Bundled Open Factory Spec `v0.2.0` JSON Schemas, YAML/frontmatter parser, inheritance flattener, semantic validator, and `CompiledFactory` IR compiler.
 - `packages/protocol` (`@specfoundry/protocol`) — The 7 pluggable provider ports (`SandboxProvider`, `HarnessAdapter`, `ArtifactStore`, `SecretProvider`, `StateStore`, `GateNotifier` / `TriggerIngress`, `CodeForgeAdapter`), `NormalizedEvent` union, and reusable conformance test suites.
 - `packages/core` (`@specfoundry/core`) — `CloudAgentRunEngine`, `RunWorkerPool`, `BlueprintOrchestrator`, `WorkspaceSnapshotBundle` v2, `GitHub`/`GitLab`/`AzureDevOps` code forges, `OpenCode`/`GeminiCli`/`CustomCli` harnesses, `ScorerEngine`, `BenchmarkEngine`, Control Plane auth/RBAC/redaction/budget guardrails, Multi-Agent MCP server, webhook/cron/interactive triggers, Spend Analytics, Factory Studio, and HTTP/SSE server.
-- `packages/adapter-sandbox-docker` — `DockerSandboxProvider` (cached runner layers, `EgressProxy`, `--internal` networks, `RepoMirrorCache`) and `LocalSandboxProvider`.
+- `packages/adapter-sandbox-docker` — `DockerSandboxProvider` (cached runner layers, `EgressProxy`, per-run networks, `RepoMirrorCache`) and `LocalSandboxProvider`.
 - `packages/adapter-harness-{claude,codex,mock}` — Pluggable coding CLI `HarnessAdapter`s.
 - `packages/adapter-secrets-env` — Environment & `.env.secrets` `SecretProvider`.
 - `packages/adapter-store-drizzle` — `SqliteStateStore`, multi-replica `PgStateStore` (`FOR UPDATE SKIP LOCKED` + `NOTIFY` + auto-migrations), and `LocalFsArtifactStore`.

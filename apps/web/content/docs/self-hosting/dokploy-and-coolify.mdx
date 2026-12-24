@@ -119,7 +119,7 @@ In Coolify, create a **Docker Compose** resource pointing to the SpecFoundry rep
 <Step>
 ### Verify sibling Docker networking
 
-When using `docker-compose.yml` on Linux VPS hosts, verify `SPECFOUNDRY_CONTROL_PLANE_CONTAINER=auto` and `SPECFOUNDRY_DOCKER_INTERNAL_NETWORK=true` remain set so `DockerSandboxProvider` automatically attaches the Control Plane container to each run's `--internal` egress network.
+When using `docker-compose.yml` on Linux VPS hosts, verify `SPECFOUNDRY_CONTROL_PLANE_CONTAINER=auto` and `SPECFOUNDRY_DOCKER_INTERNAL_NETWORK=true` remain set so that sandboxes can reach their proxy, and nothing else on the server.
 </Step>
 </Steps>
 
@@ -134,6 +134,7 @@ When using `docker-compose.yml` on Linux VPS hosts, verify `SPECFOUNDRY_CONTROL_
 - **Runs left on "running"** — Earlier versions never continued [runs outside a Blueprint](/docs/concepts/cloud-agent-runs#server-restarts) after a crash or a redeploy. Most start again after the upgrade, so stop the ones you don't want before you upgrade. Any that stay on "running" end when you stop them.
 - **Stopping a Blueprint** — The stop button in a Blueprint's chat now [stops the whole task](/docs/concepts/blueprints-and-gates#stopping-a-task) and its child runs. Before, it stopped one stage, and child runs went on.
 - **Failed tasks** — Tasks that failed before the upgrade can be [retried](/docs/concepts/blueprints-and-gates#retrying-a-task) too. If you go back to an earlier version, limits for whole tasks no longer apply. Retried tasks carry on, unless the server stopped before the retried stage was saved. Those fail again.
+- **Sandbox network** — Every Docker sandbox now [reaches the internet only through its proxy](/docs/foundry-config/runners-and-sandboxes#what-agents-can-reach), also without a `networkPolicy`. If your agents use a host on your private network that isn't in `allowedHosts`, add it to `SPECFOUNDRY_SANDBOX_PRIVATE_HOSTS`. In a Compose file of your own, list that variable under `control-plane`. Docker Engine 20.10 or later is required.
 - **Sandbox image** — Redeploy with a build, so the agents' [sandbox image](/docs/foundry-config/runners-and-sandboxes#default-sandbox-image) is updated too.
 - **Factory updates** — Keep your factory directory in Git on the VPS (`git pull`) and restart `control-plane` (or mount writable and validate/save live in **Factory Studio** at `/settings/admin/studio`).
 - **Backups** — Back up the `specfoundry_pgdata` PostgreSQL volume and `specfoundry_data` (`/data/artifacts` for workspace snapshots and gate checkpoints).

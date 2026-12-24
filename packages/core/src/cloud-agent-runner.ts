@@ -25,7 +25,6 @@ import {
   computeRunnerHash,
   type CompiledFactory,
   type McpServerEntry,
-  type NetworkPolicy,
   type ResolvedRunner,
   type ResolvedWorker,
 } from "@specfoundry/spec";
@@ -1430,7 +1429,7 @@ export class CloudAgentRunEngine {
       const mcpEnabled =
         Boolean(this.multiAgentMcp?.controlPlaneUrl && this.multiAgentMcp?.tokenSecret) &&
         this.multiAgentMcp?.enabled !== false;
-      const mcpUrl = mcpEnabled
+      let mcpUrl = mcpEnabled
         ? `${this.multiAgentMcp!.controlPlaneUrl.replace(/\/+$/, "")}${MULTI_AGENT_MCP_PATH}`
         : undefined;
       const mcpRunToken =
@@ -1451,41 +1450,24 @@ export class CloudAgentRunEngine {
         ...(mcpRunToken ? { __SF_MCP_TOKEN__: mcpRunToken } : {}),
       });
       this.activeRedactors.set(runId, redactor);
-      const sandboxEnv: Record<string, string> = {
-        SPECFOUNDRY_RUN_ID: runId,
-        ...(mcpUrl ? { SPECFOUNDRY_MCP_URL: mcpUrl } : {}),
-      };
-
-      // If worker has an explicit egress allowlist, permit the Control Plane host for the MCP bridge
-      let effectiveNetworkPolicy: NetworkPolicy | null | undefined = worker?.networkPolicy;
-      if (mcpUrl && effectiveNetworkPolicy?.allowedHosts) {
-        try {
-          const host = new URL(mcpUrl).hostname;
-          if (host && !effectiveNetworkPolicy.allowedHosts.includes(host)) {
-            effectiveNetworkPolicy = {
-              ...effectiveNetworkPolicy,
-              allowedHosts: [...effectiveNetworkPolicy.allowedHosts, host],
-            };
-          }
-        } catch {
-          // Ignore invalid URL formatting
-        }
-      }
-
-      const serverUrls = [mcpUrl, modelSession?.url].filter((url) => url !== undefined);
+      const serverUrls: string[] = mcpUrl ? [mcpUrl] : [];
 
       const runner = resolveRunner(effectiveFactory, initialRun.runnerName);
       const target = await this.sandboxProvider.resolveRunner(runner);
+      if (modelSession) serverUrls.push(modelSession.url);
       await this.stateStore.updateRun(runId, { sandboxTarget: target.targetRef });
 
       handle = await this.sandboxProvider.allocate({
         taskId: initialRun.taskId,
         runId,
         target,
-        env: sandboxEnv,
-        networkPolicy: effectiveNetworkPolicy,
+        // Secrets go to the agent's own process, because the sandbox's environment can be read by
+        // anything in it for as long as it exists.
+        env: { SPECFOUNDRY_RUN_ID: runId },
+        networkPolicy: worker?.networkPolicy,
         serverUrls,
       });
+      if (mcpUrl) mcpUrl = handle.serverUrls?.[0] ?? mcpUrl;
 
       let modelAccess: ModelAccess = { authEnv };
       if (modelSession) {
@@ -1754,7 +1736,7 @@ export class CloudAgentRunEngine {
 
         for await (const chunk of this.sandboxProvider.execStream(handle, {
           cmd: cmdSpec.cmd,
-          env: { ...secretEnv, ...cmdSpec.env },
+          env: { ...cmdSpec.env, ...(mcpUrl ? { SPECFOUNDRY_MCP_URL: mcpUrl } : {}) },
           signal: combinedAbort,
         })) {
           if (!agentStarted && chunk.stream !== "exit") {

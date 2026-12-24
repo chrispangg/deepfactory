@@ -64,6 +64,7 @@ describe("Slice 6: Runtime profiles & Azure ACA end-to-end portability", () => {
         DATABASE_URL: "postgres://specfoundry:specfoundry@postgres:5432/specfoundry",
         SPECFOUNDRY_PORT: "4410",
         SPECFOUNDRY_DOCKER_INTERNAL_NETWORK: "false",
+        SPECFOUNDRY_SANDBOX_PRIVATE_HOSTS: "npm.corp.example, 10.0.0.5",
         SPECFOUNDRY_HARNESS: "mock",
       },
     });
@@ -72,6 +73,7 @@ describe("Slice 6: Runtime profiles & Azure ACA end-to-end portability", () => {
     if (composeProfile.sandbox.provider === "docker") {
       expect(composeProfile.sandbox.controlPlaneContainer).toBe("auto");
       expect(composeProfile.sandbox.useInternalNetwork).toBe(false);
+      expect(composeProfile.sandbox.privateHosts).toEqual(["npm.corp.example", "10.0.0.5"]);
     }
     expect(composeProfile.server?.port).toBe(4410);
     expect(composeProfile.harnesses?.defaultOverride).toBe("mock");

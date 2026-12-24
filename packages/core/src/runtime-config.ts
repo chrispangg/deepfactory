@@ -28,8 +28,10 @@ export type RuntimeSandboxConfig =
       containerProxyHost?: string;
       /** Container ID/name or "auto" for sibling-container EgressProxy networking in Docker Compose / Dokploy. */
       controlPlaneContainer?: string;
-      /** Whether to attach sandboxes with networkPolicy to an --internal Docker network (default true). */
+      /** Whether each sandbox gets a Docker network that leads only to its own proxy (default true). */
       useInternalNetwork?: boolean;
+      /** Hosts on a private network that every sandbox may reach. A list, or text with commas. */
+      privateHosts?: string[];
     }
   | { provider: "local"; baseTempDir?: string }
   | {
@@ -140,6 +142,11 @@ function coerceBoolean(val: unknown): boolean | undefined {
   return undefined;
 }
 
+export function parseHostList(value: unknown): string[] {
+  const items = Array.isArray(value) ? value : typeof value === "string" ? value.split(",") : [];
+  return items.map((item) => String(item).trim()).filter(Boolean);
+}
+
 function coerceNumber(val: unknown): number | undefined {
   if (typeof val === "number" && Number.isFinite(val)) return val;
   if (typeof val === "string" && val.trim().length > 0) {
@@ -173,6 +180,7 @@ function normalizeInterpolatedProfile(raw: Record<string, unknown>): RuntimeProf
     if (useInternal !== undefined) {
       profile.sandbox.useInternalNetwork = useInternal;
     }
+    profile.sandbox.privateHosts = parseHostList(profile.sandbox.privateHosts);
   }
 
   if (Array.isArray(profile.notifiers)) {

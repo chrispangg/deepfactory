@@ -20,6 +20,7 @@ sandbox:
   controlPlaneContainer: ${SPECFOUNDRY_CONTROL_PLANE_CONTAINER:-auto}
   containerProxyHost: ${SPECFOUNDRY_DOCKER_PROXY_HOST:-host.docker.internal}
   useInternalNetwork: ${SPECFOUNDRY_DOCKER_INTERNAL_NETWORK:-true}
+  privateHosts: ${SPECFOUNDRY_SANDBOX_PRIVATE_HOSTS:-}
 
 harnesses:
   # Set SPECFOUNDRY_HARNESS=auto (or empty) to use each worker's configured harness (claude-code / codex).

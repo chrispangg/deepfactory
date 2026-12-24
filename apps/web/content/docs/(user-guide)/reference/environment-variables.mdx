@@ -64,9 +64,10 @@ With Docker Compose, Dokploy or Coolify, the server only gets variables that the
 | --- | --- | --- |
 | `SPECFOUNDRY_SANDBOX` | `docker` (or profile value) | Sandbox provider override: `docker`, `local`, or `azure-aca-sessions` |
 | `SPECFOUNDRY_REPO_CACHE_DIR` | `/data/repo-cache` (Compose) | Bare Git mirror cache directory |
-| `SPECFOUNDRY_CONTROL_PLANE_CONTAINER` | `auto` | Control Plane container ID/name (or `auto`) for sibling Docker `EgressProxy` attachment |
-| `SPECFOUNDRY_DOCKER_PROXY_HOST` | `host.docker.internal` | Hostname sandboxes use to reach `EgressProxy` |
-| `SPECFOUNDRY_DOCKER_INTERNAL_NETWORK` | `true` | Attach sandboxes with `networkPolicy` to an `--internal` Docker network (`false` for DinD) |
+| `SPECFOUNDRY_CONTROL_PLANE_CONTAINER` | `auto` | Control Plane container ID or name, or `auto` to detect it. Sandboxes reach their proxy through its networks |
+| `SPECFOUNDRY_DOCKER_PROXY_HOST` | `host.docker.internal` | Address of the Control Plane for containers, when it runs outside Docker or uses another Docker daemon |
+| `SPECFOUNDRY_DOCKER_INTERNAL_NETWORK` | `true` | Give each sandbox a network that leads only to its own proxy. With `false` (for DinD), sandboxes can reach the Docker host |
+| `SPECFOUNDRY_SANDBOX_PRIVATE_HOSTS` | — | Hosts on your private network that Docker sandboxes may reach, separated by commas |
 | `DOCKER_SOCKET_PATH` | `/var/run/docker.sock` | Host Docker socket path mounted in `docker-compose.yml` |
 | `DOCKER_HOST` | — | Remote Docker daemon endpoint (e.g. `tcp://dind:2375` when using `--profile dind`) |
 

@@ -99,7 +99,7 @@ Codex sends these tools, and its own `spawn_agent`, in a format that some model 
 
 ### Configuring Sandbox Reachability
 
-With Docker sandboxes, this works without configuration for workers whose `networkPolicy` has `allowedHosts`. Their requests go through a proxy inside the Control Plane that runs them, including on Dokploy and Coolify.
+With Docker sandboxes, this works without configuration, including on Dokploy and Coolify. Requests go through a proxy inside the Control Plane that runs them, which opens this one address to the sandbox. You don't need to add it to `allowedHosts`.
 
 To use another address, set `server.internalUrl` (or `SPECFOUNDRY_INTERNAL_URL`). It has to work from the Control Plane container, such as its Compose service name. Set `server.mcpTokenSecret` (or `SPECFOUNDRY_MCP_SECRET`) if more than one replica can receive the requests:
 
@@ -111,7 +111,7 @@ server:
   mcpTokenSecret: ${SPECFOUNDRY_MCP_SECRET}
 ```
 
-A worker without a `networkPolicy` has no proxy, so it needs an address that works from inside its sandbox.
+Other sandbox providers have no such proxy, so they need an address that works from inside the sandbox.
 
 With several replicas, a run's requests need to reach the replica that runs it. On any other one, `apply_child_changes` fails, and a new child starts from the files the parent's last message left.
 

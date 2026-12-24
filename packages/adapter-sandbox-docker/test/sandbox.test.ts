@@ -61,7 +61,7 @@ describe("EgressProxy & networkPolicy", () => {
     expect(isHostAllowed("evil.example", policy)).toBe(false);
   });
 
-  test("blocks HTTP and HTTPS CONNECT requests when networkPolicy is {} and permits allowedHosts", async () => {
+  test("blocks HTTP and HTTPS CONNECT requests when networkPolicy is {} and permits serverUrls", async () => {
     // Spin up a local echo upstream HTTP server
     const upstream = createServer((_req, res) => {
       res.writeHead(200, { "content-type": "text/plain" });
@@ -71,7 +71,7 @@ describe("EgressProxy & networkPolicy", () => {
     const upstreamPort = (upstream.address() as { port: number }).port;
 
     const denyAllProxy = new EgressProxy({});
-    const allowLocalProxy = new EgressProxy({ allowedHosts: ["127.0.0.1"] });
+    const allowLocalProxy = new EgressProxy({}, { serverUrls: [`http://127.0.0.1:${upstreamPort}/ping`] });
     await denyAllProxy.start();
     await allowLocalProxy.start();
 
@@ -329,9 +329,7 @@ describe("DockerSandboxProvider", () => {
     expect(runCall).toContain("4");
     expect(runCall).toContain("--memory");
     expect(runCall).toContain("8g");
-    expect(runCall.some((arg) => arg.startsWith("HTTP_PROXY=http://host.docker.internal:"))).toBe(
-      true,
-    );
+    expect(runCall).toContain("HTTP_PROXY=http://specfoundry-proxy:8080");
   });
 
   test("fails closed on non-Linux runners", async () => {
@@ -341,7 +339,7 @@ describe("DockerSandboxProvider", () => {
     ).rejects.toThrow("only supports Linux runners");
   });
 
-  test("supports sibling-container EgressProxy networking and relative workspace file paths (Docker Compose / Dokploy)", async () => {
+  test("puts only a forwarder on the sandbox's network when the server is a container, and handles relative workspace file paths (Docker Compose / Dokploy)", async () => {
     const calls: string[][] = [];
     const containerFs = new Map<string, string>();
 
@@ -350,6 +348,11 @@ describe("DockerSandboxProvider", () => {
         calls.push(cmd);
         if (cmd[1] === "image" && cmd[2] === "inspect") {
           return { exitCode: 0, stdout: "cached", stderr: "" };
+        }
+        if (cmd[1] === "container" && cmd[2] === "inspect") {
+          const Networks = { specfoundry_default: { IPAddress: "172.20.0.3" } };
+          const info = [{ Image: "sha256:server", NetworkSettings: { Networks } }];
+          return { exitCode: 0, stdout: JSON.stringify(info), stderr: "" };
         }
         if (cmd[1] === "run") {
           const cid = `sibling-cid-${containerFs.size + 1}`;
@@ -399,22 +402,16 @@ describe("DockerSandboxProvider", () => {
 
     await provider.release(handle);
 
-    const connectCall = calls.find(
-      (c) => c[0] === "docker" && c[1] === "network" && c[2] === "connect",
-    );
-    expect(connectCall).toBeDefined();
-    expect(connectCall).toContain("--alias");
-    expect(connectCall).toContain("specfoundry-proxy");
-    expect(connectCall).toContain("specfoundry-cp-container");
+    const [forwarder, sandbox] = calls.filter((c) => c[1] === "run");
+    expect(forwarder).toContain("specfoundry_default");
+    expect(forwarder).toContain("TARGET_HOST=172.20.0.3");
+    expect(forwarder).toContain("sha256:server");
+    expect(sandbox).toContain("HTTP_PROXY=http://specfoundry-proxy:8080");
 
-    const runCall = calls.find((c) => c[0] === "docker" && c[1] === "run")!;
-    expect(runCall.some((a) => a.startsWith("HTTP_PROXY=http://specfoundry-proxy:"))).toBe(true);
-
-    const disconnectCall = calls.find(
-      (c) => c[0] === "docker" && c[1] === "network" && c[2] === "disconnect",
-    );
-    expect(disconnectCall).toBeDefined();
-    expect(disconnectCall).toContain("specfoundry-cp-container");
+    const network = sandbox![sandbox!.indexOf("--network") + 1]!;
+    const connected = calls.filter((c) => c[1] === "network" && c[2] === "connect");
+    expect(connected.map((c) => c.slice(-2))).toEqual([[network, "sibling-cid-1"]]);
+    expect(calls.at(-1)).toEqual(["docker", "network", "rm", network]);
   });
 
   test("supports DinD/remote Docker daemon mode with useInternalNetwork: false", async () => {

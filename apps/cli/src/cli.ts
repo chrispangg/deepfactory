@@ -19,7 +19,6 @@ import {
   ModelConnector,
   ModelGateway,
   parseTaskBudget,
-  pickSecrets,
   resolveEnvironmentAuth,
   resolveWorkerModel,
   RunWorkerPool,
@@ -1373,6 +1372,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
         taskId,
         runId,
         target,
+        // The agent gets the secrets with its command. Anything in the sandbox could read them here.
         env: {},
         networkPolicy: worker.networkPolicy,
         serverUrls: models ? [models.url] : [],
@@ -1420,7 +1420,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
 
         for await (const chunk of sandbox.execStream(handle, {
           cmd: cmdSpec.cmd,
-          env: { ...pickSecrets(resolvedSecrets, access), ...cmdSpec.env },
+          env: cmdSpec.env,
         })) {
           if (chunk.stream === "stdout") {
             lineBuf += chunk.data;

@@ -73,7 +73,7 @@ export class LocalSandboxProvider implements SandboxProvider {
     let proxy: EgressProxy | null = null;
     const proxyEnv: Record<string, string> = {};
     if (req.networkPolicy !== undefined && req.networkPolicy !== null) {
-      proxy = new EgressProxy(req.networkPolicy, { listenHost: "127.0.0.1" });
+      proxy = new EgressProxy(req.networkPolicy, { serverUrls: req.serverUrls });
       await proxy.start();
       proxyEnv.HTTP_PROXY = proxy.url;
       proxyEnv.HTTPS_PROXY = proxy.url;
