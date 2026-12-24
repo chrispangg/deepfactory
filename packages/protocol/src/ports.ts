@@ -699,6 +699,11 @@ export interface PullRequestResult {
 
 export interface CodeForgeAdapter {
   readonly forge: "github" | "gitlab" | "azure-devops" | "origin" | "bitbucket";
+  /**
+   * The forge's address, such as `https://github.com`. Git only gets the headers below for
+   * repositories with this scheme, host and port.
+   */
+  readonly webBaseUrl: string;
   getCloneUrl(owner: string, repo: string): string;
   resolveGitAuthHeaders(scope: SecretScope): Promise<Record<string, string>>;
   createOrUpdatePullRequest(

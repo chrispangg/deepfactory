@@ -116,6 +116,7 @@ function createFakeAgent(): { binary: string; seen: string } {
 
 const fakeForge: CodeForgeAdapter = {
   forge: "github",
+  webBaseUrl: "https://github.com",
   getCloneUrl: () => "",
   resolveGitAuthHeaders: async () => ({}),
   createOrUpdatePullRequest: async () => ({ url: "https://example.com/pr/1", number: 1 }) as never,
@@ -147,11 +148,13 @@ async function startRun(
   harness: string,
   cloneUrl: string,
   prompt = "go",
+  worker?: string,
 ) {
   const { run } = await engine.enqueueRun(
     {
       prompt,
       harness,
+      ...(worker ? { worker } : {}),
       repo: { owner: "acme", name: "app", baseBranch: "main", cloneUrl, autoCreatePr: true },
     },
     { deferWake: true },
@@ -203,6 +206,29 @@ test.each(REAL_HARNESSES)("a worker's secrets reach %s, but not the rest of its 
 
   expect(readFileSync(join(agent.seen, "env"), "utf8")).toContain("NPM_READ_TOKEN=fake-npm-token\n");
   expect(sandboxEnvs).toEqual([{ SPECFOUNDRY_RUN_ID: run.id }]);
+});
+
+test("a commit hook gets the worker's secrets when SpecFoundry commits what the agent left", async () => {
+  const compiled = compileFactory(resolve(import.meta.dir, "../../../examples/sample-factory"));
+  if (!compiled.ok) throw new Error("sample-factory failed to compile");
+  const remote = createRemote();
+  const { engine } = createEngine(
+    new CustomCliHarnessAdapter({
+      type: "script",
+      binary: "sh",
+      argsTemplate: ["-ec", "{{prompt}}"],
+      outputFormat: "plain",
+    }),
+    { factory: compiled.factory, env: { NPM_READ_TOKEN: "fake-npm-token" } },
+  );
+  const script = `
+    printf '#!/bin/sh\\ntest "$NPM_READ_TOKEN" = fake-npm-token\\n' > .git/hooks/pre-commit
+    chmod +x .git/hooks/pre-commit
+    echo two >> app.txt`;
+  const run = await startRun(engine, "script", remote.url, script, "implementer");
+
+  expect(run.errorMessage).toBeUndefined();
+  expect(git(remote.path, "show", `${run.gitOutcome!.branchName}:app.txt`)).toBe("one\ntwo");
 });
 
 describe("the files SpecFoundry stages for an agent", () => {
