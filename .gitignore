@@ -2,6 +2,7 @@ node_modules/
 dist/
 apps/web/.next/
 apps/web/out/
+apps/web/out-demo/
 apps/web/.source/
 apps/web/test-results/
 apps/web/next-env.d.ts

@@ -57,9 +57,10 @@ services:
       AZURE_TENANT_ID: ${AZURE_TENANT_ID:?Set AZURE_TENANT_ID}
       AZURE_CLIENT_ID: ${AZURE_CLIENT_ID:?Set AZURE_CLIENT_ID}
       AZURE_CLIENT_SECRET: ${AZURE_CLIENT_SECRET:?Set AZURE_CLIENT_SECRET}
-      # Without API keys, anyone who can reach the port can use the server. These three are passed on
+      # Without API keys, a new install makes an admin key and prints it in the log. These are passed on
       # only when .env sets them, because an empty value would hide one from runtime.yaml or the secrets file.
       SPECFOUNDRY_API_KEYS:
+      SPECFOUNDRY_AUTH_ENABLED:
       SPECFOUNDRY_SESSION_SECRET:
       GITHUB_TOKEN:
       # Coding harness credentials

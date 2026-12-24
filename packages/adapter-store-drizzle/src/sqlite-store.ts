@@ -215,6 +215,11 @@ CREATE TABLE IF NOT EXISTS webhook_deliveries (
   received_at TEXT NOT NULL,
   PRIMARY KEY (webhook_name, delivery_id)
 );
+
+CREATE TABLE IF NOT EXISTS settings (
+  name TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
 `;
 
 const EXTRA_TASK_COLUMNS: Array<[string, string]> = [
@@ -1395,6 +1400,19 @@ export class SqliteStateStore implements StateStore {
       )
       .run(webhookName, deliveryId, new Date().toISOString());
     return res.changes > 0;
+  }
+
+  async getSetting(name: string): Promise<string | null> {
+    const [row] = await this.db
+      .select()
+      .from(schema.settings)
+      .where(eq(schema.settings.name, name));
+    return row?.value ?? null;
+  }
+
+  async saveSettingOnce(name: string, value: string): Promise<string> {
+    await this.db.insert(schema.settings).values({ name, value }).onConflictDoNothing();
+    return (await this.getSetting(name))!;
   }
 
   async listWebhookDeliveries(limit = 50): Promise<WebhookDeliveryRecord[]> {

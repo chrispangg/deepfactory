@@ -9,3 +9,4 @@
 - `Infrastructure failure` on `services` with no log means its machine didn't start, so no test ran. It has happened with a working config: re-run it once before looking for a cause.
 - When you add a step to the root `verify` script, add it to `origin.ci.ts` too.
 - A job can only reach the hosts in its `egress` list. A download that fails with `ENOTFOUND` needs its host added.
+- If `services` fails with sandboxes that time out, containers can't reach each other. The job's `sysctl` step prevents that on Origin's machines. See [sandboxes.md](sandboxes.md).

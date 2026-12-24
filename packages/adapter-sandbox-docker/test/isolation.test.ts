@@ -116,10 +116,10 @@ describe.skipIf(!DOCKER_IMAGE)("a real Docker sandbox", () => {
         expect(requests.filter((request) => request !== "gateway GET /")).toEqual([]);
 
         requests = [];
-        expect(await sh(`curl -s -m 5 -H 'Authorization: Bearer run' -d hello '${mcp}?x=1'`)).toBe(
+        expect(await sh(`curl -sS -m 5 -H 'Authorization: Bearer run' -d hello '${mcp}?x=1'`)).toBe(
           "server got hello with Bearer run",
         );
-        expect(await sh(`curl -s -m 5 -d hello '${models}v1/messages'`)).toBe("gateway got hello with null");
+        expect(await sh(`curl -sS -m 5 -d hello '${models}v1/messages'`)).toBe("gateway got hello with null");
         expect(requests).toEqual([
           `server POST ${MCP_PATH}?x=1`,
           "gateway POST /v1/messages",
