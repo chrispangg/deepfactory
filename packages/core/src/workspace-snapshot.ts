@@ -10,6 +10,7 @@ import type {
 import { SecretRedactor } from "./auth-guardrails.ts";
 import { findMovedRepo, resolveGitAuth } from "./git-auth.ts";
 import { findSecretFiles } from "./git-patch.ts";
+import { exportCommits, pushFromServer } from "./server-push.ts";
 
 export interface WorkspaceSnapshotBundle {
   version: 2;
@@ -757,8 +758,7 @@ export async function removeLegacyStagedFiles(
 }
 
 /**
- * Commits any dirty changes, pushes the working branch with ephemeral git credentials,
- * and opens or updates a pull request via the configured `CodeForgeAdapter`.
+ * Commits any dirty changes, pushes the working branch, and opens or updates a pull request via the configured `CodeForgeAdapter`.
  */
 export async function pushBranchAndOpenPr(params: {
   sandbox: SandboxProvider;
@@ -773,7 +773,7 @@ export async function pushBranchAndOpenPr(params: {
   gitOutcome: RunGitOutcome;
   codeForge?: CodeForgeAdapter;
   secretScope: SecretScope;
-  /** Called once there is something to push, before anything leaves the sandbox. */
+  /** Called once there is something to push, before anything reaches the forge. */
   onBeforePush?: () => Promise<void>;
 }): Promise<RunGitOutcome> {
   const {
@@ -845,18 +845,23 @@ export async function pushBranchAndOpenPr(params: {
   }
 
   const auth = await resolveGitAuth(codeForge, repoMeta.cloneUrl, secretScope);
-  await params.onBeforePush?.();
-
-  const pushRes = await execInSandbox(
-    sandbox,
-    handle,
-    // Not `origin`, because the agent can change where that points.
-    ["git", ...auth.args, "push", auth.url, `HEAD:refs/heads/${repoMeta.workingBranch}`],
-    { cwd: handle.workspaceDir },
-  );
-
-  if (pushRes.exitCode !== 0) {
-    throw new Error(`git push failed: ${pushRes.stderr.trim() || pushRes.stdout.trim()}`);
+  if (auth.isForgeHost) {
+    const base = repoMeta.remoteBaseSha ?? repoMeta.baseSha;
+    const commits = await exportCommits(sandbox, handle, base);
+    await params.onBeforePush?.();
+    headSha = await pushFromServer(auth, commits, repoMeta.workingBranch);
+  } else {
+    // There's no token to protect, and the server shouldn't connect to just any address.
+    await params.onBeforePush?.();
+    const pushRes = await execInSandbox(
+      sandbox,
+      handle,
+      ["git", "push", auth.url, `HEAD:refs/heads/${repoMeta.workingBranch}`],
+      { cwd: handle.workspaceDir },
+    );
+    if (pushRes.exitCode !== 0) {
+      throw new Error(`git push failed: ${pushRes.stderr.trim() || pushRes.stdout.trim()}`);
+    }
   }
 
   let prUrl: string | undefined;
