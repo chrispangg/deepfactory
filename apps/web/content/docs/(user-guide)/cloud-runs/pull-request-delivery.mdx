@@ -90,7 +90,7 @@ SpecFoundry also uses the token to clone, even when `autoCreatePr` is `false`.
 
 ## Where the Push Happens
 
-The server pushes from a new, temporary repository of its own. The token is never in the sandbox once an agent has started, and the push doesn't use the sandbox's git settings, hooks or programs.
+The server pushes from a new, temporary repository of its own. The token is never in the sandbox once an agent has started, and the push doesn't use the sandbox's git settings, hooks or programs. SpecFoundry deletes the repository after the push or, if the server is killed during it, the next time it starts.
 
 - **Before the agent starts,** the token is used once inside the sandbox, to clone. It isn't saved there.
 - **The server needs `git`.** The Docker image has it. If you run SpecFoundry without Docker, install it.

@@ -47,6 +47,7 @@ import { TaskConflictError, type BlueprintOrchestrator, type RunTaskOutcome } fr
 import { TaskRecoveryLoop } from "./task-recovery.ts";
 import { handlePlatformApiRequest } from "./platform-api.ts";
 import { ScorerEngine } from "./scorer-engine.ts";
+import { removeLeftoverPushes } from "./server-push.ts";
 import { parseTaskBudget } from "./task-limit.ts";
 import { summarizeTaskStages, type TaskStage } from "./task-stages.ts";
 import { verifyAndNormalizeGitHubWebhook, verifyCustomWebhook } from "./webhook-ingress.ts";
@@ -1746,6 +1747,8 @@ export function startControlPlaneServer(options: StartServerOptions) {
       enabled: true,
     });
   }
+
+  void removeLeftoverPushes().catch(() => {});
 
   const workerPool = options.workerPool;
   if (workerPool && options.enableWorker !== false) {
