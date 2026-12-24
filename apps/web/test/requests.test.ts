@@ -53,7 +53,9 @@ function task(
       triggerSource: "web",
       prompt: `Task ${id}\nMore detail`,
       status,
-      scopeStack: [],
+      scopeStack: patch.activeStage
+        ? [{ scopePath: [], currentStage: patch.activeStage, scopeWorker: "implementer" }]
+        : [],
       createdAt: at(0),
       updatedAt: at(10),
     },
@@ -211,6 +213,21 @@ describe("Blueprint stages", () => {
       hasTaskError: true,
       currentStages: [{ name: "spec", neverStarted: true }],
     });
+  });
+
+  test("are all done while the pull request is being opened, and when that fails", () => {
+    const stages = [stage("triage"), stage("handoff")];
+    const runs = [run("r1", { taskId: "t1", stageName: "handoff" })];
+    const opening = list([task("t1", "running", { stages })], runs);
+    expect(opening).toMatchObject({ state: "working", isOpeningPr: true, currentStages: [] });
+    expect(states(opening)).toEqual(["done", "skipped", "skipped", "done"]);
+
+    const failed = task("t1", "failed", { stages });
+    failed.task.errorMessage = "The branch couldn't be pushed.";
+    const request = list([failed], runs);
+    expect(request).toMatchObject({ state: "failed", currentStages: [], isOpeningPr: undefined });
+    expect(request.errorMessage).toBe("The branch couldn't be pushed.");
+    expect(states(request)).toEqual(["done", "skipped", "skipped", "done"]);
   });
 });
 

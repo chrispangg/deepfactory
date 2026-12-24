@@ -136,6 +136,7 @@ export function ChatView({
 
   const { request, activeRun, gate } = chat;
   const { state, pr } = request;
+  const stateLabel = request.isOpeningPr ? "Opening the pull request" : STATE_LABELS[state];
   const isStalled = state === "stalled";
   const isActive =
     state === "working" || state === "stopping" || state === "queued" || isStalled;
@@ -295,7 +296,7 @@ export function ChatView({
       return (
         <Composer
           {...shared}
-          placeholder={canStop ? "Send a follow-up" : STATE_LABELS[state]}
+          placeholder={canStop ? "Send a follow-up" : stateLabel}
           disabled={!canStop}
           onSend={(text) => (canStop ? actions.send(activeRun.id, text) : Promise.resolve(false))}
           onStop={canStop ? () => void actions.stop(activeRun.id) : undefined}
@@ -326,7 +327,7 @@ export function ChatView({
       ? "Approving"
       : "Sending your changes"
     : isActive && !isStalled
-      ? STATE_LABELS[state]
+      ? stateLabel
       : null;
   const stages =
     pendingAnswer && request.stages ? withAnswerSent(request.stages) : request.stages;

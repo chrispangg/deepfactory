@@ -324,6 +324,7 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
     es.addEventListener("run_updated", (event) => {
       const { payload } = JSON.parse((event as MessageEvent<string>).data) as { payload: RunRecord };
       // The server doesn't announce that a task moved to its next stage, only the stage's new run.
+      // It announces the last run again when it starts to open the pull request.
       const isNewStep =
         payload.taskId &&
         !tasksRef.current.some(
@@ -331,7 +332,8 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
             task.id === payload.taskId &&
             (!payload.stageName || stages?.some(({ runId }) => runId === payload.id)),
         );
-      if (isNewStep) refresh();
+      const isStepDone = payload.taskId && payload.status === "succeeded";
+      if (isNewStep || isStepDone) refresh();
       else void refreshCloudRuns();
     });
     es.addEventListener("message_updated", () => void refreshCloudRuns());

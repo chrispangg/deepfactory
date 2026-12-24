@@ -44,6 +44,36 @@ When a run finishes with `autoCreatePr: true`:
    - Otherwise, it opens a new PR/MR targeting `baseBranch`.
 4. The resulting `prUrl`, `prNumber`, `branchName`, `headSha`, and diff stats are persisted on `run.gitOutcome` and the chat links to the pull request beside **Review changes**.
 
+### Blueprint Tasks
+
+A Blueprint opens [one pull request for the whole task](/docs/concepts/blueprints-and-gates#the-pull-request), after its last stage. It works as above, with these differences:
+
+- The work is one commit on the branch, even if the agents made commits of their own.
+- The description names the task and has the last stage's summary. It also lists files that were too large to save, because the pull request doesn't have them.
+- `gitOutcome.prUrl` is on the task's last run. `gitOutcome.pushStarted` is set just before the push.
+
+### When a Blueprint's Pull Request Can't Be Opened
+
+The task fails with the reason, such as a token that may not open pull requests or a branch that someone else pushed to. The work of every stage is saved with the task's last run.
+
+Fix the cause, then send that run a follow-up. The error names the run. If sign-in is on, the command needs one of the server's [API keys](/docs/self-hosting/security-and-networking) with the `operator` or `admin` role:
+
+```bash tab="From your computer"
+specfoundry agent followup <run-id> "Open the pull request" \
+  --server https://foundry.example.com \
+  --token <key>
+```
+
+```bash tab="In the server's container"
+bun run /app/apps/cli/src/index.ts agent followup <run-id> "Open the pull request" \
+  --server http://127.0.0.1:4310 \
+  --token <key>
+```
+
+Don't ask for it in the chat. A message there starts a new run, which doesn't have the saved work.
+
+The agent runs once more with the saved work, and the pull request opens when it finishes. The task itself stays failed. Don't add `--detach`, because servers don't pick up queued follow-ups for Blueprint runs.
+
 ## Supported Code Forges
 
 SpecFoundry wires three first-party `CodeForgeAdapter`s out of the box in `apps/cli/src/runtime.ts`:

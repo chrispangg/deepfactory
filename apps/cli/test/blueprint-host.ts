@@ -1,5 +1,13 @@
 import { randomUUID } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
@@ -19,7 +27,7 @@ export const LEASE_SEC = 2;
 
 /**
  * Notes the stage it was started for, adds a line to work.txt, and prints what the test asked it to
- * say. It waits for as long as the test holds that stage.
+ * say. It waits for as long as the test holds that stage, and fails if the test asked for that.
  */
 const AGENT = `#!/bin/sh
 stage=$(printf '%s\\n' "$1" | sed -n 's/^Blueprint Stage: //p')
@@ -29,6 +37,7 @@ visit=$(grep -c "^$stage$" "$CONTROL/started")
 echo "$stage" >> work.txt
 echo '{"kind":"session_init","sessionId":"session-1"}'
 while [ -e "$CONTROL/hold-$stage" ]; do sleep 0.05; done
+[ -e "$CONTROL/fail-$stage" ] && exit 1
 say=$(cat "$CONTROL/say-$stage-$visit" 2>/dev/null || echo "$stage finished")
 echo "{\\"kind\\":\\"assistant_text\\",\\"text\\":\\"$say\\"}"
 `;
@@ -56,19 +65,46 @@ export async function waitFor<T>(what: string, check: () => Promise<T | undefine
   throw new Error(`Timed out waiting for ${what}`);
 }
 
-/** A GitLab API that counts the merge requests it opens. */
+interface MergeRequest {
+  title: string;
+  description: string;
+}
+
+/** A GitLab API that counts the merge requests it opens and updates. */
 function startForge() {
-  const opened: unknown[] = [];
+  const toReply = (iid: number) => ({ iid, web_url: `http://forge.test/mr/${iid}` });
+  const forge = {
+    url: "",
+    opened: [] as MergeRequest[],
+    updated: [] as MergeRequest[],
+    /** The number of a merge request that is already open for the branch. */
+    existing: undefined as number | undefined,
+    isBroken: false,
+    /** Requests that open a merge request wait for this. */
+    hold: undefined as Promise<void> | undefined,
+    requests: 0,
+  };
   const server = Bun.serve({
     port: 0,
     async fetch(req) {
-      if (req.method === "GET") return Response.json([]);
-      opened.push(await req.json());
-      return Response.json({ iid: opened.length, web_url: `http://forge.test/mr/${opened.length}` });
+      if (req.method === "GET") {
+        return Response.json(forge.existing === undefined ? [] : [toReply(forge.existing)]);
+      }
+      const body = (await req.json()) as MergeRequest;
+      forge.requests += 1;
+      await forge.hold;
+      if (forge.isBroken) return new Response("The forge is down", { status: 500 });
+      if (req.method === "PUT") {
+        forge.updated.push(body);
+        return Response.json(toReply(forge.existing!));
+      }
+      forge.opened.push(body);
+      return Response.json(toReply(forge.opened.length));
     },
   });
   cleanups.push(() => server.stop(true));
-  return { opened, url: `http://127.0.0.1:${server.port}` };
+  forge.url = `http://127.0.0.1:${server.port}`;
+  return forge;
 }
 
 /** An OpenAI-compatible API that replies with whatever the test decides. */
@@ -111,6 +147,7 @@ interface HostOptions {
 interface StartOptions {
   prompt?: string;
   startStage?: string;
+  opensPr?: boolean;
 }
 
 export async function createHost(options: HostOptions) {
@@ -179,6 +216,7 @@ export async function createHost(options: HostOptions) {
     ...process.env,
     CONTROL: control,
     CRASH_AT: "",
+    TMPDIR: mkdirp(join(dir, "tmp")),
     GITLAB_BASE_URL: forge.url,
     GITLAB_TOKEN: "token",
     ANTHROPIC_API_KEY: "",
@@ -206,6 +244,7 @@ export async function createHost(options: HostOptions) {
     promptFor: (stage: string) => readFileSync(join(control, `prompt-${stage}`), "utf8"),
     hold: (stage: string) => writeFileSync(join(control, `hold-${stage}`), ""),
     release: (stage: string) => rmSync(join(control, `hold-${stage}`)),
+    fail: (stage: string) => writeFileSync(join(control, `fail-${stage}`), ""),
     say: (stage: string, visit: number, text: string) =>
       writeFileSync(join(control, `say-${stage}-${visit}`), text),
     waitForStage: (stage: string, visit = 1) =>
@@ -301,14 +340,18 @@ export async function createHost(options: HostOptions) {
         },
         pause: () => proc.kill("SIGSTOP"),
         resume: () => proc.kill("SIGCONT"),
-        async start({ prompt = "Do the thing", startStage }: StartOptions = {}): Promise<string> {
+        async start({
+          prompt = "Do the thing",
+          startStage,
+          opensPr = true,
+        }: StartOptions = {}): Promise<string> {
           const repo = {
             cloneUrl: remote,
             baseBranch: "main",
             codeForge: "gitlab",
             owner: "acme",
             name: "app",
-            autoCreatePr: true,
+            autoCreatePr: opensPr,
           };
           const { task } = (await request("/api/tasks?sync=false", {
             prompt,
@@ -325,6 +368,9 @@ export async function createHost(options: HostOptions) {
           }),
         answer: (gate: GateRecord, answer: string, note?: string) =>
           request(`/api/gates/${gate.id}/respond`, { answer, ...(note ? { note } : {}) }),
+        /** Sends a follow-up and waits for the agent to finish. */
+        reply: (runId: string, content: string) =>
+          request(`/api/v1/runs/${runId}/followups?sync=true`, { content }),
         waitForEnd: (id: string) =>
           waitFor("the task to end", async () => {
             const { task } = await getTask(id);
@@ -342,6 +388,22 @@ export async function createHost(options: HostOptions) {
     /** The lines the pull request branch holds, one for each stage whose work was kept. */
     pushedWork(taskId: string): string[] {
       return git(remote, "show", `specfoundry/${taskId}:work.txt`).split("\n");
+    },
+    /** The runs whose sandbox is still there. */
+    sandboxes: () =>
+      readdirSync(env.TMPDIR).flatMap((name) => /^specfoundry-local-(.+)-\w+$/.exec(name)?.[1] ?? []),
+    hasBranch: (taskId: string) => git(remote, "branch", "--list", `specfoundry/${taskId}`) !== "",
+    /** Pushes the work of these stages, as an earlier version did when a group's last stage finished. */
+    pushEarly(taskId: string, stages: string[]): void {
+      git(checkout, "checkout", "--quiet", "-b", `specfoundry/${taskId}`);
+      writeFileSync(join(checkout, "work.txt"), stages.map((stage) => `${stage}\n`).join(""));
+      git(checkout, "add", ".");
+      git(checkout, "commit", "--quiet", "-m", "Early");
+      git(checkout, "push", "--quiet", remote, "HEAD");
+    },
+    /** Merges what `pushEarly` pushed, and deletes its branch. */
+    mergeEarly(taskId: string): void {
+      git(checkout, "push", "--quiet", remote, "HEAD:main", `:specfoundry/${taskId}`);
     },
     readArtifact: (key: string) => new LocalFsArtifactStore(join(dir, "artifacts")).get(key),
   };

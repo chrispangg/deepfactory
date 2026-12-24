@@ -27,7 +27,8 @@ A task carries on after its server stops, whether it crashed or you redeployed i
 | While a stage's agent was working | The stage starts again once, in a new sandbox, from the files it began with. Anything that attempt changed is lost, and the agent is told that this is a second attempt. |
 | During the second attempt too | The task fails, and the reason shows in the app. |
 | While waiting for an approval | The task keeps waiting. An answer already saved is used. |
-| While a stage was pushing its branch or opening its pull request | The task fails and names the branch to check, because there may already be a pull request. |
+| After the last stage, before the pull request was opened | The pull request is opened. No stage runs again. |
+| While the branch was being pushed or the pull request opened | After a normal stop, the server finishes this first. After a crash, the task fails and names the branch to check, because there may already be a pull request. |
 | While a stage had a child run that opens its own pull request | The task fails, because a second attempt could open another one. |
 
 When a task fails this way, the work from its finished stages is kept.
@@ -128,9 +129,31 @@ Tasks that are already going when you upgrade follow the new rules from their ne
 - Gates and conditions it has already passed aren't revisited.
 - It keeps the Blueprint it started with, so editing `factory.yaml` doesn't change it.
 
-<Callout type="warn">
-If tasks open a pull request on their own, the last stage of a group does so before the group's gates are asked. If a person has to approve first, put the gate on that last stage instead of the group, and add a stage after the group to open the pull request.
-</Callout>
+When the pull request opens has changed too: see [Pull Requests in Earlier Versions](#pull-requests-in-earlier-versions).
+
+## The Pull Request
+
+If a task was started with `autoCreatePr`, SpecFoundry opens one pull request, after the last stage has finished and every approval is given.
+
+It holds the work of all the stages. A task that fails or is stopped doesn't push anything.
+
+This happens in a new sandbox, after the last agent has gone. While it lasts, the app says **Opening the pull request**. No stage can link to the pull request, because it doesn't exist until they are all done.
+
+If the pull request can't be opened, the task fails and says why, but the work is saved. See [When a Blueprint's Pull Request Can't Be Opened](/docs/cloud-runs/pull-request-delivery#when-a-blueprints-pull-request-cant-be-opened).
+
+### Pull Requests in Earlier Versions
+
+| The Blueprint has | Before | Now |
+| --- | --- | --- |
+| A group before the last stage | A pull request opened when the group's last stage finished, and could miss later work | It opens at the end, with everything |
+| Gates on a group | The pull request opened before they were asked | It opens after they are approved |
+| Gates on the last stage, or a last stage that can send work back | No pull request | One opens at the end |
+
+Tasks that are already going when you upgrade follow the new rules too, so a task waiting for an approval on its last stage now opens a pull request.
+
+If a task has already opened one early, the end of the task updates it. If that one was closed or merged, a new one opens for the work it doesn't have.
+
+If you go back to an earlier version while a task's last stage is working, the task finishes without a pull request. Its work is saved with its last run.
 
 ## Following a Large Blueprint
 

@@ -373,6 +373,8 @@ export async function restoreWorkspaceSnapshot(params: {
   sandbox: SandboxProvider;
   handle: SandboxHandle;
   snapshotKey: string;
+  /** Leaves out the agent's session files, for when no agent is going to run. */
+  filesOnly?: boolean;
   signal?: AbortSignal;
 }): Promise<{ missingFiles: string[]; hasSession: boolean }> {
   const { artifacts, sandbox, handle, snapshotKey, signal } = params;
@@ -399,7 +401,7 @@ export async function restoreWorkspaceSnapshot(params: {
 
   // Support legacy v1 CheckpointBundle transparently so BlueprintOrchestrator gate resumes work seamlessly
   if (bundle.version === 1) {
-    const files = bundle.files ?? {};
+    const files = params.filesOnly ? {} : (bundle.files ?? {});
     await putBase64Files(files);
     return { missingFiles: [], hasSession: Object.keys(files).length > 0 };
   }
@@ -435,7 +437,7 @@ export async function restoreWorkspaceSnapshot(params: {
 
   // After the git changes: some sandboxes keep session files inside the workspace, where a merge
   // would refuse to overwrite them.
-  const sessionFiles = bundle.sessionFiles ?? {};
+  const sessionFiles = params.filesOnly ? {} : (bundle.sessionFiles ?? {});
   await putBase64Files(sessionFiles);
   return { missingFiles, hasSession: Object.keys(sessionFiles).length > 0 };
 }
@@ -730,6 +732,23 @@ export async function captureWorkspaceSnapshot(params: {
 }
 
 /**
+ * Earlier versions staged the agent's setup in the workspace, so their snapshots bring it back.
+ * `git clean` only removes untracked files, so it leaves anything the repository has there.
+ */
+export async function removeLegacyStagedFiles(
+  sandbox: SandboxProvider,
+  handle: SandboxHandle,
+  signal?: AbortSignal,
+): Promise<void> {
+  await execInSandbox(
+    sandbox,
+    handle,
+    ["git", "clean", "-fdxq", "--", ".sandbox-root", ".specfoundry-mock"],
+    { cwd: handle.workspaceDir, signal },
+  );
+}
+
+/**
  * Commits any dirty changes, pushes the working branch with ephemeral git credentials,
  * and opens or updates a pull request via the configured `CodeForgeAdapter`.
  */
@@ -738,12 +757,16 @@ export async function pushBranchAndOpenPr(params: {
   handle: SandboxHandle;
   runId: string;
   title: string;
+  /** The pull request's text. Defaults to one that names the run and holds the summary. */
+  body?: string;
   summary: string;
   repoSpec: RunRepoSpec;
   repoMeta: HydrateRepoResult;
   gitOutcome: RunGitOutcome;
   codeForge?: CodeForgeAdapter;
   secretScope: SecretScope;
+  /** Called once there is something to push, before anything leaves the sandbox. */
+  onBeforePush?: () => Promise<void>;
 }): Promise<RunGitOutcome> {
   const {
     sandbox,
@@ -797,13 +820,21 @@ export async function pushBranchAndOpenPr(params: {
     }
   }
 
-  // Nothing new to push if head equals baseSha
-  if (!headSha || headSha === repoMeta.baseSha) {
-    return gitOutcome;
+  if (!headSha || headSha === repoMeta.baseSha) return gitOutcome;
+  if (repoMeta.baseSha) {
+    // The base branch has all of it once an earlier pull request was merged.
+    const merged = await execInSandbox(
+      sandbox,
+      handle,
+      ["git", "merge-base", "--is-ancestor", headSha, repoMeta.baseSha],
+      { cwd: handle.workspaceDir },
+    );
+    if (merged.exitCode === 0) return gitOutcome;
   }
 
   const authHeaders = codeForge ? await codeForge.resolveGitAuthHeaders(secretScope) : {};
   const authArgs = buildGitAuthArgs(authHeaders);
+  await params.onBeforePush?.();
 
   const pushRes = await execInSandbox(
     sandbox,
@@ -826,13 +857,15 @@ export async function pushBranchAndOpenPr(params: {
         headBranch: repoMeta.workingBranch,
         baseBranch: repoMeta.baseBranch,
         title: title || `SpecFoundry run ${runId}`,
-        body: [
-          `Automated changes from SpecFoundry Cloud Agent Run \`${runId}\`.`,
-          "",
-          summary ? `### Summary\n\n${summary}` : "",
-        ]
-          .filter(Boolean)
-          .join("\n"),
+        body:
+          params.body ??
+          [
+            `Automated changes from SpecFoundry Cloud Agent Run \`${runId}\`.`,
+            "",
+            summary ? `### Summary\n\n${summary}` : "",
+          ]
+            .filter(Boolean)
+            .join("\n"),
         draft: repoSpec.prDraft ?? true,
       },
       secretScope,

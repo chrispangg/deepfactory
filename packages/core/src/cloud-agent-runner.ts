@@ -58,6 +58,7 @@ import {
   execInSandbox,
   hydrateWorkspaceRepo,
   pushBranchAndOpenPr,
+  removeLegacyStagedFiles,
   restoreWorkspaceSnapshot,
   type HydrateRepoResult,
   type RepoCacheAdapter,
@@ -589,8 +590,111 @@ export class CloudAgentRunEngine {
       emitMeta,
     );
     this.onRunUpdated?.(run);
-    await this.sandboxProvider.releaseLeftover?.(runId).catch(() => {});
+    await this.releaseLeftoverSandbox(runId);
     return run;
+  }
+
+  /** Removes the sandboxes a stopped server left for a run. Nobody may be working on the run. */
+  async releaseLeftoverSandbox(runId: string): Promise<void> {
+    await this.sandboxProvider.releaseLeftover?.(runId).catch(() => {});
+  }
+
+  /**
+   * Pushes the work a finished Blueprint run saved, and opens its pull request. The run's sandbox is
+   * gone by then, so this puts the files back in a new one. The run gets `gitOutcome.pushStarted`
+   * just before the push and `gitOutcome.pushed` after it. With only the first, there may be a pull
+   * request that nobody saved.
+   */
+  async openPullRequest(
+    runId: string,
+    options: {
+      factory?: CompiledFactory;
+      repo: RunRepoSpec;
+      taskId: string;
+      /** Throw from this to leave everything as it is. */
+      onBeforePush: () => Promise<void>;
+    },
+  ): Promise<void> {
+    const run = (await this.stateStore.getRun(runId))!;
+    const snapshotKey = run.workspaceSnapshotKey;
+    if (!snapshotKey) return;
+    // Nothing else tells the app that the task is past its last stage.
+    this.onRunUpdated?.(run);
+    const factory = options.factory ?? this.factory;
+    const { networkPolicy } = factory?.workers[run.workerName] ?? {};
+    const repoSpec = { ...options.repo, autoCreatePr: true };
+    const codeForge = this.codeForges[repoSpec.codeForge ?? "github"];
+    const secretScope = {
+      factoryName: factory?.name ?? "specfoundry",
+      workerName: run.workerName,
+      purpose: "worker" as const,
+    };
+    const sandbox = this.sandboxProvider;
+
+    // A server that stopped halfway through this may have left its sandbox behind.
+    await this.releaseLeftoverSandbox(runId);
+    const target = await sandbox.resolveRunner(resolveRunner(factory, run.runnerName));
+    const handle = await sandbox.allocate({
+      taskId: options.taskId,
+      runId,
+      target,
+      env: {},
+      networkPolicy,
+    });
+    try {
+      const repoMeta = await hydrateWorkspaceRepo({
+        sandbox,
+        handle,
+        runId,
+        repoSpec,
+        codeForge,
+        repoCache: this.repoCache,
+        secretScope,
+      });
+      const { missingFiles } = await restoreWorkspaceSnapshot({
+        artifacts: this.artifactStore,
+        sandbox,
+        handle,
+        snapshotKey,
+        filesOnly: true,
+      });
+      await removeLegacyStagedFiles(sandbox, handle);
+
+      const head = await execInSandbox(sandbox, handle, ["git", "rev-parse", "HEAD"], {
+        cwd: handle.workspaceDir,
+      });
+      const summary = typeof run.outputs?.summary === "string" ? run.outputs.summary : "";
+      const savedOutcome = { filesChanged: 0, insertions: 0, deletions: 0, ...run.gitOutcome };
+      const gitOutcome = await pushBranchAndOpenPr({
+        sandbox,
+        handle,
+        runId,
+        title: (run.title ?? "").replace(`[${run.stageName}] `, ""),
+        body: [
+          `Automated changes from SpecFoundry task \`${options.taskId}\`.`,
+          ...(summary ? [`### Summary\n\n${summary}`] : []),
+          ...(missingFiles.length > 0 ? [`### Missing files\n\n${describeMissingFiles(missingFiles)}`] : []),
+        ].join("\n\n"),
+        summary,
+        repoSpec,
+        repoMeta,
+        gitOutcome: { ...savedOutcome, headSha: head.stdout.trim() },
+        codeForge,
+        secretScope,
+        onBeforePush: async () => {
+          await options.onBeforePush();
+          await this.stateStore.updateRun(runId, {
+            repoSpec,
+            gitOutcome: { ...savedOutcome, pushStarted: true },
+          });
+        },
+      });
+      if (!gitOutcome.pushed) return;
+      await this.stateStore.updateRun(runId, { gitOutcome });
+      this.onRunUpdated?.((await this.stateStore.getRun(runId))!);
+    } finally {
+      await sandbox.release(handle).catch(() => {});
+    }
   }
 
   async listChildRuns(parentRunId: string): Promise<RunRecord[]> {
@@ -1156,14 +1260,7 @@ export class CloudAgentRunEngine {
       };
       assertStagedOutsideWorkspace(Object.keys(stagedFiles), handle.workspaceDir, harness.type);
       if (latestSnapshotKey) {
-        // Earlier versions staged files in the workspace, so their snapshots bring them back.
-        // `git clean` only removes untracked files, so it leaves anything the repository has there.
-        await execInSandbox(
-          this.sandboxProvider,
-          handle,
-          ["git", "clean", "-fdxq", "--", ".sandbox-root", ".specfoundry-mock"],
-          { cwd: handle.workspaceDir, signal: runAbort.signal },
-        );
+        await removeLegacyStagedFiles(this.sandboxProvider, handle, runAbort.signal);
       }
       await this.sandboxProvider.putFiles(handle, stagedFiles);
 

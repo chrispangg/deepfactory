@@ -26,6 +26,7 @@ export class TaskRecoveryLoop {
     if (this.timer) return;
     this.timer = setInterval(() => void this.tick(), this.orchestrator.leaseTtlMs / 4);
     void this.tick();
+    void this.orchestrator.removeLeftoverPushSandboxes().catch(() => {});
   }
 
   stop(): void {

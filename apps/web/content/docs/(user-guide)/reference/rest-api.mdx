@@ -49,7 +49,7 @@ All Control Plane endpoints are served on port `4310` by default (`packages/core
 | `visits` | How often the task reached the stage. Trying again after a failed or cancelled run isn't another visit |
 | `sentBackBy` | The later stage that sent the work back, if that started the latest visit |
 
-When a task fails, `task.errorMessage` can say why, such as [reaching the stage limit](/docs/foundry-config/blueprints#stage-limit).
+When a task fails, `task.errorMessage` can say why, such as [reaching the stage limit](/docs/foundry-config/blueprints#stage-limit) or [a pull request that couldn't be opened](/docs/cloud-runs/pull-request-delivery#when-a-blueprints-pull-request-cant-be-opened).
 
 ## Cloud Agent Runs (`/api/v1/runs`)
 

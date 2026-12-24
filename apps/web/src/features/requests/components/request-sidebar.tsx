@@ -14,7 +14,9 @@ const LINK_CLASS =
   "flex h-8 items-center gap-2.5 rounded-md px-2 text-[13px] text-zinc-300 outline-none hover:bg-zinc-900 hover:text-zinc-100 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-zinc-500";
 
 /** Where the work is, for what is still going on or waiting for someone. */
-function describeProgress({ state, currentStages, subAgents, pr }: RequestItem): string {
+function describeProgress(request: RequestItem): string {
+  const { state, currentStages, subAgents, pr } = request;
+  if (request.isOpeningPr) return "Opening the PR";
   if (state === "stalled") return "Stopped responding";
   if (state === "pr" && pr?.number) return `PR #${pr.number}`;
   if (state === "working" && subAgents?.active.length) return describeSubAgents(subAgents);

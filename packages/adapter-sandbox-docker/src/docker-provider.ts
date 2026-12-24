@@ -191,6 +191,10 @@ export const MISSING_DEFAULT_IMAGE = [
 
 const CONTROL_PLANE_PROXY_ALIAS = "specfoundry-proxy";
 
+function networkPrefix(runId: string): string {
+  return `specfoundry-net-${runId}-`.replace(/[^a-zA-Z0-9_.-]/g, "-");
+}
+
 function resolveContainerPath(workspaceDir: string, filePath: string): string {
   if (filePath.startsWith("/")) return posix.normalize(filePath);
   return posix.normalize(posix.join(workspaceDir, filePath));
@@ -400,7 +404,7 @@ export class DockerSandboxProvider implements SandboxProvider {
       let proxyHost = this.containerProxyHost;
 
       if (this.useInternalNetwork) {
-        networkName = `specfoundry-net-${req.runId}-${Date.now()}`.replace(/[^a-zA-Z0-9_.-]/g, "-");
+        networkName = `${networkPrefix(req.runId)}${Date.now()}`;
         const netRes = await this.executor.run([
           this.docker,
           "network",
@@ -678,5 +682,23 @@ export class DockerSandboxProvider implements SandboxProvider {
     const found = await this.executor.run([this.docker, "ps", "-aq", "--filter", label]);
     const containerIds = found.stdout.split(/\s+/).filter(Boolean);
     if (containerIds.length > 0) await this.executor.run([this.docker, "rm", "-f", ...containerIds]);
+
+    const listed = await this.executor.run([
+      this.docker,
+      "network",
+      "ls",
+      "--format",
+      "{{.Name}}",
+      "--filter",
+      `name=${networkPrefix(runId)}`,
+    ]);
+    const controlPlane = await this.resolveControlPlaneContainer();
+    for (const network of listed.stdout.split(/\s+/).filter(Boolean)) {
+      // A network can't be removed while the server is still attached to it.
+      if (controlPlane) {
+        await this.executor.run([this.docker, "network", "disconnect", "-f", network, controlPlane]);
+      }
+      await this.executor.run([this.docker, "network", "rm", network]);
+    }
   }
 }

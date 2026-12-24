@@ -70,6 +70,7 @@ function describe(request: RequestItem, isApproving: boolean, nowMs: number | un
         : `${name} is ready.`;
     }
     case "working": {
+      if (request.isOpeningPr) return "Opening the pull request";
       const [subAgent, ...others] = request.subAgents?.active ?? [];
       if (subAgent) {
         return `Working on ${subAgent}${others.length > 0 ? ` and ${others.length} more` : ""}`;

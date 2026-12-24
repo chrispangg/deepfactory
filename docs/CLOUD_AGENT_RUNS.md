@@ -179,7 +179,7 @@ sequenceDiagram
   Note over Worker,Artifacts: Phase C: Snapshot, Diff & Optional PR Delivery
   Worker->>Sandbox: Capture git diff, untracked files, headSha, harness session state
   Worker->>Artifacts: put(snapshots/<runId>/<msgId>.json)
-  opt autoCreatePr && commits/changes present
+  opt autoCreatePr && commits/changes present (a Blueprint task does this once, after its last run)
     Worker->>Sandbox: git push origin specfoundry/<runId>
     Worker->>API: CodeForgeAdapter.ensurePullRequest()
   end
@@ -239,7 +239,7 @@ export interface WorkspaceSnapshotBundle {
 ### 3.4 Cancellation, Interrupts & Lease Recovery
 
 1. **Lease Heartbeat:** While a `RunWorker` holds a run, it renews `lease_expires_at` every `leaseTtlMs / 3` (e.g. every 20s on a 60s lease) and checks `cancel_requested_at`.
-2. **Crash Recovery:** A Blueprint task whose server stopped is claimed by another (or the restarted) server once its lease has expired, or at once after a clean stop. A stage that was cut short starts again once from the files it began with; if it is cut short again, or may already have opened a pull request, it fails with `SERVER_STOPPED_NOT_RESTARTED`. Standalone runs aren't recovered yet: a crash leaves them `running`.
+2. **Crash Recovery:** A Blueprint task whose server stopped is claimed by another (or the restarted) server once its lease has expired, or at once after a clean stop. A stage that was cut short starts again once from the files it began with; if it is cut short again, it fails with `SERVER_STOPPED_NOT_RESTARTED`. The task's pull request is opened after the last stage, outside any run; a crash after `gitOutcome.pushStarted` was saved and before `pushed` was fails the task. Standalone runs aren't recovered yet: a crash leaves them `running`.
 3. **Hard Cancel (`POST /api/v1/runs/:id/cancel`):**
    - Sets `cancel_requested_at = NOW()` and `status = 'cancelling'` in DB.
    - Publishes `{ type: "cancel", runId }` on the local event bus + Postgres `NOTIFY`.

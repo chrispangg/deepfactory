@@ -279,10 +279,11 @@ describe.each(DATABASES)(
       await first.crashed();
 
       const second = await host.serve();
-      expect((await second.waitForEnd(taskId)).status).toBe("failed");
+      const task = await second.waitForEnd(taskId);
+      expect(task.status).toBe("failed");
+      expect(task.errorMessage).toContain(`specfoundry/${taskId}`);
       const run = (await second.listRuns(taskId)).at(-1)!;
-      expect(run.status).toBe("failed");
-      expect(run.errorMessage).toContain(`specfoundry/${taskId}`);
+      expect(run.status).toBe("succeeded");
       expect(run.workspaceSnapshotKey).toBeDefined();
       expect(await host.readArtifact(run.workspaceSnapshotKey!)).not.toBeNull();
       expect(host.forge.opened).toHaveLength(1);

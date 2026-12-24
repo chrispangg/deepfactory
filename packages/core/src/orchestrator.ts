@@ -31,6 +31,7 @@ import {
 } from "./evaluator.ts";
 import { describeSendBack, findSendBackEdges, isSendBack } from "./gate-answers.ts";
 import { planInterruptedRun, SERVER_STOPPED } from "./interrupted-run.ts";
+import { SecretRedactor } from "./auth-guardrails.ts";
 import { ScorerEngine } from "./scorer-engine.ts";
 
 const DEFAULT_MAX_STEPS = 100;
@@ -147,6 +148,7 @@ export class BlueprintOrchestrator {
   readonly leaseTtlMs: number;
   private readonly maxStageRestarts: number;
   private readonly leases = new Set<{ taskId: string; owner: string }>();
+  private readonly pushes = new Set<Promise<void>>();
   private stopped = false;
 
   constructor(options: OrchestratorOptions) {
@@ -340,11 +342,28 @@ export class BlueprintOrchestrator {
   }
 
   /**
+   * Removes push sandboxes of tasks that have failed already. Usually they're gone by then, but
+   * Docker may not have answered when their task failed.
+   */
+  async removeLeftoverPushSandboxes(): Promise<void> {
+    const status: RunRecord["status"][] = ["succeeded", "failed", "cancelled"];
+    for (const run of await this.stateStore.listRuns({ status, limit: 500 })) {
+      if (!run.taskId || !run.gitOutcome?.pushStarted || run.gitOutcome.pushed) continue;
+      // Another server may be pushing right now, if the task is still going.
+      const task = await this.stateStore.getTask(run.taskId);
+      if (task?.status === "failed") await this.runEngine.releaseLeftoverSandbox(run.id);
+    }
+  }
+
+  /**
    * Stops moving tasks on and gives up their leases, so that the next server can carry on at once.
    * Runs that are still going are left as they are: ending them would look like the agent failed.
+   * A pull request that is being opened is finished first, because the next server can't tell
+   * whether it was.
    */
   async stop(): Promise<void> {
     this.stopped = true;
+    await Promise.all(this.pushes);
     await Promise.allSettled(
       [...this.leases].map(({ taskId, owner }) => this.stateStore.leaseTask(taskId, owner, 0)),
     );
@@ -451,7 +470,9 @@ export class BlueprintOrchestrator {
       prompt: plan.prompt,
       resumeSessionId: run.harnessSessionId,
       restoreCheckpointKey: run.workspaceSnapshotKey,
-      repo: run.repoSpec,
+      // Earlier versions let the last stage of a group open the pull request itself.
+      repo:
+        factory.blueprint && run.repoSpec ? { ...run.repoSpec, autoCreatePr: false } : run.repoSpec,
     });
   }
 
@@ -605,14 +626,8 @@ export class BlueprintOrchestrator {
           ? top.activeCheckpointKey
           : undefined;
 
-      const isTerminalLeafStage =
-        stage.gates.length === 0 && stage.to.every((e) => e.stage === "end");
-      const stageRepo: RunRepoSpec | undefined = taskRepo
-        ? {
-            ...taskRepo,
-            autoCreatePr: isTerminalLeafStage ? Boolean(taskRepo.autoCreatePr) : false,
-          }
-        : undefined;
+      // The task opens one itself, once every stage has finished.
+      const stageRepo = taskRepo && { ...taskRepo, autoCreatePr: false };
 
       const stagePrompt = [
         `Task: ${task.prompt}`,
@@ -675,10 +690,75 @@ export class BlueprintOrchestrator {
       await this.stateStore.updateTask(taskId, { scopeStack });
     }
 
+    if (latestRunId) {
+      const problem = await this.openPullRequest(factory, task, latestRunId, holdLease);
+      if (problem) {
+        await this.stateStore.updateTask(taskId, { status: "failed", errorMessage: problem });
+        return { task: (await this.stateStore.getTask(taskId))!, scores: [] };
+      }
+      await holdLease();
+    }
+
     await this.stateStore.updateTask(taskId, { status: "completed", scopeStack: [] });
     const completedTask = (await this.stateStore.getTask(taskId))!;
     const scores = await this.scorerEngine.scoreCompletedTask(factory, taskId);
     return { task: completedTask, scores };
+  }
+
+  /**
+   * Opens the task's pull request after its last stage, if it should have one. Returns why the task
+   * fails when that didn't work, or when a stopped server may have done it already.
+   */
+  private async openPullRequest(
+    factory: CompiledFactory,
+    task: TaskRecord,
+    runId: string,
+    holdLease: () => Promise<void>,
+  ): Promise<string | undefined> {
+    const repo = extractTaskRepoSpec(task);
+    const run = (await this.stateStore.getRun(runId))!;
+    if (!repo?.autoCreatePr || run.gitOutcome?.pushed) return undefined;
+
+    const fail = async (problem: string) => {
+      await holdLease();
+      // A reply to the run then pushes its work and opens the pull request.
+      await this.stateStore.updateRun(runId, { repoSpec: repo });
+      const message = `${problem} To try again, run \`specfoundry agent followup ${runId} "Open the pull request" --server <url> --token <key>\`. With sign-in on, the key has to be one of the server's API keys. Without it, leave out --token.`;
+      const event = { kind: "error", code: "PULL_REQUEST_NOT_OPENED", message, fatal: true } as const;
+      await this.emitEvent(task.id, event, { runId, stageName: run.stageName });
+      return message;
+    };
+    const branch = repo.workingBranch;
+    if (run.gitOutcome?.pushStarted) {
+      await holdLease();
+      await this.runEngine.releaseLeftoverSandbox(runId);
+      return fail(
+        `The server stopped while it was pushing '${branch}' or opening its pull request, so there may already be one. Every stage had finished and the work is saved. Look for one from that branch first.`,
+      );
+    }
+
+    const push = Promise.withResolvers<void>();
+    try {
+      await this.runEngine.openPullRequest(runId, {
+        factory,
+        repo,
+        taskId: task.id,
+        onBeforePush: async () => {
+          await holdLease();
+          this.pushes.add(push.promise);
+        },
+      });
+      return undefined;
+    } catch (err) {
+      if (err instanceof TaskReleasedError) throw err;
+      const reason = new SecretRedactor().redactString(err instanceof Error ? err.message : String(err));
+      return fail(
+        `Every stage finished and the work is saved, but '${branch}' couldn't be pushed or its pull request couldn't be opened. ${reason}`,
+      );
+    } finally {
+      push.resolve();
+      this.pushes.delete(push.promise);
+    }
   }
 
   private async chooseStart(

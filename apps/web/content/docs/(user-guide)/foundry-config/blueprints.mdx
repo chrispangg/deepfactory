@@ -116,4 +116,6 @@ specfoundry gate respond <gate-id> --answer approved --note "Schema looks safe" 
 
 Pass `--no-resume` to record the gate answer without immediately executing the next stage. If a server is running on the same database, it continues the task once the lease time has passed (60 seconds by default).
 
+A task that opens a pull request does so [once, after the last stage](/docs/concepts/blueprints-and-gates#the-pull-request), wherever its groups and gates are.
+
 If the server restarts while a Blueprint is running, the task [carries on or fails with a reason](/docs/concepts/blueprints-and-gates#server-restarts).

@@ -127,6 +127,8 @@ export interface RunGitOutcome {
   filesChanged: number;
   insertions: number;
   deletions: number;
+  /** A Blueprint task started pushing this run's work. Alone, it doesn't say how that ended. */
+  pushStarted?: boolean;
   pushed?: boolean;
   prUrl?: string;
   prNumber?: number;

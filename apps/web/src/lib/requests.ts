@@ -55,6 +55,8 @@ export interface RequestItem {
   currentStages: StageStep[];
   /** What its current run handed to other agents. */
   subAgents?: SubAgentProgress;
+  /** Every stage has finished, and the server is opening the pull request. */
+  isOpeningPr?: boolean;
   errorMessage?: string;
   /** The error says where it stopped, so nobody else needs to. */
   hasTaskError?: boolean;
@@ -150,6 +152,7 @@ function buildItem(
     stages?: StageStep[];
     currentStages?: StageStep[];
     subAgents?: SubAgentProgress;
+    isOpeningPr?: boolean;
     taskError?: string;
     lastSeenAt?: string;
   },
@@ -170,6 +173,7 @@ function buildItem(
     stages: input.stages,
     currentStages: input.currentStages ?? [],
     subAgents: input.subAgents,
+    isOpeningPr: input.isOpeningPr,
     errorMessage: state === "failed" ? (input.taskError ?? failedRun?.errorMessage) : undefined,
     hasTaskError: state === "failed" && input.taskError !== undefined,
     lastSeenAt: input.lastSeenAt,
@@ -217,9 +221,11 @@ export function buildTaskRequest(
   const stageName = toStageName(
     active?.stageName ?? gate?.stageName ?? item?.activeStage ?? newest?.stageName,
   );
+  // After the last stage, the server opens the pull request, which can fail too.
+  const isPastStages = !active && task?.scopeStack.length === 0;
   const trackStages = (state?: StageState) => {
-    const current = state && stageName ? [{ name: stageName, state }] : [];
-    const isFinished = task?.status === "completed";
+    const current = state && stageName && !isPastStages ? [{ name: stageName, state }] : [];
+    const isFinished = task?.status === "completed" || isPastStages;
     // Without the history, stages that did run would look skipped, so say only where it is.
     const history =
       item?.stages ??
@@ -262,6 +268,7 @@ export function buildTaskRequest(
     return buildItem({
       ...base,
       ...trackStages(state),
+      isOpeningPr: isPastStages && state === "working",
       lastSeenAt,
       state,
       since: task?.createdAt ?? startOf(active!),

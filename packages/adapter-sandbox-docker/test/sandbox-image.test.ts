@@ -142,13 +142,15 @@ describe("images with a specfoundry.user label", () => {
   });
 });
 
-test("removes the containers a stopped server left for a run", async () => {
+test("removes the containers and networks a stopped server left for a run", async () => {
   const commands: string[][] = [];
   const provider = new DockerSandboxProvider({
+    controlPlaneContainer: "server",
     executor: {
       async run(cmd) {
         commands.push(cmd);
-        return { exitCode: 0, stdout: cmd[1] === "ps" ? "left-1\nleft-2\n" : "", stderr: "" };
+        const stdout = { ps: "left-1\nleft-2\n", network: cmd[2] === "ls" ? "net-1\n" : "" }[cmd[1]!];
+        return { exitCode: 0, stdout: stdout ?? "", stderr: "" };
       },
       async *stream() {},
     },
@@ -157,6 +159,9 @@ test("removes the containers a stopped server left for a run", async () => {
   expect(commands).toEqual([
     ["docker", "ps", "-aq", "--filter", "label=specfoundry.run=run-1"],
     ["docker", "rm", "-f", "left-1", "left-2"],
+    ["docker", "network", "ls", "--format", "{{.Name}}", "--filter", "name=specfoundry-net-run-1-"],
+    ["docker", "network", "disconnect", "-f", "net-1", "server"],
+    ["docker", "network", "rm", "net-1"],
   ]);
 });
 
