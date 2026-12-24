@@ -385,7 +385,7 @@ export function FactoryStudioView({
       </aside>
 
       {/* Right Pane: Code Editor + Compiler Diagnostics */}
-      <section className="flex min-h-0 flex-1 flex-col bg-zinc-950">
+      <section className="flex min-h-0 flex-1 flex-col bg-zinc-950 lg:overflow-y-auto">
         {!activeFile ? (
           <div className="flex flex-1 items-center justify-center p-8 text-center">
             <div className="max-w-sm space-y-2">
@@ -483,21 +483,21 @@ export function FactoryStudioView({
               </div>
             )}
 
-            {/* Monospace Code Editor */}
-            <div className="relative min-h-[300px] flex-1 overflow-hidden bg-zinc-950">
-              <textarea
-                value={activeContent}
-                onChange={(e) =>
-                  setDrafts((prev) => ({ ...prev, [activeFile.path]: e.target.value }))
-                }
-                onKeyDown={handleEditorKeyDown}
-                spellCheck={false}
-                autoCapitalize="off"
-                autoCorrect="off"
-                aria-label={`Editor for ${activeFile.path}`}
-                className="h-full w-full resize-none bg-zinc-950 p-4 font-mono text-xs leading-6 text-zinc-100 focus:outline-none selection:bg-emerald-500/30"
-              />
-            </div>
+            {/* Below lg the page scrolls, so there is no height to fill and the editor sets its own. */}
+            <textarea
+              // Opens each file at its top instead of at the last file's scroll position.
+              key={activeFile.path}
+              value={activeContent}
+              onChange={(e) =>
+                setDrafts((prev) => ({ ...prev, [activeFile.path]: e.target.value }))
+              }
+              onKeyDown={handleEditorKeyDown}
+              spellCheck={false}
+              autoCapitalize="off"
+              autoCorrect="off"
+              aria-label={`Editor for ${activeFile.path}`}
+              className="block h-[70svh] min-h-80 w-full shrink-0 resize-none bg-zinc-950 p-4 font-mono text-xs leading-6 text-zinc-100 focus:outline-none selection:bg-emerald-500/30 lg:h-auto lg:min-h-40 lg:flex-1"
+            />
 
             {/* Live Open Factory Spec v0.2.0 Compiler Diagnostics Panel */}
             <div className="shrink-0 border-t border-zinc-800/90 bg-zinc-900/50">

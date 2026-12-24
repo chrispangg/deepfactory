@@ -33,6 +33,10 @@ Factory Studio discovers every editable Open Factory Spec file under your factor
 | Skills | `skills/**/SKILL.md`, `workers/<name>/skills/**/SKILL.md` | Markdown |
 | Benchmarks | `benchmarks/<suite>/suite.yaml`, `benchmarks/<suite>/tasks/*.yaml` | YAML |
 
+Pick a file to open it at its first line. Long lines wrap, and `Ctrl+S` (`Cmd+S` on a Mac) saves. In windows narrower than 1024 px, the file list sits above the editor and the page scrolls.
+
+Unsaved edits stay when you switch files, but not when you leave or reload the page.
+
 ### Isolated Overlay Validation & Hot Reload
 
 When you click **Validate** or **Save** in Factory Studio (or call `PUT /api/v1/factory/files`):
