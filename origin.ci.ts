@@ -99,6 +99,9 @@ origin(({ event }) => ({
           'su postgres -c "initdb -D /tmp/postgres -A trust --no-sync"',
           'su postgres -c "pg_ctl -D /tmp/postgres -l /tmp/postgres/log -o \'-c fsync=off\' -w start"',
         ].join("\n"),
+        // This machine drops forwarded packets in the old iptables, where Docker's rules for its networks
+        // aren't. Without this, that includes packets from one container to another.
+        "sysctl -w net.bridge.bridge-nf-call-iptables=0",
         // Not pulled from Docker Hub, whose downloads come from hosts that change.
         [
           "apk add --no-cache --initdb --root /tmp/image --keys-dir /etc/apk/keys --repositories-file /etc/apk/repositories alpine-baselayout busybox curl git nodejs",
