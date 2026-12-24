@@ -35,22 +35,27 @@ export const LEASE_SEC = 2;
 export const MCP_SECRET = "test-signing-secret";
 
 /**
- * Notes the stage it was started for and its worker's instructions, adds a line to work.txt, and
- * prints what the test asked it to say. It waits for as long as the test holds that stage, and fails
- * if the test asked for that. It can also report how many tokens it used.
+ * Notes the stage it was started for and its worker's instructions, adds a line to work.txt or the
+ * stage's own file, and prints what the test asked it to say. It waits for as long as the test holds
+ * that stage, and fails if the test asked for that. It can also report how many tokens it used. As
+ * "merge", it resolves conflicts by keeping both versions, unless the test asked it not to.
  */
 const AGENT = `#!/bin/sh
-stage=$(printf '%s\\n' "$1" | sed -n 's/^Blueprint Stage: //p')
+stage=$(printf '%s\\n' "$1" | sed -n -e 's/^Blueprint Stage: //p' -e 's/^These stages worked at the same time.*/merge/p')
 printf '%s\\n' "$1" > "$CONTROL/prompt-$stage"
 cp "$2" "$CONTROL/instructions-$stage"
 echo "$stage" >> "$CONTROL/started"
 visit=$(grep -c "^$stage$" "$CONTROL/started")
-echo "$stage" >> work.txt
+file=$(cat "$CONTROL/file-$stage" 2>/dev/null || echo work.txt)
+echo "$stage" >> "$file"
 echo '{"kind":"session_init","sessionId":"session-1"}'
 tokens=$(cat "$CONTROL/tokens-$stage" 2>/dev/null) &&
   echo "{\\"kind\\":\\"usage\\",\\"usage\\":{\\"inputTokens\\":$tokens,\\"outputTokens\\":0}}"
 while [ -e "$CONTROL/hold-$stage" ]; do sleep 0.05; done
 [ -e "$CONTROL/fail-$stage" ] && exit 1
+if [ "$stage" = merge ] && [ ! -e "$CONTROL/leave-conflicts" ]; then
+  sed -e '/^<<<<<<< /d' -e '/^=======$/d' -e '/^>>>>>>> /d' work.txt > resolved && mv resolved work.txt
+fi
 say=$(cat "$CONTROL/say-$stage-$visit" 2>/dev/null || echo "$stage finished")
 echo "{\\"kind\\":\\"assistant_text\\",\\"text\\":\\"$say\\"}"
 `;
@@ -169,6 +174,7 @@ interface StartOptions {
   startStage?: string;
   opensPr?: boolean;
   budget?: TaskBudget;
+  hasRepo?: boolean;
 }
 
 export async function createHost(options: HostOptions) {
@@ -273,6 +279,9 @@ export async function createHost(options: HostOptions) {
     allow: (stage: string) => rmSync(join(control, `fail-${stage}`)),
     say: (stage: string, visit: number, text: string) =>
       writeFileSync(join(control, `say-${stage}-${visit}`), text),
+    /** Has a stage add its line to this file rather than work.txt. */
+    writeTo: (stage: string, file: string) => writeFileSync(join(control, `file-${stage}`), file),
+    leaveConflicts: () => writeFileSync(join(control, "leave-conflicts"), ""),
     useTokens: (stage: string, tokens: number) =>
       writeFileSync(join(control, `tokens-${stage}`), String(tokens)),
     waitForStage: (stage: string, visit = 1) =>
@@ -359,7 +368,7 @@ export async function createHost(options: HostOptions) {
       };
       const getTask = async (id: string) => {
         const { tasks } = (await request("/api/tasks")) as {
-          tasks: Array<{ task: TaskRecord; openGate?: GateRecord }>;
+          tasks: Array<{ task: TaskRecord; openGate?: GateRecord; openGates: GateRecord[] }>;
         };
         return tasks.find((t) => t.task.id === id)!;
       };
@@ -383,6 +392,7 @@ export async function createHost(options: HostOptions) {
           startStage,
           opensPr = true,
           budget,
+          hasRepo = sandbox === "local",
         }: StartOptions = {}): Promise<string> {
           const repo = {
             cloneUrl: remote,
@@ -397,7 +407,7 @@ export async function createHost(options: HostOptions) {
             ...(startStage ? { startStage } : {}),
             ...(budget ? { budget } : {}),
             // A container can't reach the repository, which is a folder on this machine.
-            ...(sandbox === "local" ? { repo } : {}),
+            ...(hasRepo ? { repo } : {}),
           })) as { task: TaskRecord };
           return task.id;
         },
@@ -455,6 +465,13 @@ export async function createHost(options: HostOptions) {
             const { task, openGate } = await getTask(id);
             return task.status === "waiting_on_gate" && openGate;
           }),
+        /** Waits until the approvals with these names are the ones that are open. */
+        waitForGates: (id: string, names: string[]) =>
+          waitFor(`the approvals ${names.join(", ")}`, async () => {
+            const { openGates } = await getTask(id);
+            const found = names.map((name) => openGates.find((gate) => gate.gateName === name)!);
+            return openGates.length === names.length && found.every(Boolean) && found;
+          }),
         answer: (gate: GateRecord, answer: string, note?: string) =>
           request(`/api/gates/${gate.id}/respond`, { answer, ...(note ? { note } : {}) }),
         /** Sends a follow-up for a worker to pick up. */
@@ -486,8 +503,8 @@ export async function createHost(options: HostOptions) {
      * The lines the pull request branch of a task or run holds, one for each stage or reply whose
      * work was kept.
      */
-    pushedWork(id: string): string[] {
-      return git(remote, "show", `specfoundry/${id}:work.txt`).split("\n");
+    pushedWork(id: string, file = "work.txt"): string[] {
+      return git(remote, "show", `specfoundry/${id}:${file}`).split("\n");
     },
     /** The runs whose sandbox is still there. */
     sandboxes: () =>

@@ -16,6 +16,7 @@ import type {
   SandboxHandle,
   SandboxProvider,
   SecretProvider,
+  SecretScope,
   StateStore,
   TaskBudget,
   TaskRecord,
@@ -40,8 +41,9 @@ import {
   applyChildChanges,
   assertHandoffFits,
   describeChanges,
+  mergeChanges,
   readHandoff,
-  startFromParent,
+  startFromSnapshots,
   type ApplyResult,
   type ChildChanges,
 } from "./child-handoff.ts";
@@ -52,6 +54,7 @@ import {
   resolveDefaultHarnessRuntimeDir,
 } from "./hooks-staging.ts";
 import { addSecondAttemptNote, planCutOffRun, SERVER_STOPPED } from "./interrupted-run.ts";
+import { joinNames, type StageConflict } from "./parallel-stages.ts";
 import { RunSlots, type RunSlot } from "./run-slots.ts";
 import {
   buildMultiAgentSystemPromptHint,
@@ -109,10 +112,28 @@ export interface CreateCloudRunRequest {
   restoreSnapshotKey?: string;
   /** Snapshots that make up the parent's files, which a child run starts from. */
   startSnapshotKeys?: string[];
+  /** The runs whose work this one merges, for stages that ran at the same time. */
+  mergedRunIds?: string[];
   /** The factory to use. Defaults to the one of `parentRunId`, or else the server's current one. */
   factory?: CompiledFactory;
   /** Optional per-run token / USD cost budget override. */
   budget?: RunBudgetConfig;
+}
+
+/** What the server did itself, without an agent. */
+export interface FinishedWork {
+  summary: string;
+  gitOutcome?: RunGitOutcome;
+}
+
+/** The work of stages that ran at the same time, in one snapshot. */
+export interface MergedStages {
+  snapshotKey: string;
+  gitOutcome?: RunGitOutcome;
+  /** Both versions of these are in the snapshot. */
+  conflicts: StageConflict[];
+  /** Changed files that couldn't be merged. */
+  leftOut: string[];
 }
 
 export interface RunDiffPayload {
@@ -184,6 +205,31 @@ function deriveTitle(prompt: string): string {
 function getPullRequestTitle({ id, title, stageName, inputs }: RunRecord): string {
   if (!title) return deriveTitle(String(inputs?.prompt ?? id));
   return stageName ? title.replace(`[${stageName}] `, "") : title;
+}
+
+/** Says in the chat that a merge left conflicts, and what someone can do about them. */
+function describeLeftoverForChat(leftover: string, run: RunRecord): string {
+  const advice = run.taskId
+    ? "Unless a later stage resolves them, they stay in the task's work and its pull request. If you start a new run to resolve them, name these files."
+    : "They're part of this run's changes, and of its pull request if it opens one. Reply to have the agent resolve them.";
+  return `${leftover} ${advice}`;
+}
+
+/** What a pull request's description says besides the summary. */
+function describePullRequestProblems(problems: { leftover?: string; missingFiles?: string[] }): string[] {
+  const { leftover, missingFiles = [] } = problems;
+  return [
+    ...(leftover ? [`### Unresolved conflicts\n\n${leftover}`] : []),
+    ...(missingFiles.length > 0 ? [`### Missing files\n\n${describeMissingFiles(missingFiles)}`] : []),
+  ];
+}
+
+function findLeftoverConflicts({ git }: WorkspaceSnapshotBundle): string | undefined {
+  if (!git?.restorePatch) return undefined;
+  return describeLeftoverConflicts({
+    patch: Buffer.from(git.restorePatch, "base64"),
+    otherPaths: git.unsavedFiles ?? [],
+  });
 }
 
 function describeMissingFiles(paths: string[]): string {
@@ -381,11 +427,14 @@ export class CloudAgentRunEngine {
       claimImmediately?: { leaseOwner: string };
       /** Saves the new run and its first message, for a caller that saves more along with them. */
       save?: (run: RunRecord, message: RunMessageRecord) => Promise<void>;
+      /** Saves the run as finished. No agent starts. */
+      finished?: FinishedWork;
     },
   ): Promise<{
     run: RunRecord;
     message: RunMessageRecord;
   }> {
+    const finished = opts?.finished;
     const prompt = req.prompt.trim();
     if (!prompt) {
       throw new Error("Field 'prompt' is required.");
@@ -458,7 +507,10 @@ export class CloudAgentRunEngine {
       ...(req.resumeSessionId ? { harnessSessionId: req.resumeSessionId } : {}),
       ...(req.restoreSnapshotKey ? { workspaceSnapshotKey: req.restoreSnapshotKey } : {}),
       ...(repoSpec ? { repoSpec } : {}),
-      status: opts?.claimImmediately ? "running" : "queued",
+      status: finished ? "succeeded" : opts?.claimImmediately ? "running" : "queued",
+      ...(finished
+        ? { outputs: { summary: finished.summary }, gitOutcome: finished.gitOutcome, finishedAt: now }
+        : {}),
       ...(opts?.claimImmediately
         ? {
             leaseOwner: opts.claimImmediately.leaseOwner,
@@ -470,6 +522,7 @@ export class CloudAgentRunEngine {
         ...(req.resumeSessionId ? { resumed: true } : {}),
         ...(req.budget ? { budget: req.budget } : {}),
         ...(req.startSnapshotKeys ? { startSnapshotKeys: req.startSnapshotKeys } : {}),
+        ...(req.mergedRunIds ? { mergedRunIds: req.mergedRunIds } : {}),
       },
       createdAt: now,
       startedAt: now,
@@ -481,7 +534,9 @@ export class CloudAgentRunEngine {
       role: "user" as const,
       ...(req.author ? { author: req.author } : {}),
       content: prompt,
-      status: "queued" as const,
+      ...(finished
+        ? { status: "completed" as const, snapshotKey: req.restoreSnapshotKey, startedAt: now, finishedAt: now }
+        : { status: "queued" as const }),
       createdAt: now,
     };
     let message: RunMessageRecord;
@@ -504,7 +559,10 @@ export class CloudAgentRunEngine {
       },
       emitMeta,
     );
-    if (!opts?.claimImmediately) {
+    if (finished) {
+      await this.emit(runId, { kind: "assistant_text", text: finished.summary }, emitMeta);
+      await this.emit(runId, { kind: "run_status", status: "succeeded" }, emitMeta);
+    } else if (!opts?.claimImmediately) {
       await this.emit(runId, { kind: "run_status", status: "queued" }, emitMeta);
     }
 
@@ -816,6 +874,8 @@ export class CloudAgentRunEngine {
       factory?: CompiledFactory;
       repo: RunRepoSpec;
       taskId: string;
+      /** What the pull request's description says about the work. */
+      summary: string;
       /** Throw from this to leave everything as it is. */
       onBeforePush: () => Promise<void>;
       /** Called once the run has `pushStarted`. Throw from this if the push must not go on after all. */
@@ -827,64 +887,26 @@ export class CloudAgentRunEngine {
     if (!snapshotKey) return;
     // Nothing else tells the app that the task is past its last stage.
     this.onRunUpdated?.(run);
-    const factory = options.factory ?? this.factory;
-    const { networkPolicy } = factory?.workers[run.workerName] ?? {};
     const repoSpec = { ...options.repo, autoCreatePr: true };
-    const codeForge = this.codeForges[repoSpec.codeForge ?? "github"];
-    const secretScope = {
-      factoryName: factory?.name ?? "specfoundry",
-      workerName: run.workerName,
-      purpose: "worker" as const,
-    };
-    const sandbox = this.sandboxProvider;
+    await this.inTaskSandbox({ ...options, run, repo: repoSpec, snapshotKey }, async (workspace) => {
+      const { missingFiles, ...target } = workspace;
+      await removeLegacyStagedFiles(this.sandboxProvider, target.handle);
+      const saved = await this.artifactStore.get(snapshotKey);
+      const leftover = saved
+        ? findLeftoverConflicts(JSON.parse(new TextDecoder().decode(saved)) as WorkspaceSnapshotBundle)
+        : undefined;
 
-    // A server that stopped halfway through this may have left its sandbox behind.
-    await this.releaseLeftoverSandbox(runId);
-    const target = await sandbox.resolveRunner(resolveRunner(factory, run.runnerName));
-    const handle = await sandbox.allocate({
-      taskId: options.taskId,
-      runId,
-      target,
-      env: {},
-      networkPolicy,
-    });
-    try {
-      const repoMeta = await hydrateWorkspaceRepo({
-        sandbox,
-        handle,
-        runId,
-        repoSpec,
-        codeForge,
-        repoCache: this.repoCache,
-        secretScope,
-      });
-      const { missingFiles } = await restoreWorkspaceSnapshot({
-        artifacts: this.artifactStore,
-        sandbox,
-        handle,
-        snapshotKey,
-        filesOnly: true,
-      });
-      await removeLegacyStagedFiles(sandbox, handle);
-
-      const summary = typeof run.outputs?.summary === "string" ? run.outputs.summary : "";
       const savedOutcome = { filesChanged: 0, insertions: 0, deletions: 0, ...run.gitOutcome };
       const gitOutcome = await pushBranchAndOpenPr({
-        sandbox,
-        handle,
+        ...target,
+        sandbox: this.sandboxProvider,
         runId,
         title: getPullRequestTitle(run),
-        body: [
-          `Automated changes from SpecFoundry task \`${options.taskId}\`.`,
-          ...(summary ? [`### Summary\n\n${summary}`] : []),
-          ...(missingFiles.length > 0 ? [`### Missing files\n\n${describeMissingFiles(missingFiles)}`] : []),
-        ].join("\n\n"),
-        summary,
+        intro: `Automated changes from SpecFoundry task \`${options.taskId}\`.`,
+        summary: options.summary,
+        notes: describePullRequestProblems({ leftover, missingFiles }),
         repoSpec,
-        repoMeta,
         gitOutcome: savedOutcome,
-        codeForge,
-        secretScope,
         onBeforePush: async () => {
           await options.onBeforePush();
           await this.stateStore.updateRun(runId, {
@@ -897,6 +919,118 @@ export class CloudAgentRunEngine {
       if (!gitOutcome.pushed) return;
       await this.stateStore.updateRun(runId, { gitOutcome });
       this.onRunUpdated?.((await this.stateStore.getRun(runId))!);
+    });
+  }
+
+  /**
+   * Merges the work of stages that ran at the same time, in the order given, and saves the result.
+   * No agent takes part. The same work always gives the same result, so this can start over.
+   */
+  async mergeStages(options: {
+    factory: CompiledFactory;
+    repo: RunRepoSpec;
+    taskId: string;
+    /** The files they all started from. */
+    startSnapshotKey?: string;
+    /** Each stage with its last run. */
+    branches: Array<{ stage: string; run: RunRecord }>;
+  }): Promise<MergedStages> {
+    const { branches, startSnapshotKey } = options;
+    const run = branches.at(-1)!.run;
+    return this.inTaskSandbox({ ...options, run, snapshotKey: startSnapshotKey }, async (workspace) => {
+      const { handle, repoMeta } = workspace;
+      const shared = { artifacts: this.artifactStore, sandbox: this.sandboxProvider, handle };
+      const conflicts: MergedStages["conflicts"] = [];
+      const leftOut = [...workspace.missingFiles];
+      const merged: string[] = [];
+      for (const { stage, run } of branches) {
+        const key = run.workspaceSnapshotKey;
+        const changes = key && (await readHandoff(this.artifactStore, key, { isSameTask: true }));
+        if (!changes) continue;
+        leftOut.push(...changes.leftOut);
+        const result = await mergeChanges({
+          ...shared,
+          changes,
+          startSnapshotKeys: startSnapshotKey ? [startSnapshotKey] : [],
+          label: run.id,
+          who: { ours: merged.length > 0 ? joinNames(merged) : "the stages before", theirs: `'${stage}'` },
+          allowConflicts: true,
+          isSameTask: true,
+        });
+        if (result.problem) {
+          const hint = result.problem === "old-git" ? " Merging takes git 2.38 or newer in the sandbox." : "";
+          throw new Error(`the changes from '${stage}' don't fit: ${result.detail}.${hint}`);
+        }
+        conflicts.push(...result.conflicts.map((conflict) => ({ ...conflict, stage })));
+        merged.push(`'${stage}'`);
+      }
+      const { snapshotKey, gitOutcome } = await captureWorkspaceSnapshot({
+        ...shared,
+        runId: run.id,
+        messageId: "merged",
+        harnessType: run.harnessType,
+        sessionStatePaths: [],
+        repoMeta,
+        // Each stage's files were small enough to save, so what they add up to is kept as well.
+        maxSnapshotBytes: Infinity,
+      });
+      return { snapshotKey, gitOutcome, conflicts, leftOut: [...new Set(leftOut)] };
+    });
+  }
+
+  /** Puts a task's files in a sandbox of their own, without an agent, for as long as `use` takes. */
+  private async inTaskSandbox<T>(
+    options: {
+      factory?: CompiledFactory;
+      repo: RunRepoSpec;
+      taskId: string;
+      /** Its worker decides which runner the sandbox gets. No agent may be working on it. */
+      run: RunRecord;
+      snapshotKey?: string;
+    },
+    use: (workspace: {
+      handle: SandboxHandle;
+      repoMeta: HydrateRepoResult;
+      codeForge?: CodeForgeAdapter;
+      secretScope: SecretScope;
+      missingFiles: string[];
+    }) => Promise<T>,
+  ): Promise<T> {
+    const { repo, run, taskId, snapshotKey } = options;
+    const factory = options.factory ?? this.factory;
+    const { networkPolicy } = factory?.workers[run.workerName] ?? {};
+    const codeForge = this.codeForges[repo.codeForge ?? "github"];
+    const secretScope = {
+      factoryName: factory?.name ?? "specfoundry",
+      workerName: run.workerName,
+      purpose: "worker" as const,
+    };
+    const sandbox = this.sandboxProvider;
+
+    // A server that stopped halfway through this may have left its sandbox behind.
+    await this.releaseLeftoverSandbox(run.id);
+    const target = await sandbox.resolveRunner(resolveRunner(factory, run.runnerName));
+    const handle = await sandbox.allocate({ taskId, runId: run.id, target, env: {}, networkPolicy });
+    try {
+      const repoMeta = await hydrateWorkspaceRepo({
+        sandbox,
+        handle,
+        runId: run.id,
+        repoSpec: repo,
+        codeForge,
+        repoCache: this.repoCache,
+        secretScope,
+      });
+      const { missingFiles } = snapshotKey
+        ? await restoreWorkspaceSnapshot({
+            artifacts: this.artifactStore,
+            sandbox,
+            handle,
+            snapshotKey,
+            filesOnly: true,
+          })
+        : { missingFiles: [] };
+      return await use({ handle, repoMeta, codeForge, secretScope, missingFiles });
     } finally {
       await sandbox.release(handle).catch(() => {});
     }
@@ -1354,6 +1488,8 @@ export class CloudAgentRunEngine {
     let redactor = new SecretRedactor();
     let repoMeta: HydrateRepoResult | undefined;
     let workspace: ActiveWorkspace | undefined;
+    /** Conflicts that a merge left in the workspace, as of the last turn. */
+    let leftover: string | undefined;
     let activeTurn: { message: RunMessageRecord; saved: boolean } | undefined;
 
     // Never fails the turn. If the session is lost, the next reply that needs it says so.
@@ -1365,6 +1501,12 @@ export class CloudAgentRunEngine {
         cwd: sandbox.workspaceDir,
         env,
       }).catch(() => {});
+    };
+
+    const reportMissingFiles = async (missingFiles: string[]) => {
+      if (missingFiles.length === 0) return;
+      const message = describeMissingFiles(missingFiles);
+      await this.emit(runId, { kind: "error", code: "SNAPSHOT_FILES_MISSING", message, fatal: false }, emitMeta);
     };
 
     const saveTurn = async (
@@ -1499,14 +1641,19 @@ export class CloudAgentRunEngine {
         });
         const snapshotKeys = readStartSnapshotKeys(initialRun);
         if (snapshotKeys.length > 0) {
-          repoMeta = await startFromParent({
+          const isSameTask = !initialRun.parentRunId;
+          const start = await startFromSnapshots({
             artifacts: this.artifactStore,
             sandbox: this.sandboxProvider,
             handle,
             snapshotKeys,
             repoMeta,
+            isSameTask,
             signal: runAbort.signal,
           });
+          repoMeta = start.repoMeta;
+          // A parent hears about these when it starts its child.
+          if (isSameTask && !latestSnapshotKey) await reportMissingFiles(start.leftOut);
         }
       }
 
@@ -1521,18 +1668,7 @@ export class CloudAgentRunEngine {
           signal: runAbort.signal,
         });
         hasSavedSession = hasSession;
-        if (missingFiles.length > 0) {
-          await this.emit(
-            runId,
-            {
-              kind: "error",
-              code: "SNAPSHOT_FILES_MISSING",
-              message: describeMissingFiles(missingFiles),
-              fatal: false,
-            },
-            emitMeta,
-          );
-        }
+        await reportMissingFiles(missingFiles);
       }
 
       // Stage harness system prompt, skills, MCP servers (including specfoundry-agents bridge), and worker hooks
@@ -1549,7 +1685,7 @@ export class CloudAgentRunEngine {
           headers: { Authorization: `Bearer ${mcpRunToken}` },
         };
         stagedSystemPrompt = `${stagedSystemPrompt.trim()}${buildMultiAgentSystemPromptHint(runId, {
-          isChild: readStartSnapshotKeys(initialRun).length > 0,
+          isChild: initialRun.parentRunId !== undefined && readStartSnapshotKeys(initialRun).length > 0,
         })}`;
       }
 
@@ -1794,17 +1930,12 @@ export class CloudAgentRunEngine {
         await checkLease();
 
         // Capture workspace snapshot after every turn for seamless continuation & diff inspection
-        const { git } = await saveTurn(handle, turn);
-        const leftover =
-          git?.restorePatch &&
-          describeLeftoverConflicts({
-            patch: Buffer.from(git.restorePatch, "base64"),
-            otherPaths: git.unsavedFiles ?? [],
-          });
+        leftover = findLeftoverConflicts(await saveTurn(handle, turn));
         if (leftover) {
+          const message = describeLeftoverForChat(leftover, initialRun);
           await this.emit(
             runId,
-            { kind: "error", code: "CONFLICTS_NOT_RESOLVED", message: leftover, fatal: false },
+            { kind: "error", code: "CONFLICTS_NOT_RESOLVED", message, fatal: false },
             emitMeta,
           );
         }
@@ -1888,6 +2019,7 @@ export class CloudAgentRunEngine {
             runId,
             title: getPullRequestTitle(initialRun),
             summary: lastSummary,
+            notes: describePullRequestProblems({ leftover }),
             repoSpec: initialRun.repoSpec,
             repoMeta,
             gitOutcome,

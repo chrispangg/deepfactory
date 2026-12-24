@@ -258,20 +258,19 @@ function parseBudgetFlags(flags: Record<string, string | boolean>): TaskBudget |
   });
 }
 
-function formatOutcome({ task, openGate, scores }: RunTaskOutcome): string {
-  if (openGate) {
-    return [
-      "",
-      `Task ${task.id} paused on gate ${openGate.id} (${openGate.gateName})`,
-      `  Prompt: ${openGate.prompt}`,
-      `  Expected: ${openGate.expectedOutputs}`,
-      `  Resume: specfoundry gate respond ${openGate.id} --answer <value> [--note "..."]`,
-      "",
-    ].join("\n");
-  }
+function formatOutcome({ task, openGates, scores }: RunTaskOutcome): string {
+  const gates = openGates.flatMap((gate) => [
+    `Task ${task.id} paused on gate ${gate.id} (${gate.gateName})`,
+    `  Prompt: ${gate.prompt}`,
+    `  Expected: ${gate.expectedOutputs}`,
+    `  Resume: specfoundry gate respond ${gate.id} --answer <value> [--note "..."]`,
+  ]);
+  if (task.status === "waiting_on_gate" && gates.length > 0) return ["", ...gates, ""].join("\n");
   return [
     "",
     `Task ${task.id} status=${task.status}`,
+    // Its other parallel stages are still at work.
+    ...gates,
     ...(task.errorMessage ? [`  ${task.errorMessage}`] : []),
     ...scores.map(
       (s) => `  [score:${s.passed ? "PASS" : "FAIL"}] ${s.scorerName}: ${s.label} (${s.score}) — ${s.rationale}`,
@@ -1464,6 +1463,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
             {
               task: outcome.task,
               openGate: outcome.openGate ?? null,
+              openGates: outcome.openGates,
               scores: outcome.scores,
               events: streamedEvents,
             },
@@ -1525,7 +1525,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
           : await orchestrator.retryTask(taskId, { budget });
       const outcome: RunTaskOutcome =
         subcommand === "cancel" || flags["no-resume"]
-          ? { task, scores: [] }
+          ? { task, openGates: [], scores: [] }
           : await orchestrator.runUntilBlocked(taskId);
       io.stdout(flags.json ? `${JSON.stringify(outcome, null, 2)}\n` : formatOutcome(outcome));
       return outcome.task.status === "failed" ? 1 : 0;
@@ -1612,7 +1612,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
         });
 
         const outcome = flags["no-resume"]
-          ? { task: (await rt.stateStore.getTask(answeredGate.taskId))!, openGate: undefined, scores: [] }
+          ? { task: (await rt.stateStore.getTask(answeredGate.taskId))!, openGates: [], scores: [] }
           : await orchestrator.runUntilBlocked(answeredGate.taskId);
 
         if (flags.json) {
@@ -1622,6 +1622,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
                 gate: answeredGate,
                 task: outcome.task,
                 openGate: outcome.openGate ?? null,
+                openGates: outcome.openGates,
                 scores: outcome.scores,
               },
               null,

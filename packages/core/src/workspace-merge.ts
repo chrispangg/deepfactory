@@ -257,7 +257,7 @@ export async function mergeTrees(
 
 /**
  * Finds what a merge with conflicts put in the workspace and nobody has cleaned up, in a run's
- * changes. Returns a warning, or undefined if there's nothing left.
+ * changes. Returns a description, or undefined if there's nothing left.
  */
 export function describeLeftoverConflicts(changes: {
   patch: Uint8Array;
@@ -277,6 +277,5 @@ export function describeLeftoverConflicts(changes: {
     "A merge left conflicts that aren't resolved.",
     ...(copies.length > 0 ? [`Second versions of files: ${list(copies)}.`] : []),
     ...(marked.length > 0 ? [`Files with conflict markers: ${list(marked)}.`] : []),
-    "They're part of this run's changes, and of its pull request if it opens one. Reply to have the agent resolve them.",
   ].join(" ");
 }
