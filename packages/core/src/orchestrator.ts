@@ -152,6 +152,11 @@ function createForemanFrame(factory: CompiledFactory): ScopeFrame {
   };
 }
 
+/** Only the server's owner can raise the limits of a repo's own factory. */
+function adviseOnLimit(task: TaskRecord, action: string): string {
+  return task.factorySource ? "" : ` To go on, ${action} with a higher limit.`;
+}
+
 function toStageRunResult(run: RunRecord): StageRunResult {
   return {
     runId: run.id,
@@ -440,7 +445,7 @@ export class BlueprintOrchestrator {
     const budget = options.budget ? { ...task.budget, ...options.budget } : task.budget;
     const reachedLimit = startsStage && (await this.findReachedLimit({ ...task, budget }));
     if (reachedLimit) {
-      throw new TaskConflictError(`${reachedLimit} To go on, retry it with a higher limit.`, TASK_LIMIT_REACHED);
+      throw new TaskConflictError(`${reachedLimit}${adviseOnLimit(task, "retry it")}`, TASK_LIMIT_REACHED);
     }
     const retry = { taskId, version: task.version, budget, retriedAt: new Date().toISOString(), ...plan };
     if (!(await this.stateStore.retryTask(retry))) {
@@ -460,7 +465,8 @@ export class BlueprintOrchestrator {
     task: TaskRecord,
   ): Promise<{ usage: TaskUsage; limit: TaskBudget; reachedLimit?: string }> {
     const { usage, limit } = await this.runEngine.getTaskUsage(task);
-    const reachedLimit = describeReachedLimit(usage, limit);
+    const reachedLimit =
+      describeReachedLimit(usage, limit) ?? (await this.runEngine.findReachedDayLimit(task.factorySource));
     return { usage, limit, ...(reachedLimit ? { reachedLimit } : {}) };
   }
 
@@ -1198,7 +1204,7 @@ export class BlueprintOrchestrator {
     const { scopeStack, worker, scopePath, stageName, prompt } = params;
     const reachedLimit = await this.findReachedLimit(task);
     if (reachedLimit) {
-      const errorMessage = `${reachedLimit} ${stageName ? `'${stageName}' didn't start` : "The agent didn't start"}, and the work so far is saved. To go on, retry the task with a higher limit.`;
+      const errorMessage = `${reachedLimit} ${stageName ? `'${stageName}' didn't start` : "The agent didn't start"}, and the work so far is saved.${adviseOnLimit(task, "retry the task")}`;
       await commit({ task: { status: "failed", errorMessage, ...(scopeStack ? { scopeStack } : {}) } });
       throw new TaskReleasedError();
     }

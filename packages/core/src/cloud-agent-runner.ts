@@ -55,6 +55,13 @@ import { ModelConnector, type ModelAccess } from "./model-access.ts";
 import { ModelGateway, type ModelSession } from "./model-gateway.ts";
 import type { ModelCall, ModelPrices } from "./model-usage.ts";
 import { LimitedSandbox, type ReachedLimit } from "./limited-sandbox.ts";
+import {
+  DEFAULT_REPO_BUDGET,
+  describeReachedDayLimit,
+  getSpendingDay,
+  limitRepoTask,
+  type RepoBudget,
+} from "./repo-budget.ts";
 import { DEFAULT_RUN_LIMITS, MAX_CHILD_RUNS } from "./run-limits.ts";
 import { RunSlots, type RunSlot } from "./run-slots.ts";
 import {
@@ -157,7 +164,7 @@ export interface CloudAgentRunEngineOptions {
   /** Optional in-sandbox Multi-Agent MCP bridge configuration. */
   multiAgentMcp?: MultiAgentMcpConfig;
   /** Optional default per-run token / USD cost budget guardrails. */
-  budgets?: RunBudgetConfig & TaskBudget;
+  budgets?: RunBudgetConfig & TaskBudget & { repos?: Partial<RepoBudget> };
   /** Prices for models that SpecFoundry doesn't know, or to use instead of the ones it does. */
   modelPrices?: ModelPrices;
   onRunEvent?: (
@@ -348,6 +355,7 @@ export class CloudAgentRunEngine {
   private readonly leaseTtlMs: number;
   private readonly limits: SandboxLimits;
   private readonly budgets?: RunBudgetConfig & TaskBudget;
+  private readonly repoBudget: RepoBudget;
   private multiAgentMcp?: MultiAgentMcpConfig;
   private readonly onRunEvent?: CloudAgentRunEngineOptions["onRunEvent"];
   private readonly onRunUpdated?: CloudAgentRunEngineOptions["onRunUpdated"];
@@ -384,6 +392,7 @@ export class CloudAgentRunEngine {
     this.limits = { ...DEFAULT_RUN_LIMITS, ...options.limits };
     this.slots = new RunSlots(options.concurrency);
     this.budgets = options.budgets;
+    this.repoBudget = { ...DEFAULT_REPO_BUDGET, ...options.budgets?.repos };
     this.modelGateway = new ModelGateway(options.modelPrices);
     this.multiAgentMcp = options.multiAgentMcp;
     this.onRunEvent = options.onRunEvent;
@@ -1062,11 +1071,23 @@ export class CloudAgentRunEngine {
   async getTaskUsage(task: TaskRecord): Promise<{ usage: TaskUsage; limit: TaskBudget }> {
     return {
       usage: sumTaskUsage(await this.stateStore.listRunTree(task.id)),
-      limit: resolveTaskLimit(this.budgets, task.budget),
+      limit: this.resolveTaskLimit(task),
     };
   }
 
-  /** Says why the task that a run belongs to, at any depth, may start nothing new. */
+  private resolveTaskLimit(task?: Pick<TaskRecord, "budget" | "factorySource">): TaskBudget {
+    const limit = resolveTaskLimit(this.budgets, task?.budget);
+    return task?.factorySource ? limitRepoTask(limit, this.repoBudget) : limit;
+  }
+
+  /** Says that a repo's factory has spent all it may today, or returns undefined. */
+  async findReachedDayLimit(source: FactorySource | undefined): Promise<string | undefined> {
+    if (!source) return undefined;
+    const spent = await this.stateStore.addRepoSpending(getRepoKey(source), getSpendingDay(), 0);
+    return describeReachedDayLimit(`${source.owner}/${source.name}`, spent, this.repoBudget);
+  }
+
+  /** Says why the task that a run belongs to, at any depth, or its repo may use no more. */
   private async findReachedLimit(run: RunRecord): Promise<string | undefined> {
     let top = run;
     while (!top.taskId && top.parentRunId) {
@@ -1075,9 +1096,13 @@ export class CloudAgentRunEngine {
       top = parent;
     }
     const task = top.taskId ? await this.stateStore.getTask(top.taskId) : null;
-    if (!task) return undefined;
-    const { usage, limit } = await this.getTaskUsage(task);
-    return describeReachedLimit(usage, limit);
+    if (task) {
+      const { usage, limit } = await this.getTaskUsage(task);
+      return describeReachedLimit(usage, limit) ?? (await this.findReachedDayLimit(task.factorySource));
+    }
+    if (!top.factorySource) return undefined;
+    const usage = sumTaskUsage([top, ...(await this.stateStore.listRuns({ parentRunId: top.id, limit: 1000 }))]);
+    return describeReachedLimit(usage, this.resolveTaskLimit(top)) ?? (await this.findReachedDayLimit(top.factorySource));
   }
 
   /** Finds or makes the snapshot a new child starts from. */
@@ -1353,12 +1378,13 @@ export class CloudAgentRunEngine {
       return failed;
     }
 
-    if (initialRun.parentRunId) {
+    if (initialRun.parentRunId || initialRun.factorySource) {
       const [first] = await this.stateStore.listRunMessages(runId);
       const isReply = first !== undefined && first.status !== "queued";
-      const reachedLimit = isReply ? undefined : await this.findReachedLimit(initialRun);
+      const mayGoOn = isReply && !initialRun.factorySource;
+      const reachedLimit = mayGoOn ? undefined : await this.findReachedLimit(initialRun);
       if (reachedLimit) {
-        const message = `${reachedLimit} This child run didn't start.`;
+        const message = `${reachedLimit} This ${initialRun.parentRunId ? "child run" : "run"} didn't start.`;
         return this.finishRun(runId, "failed", { code: TASK_LIMIT_REACHED, message });
       }
     }
@@ -1433,12 +1459,21 @@ export class CloudAgentRunEngine {
     let modelSession: ModelSession | undefined;
     let activeTurn: { message: RunMessageRecord; saved: boolean } | undefined;
 
+    /** The same for what a repo's factory may spend. The run's own usage is saved before this. */
+    const checkRepoSpending = async (model: string, costUsd: number | undefined) => {
+      if (costUsd === undefined) {
+        const message = `SpecFoundry doesn't know what '${model}' costs, so a repository's own factory can't use it. The server's owner can add it to 'modelPrices' in runtime.yaml.`;
+        return stopAtLimit({ code: "MODEL_PRICE_UNKNOWN", message });
+      }
+      const reached = await this.findReachedLimit(initialRun);
+      if (reached) await stopAtLimit({ code: TASK_LIMIT_REACHED, message: `${reached} This run was stopped.` });
+    };
     const unpricedModels = new Set<string>();
     const warnAboutPrice = async (model: string) => {
       if (unpricedModels.has(model)) return;
       unpricedModels.add(model);
       const task = initialRun.taskId ? await this.stateStore.getTask(initialRun.taskId) : null;
-      const { maxTaskCostUsd } = resolveTaskLimit(this.budgets, task?.budget);
+      const { maxTaskCostUsd } = this.resolveTaskLimit(task ?? undefined);
       if (!effectiveBudget?.maxRunCostUsd && !maxTaskCostUsd) return;
       const message = `SpecFoundry doesn't know what '${model}' costs, so limits in dollars don't count it. Add it to 'modelPrices' in runtime.yaml.`;
       await this.emit(runId, { kind: "error", code: "MODEL_PRICE_UNKNOWN", message, fatal: false }, emitMeta);
@@ -1551,12 +1586,18 @@ export class CloudAgentRunEngine {
           ? createRunScopedToken(runId, this.multiAgentMcp!.tokenSecret)
           : undefined;
       if (harness.findModelRoutes) {
-        modelSession = this.modelGateway.open(async ({ model, usage }) => {
+        const { factorySource } = initialRun;
+        const countCall = async ({ model, usage }: ModelCall) => {
+          if (factorySource && usage.costUsd) {
+            await this.stateStore.addRepoSpending(getRepoKey(factorySource), getSpendingDay(), usage.costUsd);
+          }
           if (takenOver) return;
           await countUsage(usage);
           await this.stateStore.updateRun(runId, { usage: cumulativeUsage });
-          if (usage.costUsd === undefined) await warnAboutPrice(model);
-        });
+          if (factorySource && !isFinished) await checkRepoSpending(model, usage.costUsd);
+          else if (usage.costUsd === undefined) await warnAboutPrice(model);
+        };
+        modelSession = this.modelGateway.open(countCall, { isStrict: factorySource !== undefined });
       }
       redactor = new SecretRedactor({
         ...authEnv,
@@ -1602,6 +1643,13 @@ export class CloudAgentRunEngine {
           model: initialRun.model,
           signal: runAbort.signal,
         });
+      }
+
+      if (initialRun.factorySource && !modelAccess.endpoints && !harness.callsNoModel) {
+        const reason = modelAccess.reason ?? `the server doesn't support '${harness.type}'`;
+        throw new Error(
+          `A repository's own factory only runs with agents whose model the server calls, so that it can limit what they spend. This agent would call its model itself, because ${reason}.`,
+        );
       }
 
       // Phase A: Hydrate repository if configured

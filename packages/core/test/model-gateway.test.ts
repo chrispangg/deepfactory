@@ -187,4 +187,26 @@ describe("what a model reply costs", () => {
     expect(await getCost("my-model", cached, prices)).toBeCloseTo(0.6 * 2 + 0.4 * 0.5 + 1);
     expect(await getCost("claude-sonnet-5-5")).toBeGreaterThan(0);
   });
+
+  test("includes the provider's own web searches", async () => {
+    const tokens = { input_tokens: 0, output_tokens: 0 };
+    const replies: Array<[ModelRoute["api"], string, object, number]> = [
+      ["openai", "/responses", { output: [{ type: "web_search_call" }, { type: "message" }], usage: tokens }, 0.01],
+      ["anthropic", "/v1/messages", { usage: { ...tokens, server_tool_use: { web_search_requests: 3 } } }, 0.03],
+      [
+        "gemini",
+        "/v1beta/models/my-model:generateContent",
+        { candidates: [{ groundingMetadata: { webSearchQueries: ["a", "b"] } }], usageMetadata: { promptTokenCount: 1 } },
+        0.028,
+      ],
+    ];
+    for (const [api, path, reply, cost] of replies) {
+      const { provider, open } = createSetup({ "my-model": { input: 0, output: 0 } });
+      const { session, calls } = open(api);
+      provider.onRequest = () => Response.json(reply);
+      await (await send(session, path, { model: "my-model" })).text();
+      await session.settle();
+      expect(calls[0]!.usage.costUsd).toBeCloseTo(cost);
+    }
+  });
 });

@@ -34,6 +34,8 @@ export interface ModelAccess {
   /** Set when the server calls the models. Otherwise the agent does, with the real keys. */
   endpoints?: ModelEndpoint[];
   warning?: SandboxWarning;
+  /** Why the agent calls its model itself, as the end of a sentence that starts with "because". */
+  reason?: string;
 }
 
 /** Decides whether the server can call the models for an agent, before anything else is in its sandbox. */
@@ -49,6 +51,7 @@ export class ModelConnector {
       if (!(err instanceof ModelRouteError)) throw err;
       return {
         authEnv: req.authEnv,
+        reason: err.message,
         warning: {
           code: MODEL_CALLED_BY_AGENT,
           message: `This agent calls its model itself, because ${err.message}. Whatever it signs in with is inside its sandbox, and its token count is its own.`,

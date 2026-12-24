@@ -222,6 +222,8 @@ export interface HarnessAdapter {
    * It runs before anything from a repository is in the sandbox.
    */
   findModelRoutes?(req: HarnessModelRequest): Promise<ModelRoute[]>;
+  /** Set for a stand-in that never calls a model, so that nothing has to count what it costs. */
+  readonly callsNoModel?: boolean;
 
   buildStagedFiles(ctx: HarnessStageContext): Record<string, string>;
   buildCommand(req: HarnessCommandRequest): HarnessCommandSpec;
@@ -680,6 +682,12 @@ export interface StateStore {
     id: string,
     answer: { responseAnswer: string; responseNote?: string; answeredBy?: string; answeredAt: string },
   ): Promise<boolean>;
+
+  /**
+   * Adds to what the factory of a repo spent on a day, such as "2026-12-31", and returns that day's
+   * total. `repo` is named by `getRepoKey`. Add 0 to only read it.
+   */
+  addRepoSpending(repo: string, day: string, costUsd: number): Promise<number>;
 
   appendEvent(event: Omit<EventRecord, "id" | "seq">): Promise<EventRecord>;
   listEvents(filter: { taskId?: string; runId?: string; stageName?: string; afterSeq?: number }): Promise<EventRecord[]>;

@@ -165,6 +165,7 @@ export {
   TASK_LIMIT_REACHED,
   type TaskUsage,
 } from "./task-limit.ts";
+export { DEFAULT_REPO_BUDGET, getSpendingDay, parseRepoBudget, type RepoBudget } from "./repo-budget.ts";
 export { DEFAULT_RUN_LIMITS, MAX_CHILD_RUNS, parseRunLimits } from "./run-limits.ts";
 export { TaskRecoveryLoop, type TaskRecoveryLoopOptions } from "./task-recovery.ts";
 export {

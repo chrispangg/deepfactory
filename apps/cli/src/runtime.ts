@@ -29,6 +29,7 @@ import {
   LlmScorerJudge,
   loadRuntimeProfile,
   parseHostList,
+  parseRepoBudget,
   parseRunLimits,
   OpenAIChatClient,
   OpenCodeHarnessAdapter,
@@ -231,6 +232,18 @@ export function resolveEffectiveRuntimeProfile(
   profile.limits = {
     ...profile.limits,
     ...parseRunLimits({ hours: env.SPECFOUNDRY_MAX_RUN_HOURS, diskGb: env.SPECFOUNDRY_MAX_RUN_DISK_GB }),
+  };
+
+  profile.budgets = {
+    ...profile.budgets,
+    repos: {
+      ...profile.budgets?.repos,
+      ...parseRepoBudget({
+        maxTaskTokens: env.MAX_REPO_TASK_TOKENS,
+        maxTaskCostUsd: env.MAX_REPO_TASK_COST_USD,
+        maxDayCostUsd: env.MAX_REPO_DAY_COST_USD,
+      }),
+    },
   };
 
   // Apply explicit CLI overrides cleanly on top of runtime.yaml

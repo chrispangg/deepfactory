@@ -1251,6 +1251,16 @@ export class PgStateStore implements StateStore {
     return res.rows.length > 0;
   }
 
+  async addRepoSpending(repo: string, day: string, costUsd: number): Promise<number> {
+    const res = await this.pg.query(
+      `INSERT INTO repo_spending (repo, day, cost_usd) VALUES ($1, $2, $3)
+       ON CONFLICT (repo, day) DO UPDATE SET cost_usd = repo_spending.cost_usd + excluded.cost_usd
+       RETURNING cost_usd`,
+      [repo, day, costUsd],
+    );
+    return Number(res.rows[0]!.cost_usd);
+  }
+
   async listWebhookDeliveries(limit = 50): Promise<WebhookDeliveryRecord[]> {
     const res = await this.pg.query(
       `SELECT webhook_name, delivery_id, received_at

@@ -33,6 +33,7 @@ const SOURCE: FactorySource = { codeForge: "github", owner: "acme", name: "shop"
 /** Runs its prompt as a shell script. */
 const SHELL: HarnessAdapter = {
   type: "shell",
+  callsNoModel: true,
   sessionStatePaths: [],
   buildStagedFiles: ({ systemPrompt }) => ({ "/run/factory/prompt.md": systemPrompt }),
   buildCommand: ({ prompt }) => ({ cmd: ["sh", "-c", prompt], env: {} }),

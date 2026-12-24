@@ -16,6 +16,21 @@ const FREE_PATHS: Record<ModelRoute["api"], RegExp> = {
   gemini: /^(GET \/v1(alpha|beta)?\/models|POST \/v1(alpha|beta)?\/models\/[\w.-]+:countTokens)$/,
 };
 
+/** Replies a strict run may have under way at once, so that it can't go far past its limit with them. */
+const MAX_STRICT_CALLS = 5;
+/** Tools of the provider that cost extra, which isn't in the tokens a reply reports. */
+const UNCOUNTED_TOOL = /^(image_generation|code_interpreter|code_execution)/;
+
+/** Leaves out what would cost more than the price list says. */
+function removeUncountedExtras(payload: Record<string, unknown>): void {
+  delete payload.service_tier;
+  delete payload.speed;
+  delete payload.inference_geo;
+  if (Array.isArray(payload.tools)) {
+    payload.tools = payload.tools.filter((tool) => !UNCOUNTED_TOOL.test(String((tool as { type?: unknown })?.type)));
+  }
+}
+
 /** Where the CLIs put their key. The real one goes to the provider in the same place. */
 const KEY_HEADERS = ["authorization", "x-api-key", "x-goog-api-key"];
 
@@ -77,6 +92,8 @@ export class ModelSession {
   private readonly openCalls = new Set<() => void>();
   private saved: Promise<void> = Promise.resolve();
   private onTestCall?: () => void;
+  private freePlaces: number;
+  private readonly waiting: Array<() => void> = [];
 
   constructor(
     /** The first part of the path of its URL. A sandbox can call only its own run's. */
@@ -85,7 +102,11 @@ export class ModelSession {
     readonly url: string,
     private readonly onCall: (call: ModelCall) => Promise<void>,
     private readonly onClose: (session: ModelSession) => Promise<void>,
-  ) {}
+    /** Whether the run could try to spend more than its limits allow. */
+    readonly isStrict: boolean,
+  ) {
+    this.freePlaces = isStrict ? MAX_STRICT_CALLS : Infinity;
+  }
 
   setRoutes(routes: Array<{ route: ModelRoute; key: string }>): void {
     this.routes = new Map(routes.map((entry) => [entry.route.id, entry]));
@@ -111,6 +132,17 @@ export class ModelSession {
   addOpenCall(stop: () => void): () => void {
     this.openCalls.add(stop);
     return () => this.openCalls.delete(stop);
+  }
+
+  /** Waits until the run may have one more reply under way. Call the returned function after it. */
+  async takePlace(): Promise<() => void> {
+    if (this.freePlaces > 0) this.freePlaces -= 1;
+    else await new Promise<void>((resolve) => this.waiting.push(resolve));
+    return () => {
+      const next = this.waiting.shift();
+      if (next) next();
+      else this.freePlaces += 1;
+    };
   }
 
   count(call: ModelCall | undefined): void {
@@ -141,7 +173,7 @@ export class ModelGateway {
 
   constructor(private readonly prices: ModelPrices = {}) {}
 
-  open(onCall: (call: ModelCall) => Promise<void>): ModelSession {
+  open(onCall: (call: ModelCall) => Promise<void>, { isStrict = false } = {}): ModelSession {
     this.server ??= Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
@@ -151,13 +183,14 @@ export class ModelGateway {
       error: () => refuse(500, "The server couldn't handle this model request."),
     });
     const id = randomBytes(8).toString("hex");
-    const session = new ModelSession(id, `http://127.0.0.1:${this.server.port}/${id}/`, onCall, async () => {
+    const onClose = async () => {
       this.sessions.delete(id);
       if (this.sessions.size > 0) return;
       const server = this.server;
       this.server = undefined;
       await server?.stop(true);
-    });
+    };
+    const session = new ModelSession(id, `http://127.0.0.1:${this.server.port}/${id}/`, onCall, onClose, isStrict);
     this.sessions.set(id, session);
     return session;
   }
@@ -218,12 +251,17 @@ export class ModelGateway {
     if (api === "openai" && path === "/chat/completions" && payload.stream) {
       payload.stream_options = { ...(payload.stream_options as object | undefined), include_usage: true };
     }
+    if (session.isStrict) removeUncountedExtras(payload);
     // Send what was checked above, not the original text, which could repeat a field.
     const body = JSON.stringify(payload);
 
+    const givePlace = await session.takePlace();
     // The last reply may have used up the run's limit, which ends the session.
     await session.settle();
-    if (session.findRoute(routeId) !== target) return refuse(403, "This run has ended.");
+    if (session.findRoute(routeId) !== target || req.signal.aborted) {
+      givePlace();
+      return refuse(403, "This run has ended.");
+    }
 
     const reader = new ModelReplyReader(
       api,
@@ -237,6 +275,7 @@ export class ModelGateway {
       isCounted = true;
       removeOpenCall();
       session.count(call);
+      givePlace();
     };
     const stop = () => {
       abort.abort();

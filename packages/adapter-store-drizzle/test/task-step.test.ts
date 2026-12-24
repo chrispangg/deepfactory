@@ -195,6 +195,15 @@ describe.each(DATABASES)("state store (%s)", (database) => {
     expect((await store.claimNextRunnableRun("pool", 60_000, { exceptRepos: [] }))?.id).toBe("busy-repo");
   });
 
+  test("each repo's spending adds up for each day, also when it comes at once", async () => {
+    const store = await openStore(database);
+    await Promise.all(Array.from({ length: 20 }, () => store.addRepoSpending("github/acme/shop", "2026-12-31", 0.25)));
+    await store.addRepoSpending("github/acme/shop", "2027-01-01", 2);
+    await store.addRepoSpending("github/acme/other", "2026-12-31", 3);
+    expect(await store.addRepoSpending("github/acme/shop", "2026-12-31", 0)).toBe(5);
+    expect(await store.addRepoSpending("github/acme/new", "2026-12-31", 0)).toBe(0);
+  });
+
   test("a stopped run can be queued again", async () => {
     const store = await openStore(database);
     await store.createRun(createRun("run"));
