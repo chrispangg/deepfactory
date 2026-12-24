@@ -536,6 +536,21 @@ describe("Interactive PR Comment Follow-ups, Slack & Teams Triggers, and Run-Mod
       expect(slashMsgs[0]!.author).toBe("diana");
 
       // 5. Events API app_mention -> creates run correlated to slack:<channel>:<thread_ts>
+      const typoForm = new URLSearchParams({ text: "--worker implementor Fix it", user_name: "diana" }).toString();
+      const typoRes = await env.handler(
+        new Request("http://127.0.0.1/webhooks/slack", {
+          method: "POST",
+          headers: {
+            "content-type": "application/x-www-form-urlencoded",
+            "x-slack-request-timestamp": nowSec,
+            "x-slack-signature": signSlack(secret, nowSec, typoForm),
+          },
+          body: typoForm,
+        }),
+      );
+      expect(typoRes.status).toBe(200);
+      expect(((await typoRes.json()) as { text: string }).text).toContain("'implementor' isn't in this factory");
+
       const mention1 = JSON.stringify({
         type: "event_callback",
         event_id: "Ev001",

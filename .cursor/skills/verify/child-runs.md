@@ -15,3 +15,4 @@
 
 - A child starts with a copy of its parent's files, and `get_child_changes` / `apply_child_changes` bring its work back into the parent's one pull request.
 - Two children and one PR with 1 and 4 worker slots, ignored and secret files, the size limit, conflicts, failed and cancelled children, access, replies and grandchildren: `packages/core/test/child-handoff.test.ts`.
+- Which worker and `networkPolicy` a child gets, and that unknown workers are refused: `packages/core/test/child-worker.test.ts`.
