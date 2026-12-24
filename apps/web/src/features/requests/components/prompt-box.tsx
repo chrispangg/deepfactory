@@ -103,7 +103,7 @@ export function PromptBox({
   onStart: (payload: StartRunPayload) => Promise<void>;
   onStartBlueprint: (payload: StartBlueprintPayload) => Promise<void>;
 }) {
-  const [prompt, setPrompt] = useState("");
+  const [prompt, setPrompt] = useState(process.env.NEXT_PUBLIC_DEMO_REQUEST ?? "");
   const [savedOptions, setOptions] = useState<RunOptions>(() =>
     parseRunOptions(browserStorage.get(STORAGE_KEY), factory),
   );

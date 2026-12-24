@@ -5,8 +5,16 @@ const isStandalone = process.env.NEXT_OUTPUT === "standalone";
 const isDev = process.env.NODE_ENV === "development";
 const apiTarget = process.env.SPECFOUNDRY_API_URL ?? "http://127.0.0.1:4310";
 
+// `demo/build.ts` sets this. The demo has its own output folder, so it never replaces the app's.
+const demoRequest = process.env.NEXT_PUBLIC_DEMO_REQUEST ?? "";
+
 const nextConfig = {
   reactStrictMode: true,
+  env: {
+    // Always defined, because the build drops code behind an empty setting but not a missing one.
+    NEXT_PUBLIC_DEMO_REQUEST: demoRequest,
+  },
+  ...(demoRequest ? { basePath: "/demo", distDir: "out-demo" } : {}),
   output: isStandalone ? "standalone" : "export",
   images: {
     unoptimized: true,

@@ -26,7 +26,9 @@ origin(({ event }) => ({
     types: bunJob("Types", ["bun run typecheck"]),
     // Most tests wait for servers and timers, so three files at a time fit on the job's two CPUs.
     unit: bunJob("Unit tests", ["bun test --parallel=3"]),
-    build: bunJob("Web build", ["bun run build:web"], { outputs: ["apps/web/out/**"] }),
+    build: bunJob("Web build", ["bun run build:web", "bun run build:demo"], {
+      outputs: ["apps/web/out/**", "apps/web/out-demo/**"],
+    }),
     docs: bunJob("Docs check", ["bun run docs:check"]),
     imports: {
       name: "Web import check",
@@ -55,7 +57,7 @@ origin(({ event }) => ({
         "bun run test:web",
       ],
       {
-        // The web app that the build job made, so it isn't built twice.
+        // The web app and demo that the build job made, so they aren't built twice.
         inputs: ["**", { from: "build" }],
         // Playwright's CDN redirects the Chromium download to the second host.
         egress: { allow: [NPM, "cdn.playwright.dev", "storage.googleapis.com"] },

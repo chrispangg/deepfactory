@@ -84,6 +84,7 @@ Historical design RFCs remain available in [`docs/DESIGN.md`](./docs/DESIGN.md) 
 - `packages/adapter-azure` — `AcaDynamicSessionsSandboxProvider`, `AzureKeyVaultSecretProvider`, `AzureBlobArtifactStore`, `TeamsGateNotifier`, and `ManagedIdentityTokenProvider`.
 - `apps/cli` (`@specfoundry/cli`) — `specfoundry` CLI and runtime provider composition root.
 - `apps/web` (`@specfoundry/web`) — Next.js 16 App Router Control Plane UI (Bulletproof React) + Fumadocs documentation (`/docs`), supporting default static export (`apps/web/out`) and `NEXT_OUTPUT=standalone`.
+- `demo/` — The public browser demo: the web app with a recording in place of a server (`bun run build:demo`). Normal builds and Docker images leave it out.
 - `examples/` & `deploy/` — `examples/sample-factory`, swappable `runtime.*.yaml` profiles, multi-stage `Dockerfile`, `docker-compose.yml`, `deploy/sandbox/Dockerfile` (default sandbox image), `deploy/dokploy/docker-compose.azure-aca.yml`, and `deploy/azure-aca/main.bicep`.
 
 ## Contributing

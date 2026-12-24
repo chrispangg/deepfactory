@@ -41,16 +41,17 @@ Run `bun run verify` before opening or updating any pull request:
 bun run verify
 ```
 
-`bun run verify` executes eight sequential checks:
+`bun run verify` executes nine sequential checks:
 
 1. `bun run typecheck` — Workspace TypeScript check (`tsc --noEmit`) plus `next typegen && tsc --noEmit` inside `apps/web`, including its tests (`tsconfig.test.json`).
 2. `bun test` — Full unit, integration, and protocol conformance test suite across all packages.
 3. `bun run build:web` — Builds the Next.js 16 static export into `apps/web/out` (including Fumadocs MDX compilation, static search index, and `/llms.txt` / `/llms-full.txt`).
-4. `bun run docs:check` — Validates every `meta.json` (no orphan MDX pages, no missing entries) and checks all internal links and anchors via `next-validate-link`.
-5. `bun run docs:changed` — Fails when your branch changes code but no docs page. See [Docs With Every Change](#docs-with-every-change).
-6. `bun run imports:check` — Checks that imports in `apps/web/src/` only go from `app` to `features` to shared code, with no imports between features and no barrel files.
-7. `bun run validate:sample` — Validates `examples/sample-factory` against Open Factory Spec `v0.2.0`.
-8. `bun run run:sample:mock` — Runs an end-to-end smoke test of a worker execution using the `mock` harness and `local` sandbox.
+4. `bun run build:demo` — Builds the [browser demo](#browser-demo) into `apps/web/out-demo`.
+5. `bun run docs:check` — Validates every `meta.json` (no orphan MDX pages, no missing entries) and checks all internal links and anchors via `next-validate-link`.
+6. `bun run docs:changed` — Fails when your branch changes code but no docs page. See [Docs With Every Change](#docs-with-every-change).
+7. `bun run imports:check` — Checks that imports in `apps/web/src/` only go from `app` to `features` to shared code, with no imports between features and no barrel files.
+8. `bun run validate:sample` — Validates `examples/sample-factory` against Open Factory Spec `v0.2.0`.
+9. `bun run run:sample:mock` — Runs an end-to-end smoke test of a worker execution using the `mock` harness and `local` sandbox.
 
 Tests never sign their Git commits, even if your own Git config does: `test/setup.ts` turns signing off for `bun test` and for the servers the browser tests start. A test server that reads request bodies should answer `HEAD` first, because some cloud editors send one to every new port.
 
@@ -69,12 +70,12 @@ bun run build:web
 | --- | --- |
 | `types` | `bun run typecheck` |
 | `unit` | `bun test --parallel=3` |
-| `build` | `bun run build:web` |
+| `build` | `bun run build:web` and `bun run build:demo` |
 | `docs` | `bun run docs:check` |
 | `docs-changed` | `bun run docs:changed`, on pull requests only |
 | `imports` | `bun run imports:check` |
 | `sample` | `bun run validate:sample` and `bun run run:sample:mock` |
-| `browser` | `bun run test:web`, on the web app from `build` |
+| `browser` | `bun run test:web`, on the web app and demo from `build` |
 | `services` | The tests that need Docker or PostgreSQL, when sandbox, database, server or CLI code changes |
 
 To read a job's log, run `origin pr checks <number> --log <check>`.
@@ -113,10 +114,40 @@ Run it after changing anything under `apps/web/src/`. It is separate from `bun r
 ```bash
 bunx playwright install chromium
 bun run build:web
+bun run build:demo
 bun run test:web
 ```
 
 To use a browser you already have, set `PLAYWRIGHT_CHROMIUM_PATH` to its executable.
+
+### Browser Demo
+
+`demo/` makes a public demo of the web app that needs no server, agent or key. It plays back a recording of real API answers in the visitor's browser, and keeps what they do in their own tab. Normal builds and Docker images don't contain it.
+
+```bash
+bun run build:demo   # Build it into apps/web/out-demo
+bun run serve:demo   # Open it on http://127.0.0.1:4320/demo
+```
+
+The build is plain files. Any static host can serve them under `/demo`, if it finds `chat.html` for `/demo/chat`. The demo can't send anything to another site: its pages carry a Content Security Policy, and `apps/web/e2e/demo.e2e.ts` fails on any request except for its own files.
+
+To embed it in a page on any site, use a frame:
+
+```html
+<iframe src="https://example.com/demo" title="Demo" loading="lazy" style="width: 100%; height: 720px; border: 0"></iframe>
+```
+
+To open on the plan that waits for approval, use `/demo/chat?id=task-approval-1`. The host must allow framing, so don't send `X-Frame-Options`. If you add a `sandbox` attribute, it needs `allow-scripts`, `allow-same-origin` and `allow-top-navigation-by-user-activation`.
+
+Record it again after changing the shop in `demo/shop/`, the requests in `demo/record.ts`, or an API answer the app reads:
+
+```bash
+bun run demo:record
+```
+
+This runs a real server on the shop with a scripted agent, and replaces `demo/recording.json`. The prompts and the agent's name in the demo come from that file, so nothing else needs editing.
+
+To record a real agent, add `--agent claude-code` or `--agent codex`. That uses your own key and costs money, and the recording fails if the agent doesn't ask for the approvals the demo needs. Read the result before you commit it, because it will be public.
 
 ### Sandbox Image
 

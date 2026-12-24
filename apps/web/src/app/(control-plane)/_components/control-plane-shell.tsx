@@ -19,6 +19,7 @@ import { Button } from "@/components/ui/button";
 import { AuthGate } from "@/features/auth/components/auth-gate";
 import { CHAT_PATH, HOME_ROUTE, SETTINGS_ROUTE } from "@/lib/control-plane-routes";
 import { cn } from "@/lib/utils";
+import { DemoBar } from "./demo-bar";
 
 function TopBarLink({
   href,
@@ -163,6 +164,8 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
           )}
         </div>
       </header>}
+
+      {process.env.NEXT_PUBLIC_DEMO_REQUEST && <DemoBar />}
 
       {/* Sample Data Preview Banner */}
       {isSampleMode && (
