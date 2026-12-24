@@ -179,6 +179,16 @@ const AGENTS: Array<
     model: "google/gemini-3.8-flash",
     secrets: { GEMINI_API_KEY: KEY },
   })],
+  ["OpenCode with OpenRouter", (url) => ({
+    harness: withUpstream(new OpenCodeHarnessAdapter(), () => `${url}/api/v1`),
+    model: "openrouter/deepseek/deepseek-v4-flash",
+    secrets: { OPENROUTER_API_KEY: KEY },
+  })],
+  ["OpenCode with DeepSeek", (url) => ({
+    harness: withUpstream(new OpenCodeHarnessAdapter(), () => url),
+    model: "deepseek/deepseek-flash",
+    secrets: { DEEPSEEK_API_KEY: KEY },
+  })],
 ];
 
 describe("a run whose model the server calls", () => {
