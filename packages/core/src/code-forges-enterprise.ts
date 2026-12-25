@@ -5,7 +5,7 @@ import type {
   SecretProvider,
   SecretScope,
 } from "@specfoundry/protocol";
-import type { ForgeFetchLike } from "./code-forge.ts";
+import { type ForgeFetchLike, REPO_NAME_TIMEOUT_MS } from "./code-forge.ts";
 import { createForgeFetch } from "./git-auth.ts";
 
 export interface GitLabForgeOptions {
@@ -97,6 +97,26 @@ export class GitLabCodeForgeAdapter implements CodeForgeAdapter {
     if (!token) return {};
     const basic = Buffer.from(`oauth2:${token}`, "utf8").toString("base64");
     return { Authorization: `Basic ${basic}` };
+  }
+
+  async getRepoName(
+    owner: string,
+    repo: string,
+    scope: SecretScope,
+  ): Promise<{ owner: string; name: string } | null> {
+    const token = await this.resolveToken(scope);
+    const res = await this.fetchImpl(
+      `${this.webBaseUrl}/api/v4/projects/${encodeURIComponent(`${owner}/${repo}`)}`,
+      {
+        headers: token ? { "PRIVATE-TOKEN": token } : {},
+        signal: AbortSignal.timeout(REPO_NAME_TIMEOUT_MS),
+      },
+    );
+    if (!res.ok) return null;
+    const found = (await res.json()) as { path?: string; namespace?: { full_path?: string } };
+    return found.path && found.namespace?.full_path
+      ? { owner: found.namespace.full_path, name: found.path }
+      : null;
   }
 
   async createOrUpdatePullRequest(
@@ -282,6 +302,29 @@ export class AzureDevOpsCodeForgeAdapter implements CodeForgeAdapter {
     if (!pat) return {};
     const basic = Buffer.from(`:${pat}`, "utf8").toString("base64");
     return { Authorization: `Basic ${basic}` };
+  }
+
+  async getRepoName(
+    owner: string,
+    repo: string,
+    scope: SecretScope,
+  ): Promise<{ owner: string; name: string } | null> {
+    const pat = await this.resolveToken(scope);
+    const { org, project } = this.parseOwner(owner);
+    const path = [org, project, "_apis", "git", "repositories", repo].map(encodeURIComponent).join("/");
+    const res = await this.fetchImpl(
+      `${this.webBaseUrl}/${path}?api-version=${encodeURIComponent(this.apiVersion)}`,
+      {
+        headers: pat ? { Authorization: `Basic ${Buffer.from(`:${pat}`, "utf8").toString("base64")}` } : {},
+        signal: AbortSignal.timeout(REPO_NAME_TIMEOUT_MS),
+      },
+    );
+    // Without access, it answers with a sign-in page and a status of 203.
+    if (res.status !== 200) return null;
+    const found = (await res.json()) as { name?: string; project?: { name?: string } };
+    return found.name && found.project?.name
+      ? { owner: `${org}/${found.project.name}`, name: found.name }
+      : null;
   }
 
   async createOrUpdatePullRequest(

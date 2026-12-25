@@ -16,7 +16,7 @@ All Control Plane endpoints are served on port `4310` by default (`packages/core
 
 | Method | Path | Description |
 | --- | --- | --- |
-| `GET` | `/api/health` | Verifies `StateStore` connectivity; returns `factoryName`, `schemaVersion`, `authEnabled`, entity `counts`, and active `runtime` providers (`503` if DB unreachable) |
+| `GET` | `/api/health` | Verifies `StateStore` connectivity; returns `factoryName`, `schemaVersion`, `authEnabled`, entity `counts`, and active `runtime` providers, with `repoFactories` and, if that's `false`, `repoFactoriesOffReason` (`503` if DB unreachable) |
 | `GET` | `/api/auth/me` | Returns `{ authenticated, user, role, authEnabled }` for the current cookie or header credentials. Also `signInNotSetUp: true` when other machines can use the server without signing in and nobody chose that |
 | `GET` | `/api/version` | Returns [`{ version, features }`](#checking-what-a-server-supports). Needs a key when auth is on |
 | `POST` | `/api/auth/login` | Exchanges `{ apiKey }` (also accepts `key` or `token`) for a signed `HttpOnly` `sf_session` cookie (`SameSite=Lax`) |
@@ -35,7 +35,7 @@ Look for a name in `features` instead of comparing versions. A server from befor
 
 ### Checking a Repo
 
-`POST /api/v1/repos/check` says whether the server can get a repo, before you send work on it. Send `{ address, branch }`, where the address is an `https` or SSH one. It needs a key that can start work.
+`POST /api/v1/repos/check` says whether the server can get a repo, before you send work on it. Send `{ address, branch }`, where the address is an `https` or SSH one. It needs a key that can start work. After a rename, the old address works for as long as the git host knows it, and `repo` has the name of now.
 
 | `kind` | Meaning |
 | --- | --- |
@@ -54,9 +54,9 @@ When auth is on, `answeredBy` and `author` are always the user that the key or c
 | --- | --- | --- |
 | `GET` | `/api/factory` | Returns live `CompiledFactory` IR and React Flow `blueprintGraph` (`nodes`, `edges`). `scopePath` lists the groups a node is in, outermost first, and a group's last stage links to whatever follows the group |
 | `GET` | `/api/events/stream` | Global SSE stream (`connected`, `task_updated`, `run_updated`, `message_updated`, `event`, `gate_opened`, `gate_answered`, `scores_updated`). Optional `?taskId=` and `?runId=` filters |
-| `GET` | `/api/tasks` | Lists Blueprint tasks (`?limit=50`, [`?repo=`](#listing-one-repos-work)), each with its `task`, [`stages`](#task-stages), [`agents`](#agents-and-models), `openGates`, `scores` and [`missingScores`](#missing-scores). `openGate` is the one that has been open longest |
-| `POST` | `/api/tasks` | Starts a Blueprint task `{ prompt, startStage?, triggerSource?, repo?, budget? }`. Runs synchronously by default; pass `?sync=false` to run in background |
-| `GET` | `/api/tasks/:id` | Returns `{ task, stages, runs, gates, events, scores, missingScores, usage, limit, reachedLimit? }` for one task |
+| `GET` | `/api/tasks` | Lists Blueprint tasks (`?limit=50`, [`?repo=`](#listing-one-repos-work)), each with its `task`, [`stages`](#task-stages), [`agents`](#agents-and-models), `openGates`, `scores` and [`missingScores`](#missing-scores). `openGate` is the one that has been open longest. `blueprints` has the Blueprint of each task whose factory came from its repo, by `snapshotId` |
+| `POST` | `/api/tasks` | Starts a Blueprint task `{ prompt, startStage?, triggerSource?, repo?, factory?, budget? }`. Runs synchronously by default; pass `?sync=false` to run in background |
+| `GET` | `/api/tasks/:id` | Returns `{ task, stages, runs, gates, events, scores, missingScores, usage, limit, reachedLimit?, blueprintGraph? }` for one task. `blueprintGraph` is there when its factory came from its repo |
 | `POST` | `/api/tasks/:id/cancel` | [Stops the task](/docs/concepts/blueprints-and-gates#stopping-a-task) and all its runs (`202`). Does nothing if it was already stopped |
 | `POST` | `/api/tasks/:id/retry` | [Retries a failed or stopped task](/docs/concepts/blueprints-and-gates#retrying-a-task) from where it ended, or one that waits for an approval while another stage has failed (`202`, or `?sync=true` to wait). Optional body `{ budget? }` |
 | `GET` | `/api/gates` | Lists open human gates (pass `?all=true` to include answered/expired gates) |
@@ -72,6 +72,8 @@ When auth is on, `answeredBy` and `author` are always the user that the key or c
 - `owner/name`, which matches that name on any git host.
 - A clone address, which matches that host only. The https and SSH addresses of a repo count as the same.
 
+If the repo was renamed, its old name and address also find the work saved under its name now, as long as the git host still knows the old one. Work from before the rename keeps the old name, and only that finds it.
+
 `limit` applies to the matches. The server looks through its newest 1,000 tasks or runs.
 
 ### Stopping, Retrying and Limits
@@ -86,6 +88,29 @@ When auth is on, `answeredBy` and `author` are always the user that the key or c
 `budget` is `{ maxTaskTokens?, maxTaskCostUsd? }`, the most the whole task may use in total. It goes before the limit in `runtime.yaml`, and `0` means no limit. It can't raise [the limits for repos](/docs/self-hosting/runtime-yaml#limits-for-repos).
 
 In `GET /api/tasks/:id`, `usage` is `{ tokens, costUsd }` for all the task's runs and their child runs. For a repo's own factory, it includes [the server's own requests](/docs/self-hosting/security-and-networking#what-its-runs-may-use). `limit` is the limit that applies, and `reachedLimit` is a sentence that is only there once the task has reached it.
+
+### Whose Factory a Run Uses
+
+`POST /api/tasks` and `POST /api/v1/runs` use [the factory in the repo](/docs/foundry-config/repo-factories) if it has one, and otherwise the server's. Send `factory` to insist on one:
+
+- `"repo"` — The repo's own. Refused if it has none.
+- `"server"` — The server's, even if the repo has its own.
+
+Child runs ignore it, because they use their parent's factory. A start that can't use the factory returns `400` with `{ error, code: "REPO_FACTORY_REFUSED", problems }`. So does one from a branch that doesn't exist. A `repo.commit` without a `repo.baseBranch` is refused before any factory is read.
+
+`POST /api/v1/repo-factory/check` with `{ repo }` looks without starting anything. It needs the `operator` or `admin` role. Its `kind` says what it found:
+
+| `kind` | Meaning |
+| --- | --- |
+| `ok` | The repo's factory can run. Comes with `factory`, `blueprintGraph` and `notices` |
+| `none` | The repo has no factory |
+| `invalid` | It has one that can't run. `problems` says why |
+| `unreadable` | The repo or its factory couldn't be read. `problems` says why |
+| `no-branch` | The branch in `repo.baseBranch` doesn't exist. Without `branch`, the repo is empty |
+| `unknown-repo` | The address isn't on a code host the server knows, or is an SSH address |
+| `off` | Every run uses the server's factory here. `reason` says why |
+
+`ok`, `none` and `invalid` also have the `branch` and `commit` that were read.
 
 ### Task Stages
 
@@ -125,7 +150,7 @@ Scoring the run again replaces the entry, with a score or a newer reason.
 | Method | Path | Description |
 | --- | --- | --- |
 | `GET` | `/api/v1/runs` | Lists runs. Query params: `status` (CSV), `harness`, `parentRunId`, `standalone=true`, `limit` (default `50`) |
-| `POST` | `/api/v1/runs` | Enqueues a new run (`202`, or `?sync=true` for `201`). Body: `{ prompt, title?, worker?, harness?, model?, reasoningLevel?, runner?, repo?, triggerSource?, externalRef?, parentRunId?, author?, budget? }`. A `worker` that isn't in the factory is refused (`400`) |
+| `POST` | `/api/v1/runs` | Enqueues a new run (`202`, or `?sync=true` for `201`). Body: `{ prompt, title?, worker?, harness?, model?, reasoningLevel?, runner?, repo?, factory?, triggerSource?, externalRef?, parentRunId?, author?, budget? }`. A `worker` that isn't in the factory is refused (`400`) |
 | `GET` | `/api/v1/runs/:id` | Returns `{ run, messages, eventsCount, scores, missingScores, children, mailbox }`. `run.factorySnapshotId` names [the factory version the run uses](/docs/concepts/cloud-agent-runs#which-factory-version-a-run-uses), except for a Blueprint's stages, which use their task's `snapshotId` |
 | `GET` | `/api/v1/runs/:id/events` | Lists normalized events for a run. Optional `?afterSeq=<n>` |
 | `GET` | `/api/v1/runs/:id/stream` | Per-run SSE stream; replays backlog honoring `?afterSeq=` or `Last-Event-ID`, then streams live frames |

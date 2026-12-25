@@ -355,7 +355,7 @@ function invalid(...problems: string[]): { kind: "invalid"; problems: string[] }
   return { kind: "invalid", problems: problems.slice(0, 50).map((problem) => cleanText(problem)) };
 }
 
-function isSafePathPart(part: string): boolean {
+export function isSafePathPart(part: string): boolean {
   return part !== "" && part !== "." && part !== ".." && !/[\\\p{Cc}]/u.test(part);
 }
 

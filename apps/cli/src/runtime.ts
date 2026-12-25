@@ -34,6 +34,8 @@ import {
   PiHarnessAdapter,
   OpenAIChatClient,
   OpenCodeHarnessAdapter,
+  RepoFactories,
+  RepoSecretStore,
   ScorerEngine,
   UsageLimits,
   type BlueprintEvaluator,
@@ -79,6 +81,7 @@ export interface BootstrappedRuntime {
   notifiers: GateNotifier[];
   harnesses: Record<string, HarnessAdapter>;
   codeForges: Record<string, CodeForgeAdapter>;
+  repoFactories: RepoFactories;
   evaluator: BlueprintEvaluator;
   scorerEngine: ScorerEngine;
   workerConfig: {
@@ -342,6 +345,47 @@ export function createCodeForges(
   };
 }
 
+/** What must hold before the server runs a factory whose author may be hostile. */
+function findRepoFactoriesOffReason(
+  { repoFactories, sandbox }: RuntimeProfileConfig,
+  env: Record<string, string | undefined>,
+): string | undefined {
+  if (repoFactories?.enabled === false) return "Factories from repos are turned off in runtime.yaml.";
+  if (sandbox.provider !== "docker") {
+    return "Repos can only bring their own factory when agents run in Docker sandboxes, because SpecFoundry can't keep other sandboxes off private network addresses.";
+  }
+  if (/^(tcp|ssh|https?):/i.test(env.DOCKER_HOST?.trim() ?? "")) {
+    return "Repos can only bring their own factory when Docker runs on the same machine as the server, because sandboxes on another one can't be kept off private network addresses.";
+  }
+  // Read the way the sandbox provider reads it, where 0 and an empty value also mean no.
+  if (!(sandbox.useInternalNetwork ?? true)) {
+    return "Repos can only bring their own factory when sandboxes are kept off private network addresses. Set SPECFOUNDRY_DOCKER_INTERNAL_NETWORK, or 'sandbox.useInternalNetwork' in runtime.yaml, to true.";
+  }
+  return undefined;
+}
+
+export function createRepoSecretStore(profile: RuntimeProfileConfig, factoryDir: string): RepoSecretStore {
+  return new RepoSecretStore(
+    resolveMaybeRelative(factoryDir, profile.repoFactories?.secretsDir ?? join(".factory", "repo-secrets")),
+  );
+}
+
+export function createRepoFactories(
+  profile: RuntimeProfileConfig,
+  factoryDir: string,
+  env: Record<string, string | undefined>,
+  forges: Record<string, CodeForgeAdapter>,
+): RepoFactories {
+  return new RepoFactories({
+    forges,
+    agents: Object.keys(createHarnessesFromConfig(profile)),
+    secrets: createRepoSecretStore(profile, factoryDir),
+    settings: profile.repoFactories,
+    size: profile.limits,
+    offReason: findRepoFactoriesOffReason(profile, env),
+  });
+}
+
 export async function bootstrapRuntime(
   options: RuntimeBootstrapOptions,
 ): Promise<BootstrappedRuntime> {
@@ -508,6 +552,7 @@ export async function bootstrapRuntime(
     (env.SPECFOUNDRY_PORT ? Number(env.SPECFOUNDRY_PORT) : 4310);
 
   const codeForges = createCodeForges(secretProvider, env);
+  const repoFactories = createRepoFactories(profile, options.factoryDir, env, codeForges);
 
   // Wire LLM-backed BlueprintEvaluator & ScorerJudge when configured (or auto-detected outside mock mode)
   let llmClient: LlmCompletionClient | undefined;
@@ -602,6 +647,7 @@ export async function bootstrapRuntime(
     notifiers,
     harnesses,
     codeForges,
+    repoFactories,
     evaluator,
     scorerEngine,
     workerConfig,

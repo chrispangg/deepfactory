@@ -12,15 +12,18 @@ Describe the change in the prompt box on the home page (`/`), then select **Star
 | Choice | Default | What it does |
 | --- | --- | --- |
 | Repository | No repository | One of the factory's repositories, or **Other repository** for a GitHub `owner/name` or a clone URL |
+| Start from branch | The repo's default branch | The base branch. Beside the repository where [repos bring their own factory](/docs/foundry-config/repo-factories), and otherwise under **Options**, where the default is `main` |
+| One agent or Blueprint | One agent | Whether one worker does it all, or the work goes through the Blueprint's stages |
 | Open a draft PR | Off | Opens a [draft pull request](/docs/cloud-runs/pull-request-delivery) when the run finishes. Needs a repository |
 | Options → Agent | The worker's agent | Any [agent the server can run](/docs/foundry-config/workers-and-harnesses#built-in-coding-harnesses), such as Claude Code or Codex. The practice agent is a dry run |
 | Options → Model | The worker's model | Another model for that agent |
 | Options → Worker | The factory's foreman | Picks a factory worker profile |
 | Options → Runner | Default | Overrides the `runner` |
-| Options → Start from branch | `main` | The base branch. Shown once you choose a repository |
 | Options → Open the PR as | Draft | Choose **Ready for review** to skip the draft. Available once you choose to open a PR |
 
 The line below the choices says which agent and model the run will use, or which one each stage of a Blueprint will use. It takes `SPECFOUNDRY_HARNESS` into account.
+
+When you choose a repo with its own factory, the workers, runners and Blueprint come from there. The line below the choices says [whose factory the run uses](/docs/foundry-config/repo-factories#starting-a-run), and what to fix if the repo's own can't run.
 
 Your browser remembers these choices for next time, but not the prompt. The number beside **Options** counts the ones that differ from the defaults. To set a title, a working branch or a budget, use the CLI or REST API.
 

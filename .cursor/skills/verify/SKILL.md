@@ -87,7 +87,7 @@ What each feature's tests cover, and what `verify` doesn't check, is in one file
 | [home.md](home.md) | `/`, the prompt box and request rows |
 | [model-keys.md](model-keys.md) | How agents reach their models, token counts, prices |
 | [remote-clients.md](remote-clients.md) | What the server offers the CLI from another machine: its version, names on answers, the starting commit, `?repo=` |
-| [repo-factories.md](repo-factories.md) | Reading a repo's `factory/` folder, its limits, `validate --repo` |
+| [repo-factories.md](repo-factories.md) | Reading a repo's `factory/` folder, its limits and secrets, choosing it for a run, `validate --repo` |
 | [run-queue.md](run-queue.md) | `worker.concurrency`, the order in which agents start |
 | [run-restart.md](run-restart.md) | What a run outside a Blueprint does after its server stops |
 | [sandboxes.md](sandboxes.md) | Docker and local sandboxes, egress, size limits, `deploy/sandbox/` |

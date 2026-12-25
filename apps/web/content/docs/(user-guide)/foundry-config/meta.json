@@ -2,6 +2,7 @@
   "title": "Foundry Config",
   "pages": [
     "factory-yaml",
+    "repo-factories",
     "workers-and-harnesses",
     "runners-and-sandboxes",
     "blueprints",

@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronDown, FolderGit2, Loader2, SlidersHorizontal } from "lucide-react";
+import { ChevronDown, FolderGit2, GitBranch, Loader2, SlidersHorizontal } from "lucide-react";
 import { type FormEvent, type ReactNode, useId, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
@@ -15,10 +15,13 @@ import { browserStorage } from "@/lib/browser-storage";
 import { getStageLabel, getStageNames, hasApprovals } from "@/lib/stages";
 import { cn } from "@/lib/utils";
 import type { BlueprintGraphPayload, ControlPlaneRuntimeInfo, FactoryInfo } from "@/types/api";
+import { useRepoFactory } from "../hooks/use-repo-factory";
 import {
   buildBlueprintPayload,
+  buildRepoSpec,
   buildStartPayload,
   countChangedOptions,
+  isBlocked,
   NO_REPO,
   OTHER_REPO,
   parseRunOptions,
@@ -26,6 +29,7 @@ import {
   type StartBlueprintPayload,
   type StartRunPayload,
 } from "../utils/run-options";
+import { RepoFactoryNote } from "./repo-factory-note";
 
 const STORAGE_KEY = "specfoundry:run-options";
 const FIELD_CLASS =
@@ -100,15 +104,17 @@ function describeBlueprint(graph: BlueprintGraphPayload): string {
 }
 
 export function PromptBox({
-  factory,
-  blueprintGraph,
+  factory: serverFactory,
+  blueprintGraph: serverGraph,
   runtime,
+  renderGraph,
   onStart,
   onStartBlueprint,
 }: {
   factory: FactoryInfo;
   blueprintGraph: BlueprintGraphPayload;
   runtime: ControlPlaneRuntimeInfo | undefined;
+  renderGraph: (graph: BlueprintGraphPayload) => ReactNode;
   onStart: (payload: StartRunPayload) => Promise<void>;
   onStartBlueprint: (payload: StartBlueprintPayload) => Promise<void>;
 }) {
@@ -118,10 +124,25 @@ export function PromptBox({
     (a, b) => Number(isPracticeAgent(a)) - Number(isPracticeAgent(b)),
   );
   const [savedOptions, setOptions] = useState<RunOptions>(() =>
-    parseRunOptions(browserStorage.get(STORAGE_KEY), factory, agentTypes),
+    parseRunOptions(browserStorage.get(STORAGE_KEY), serverFactory, agentTypes),
   );
+  const { state: own, chooseServer, checkAgain } = useRepoFactory(
+    runtime?.repoFactories
+      ? (buildRepoSpec(savedOptions, serverFactory, { isChecking: false, usesServer: false }) ?? null)
+      : null,
+  );
+  const { factory, blueprintGraph } =
+    own?.check?.kind === "ok"
+      ? own.check
+      : { factory: serverFactory, blueprintGraph: serverGraph };
   const hasBlueprint = getStageNames(blueprintGraph).length > 0;
-  const options: RunOptions = hasBlueprint ? savedOptions : { ...savedOptions, mode: "agent" };
+  const options: RunOptions = {
+    ...savedOptions,
+    ...(hasBlueprint ? {} : { mode: "agent" }),
+    // The chosen repo's factory may not have what was picked from another one.
+    ...(Object.hasOwn(factory.workers, savedOptions.worker) ? {} : { worker: "" }),
+    ...(Object.hasOwn(factory.runners, savedOptions.runner) ? {} : { runner: "" }),
+  };
   const isBlueprint = options.mode === "blueprint";
   const [showOptions, setShowOptions] = useState(false);
   const [starting, setStarting] = useState(false);
@@ -133,12 +154,13 @@ export function PromptBox({
   const setMode = (mode: RunOptions["mode"]) => {
     set("mode", mode);
     // Kept straight away, while the other choices are kept once a run starts with them.
-    const kept = parseRunOptions(browserStorage.get(STORAGE_KEY), factory, agentTypes);
+    const kept = parseRunOptions(browserStorage.get(STORAGE_KEY), serverFactory, agentTypes);
     browserStorage.set(STORAGE_KEY, JSON.stringify({ ...kept, mode }));
   };
   const hasRepo = options.repo !== NO_REPO;
   const hasOptions = !isBlueprint || hasRepo;
-  const changedCount = countChangedOptions(options);
+  const changedCount = countChangedOptions(options, own);
+  const canStart = Boolean(prompt.trim()) && !starting && !(own && isBlocked(own));
   const { worker, harness, model } = options;
   const planned = planAgent({ factory, runtime, worker, harness, model });
   const defaultAgent = planAgent({ factory, runtime, worker });
@@ -151,15 +173,18 @@ export function PromptBox({
       label: getStageLabel(blueprintGraph, node.id),
       agent: planAgent({ factory, runtime, worker: node.worker }),
     }));
+  const agentNote = isBlueprint ? describeStagePlans(stagePlans) : describeAgentPlan(planned);
+  const serverNote = [isBlueprint && describeBlueprint(serverGraph), agentNote].filter(Boolean).join(" ");
+  const offReason = hasRepo && runtime?.repoFactoriesOffReason;
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
-    if (!prompt.trim() || starting) return;
+    if (!canStart) return;
     setStarting(true);
     setError(null);
     try {
-      if (isBlueprint) await onStartBlueprint(buildBlueprintPayload(prompt, options, factory));
-      else await onStart(buildStartPayload(prompt, options, factory));
+      if (isBlueprint) await onStartBlueprint(buildBlueprintPayload(prompt, options, serverFactory, own));
+      else await onStart(buildStartPayload(prompt, options, serverFactory, own));
       browserStorage.set(STORAGE_KEY, JSON.stringify(savedOptions));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -189,17 +214,19 @@ export function PromptBox({
       />
 
       <div className="flex flex-wrap items-center gap-x-1 gap-y-2 px-2.5 pt-1 pb-2.5">
-        {hasBlueprint && <ModeSwitch mode={options.mode} onChange={setMode} />}
         <div className="relative flex min-w-0 items-center text-zinc-300 hover:text-zinc-100">
           <FolderGit2 className="pointer-events-none absolute left-2 h-4 w-4 text-zinc-400" />
           <select
             aria-label="Repository"
             value={options.repo}
-            onChange={(e) => set("repo", e.target.value)}
+            onChange={(e) => {
+              set("repo", e.target.value);
+              set("baseBranch", "");
+            }}
             className="h-8 field-sizing-content max-w-52 cursor-pointer appearance-none truncate rounded-md bg-transparent pr-7 pl-8 text-[13px] focus-visible:ring-1 focus-visible:ring-zinc-500 focus-visible:outline-none [&>option]:bg-zinc-900"
           >
             <option value={NO_REPO}>No repository</option>
-            {factory.repositories.map((r) => (
+            {serverFactory.repositories.map((r) => (
               <option key={`${r.owner}/${r.name}`} value={`${r.owner}/${r.name}`}>
                 {r.owner}/{r.name}
               </option>
@@ -208,6 +235,21 @@ export function PromptBox({
           </select>
           <ChevronDown className="pointer-events-none absolute right-2 h-3.5 w-3.5 text-zinc-500" />
         </div>
+        {own && (
+          <div className="relative flex min-w-0 items-center text-zinc-300">
+            <GitBranch className="pointer-events-none absolute left-2 h-4 w-4 text-zinc-400" />
+            <input
+              aria-label="Start from branch"
+              value={options.baseBranch}
+              onChange={(e) => set("baseBranch", e.target.value)}
+              placeholder={own.check && "commit" in own.check ? own.check.branch : "Default branch"}
+              spellCheck={false}
+              autoCapitalize="none"
+              className="h-8 field-sizing-content max-w-52 min-w-20 rounded-md bg-transparent pr-2 pl-8 text-[13px] placeholder:text-zinc-300 hover:bg-zinc-800/60 focus-visible:ring-1 focus-visible:ring-zinc-500 focus-visible:outline-none"
+            />
+          </div>
+        )}
+        {hasBlueprint && <ModeSwitch mode={options.mode} onChange={setMode} />}
 
         <label
           title={hasRepo ? undefined : "Choose a repository first"}
@@ -247,7 +289,7 @@ export function PromptBox({
         <Button
           type="submit"
           variant={prompt.trim() ? "default" : "outline"}
-          disabled={!prompt.trim() || starting}
+          disabled={!canStart}
           title="Start run (Ctrl or ⌘ + Enter)"
           className="ml-auto px-3 text-[13px]"
         >
@@ -256,11 +298,22 @@ export function PromptBox({
         </Button>
       </div>
 
-      <p className="px-4 pb-3.5 text-[13px] break-words text-zinc-400">
-        {isBlueprint
-          ? `${describeBlueprint(blueprintGraph)} ${describeStagePlans(stagePlans)}`
-          : describeAgentPlan(planned)}
-      </p>
+      {own ? (
+        <RepoFactoryNote
+          state={own}
+          isBlueprint={isBlueprint}
+          agentNote={agentNote}
+          serverNote={serverNote}
+          onChooseServer={chooseServer}
+          onCheckAgain={checkAgain}
+          renderGraph={renderGraph}
+        />
+      ) : (
+        <p className="px-4 pb-3.5 text-[13px] break-words text-zinc-400">
+          {offReason && `This run uses the server's factory. ${offReason} `}
+          {serverNote}
+        </p>
+      )}
 
       {options.repo === OTHER_REPO && (
         <div className="px-4 pb-3.5">
@@ -270,7 +323,10 @@ export function PromptBox({
                 id={id}
                 required
                 value={options.otherRepo}
-                onChange={(e) => set("otherRepo", e.target.value)}
+                onChange={(e) => {
+                  set("otherRepo", e.target.value);
+                  set("baseBranch", "");
+                }}
                 placeholder="owner/name"
                 className={FIELD_CLASS}
               />
@@ -354,7 +410,7 @@ export function PromptBox({
               </Field>
             </>
           )}
-          {hasRepo && (
+          {hasRepo && !own && (
             <Field label="Start from branch">
               {(id) => (
                 <input
@@ -387,7 +443,7 @@ export function PromptBox({
       </div>
 
       {error && (
-        <p role="alert" className="border-t border-zinc-800 px-4 py-3 text-[13px] text-rose-300">
+        <p role="alert" className="border-t border-zinc-800 px-4 py-3 text-[13px] whitespace-pre-line text-rose-300">
           {error}
         </p>
       )}

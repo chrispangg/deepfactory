@@ -186,6 +186,22 @@ Every request goes to this one provider. If a scorer names its own `model`, writ
 
 When `llm` is omitted and harness is not `mock`, SpecFoundry auto-detects `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` in the server's environment. Without either, a scorer that names a `model` gives [no score](/docs/foundry-config/scorers-and-benchmarks#when-the-model-doesnt-answer). Set `provider: heuristic` to grade everything with the simple check, without a model.
 
+### `repoFactories`
+
+Set the limits for [factories that repos bring themselves](/docs/foundry-config/repo-factories). Everything here is optional:
+
+```yaml title="runtime.yaml"
+repoFactories:
+  enabled: true # false: every run uses the server's factory
+  secretsDir: /data/repo-secrets # default: .factory/repo-secrets in the factory folder
+  hosts: [packages.example.com] # added to the hosts every repo's factory can use
+  images: [registry.example.com/agents:3] # added to the images they can use
+```
+
+`hosts` and `images` take exact names, without `*`. They apply to every repo, so only add what you'd let anyone who can push to one of them use. A misspelt setting stops the server from starting.
+
+Keep `secretsDir` on a disk that survives a restart, and out of any repo.
+
 ### `notifiers`
 
 Send human approval gate alerts to external channels:

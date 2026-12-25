@@ -1,6 +1,13 @@
 # A repo's own factory
 
 - Reading `factory/` at a commit, the git token, and one test for each thing a hostile factory tries: `packages/core/test/repo-factory.test.ts`. The tests use local repos and need no network.
-- `validate --repo`: `apps/cli/test/check-repo.test.ts`.
+- Choosing between the repo's factory and the server's, and running within the limits: `packages/core/test/repo-factories.test.ts`.
+- A renamed repo in `?repo=` and `/api/v1/repos/check`: `packages/core/test/repo-factories.test.ts`.
+- Tests that run a repo's factory without its limits in mind use `packages/core/test/allow-repo-factories.ts`. An engine without `repoFactories` refuses such a run.
+- One repo under several names, and what each code host answers: `packages/core/test/repo-name.test.ts`.
+- `validate --repo`: `apps/cli/test/check-repo.test.ts`. `secrets`, and when the feature is off: `apps/cli/test/repo-secrets.test.ts`.
+- The prompt box: `apps/web/e2e/repo-factory.e2e.ts`. Its servers have no Docker, so it answers the check itself.
 - When you add a field to `CompiledFactory`, `confineRepoFactory` drops it until you check and copy it there.
+- A run from a repo's factory is one with `factorySource`. Look at that, never at the factory's name or version, before you trust anything in it.
+- To try it for real, use Docker sandboxes and set `SPECFOUNDRY_API_KEYS`. The `Factories:` line says whether it's on. The sandbox clones the repo itself, so it needs an address the sandbox can reach, not `file://`.
 - Not covered: a real GitHub, GitLab or Azure DevOps server. Try a public repo with `bun run apps/cli/src/index.ts validate --repo <owner/name>`.

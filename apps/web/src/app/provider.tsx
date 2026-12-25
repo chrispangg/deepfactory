@@ -26,6 +26,7 @@ import {
 import { useLeaseCheck } from "@/lib/use-lease-check";
 import type {
   BlueprintGraphNode,
+  BlueprintGraphPayload,
   EnrichedGate,
   FactoryResponse,
   HealthResponse,
@@ -43,12 +44,14 @@ export interface CreateCloudRunPayload {
   model?: string;
   runner?: string;
   repo?: RunRepoSpec;
+  /** Whose factory to use. Without it, the repo's own if it has one. */
+  factory?: "repo" | "server";
   triggerSource?: string;
 }
 
 export type StartBlueprintPayload = Pick<
   CreateCloudRunPayload,
-  "prompt" | "repo" | "triggerSource"
+  "prompt" | "repo" | "factory" | "triggerSource"
 >;
 
 function formatStateStoreLabels(provider?: string): { badge: string; name: string } {
@@ -76,6 +79,8 @@ interface ControlPlaneContextValue {
   stateStoreBadge: string;
   stateStoreName: string;
   tasks: TaskListItem[];
+  /** Blueprints that came from a repo, by the version their tasks saved. */
+  taskBlueprints: Record<string, BlueprintGraphPayload>;
   cloudRuns: RunRecord[];
   /** When `cloudRuns` was loaded. Missing for sample data. */
   runsLoadedAt: number | undefined;
@@ -118,6 +123,7 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
   const [healthData, setHealthData] = useState<HealthResponse | null>(null);
   const [factoryData, setFactoryData] = useState<FactoryResponse | null>(null);
   const [tasks, setTasks] = useState<TaskListItem[]>([]);
+  const [taskBlueprints, setTaskBlueprints] = useState<Record<string, BlueprintGraphPayload>>({});
   const [cloudRuns, setCloudRuns] = useState<RunRecord[]>([]);
   const [runsLoadedAt, setRunsLoadedAt] = useState<number>();
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
@@ -214,6 +220,7 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
         if (hRes && !("mode" in hRes)) setHealthData(hRes);
         setFactoryData(fRes);
         setTasks(tRes.tasks);
+        setTaskBlueprints(tRes.blueprints ?? {});
         setGates(gRes.gates);
         setCloudRuns(rRes.runs);
         setRunsLoadedAt(Date.now());
@@ -535,8 +542,11 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
   );
 
   const selectedStageNode = useMemo(
-    () => factoryData?.blueprintGraph.nodes.find((n) => n.id === selectedStageId) ?? null,
-    [factoryData, selectedStageId],
+    () =>
+      (taskDetail?.blueprintGraph ?? factoryData?.blueprintGraph)?.nodes.find(
+        (n) => n.id === selectedStageId,
+      ) ?? null,
+    [factoryData, taskDetail, selectedStageId],
   );
 
   const stageNames = useMemo(
@@ -561,6 +571,7 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
       stateStoreBadge,
       stateStoreName,
       tasks,
+      taskBlueprints,
       cloudRuns,
       runsLoadedAt,
       selectedTaskId,
@@ -603,6 +614,7 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
       stateStoreBadge,
       stateStoreName,
       tasks,
+      taskBlueprints,
       cloudRuns,
       runsLoadedAt,
       selectedTaskId,

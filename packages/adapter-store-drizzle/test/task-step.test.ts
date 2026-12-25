@@ -245,7 +245,7 @@ describe.each(DATABASES)("state store (%s)", (database) => {
     await store.createRun(createRun("busy-repo", { factorySource: source }));
     await store.createRun(createRun("other-repo", { factorySource: { ...source, name: "other" } }));
     await store.createRun(createRun("server"));
-    const exceptRepos = [getRepoKey({ ...source, owner: "\u00e9COLE", branch: "next" }), "github/x/y"];
+    const exceptRepos = [getRepoKey({ ...source, owner: "\u00e9COLE" }), "github/x/y"];
     const claimed: Array<string | undefined> = [];
     for (let i = 0; i < 3; i++) {
       claimed.push((await store.claimNextRunnableRun("pool", 60_000, { exceptRepos }))?.id);

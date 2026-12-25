@@ -1,6 +1,7 @@
 import type {
   BenchmarkRunWithMatrix,
   BenchmarksResponse,
+  BlueprintGraphPayload,
   EnrichedGate,
   EventRecord,
   FactoryFileSaveResponse,
@@ -9,6 +10,7 @@ import type {
   GateRecord,
   HealthProbeResponse,
   RunDetailResponse,
+  RepoFactoryCheck,
   RunDiffResponse,
   RunFilesResponse,
   RunMailboxMessage,
@@ -134,7 +136,10 @@ export const api = {
     }),
   getHealth: () => requestJson<HealthProbeResponse>("/api/health"),
   getFactory: () => requestJson<FactoryResponse>("/api/factory"),
-  listTasks: () => requestJson<{ tasks: TaskListItem[] }>("/api/tasks"),
+  listTasks: () =>
+    requestJson<{ tasks: TaskListItem[]; blueprints?: Record<string, BlueprintGraphPayload> }>(
+      "/api/tasks",
+    ),
   getTaskDetail: (taskId: string) =>
     requestJson<TaskDetailResponse>(`/api/tasks/${encodeURIComponent(taskId)}`),
   createTask: (body: { prompt: string; startStage?: string }) =>
@@ -143,7 +148,12 @@ export const api = {
       body: JSON.stringify(body),
     }),
   /** Returns as soon as the task exists, unlike `createTask`, which waits for it to stop. */
-  startTask: (body: { prompt: string; repo?: RunRepoSpec; triggerSource?: string }) =>
+  startTask: (body: {
+    prompt: string;
+    repo?: RunRepoSpec;
+    factory?: "repo" | "server";
+    triggerSource?: string;
+  }) =>
     requestJson<{ task: TaskRecord }>("/api/tasks?sync=false", {
       method: "POST",
       body: JSON.stringify(body),
@@ -176,6 +186,14 @@ export const api = {
     }),
   listScores: () => requestJson<ScoresResponse>("/api/scores"),
 
+  /** Whether the repo has a factory that can run here. Starts nothing. */
+  checkRepoFactory: (repo: RunRepoSpec, signal: AbortSignal) =>
+    requestJson<RepoFactoryCheck>("/api/v1/repo-factory/check", {
+      method: "POST",
+      body: JSON.stringify({ repo }),
+      signal,
+    }),
+
   // Cloud Agent Runs (/api/v1/runs)
   listRuns: (params?: { status?: string; standalone?: boolean; harness?: string; limit?: number }) => {
     const qs = new URLSearchParams();
@@ -194,6 +212,7 @@ export const api = {
     model?: string;
     runner?: string;
     repo?: RunRepoSpec;
+    factory?: "repo" | "server";
     triggerSource?: string;
   }) =>
     requestJson<{ run: RunRecord; message: RunMessageRecord }>("/api/v1/runs", {

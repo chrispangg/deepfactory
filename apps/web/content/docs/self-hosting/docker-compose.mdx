@@ -85,7 +85,10 @@ Earlier versions used `--profile dind`, which let sandboxes control the second D
 docker compose exec control-plane specfoundry validate /factory
 docker compose exec control-plane specfoundry doctor /factory --runtime /app/examples/runtime.docker-compose.yaml
 docker compose exec control-plane specfoundry agent list /factory
+docker compose exec control-plane specfoundry secrets set acme/shop NPM_READ_TOKEN
 ```
+
+The last one gives a secret to [a repo's own factory](/docs/foundry-config/repo-factories). It's kept in `/data/repo-secrets`. With your own `runtime.yaml`, set `repoFactories.secretsDir` to that folder, because `/factory` is read-only.
 
 To run a command without starting the server, put it after the image's name:
 

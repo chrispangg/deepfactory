@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { LocalSandboxProvider } from "@specfoundry/adapter-sandbox-docker";
 import { EnvSecretProvider } from "@specfoundry/adapter-secrets-env";
 import { LocalFsArtifactStore, SqliteStateStore } from "@specfoundry/adapter-store-drizzle";
@@ -9,6 +10,7 @@ import type {
   FactorySource,
   HarnessAdapter,
   RunRecord,
+  RunRepoSpec,
   SandboxAllocateRequest,
   SandboxHandle,
   SandboxLimits,
@@ -24,12 +26,14 @@ import {
   BlueprintOrchestrator,
   buildMultiAgentSystemPromptHint,
   CloudAgentRunEngine,
+  GitHubCodeForgeAdapter,
   LlmBlueprintEvaluator,
   OpenAIChatClient,
   parseRunLimits,
   parseRuntimeYaml,
   RunWorkerPool,
 } from "../src/index.ts";
+import { allowRepoFactories } from "./allow-repo-factories.ts";
 import { LimitedSandbox } from "../src/limited-sandbox.ts";
 
 const cleanups: Array<() => unknown> = [];
@@ -38,6 +42,31 @@ afterEach(async () => {
 });
 
 const SOURCE: FactorySource = { codeForge: "github", owner: "acme", name: "shop", branch: "main", commit: "abc" };
+
+/** The factory of the repo at `SOURCE`. */
+const REPO_FACTORY = {
+  name: "shop",
+  foreman: "lead",
+  workers: {
+    lead: {
+      name: "lead",
+      role: "foreman",
+      prompt: "Lead the work.",
+      execution: { kind: "harness", harness: { type: "shell", model: "none" } },
+      secrets: [],
+      mcpServers: {},
+      requiredRepos: [],
+      skills: [],
+      hooks: [],
+      networkPolicy: null,
+      spawnableBy: [],
+    },
+  },
+  runners: {},
+  scorers: {},
+} as unknown as CompiledFactory;
+/** What a run of the server's own factory (`undefined`) or a repo's needs. */
+const from = (factorySource?: FactorySource) => (factorySource ? { factorySource, factory: REPO_FACTORY } : {});
 
 /** Runs its prompt as a shell script. */
 const SHELL: HarnessAdapter = {
@@ -80,20 +109,28 @@ function setUp(options: { limits?: Partial<SandboxLimits>; concurrency?: number 
     artifactStore: new LocalFsArtifactStore(join(dir, "artifacts")),
     sandboxProvider: sandbox,
     secretProvider: new EnvSecretProvider({ env: { NPM_READ_TOKEN: "token" } }),
+    codeForges: {
+      github: new GitHubCodeForgeAdapter({
+        webBaseUrl: pathToFileURL(dir).href,
+        secretProvider: new EnvSecretProvider({ env: {} }),
+      }),
+    },
+    repoFactories: allowRepoFactories(dir, { secrets: { NPM_READ_TOKEN: "token" }, repos: [SOURCE] }),
     harnesses: { shell: SHELL },
     forceHarnessType: "shell",
   };
   const engine = new CloudAgentRunEngine({ ...adapters, ...options });
+  const folder = join(dir, "acme", "shop.git");
   const git = (...args: string[]) => {
-    const { exitCode, stderr } = Bun.spawnSync(["git", "-c", "user.name=a", "-c", "user.email=a@b.c", ...args], { cwd: join(dir, "repo") });
+    const { exitCode, stderr } = Bun.spawnSync(["git", "-c", "user.name=a", "-c", "user.email=a@b.c", ...args], { cwd: folder });
     if (exitCode !== 0) throw new Error(stderr.toString());
   };
-  mkdirSync(join(dir, "repo"));
+  mkdirSync(folder, { recursive: true });
   git("init", "-q", "-b", "main");
   git("commit", "-q", "--allow-empty", "-m", "first");
-  const repo = { cloneUrl: join(dir, "repo"), owner: "acme", name: "shop" };
+  const repo: RunRepoSpec = { codeForge: "github", owner: "acme", name: "shop" };
   const enqueue = async (prompt: string, factorySource?: FactorySource, parentRunId?: string) =>
-    (await engine.enqueueRun({ prompt, factorySource, parentRunId })).run.id;
+    (await engine.enqueueRun({ prompt, ...from(factorySource), parentRunId })).run.id;
   return { engine, stateStore, sandbox, enqueue, repo, adapters };
 }
 
@@ -235,7 +272,7 @@ describe("a run", () => {
   test("keeps its limits in the sandbox that opens a task's pull request", async () => {
     const { engine, sandbox, repo } = setUp({ limits: { diskGb: 5 } });
     for (const factorySource of [undefined, SOURCE]) {
-      const { id } = (await engine.enqueueRun({ prompt: "echo done > work.txt", repo, factorySource })).run;
+      const { id } = (await engine.enqueueRun({ prompt: "echo done > work.txt", repo, ...from(factorySource) })).run;
       await engine.executeRun(id);
       sandbox.requests.length = 0;
       const stopHere = async () => {
@@ -254,7 +291,7 @@ describe("a run", () => {
       const { engine, sandbox, stateStore, repo } = setUp({ limits: { diskGb: 5 } });
       const branches: Array<{ stage: string; run: RunRecord }> = [];
       for (const stage of ["api", "page"]) {
-        const { id } = (await engine.enqueueRun({ prompt: `echo done > ${stage}.txt`, repo, factorySource })).run;
+        const { id } = (await engine.enqueueRun({ prompt: `echo done > ${stage}.txt`, repo, ...from(factorySource) })).run;
         await engine.executeRun(id);
         branches.push({ stage, run: (await stateStore.getRun(id))! });
       }
@@ -341,7 +378,7 @@ describe("runs of one repo", () => {
     pool.start();
     await waitUntil(() => sandbox.open === 2);
 
-    const { run } = await engine.enqueueRun({ prompt: LONG, factorySource: SOURCE }, { deferWake: true });
+    const { run } = await engine.enqueueRun({ prompt: LONG, ...from(SOURCE) }, { deferWake: true });
     const direct = engine.executeRun(run.id);
     await Bun.sleep(200);
     expect(sandbox.open).toBe(2);

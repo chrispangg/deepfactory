@@ -31,6 +31,8 @@ sandbox:
   acrRegistry: ${AZURE_ACR_REGISTRY:-}
 ```
 
+Repos can't [bring their own factory](/docs/foundry-config/repo-factories#what-the-server-needs) with Azure sandboxes, in either mode, because SpecFoundry can't keep these off private network addresses. Every run uses the server's factory.
+
 ### Environment Variables
 
 | Variable | Example / Purpose |

@@ -61,6 +61,9 @@ export interface ControlPlaneRuntimeInfo {
   sandbox: string;
   harnesses: string[];
   defaultHarnessOverride?: string;
+  /** Whether a run uses the factory in its repo, if that has one. */
+  repoFactories?: boolean;
+  repoFactoriesOffReason?: string;
 }
 
 export interface HealthResponse {
@@ -102,9 +105,41 @@ export interface TaskBudget {
   maxTaskCostUsd?: number;
 }
 
+/** The repo that brought its own factory, and where in it that was read. */
+export interface FactorySource {
+  codeForge: string;
+  owner: string;
+  name: string;
+  branch: string;
+  commit: string;
+}
+
+type RepoIdentity = Pick<FactorySource, "codeForge" | "owner" | "name">;
+
+export type RepoFactoryCheck =
+  /** Every run uses the server's factory. */
+  | { kind: "off"; reason: string }
+  | { kind: "unknown-repo" }
+  | { kind: "unreadable"; repo: RepoIdentity; problems: string[] }
+  /** Without a `branch`, the repo is empty. */
+  | { kind: "no-branch"; repo: RepoIdentity; branch?: string }
+  | { kind: "none"; repo: RepoIdentity; branch: string; commit: string }
+  | { kind: "invalid"; repo: RepoIdentity; branch: string; commit: string; problems: string[] }
+  | {
+      kind: "ok";
+      repo: RepoIdentity;
+      branch: string;
+      commit: string;
+      factory: FactoryInfo;
+      blueprintGraph: BlueprintGraphPayload;
+      notices: string[];
+    };
+
 export interface TaskRecord {
   id: string;
   snapshotId: string;
+  /** Missing when it uses the server's own factory. */
+  factorySource?: FactorySource;
   triggerSource: string;
   prompt: string;
   status: "queued" | "running" | "waiting_on_gate" | "completed" | "failed" | "cancelled";
@@ -174,6 +209,8 @@ export interface RunRecord extends RunAgent {
   triggerSource?: string;
   externalRef?: string;
   factoryName?: string;
+  /** Missing when it uses the server's own factory. */
+  factorySource?: FactorySource;
   workerName: string;
   harnessSessionId?: string;
   reasoningLevel?: string;
@@ -399,6 +436,8 @@ export interface TaskDetailResponse {
   limit?: TaskBudget;
   /** Set when the limit keeps another stage from starting. */
   reachedLimit?: string;
+  /** The Blueprint it follows. Missing when that's the server's. */
+  blueprintGraph?: BlueprintGraphPayload;
 }
 
 export interface EnrichedGate {

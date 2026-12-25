@@ -6,6 +6,7 @@ import type { CustomHarnessConfig } from "./custom-harnesses.ts";
 import type { ModelPrices } from "./model-usage.ts";
 import { parseRepoBudget, type RepoBudget } from "./repo-budget.ts";
 import { parseRunLimits } from "./run-limits.ts";
+import type { RepoFactorySettings } from "./repo-factory-limits.ts";
 import { parseTaskBudget } from "./task-limit.ts";
 
 export type RuntimeStateConfig =
@@ -93,6 +94,14 @@ export interface RuntimeLlmConfig {
   baseUrl?: string;
 }
 
+/** Factories that repos bring themselves. They need Docker sandboxes and sign-in. */
+export interface RuntimeRepoFactoriesConfig extends RepoFactorySettings {
+  /** Set to false to run everything with the server's own factory. */
+  enabled?: boolean;
+  /** Where `secrets set` keeps the secrets given to each repo. */
+  secretsDir?: string;
+}
+
 export interface RuntimeProfileConfig {
   state: RuntimeStateConfig;
   artifacts: RuntimeArtifactConfig;
@@ -113,6 +122,7 @@ export interface RuntimeProfileConfig {
   limits?: Partial<SandboxLimits>;
   /** Prices by model name, in US dollars for a million tokens, for models SpecFoundry doesn't know. */
   modelPrices?: ModelPrices;
+  repoFactories?: RuntimeRepoFactoriesConfig;
   server?: {
     host?: string;
     port?: number;
@@ -277,7 +287,33 @@ function normalizeInterpolatedProfile(raw: Record<string, unknown>): RuntimeProf
       throw new Error(`runtime.yaml 'modelPrices.${model}' must have 'input' and 'output' prices, as numbers from 0 up.`);
     }
   }
+
+  if (profile.repoFactories) profile.repoFactories = parseRepoFactories(profile.repoFactories);
   return profile;
+}
+
+/** Strict, because a limit that is misspelt and ignored would leave repos with more than intended. */
+function parseRepoFactories(raw: object): RuntimeRepoFactoriesConfig {
+  const parsed: RuntimeRepoFactoriesConfig = {};
+  for (const [key, value] of Object.entries(raw)) {
+    const fail = (expected: string): never => {
+      throw new Error(`runtime.yaml 'repoFactories.${key}' must be ${expected}.`);
+    };
+    if (key === "enabled") {
+      parsed.enabled = coerceBoolean(value) ?? fail("true or false");
+    } else if (key === "secretsDir") {
+      parsed.secretsDir = typeof value === "string" && value.trim() ? value.trim() : fail("a folder");
+    } else if (key === "hosts" || key === "images") {
+      const isList = Array.isArray(value) && value.every((item) => typeof item === "string" && item.trim());
+      parsed[key] = isList ? value.map((item: string) => item.trim()) : fail("a list of names");
+      if (key === "hosts" && parsed.hosts!.some((host) => host.includes("*"))) {
+        fail("a list of exact host names, without *");
+      }
+    } else {
+      throw new Error(`runtime.yaml has an unknown setting: 'repoFactories.${key}'.`);
+    }
+  }
+  return parsed;
 }
 
 export interface LoadRuntimeOptions {

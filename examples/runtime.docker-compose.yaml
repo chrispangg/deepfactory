@@ -22,6 +22,11 @@ sandbox:
   useInternalNetwork: ${SPECFOUNDRY_DOCKER_INTERNAL_NETWORK:-true}
   privateHosts: ${SPECFOUNDRY_SANDBOX_PRIVATE_HOSTS:-}
 
+# Limits for factories that repos bring themselves. The secrets each repo was given live on the data
+# volume, because the factory folder is read-only here.
+repoFactories:
+  secretsDir: /data/repo-secrets
+
 harnesses:
   # Set SPECFOUNDRY_HARNESS=auto (or empty) to use each worker's configured harness (claude-code / codex).
   # Set SPECFOUNDRY_HARNESS=mock for zero-API-key smoke testing.

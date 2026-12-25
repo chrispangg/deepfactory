@@ -62,6 +62,8 @@ import { ModelGateway, type ModelSession } from "./model-gateway.ts";
 import type { ModelCall, ModelPrices } from "./model-usage.ts";
 import { joinNames, type StageConflict } from "./parallel-stages.ts";
 import { getSpendingDay, type RepoBudget } from "./repo-budget.ts";
+import type { RepoFactories } from "./repo-factories.ts";
+import { isSafeModel } from "./repo-factory-limits.ts";
 import { assertRepoStart } from "./repo-spec.ts";
 import { RunSlots, type RunSlot } from "./run-slots.ts";
 import {
@@ -160,6 +162,8 @@ export interface CloudAgentRunEngineOptions {
   artifactStore: ArtifactStore;
   sandboxProvider: SandboxProvider;
   secretProvider: SecretProvider;
+  /** Without it, a run whose factory comes from a repo doesn't start. */
+  repoFactories?: RepoFactories;
   harnesses: Record<string, HarnessAdapter>;
   codeForges?: Record<string, CodeForgeAdapter>;
   /** Optional host-side bare Git mirror cache used to accelerate local sandbox clones. */
@@ -327,6 +331,37 @@ function resolveRunner(factory: CompiledFactory | undefined, runnerName?: string
   };
 }
 
+/**
+ * A repo's factory was checked as a whole, so its runs may only use what's in it. Agents can ask for
+ * a worker or model through their tools, and those requests end up here too.
+ */
+function assertFitsSource(
+  source: FactorySource,
+  factory: CompiledFactory | undefined,
+  { worker, runner, model, reasoningLevel, repo }: CreateCloudRunRequest,
+): void {
+  const label = `${source.owner}/${source.name}`;
+  if (!factory) throw new Error(`The factory in ${label} is missing.`);
+  for (const [kind, name, known] of [
+    ["worker", worker?.trim(), factory.workers],
+    ["runner", runner?.trim(), factory.runners],
+  ] as const) {
+    if (name && !Object.hasOwn(known, name)) {
+      throw new Error(`The factory in ${label} has no ${kind} called "${name}".`);
+    }
+  }
+  if (!isSafeModel(model?.trim() || undefined, reasoningLevel?.trim() || undefined)) {
+    throw new Error("This model or reasoning level isn't allowed.");
+  }
+  const isOtherRepo =
+    repo &&
+    (repo.cloneUrl ||
+      repo.codeForge !== source.codeForge ||
+      repo.owner !== source.owner ||
+      repo.name !== source.name);
+  if (isOtherRepo) throw new Error(`The factory in ${label} can only work on ${label}.`);
+}
+
 /** Where a child's files came from, for whoever started it. */
 export interface ChildStart {
   /** Parent files the child doesn't have: they hold a secret, or were too large. */
@@ -388,6 +423,7 @@ export class CloudAgentRunEngine {
   private readonly artifactStore: ArtifactStore;
   private readonly sandboxProvider: SandboxProvider;
   private readonly secretProvider: SecretProvider;
+  private readonly repoFactories?: RepoFactories;
   private readonly harnesses: Record<string, HarnessAdapter>;
   private readonly codeForges: Record<string, CodeForgeAdapter>;
   private readonly repoCache?: RepoCacheAdapter;
@@ -424,6 +460,7 @@ export class CloudAgentRunEngine {
     this.artifactStore = options.artifactStore;
     this.sandboxProvider = options.sandboxProvider;
     this.secretProvider = options.secretProvider;
+    this.repoFactories = options.repoFactories;
     this.harnesses = options.harnesses;
     this.codeForges = options.codeForges ?? {};
     this.repoCache = options.repoCache;
@@ -485,6 +522,7 @@ export class CloudAgentRunEngine {
     const factorySource = req.factorySource ?? parent?.factorySource;
     const parentVersion = parent && !req.factory ? await this.findFactoryVersion(parent) : undefined;
     const effectiveFactory = req.factory ?? parentVersion?.compiledIr ?? this.factory;
+    if (factorySource) assertFitsSource(factorySource, effectiveFactory, req);
     const worker = findWorker(effectiveFactory, req.worker?.trim());
 
     const { harnessType, model, reasoningLevel } = resolveRunAgent(
@@ -505,7 +543,11 @@ export class CloudAgentRunEngine {
 
     let factorySnapshotId = parentVersion?.id;
     if (!factorySnapshotId && effectiveFactory && !req.taskId) {
-      factorySnapshotId = await saveFactoryVersion(this.stateStore, effectiveFactory);
+      factorySnapshotId = await saveFactoryVersion(
+        this.stateStore,
+        effectiveFactory,
+        factorySource?.commit,
+      );
     }
 
     const repoSpec: RunRepoSpec | undefined = req.repo
@@ -1499,6 +1541,15 @@ export class CloudAgentRunEngine {
     const emitMeta = { taskId: initialRun.taskId, stageName: initialRun.stageName };
     const effectiveFactory = opts?.factoryOverride ?? (await this.keepFactoryVersion(initialRun));
     const worker = effectiveFactory?.workers[initialRun.workerName];
+    const { factorySource } = initialRun;
+    if (factorySource) {
+      // The settings can have changed since the run was created.
+      const message = !this.repoFactories
+        ? "This server can't run factories from repos."
+        : (this.repoFactories.offReason ??
+          (worker ? undefined : `The factory has no worker called "${initialRun.workerName}".`));
+      if (message) return this.finishRun(runId, "failed", { code: "REPO_FACTORY_REFUSED", message });
+    }
     const harness = this.harnesses[initialRun.harnessType];
     if (!harness) {
       const failedAt = new Date().toISOString();
@@ -1713,7 +1764,9 @@ export class CloudAgentRunEngine {
           secretNames.add(worker.execution.harness.auth.secretName);
         }
         if (secretNames.size > 0) {
-          resolvedSecrets = await this.secretProvider.resolve([...secretNames], secretScope);
+          resolvedSecrets = factorySource
+            ? this.repoFactories!.secrets.resolve(factorySource, [...secretNames])
+            : await this.secretProvider.resolve([...secretNames], secretScope);
         }
       }
       const authEnv = { ...resolveEnvironmentAuth(harness, worker), ...resolvedSecrets };
@@ -1866,8 +1919,10 @@ export class CloudAgentRunEngine {
 
       const workerHooks = worker?.hooks ?? [];
       // Hook files aren't saved with the factory, and its folder can have moved since.
-      const factoryRoot =
+      const serverFolder =
         this.factory?.name === effectiveFactory?.name ? this.factory?.rootDir : effectiveFactory?.rootDir;
+      // A repo's factory can have the server's name, and must not get at its files.
+      const factoryRoot = factorySource ? undefined : serverFolder;
       const stagedFiles = {
         ...harness.buildStagedFiles({
           systemPrompt: stagedSystemPrompt,

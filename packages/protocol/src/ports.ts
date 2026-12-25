@@ -359,8 +359,10 @@ export interface FactorySource {
   commit: string;
 }
 
+export type RepoIdentity = Pick<FactorySource, "codeForge" | "owner" | "name">;
+
 /** The same for every spelling of a repo's name that leads to the same repo. */
-export function getRepoKey({ codeForge, owner, name }: FactorySource): string {
+export function getRepoKey({ codeForge, owner, name }: RepoIdentity): string {
   return `${codeForge}/${owner}/${name}`.toLowerCase();
 }
 
@@ -852,6 +854,15 @@ export interface CodeForgeAdapter {
   readonly webBaseUrl: string;
   getCloneUrl(owner: string, repo: string): string;
   resolveGitAuthHeaders(scope: SecretScope): Promise<Record<string, string>>;
+  /**
+   * The host's own name for a repo. Hosts still answer to a renamed repo's old name, so without this
+   * one repo can pass for two. Null if the host doesn't say.
+   */
+  getRepoName?(
+    owner: string,
+    repo: string,
+    scope: SecretScope,
+  ): Promise<{ owner: string; name: string } | null>;
   createOrUpdatePullRequest(
     input: CreatePullRequestInput,
     scope: SecretScope,

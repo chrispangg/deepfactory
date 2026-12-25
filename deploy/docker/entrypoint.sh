@@ -11,7 +11,7 @@ setting() {
 
 if [[ $# -gt 0 ]]; then
   case "$1" in
-    validate|inspect|run|agent|benchmark|task|remote|send|follow|approve|revise|reply|stop|list|open|gate|runs|scores|trigger|runners|admin-key|serve|doctor|help|--help|-h|--version|--licenses)
+    validate|inspect|run|agent|benchmark|task|remote|send|follow|approve|revise|reply|stop|list|open|gate|runs|scores|trigger|runners|secrets|admin-key|serve|doctor|help|--help|-h|--version|--licenses)
       exec "$CLI_ENTRY" "$@"
       ;;
     *)

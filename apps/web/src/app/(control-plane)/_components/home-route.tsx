@@ -3,6 +3,7 @@
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo } from "react";
 import { useControlPlane } from "@/app/provider";
+import { BlueprintGraph } from "@/features/blueprints/components/blueprint-graph";
 import { RequestsHome } from "@/features/requests/components/requests-home";
 import { useAnswerGate } from "@/features/requests/hooks/use-answer-gate";
 import { buildRequests } from "@/lib/requests";
@@ -20,6 +21,7 @@ export function HomePageClient() {
     healthData,
     factoryData,
     tasks,
+    taskBlueprints,
     cloudRuns,
     runsLoadedAt,
     gates,
@@ -42,9 +44,10 @@ export function HomePageClient() {
         tasks,
         openGates: gates,
         graph: factoryData?.blueprintGraph,
+        blueprints: taskBlueprints,
         loadedAt: runsLoadedAt,
       }),
-    [cloudRuns, runsLoadedAt, tasks, gates, factoryData],
+    [cloudRuns, runsLoadedAt, tasks, taskBlueprints, gates, factoryData],
   );
   const refresh = useCallback(() => loadSnapshot(), [loadSnapshot]);
   const { answering, answerGate } = useAnswerGate({ onChanged: refresh, onError: setError });
@@ -71,6 +74,9 @@ export function HomePageClient() {
     <RequestsHome
       requests={requests}
       factoryData={factoryData}
+      renderGraph={(graph) => (
+        <BlueprintGraph graph={graph} canSelect={() => false} onSelect={() => {}} />
+      )}
       runtime={healthData?.runtime}
       isSampleMode={isSampleMode}
       canWrite={authState?.role !== "viewer"}

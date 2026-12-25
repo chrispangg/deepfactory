@@ -198,7 +198,18 @@ export {
   confineRepoFactory,
   type ConfinedFactoryResult,
   type RepoFactoryLimits,
+  type RepoFactorySettings,
 } from "./repo-factory-limits.ts";
+export {
+  identifyRepo,
+  RepoFactories,
+  RepoFactoryRefusedError,
+  type ChosenFactory,
+  type FactoryChoice,
+  type RepoFactoriesOptions,
+  type RepoFactoryCheck,
+} from "./repo-factories.ts";
+export { RepoSecretStore } from "./repo-secrets.ts";
 export {
   COMPILE_REPO_FACTORY,
   REPO_FACTORY_FOLDER,
@@ -216,6 +227,7 @@ export {
   type RuntimeLlmConfig,
   type RuntimeNotifierConfig,
   type RuntimeProfileConfig,
+  type RuntimeRepoFactoriesConfig,
   type RuntimeSandboxConfig,
   type RuntimeSecretConfig,
   type RuntimeStateConfig,

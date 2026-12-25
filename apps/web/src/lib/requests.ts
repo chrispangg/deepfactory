@@ -384,6 +384,8 @@ export function buildRequests(input: {
   tasks: TaskListItem[];
   openGates: EnrichedGate[];
   graph?: BlueprintGraphPayload;
+  /** Blueprints that came from a repo, by the version their tasks saved. */
+  blueprints?: Record<string, BlueprintGraphPayload>;
   loadedAt?: number;
 }): RequestItem[] {
   const context: RequestContext = {
@@ -404,15 +406,14 @@ export function buildRequests(input: {
   const taskIds = new Set([...taskById.keys(), ...runsByTask.keys(), ...gateByTask.keys()]);
 
   return [
-    ...[...taskIds].map((id) =>
-      buildTaskRequest(
-        id,
-        runsByTask.get(id) ?? [],
-        taskById.get(id),
-        gateByTask.get(id),
-        context,
-      ),
-    ),
+    ...[...taskIds].map((id) => {
+      const item = taskById.get(id);
+      const own = item && input.blueprints?.[item.task.snapshotId];
+      return buildTaskRequest(id, runsByTask.get(id) ?? [], item, gateByTask.get(id), {
+        ...context,
+        graph: own ?? context.graph,
+      });
+    }),
     ...runs.filter((r) => !r.taskId).map((run) => buildRunRequest(run, context)),
   ];
 }
