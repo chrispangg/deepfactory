@@ -4,6 +4,7 @@ The server calls model providers for the agents, so that keys stay out of sandbo
 
 - `packages/core/src/model-gateway.ts` and `model-usage.ts`: each API's requests and replies, a run's token, refused paths, provider errors, hang-ups, cut-off replies and prices: `packages/core/test/model-gateway.test.ts`.
 - `packages/core/src/model-access.ts` and the engine: an agent that lies about its usage, a run's and a task's limit, a time limit, a subscription login, custom agents and restarts: `packages/core/test/model-key.test.ts`.
+- `packages/core/src/repo-budget.ts` and the engine: what a repo's own factory may spend for each task and each day, that nothing raises it, that stages at the same time and the agent that merges them count, and which agents and models are refused: `packages/core/test/repo-budget.test.ts`. The day's total in SQLite and Postgres: `packages/adapter-store-drizzle/test/task-step.test.ts`.
 - `packages/core/src/model-prices.json` is generated. To update it, run `bun packages/core/scripts/update-model-prices.ts`.
 
 `verify` skips the real agents, so after changing this, an agent's flags or the sandbox image, also run:

@@ -44,6 +44,17 @@ interface TokenCounts {
   longCacheWrite: number;
 }
 
+/** US dollars for one web search that the provider does itself, which it charges besides the tokens. */
+const SEARCH_PRICE: Record<ModelRoute["api"], number> = { openai: 0.01, anthropic: 0.01, gemini: 0.014 };
+
+function countSearches(reply: Json, api: ModelRoute["api"]): number {
+  const count = (value: unknown, find: (item: Json) => number) =>
+    (Array.isArray(value) ? value : []).reduce((sum: number, item) => sum + find(asObject(item) ?? {}), 0);
+  if (api === "anthropic") return asCount(asObject(asObject(reply.usage)?.server_tool_use)?.web_search_requests);
+  if (api === "openai") return count(reply.output, ({ type }) => (type === "web_search_call" ? 1 : 0));
+  return count(reply.candidates, ({ groundingMetadata }) => count(asObject(groundingMetadata)?.webSearchQueries, () => 1));
+}
+
 function readCounts(usage: Json, api: ModelRoute["api"]): TokenCounts {
   if (api === "anthropic") {
     const cacheRead = asCount(usage.cache_read_input_tokens);
@@ -128,6 +139,7 @@ export class ModelReplyReader {
   private events = 0;
   private hasFailed = false;
   private hasFinalCounts = false;
+  private searches = 0;
 
   constructor(
     private readonly api: ModelRoute["api"],
@@ -170,7 +182,7 @@ export class ModelReplyReader {
 
     const names = [this.model, this.request.model].filter((name) => name !== undefined);
     const price = names.map((name) => findPrice(name, this.prices)).find((found) => found !== undefined);
-    const costUsd = readCost(this.usage) ?? (price && priceTokens(counts, price));
+    const costUsd = readCost(this.usage) ?? (price && priceTokens(counts, price) + this.searches * SEARCH_PRICE[this.api]);
     return {
       model: this.request.model,
       usage: {
@@ -201,6 +213,7 @@ export class ModelReplyReader {
     const reply = asObject(message.response) ?? asObject(message.message) ?? message;
     const model = reply.model ?? reply.modelVersion;
     if (typeof model === "string") this.model = model;
+    this.searches = Math.max(this.searches, countSearches(reply, this.api));
     if (message.type === "error" || message.type === "response.failed" || message.error) this.hasFailed = true;
 
     const usage = asObject(reply.usage) ?? asObject(reply.usageMetadata);

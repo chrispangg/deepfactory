@@ -11,7 +11,7 @@ function ask([text, url = process.env.ANTHROPIC_BASE_URL, token = process.env.AN
   const req = request(`${url}/v1/messages`, { method: "POST", headers: { "x-api-key": token } }, (reply) => {
     reply.pipe(process.stdout);
   });
-  req.end(JSON.stringify({ model: "claude-sonnet-5-5", messages: [{ role: "user", content: text }] }));
+  req.end(JSON.stringify({ model: process.env.FAKE_MODEL ?? "claude-sonnet-5-5", messages: [{ role: "user", content: text }] }));
 }
 
 function run(prompt) {

@@ -26,6 +26,7 @@ function shellQuote(s: string): string {
 
 export class MockHarnessAdapter implements HarnessAdapter {
   readonly type = "mock";
+  readonly callsNoModel = true;
   readonly sessionStatePaths: string[];
 
   private readonly runtimeDir: string;

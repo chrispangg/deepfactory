@@ -42,6 +42,7 @@ const SOURCE: FactorySource = { codeForge: "github", owner: "acme", name: "shop"
 /** Runs its prompt as a shell script. */
 const SHELL: HarnessAdapter = {
   type: "shell",
+  callsNoModel: true,
   sessionStatePaths: [],
   buildStagedFiles: ({ systemPrompt }) => ({ "/run/factory/prompt.md": systemPrompt }),
   buildCommand: ({ prompt }) => ({ cmd: ["sh", "-c", prompt], env: {} }),
@@ -184,6 +185,7 @@ describe("a run", () => {
     ["the runs", "listRunsForTask", undefined],
     ["the runs", "listRunsForTask", SOURCE],
     ["what the task used", "listRunTree", undefined],
+    ["what the repo spent", "addRepoSpending", SOURCE],
     ["a stage's first events", "appendEvent", undefined],
   ] as const)("of stages at the same time starts in order while the database is slow with %s (%#)", async (_, method, factorySource) => {
     const names = ["api", "page", "guide"];

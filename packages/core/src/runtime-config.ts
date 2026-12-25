@@ -4,6 +4,7 @@ import type { SandboxLimits, TaskBudget } from "@specfoundry/protocol";
 import type { ControlPlaneAuthConfig, RunBudgetConfig } from "./auth-guardrails.ts";
 import type { CustomHarnessConfig } from "./custom-harnesses.ts";
 import type { ModelPrices } from "./model-usage.ts";
+import { parseRepoBudget, type RepoBudget } from "./repo-budget.ts";
 import { parseRunLimits } from "./run-limits.ts";
 import { parseTaskBudget } from "./task-limit.ts";
 
@@ -91,7 +92,11 @@ export interface RuntimeProfileConfig {
   llm?: RuntimeLlmConfig;
   notifiers?: RuntimeNotifierConfig[];
   auth?: ControlPlaneAuthConfig;
-  budgets?: RunBudgetConfig & TaskBudget;
+  budgets?: RunBudgetConfig &
+    TaskBudget & {
+      /** What a repo's own factory may spend (default US$20 or 10 million tokens a task, and US$50 a day). */
+      repos?: Partial<RepoBudget>;
+    };
   /** What one run may use (default 2 vCPUs, 4 GB of memory, 10 GB of disk and 2 hours). */
   limits?: Partial<SandboxLimits>;
   /** Prices by model name, in US dollars for a million tokens, for models SpecFoundry doesn't know. */
@@ -250,6 +255,7 @@ function normalizeInterpolatedProfile(raw: Record<string, unknown>): RuntimeProf
       else if (raw === "") delete profile.budgets[key];
     }
     parseTaskBudget(profile.budgets, "budgets");
+    if ("repos" in profile.budgets) profile.budgets.repos = parseRepoBudget(profile.budgets.repos);
   }
   profile.limits = parseRunLimits(profile.limits);
 

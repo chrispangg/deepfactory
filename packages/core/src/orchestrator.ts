@@ -220,6 +220,11 @@ function createForemanFrame(factory: CompiledFactory): ScopeFrame {
   };
 }
 
+/** Only the server's owner can raise the limits of a repo's own factory. */
+function adviseOnLimit(task: TaskRecord, action: string): string {
+  return task.factorySource ? "" : ` To go on, ${action} with a higher limit.`;
+}
+
 function toTaskStep(
   scopeStack: ScopeFrame[],
   { task, ...rest }: PositionStep = {},
@@ -533,7 +538,7 @@ export class BlueprintOrchestrator {
     const budget = options.budget ? { ...task.budget, ...options.budget } : task.budget;
     const reachedLimit = startsStage && (await this.findReachedLimit({ ...task, budget }));
     if (reachedLimit) {
-      throw new TaskConflictError(`${reachedLimit} To go on, retry it with a higher limit.`, TASK_LIMIT_REACHED);
+      throw new TaskConflictError(`${reachedLimit}${adviseOnLimit(task, "retry it")}`, TASK_LIMIT_REACHED);
     }
     const retry = { taskId, version: task.version, budget, retriedAt: new Date().toISOString(), ...plan };
     if (!(await this.stateStore.retryTask(retry))) {
@@ -553,7 +558,8 @@ export class BlueprintOrchestrator {
     task: TaskRecord,
   ): Promise<{ usage: TaskUsage; limit: TaskBudget; reachedLimit?: string }> {
     const { usage, limit } = await this.runEngine.getTaskUsage(task);
-    const reachedLimit = describeReachedLimit(usage, limit);
+    const reachedLimit =
+      describeReachedLimit(usage, limit) ?? (await this.runEngine.findReachedDayLimit(task.factorySource));
     return { usage, limit, ...(reachedLimit ? { reachedLimit } : {}) };
   }
 
@@ -1559,7 +1565,7 @@ export class BlueprintOrchestrator {
     const reachedLimit = await this.findReachedLimit(leased.task);
     if (reachedLimit) {
       throw new StageNotStartedError(
-        `${reachedLimit} ${stageName ? `'${stageName}' didn't start` : "The agent didn't start"}, and the work so far is saved. To go on, retry the task with a higher limit.`,
+        `${reachedLimit} ${stageName ? `'${stageName}' didn't start` : "The agent didn't start"}, and the work so far is saved.${adviseOnLimit(leased.task, "retry the task")}`,
       );
     }
     return this.executeStage(leased, position, await this.enqueueStage(leased, position, params));

@@ -225,6 +225,13 @@ CREATE TABLE IF NOT EXISTS settings (
   name TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS repo_spending (
+  repo TEXT NOT NULL,
+  day TEXT NOT NULL,
+  cost_usd REAL NOT NULL,
+  PRIMARY KEY (repo, day)
+);
 `;
 
 const EXTRA_TASK_COLUMNS: Array<[string, string]> = [
@@ -1448,6 +1455,17 @@ export class SqliteStateStore implements StateStore {
   async saveSettingOnce(name: string, value: string): Promise<string> {
     await this.db.insert(schema.settings).values({ name, value }).onConflictDoNothing();
     return (await this.getSetting(name))!;
+  }
+
+  async addRepoSpending(repo: string, day: string, costUsd: number): Promise<number> {
+    const row = this.sqlite
+      .query<{ cost_usd: number }, [string, string, number]>(
+        `INSERT INTO repo_spending (repo, day, cost_usd) VALUES (?, ?, ?)
+         ON CONFLICT (repo, day) DO UPDATE SET cost_usd = cost_usd + excluded.cost_usd
+         RETURNING cost_usd`,
+      )
+      .get(repo, day, costUsd);
+    return row!.cost_usd;
   }
 
   async listWebhookDeliveries(limit = 50): Promise<WebhookDeliveryRecord[]> {

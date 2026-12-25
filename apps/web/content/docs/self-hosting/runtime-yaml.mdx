@@ -225,6 +225,25 @@ budgets:
 
 Leave a key out for no limit. The server doesn't start if a task limit isn't a number.
 
+#### Limits for Repos
+
+A repo's own factory always has limits, which `budgets.repos` changes for all repos:
+
+```yaml title="runtime.yaml"
+budgets:
+  repos:
+    maxTaskTokens: 10000000 # these are the defaults
+    maxTaskCostUsd: 20
+    maxDayCostUsd: 50
+```
+
+| Key | What it limits |
+| --- | --- |
+| `maxTaskTokens`, `maxTaskCostUsd` | Each task with its child runs. A lower limit above or in the request goes first, a higher one doesn't |
+| `maxDayCostUsd` | All tasks of one repo together, from midnight to midnight UTC |
+
+[Running agents are stopped](/docs/self-hosting/security-and-networking#what-its-runs-may-use) at these limits, with their work saved. `MAX_REPO_TASK_TOKENS`, `MAX_REPO_TASK_COST_USD` and `MAX_REPO_DAY_COST_USD` win over this file. The server doesn't start if one isn't a number above 0, or if a key is misspelt.
+
 ### `modelPrices`
 
 SpecFoundry has a list of public model prices. Add models that aren't on it, or prices that differ for you, in US dollars for a million tokens:

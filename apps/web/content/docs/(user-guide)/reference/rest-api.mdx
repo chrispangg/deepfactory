@@ -81,9 +81,9 @@ When auth is on, `answeredBy` and `author` are always the user that the key or c
 | `code` | Meaning |
 | --- | --- |
 | `TASK_CONFLICT` | The task has already ended, is still working, or its pull request is being opened |
-| `TASK_LIMIT_REACHED` | The task has used up its limit. Retry it with a higher `budget` |
+| `TASK_LIMIT_REACHED` | The task has used up its limit. Retry it with a higher `budget`. For a repo's own factory, a higher one has no effect, and this can also mean its repo's limit for the day |
 
-`budget` is `{ maxTaskTokens?, maxTaskCostUsd? }`, the most the whole task may use in total. It goes before the limit in `runtime.yaml`, and `0` means no limit.
+`budget` is `{ maxTaskTokens?, maxTaskCostUsd? }`, the most the whole task may use in total. It goes before the limit in `runtime.yaml`, and `0` means no limit. It can't raise [the limits for repos](/docs/self-hosting/runtime-yaml#limits-for-repos).
 
 In `GET /api/tasks/:id`, `usage` is `{ tokens, costUsd }` for all the task's runs and their child runs. `limit` is the limit that applies, and `reachedLimit` is a sentence that is only there once the task has reached it.
 
