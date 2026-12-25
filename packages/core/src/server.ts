@@ -46,6 +46,7 @@ import packageJson from "../package.json";
 import { AutomationDispatcher } from "./automation-dispatcher.ts";
 import { summarizeBenchmarkTrials, type BenchmarkEngine } from "./benchmark-engine.ts";
 import { type CloudAgentRunEngine, type RunWorkerPool, UnknownWorkerError } from "./cloud-agent-runner.ts";
+import type { CoordinatorLoop } from "./coordinator-loop.ts";
 import { CronScheduler } from "./cron.ts";
 import {
   explainIgnoredComment,
@@ -483,6 +484,8 @@ export interface ControlPlaneDeps {
   benchmarkEngine?: BenchmarkEngine;
   /** Optional background RunWorkerPool managed by startControlPlaneServer. */
   workerPool?: RunWorkerPool;
+  /** Optional background CoordinatorLoop managed by startControlPlaneServer. */
+  coordinatorLoop?: CoordinatorLoop;
   /**
    * Whether startControlPlaneServer starts workerPool when provided, and carries on with Blueprint
    * tasks that a stopped server left unfinished. Defaults to true.
@@ -673,9 +676,10 @@ export interface TaskListItem {
 
 function publishOutcome(eventBus: ControlPlaneEventBus, outcome: RunTaskOutcome): void {
   const taskId = outcome.task.id;
-  eventBus.publish({ type: "task_updated", taskId, payload: outcome.task });
+  const workspaceMeta = outcome.task.workspaceId ? { workspaceId: outcome.task.workspaceId } : {};
+  eventBus.publish({ type: "task_updated", taskId, ...workspaceMeta, payload: outcome.task });
   for (const gate of outcome.openGates) {
-    eventBus.publish({ type: "gate_opened", taskId, payload: gate });
+    eventBus.publish({ type: "gate_opened", taskId, ...workspaceMeta, payload: gate });
   }
   if (outcome.scores.length + outcome.missingScores.length > 0) {
     eventBus.publish({ type: "scores_updated", taskId, payload: outcome.scores });
@@ -1091,6 +1095,10 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
     ? new MultiAgentMcpServer({
         stateStore: deps.stateStore,
         runEngine: deps.runEngine,
+        orchestrator: deps.orchestrator,
+        getFactory: () => currentFactory,
+        secretRedactor: deps.secretRedactor,
+        onTaskStarted: executeTaskInBackground,
         tokenSecret: mcpTokenSecret,
       })
     : null;
@@ -2069,6 +2077,9 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           seq: message.seq,
           payload: message,
         });
+
+        // User messages wake the coordinator immediately (0ms debounce delay).
+        deps.coordinatorLoop?.wake(0);
 
         return jsonResponse({ message, event }, 202);
       }
@@ -3178,11 +3189,27 @@ export function startControlPlaneServer(options: StartServerOptions) {
   });
   if (options.enableWorker !== false) taskRecovery.start();
 
+  const coordinatorLoop = options.coordinatorLoop;
+  if (coordinatorLoop && options.enableWorker !== false && options.enableCoordinator !== false) {
+    options.runEngine?.setCoordinatorWakeCallback((_workspaceId, delayMs) =>
+      coordinatorLoop.wake(delayMs),
+    );
+    options.orchestrator.setCoordinatorWakeCallback((_workspaceId, delayMs) =>
+      coordinatorLoop.wake(delayMs),
+    );
+    coordinatorLoop.start();
+  }
+
   const origStop = server.stop.bind(server);
   server.stop = (closeActiveConnections?: boolean) => {
     cronScheduler?.stop();
     workerPool?.stop();
     taskRecovery.stop();
+    if (coordinatorLoop) {
+      options.runEngine?.setCoordinatorWakeCallback(undefined);
+      options.orchestrator.setCoordinatorWakeCallback(undefined);
+      void coordinatorLoop.stop();
+    }
     return origStop(closeActiveConnections);
   };
 

@@ -77,6 +77,12 @@ export interface RuntimeBlueprintConfig {
 export interface RuntimeCoordinatorConfig {
   /** Set to false to opt out of the Foreman Coordinator workspace API & feature (default true). */
   enabled?: boolean;
+  /** Maximum concurrent Foreman turns across workspaces on the dedicated coordinator lane (default 4). */
+  maxConcurrentTurns?: number;
+  /** Per-workspace wake cap per hour before the circuit breaker defers wakes (default 30). */
+  maxWakesPerHour?: number;
+  /** Debounce coalescing window in ms for background wake events (default 3000; user messages use 0ms). */
+  debounceMs?: number;
 }
 
 export interface RuntimeLlmConfig {
@@ -232,6 +238,16 @@ function normalizeInterpolatedProfile(raw: Record<string, unknown>): RuntimeProf
   if (profile.coordinator && typeof profile.coordinator === "object") {
     const enabled = coerceBoolean((profile.coordinator as { enabled?: unknown }).enabled);
     if (enabled !== undefined) profile.coordinator.enabled = enabled;
+    const maxConcurrentTurns = coerceNumber(
+      (profile.coordinator as { maxConcurrentTurns?: unknown }).maxConcurrentTurns,
+    );
+    if (maxConcurrentTurns !== undefined) profile.coordinator.maxConcurrentTurns = maxConcurrentTurns;
+    const maxWakesPerHour = coerceNumber(
+      (profile.coordinator as { maxWakesPerHour?: unknown }).maxWakesPerHour,
+    );
+    if (maxWakesPerHour !== undefined) profile.coordinator.maxWakesPerHour = maxWakesPerHour;
+    const debounceMs = coerceNumber((profile.coordinator as { debounceMs?: unknown }).debounceMs);
+    if (debounceMs !== undefined) profile.coordinator.debounceMs = debounceMs;
   }
 
   if (profile.harnesses?.custom !== undefined) {

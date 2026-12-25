@@ -82,8 +82,31 @@ export {
   verifyRunScopedToken,
   type MultiAgentMcpServerOptions,
   type MultiAgentMcpToolDef,
+  type RunScopedTokenClaims,
   type RunScopedTokenPayload,
+  type RunScopedTokenRole,
 } from "./multi-agent-mcp.ts";
+export {
+  assertCoordinatorCanSpawnWorker,
+  COORDINATOR_TOOL_NAMES,
+  COORDINATOR_TOOLS,
+  executeCoordinatorTool,
+  type CoordinatorToolContext,
+  type CoordinatorToolDef,
+} from "./coordinator-tools.ts";
+export {
+  CoordinatorLoop,
+  DEFAULT_COORDINATOR_DEBOUNCE_MS,
+  DEFAULT_COORDINATOR_MAX_ATTEMPTS,
+  DEFAULT_COORDINATOR_MAX_CONCURRENT_TURNS,
+  DEFAULT_COORDINATOR_MAX_WAKES_PER_HOUR,
+  DEFAULT_COORDINATOR_RETRY_BASE_DELAY_MS,
+  DEFAULT_COORDINATOR_WAKE_WINDOW_MS,
+  type CoordinatorLoopOptions,
+  type CoordinatorTurnInput,
+  type CoordinatorTurnResult,
+  type CoordinatorTurnRunner,
+} from "./coordinator-loop.ts";
 export {
   GitHubCodeForgeAdapter,
   type ForgeFetchLike,

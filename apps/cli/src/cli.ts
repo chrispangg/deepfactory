@@ -2135,6 +2135,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
       forceHarnessType: rt.forceHarnessType,
       concurrency: rt.workerConfig.concurrency,
       leaseTtlMs: rt.workerConfig.leaseTtlMs,
+      coordinatorDebounceMs: rt.profile.coordinator?.debounceMs,
       budgets: rt.profile.budgets,
       modelPrices: rt.profile.modelPrices,
       onRunEvent: (runId, event, meta) => {
@@ -2147,7 +2148,12 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
         });
       },
       onRunUpdated: (run) => {
-        eventBus.publish({ type: "run_updated", runId: run.id, payload: run });
+        eventBus.publish({
+          type: "run_updated",
+          runId: run.id,
+          ...(run.workspaceId ? { workspaceId: run.workspaceId } : {}),
+          payload: run,
+        });
       },
       onMessageUpdated: (message) => {
         eventBus.publish({ type: "message_updated", runId: message.runId, payload: message });
@@ -2169,6 +2175,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
       scorerEngine: rt.scorerEngine,
       notifiers: rt.notifiers,
       leaseTtlMs: rt.workerConfig.leaseTtlMs,
+      coordinatorDebounceMs: rt.profile.coordinator?.debounceMs,
       onEvent: (taskId, event, meta) => {
         eventBus.publish({ type: "event", taskId, runId: meta.runId, payload: { event, ...meta } });
         if (event.kind !== "gate_opened") return;

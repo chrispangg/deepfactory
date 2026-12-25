@@ -49,6 +49,7 @@ import {
   type ApplyResult,
   type ChildChanges,
 } from "./child-handoff.ts";
+import { DEFAULT_COORDINATOR_DEBOUNCE_MS } from "./coordinator-loop.ts";
 import { saveFactoryVersion } from "./factory-version.ts";
 import { resolveEnvironmentAuth, resolveRunAgent } from "./harness-launch.ts";
 import {
@@ -110,6 +111,8 @@ export interface CreateCloudRunRequest {
   triggerSource?: string;
   externalRef?: string;
   parentRunId?: string;
+  /** Optional Foreman workspace ID owning this independent worker run. */
+  workspaceId?: string;
   author?: string;
   /** Optional Blueprint task ownership fields (set by BlueprintOrchestrator). */
   taskId?: string;
@@ -176,6 +179,8 @@ export interface CloudAgentRunEngineOptions {
   forceHarnessType?: string;
   /** Lease duration in ms for worker heartbeats (default 60_000). */
   leaseTtlMs?: number;
+  /** Debounce delay in ms applied to background `child_run_finished` coordinator wake events (default 3_000). */
+  coordinatorDebounceMs?: number;
   /** What one run may use. Defaults to `DEFAULT_RUN_LIMITS`. */
   limits?: Partial<SandboxLimits>;
   /**
@@ -433,6 +438,7 @@ export class CloudAgentRunEngine {
   private readonly repoCache?: RepoCacheAdapter;
   private readonly forceHarnessType?: string;
   private readonly leaseTtlMs: number;
+  private readonly coordinatorDebounceMs: number;
   private readonly limits: SandboxLimits;
   private readonly budgets?: RunBudgetConfig & TaskBudget;
   readonly usageLimits: UsageLimits;
@@ -457,6 +463,7 @@ export class CloudAgentRunEngine {
   private readonly runsInLine = new Map<string, AbortController>();
   readonly slots: RunSlots;
   private wakeCallback?: () => void;
+  private coordinatorWakeCallback?: (workspaceId: string, delayMs: number) => void;
 
   constructor(options: CloudAgentRunEngineOptions) {
     this.factory = options.factory;
@@ -470,6 +477,7 @@ export class CloudAgentRunEngine {
     this.repoCache = options.repoCache;
     this.forceHarnessType = options.forceHarnessType;
     this.leaseTtlMs = options.leaseTtlMs ?? 60_000;
+    this.coordinatorDebounceMs = Math.max(0, options.coordinatorDebounceMs ?? DEFAULT_COORDINATOR_DEBOUNCE_MS);
     this.limits = { ...DEFAULT_RUN_LIMITS, ...options.limits };
     this.slots = new RunSlots(options.concurrency);
     this.budgets = options.budgets;
@@ -500,6 +508,10 @@ export class CloudAgentRunEngine {
 
   setWakeCallback(fn: () => void): void {
     this.wakeCallback = fn;
+  }
+
+  setCoordinatorWakeCallback(fn: ((workspaceId: string, delayMs: number) => void) | undefined): void {
+    this.coordinatorWakeCallback = fn;
   }
 
   async enqueueRun(
@@ -570,6 +582,7 @@ export class CloudAgentRunEngine {
     const run: RunRecord = {
       id: runId,
       ...(req.taskId ? { taskId: req.taskId } : {}),
+      ...(req.workspaceId ? { workspaceId: req.workspaceId } : {}),
       ...(req.parentRunId ? { parentRunId: req.parentRunId } : {}),
       scopePath: req.scopePath ?? [],
       ...(req.stageName ? { stageName: req.stageName } : {}),
@@ -733,6 +746,7 @@ export class CloudAgentRunEngine {
           await this.stateStore.updateRunMessage(m.id, { status: "cancelled", finishedAt: now });
         }
       }
+      await this.notifyWorkspaceRunFinished(updated);
     }
 
     await this.haltRun(updated);
@@ -920,8 +934,48 @@ export class CloudAgentRunEngine {
       emitMeta,
     );
     await this.reportToParent(run);
+    await this.notifyWorkspaceRunFinished(run);
     this.onRunUpdated?.(run);
     return run;
+  }
+
+  /** Enqueues a deduplicated background coordinator wake event when a workspace-linked worker run finishes. */
+  private async notifyWorkspaceRunFinished(run: RunRecord): Promise<void> {
+    if (!run.workspaceId || run.taskId) return;
+    if (run.status !== "succeeded" && run.status !== "failed" && run.status !== "cancelled") return;
+    const nowMs = Date.now();
+    const finishedAt = run.finishedAt ?? new Date(nowMs).toISOString();
+    const availableAt = new Date(nowMs + this.coordinatorDebounceMs).toISOString();
+    const dedupeKey = `run:${run.id}:${run.status}:${finishedAt}`;
+    const redactor = new SecretRedactor();
+    const rawSummary = typeof run.outputs?.summary === "string" ? run.outputs.summary : undefined;
+    const summary = rawSummary ? redactor.redactString(rawSummary).slice(0, 1_000) : undefined;
+    const errorMessage = run.errorMessage ? redactor.redactString(run.errorMessage).slice(0, 500) : undefined;
+    try {
+      const event = await this.stateStore.enqueueCoordinatorEvent({
+        workspaceId: run.workspaceId,
+        kind: "child_run_finished",
+        dedupeKey,
+        payload: {
+          runId: run.id,
+          workerName: run.workerName,
+          ...(run.title ? { title: redactor.redactString(run.title).slice(0, 200) } : {}),
+          status: run.status,
+          ...(summary ? { summary } : {}),
+          ...(run.errorCode ? { errorCode: run.errorCode } : {}),
+          ...(errorMessage ? { errorMessage } : {}),
+          ...(run.gitOutcome ? { gitOutcome: run.gitOutcome } : {}),
+          finishedAt,
+        },
+        availableAt,
+        createdAt: new Date(nowMs).toISOString(),
+      });
+      if (event) {
+        this.coordinatorWakeCallback?.(run.workspaceId, this.coordinatorDebounceMs);
+      }
+    } catch {
+      // Never fail run completion if workspace no longer exists or event enqueue fails.
+    }
   }
 
   /** Tells the parent of a child run how it ended. */
@@ -2392,6 +2446,7 @@ export class CloudAgentRunEngine {
 
     const finalRun = (await this.stateStore.getRun(runId))!;
     await this.reportToParent(finalRun);
+    await this.notifyWorkspaceRunFinished(finalRun);
     this.onRunUpdated?.(finalRun);
     return finalRun;
   }

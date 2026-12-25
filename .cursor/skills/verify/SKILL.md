@@ -81,6 +81,7 @@ What each feature's tests cover, and what `verify` doesn't check, is in one file
 | [code-forges.md](code-forges.md) | GitHub, GitLab or Azure DevOps pull requests |
 | [demo.md](demo.md) | `demo/`, API answers the web app reads |
 | [factory-versions.md](factory-versions.md) | Which version of the factory a run, reply, retry or child run uses |
+| [foreman-coordinator.md](foreman-coordinator.md) | Foreman workspaces, coordinator tools, HMAC role claims, lifecycle wake hooks, `CoordinatorLoop` |
 | [guardrails.md](guardrails.md) | Sign-in, roles, secret redaction, a run's budget |
 | [harnesses.md](harnesses.md) | Claude Code, Codex, OpenCode, Gemini CLI, Pi, custom and mock agents |
 | [home.md](home.md) | `/`, the prompt box and request rows |

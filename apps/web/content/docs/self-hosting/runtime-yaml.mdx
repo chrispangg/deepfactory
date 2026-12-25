@@ -160,11 +160,14 @@ See [Stage Limit](/docs/foundry-config/blueprints#stage-limit) for what counts.
 
 ### `coordinator`
 
-Enable or opt out of the Foreman Coordinator workspace API and `"foreman"` capability flag:
+Configure the Foreman Coordinator workspace API, `"foreman"` capability flag, and background wake loop:
 
 ```yaml title="runtime.yaml"
 coordinator:
   enabled: true # default; set to false to disable /api/v1/workspaces
+  maxConcurrentTurns: 4 # dedicated coordinator lane concurrency (isolated from worker.concurrency)
+  maxWakesPerHour: 30 # per-workspace hourly wake rate limit before circuit-breaker deferral
+  debounceMs: 3000 # coalescing window in ms for background run/Blueprint wake events (user messages use 0ms)
 ```
 
 ### `llm`
