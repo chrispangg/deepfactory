@@ -26,6 +26,8 @@ x-azure-aca:
 
 During compilation, `@specfoundry/spec` computes a deterministic SHA-256 `runnerHash` from `{ os, arch, dockerImage, setupCommands }`. That hash keys both local Docker image caches and remote Azure Container Registry tags.
 
+Runners with `capabilities.computerUse: true` are rejected at compile time (`UNSUPPORTED_COMPUTER_USE`); see [Open Factory Spec Support](/docs/concepts/spec-support).
+
 ### Sandbox Size
 
 With the `docker` provider, `instanceShape` limits each sandbox's CPUs and memory. If a runner asks for more than the Docker host can give, SpecFoundry lowers the limit and shows a warning in the run:

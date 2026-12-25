@@ -26,6 +26,14 @@ afterEach(() => {
 
 /** The sample factory in a folder of its own, with an agent that is a shell script. */
 function createEngine(script = "true", harnessType = "scripted") {
+  return createEngineWithSandbox(script, harnessType);
+}
+
+function createEngineWithSandbox(
+  script = "true",
+  harnessType = "scripted",
+  runnerSeedFiles?: Record<string, string>,
+) {
   const dir = mkdtempSync(join(tmpdir(), "specfoundry-version-"));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
   const compiled = compileFactory(SAMPLE_FACTORY);
@@ -35,10 +43,20 @@ function createEngine(script = "true", harnessType = "scripted") {
 
   const store = new SqliteStateStore(join(dir, "state.db"));
   cleanups.push(() => store.close());
+  const baseSandbox = new LocalSandboxProvider();
+  const sandboxProvider: LocalSandboxProvider = baseSandbox;
+  if (runnerSeedFiles) {
+    const origAllocate = baseSandbox.allocate.bind(baseSandbox);
+    baseSandbox.allocate = async (req) => {
+      const handle = await origAllocate(req);
+      await baseSandbox.putFiles(handle, runnerSeedFiles);
+      return handle;
+    };
+  }
   const options = {
     stateStore: store,
     artifactStore: new LocalFsArtifactStore(join(dir, "artifacts")),
-    sandboxProvider: new LocalSandboxProvider(),
+    sandboxProvider,
     secretProvider: new EnvSecretProvider({ env: { NPM_READ_TOKEN: SECRET } }),
     harnesses: {
       [harnessType]: new CustomCliHarnessAdapter({
@@ -52,7 +70,7 @@ function createEngine(script = "true", harnessType = "scripted") {
   };
   const engine = new CloudAgentRunEngine({ ...options, factory });
   const orchestrator = new BlueprintOrchestrator({ ...options, runEngine: engine });
-  return { factory, store, engine, orchestrator };
+  return { factory, store, engine, orchestrator, sandboxProvider };
 }
 
 test("saves the names of secrets and never their values, once for each version", async () => {
@@ -91,17 +109,19 @@ test("a child run follows the spawnableBy rules its parent started with", async 
   );
 });
 
-test("a run finds its hooks after the factory's folder has moved", async () => {
-  const { factory, engine } = createEngine("true", "claude-code");
-  writeFileSync(join(factory.rootDir, "guard.json"), JSON.stringify({ hooks: { Stop: [] } }));
+test("a run reads its hooks from the runner even after the factory's folder has moved", async () => {
+  const { factory, engine, sandboxProvider } = createEngineWithSandbox("true", "claude-code", {
+    "/opt/hooks/guard.json": JSON.stringify({ hooks: { Stop: [] } }),
+  });
   factory.workers.foreman!.hooks = [
-    { format: "claude-code", path: "guard.json", strict: true, onAsk: "deny", allowDeferred: false },
+    { format: "claude-code", path: "/opt/hooks/guard.json", strict: true, onAsk: "deny", allowDeferred: false },
   ];
   const { run } = await engine.enqueueRun({ prompt: "Hi", worker: "foreman" });
   const rootDir = `${factory.rootDir}-moved`;
   renameSync(factory.rootDir, rootDir);
   engine.setFactory({ ...factory, rootDir });
   expect(await engine.executeRun(run.id)).toMatchObject({ status: "succeeded" });
+  expect(sandboxProvider).toBeDefined();
 });
 
 test("serves pinned Blueprint and factory files for tasks, runs, and children even after disk edits", async () => {

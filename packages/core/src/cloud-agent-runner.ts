@@ -53,6 +53,7 @@ import { saveFactoryVersion } from "./factory-version.ts";
 import { resolveEnvironmentAuth, resolveRunAgent } from "./harness-launch.ts";
 import {
   buildHookStagedFiles,
+  HookStagingError,
   resolveDefaultHarnessRuntimeDir,
 } from "./hooks-staging.ts";
 import { addSecondAttemptNote, planCutOffRun, SERVER_STOPPED } from "./interrupted-run.ts";
@@ -1174,7 +1175,7 @@ export class CloudAgentRunEngine {
     const targetWorker = findWorker(factory, workerName || parent.workerName);
     if (
       workerName &&
-      targetWorker?.spawnableBy.length &&
+      targetWorker &&
       !targetWorker.spawnableBy.includes(parent.workerName)
     ) {
       throw new Error(
@@ -1922,29 +1923,32 @@ export class CloudAgentRunEngine {
       }
 
       const workerHooks = worker?.hooks ?? [];
-      // Hook files aren't saved with the factory, and its folder can have moved since.
-      const serverFolder =
-        this.factory?.name === effectiveFactory?.name ? this.factory?.rootDir : effectiveFactory?.rootDir;
-      // A repo's factory can have the server's name, and must not get at its files.
-      const factoryRoot = factorySource ? undefined : serverFolder;
+      if (factorySource && workerHooks.length > 0) {
+        throw new HookStagingError(
+          "UNSUPPORTED_HOOK_FORMAT",
+          "Hooks aren't allowed in a repository's own factory.",
+        );
+      }
+      const activeHandle = handle;
+      const stagedHooks =
+        workerHooks.length > 0
+          ? await buildHookStagedFiles(
+              workerHooks,
+              harness.type,
+              resolveInSandbox(activeHandle.rootDir, resolveDefaultHarnessRuntimeDir(harness.type)),
+              (hookPath) => this.sandboxProvider.getFiles(activeHandle, [hookPath]),
+            )
+          : {};
       const stagedFiles = {
         ...harness.buildStagedFiles({
           systemPrompt: stagedSystemPrompt,
           skills: worker?.skills ?? [],
           mcpServers: stagedMcpServers,
           ...(workerHooks.length > 0 ? { hooks: workerHooks } : {}),
-          ...(factoryRoot ? { factoryRoot } : {}),
           ...(handle.rootDir ? { rootDir: handle.rootDir } : {}),
           modelEndpoints: modelAccess.endpoints,
         }),
-        ...(workerHooks.length > 0
-          ? buildHookStagedFiles(
-              workerHooks,
-              harness.type,
-              resolveInSandbox(handle.rootDir, resolveDefaultHarnessRuntimeDir(harness.type)),
-              factoryRoot,
-            )
-          : {}),
+        ...stagedHooks,
       };
       assertStagedOutsideWorkspace(Object.keys(stagedFiles), handle.workspaceDir, harness.type);
       if (latestSnapshotKey) {

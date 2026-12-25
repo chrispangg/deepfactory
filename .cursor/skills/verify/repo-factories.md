@@ -1,6 +1,6 @@
 # A repo's own factory
 
-- Reading `factory/` at a commit, the git token, and one test for each thing a hostile factory tries: `packages/core/test/repo-factory.test.ts`. The tests use local repos and need no network.
+- Reading `factory/` at a commit, the git token, one test for each thing a hostile factory tries, and one repo factory for each unsupported Open Factory Spec part: `packages/core/test/repo-factory.test.ts`, `packages/core/test/spec-gaps.test.ts`. The tests use local repos and need no network.
 - Choosing between the repo's factory and the server's, and running within the limits: `packages/core/test/repo-factories.test.ts`.
 - Editing a repo's factory files from inside a run and opening a pull request (validation, limits, concurrent edits, `main` advancing, merge conflicts, push/PR permission errors, host-scoped tokens, viewer & server-factory read-only checks): `packages/core/test/repo-factory-editor.test.ts`.
 - A renamed repo in `?repo=` and `/api/v1/repos/check`: `packages/core/test/repo-factories.test.ts`.

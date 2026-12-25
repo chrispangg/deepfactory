@@ -18,11 +18,11 @@ spawnableBy:
 ---
 ```
 
-When `spawnChildRun` targets a factory worker whose `spawnableBy` list is non-empty, SpecFoundry verifies that the caller's `workerName` is listed and rejects unauthorized spawns with `403 Forbidden`.
+When `spawnChildRun` targets a factory worker, SpecFoundry verifies that the caller's `workerName` is in that worker's `spawnableBy` list and rejects unauthorized spawns with `403 Forbidden`. An empty `spawnableBy: []` allows no worker to spawn it.
 
 A child started without a worker gets its parent's worker, with the same secrets and `networkPolicy`. A name that isn't in the factory is refused, and nothing starts.
 
-A child follows its own worker's `networkPolicy`, which can allow more than its parent's. Use `spawnableBy` to decide who may start such a worker. Factories with a Blueprint can't set `spawnableBy`, so there any worker can start any other.
+A child follows its own worker's `networkPolicy`, which can allow more than its parent's. Use `spawnableBy` to decide who may start such a worker. In a factory with a Blueprint, `spawnableBy` is derived from the Blueprint graph: a worker may be spawned by any enclosing scope worker that reaches it, and workers outside the Blueprint graph cannot be spawned.
 
 The workers, their `spawnableBy` lists and their `networkPolicy` come from [the factory version the parent started with](/docs/concepts/cloud-agent-runs#which-factory-version-a-run-uses), and the child uses that version too.
 

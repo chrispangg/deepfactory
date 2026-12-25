@@ -325,6 +325,12 @@ export interface CompileOptions {
    */
   allowUnsupportedExtends?: boolean;
   /**
+   * Allow Open Factory Spec v0.2.0 features that validate against the schema but are not executed
+   * by this runtime (multi-repo checkouts per run, `integrations`, `cloudProviders`, and
+   * `capabilities.computerUse`). Defaults to false (fail-closed).
+   */
+  allowUnsupportedFeatures?: boolean;
+  /**
    * Optional boundary root for local-file `extends` resolution (defaults to the Factory root).
    */
   extendsRootDir?: string;

@@ -2,7 +2,7 @@
 
 ## Starting child runs and messaging
 
-- Child runs (`parentRunId`, `spawnableBy` enforcement, the durable `run_mailbox`) and `/api/v1/runs/:id/{children,mailbox}`: `packages/core/test/slices-9-10.test.ts`.
+- Child runs (`parentRunId`, `spawnableBy` enforcement including `spawnableBy: []` allowing none and Blueprint graph-derived `spawnableBy`, the durable `run_mailbox`) and `/api/v1/runs/:id/{children,mailbox}`: `packages/core/test/slices-9-10.test.ts`, `packages/core/test/spec-gaps.test.ts`.
 - `specfoundry agent spawn|mailbox`: `apps/cli/test/cli.test.ts`.
 
 ## MCP bridge

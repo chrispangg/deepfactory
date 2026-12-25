@@ -57,8 +57,8 @@ export const SAMPLE_FACTORY: FactoryResponse = {
       "Reference Open Factory Spec v0.2.0 software factory demonstrating Cloud Agent Runs, Blueprints, Human Gates, Scorers, and Benchmarks.",
     foreman: "foreman",
     repositories: [
-      { codeForge: "github", owner: "acme-eng", name: "payments-api" },
-      { codeForge: "github", owner: "acme-eng", name: "storefront" },
+      { codeForge: "github", owner: "acme-eng", name: "payments-api", deferred: true },
+      { codeForge: "github", owner: "acme-eng", name: "storefront", deferred: true },
       { codeForge: "github", owner: "acme-eng", name: "infra-terraform", deferred: true },
     ],
     runners: {
@@ -2304,8 +2304,10 @@ codeForges:
 repositories:
   - owner: acme-eng
     name: payments-api
+    deferred: true
   - owner: acme-eng
     name: storefront
+    deferred: true
   - owner: acme-eng
     name: infra-terraform
     deferred: true

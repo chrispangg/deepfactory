@@ -1,6 +1,6 @@
 # Open Factory Spec, protocol and CLI
 
-- `packages/spec` v0.2.0 schema and semantic tests, and `packages/protocol` conformance tests.
+- `packages/spec` v0.2.0 schema, semantic, and fail-closed unsupported-feature tests (`UNSUPPORTED_MULTI_REPO`, `UNSUPPORTED_INTEGRATIONS`, `UNSUPPORTED_CLOUD_PROVIDERS`, `UNSUPPORTED_COMPUTER_USE`, `UNSUPPORTED_REPO_HOOKS`, Blueprint-derived `spawnableBy`), and `packages/protocol` conformance tests: `packages/spec/test/compiler.test.ts`, `packages/spec/test/extends.test.ts`, `packages/core/test/spec-gaps.test.ts`.
 - The command inside a repo you don't trust (`.env`, `bunfig.toml`, `tsconfig.json`), `--env-file`, redirects, and commands that refuse `--server`: `apps/cli/test/untrusted-repo.test.ts`. The protection is the first line of `apps/cli/src/index.ts`, so start that file itself. `verify` doesn't build the Docker image.
 - `specfoundry remote` and `--remote`, with real terminals, two servers, changed addresses, hostile Git settings, and servers that a repo suggests: `apps/cli/test/remotes.test.ts`. A new message reads the command's name from `apps/cli/src/names.ts`.
 - `send`, `follow`, `list` and `open`, with real servers, a real terminal, pushes, a repo that another user owns, and a server that's killed partway: `apps/cli/test/send-and-follow.test.ts`. What's printed, and only once: `apps/cli/test/chat-lines.test.ts`. The Docker image needs `apps/web/src`, because the CLI builds chats with the web app's code.

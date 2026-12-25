@@ -182,7 +182,13 @@ requiredRepos:
 `,
     });
 
-    const result = compileFactory(dir);
+    const closed = compileFactory(dir);
+    expect(closed.ok).toBe(false);
+    if (!closed.ok) {
+      expect(closed.diagnostics.some((d) => d.code === "UNSUPPORTED_MULTI_REPO")).toBe(true);
+    }
+
+    const result = compileFactory(dir, { allowUnsupportedFeatures: true });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
 

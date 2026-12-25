@@ -288,6 +288,9 @@ export function confineRepoFactory(
         `The runner "${runner.name}" gets ${instanceShape.vcpus} CPUs and ${instanceShape.memoryGb} GB, less than it asks for.`,
       );
     }
+    if (runner.capabilities.computerUse) {
+      refuse(`The runner "${runner.name}" enables computerUse, which isn't supported.`);
+    }
     return {
       name: runner.name,
       ...(runner.description !== undefined ? { description: runner.description } : {}),
@@ -298,7 +301,7 @@ export function confineRepoFactory(
         ...(credential !== undefined ? { registryCredentialSecretName: credential } : {}),
       },
       instanceShape,
-      capabilities: { computerUse: runner.capabilities.computerUse },
+      capabilities: { computerUse: false },
       setupCommands: [],
       runnerHash: computeRunnerHash({
         os: "linux",
@@ -462,12 +465,17 @@ export function confineRepoFactory(
       `Only ${repository.owner}/${repository.name} is used. Left out: ${others.map((repo) => `${repo.owner}/${repo.name}`).join(", ")}.`,
     );
   }
+  if (source.integrations.length > 0) {
+    refuse("Integrations aren't supported.");
+  }
+  const cloudProviderKeys = Object.keys(source.cloudProviders ?? {}).filter((k) => !k.startsWith("x-"));
+  if (cloudProviderKeys.length > 0) {
+    refuse("Cloud providers aren't supported.");
+  }
   const leftOut = Object.entries({
     schedules: Object.keys(source.automations),
     webhooks: Object.keys(source.webhooks),
     benchmarks: Object.keys(source.benchmarks),
-    integrations: source.integrations,
-    "cloud providers": Object.keys(source.cloudProviders ?? {}),
   }).filter(([, items]) => items.length > 0);
   if (leftOut.length > 0) {
     notice(`Left out, because a repo can't set them up: ${leftOut.map(([kind]) => kind).join(", ")}.`);

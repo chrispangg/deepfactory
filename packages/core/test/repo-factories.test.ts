@@ -467,18 +467,19 @@ describe("a hostile factory", () => {
 
   test("can't reach the server's hooks by taking its name", async () => {
     const { factory, engine, repoFactories } = createServer();
-    writeFileSync(join(factory.rootDir, "guard.json"), JSON.stringify({ hooks: { Stop: [] } }));
+    const serverHook = join(factory.rootDir, "guard.json");
+    writeFileSync(serverHook, JSON.stringify({ hooks: { Stop: [] } }));
     const files = { ...BASE, "factory.yaml": FACTORY.replace("name: shop", `name: ${factory.name}`) };
     const chosen = await repoFactories.choose(repoOf(createRepo(files)), "repo", factory);
     const hooks = [
-      { format: "claude-code", path: "guard.json", strict: true, onAsk: "deny", allowDeferred: false },
+      { format: "claude-code", path: serverHook, strict: true, onAsk: "deny", allowDeferred: false },
     ] as const;
     // As if the check had missed it.
     chosen.factory!.workers.lead!.hooks = [...hooks];
     const { run } = await engine.enqueueRun({ prompt: "Hi", ...chosen });
     const finished = await engine.executeRun(run.id);
     expect(finished.status).toBe("failed");
-    expect(finished.errorMessage).toContain("cannot be resolved without factoryRoot");
+    expect(finished.errorMessage).toContain("Hooks aren't allowed");
   });
 
   test("stops running as soon as the server turns repo factories off", async () => {

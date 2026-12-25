@@ -1,5 +1,4 @@
-import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
-import { basename, extname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, extname, isAbsolute } from "node:path";
 import type { HookSource } from "@specfoundry/spec";
 
 export const SUPPORTED_HOOK_FORMATS = new Set(["claude-code", "codex"]);
@@ -10,6 +9,8 @@ const WINDOWS_ABS_RE = /^[A-Za-z]:[\\/]/;
 export type HookStagingErrorCode =
   | "UNSUPPORTED_HOOK_FORMAT"
   | "INCOMPATIBLE_HOOK_FORMAT"
+  | "UNSUPPORTED_HOOK_REPOSITORY"
+  | "INVALID_HOOK_PATH"
   | "MISSING_HOOK_SOURCE"
   | "HOOK_PATH_ESCAPE"
   | "HOOK_SYMLINK_DISALLOWED"
@@ -38,6 +39,14 @@ export interface HookPolicySummary {
     stagedFiles: string[];
   }>;
 }
+
+/**
+ * Reads a file or directory at an absolute path inside the runner sandbox (never from the Control
+ * Plane host filesystem). Keys are runner paths (e.g. `/opt/hooks/guard.sh`).
+ */
+export type RunnerHookFileReader = (
+  runnerPath: string,
+) => Promise<Record<string, Uint8Array | string>> | Record<string, Uint8Array | string>;
 
 interface LoadedHookFile {
   relName: string;
@@ -74,148 +83,55 @@ function isAbsoluteAnyOs(p: string): boolean {
   return isAbsolute(p) || WINDOWS_ABS_RE.test(p);
 }
 
-function resolveHookSourcePath(
-  hook: HookSource,
-  factoryRoot: string | undefined,
-): string | null {
-  if (isAbsoluteAnyOs(hook.path)) {
-    const absPath = resolve(hook.path);
-    let stat;
-    try {
-      stat = lstatSync(absPath);
-    } catch {
-      if (hook.strict) {
-        throw new HookStagingError(
-          "MISSING_HOOK_SOURCE",
-          `Required strict hook source '${hook.path}' does not exist.`,
-        );
-      }
-      return null;
-    }
-    if (stat.isSymbolicLink()) {
-      throw new HookStagingError(
-        "HOOK_SYMLINK_DISALLOWED",
-        `Hook source '${hook.path}' is a symlink, which is disallowed.`,
-      );
-    }
-    return absPath;
-  }
-
-  if (!factoryRoot) {
-    if (hook.strict) {
-      throw new HookStagingError(
-        "MISSING_HOOK_SOURCE",
-        `Required strict relative hook source '${hook.path}' cannot be resolved without factoryRoot.`,
-      );
-    }
-    return null;
-  }
-
-  const resolvedRoot = resolve(factoryRoot);
-  const absPath = resolve(resolvedRoot, hook.path);
-  const rel = relative(resolvedRoot, absPath);
-  if (rel.startsWith("..") || isAbsolute(rel)) {
-    throw new HookStagingError(
-      "HOOK_PATH_ESCAPE",
-      `Hook source path '${hook.path}' escapes factory root '${resolvedRoot}'.`,
-    );
-  }
-
-  // Walk segments from factoryRoot to absPath to reject symlinks and check existence
-  const segments = rel.split(/[\\/]/).filter((s) => s.length > 0);
-  let cursor = resolvedRoot;
-  for (const seg of segments) {
-    cursor = join(cursor, seg);
-    let stat;
-    try {
-      stat = lstatSync(cursor);
-    } catch {
-      if (hook.strict) {
-        throw new HookStagingError(
-          "MISSING_HOOK_SOURCE",
-          `Required strict hook source '${hook.path}' was not found under '${resolvedRoot}'.`,
-        );
-      }
-      return null;
-    }
-    if (stat.isSymbolicLink()) {
-      throw new HookStagingError(
-        "HOOK_SYMLINK_DISALLOWED",
-        `Hook source '${hook.path}' traverses a symlink, which is disallowed.`,
-      );
-    }
-  }
-
-  // Defense-in-depth realpath containment
-  const realRoot = realpathSync(resolvedRoot);
-  const realTarget = realpathSync(absPath);
-  const realRel = relative(realRoot, realTarget);
-  if (realRel.startsWith("..") || isAbsolute(realRel)) {
-    throw new HookStagingError(
-      "HOOK_PATH_ESCAPE",
-      `Hook source '${hook.path}' resolves outside factory root.`,
-    );
-  }
-
-  return absPath;
+function normalizeRunnerPath(rawPath: string): string {
+  const normalized = rawPath.replace(/\/+$/, "");
+  return normalized.length > 0 ? normalized : "/";
 }
 
-function collectHookFiles(
-  absPath: string,
-  stagedBaseDir: string,
-  strict: boolean,
-): LoadedHookFile[] {
-  const stat = lstatSync(absPath);
-  if (stat.isFile()) {
-    const name = basename(absPath);
-    return [
-      {
-        relName: name,
-        stagedPath: `${stagedBaseDir}/${name}`,
-        content: readFileSync(absPath, "utf8"),
-        ext: extname(name).toLowerCase(),
-      },
-    ];
-  }
+function hasParentTraversal(p: string): boolean {
+  return p.split(/[\\/]/).includes("..");
+}
 
-  if (!stat.isDirectory()) {
-    if (strict) {
+function decodeContent(raw: Uint8Array | string): string {
+  return typeof raw === "string" ? raw : new TextDecoder().decode(raw);
+}
+
+function collectRunnerHookFiles(
+  normalizedPath: string,
+  rawFiles: Record<string, Uint8Array | string>,
+  stagedBaseDir: string,
+): LoadedHookFile[] {
+  const collected: LoadedHookFile[] = [];
+  const prefix = normalizedPath === "/" ? "/" : `${normalizedPath}/`;
+
+  for (const filePath of Object.keys(rawFiles).sort()) {
+    const raw = rawFiles[filePath];
+    if (raw === undefined) continue;
+
+    let relName: string;
+    if (filePath === normalizedPath) {
+      relName = basename(normalizedPath);
+    } else if (filePath.startsWith(prefix)) {
+      relName = filePath.slice(prefix.length);
+    } else {
+      relName = filePath.replace(/^\/+/, "");
+    }
+
+    if (!relName || hasParentTraversal(relName) || relName.startsWith("/")) {
       throw new HookStagingError(
-        "MISSING_HOOK_SOURCE",
-        `Strict hook source '${absPath}' is neither a file nor a directory.`,
+        "HOOK_PATH_ESCAPE",
+        `Hook file path '${filePath}' escapes runner hook directory '${normalizedPath}'.`,
       );
     }
-    return [];
+
+    collected.push({
+      relName,
+      stagedPath: `${stagedBaseDir}/${relName}`,
+      content: decodeContent(raw),
+      ext: extname(relName).toLowerCase(),
+    });
   }
 
-  const collected: LoadedHookFile[] = [];
-
-  function walk(dirAbs: string, relPrefix: string): void {
-    const entries = readdirSync(dirAbs).sort();
-    for (const entryName of entries) {
-      const childAbs = join(dirAbs, entryName);
-      const childRel = relPrefix ? `${relPrefix}/${entryName}` : entryName;
-      const childStat = lstatSync(childAbs);
-      if (childStat.isSymbolicLink()) {
-        throw new HookStagingError(
-          "HOOK_SYMLINK_DISALLOWED",
-          `Hook directory contains disallowed symlink '${childRel}'.`,
-        );
-      }
-      if (childStat.isDirectory()) {
-        walk(childAbs, childRel);
-      } else if (childStat.isFile()) {
-        collected.push({
-          relName: childRel,
-          stagedPath: `${stagedBaseDir}/${childRel}`,
-          content: readFileSync(childAbs, "utf8"),
-          ext: extname(entryName).toLowerCase(),
-        });
-      }
-    }
-  }
-
-  walk(absPath, "");
   return collected;
 }
 
@@ -317,16 +233,17 @@ function wrapClaudeHookRule(
 }
 
 /**
- * Reads hook files declared in `worker.hooks`, enforces `strict` fail-closed
- * validation and `onAsk: "deny" | "fail_run"` policy, and returns a deterministic
- * map of sandbox file paths -> contents ready for `SandboxProvider.putFiles`.
+ * Reads hook files declared in `worker.hooks` from the **runner sandbox** (never from the Control
+ * Plane server filesystem), enforces `strict` fail-closed validation and `onAsk: "deny" | "fail_run"`
+ * policy, and returns a deterministic map of sandbox file paths -> contents ready for
+ * `SandboxProvider.putFiles`.
  */
-export function buildHookStagedFiles(
+export async function buildHookStagedFiles(
   hooks: HookSource[],
   harnessType: string,
   runtimeDir: string,
-  factoryRoot?: string,
-): Record<string, string> {
+  readRunnerFiles: RunnerHookFileReader,
+): Promise<Record<string, string>> {
   if (!hooks || hooks.length === 0) {
     return {};
   }
@@ -336,6 +253,27 @@ export function buildHookStagedFiles(
 
   for (let idx = 0; idx < hooks.length; idx++) {
     const hook = hooks[idx]!;
+
+    if (hook.repository) {
+      throw new HookStagingError(
+        "UNSUPPORTED_HOOK_REPOSITORY",
+        `Hook source '${hook.path}' in repository '${hook.repository.owner}/${hook.repository.name}' is not supported by this runtime; hooks must use an absolute path on the runner.`,
+      );
+    }
+
+    if (!isAbsoluteAnyOs(hook.path)) {
+      throw new HookStagingError(
+        "INVALID_HOOK_PATH",
+        `Hook source path '${hook.path}' without a repository must be an absolute path on the runner.`,
+      );
+    }
+
+    if (hasParentTraversal(hook.path)) {
+      throw new HookStagingError(
+        "HOOK_PATH_ESCAPE",
+        `Hook source path '${hook.path}' must not contain '..' segments.`,
+      );
+    }
 
     if (!SUPPORTED_HOOK_FORMATS.has(hook.format)) {
       if (hook.strict) {
@@ -357,13 +295,21 @@ export function buildHookStagedFiles(
       continue;
     }
 
-    const resolvedPath = resolveHookSourcePath(hook, factoryRoot);
-    if (!resolvedPath) {
+    const normalizedPath = normalizeRunnerPath(hook.path);
+    const rawFiles = await readRunnerFiles(normalizedPath);
+    const stagedBaseDir = `${normalizedRuntimeDir}/hooks/source-${idx}`;
+    const files = collectRunnerHookFiles(normalizedPath, rawFiles, stagedBaseDir);
+
+    if (files.length === 0) {
+      if (hook.strict) {
+        throw new HookStagingError(
+          "MISSING_HOOK_SOURCE",
+          `Required strict hook source '${hook.path}' was not found on the runner.`,
+        );
+      }
       continue;
     }
 
-    const stagedBaseDir = `${normalizedRuntimeDir}/hooks/source-${idx}`;
-    const files = collectHookFiles(resolvedPath, stagedBaseDir, hook.strict);
     loadedSources.push({ source: hook, files });
   }
 

@@ -192,6 +192,7 @@ export {
   SUPPORTED_HOOK_FORMATS,
   type HookPolicySummary,
   type HookStagingErrorCode,
+  type RunnerHookFileReader,
 } from "./hooks-staging.ts";
 export { readAdminKey, setUpSignIn, type SignIn } from "./sign-in.ts";
 export {

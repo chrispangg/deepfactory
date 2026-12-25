@@ -43,10 +43,10 @@ Every worker inherits unset fields (`harness`, `runner`, `secrets`, `mcpServers`
 | `runner` | Name of a runner defined in `runners/<name>.yaml`. |
 | `secrets` | Additional secret names passed to the agent, and to what it runs, as environment variables (merged with `workerDefaults.secrets`). |
 | `mcpServers` | Additional MCP server entries merged with `factory.yaml` `mcpServers`. |
-| `requiredRepos` | Repositories this worker operates on. |
-| `hooks` | Hook sources (`{ format, path, strict?, onAsk?, allowDeferred? }`) staged into the sandbox. |
+| `requiredRepos` | Repository this worker operates on (at most one repository per run; see [Open Factory Spec Support](/docs/concepts/spec-support)). |
+| `hooks` | Hook sources (`{ format, path, strict?, onAsk? }`) read from absolute paths inside the runner sandbox. |
 | `networkPolicy` | Per-worker outbound policy override. |
-| `spawnableBy` | Worker names permitted to spawn this worker as a child run. See [Multi-Agent Orchestration](/docs/cloud-runs/multi-agent-orchestration). |
+| `spawnableBy` | Worker names permitted to spawn this worker as a child run (`[]` allows none; derived from the Blueprint graph when `blueprint` is present). See [Multi-Agent Orchestration](/docs/cloud-runs/multi-agent-orchestration). |
 
 ## Built-In Coding Harnesses
 
@@ -186,6 +186,6 @@ Skills are Markdown playbooks staged into `<runtimeDir>/skills/<name>/SKILL.md` 
 
 ## Hooks Enforcement
 
-SpecFoundry stages `claude-code` and `codex` hook files into the sandbox outside the git working tree, rejecting symlinks and path traversal against the factory root.
+SpecFoundry reads `claude-code` and `codex` hook files from absolute paths inside the runner sandbox (never from the Control Plane host) and stages them outside `/workspace`.
 
-By default, `@specfoundry/spec` runs fail-closed on unsupported hook formats per Open Factory Spec `v0.2.0`.
+Relative paths, `..` traversal, repository-hosted hooks (`hooks[*].repository`), and unsupported or mismatched hook formats fail closed. See [Open Factory Spec Support](/docs/concepts/spec-support).

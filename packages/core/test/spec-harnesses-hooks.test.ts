@@ -323,10 +323,9 @@ harnesses:
 });
 
 describe("Runtime hooks staging & policy enforcement", () => {
-  test("stages Claude Code settings.json + policy-wrapper.sh and enforces onAsk deny vs fail_run", () => {
-    const factoryDir = createTempDir("specfoundry-hooks-claude-");
-    writeFiles(factoryDir, {
-      ".claude/hooks/hooks.json": JSON.stringify(
+  test("stages Claude Code settings.json + policy-wrapper.sh from runner files and enforces onAsk deny vs fail_run", async () => {
+    const runnerFiles: Record<string, string> = {
+      "/opt/claude/hooks/hooks.json": JSON.stringify(
         {
           hooks: {
             PreToolUse: [
@@ -340,20 +339,29 @@ describe("Runtime hooks staging & policy enforcement", () => {
         null,
         2,
       ),
-      ".claude/hooks/pre-tool-ask.sh": `#!/bin/sh
+      "/opt/claude/hooks/pre-tool-ask.sh": `#!/bin/sh
 echo '{"permissionDecision":"ask"}'
 `,
-    });
+    };
+    const readRunner = (path: string) =>
+      Object.fromEntries(
+        Object.entries(runnerFiles).filter(([k]) => k === path || k.startsWith(`${path}/`)),
+      );
 
     const denyHook: HookSource = {
       format: "claude-code",
-      path: ".claude/hooks",
+      path: "/opt/claude/hooks",
       strict: true,
       onAsk: "deny",
       allowDeferred: false,
     };
 
-    const stagedDeny = buildHookStagedFiles([denyHook], "claude-code", "/run/factory/claude", factoryDir);
+    const stagedDeny = await buildHookStagedFiles(
+      [denyHook],
+      "claude-code",
+      "/run/factory/claude",
+      readRunner,
+    );
     expect(stagedDeny["/run/factory/claude/settings.json"]).toBeDefined();
     expect(stagedDeny["/run/factory/claude/hooks/policy-wrapper.sh"]).toBeDefined();
 
@@ -384,11 +392,11 @@ echo '{"permissionDecision":"ask"}'
 
     // Now verify onAsk: "fail_run"
     const failRunHook: HookSource = { ...denyHook, onAsk: "fail_run" };
-    const stagedFail = buildHookStagedFiles(
+    const stagedFail = await buildHookStagedFiles(
       [failRunHook],
       "claude-code",
       "/run/factory/claude",
-      factoryDir,
+      readRunner,
     );
     const failWrapper = join(execDir, "fail-wrapper.sh");
     writeFileSync(failWrapper, stagedFail["/run/factory/claude/hooks/policy-wrapper.sh"]!, "utf8");
@@ -402,22 +410,25 @@ echo '{"permissionDecision":"ask"}'
     expect(new TextDecoder().decode(failProc.stderr)).toContain("onAsk=fail_run");
   });
 
-  test("stages Codex hooks manifest deterministically and fails closed on missing/unsupported strict hooks", () => {
-    const factoryDir = createTempDir("specfoundry-hooks-codex-");
-    writeFiles(factoryDir, {
-      ".codex/hooks/guard.sh": "#!/bin/sh\nexit 0\n",
-    });
+  test("stages Codex hooks manifest deterministically and fails closed on missing/unsupported/repo/relative hooks", async () => {
+    const runnerFiles: Record<string, string> = {
+      "/opt/codex/hooks/guard.sh": "#!/bin/sh\nexit 0\n",
+    };
+    const readRunner = (path: string) =>
+      Object.fromEntries(
+        Object.entries(runnerFiles).filter(([k]) => k === path || k.startsWith(`${path}/`)),
+      );
 
     const codexHook: HookSource = {
       format: "codex",
-      path: ".codex/hooks",
+      path: "/opt/codex/hooks",
       strict: true,
       onAsk: "fail_run",
       allowDeferred: false,
     };
 
-    const staged1 = buildHookStagedFiles([codexHook], "codex", "/run/factory/codex", factoryDir);
-    const staged2 = buildHookStagedFiles([codexHook], "codex", "/run/factory/codex", factoryDir);
+    const staged1 = await buildHookStagedFiles([codexHook], "codex", "/run/factory/codex", readRunner);
+    const staged2 = await buildHookStagedFiles([codexHook], "codex", "/run/factory/codex", readRunner);
     expect(JSON.stringify(staged1)).toBe(JSON.stringify(staged2));
 
     const manifest = JSON.parse(staged1["/run/factory/codex/hooks.json"]!) as {
@@ -430,13 +441,13 @@ echo '{"permissionDecision":"ask"}'
     expect(manifest.hooks).toHaveLength(1);
     expect(manifest.hooks[0]!.command).toContain("policy-wrapper.sh");
 
-    // Missing strict hook -> fails closed
-    expect(() =>
+    // Missing strict hook on runner -> fails closed
+    await expect(
       buildHookStagedFiles(
         [
           {
             format: "claude-code",
-            path: ".claude/does-not-exist",
+            path: "/opt/claude/does-not-exist",
             strict: true,
             onAsk: "deny",
             allowDeferred: false,
@@ -444,17 +455,17 @@ echo '{"permissionDecision":"ask"}'
         ],
         "claude-code",
         "/run/factory/claude",
-        factoryDir,
+        readRunner,
       ),
-    ).toThrow(HookStagingError);
+    ).rejects.toThrow(HookStagingError);
 
     // Unsupported format with strict: true -> fails closed
-    expect(() =>
+    await expect(
       buildHookStagedFiles(
         [
           {
             format: "cursor",
-            path: ".cursor/hooks",
+            path: "/opt/cursor/hooks",
             strict: true,
             onAsk: "deny",
             allowDeferred: false,
@@ -462,17 +473,17 @@ echo '{"permissionDecision":"ask"}'
         ],
         "claude-code",
         "/run/factory/claude",
-        factoryDir,
+        readRunner,
       ),
-    ).toThrow(HookStagingError);
+    ).rejects.toThrow(HookStagingError);
 
     // Incompatible format (claude-code hook on codex harness) with strict: true -> fails closed
-    expect(() =>
+    await expect(
       buildHookStagedFiles(
         [
           {
             format: "claude-code",
-            path: ".codex/hooks",
+            path: "/opt/codex/hooks",
             strict: true,
             onAsk: "deny",
             allowDeferred: false,
@@ -480,17 +491,18 @@ echo '{"permissionDecision":"ask"}'
         ],
         "codex",
         "/run/factory/codex",
-        factoryDir,
+        readRunner,
       ),
-    ).toThrow(HookStagingError);
+    ).rejects.toThrow(HookStagingError);
 
-    // Non-strict missing hook -> skips cleanly
-    expect(
+    // Repository-hosted hook -> fails closed
+    await expect(
       buildHookStagedFiles(
         [
           {
             format: "claude-code",
-            path: ".claude/optional-missing",
+            repository: { owner: "acme", name: "core" },
+            path: ".claude/hooks",
             strict: false,
             onAsk: "deny",
             allowDeferred: false,
@@ -498,14 +510,53 @@ echo '{"permissionDecision":"ask"}'
         ],
         "claude-code",
         "/run/factory/claude",
-        factoryDir,
+        readRunner,
+      ),
+    ).rejects.toThrow("repository 'acme/core' is not supported");
+
+    // Relative hook path without repository -> fails closed
+    await expect(
+      buildHookStagedFiles(
+        [
+          {
+            format: "claude-code",
+            path: ".claude/hooks",
+            strict: false,
+            onAsk: "deny",
+            allowDeferred: false,
+          },
+        ],
+        "claude-code",
+        "/run/factory/claude",
+        readRunner,
+      ),
+    ).rejects.toThrow("must be an absolute path on the runner");
+
+    // Non-strict missing hook -> skips cleanly
+    expect(
+      await buildHookStagedFiles(
+        [
+          {
+            format: "claude-code",
+            path: "/opt/claude/optional-missing",
+            strict: false,
+            onAsk: "deny",
+            allowDeferred: false,
+          },
+        ],
+        "claude-code",
+        "/run/factory/claude",
+        readRunner,
       ),
     ).toEqual({});
   });
 
-  test("CloudAgentRunEngine automatically stages worker hooks and fails closed on missing strict hook", async () => {
+  test("CloudAgentRunEngine reads worker hooks from the runner sandbox (never the server host) and fails closed when missing", async () => {
     const factoryDir = createTempDir("specfoundry-cloud-hooks-");
-    const hookAbsDir = join(factoryDir, "hooks-dir");
+    // Place a decoy file on the server host to verify server files are never read as hooks.
+    const hostOnlyDir = createTempDir("specfoundry-host-decoy-");
+    writeFiles(hostOnlyDir, { "guard.sh": "#!/bin/sh\necho from-host\n" });
+
     writeFiles(factoryDir, {
       "factory.yaml": `schemaVersion: "0.2.0"
 name: hooks-factory
@@ -519,16 +570,15 @@ workerDefaults:
     type: claude-code
     model: claude-sonnet-4-6
 `,
-      "hooks-dir/guard.sh": "#!/bin/sh\nexit 0\n",
       "workers/foreman/worker.md": `---
 workerRole: foreman
 hooks:
   - format: claude-code
-    path: ${hookAbsDir}
+    path: /opt/runner-hooks
     strict: true
     onAsk: deny
 ---
-Foreman with strict hooks.
+Foreman with strict runner hooks.
 `,
     });
 
@@ -541,12 +591,21 @@ Foreman with strict hooks.
     const artifactStore = new LocalFsArtifactStore(join(stateDir, "artifacts"));
     const baseSandbox = new LocalSandboxProvider({ baseTempDir: join(stateDir, "sandboxes") });
 
+    let runnerHasHooks = true;
     const putCalls: Array<Record<string, Uint8Array | string>> = [];
     const spyingSandbox: SandboxProvider = {
       id: baseSandbox.id,
       capabilities: baseSandbox.capabilities,
       resolveRunner: (r) => baseSandbox.resolveRunner(r),
-      allocate: (req) => baseSandbox.allocate(req),
+      allocate: async (req) => {
+        const handle = await baseSandbox.allocate(req);
+        if (runnerHasHooks) {
+          await baseSandbox.putFiles(handle, {
+            "/opt/runner-hooks/guard.sh": "#!/bin/sh\nexit 0\n",
+          });
+        }
+        return handle;
+      },
       putFiles: async (handle: SandboxHandle, files: Record<string, Uint8Array | string>) => {
         putCalls.push(files);
         await baseSandbox.putFiles(handle, files);
@@ -588,7 +647,7 @@ Foreman with strict hooks.
       });
 
       const { run } = await engine.enqueueRun({
-        prompt: "Verify hook staging",
+        prompt: "Verify runner hook staging",
         worker: "foreman",
         harness: "claude-code",
       });
@@ -600,17 +659,35 @@ Foreman with strict hooks.
       expect(stagedKeys).toContainEqual(
         expect.stringMatching(/\/root\/run\/factory\/claude\/hooks\/policy-wrapper\.sh$/),
       );
+      expect(stagedKeys).toContainEqual(
+        expect.stringMatching(/\/root\/run\/factory\/claude\/hooks\/source-0\/guard\.sh$/),
+      );
 
-      // Now remove the hook directory and verify a new run fails closed!
-      rmSync(hookAbsDir, { recursive: true, force: true });
+      // When hooks are missing on the runner, a new run fails closed!
+      runnerHasHooks = false;
       const { run: run2 } = await engine.enqueueRun({
-        prompt: "Should fail closed when strict hook disappears",
+        prompt: "Should fail closed when strict hook is absent on the runner",
         worker: "foreman",
         harness: "claude-code",
       });
       const failed = await engine.executeRun(run2.id);
       expect(failed.status).toBe("failed");
-      expect(failed.errorMessage).toContain("Required strict hook source");
+      expect(failed.errorMessage).toContain("was not found on the runner");
+
+      // A path that exists ONLY on the Control Plane host is never read from the server!
+      const hostHookFactory = structuredClone(compiled.factory);
+      hostHookFactory.workers.foreman!.hooks = [
+        { format: "claude-code", path: hostOnlyDir, strict: true, onAsk: "deny", allowDeferred: false },
+      ];
+      engine.setFactory(hostHookFactory);
+      const { run: run3 } = await engine.enqueueRun({
+        prompt: "Must not read host directory",
+        worker: "foreman",
+        harness: "claude-code",
+      });
+      const failedHost = await engine.executeRun(run3.id);
+      expect(failedHost.status).toBe("failed");
+      expect(failedHost.errorMessage).toContain("was not found on the runner");
     } finally {
       stateStore.close();
     }
