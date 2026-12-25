@@ -147,6 +147,7 @@ describe("a run", () => {
     ["the runs", "listRunsForTask", undefined],
     ["the runs", "listRunsForTask", SOURCE],
     ["what the task used", "listRunTree", undefined],
+    ["what the repo spent", "addRepoSpending", SOURCE],
     ["a stage's first events", "appendEvent", undefined],
   ] as const)("of stages at the same time starts in order while the database is slow with %s (%#)", async (_, method, factorySource) => {
     const compiled = compileFactory(resolve(import.meta.dir, "../../../examples/sample-factory"));
