@@ -10,7 +10,7 @@ SpecFoundry is the **open-source, self-hosted Dokploy / Coolify of Warp.dev** �
   - Bun (`packages/core/src/server.ts`) serves `apps/web/out` alongside `/api/*`, `/api/v1/*`, `/webhooks/*`, and SSE streams (`/api/events/stream`, `/api/v1/runs/:id/stream`) from one container with zero proxy buffering.
   - `NEXT_OUTPUT=standalone` switches `apps/web/next.config.mjs` to standalone Next.js SSR for hosted deployments.
 - **Core workspace commands:**
-  - `bun run verify` — Full release gate (`typecheck` -> `bun test` -> `build:web` -> `build:demo` -> `build:site` -> `docs:check` -> `docs:changed` -> `imports:check` -> `validate:sample` -> `run:sample:mock`).
+  - `bun run verify` — Full release gate (`typecheck` -> `bun test` -> `build:web` -> `build:cli` -> `build:demo` -> `build:site` -> `docs:check` -> `docs:changed` -> `imports:check` -> `validate:sample` -> `run:sample:mock`).
   - `bun run typecheck` — Workspace `tsc --noEmit` plus `demo`, `apps/site` and `apps/web` `next typegen && tsc --noEmit`.
   - `bun run build:web` — Build default static export (`apps/web/out`). Run `NEXT_OUTPUT=standalone bun run build:web && bun run build:web` after changing `apps/web/next.config.mjs`, docs routes, or API routes.
   - `bun run build:demo` / `serve:demo` / `demo:record` — Build, open or re-record the public browser demo in `demo/`. No normal build or image contains it.
@@ -100,6 +100,6 @@ Every PR/release must pass all checks before completion:
 
 1. **Docs structural lint:** run `npx @fumadocs/cli@latest agent` inside `apps/web` and resolve any warnings.
 2. **Docs link & tree check:** run `bun run docs:check` (zero broken links, zero broken anchors, zero orphan MDX files unregistered in `meta.json`).
-3. **Full verification gate:** run `bun run verify` (typecheck + `next typegen` + all tests + static export `apps/web/out` + the browser demo + `docs:check` + `docs:changed` + `imports:check` + sample validation + mock smoke run).
+3. **Full verification gate:** run `bun run verify` (typecheck + `next typegen` + all tests + static export `apps/web/out` + the CLI as one file + the browser demo + `docs:check` + `docs:changed` + `imports:check` + sample validation + mock smoke run).
 4. **Standalone check (when touching `apps/web/next.config.mjs`, docs routing, or API routes):** run `NEXT_OUTPUT=standalone bun run build:web` and then rebuild the default static export with `bun run build:web`.
 5. **Release alignment:** keep `README.md` (highlights, quickstart, package map), release/slice notes, and the matching feature file in `.cursor/skills/verify/` aligned with shipped behavior.

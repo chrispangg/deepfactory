@@ -197,6 +197,7 @@ export {
   type RepoFactoryLimits,
 } from "./repo-factory-limits.ts";
 export {
+  COMPILE_REPO_FACTORY,
   REPO_FACTORY_FOLDER,
   RepoFactoryReader,
   RepoFactoryReadError,

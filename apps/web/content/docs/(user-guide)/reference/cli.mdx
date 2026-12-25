@@ -3,11 +3,33 @@ title: CLI Reference
 description: Complete command and flag reference for the specfoundry CLI (apps/cli/src/cli.ts).
 ---
 
-Docker images include the `specfoundry` command. From a clone of the SpecFoundry repository, run `./apps/cli/src/index.ts <command>` instead.
+Docker images include the `specfoundry` command. On your own machine, [install it as one file](#installing-the-command). From a clone of the SpecFoundry repository, you can also run `./apps/cli/src/index.ts <command>`.
+
+## Installing the Command
+
+The command can be one file that needs nothing else, not even Bun. It works on Macs with Apple silicon, and on Linux with glibc, such as Ubuntu. Intel Macs and Alpine aren't supported yet. Sending work needs `git`.
+
+There's no download yet, so build it once from a clone of the SpecFoundry repository. This needs Bun and Node.js:
+
+```bash
+bun install
+bun run build:web
+bun run build:cli
+sudo install dist/specfoundry /usr/local/bin/
+specfoundry --version
+```
+
+To build it for other machines too, run `bun run build:cli --all`. That makes a `.tar.gz` for each system in `dist/`, about 70 to 85 MB each, and their checksums in `SHA256SUMS`.
+
+The file also has the licenses of the packages and the Bun inside it. `specfoundry --licenses` prints them, and each `.tar.gz` has them in `LICENSES.txt`.
+
+Every command works, and `specfoundry serve` includes the web app and these docs. To update, replace the file. Your saved servers and keys stay.
 
 ## Inside a Repository You Don't Trust
 
-The command doesn't read `.env`, `bunfig.toml` or `tsconfig.json` from the folder you're in. A repository you cloned could use them to send your key to another server, or to run its own code. Start the file itself, as above: `bun run <path>/apps/cli/src/index.ts` skips this protection.
+The command doesn't read `.env`, `bunfig.toml` or `tsconfig.json` from the folder you're in. A repository you cloned could use them to send your key to another server, or to run its own code.
+
+If you run it from a clone, start the file itself, as above: `bun run <path>/apps/cli/src/index.ts` skips this protection.
 
 To read variables from a file, name it. This works with every command, and variables that are already set win:
 

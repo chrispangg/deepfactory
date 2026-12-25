@@ -41,18 +41,19 @@ Run `bun run verify` before opening or updating any pull request:
 bun run verify
 ```
 
-`bun run verify` executes ten sequential checks:
+`bun run verify` executes eleven sequential checks:
 
 1. `bun run typecheck` — Workspace TypeScript check (`tsc --noEmit`) plus `next typegen && tsc --noEmit` inside `apps/web`, including its tests (`tsconfig.test.json`), and checks of `demo/` and `apps/site`.
 2. `bun test` — Full unit, integration, and protocol conformance test suite across all packages.
 3. `bun run build:web` — Builds the Next.js 16 static export into `apps/web/out` (including Fumadocs MDX compilation, static search index, and `/llms.txt` / `/llms-full.txt`).
-4. `bun run build:demo` — Builds the [browser demo](#browser-demo) into `apps/web/out-demo`.
-5. `bun run build:site` — Builds the [public website](#public-website) into `apps/site/out`, from the two builds before it.
-6. `bun run docs:check` — Validates every `meta.json` (no orphan MDX pages, no missing entries) and checks all internal links and anchors via `next-validate-link`.
-7. `bun run docs:changed` — Fails when your branch changes code but no docs page. See [Docs With Every Change](#docs-with-every-change).
-8. `bun run imports:check` — Checks that imports in `apps/web/src/` only go from `app` to `features` to shared code, with no imports between features and no barrel files.
-9. `bun run validate:sample` — Validates `examples/sample-factory` against Open Factory Spec `v0.2.0`.
-10. `bun run run:sample:mock` — Runs an end-to-end smoke test of a worker execution using the `mock` harness and `local` sandbox.
+4. `bun run build:cli` — Builds [the command as one file](#the-command-as-one-file) into `dist/`, and fails if a package in it has no license file.
+5. `bun run build:demo` — Builds the [browser demo](#browser-demo) into `apps/web/out-demo`.
+6. `bun run build:site` — Builds the [public website](#public-website) into `apps/site/out`, from the web app and the demo.
+7. `bun run docs:check` — Validates every `meta.json` (no orphan MDX pages, no missing entries) and checks all internal links and anchors via `next-validate-link`.
+8. `bun run docs:changed` — Fails when your branch changes code but no docs page. See [Docs With Every Change](#docs-with-every-change).
+9. `bun run imports:check` — Checks that imports in `apps/web/src/` only go from `app` to `features` to shared code, with no imports between features and no barrel files.
+10. `bun run validate:sample` — Validates `examples/sample-factory` against Open Factory Spec `v0.2.0`.
+11. `bun run run:sample:mock` — Runs an end-to-end smoke test of a worker execution using the `mock` harness and `local` sandbox.
 
 Tests never sign their Git commits, even if your own Git config does: `test/setup.ts` turns signing off for `bun test` and for the servers the browser tests start. A test server that reads request bodies should answer `HEAD` first, because some cloud editors send one to every new port.
 
@@ -71,7 +72,7 @@ bun run build:web
 | --- | --- |
 | `types` | `bun run typecheck` |
 | `unit` | `bun test --parallel=3` |
-| `build` | `bun run build:web`, `bun run build:demo` and `bun run build:site` |
+| `build` | `bun run build:web`, `bun run build:cli`, `bun run build:demo` and `bun run build:site` |
 | `docs` | `bun run docs:check` |
 | `docs-changed` | `bun run docs:changed`, on pull requests only |
 | `imports` | `bun run imports:check` |
@@ -180,6 +181,16 @@ The host must find `chat.html` for `/demo/chat` and `docs/quickstart.html` for `
 1. Raise the tag in `DEFAULT_SANDBOX_IMAGE` (`packages/protocol/src/ports.ts`). Runner images are cached by it, so old ones would otherwise be reused.
 2. Use the same tag in `docker-compose.yml`, `package.json`, and the sample runner. `sandbox-image.test.ts` checks that they match.
 3. Update the version table in the docs, and start each agent once in a Docker sandbox. New CLI versions sometimes drop flags.
+
+### The Command as One File
+
+`bun run build:cli` builds [the command as one file](/docs/reference/cli#installing-the-command) with the web app inside it. `apps/cli/test/one-file.test.ts` builds one too, and runs it from another folder.
+
+Nothing from this repository is on disk next to that file. If the command needs a schema, a migration or a template, `import` it instead of reading it from a path.
+
+The build also collects the licenses of the npm packages in the command and the web app, from what the two builds used. `apps/cli/licenses/` has Bun's own.
+
+After raising the version of Bun, save its new `LICENSE.md` there under the new version. `build:cli --all` stops until you do.
 
 ### Other Checks
 
