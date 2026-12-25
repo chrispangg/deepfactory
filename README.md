@@ -1,101 +1,230 @@
+<div align="center">
+
+<img src="./docs/assets/brand-mark.svg" alt="DeepFactory mark" width="44" height="44" />
+
 # DeepFactory
 
-**The open-source, self-hosted Dokploy / Coolify of Warp.dev** — a pluggable software factory runtime and Cloud Agent Run control plane built on the [Open Factory Spec (`v0.2.0`)](https://github.com/warpdotdev/open-factory-spec).
+**Self-hosted software factory runtime and Cloud Agent Run control plane.**
 
-Run the exact same declarative GitOps software factory (`factory.yaml`, `workers/`, `runners/`, `stages/`, `automations/`, `webhooks/`, `scorers/`, `benchmarks/`) locally with SQLite, on a single VPS with Docker Compose, Dokploy, or Coolify, or in hybrid/full cloud on **Azure Container Apps Dynamic Sessions** — with pluggable coding harnesses (`claude-code`, `codex`, `opencode`, `gemini-cli`, `pi`, `mock`, and custom CLIs).
+Built on [Open Factory Spec `v0.2.0`](https://github.com/warpdotdev/open-factory-spec). Agents plan, build, check, and open pull requests on your own server — and stop when it's your call.
 
-## Highlights
+[![Open Factory Spec v0.2.0](https://img.shields.io/badge/Open_Factory_Spec-v0.2.0-0a0a0a?style=flat-square&labelColor=27272a)](./apps/web/content/docs/(user-guide)/concepts/spec-support.mdx)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-0a0a0a?style=flat-square&labelColor=27272a)](./LICENSE)
+[![Runtime: Bun >= 1.4](https://img.shields.io/badge/Bun-%3E%3D1.4-0a0a0a?style=flat-square&labelColor=27272a)](https://bun.sh)
+[![Control Plane: port 4310](https://img.shields.io/badge/Control_Plane-port_4310-ff4b2b?style=flat-square&labelColor=0a0a0a)](#5-minute-quickstart)
 
-- **Cloud Agent Runs (`/`)** — Launch sandboxed coding agents from the Web UI, CLI, REST, GitHub PR comments (`/deepfactory`), Slack, or Microsoft Teams with one live chat per request that names the coding agent and model behind the work and can also be read as terminal output, changes grouped by file, multi-turn follow-ups, cooperative cancellation, and opt-in pull request delivery across **GitHub**, **GitLab**, and **Azure DevOps**.
-- **Blueprints & Stateless Human Gates** — Execute durable database-backed multi-stage DAGs with nested scopes, LLM or deterministic routing evaluators, same-worker session continuity, stages that run at the same time and are merged into one pull request, a configurable stage limit, stopping and retrying without repeating finished stages, and zero-idle-sandbox human approval gates.
-- **Multi-Agent Orchestration** — Automatically injects a run-scoped Streamable HTTP MCP bridge (`POST /api/v1/mcp/multi-agent`) into every sandbox so agents can spawn child runs (`spawnableBy`), wait for completion, apply their changes to one pull request, and exchange durable `run_mailbox` messages.
-- **Server Factory, Repo Secrets, Scorers, Benchmarks & Spend Analytics (Settings → Admin, `/settings/admin/*`)** — Inspect server health, the server's Blueprint and read-only Factory files, manage write-only per-repo secrets as an admin, grade runs with LLM rubric judges, compare worker/model matrices, track token and USD spend by worker/model/day, and inspect webhook deliveries.
-- **Production Security & Budget Guardrails** — Built-in API key and `HttpOnly` session-cookie authentication with RBAC (`admin`, `operator`, `viewer`), `Sec-Fetch-Site` CSRF protection, automatic secret redaction before persistence/SSE broadcast, provider keys that stay on the server, token and USD budget caps per run and per Blueprint task that the server counts itself, and `EgressProxy` outbound `networkPolicy` enforcement.
-- **Single-Port Self-Hosting (`4310`)** — Bun serves the Control Plane API, SSE streams, Next.js 16 Web UI, and integrated Fumadocs documentation (`/docs`, `/llms.txt`, `/api/search`) from one container with zero extra proxy sidecars.
-- **Send work from your repo** — `deepfactory send "Fix the login page"` starts the server's Blueprint on your branch, shows the work in your terminal, and opens a draft pull request. `approve`, `revise`, `reply` and `stop` work from the terminal too. The web chat shows the same work.
+[Quickstart](#5-minute-quickstart) · [Control Plane](#control-plane) · [How It Works](#how-it-works) · [Capabilities](#capabilities) · [Documentation](#documentation) · [Packages](#workspace-packages)
 
-## 5-Minute Quickstart (Docker Compose)
+<br />
+
+<img src="./docs/assets/factory-hero.gif" alt="DeepFactory animated 3D factory: work moves through Plan, pauses at a human approval gate, then continues through Build, Check, and Hand off to open a pull request" width="100%" />
+
+<sub>Plan → human approval gate → build → check → pull request. Finished stages are saved; nothing runs while a task waits for you.</sub>
+
+</div>
+
+---
+
+DeepFactory runs the exact same declarative GitOps factory (`factory.yaml`, `workers/`, `runners/`, `stages/`, `automations/`, `webhooks/`, `scorers/`, `benchmarks/`) locally with SQLite, on a single VPS with **Docker Compose**, **Dokploy**, or **Coolify**, or in hybrid cloud on **Azure Container Apps Dynamic Sessions** — with pluggable coding harnesses (`claude-code`, `codex`, `opencode`, `gemini-cli`, `pi`, `mock`, and custom CLIs).
+
+## Control Plane
+
+A single container on port `4310` serves the REST API, SSE streams, Next.js 16 Control Plane UI, and offline-searchable Fumadocs documentation (`/docs`, `/llms.txt`, `/api/search`).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/control-plane-home-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="./docs/assets/control-plane-home-light.png" />
+  <img src="./docs/assets/control-plane-home-dark.png" alt="DeepFactory Control Plane home view showing prompt launcher, Needs you approval gates, PR review queue, and Working multi-agent runs" width="100%" />
+</picture>
+<p align="center"><sub><b>Run Queue & Approval Gates (<code>/</code>)</b> — launch standalone runs or Blueprints, answer <b>Needs you</b> gates, and monitor live multi-agent work across harnesses.</sub></p>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/run-detail-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="./docs/assets/run-detail-light.png" />
+  <img src="./docs/assets/run-detail-dark.png" alt="DeepFactory run detail view with staged chat transcript, stateless human approval gate, and side-by-side file diffs" width="100%" />
+</picture>
+<p align="center"><sub><b>Live Chat, Stateless Gate & Inline Diff (<code>/chat?id=...</code>)</b> — read each stage as chat or terminal output, inspect grouped diffs, approve, revise, or reply.</sub></p>
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="./docs/assets/run-blueprint-dark.png" alt="Pinned Blueprint DAG inside a run showing Triage, Spec approval gate, Implement, and Handoff stages" width="100%" />
+      <p align="center"><sub><b>Pinned Blueprint DAG</b> — inspect the exact stages, conditional edges, worker config, and approval gates pinned when a run started.</sub></p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="./docs/assets/run-factory-files-light.png" alt="Factory files viewer inside a run showing factory.yaml, stages, workers, scorers, and webhooks" width="100%" />
+      <p align="center"><sub><b>In-Run Factory Files</b> — browse pinned <code>factory/</code> files, edit repo-owned factories with live v0.2.0 validation, and open a PR.</sub></p>
+    </td>
+  </tr>
+</table>
+
+## How It Works
+
+```mermaid
+flowchart TB
+    subgraph In["Triggers & Factory"]
+        direction LR
+        T["Triggers<br/>Web UI · deepfactory send · /deepfactory<br/>Slack · Teams · Webhooks · Cron"]
+        F["Repo factory/ or Server Factory<br/>Open Factory Spec v0.2.0 · pinned SHA"]
+    end
+
+    subgraph BP["Blueprint Orchestrator (SQLite / PostgreSQL)"]
+        direction LR
+        S1["Plan / Triage"] --> G{"Human Gate<br/>(zero idle sandbox)"}
+        G -- "revise" --> S1
+        G -- "approved" --> P["Parallel Stages<br/>x-deepfactory.parallel"]
+        P --> S2["Check / Handoff"]
+    end
+
+    subgraph Exec["Isolated Sandboxes"]
+        direction LR
+        SB["Docker · DinD · Azure ACA<br/>EgressProxy allowlist<br/>CPU · RAM · disk · spend caps"]
+        H["Claude Code · Codex · OpenCode<br/>Gemini CLI · Pi · Custom CLIs<br/>Multi-Agent MCP Bridge"]
+        SB <--> H
+    end
+
+    subgraph Out["Delivery & Analytics"]
+        direction LR
+        PR["Single Merged Pull Request<br/>GitHub · GitLab · Azure DevOps"]
+        AN["LLM Scorers · Benchmarks<br/>Token & USD Spend Analytics"]
+    end
+
+    In --> BP
+    BP <--> Exec
+    BP --> Out
+```
+
+1. **Declarative factory, swappable runtime.** Portable workflow definitions live in Git (`factory.yaml` + `workers/`, `runners/`, `stages/`), while infrastructure bindings live separately in [`runtime.yaml`](./apps/web/content/docs/self-hosting/runtime-yaml.mdx).
+2. **Work that moves itself — until it needs you.** Multi-stage Blueprints persist every finished stage in SQLite or PostgreSQL, route conditionally between stages, run independent stages in parallel, and release sandboxes completely while waiting on a human approval gate.
+3. **Bounded, isolated execution.** Every turn runs inside a sandbox with an `EgressProxy` domain allowlist, server-held provider keys, secret redaction before persistence/SSE broadcast, and server-counted token and USD caps.
+
+## Capabilities
+
+- **Per-Repo Factories & Live In-Run Editing** — Put a `factory/` folder on a repository's default branch and runs on that repo use its own workers and Blueprint automatically, pinned to the default-branch commit SHA and bounded by server-enforced sandbox, host, secret, and daily spend caps. Operators and admins can edit a repo's `factory/` files directly inside a run with live `v0.2.0` validation, automatic 3-way merge, and one-click PR creation. ([Repo Factories](./apps/web/content/docs/(user-guide)/foundry-config/repo-factories.mdx))
+- **Durable Blueprints, Parallel Stages & Stateless Gates** — Run database-backed multi-stage DAGs with nested scopes, LLM or deterministic routing evaluators, same-worker session continuity, parallel stage groups (`x-deepfactory.parallel`) merged into one pull request, configurable loop limits (`DEEPFACTORY_BLUEPRINT_MAX_STEPS`), crash recovery without repeating finished stages, and zero-idle-sandbox approval gates. ([Blueprints & Gates](./apps/web/content/docs/(user-guide)/concepts/blueprints-and-gates.mdx))
+- **Pluggable Multi-Harness & Multi-Agent Runtime** — Mix `claude-code`, `codex`, `opencode`, `gemini-cli`, `pi`, `mock`, and custom CLI harnesses across workers in the same Blueprint. Every sandbox receives a run-scoped Streamable HTTP MCP bridge (`POST /api/v1/mcp/multi-agent`) so agents can spawn `spawnableBy` child runs, wait on results, and exchange durable `run_mailbox` messages. ([Workers & Harnesses](./apps/web/content/docs/(user-guide)/foundry-config/workers-and-harnesses.mdx) · [Multi-Agent Orchestration](./apps/web/content/docs/(user-guide)/cloud-runs/multi-agent-orchestration.mdx))
+- **Control Plane + Single-File `deepfactory` CLI** — Launch and follow runs from the Web UI (chat or terminal view, grouped file diffs, multi-turn follow-ups, cooperative cancellation), REST, GitHub PR comments (`/deepfactory`), Slack, Microsoft Teams, webhooks, cron, or your terminal (`deepfactory send`, `approve`, `revise`, `reply`, `stop`). Build `dist/deepfactory` as a single self-contained binary with zero runtime dependencies. ([CLI Reference](./apps/web/content/docs/(user-guide)/reference/cli.mdx))
+- **Security, Repo Secrets & Spend Analytics** — Built-in API key and `HttpOnly` session-cookie auth with RBAC (`admin`, `operator`, `viewer`), `Sec-Fetch-Site` CSRF protection, write-only per-repo secrets (`/settings/admin/secrets`), `EgressProxy` `networkPolicy` enforcement, server-counted token/USD budget caps per run and per Blueprint task, LLM rubric scorers, benchmark matrices, and spend analytics (`/settings/admin/analytics`). ([Security & Networking](./apps/web/content/docs/self-hosting/security-and-networking.mdx) · [Admin & Analytics](./apps/web/content/docs/(user-guide)/foundry-config/studio-and-analytics.mdx))
+- **Strict Open Factory Spec `v0.2.0` Conformance** — Bundles the published `v0.2.0` JSON Schemas verbatim and fails closed with clear compile diagnostics on unsupported fields instead of silently ignoring them. ([Spec Support Matrix](./apps/web/content/docs/(user-guide)/concepts/spec-support.mdx))
+
+## 5-Minute Quickstart
+
+### Docker Compose (Recommended)
+
+Requires Docker Engine with Docker Compose v2.
 
 ```bash
 cp .env.example .env
 docker compose up --build
 ```
 
-The first start also builds the sandbox image with Claude Code, Codex, Gemini CLI, OpenCode, and Pi (about 2.8 GB). Its `sandbox-image` container exits when it's done.
+The first start builds the default sandbox image (`deepfactory-agents:2`, ~2.8 GB, containing Claude Code, Codex, Gemini CLI, OpenCode, and Pi), runs PostgreSQL 16 migrations automatically, and prints an initial admin key in the logs (`docker compose exec control-plane deepfactory admin-key` prints it again). The `sandbox-image` builder container exits once the image is built.
 
-The first start prints an admin key in the log. `docker compose exec control-plane deepfactory admin-key` shows it again.
+- **Control Plane UI:** `http://localhost:4310`
+- **Integrated Docs:** `http://localhost:4310/docs`
+- **Health Check:** `http://localhost:4310/api/health`
 
-Open `http://localhost:4310` for the Control Plane UI and sign in with that key, `http://localhost:4310/docs` for the full integrated documentation, and `http://localhost:4310/api/health` for provider and database health.
+`DEEPFACTORY_HARNESS` defaults to `mock` for zero-key first boot so you can test runs, Blueprints, gates, scorers, repo secrets, and analytics immediately. To run real coding agents, set `DEEPFACTORY_HARNESS=auto` and add the API keys you use in `.env`, then restart:
 
-- **Zero-key first boot:** `DEEPFACTORY_HARNESS` defaults to `mock` so you can test Cloud Agent Runs, Blueprints, Gates, Scorers, Repo secrets, and Analytics immediately. Set `DEEPFACTORY_HARNESS=auto` in `.env`, plus the keys for the agents you use (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`), then run `docker compose up -d` to use each worker's configured harness.
-- **Bring your own sandbox image:** Set `dockerImage` in `runners/*.yaml`. See [Runners & Sandboxes](./apps/web/content/docs/(user-guide)/foundry-config/runners-and-sandboxes.mdx).
-- **Bring your own factory:** Set `DEEPFACTORY_FACTORY_HOST_DIR=/path/to/your-factory` to mount your Open Factory Spec `v0.2.0` repository at `/factory`.
-- **Keep a factory in a repo:** With sign-in on and Docker sandboxes, runs on a repo use the factory in its `factory/` folder, within limits. See [A Factory in Your Repo](./apps/web/content/docs/(user-guide)/foundry-config/repo-factories.mdx).
-- **Dokploy / Coolify (All-in-One VPS):** Point a Compose service at `docker-compose.yml` and attach your HTTPS domain to `control-plane` port `4310`. Set `DEEPFACTORY_API_KEYS`, or sign in with the admin key from the first start's log.
-- **Hybrid VPS + Azure ACA Sandboxes (zero Docker socket):** Use `deploy/dokploy/docker-compose.azure-aca.yml` (`examples/runtime.dokploy-azure-aca.yaml`) with `ACA_SESSION_POOL_ENDPOINT`, `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, and `AZURE_CLIENT_SECRET`.
-- **Docker-in-Docker:** Run `docker compose -f docker-compose.yml -f docker-compose.dind.yml up --build` to keep sandboxes off the host's Docker. See [what it does and doesn't protect](./apps/web/content/docs/self-hosting/docker-compose.mdx).
+```bash
+# In .env:
+# DEEPFACTORY_HARNESS=auto
+# ANTHROPIC_API_KEY=sk-ant-...   # or OPENAI_API_KEY / GEMINI_API_KEY
+docker compose up -d
+```
 
-## Quickstart (Local CLI)
+#### Self-Hosting Topologies
 
-Requires [Bun](https://bun.sh) `>= 1.4` and Node.js `>= 22` (for building the Next.js 16 Web UI & Fumadocs docs).
+| Topology | How to Run | Guide |
+| --- | --- | --- |
+| **All-in-one VPS (Compose / Dokploy / Coolify)** | Point Compose at `docker-compose.yml`, expose port `4310` behind HTTPS, mount your factory via `DEEPFACTORY_FACTORY_HOST_DIR` | [Docker Compose](./apps/web/content/docs/self-hosting/docker-compose.mdx) · [Dokploy & Coolify](./apps/web/content/docs/self-hosting/dokploy-and-coolify.mdx) |
+| **Docker-in-Docker (isolated daemon)** | `docker compose -f docker-compose.yml -f docker-compose.dind.yml up --build` | [Docker-in-Docker](./apps/web/content/docs/self-hosting/docker-compose.mdx) |
+| **Hybrid VPS + Azure ACA Sandboxes (no Docker socket)** | `deploy/dokploy/docker-compose.azure-aca.yml` + `examples/runtime.dokploy-azure-aca.yaml` | [Azure ACA Hybrid](./apps/web/content/docs/self-hosting/azure-aca-hybrid.mdx) |
+
+### Local Bun CLI & Sending Work from Your Repo
+
+Requires [Bun](https://bun.sh) `>= 1.4` and Node.js `>= 22` (for building the Next.js 16 Web UI and Fumadocs docs).
 
 ```bash
 bun install
-bun run verify
+bun run build:web
 bun run serve:sample
 ```
 
-These use the `mock` harness. To run real agents in Docker without Compose, build the sandbox image first with `bun run sandbox:build`.
-
-Common CLI workflows against any Open Factory Spec `v0.2.0` directory:
+To build a single self-contained `deepfactory` binary (no Bun or Node.js required on target machines) and send work directly from any repository on your machine:
 
 ```bash
+bun run build:web && bun run build:cli
+sudo install dist/deepfactory /usr/local/bin/
+
+deepfactory remote add local http://localhost:4310
+deepfactory send "Fix the login page"
+# Approve, revise, reply, or stop from your terminal:
+deepfactory approve
+```
+
+> These local examples default to `mock`. To run real agents in Docker without Compose, build the sandbox image once with `bun run sandbox:build`.
+
+<details>
+<summary>Common CLI workflows against <code>examples/sample-factory</code></summary>
+
+```bash
+# Validate and inspect an Open Factory Spec v0.2.0 directory
 ./apps/cli/src/index.ts validate examples/sample-factory
 ./apps/cli/src/index.ts inspect examples/sample-factory --worker implementer
+./apps/cli/src/index.ts doctor examples/sample-factory --runtime examples/runtime.local.yaml
+
+# Run a standalone Cloud Agent Run, follow up, and inspect diffs
 ./apps/cli/src/index.ts agent run "Audit retry handling" examples/sample-factory --repo owner/repo --branch main --harness mock --sandbox local
 ./apps/cli/src/index.ts agent list examples/sample-factory
 ./apps/cli/src/index.ts agent followup <run-id> "Add regression tests" examples/sample-factory --harness mock --sandbox local
 ./apps/cli/src/index.ts agent diff <run-id> examples/sample-factory
+
+# Run a multi-stage Blueprint and respond to a stateless human gate
 ./apps/cli/src/index.ts run "Add database schema migration" examples/sample-factory --harness mock --sandbox local
 ./apps/cli/src/index.ts gate list examples/sample-factory
 ./apps/cli/src/index.ts gate respond <gate-id> --answer approved --dir examples/sample-factory --harness mock --sandbox local
+
+# Benchmarks and runner image builds
 ./apps/cli/src/index.ts benchmark list examples/sample-factory
 ./apps/cli/src/index.ts runners build examples/sample-factory --registry acme.azurecr.io --push --dry-run
-./apps/cli/src/index.ts doctor examples/sample-factory --runtime examples/runtime.local.yaml
 ```
 
-To use the command outside this repository, build it as one file that needs neither Bun nor Node.js: `bun run build:web && bun run build:cli`, then put `dist/deepfactory` on your `PATH`. See [Installing the Command](./apps/web/content/docs/(user-guide)/reference/cli.mdx#installing-the-command).
+</details>
 
-## Documentation (`/docs`)
+## Documentation
 
-DeepFactory ships a full Fumadocs documentation site bundled directly inside every self-hosted instance at `/docs` (with offline search at `/api/search` and AI-ready exports at `/llms.txt` and `/llms-full.txt`). Source MDX lives in [`apps/web/content/docs/`](./apps/web/content/docs/):
+Every self-hosted instance bundles the full Fumadocs site at `/docs` (with offline search at `/api/search` and AI-ready exports at `/llms.txt` and `/llms-full.txt`). Source MDX lives in [`apps/web/content/docs/`](./apps/web/content/docs/):
 
-- **Foundry & Runs (`/docs`)** — [Overview](./apps/web/content/docs/(user-guide)/index.mdx), [5-Minute Quickstart](./apps/web/content/docs/(user-guide)/quickstart.mdx), [Open Factory Spec v0.2.0](./apps/web/content/docs/(user-guide)/concepts/open-factory-spec.mdx), [Open Factory Spec Support](./apps/web/content/docs/(user-guide)/concepts/spec-support.mdx), [Cloud Agent Runs](./apps/web/content/docs/(user-guide)/cloud-runs/launching-runs.mdx), [Admin, Server Factory & Spend Analytics](./apps/web/content/docs/(user-guide)/foundry-config/studio-and-analytics.mdx), [CLI Reference](./apps/web/content/docs/(user-guide)/reference/cli.mdx), [REST API & Webhooks](./apps/web/content/docs/(user-guide)/reference/rest-api.mdx), and [Environment Variables](./apps/web/content/docs/(user-guide)/reference/environment-variables.mdx).
-- **Self-Hosting (`/docs/self-hosting`)** — [Topologies](./apps/web/content/docs/self-hosting/index.mdx), [Docker Compose](./apps/web/content/docs/self-hosting/docker-compose.mdx), [Dokploy & Coolify](./apps/web/content/docs/self-hosting/dokploy-and-coolify.mdx), [Azure ACA Hybrid & Cloud](./apps/web/content/docs/self-hosting/azure-aca-hybrid.mdx), [`runtime.yaml` Reference](./apps/web/content/docs/self-hosting/runtime-yaml.mdx), and [Security & Networking](./apps/web/content/docs/self-hosting/security-and-networking.mdx).
-- **Developers & Plugins (`/docs/developers`)** — [Architecture Overview](./apps/web/content/docs/developers/index.mdx), [Contributing](./apps/web/content/docs/developers/contributing.mdx), [Protocol Ports](./apps/web/content/docs/developers/protocol-ports.mdx), [Plugins & Adapters](./apps/web/content/docs/developers/plugins/overview.mdx), [Conformance Testing](./apps/web/content/docs/developers/plugins/conformance-testing.mdx), and [Extending the Control Plane](./apps/web/content/docs/developers/extending-control-plane.mdx).
+| Area | Key Guides |
+| --- | --- |
+| **Start & Concepts** | [Overview](./apps/web/content/docs/(user-guide)/index.mdx) · [5-Minute Quickstart](./apps/web/content/docs/(user-guide)/quickstart.mdx) · [Open Factory Spec `v0.2.0`](./apps/web/content/docs/(user-guide)/concepts/open-factory-spec.mdx) · [Spec Support Matrix](./apps/web/content/docs/(user-guide)/concepts/spec-support.mdx) · [Blueprints & Gates](./apps/web/content/docs/(user-guide)/concepts/blueprints-and-gates.mdx) |
+| **Cloud Runs & Factory Config** | [Launching Runs](./apps/web/content/docs/(user-guide)/cloud-runs/launching-runs.mdx) · [Live Streaming & Diffs](./apps/web/content/docs/(user-guide)/cloud-runs/live-streaming-and-diffs.mdx) · [Multi-Agent Orchestration](./apps/web/content/docs/(user-guide)/cloud-runs/multi-agent-orchestration.mdx) · [Repo Factories](./apps/web/content/docs/(user-guide)/foundry-config/repo-factories.mdx) · [Blueprints](./apps/web/content/docs/(user-guide)/foundry-config/blueprints.mdx) · [Workers & Harnesses](./apps/web/content/docs/(user-guide)/foundry-config/workers-and-harnesses.mdx) · [Runners & Sandboxes](./apps/web/content/docs/(user-guide)/foundry-config/runners-and-sandboxes.mdx) · [Admin & Analytics](./apps/web/content/docs/(user-guide)/foundry-config/studio-and-analytics.mdx) |
+| **Reference** | [CLI Reference](./apps/web/content/docs/(user-guide)/reference/cli.mdx) · [REST API & Webhooks](./apps/web/content/docs/(user-guide)/reference/rest-api.mdx) · [Environment Variables](./apps/web/content/docs/(user-guide)/reference/environment-variables.mdx) · [Sample Factory](./examples/sample-factory/factory.yaml) |
+| **Self-Hosting** | [Topologies](./apps/web/content/docs/self-hosting/index.mdx) · [Docker Compose](./apps/web/content/docs/self-hosting/docker-compose.mdx) · [Dokploy & Coolify](./apps/web/content/docs/self-hosting/dokploy-and-coolify.mdx) · [Azure ACA Hybrid](./apps/web/content/docs/self-hosting/azure-aca-hybrid.mdx) · [`runtime.yaml`](./apps/web/content/docs/self-hosting/runtime-yaml.mdx) · [Security & Networking](./apps/web/content/docs/self-hosting/security-and-networking.mdx) · [Upgrading from SpecFoundry](./apps/web/content/docs/self-hosting/upgrading-from-specfoundry.mdx) |
+| **Developers & Plugins** | [Architecture](./apps/web/content/docs/developers/index.mdx) · [Protocol Ports](./apps/web/content/docs/developers/protocol-ports.mdx) · [Plugins & Adapters](./apps/web/content/docs/developers/plugins/overview.mdx) · [Conformance Testing](./apps/web/content/docs/developers/plugins/conformance-testing.mdx) · [Extending the Control Plane](./apps/web/content/docs/developers/extending-control-plane.mdx) · [Contributing](./apps/web/content/docs/developers/contributing.mdx) |
 
-Historical design RFCs remain available in [`docs/DESIGN.md`](./docs/DESIGN.md) and [`docs/CLOUD_AGENT_RUNS.md`](./docs/CLOUD_AGENT_RUNS.md).
+Historical design RFCs live in [`docs/DESIGN.md`](./docs/DESIGN.md) and [`docs/CLOUD_AGENT_RUNS.md`](./docs/CLOUD_AGENT_RUNS.md).
 
 ## Workspace Packages
 
-- `packages/spec` (`@deepagentsdk/factory-spec`) — Bundled Open Factory Spec `v0.2.0` JSON Schemas, YAML/frontmatter parser, inheritance flattener, semantic validator, and `CompiledFactory` IR compiler.
-- `packages/protocol` (`@deepagentsdk/factory-protocol`) — The 7 pluggable provider ports (`SandboxProvider`, `HarnessAdapter`, `ArtifactStore`, `SecretProvider`, `StateStore`, `GateNotifier` / `TriggerIngress`, `CodeForgeAdapter`), `NormalizedEvent` union, and reusable conformance test suites.
-- `packages/core` (`@deepagentsdk/factory-core`) — `CloudAgentRunEngine`, `RunWorkerPool`, `BlueprintOrchestrator`, `WorkspaceSnapshotBundle` v2, `GitHub`/`GitLab`/`AzureDevOps` code forges, `OpenCode`/`GeminiCli`/`Pi`/`CustomCli` harnesses, `ScorerEngine`, `BenchmarkEngine`, Control Plane auth/RBAC/redaction/budget guardrails, Multi-Agent MCP server, webhook/cron/interactive triggers, Spend Analytics, per-repo secrets, and HTTP/SSE server.
-- `packages/adapter-sandbox-docker` — `DockerSandboxProvider` (cached runner layers, `EgressProxy`, per-run networks, size and disk limits, `RepoMirrorCache`) and `LocalSandboxProvider`.
-- `packages/adapter-harness-{claude,codex,mock}` — Pluggable coding CLI `HarnessAdapter`s.
-- `packages/adapter-secrets-env` — Environment & `.env.secrets` `SecretProvider`.
-- `packages/adapter-store-drizzle` — `SqliteStateStore`, multi-replica `PgStateStore` (`FOR UPDATE SKIP LOCKED` + `NOTIFY` + auto-migrations), and `LocalFsArtifactStore`.
-- `packages/adapter-azure` — `AcaDynamicSessionsSandboxProvider`, `AzureKeyVaultSecretProvider`, `AzureBlobArtifactStore`, `TeamsGateNotifier`, and `ManagedIdentityTokenProvider`.
-- `apps/cli` (`@deepagentsdk/factory-cli`) — `deepfactory` CLI and runtime provider composition root.
-- `apps/web` (`@deepagentsdk/factory-web`) — Next.js 16 App Router Control Plane UI (Bulletproof React) + Fumadocs documentation (`/docs`), supporting default static export (`apps/web/out`) and `NEXT_OUTPUT=standalone`.
-- `demo/` — The public browser demo: the web app with a recording in place of a server (`bun run build:demo`). Normal builds and Docker images leave it out.
-- `apps/site` (`@deepagentsdk/factory-site`) — The public website: a home page with the browser demo and the docs (`bun run build:site`). Docker images leave it out.
-- `examples/` & `deploy/` — `examples/sample-factory`, swappable `runtime.*.yaml` profiles, multi-stage `Dockerfile`, `docker-compose.yml`, `deploy/sandbox/Dockerfile` (default sandbox image), `deploy/dokploy/docker-compose.azure-aca.yml`, and `deploy/azure-aca/main.bicep`.
+| Path | Role |
+| --- | --- |
+| `packages/spec` (`@deepagentsdk/factory-spec`) | Bundled Open Factory Spec `v0.2.0` JSON Schemas, YAML/frontmatter parser, inheritance flattener, semantic validator, and `CompiledFactory` IR compiler |
+| `packages/protocol` (`@deepagentsdk/factory-protocol`) | 7 pluggable provider ports (`SandboxProvider`, `HarnessAdapter`, `ArtifactStore`, `SecretProvider`, `StateStore`, `GateNotifier`/`TriggerIngress`, `CodeForgeAdapter`), `NormalizedEvent`, and conformance suites |
+| `packages/core` (`@deepagentsdk/factory-core`) | `CloudAgentRunEngine`, `RunWorkerPool`, `BlueprintOrchestrator`, `WorkspaceSnapshotBundle` v2, GitHub/GitLab/Azure DevOps code forges, OpenCode/GeminiCli/Pi/CustomCli harnesses, scorers, benchmarks, auth/RBAC/redaction/budget guardrails, Multi-Agent MCP bridge, webhooks/cron, repo factories & secrets, and HTTP/SSE server |
+| `packages/adapter-sandbox-docker` | `DockerSandboxProvider` (cached runner layers, `EgressProxy`, per-run networks, disk/time caps, `RepoMirrorCache`) and `LocalSandboxProvider` |
+| `packages/adapter-harness-{claude,codex,mock}` | Pluggable coding CLI `HarnessAdapter` implementations |
+| `packages/adapter-secrets-env` | Environment and `.env.secrets` `SecretProvider` |
+| `packages/adapter-store-drizzle` | `SqliteStateStore`, multi-replica `PgStateStore` (`FOR UPDATE SKIP LOCKED` + `NOTIFY` + auto-migrations), and `LocalFsArtifactStore` |
+| `packages/adapter-azure` | `AcaDynamicSessionsSandboxProvider`, `AzureKeyVaultSecretProvider`, `AzureBlobArtifactStore`, `TeamsGateNotifier`, and `ManagedIdentityTokenProvider` |
+| `apps/cli` (`@deepagentsdk/factory-cli`) | `deepfactory` CLI, single-file binary builder, and runtime composition root |
+| `apps/web` (`@deepagentsdk/factory-web`) | Next.js 16 App Router Control Plane UI + Fumadocs docs (`/docs`), supporting static export (`apps/web/out`) and `NEXT_OUTPUT=standalone` |
+| `demo/` & `apps/site` (`@deepagentsdk/factory-site`) | Public browser demo (`bun run build:demo`) and public website with 3D factory scene (`bun run build:site`); omitted from production Docker images |
+| `examples/` & `deploy/` | `examples/sample-factory`, swappable `runtime.*.yaml` profiles, multi-stage `Dockerfile`, `docker-compose.yml`, `docker-compose.dind.yml`, `deploy/sandbox/Dockerfile`, Dokploy/Azure ACA Compose, and Bicep template |
 
-## Contributing
+## Contributing & License
 
-See [`CONTRIBUTING.md`](./CONTRIBUTING.md) for setup, checks, and signing off your commits.
+See [`CONTRIBUTING.md`](./CONTRIBUTING.md) for local setup, `bun run verify`, and DCO commit sign-off (`git commit -s`).
 
-## License
-
-DeepFactory is licensed under the [Apache License 2.0](./LICENSE). It includes work from other projects under their own licenses, listed in [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md).
+DeepFactory is licensed under the [Apache License 2.0](./LICENSE). Third-party notices are listed in [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md). Built on the [Open Factory Spec](https://github.com/warpdotdev/open-factory-spec). Not affiliated with LangChain or Warp.
