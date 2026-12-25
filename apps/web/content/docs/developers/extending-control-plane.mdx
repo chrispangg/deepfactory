@@ -30,8 +30,9 @@ Follow the Bulletproof React conventions in `apps/web/src/`:
 5. When you move a route, add the old path to `resolveLegacyRoute` in `control-plane-routes.ts` and leave a page at the old path that renders `LegacyRedirect`. The static export has no server redirects.
 6. Ensure static export compatibility (`NEXT_OUTPUT=export` is the default): use query parameters (like `/chat?id=...`) rather than unenumerable dynamic path segments for client-side deep linking.
 7. Keep interactive sample-data preview parity in `apps/web/src/lib/sample-data.ts` so static hosting without a live `specfoundry serve` backend (detected via the static `/api/health` probe in `apps/web/src/app/api/health/route.ts`) renders populated read-only views with zero console errors while preserving full live backend behavior.
-8. If the screen calls a new endpoint, answer it in `demo/stand-in.ts` too, so the [browser demo](/docs/developers/contributing#browser-demo) can show it.
-9. Add the screen to the [browser smoke tests](/docs/developers/contributing#browser-smoke-tests) in `apps/web/e2e/`.
+8. Name agents with the helpers in `apps/web/src/lib/agents.ts`, and say "agent" in the interface, not "harness". `summarizeAgents` says once what a group of runs shares.
+9. If the screen calls a new endpoint, answer it in `demo/stand-in.ts` too, so the [browser demo](/docs/developers/contributing#browser-demo) can show it.
+10. Add the screen to the [browser smoke tests](/docs/developers/contributing#browser-smoke-tests) in `apps/web/e2e/`.
 
 ## Authoring Fumadocs Documentation
 

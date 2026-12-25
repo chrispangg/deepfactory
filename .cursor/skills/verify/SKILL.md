@@ -64,6 +64,7 @@ What each feature's tests cover, and what `verify` doesn't check, is in one file
 
 | File | Open it when you change |
 | --- | --- |
+| [agent-names.md](agent-names.md) | Which agent and model a run records, and how the app names them |
 | [azure.md](azure.md) | Azure adapters, `runtime.yaml` loading, `runners build`, `deploy/azure-aca/` |
 | [blueprint-approvals.md](blueprint-approvals.md) | Gates, conditions, send-backs |
 | [blueprint-graph.md](blueprint-graph.md) | The Blueprint graph and its layout |

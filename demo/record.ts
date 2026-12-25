@@ -18,7 +18,8 @@ import type {
 } from "../apps/web/src/types/api";
 import { type Frame, pack, type Recording, type Tape } from "./recording";
 
-const SCRIPTED = "scripted";
+/** The app shows this name as it is. */
+const SCRIPTED = "Scripted agent";
 const AGENT_NAMES: Record<string, string> = {
   [SCRIPTED]: "a scripted agent",
   "claude-code": "Claude Code",

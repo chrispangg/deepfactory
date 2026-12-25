@@ -15,6 +15,7 @@ import {
   LocalFsArtifactStore,
   SqliteStateStore,
 } from "@specfoundry/adapter-store-drizzle";
+import type { TaskAgent } from "@specfoundry/core";
 import { DEFAULT_SANDBOX_IMAGE } from "@specfoundry/protocol";
 import type {
   GateRecord,
@@ -314,6 +315,7 @@ export async function createHost(options: HostOptions) {
           sandbox === "local"
             ? { type: "scripted", binary: agent, argsTemplate: ["{{prompt}}", "{{systemPromptFile}}"] }
             : { type: "scripted", binary: "sh", argsTemplate: ["-c", DOCKER_AGENT, "sh", "{{prompt}}"] },
+          { type: "other", binary: agent, argsTemplate: ["{{prompt}}"] },
         ],
       },
       llm: options.model
@@ -399,6 +401,8 @@ export async function createHost(options: HostOptions) {
         leaseSec?: number;
         maxSteps?: number;
         concurrency?: number;
+        /** The agent for every new run, set the way a host would. */
+        agent?: string;
       } = {},
     ) {
       const proc = Bun.spawn(
@@ -410,8 +414,6 @@ export async function createHost(options: HostOptions) {
           factory,
           "--runtime",
           runtime,
-          "--harness",
-          "scripted",
           "--port",
           "0",
         ],
@@ -419,6 +421,7 @@ export async function createHost(options: HostOptions) {
           env: {
             ...env,
             CRASH_AT: options.crashAt ?? "",
+            SPECFOUNDRY_HARNESS: options.agent ?? "scripted",
             SPECFOUNDRY_WORKER_LEASE_TTL_SEC: String(options.leaseSec ?? LEASE_SEC),
             SPECFOUNDRY_WORKER_MODE: options.mode ?? "all",
             SPECFOUNDRY_WORKER_CONCURRENCY: String(options.concurrency ?? ""),
@@ -449,7 +452,7 @@ export async function createHost(options: HostOptions) {
       };
       const getTask = async (id: string) => {
         const { tasks } = (await request("/api/tasks")) as {
-          tasks: Array<{ task: TaskRecord; openGate?: GateRecord }>;
+          tasks: Array<{ task: TaskRecord; openGate?: GateRecord; agents: TaskAgent[] }>;
         };
         return tasks.find((t) => t.task.id === id)!;
       };

@@ -294,6 +294,33 @@ describe("a Blueprint task", () => {
     ]);
   });
 
+  test("names each stage's agent only when they differ", () => {
+    const stages = (...agents: Array<Partial<RunRecord>>) =>
+      buildChat(
+        blueprint(
+          "completed",
+          agents.map((agent, index) => ({
+            run: run(`r${index}`, { taskId: "t1", stageName: `s${index}`, startedAt: at(index), ...agent }),
+            messages: [message(`r${index}`, 1, index)],
+          })),
+          agents.map((_, index) => event(`r${index}`, 1, index, say("Done"))),
+        ),
+      );
+    const claude = { harnessType: "claude-code", model: "claude-opus-4-6" };
+    const codex = { harnessType: "codex", reportedModel: "gpt-5-codex" };
+
+    const same = stages(claude, claude);
+    expect(same.request.agents).toBe("Claude Code, claude-opus-4-6");
+    expect(same.turns.map((turn) => turn.stage?.agent)).toEqual([undefined, undefined]);
+
+    const mixed = stages(claude, codex);
+    expect(mixed.request.agents).toBe("Claude Code and Codex");
+    expect(mixed.turns.map((turn) => turn.stage?.agent)).toEqual([
+      "Claude Code, claude-opus-4-6",
+      "Codex, gpt-5-codex",
+    ]);
+  });
+
   test("a stopped step reads as stopped, though the server saves the task as failed", () => {
     const source = blueprint("failed", [{ run: run("r1", { taskId: "t1", status: "cancelled" }) }]);
     expect(buildChat(source).request.state).toBe("stopped");
@@ -453,7 +480,9 @@ describe("continuing a finished Blueprint", () => {
       triggerSource: "web",
       repo: repoSpec,
     });
-    expect(describeContinue(chat)).toContain("updates PR #7");
+    expect(describeContinue(chat)).toContain("updates PR #7. The agent sees");
+    expect(describeContinue(chat, "the practice agent")).toContain("The practice agent sees");
+    expect(describeContinue(chat, "Codex")).toContain("Codex sees");
   });
 
   test("without a PR, starts from the repository's base branch", () => {

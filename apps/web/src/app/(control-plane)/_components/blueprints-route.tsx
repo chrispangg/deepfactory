@@ -60,6 +60,7 @@ export function BlueprintsPageClient() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const {
+    healthData,
     factoryData,
     isSampleMode,
     runsLoadedAt,
@@ -269,6 +270,7 @@ export function BlueprintsPageClient() {
           stage={selectedStageNode}
           graph={graph}
           factory={factory}
+          runtime={healthData?.runtime}
           taskDetail={taskDetail}
           onRespondGate={handleRespondGate}
           onInspectRun={openRunDetail}

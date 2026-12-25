@@ -72,7 +72,6 @@ export class MockHarnessAdapter implements HarnessAdapter {
         kind: "session_init",
         sessionId,
         harnessType: this.type,
-        ...(req.model ? { model: req.model } : {}),
       },
       {
         kind: "tool_use",
