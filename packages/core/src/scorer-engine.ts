@@ -1,8 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type { EventRecord, MissingScoreRecord, ScoreRecord, StateStore } from "@specfoundry/protocol";
 import type { CompiledFactory, ResolvedScorer } from "@specfoundry/spec";
+import type { RequestedFor } from "./usage-limits.ts";
 
 export interface ScorerGradeContext {
+  /** Whose limits a model request counts against. */
+  requestedFor?: RequestedFor;
   scorer: ResolvedScorer;
   taskPrompt: string;
   transcript: string;
@@ -135,6 +138,7 @@ export class ScorerEngine {
 
     for (const scorer of scorers) {
       await this.evaluateAndPersist(result, scorer, prompt, events, {
+        requestedFor: { run },
         ...(run.taskId ? { taskId: run.taskId } : {}),
         runId: run.id,
         ...(run.stageName ? { stageName: run.stageName } : {}),
@@ -160,6 +164,7 @@ export class ScorerEngine {
       if (scorer.target.kind === "task") {
         const events = await this.stateStore.listEvents({ taskId });
         await this.evaluateAndPersist(result, scorer, task.prompt, events, {
+          requestedFor: { task },
           taskId,
           scopeLabel: `task ${taskId}`,
         });
@@ -170,6 +175,7 @@ export class ScorerEngine {
         for (const run of matchingRuns) {
           const events = await this.stateStore.listEvents({ taskId, runId: run.id });
           await this.evaluateAndPersist(result, scorer, task.prompt, events, {
+            requestedFor: { task },
             taskId,
             runId: run.id,
             stageName: run.stageName,
@@ -183,6 +189,7 @@ export class ScorerEngine {
         for (const run of matchingRuns) {
           const events = await this.stateStore.listEvents({ taskId, runId: run.id });
           await this.evaluateAndPersist(result, scorer, task.prompt, events, {
+            requestedFor: { task },
             taskId,
             runId: run.id,
             stageName: run.stageName,
@@ -200,10 +207,11 @@ export class ScorerEngine {
     scorer: ResolvedScorer,
     taskPrompt: string,
     events: EventRecord[],
-    meta: { taskId?: string; runId?: string; stageName?: string; scopeLabel: string },
+    meta: { requestedFor: RequestedFor; taskId?: string; runId?: string; stageName?: string; scopeLabel: string },
   ): Promise<void> {
     const transcript = renderTranscript(events);
     const verdict = await this.judge.grade({
+      requestedFor: meta.requestedFor,
       scorer,
       taskPrompt,
       transcript,

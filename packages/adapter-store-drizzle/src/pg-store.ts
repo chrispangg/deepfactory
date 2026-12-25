@@ -1330,6 +1330,22 @@ export class PgStateStore implements StateStore {
     return Number(res.rows[0]!.cost_usd);
   }
 
+  async addServerModelUsage(
+    workId: string,
+    { tokens, costUsd }: { tokens: number; costUsd: number },
+  ): Promise<{ tokens: number; costUsd: number }> {
+    const res = await this.pg.query(
+      `INSERT INTO server_model_usage (work_id, tokens, cost_usd) VALUES ($1, $2, $3)
+       ON CONFLICT (work_id) DO UPDATE SET
+         tokens = server_model_usage.tokens + excluded.tokens,
+         cost_usd = server_model_usage.cost_usd + excluded.cost_usd
+       RETURNING tokens, cost_usd`,
+      [workId, tokens, costUsd],
+    );
+    const row = res.rows[0]!;
+    return { tokens: Number(row.tokens), costUsd: Number(row.cost_usd) };
+  }
+
   async listWebhookDeliveries(limit = 50): Promise<WebhookDeliveryRecord[]> {
     const res = await this.pg.query(
       `SELECT webhook_name, delivery_id, received_at

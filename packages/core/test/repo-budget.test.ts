@@ -178,7 +178,7 @@ describe("a task of a repo's factory", () => {
 
     expect(task).toMatchObject({ status });
     expect(provider.requests).toHaveLength(replies);
-    const { usage } = await engine.getTaskUsage(task);
+    const { usage } = await engine.usageLimits.getTaskUsage(task);
     expect(usage.tokens).toBe(replies * REPLY_TOKENS);
     expect(await spend(SHOP, 0)).toBeCloseTo(usage.costUsd, 10);
     const runs = await stateStore.listRunsForTask(task.id);
@@ -191,7 +191,7 @@ describe("a task of a repo's factory", () => {
     for (const maxTaskTokens of [undefined, 0, 9_000, 3_000]) {
       const id = `task-${maxTaskTokens}`;
       await createTask(id, SHOP, { maxTaskTokens });
-      limits.push((await engine.getTaskUsage((await stateStore.getTask(id))!)).limit);
+      limits.push((await engine.usageLimits.getTaskUsage((await stateStore.getTask(id))!)).limit);
     }
     expect(limits).toEqual([5_000, 5_000, 5_000, 3_000].map((maxTaskTokens) => ({ maxTaskTokens, maxTaskCostUsd: 20 })));
   });

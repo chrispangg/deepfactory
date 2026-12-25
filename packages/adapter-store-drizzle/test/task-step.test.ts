@@ -263,6 +263,15 @@ describe.each(DATABASES)("state store (%s)", (database) => {
     expect(await store.addRepoSpending("github/acme/new", "2026-12-31", 0)).toBe(0);
   });
 
+  test("the server's own requests for each task add up, also when they come at once", async () => {
+    const store = await openStore(database);
+    const use = { tokens: 1_000, costUsd: 0.25 };
+    await Promise.all(Array.from({ length: 20 }, () => store.addServerModelUsage("task", use)));
+    await store.addServerModelUsage("other", use);
+    expect(await store.addServerModelUsage("task", { tokens: -500, costUsd: -1 })).toEqual({ tokens: 19_500, costUsd: 4 });
+    expect(await store.addServerModelUsage("new", { tokens: 0, costUsd: 0 })).toEqual({ tokens: 0, costUsd: 0 });
+  });
+
   test("a stopped run can be queued again", async () => {
     const store = await openStore(database);
     await store.createRun(createRun("run"));

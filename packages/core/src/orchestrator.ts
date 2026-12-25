@@ -374,6 +374,7 @@ export class BlueprintOrchestrator {
     const now = new Date().toISOString();
     const snapshotId = await saveFactoryVersion(this.stateStore, factory, req.gitSha);
 
+    const taskId = `task-${randomUUID().slice(0, 8)}`;
     const scopeStack: ScopeFrame[] = [];
     if (factory.blueprint) {
       const { blueprint } = factory;
@@ -385,7 +386,7 @@ export class BlueprintOrchestrator {
         }
         path = [...entry.scopePath, req.startStage];
       } else {
-        const entryStage = await this.chooseStart("start", blueprint.start, req.prompt, "");
+        const entryStage = await this.chooseStart({ ...req, id: taskId }, "start", blueprint.start, "");
         if (!entryStage) {
           throw new Error(`Blueprint in factory '${factory.name}' has no start.to edge.`);
         }
@@ -406,7 +407,6 @@ export class BlueprintOrchestrator {
       scopeStack.push(createForemanFrame(factory));
     }
 
-    const taskId = `task-${randomUUID().slice(0, 8)}`;
     const triggerPayload =
       req.repo || req.triggerPayload
         ? {
@@ -559,9 +559,9 @@ export class BlueprintOrchestrator {
   async getTaskUsage(
     task: TaskRecord,
   ): Promise<{ usage: TaskUsage; limit: TaskBudget; reachedLimit?: string }> {
-    const { usage, limit } = await this.runEngine.getTaskUsage(task);
+    const { usage, limit } = await this.runEngine.usageLimits.getTaskUsage(task);
     const reachedLimit =
-      describeReachedLimit(usage, limit) ?? (await this.runEngine.findReachedDayLimit(task.factorySource));
+      describeReachedLimit(usage, limit) ?? (await this.runEngine.usageLimits.findReachedDayLimit(task.factorySource));
     return { usage, limit, ...(reachedLimit ? { reachedLimit } : {}) };
   }
 
@@ -984,9 +984,9 @@ export class BlueprintOrchestrator {
       } else if (stage.kind === "scope") {
         // Nested scope: push child frame and continue
         const entry = await this.chooseStart(
+          task,
           `${stage.name}/start`,
           stage.start,
-          task.prompt,
           [lastStageOutputs, pendingGateFeedback].filter(Boolean).join("\n\n"),
         );
         if (!entry) {
@@ -1330,14 +1330,15 @@ export class BlueprintOrchestrator {
   }
 
   private async chooseStart(
+    task: Pick<TaskRecord, "id" | "prompt" | "factorySource" | "budget">,
     name: string,
     edges: BlueprintEdge[],
-    taskPrompt: string,
     stageOutputsSummary: string,
   ): Promise<string | undefined> {
     if (edges.length < 2) return edges[0]?.stage;
     const { nextStage } = await this.evaluator.evaluateTransition({
-      taskPrompt,
+      task,
+      taskPrompt: task.prompt,
       stage: { name },
       edges,
       stageOutputsSummary,
@@ -1464,6 +1465,7 @@ export class BlueprintOrchestrator {
     const gates = stage.gates.slice(stage.gates.findIndex((g) => g.name === last?.gateName) + 1);
     if (gates.length === 0) return null;
     return this.evaluator.evaluateGates({
+      task,
       taskPrompt: task.prompt,
       stage: { ...stage, gates },
       stageOutputsSummary,
@@ -1483,6 +1485,7 @@ export class BlueprintOrchestrator {
       if (edges.length === 1) return describeSendBack(answered.at(-1)!, edges[0]!.stage);
     }
     return this.evaluator.evaluateTransition({
+      task,
       taskPrompt: task.prompt,
       stage,
       edges,

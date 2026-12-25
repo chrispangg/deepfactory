@@ -85,7 +85,7 @@ When auth is on, `answeredBy` and `author` are always the user that the key or c
 
 `budget` is `{ maxTaskTokens?, maxTaskCostUsd? }`, the most the whole task may use in total. It goes before the limit in `runtime.yaml`, and `0` means no limit. It can't raise [the limits for repos](/docs/self-hosting/runtime-yaml#limits-for-repos).
 
-In `GET /api/tasks/:id`, `usage` is `{ tokens, costUsd }` for all the task's runs and their child runs. `limit` is the limit that applies, and `reachedLimit` is a sentence that is only there once the task has reached it.
+In `GET /api/tasks/:id`, `usage` is `{ tokens, costUsd }` for all the task's runs and their child runs. For a repo's own factory, it includes [the server's own requests](/docs/self-hosting/security-and-networking#what-its-runs-may-use). `limit` is the limit that applies, and `reachedLimit` is a sentence that is only there once the task has reached it.
 
 ### Task Stages
 

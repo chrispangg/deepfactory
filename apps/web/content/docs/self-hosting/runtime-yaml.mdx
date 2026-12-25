@@ -253,7 +253,7 @@ budgets:
 
 | Key | What it limits |
 | --- | --- |
-| `maxTaskTokens`, `maxTaskCostUsd` | Each task with its child runs. A lower limit above or in the request goes first, a higher one doesn't |
+| `maxTaskTokens`, `maxTaskCostUsd` | Each task with its child runs, scores and choices between stages. A lower limit above or in the request goes first, a higher one doesn't |
 | `maxDayCostUsd` | All tasks of one repo together, from midnight to midnight UTC |
 
 [Running agents are stopped](/docs/self-hosting/security-and-networking#what-its-runs-may-use) at these limits, with their work saved. `MAX_REPO_TASK_TOKENS`, `MAX_REPO_TASK_COST_USD` and `MAX_REPO_DAY_COST_USD` win over this file. The server doesn't start if one isn't a number above 0, or if a key is misspelt.

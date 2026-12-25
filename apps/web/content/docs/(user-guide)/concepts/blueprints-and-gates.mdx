@@ -172,7 +172,7 @@ The same conditions work in a `start` with several choices, for the Blueprint an
 
 SpecFoundry evaluates conditional edges using:
 
-- **`LlmBlueprintEvaluator`** — Automatically active when `llm.provider` is `anthropic` or `openai` (or when `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` is set and harness is not `mock`), with automatic fallback to deterministic matching if the model fails or takes longer than a minute.
+- **`LlmBlueprintEvaluator`** — Automatically active when `llm.provider` is `anthropic` or `openai` (or when `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` is set and harness is not `mock`), with automatic fallback to deterministic matching if the model fails or takes longer than a minute, or if a repo's own factory is at [its limits](/docs/self-hosting/security-and-networking#what-its-runs-may-use).
 - **`DeterministicBlueprintEvaluator`** — Active in `mock` mode or when `llm.provider: heuristic` is configured; matches explicit keywords and structured outputs without external LLM calls. The condition with the largest share of its words in the text wins, and the first one on a tie.
 
 If no condition fits, the task takes the edge without a `when`, or else the first edge.

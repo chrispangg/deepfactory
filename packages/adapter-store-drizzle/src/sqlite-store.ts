@@ -247,6 +247,12 @@ CREATE TABLE IF NOT EXISTS repo_spending (
   cost_usd REAL NOT NULL,
   PRIMARY KEY (repo, day)
 );
+
+CREATE TABLE IF NOT EXISTS server_model_usage (
+  work_id TEXT PRIMARY KEY,
+  tokens INTEGER NOT NULL,
+  cost_usd REAL NOT NULL
+);
 `;
 
 const EXTRA_TASK_COLUMNS: Array<[string, string]> = [
@@ -1526,6 +1532,20 @@ export class SqliteStateStore implements StateStore {
       )
       .get(repo, day, costUsd);
     return row!.cost_usd;
+  }
+
+  async addServerModelUsage(
+    workId: string,
+    { tokens, costUsd }: { tokens: number; costUsd: number },
+  ): Promise<{ tokens: number; costUsd: number }> {
+    const row = this.sqlite
+      .query<{ tokens: number; cost_usd: number }, [string, number, number]>(
+        `INSERT INTO server_model_usage (work_id, tokens, cost_usd) VALUES (?, ?, ?)
+         ON CONFLICT (work_id) DO UPDATE SET tokens = tokens + excluded.tokens, cost_usd = cost_usd + excluded.cost_usd
+         RETURNING tokens, cost_usd`,
+      )
+      .get(workId, tokens, costUsd);
+    return { tokens: row!.tokens, costUsd: row!.cost_usd };
   }
 
   async listWebhookDeliveries(limit = 50): Promise<WebhookDeliveryRecord[]> {

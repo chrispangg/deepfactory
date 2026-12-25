@@ -14,11 +14,14 @@ import {
   type ScorerJudge,
   type ScorerVerdict,
 } from "./scorer-engine.ts";
+import type { CountReply, RequestedFor, UsageLimits } from "./usage-limits.ts";
 
 /** Other stages can be waiting to hear where a group begins. */
 const CHOICE_TIMEOUT_MS = 60_000;
 /** A reasoning model can take minutes over a long transcript, and nothing should wait forever. */
 const DEFAULT_TIMEOUT_MS = 5 * 60_000;
+/** The model may have worked on the answer all the same, which costs money. */
+const TIMEOUT_STATUSES = new Set([408, 504, 524]);
 /** With what the model thinks first, which can be many times as long as the answer. Some models allow no more. */
 export const MAX_ANSWER_TOKENS = 16_000;
 const UNREADABLE_ANSWER = "The model's answer can't be read.";
@@ -32,6 +35,8 @@ export interface LlmCompletionRequest {
   model?: string;
   /** The request fails after this long. Five minutes if it's left out. */
   timeoutMs?: number;
+  /** Whose limits the request counts against. */
+  requestedFor?: RequestedFor;
 }
 
 export interface LlmCompletionResponse {
@@ -68,30 +73,64 @@ function describeRefusal(status: number, model: string): string {
   return `the provider reported error ${status}`;
 }
 
+interface ProviderRequest {
+  api: "anthropic" | "openai";
+  send: LlmFetchLike;
+  url: string;
+  headers: Record<string, string>;
+  payload: { model: string } & Record<string, unknown>;
+  usageLimits?: UsageLimits;
+}
+
+/** Counts a request against the limits of a repo's own factory. Throws if they don't allow it. */
+async function openRequest(
+  { api, payload, usageLimits }: ProviderRequest,
+  body: string,
+  requestedFor: RequestedFor | undefined,
+): Promise<CountReply | undefined> {
+  if (!requestedFor) return undefined;
+  if (!usageLimits) {
+    const { factorySource } = "task" in requestedFor ? requestedFor.task : requestedFor.run;
+    if (!factorySource) return undefined;
+    throw new ModelAnswerError("The model wasn't asked: the server can't count what a repo's own factory uses.");
+  }
+  const opened = await usageLimits.openRequest(requestedFor, {
+    api,
+    model: payload.model,
+    body,
+    maxTokens: MAX_ANSWER_TOKENS,
+  });
+  if (opened && "refusal" in opened) throw new ModelAnswerError(`The model wasn't asked. ${opened.refusal}`);
+  // The answer is still good if this fails, and the highest estimate stays counted.
+  return opened && ((reply) => opened.count(reply).catch(() => {}));
+}
+
 /**
  * Sends a request to a model provider, and returns the JSON it answers with. Newer models refuse a
  * `temperature`, so requests have none.
  */
 async function requestAnswer(
-  send: LlmFetchLike,
-  url: string,
-  headers: Record<string, string>,
-  body: { model: string } & Record<string, unknown>,
-  timeoutMs = DEFAULT_TIMEOUT_MS,
+  request: ProviderRequest,
+  { timeoutMs = DEFAULT_TIMEOUT_MS, requestedFor }: LlmCompletionRequest,
 ): Promise<unknown> {
+  const { send, url, headers, payload } = request;
+  const body = JSON.stringify(payload);
+  const count = await openRequest(request, body, requestedFor);
   let text: string;
   try {
     const res = await send(url, {
       method: "POST",
       signal: AbortSignal.timeout(timeoutMs),
       headers: { ...headers, "content-type": "application/json" },
-      body: JSON.stringify(body),
+      body,
     });
     if (!res.ok) {
       await res.body?.cancel();
-      throw new ModelAnswerError(`The model didn't answer: ${describeRefusal(res.status, body.model)}.`);
+      if (!TIMEOUT_STATUSES.has(res.status)) await count?.("not charged");
+      throw new ModelAnswerError(`The model didn't answer: ${describeRefusal(res.status, payload.model)}.`);
     }
     text = await res.text();
+    await count?.({ body: text });
   } catch (err) {
     if (err instanceof ModelAnswerError) throw err;
     if (err instanceof Error && err.name === "TimeoutError") {
@@ -129,6 +168,8 @@ export interface AnthropicClientOptions {
   defaultModel?: string;
   baseUrl?: string;
   fetchImpl?: LlmFetchLike;
+  /** Without it, nothing is asked for a repo's own factory. */
+  usageLimits?: UsageLimits;
 }
 
 export class AnthropicMessagesClient implements LlmCompletionClient {
@@ -137,28 +178,34 @@ export class AnthropicMessagesClient implements LlmCompletionClient {
   private readonly defaultModel: string;
   private readonly baseUrl: string;
   private readonly fetchImpl: LlmFetchLike;
+  private readonly usageLimits?: UsageLimits;
 
   constructor(options: AnthropicClientOptions = {}) {
     this.keySource = { ...options, apiKeySecret: options.apiKeySecret ?? "ANTHROPIC_API_KEY" };
     this.defaultModel = options.defaultModel ?? "claude-haiku-4-5";
     this.baseUrl = (options.baseUrl ?? "https://api.anthropic.com").replace(/\/+$/, "");
     this.fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init));
+    this.usageLimits = options.usageLimits;
   }
 
   async complete(req: LlmCompletionRequest): Promise<LlmCompletionResponse> {
     const apiKey = await resolveApiKey(this.keySource);
     const model = req.model ?? this.defaultModel;
     const data = (await requestAnswer(
-      this.fetchImpl,
-      `${this.baseUrl}/v1/messages`,
-      { "x-api-key": apiKey, "anthropic-version": "2023-06-01" },
       {
-        model,
-        max_tokens: MAX_ANSWER_TOKENS,
-        system: req.system,
-        messages: [{ role: "user", content: req.user }],
+        api: this.provider,
+        send: this.fetchImpl,
+        url: `${this.baseUrl}/v1/messages`,
+        headers: { "x-api-key": apiKey, "anthropic-version": "2023-06-01" },
+        payload: {
+          model,
+          max_tokens: MAX_ANSWER_TOKENS,
+          system: req.system,
+          messages: [{ role: "user", content: req.user }],
+        },
+        usageLimits: this.usageLimits,
       },
-      req.timeoutMs,
+      req,
     )) as {
       model?: string;
       content?: Array<{ type: string; text?: string }>;
@@ -180,6 +227,8 @@ export interface OpenAIClientOptions {
   defaultModel?: string;
   baseUrl?: string;
   fetchImpl?: LlmFetchLike;
+  /** Without it, nothing is asked for a repo's own factory. */
+  usageLimits?: UsageLimits;
 }
 
 function isDeepSeek(baseUrl: string): boolean {
@@ -192,32 +241,38 @@ export class OpenAIChatClient implements LlmCompletionClient {
   private readonly defaultModel: string;
   private readonly baseUrl: string;
   private readonly fetchImpl: LlmFetchLike;
+  private readonly usageLimits?: UsageLimits;
 
   constructor(options: OpenAIClientOptions = {}) {
     this.keySource = { ...options, apiKeySecret: options.apiKeySecret ?? "OPENAI_API_KEY" };
     this.defaultModel = options.defaultModel ?? "gpt-6-luna";
     this.baseUrl = (options.baseUrl ?? "https://api.openai.com").replace(/\/+$/, "");
     this.fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init));
+    this.usageLimits = options.usageLimits;
   }
 
   async complete(req: LlmCompletionRequest): Promise<LlmCompletionResponse> {
     const apiKey = await resolveApiKey(this.keySource);
     const model = req.model ?? this.defaultModel;
     const data = (await requestAnswer(
-      this.fetchImpl,
-      `${this.baseUrl}/v1/chat/completions`,
-      { Authorization: `Bearer ${apiKey}` },
       {
-        model,
-        // OpenAI's reasoning models refuse the old name, and DeepSeek knows only that one.
-        [isDeepSeek(this.baseUrl) ? "max_tokens" : "max_completion_tokens"]: MAX_ANSWER_TOKENS,
-        response_format: { type: "json_object" },
-        messages: [
-          { role: "system", content: req.system },
-          { role: "user", content: req.user },
-        ],
+        api: this.provider,
+        send: this.fetchImpl,
+        url: `${this.baseUrl}/v1/chat/completions`,
+        headers: { Authorization: `Bearer ${apiKey}` },
+        payload: {
+          model,
+          // OpenAI's reasoning models refuse the old name, and DeepSeek knows only that one.
+          [isDeepSeek(this.baseUrl) ? "max_tokens" : "max_completion_tokens"]: MAX_ANSWER_TOKENS,
+          response_format: { type: "json_object" },
+          messages: [
+            { role: "system", content: req.system },
+            { role: "user", content: req.user },
+          ],
+        },
+        usageLimits: this.usageLimits,
       },
-      req.timeoutMs,
+      req,
     )) as {
       model?: string;
       choices?: Array<{ message?: { content?: string }; finish_reason?: string }>;
@@ -265,6 +320,7 @@ export class LlmBlueprintEvaluator implements BlueprintEvaluator {
         const res = await this.client.complete({
           model: this.model,
           timeoutMs: this.timeoutMs,
+          ...(ctx.task ? { requestedFor: { task: ctx.task } } : {}),
           system:
             'You are a strict Blueprint gate evaluator. Decide whether a human approval gate should open. Respond ONLY with JSON: {"open": boolean, "reason": string}.',
           user: [
@@ -299,6 +355,7 @@ export class LlmBlueprintEvaluator implements BlueprintEvaluator {
       const res = await this.client.complete({
         model: this.model,
         timeoutMs: this.timeoutMs,
+        ...(ctx.task ? { requestedFor: { task: ctx.task } } : {}),
         system:
           'You are a strict Blueprint transition evaluator. Choose the single best next stage from the declared outgoing edges based on the conditions, stage output, and human gate answers. Respond ONLY with JSON: {"nextStage": string, "reason": string}.',
         user: [
@@ -357,7 +414,7 @@ export class LlmScorerJudge implements ScorerJudge {
     }
   }
 
-  private async askModel({ scorer, scopeLabel, taskPrompt, transcript }: ScorerGradeContext): Promise<ScorerVerdict> {
+  private async askModel({ requestedFor, scorer, scopeLabel, taskPrompt, transcript }: ScorerGradeContext): Promise<ScorerVerdict> {
     if (!this.client) {
       throw new ModelAnswerError("The model didn't answer: the server has no API key for a model provider.");
     }
@@ -366,6 +423,7 @@ export class LlmScorerJudge implements ScorerJudge {
       .join("\n");
     const res = await this.client.complete({
       model: scorer.model ?? this.defaultModel,
+      ...(requestedFor ? { requestedFor } : {}),
       system:
         'You are an objective software engineering evaluator. Grade the agent transcript strictly according to the rubric and return ONLY JSON: {"label": string, "rationale": string}. The label MUST exactly match one of the allowed label values.',
       user: [

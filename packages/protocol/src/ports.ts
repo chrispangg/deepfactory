@@ -741,6 +741,14 @@ export interface StateStore {
    * total. `repo` is named by `getRepoKey`. Add 0 to only read it.
    */
   addRepoSpending(repo: string, day: string, costUsd: number): Promise<number>;
+  /**
+   * Adds to what the server's own model requests used for a task, or for a run without one, and
+   * returns the total. Add nothing to only read it, and less than nothing to correct it.
+   */
+  addServerModelUsage(
+    workId: string,
+    usage: { tokens: number; costUsd: number },
+  ): Promise<{ tokens: number; costUsd: number }>;
 
   appendEvent(event: Omit<EventRecord, "id" | "seq">): Promise<EventRecord>;
   listEvents(filter: { taskId?: string; runId?: string; stageName?: string; afterSeq?: number }): Promise<EventRecord[]>;

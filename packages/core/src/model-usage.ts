@@ -127,6 +127,23 @@ export function estimateTokens(body: string): number {
   return Math.ceil(body.replace(/data:image\/[^"]*/g, "").length / 4);
 }
 
+/**
+ * The most a request can use, or undefined if nobody knows the price. A token holds at least about
+ * three bytes, in any language.
+ */
+export function estimateHighestUse(
+  model: string,
+  body: string,
+  maxOutputTokens: number,
+  prices: ModelPrices = {},
+): { inputTokens: number; tokens: number; costUsd: number } | undefined {
+  const price = findPrice(model, prices);
+  if (!price) return undefined;
+  const inputTokens = Math.ceil(Buffer.byteLength(body) / 3);
+  const counts = { input: inputTokens, output: maxOutputTokens, cacheRead: 0, cacheWrite: 0, longCacheWrite: 0 };
+  return { inputTokens, tokens: inputTokens + maxOutputTokens, costUsd: priceTokens(counts, price) };
+}
+
 /** Reads what a provider says about one reply's usage, as the reply passes by. */
 export class ModelReplyReader {
   /** Whether the provider has said all there is to count. */

@@ -50,6 +50,7 @@ export {
   extractJsonObject,
   LlmBlueprintEvaluator,
   LlmScorerJudge,
+  MAX_ANSWER_TOKENS,
   ModelAnswerError,
   OpenAIChatClient,
   type AnthropicClientOptions,
@@ -166,6 +167,7 @@ export {
   TASK_LIMIT_REACHED,
   type TaskUsage,
 } from "./task-limit.ts";
+export { UsageLimits, type RequestedFor, type UsageLimitsOptions } from "./usage-limits.ts";
 export { DEFAULT_REPO_BUDGET, getSpendingDay, parseRepoBudget, type RepoBudget } from "./repo-budget.ts";
 export { DEFAULT_RUN_LIMITS, MAX_CHILD_RUNS, parseRunLimits } from "./run-limits.ts";
 export { TaskRecoveryLoop, type TaskRecoveryLoopOptions } from "./task-recovery.ts";

@@ -52,6 +52,7 @@ A scorer with a `model`, its own or from `scorerDefaults`, never gets a made-up 
 - the provider reports an error, can't be reached, or doesn't have the model
 - the model takes longer than five minutes, or uses 16,000 tokens, with what it thinks first, before it finishes
 - the answer can't be read, or has none of the scorer's `labels`
+- a repo's own factory is at [its limits](/docs/self-hosting/security-and-networking#what-its-runs-may-use) or the request could go over them, or the model's price isn't known
 
 The reason is on the **Scores** page, under **Details** in the [chat](/docs/cloud-runs/live-streaming-and-diffs#the-chat-page), in [`missingScores`](/docs/reference/rest-api#missing-scores) of the REST API, and in the CLI. It never includes a key or the provider's own reply.
 

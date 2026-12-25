@@ -35,6 +35,7 @@ import {
   OpenAIChatClient,
   OpenCodeHarnessAdapter,
   ScorerEngine,
+  UsageLimits,
   type BlueprintEvaluator,
   type ControlPlaneRuntimeInfo,
   type LlmCompletionClient,
@@ -506,10 +507,12 @@ export async function bootstrapRuntime(
 
   // Wire LLM-backed BlueprintEvaluator & ScorerJudge when configured (or auto-detected outside mock mode)
   let llmClient: LlmCompletionClient | undefined;
+  const usageLimits = new UsageLimits({ stateStore, budgets: profile.budgets, modelPrices: profile.modelPrices });
   const llmCfg = profile.llm;
   const explicitProvider = llmCfg?.provider ?? env.SPECFOUNDRY_LLM_PROVIDER;
   if (explicitProvider === "anthropic") {
     llmClient = new AnthropicMessagesClient({
+      usageLimits,
       secretProvider,
       apiKeySecret: llmCfg?.apiKeySecret,
       defaultModel: llmCfg?.model,
@@ -517,6 +520,7 @@ export async function bootstrapRuntime(
     });
   } else if (explicitProvider === "openai") {
     llmClient = new OpenAIChatClient({
+      usageLimits,
       secretProvider,
       apiKeySecret: llmCfg?.apiKeySecret,
       defaultModel: llmCfg?.model,
@@ -525,11 +529,13 @@ export async function bootstrapRuntime(
   } else if (!explicitProvider && forceHarnessType !== "mock") {
     if (env.ANTHROPIC_API_KEY?.trim()) {
       llmClient = new AnthropicMessagesClient({
+        usageLimits,
         secretProvider,
         defaultModel: llmCfg?.model,
       });
     } else if (env.OPENAI_API_KEY?.trim()) {
       llmClient = new OpenAIChatClient({
+        usageLimits,
         secretProvider,
         defaultModel: llmCfg?.model,
       });
