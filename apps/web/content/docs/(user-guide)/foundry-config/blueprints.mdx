@@ -95,7 +95,7 @@ blueprint:
     test: { worker: task-worker, prompt: Run all the tests and fix what fails., to: end }
 ```
 
-Each works on its own copy of the files. SpecFoundry merges their work before the next stage starts, as [Blueprints & Human Gates](/docs/concepts/blueprints-and-gates#stages-that-run-at-the-same-time) describes.
+If the server has too few [free places](/docs/concepts/cloud-agent-runs#one-limit-per-server) for all of them, they start in the order of the list. Each works on its own copy of the files. SpecFoundry merges their work before the next stage starts, as [Blueprints & Human Gates](/docs/concepts/blueprints-and-gates#stages-that-run-at-the-same-time) describes.
 
 Put a stage that runs the tests after them, as above. Work can merge without a conflict and still not work together.
 
@@ -116,7 +116,7 @@ If you start a task with `--start-stage` at a stage in the middle of a list, tha
 
 When a `to:` or `start:` has several choices, or a gate has a `when:`:
 
-- **LLM Evaluator (`LlmBlueprintEvaluator`)** — Used automatically when `llm.provider` is `anthropic` or `openai` (or when `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` is present and harness is not `mock`). Falls back to deterministic routing on API errors.
+- **LLM Evaluator (`LlmBlueprintEvaluator`)** — Used automatically when `llm.provider` is `anthropic` or `openai` (or when `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` is present and harness is not `mock`). Falls back to deterministic routing on API errors, or after a minute without an answer.
 - **Deterministic Evaluator (`DeterministicBlueprintEvaluator`)** — Used when `llm.provider: heuristic` or `SPECFOUNDRY_HARNESS=mock`.
 
 For what happens after each answer to a gate, see [Where an Answer Leads](/docs/concepts/blueprints-and-gates#where-an-answer-leads).

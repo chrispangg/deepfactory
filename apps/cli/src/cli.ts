@@ -238,6 +238,7 @@ function createOrchestrator(rt: Runtime, onEvent: (event: NormalizedEvent) => vo
   return new BlueprintOrchestrator({
     ...adapters,
     runEngine: new CloudAgentRunEngine({
+      limits: rt.profile.limits,
       ...adapters,
       budgets: rt.profile.budgets,
       modelPrices: rt.profile.modelPrices,
@@ -658,6 +659,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
 
       try {
         const engine = new CloudAgentRunEngine({
+          limits: rt.profile.limits,
           factory,
           stateStore: rt.stateStore,
           artifactStore: rt.artifactStore,
@@ -868,6 +870,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
       }
       try {
         const engine = new CloudAgentRunEngine({
+          limits: rt.profile.limits,
           stateStore: rt.stateStore,
           artifactStore: rt.artifactStore,
           sandboxProvider: rt.sandboxProvider,
@@ -938,6 +941,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
       }
       try {
         const engine = new CloudAgentRunEngine({
+          limits: rt.profile.limits,
           factory,
           stateStore: rt.stateStore,
           artifactStore: rt.artifactStore,
@@ -1012,6 +1016,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
       }
       try {
         const engine = new CloudAgentRunEngine({
+          limits: rt.profile.limits,
           stateStore: rt.stateStore,
           artifactStore: rt.artifactStore,
           sandboxProvider: rt.sandboxProvider,
@@ -1154,6 +1159,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
       }
       try {
         const engine = new CloudAgentRunEngine({
+          limits: rt.profile.limits,
           factory,
           stateStore: rt.stateStore,
           artifactStore: rt.artifactStore,
@@ -1336,6 +1342,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
       }
       try {
         const runEngine = new CloudAgentRunEngine({
+          limits: rt.profile.limits,
           factory: compiled.factory,
           stateStore: rt.stateStore,
           artifactStore: rt.artifactStore,
@@ -1483,6 +1490,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
         // The agent gets the secrets with its command. Anything in the sandbox could read them here.
         env: {},
         networkPolicy: worker.networkPolicy,
+        isServerFactory: true,
         serverUrls: models ? [models.url] : [],
       });
 
@@ -2078,6 +2086,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
 
     const eventBus = new ControlPlaneEventBus();
     const runEngine = new CloudAgentRunEngine({
+      limits: rt.profile.limits,
       factory: compiled.factory,
       stateStore: rt.stateStore,
       artifactStore: rt.artifactStore,

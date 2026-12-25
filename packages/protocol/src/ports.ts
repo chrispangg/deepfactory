@@ -70,10 +70,27 @@ export function resolveInSandbox(rootDir: string | undefined, path: string): str
   return rootDir && path.startsWith("/") ? `${rootDir}${path}` : path;
 }
 
+/** The most one run may use. */
+export interface SandboxLimits {
+  vcpus: number;
+  memoryGb: number;
+  diskGb: number;
+  hours: number;
+}
+
 export interface SandboxAllocateRequest {
   taskId?: string;
   runId: string;
   target: ResolvedRuntimeTarget;
+  /**
+   * Set for the server's own factory, whose author is trusted. Without it, the author may be hostile:
+   * the runner can't ask for more than `limits`, and `allowedHosts` doesn't open private addresses.
+   */
+  isServerFactory?: boolean;
+  /** The engine ends the run after `hours`. The rest is up to the provider, as far as it can. */
+  limits?: SandboxLimits;
+  /** Called once if the sandbox uses too much disk. It still has its files, so they can be saved. */
+  onDiskLimit?: (message: string) => void;
   env: Record<string, string>;
   networkPolicy?: NetworkPolicy | null;
   /**
@@ -107,6 +124,8 @@ export interface SandboxProvider {
    */
   getFiles(handle: SandboxHandle, paths: string[]): Promise<Record<string, Uint8Array>>;
   execStream(handle: SandboxHandle, req: SandboxExecRequest): AsyncIterable<ExecStreamChunk>;
+  /** Ends everything that runs in the sandbox, whatever started it, and keeps the files. */
+  stopProcesses?(handle: SandboxHandle): Promise<void>;
   release(handle: SandboxHandle): Promise<void>;
   /** Removes what a stopped server left of a run's sandbox, if sandboxes can outlive the server. */
   releaseLeftover?(runId: string): Promise<void>;
@@ -325,9 +344,29 @@ export interface FactorySnapshotRecord {
   createdAt: string;
 }
 
+/**
+ * The repo that brought its own factory, and where in it that was read. The author may be hostile.
+ * Limits and secrets go by this repo, because two repos with the same files share a saved version.
+ */
+export interface FactorySource {
+  codeForge: CodeForgeAdapter["forge"];
+  owner: string;
+  name: string;
+  /** The repo's default branch. The code can come from another one. */
+  branch: string;
+  commit: string;
+}
+
+/** The same for every spelling of a repo's name that leads to the same repo. */
+export function getRepoKey({ codeForge, owner, name }: FactorySource): string {
+  return `${codeForge}/${owner}/${name}`.toLowerCase();
+}
+
 export interface TaskRecord {
   id: string;
   snapshotId: string;
+  /** Missing when the task uses the server's own factory. */
+  factorySource?: FactorySource;
   triggerSource: string;
   triggerPayload?: Record<string, unknown>;
   prompt: string;
@@ -402,6 +441,8 @@ export interface RunRecord {
    * one of their task. Runs from earlier versions get it when they next start.
    */
   factorySnapshotId?: string;
+  /** Missing when the run uses the server's own factory. */
+  factorySource?: FactorySource;
   workerName: string;
   harnessType: string;
   /** The model asked for. Missing when the agent was left to use its own default. */
@@ -632,12 +673,13 @@ export interface StateStore {
    * Leases the oldest queued run that is free to start. A Blueprint task starts its own stages, so
    * a run of one is only free once the task has ended, when it holds a reply. A child run isn't
    * free while its parent may have lost its server. Pass `parentRunIds` to look only at the child
-   * runs of those runs.
+   * runs of those runs, and `exceptRepos` to pass over runs whose factory came from these repos, as
+   * named by `getRepoKey`.
    */
   claimNextRunnableRun(
     leaseOwner: string,
     leaseTtlMs: number,
-    filter?: { parentRunIds?: string[] },
+    filter?: { parentRunIds?: string[]; exceptRepos?: string[] },
   ): Promise<RunRecord | null>;
   /** Leases this run. Returns false if it isn't queued any more. */
   claimRun(id: string, leaseOwner: string, leaseTtlMs: number): Promise<boolean>;

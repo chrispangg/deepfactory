@@ -81,6 +81,32 @@ describe("a foreman and its child runs", () => {
     expect(started!.ts >= first!.run.finishedAt!).toBe(true);
   }, 60_000);
 
+  for (const concurrency of [1, 2]) {
+    test(`of a repo's factory wait for each other in its one place of ${concurrency}, and stop at one level`, async () => {
+      const factory = await setUp({ concurrency });
+      const { said } = await factory.run(
+        async () => {
+          const child = await spawn(
+            async () => {
+              fs.writeFileSync("child.ts", "done");
+              say(await spawn(() => {}));
+            },
+            { wait: true },
+          );
+          say({ id: child.id, status: child.run.status, applied: await call("apply_child_changes", { runId: child.id }) });
+        },
+        {},
+        { codeForge: "github", owner: "acme", name: "app", branch: "main", commit: "abc" },
+      );
+      expect(said[0]).toMatchObject({ status: "succeeded", applied: { applied: true } });
+      const child = await factory.settle(said[0].id);
+      expect(child.run.factorySource?.owner).toBe("acme");
+      expect(child.said).toEqual([
+        { error: "A child run can't start child runs of its own when its factory comes from a repo." },
+      ]);
+    }, 60_000);
+  }
+
   test("can hand over every kind of change", async () => {
     const { said } = await (await setUp()).run(async () => {
       fs.writeFileSync("blob.bin", Buffer.from([0, 1, 2, 255]));

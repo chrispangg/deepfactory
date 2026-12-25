@@ -12,6 +12,7 @@ export {
   isHostAllowed,
   normalizeHost,
   type EgressAuditEntry,
+  type EgressProxyOptions,
 } from "./egress-proxy.ts";
 export { LocalSandboxProvider, type LocalSandboxOptions } from "./local-provider.ts";
 export { RepoMirrorCache, type RepoMirrorKey } from "./repo-cache.ts";

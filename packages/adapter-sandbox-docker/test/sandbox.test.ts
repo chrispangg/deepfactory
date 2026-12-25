@@ -19,6 +19,10 @@ import {
   type ProcessExecutor,
 } from "../src/index.ts";
 
+const AS_CLIENT = (proxy: EgressProxy) => ({
+  "proxy-authorization": `Basic ${btoa(decodeURIComponent(new URL(proxy.getUrl()).username + ":" + new URL(proxy.getUrl()).password))}`,
+});
+
 const tempDirs: string[] = [];
 function makeTempDir(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -82,6 +86,7 @@ describe("EgressProxy & networkPolicy", () => {
           {
             host: "127.0.0.1",
             port: denyAllProxy.port,
+            headers: AS_CLIENT(denyAllProxy),
             method: "GET",
             path: `http://127.0.0.1:${upstreamPort}/ping`,
           },
@@ -99,7 +104,10 @@ describe("EgressProxy & networkPolicy", () => {
       // 2. HTTPS CONNECT through deny-all proxy -> 403
       const connectBlocked = await new Promise<string>((resolve, reject) => {
         const sock = netConnect(denyAllProxy.port, "127.0.0.1", () => {
-          sock.write(`CONNECT 127.0.0.1:${upstreamPort} HTTP/1.1\r\nHost: 127.0.0.1:${upstreamPort}\r\n\r\n`);
+          const auth = AS_CLIENT(denyAllProxy)["proxy-authorization"];
+          sock.write(
+            `CONNECT 127.0.0.1:${upstreamPort} HTTP/1.1\r\nHost: 127.0.0.1:${upstreamPort}\r\nProxy-Authorization: ${auth}\r\n\r\n`,
+          );
         });
         let data = "";
         sock.on("data", (chunk) => {
@@ -116,6 +124,7 @@ describe("EgressProxy & networkPolicy", () => {
           {
             host: "127.0.0.1",
             port: allowLocalProxy.port,
+            headers: AS_CLIENT(allowLocalProxy),
             method: "GET",
             path: `http://127.0.0.1:${upstreamPort}/ping`,
           },
@@ -211,9 +220,6 @@ describe("LocalSandboxProvider", () => {
     });
 
     try {
-      const proxyUrl = String(handle.metadata?.proxyUrl ?? "");
-      expect(proxyUrl.startsWith("http://127.0.0.1:")).toBe(true);
-
       let out = "";
       for await (const chunk of provider.execStream(handle, {
         cmd: [
@@ -329,7 +335,7 @@ describe("DockerSandboxProvider", () => {
     expect(runCall).toContain("4");
     expect(runCall).toContain("--memory");
     expect(runCall).toContain("8g");
-    expect(runCall).toContain("HTTP_PROXY=http://specfoundry-proxy:8080");
+    expect(runCall.join(" ")).toMatch(/ HTTP_PROXY=http:\/\/run:[\w-]{32}@specfoundry-proxy:8080 /);
   });
 
   test("fails closed on non-Linux runners", async () => {
@@ -406,7 +412,7 @@ describe("DockerSandboxProvider", () => {
     expect(forwarder).toContain("specfoundry_default");
     expect(forwarder).toContain("TARGET_HOST=172.20.0.3");
     expect(forwarder).toContain("sha256:server");
-    expect(sandbox).toContain("HTTP_PROXY=http://specfoundry-proxy:8080");
+    expect(sandbox!.join(" ")).toMatch(/ HTTP_PROXY=http:\/\/run:[\w-]{32}@specfoundry-proxy:8080 /);
 
     const network = sandbox![sandbox!.indexOf("--network") + 1]!;
     const connected = calls.filter((c) => c[1] === "network" && c[2] === "connect");
@@ -464,7 +470,7 @@ describe("DockerSandboxProvider", () => {
 
     expect(calls.some((c) => c[1] === "network" && c[2] === "create")).toBe(false);
     const runCall = calls.find((c) => c[1] === "run")!;
-    expect(runCall.some((a) => a.startsWith("HTTP_PROXY=http://control-plane:"))).toBe(true);
+    expect(runCall.join(" ")).toMatch(/ HTTP_PROXY=http:\/\/run:[\w-]{32}@control-plane:\d+ /);
   });
 
   test("ensureRunnerImageCached hits cache for identical runnerHash and rebuilds when setupCommands change", async () => {

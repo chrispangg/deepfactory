@@ -7,7 +7,7 @@ import { CodexHarnessAdapter } from "@specfoundry/adapter-harness-codex";
 import { DockerSandboxProvider, LocalSandboxProvider } from "@specfoundry/adapter-sandbox-docker";
 import { EnvSecretProvider } from "@specfoundry/adapter-secrets-env";
 import { LocalFsArtifactStore, SqliteStateStore } from "@specfoundry/adapter-store-drizzle";
-import type { HarnessAdapter, ModelRoute, SandboxProvider } from "@specfoundry/protocol";
+import type { HarnessAdapter, ModelRoute, SandboxHandle, SandboxProvider } from "@specfoundry/protocol";
 import type { CompiledFactory, ResolvedRunner, ResolvedWorker } from "@specfoundry/spec";
 import {
   CloudAgentRunEngine,
@@ -80,7 +80,7 @@ function createSetup(options: {
     runners: { default: runner },
     scorers: {},
   } as unknown as CompiledFactory;
-  const createEngine = () =>
+  const createEngine = (overrides: Partial<CloudAgentRunEngineOptions> = {}) =>
     new CloudAgentRunEngine({
       stateStore,
       artifactStore: new LocalFsArtifactStore(join(dir, "artifacts")),
@@ -89,6 +89,7 @@ function createSetup(options: {
       factory,
       harnesses: { [harness.type]: harness },
       ...options.engine,
+      ...overrides,
     });
   const read = async (runId: string) => {
     const events = (await stateStore.listEvents({ runId })).map(({ event }) => event);
@@ -247,6 +248,26 @@ describe("a run whose model the server calls", () => {
     expect(finished).toMatchObject({ status: "failed", errorCode: "BUDGET_EXCEEDED", usage: { inputTokens: 2000 } });
     expect(provider.requests).toHaveLength(2);
     expect((await read(run.id)).errors).toHaveLength(1);
+  });
+
+  test("can't call its model after its time limit, while its sandbox is still there", async () => {
+    const calls: number[] = [];
+    const { provider, createEngine } = createLocal({ limits: { hours: 3 / 3600 } });
+    class SlowSandbox extends LocalSandboxProvider {
+      override async release(handle: SandboxHandle): Promise<void> {
+        calls.push(provider.requests.length);
+        await Bun.sleep(500);
+        calls.push(provider.requests.length);
+        await super.release(handle);
+      }
+    }
+    const engine = createEngine({ sandboxProvider: new SlowSandbox() });
+    // It leaves something running that outlives the agent.
+    const prompt = `setsid sh -c 'for i in $(seq 100); do "$AGENT" ask again; sleep 0.05; done' > /dev/null 2>&1 & sleep 30`;
+    const { run } = await engine.enqueueRun({ prompt, worker: "coder" }, { deferWake: true });
+    expect(await engine.executeRun(run.id)).toMatchObject({ status: "failed", errorCode: "TIME_LIMIT_REACHED" });
+    expect(calls[0]).toBeGreaterThan(0);
+    expect(calls[1]).toBe(calls[0]!);
   });
 
   test("shows what the server counted, not what the agent says", async () => {

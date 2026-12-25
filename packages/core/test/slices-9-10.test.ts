@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -197,6 +197,27 @@ describe("Slice 9: Live LLM Blueprint Evaluator & Live LLM Scorer Judge", () => 
     });
     expect(verdict.label).toBe("approve");
     expect(verdict.modelUsed).toBe("gpt-4o-mini");
+  });
+
+  test("a model gets a minute to pick a stage, and five to grade a long transcript", async () => {
+    const compiled = compileFactory(SAMPLE_FACTORY);
+    if (!compiled.ok) throw new Error("The sample factory doesn't compile");
+    using timeout = spyOn(AbortSignal, "timeout");
+    const fetchImpl = async () => new Response("", { status: 500 });
+    for (const Client of [AnthropicMessagesClient, OpenAIChatClient]) {
+      timeout.mockClear();
+      const client = new Client({ apiKey: "key", fetchImpl });
+      await new LlmBlueprintEvaluator({ client }).evaluateTransition({
+        taskPrompt: "Fix it",
+        stage: { name: "start" },
+        edges: [{ stage: "plan", when: "It's big" }, { stage: "build" }],
+        stageOutputsSummary: "",
+        gateAnswers: {},
+      });
+      const scorer = Object.values(compiled.factory.scorers)[0]!;
+      await new LlmScorerJudge({ client }).grade({ scorer, taskPrompt: "Fix it", transcript: "", scopeLabel: "run-1" });
+      expect(timeout.mock.calls).toEqual([[60_000], [300_000]]);
+    }
   });
 
   test("LlmBlueprintEvaluator & LlmScorerJudge fall back cleanly when LLM provider fails", async () => {

@@ -87,7 +87,9 @@ These aren't part of the version:
 
 Work that starts again after a restart waits for a place like anything else.
 
-These start at once and don't count towards the limit:
+Runs that follow [a repo's own factory](/docs/self-hosting/security-and-networking#what-its-runs-may-use) get at most half of the places for each repository, and at least one. The others wait, while other work passes them. With several servers, each counts its own places.
+
+These start at once and don't count towards the limit, unless they follow a repo's own factory:
 
 - Runs and replies that a request waits for, with `?sync=true` or the CLI without `--detach`
 - Webhook automations that start a run, and benchmarks

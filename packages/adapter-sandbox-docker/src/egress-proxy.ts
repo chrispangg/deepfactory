@@ -1,3 +1,4 @@
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { connect as netConnect, isIP, type Socket } from "node:net";
@@ -50,15 +51,25 @@ export function isHostAllowed(host: string, policy?: NetworkPolicy | null): bool
   return allowedSet.has(target);
 }
 
-/** Paths under this one lead to `serverUrls`, by position: `/server/0/...` is the first. */
+/** Paths under this one and the password lead to `serverUrls`, by position: `.../0/...` is the first. */
 const SERVER_PATH = "/server/";
+const USER = "run";
+const CHALLENGE = 'Basic realm="SpecFoundry"';
+const NEEDS_PASSWORD = "This proxy belongs to one run. Use the address in that run's HTTP_PROXY.\n";
 
 export interface EgressProxyOptions {
   listenHost?: string;
   /** What the sandbox may call on the server. See `SandboxAllocateRequest.serverUrls`. */
   serverUrls?: string[];
-  /** Hosts that may be on a private network, besides the ones in `allowedHosts`. */
+  /** Hosts that may be on a private network. The policy must allow them too. */
   privateHosts?: string[];
+  /** Whether the policy's author is trusted to open private addresses through `allowedHosts`. */
+  trustsAllowedHosts?: boolean;
+}
+
+function isSame(given: string, expected: string): boolean {
+  const [a, b] = [Buffer.from(given), Buffer.from(expected)];
+  return a.length === b.length && timingSafeEqual(a, b);
 }
 
 export class EgressProxy {
@@ -67,6 +78,9 @@ export class EgressProxy {
   private readonly host: string;
   private readonly serverUrls: URL[];
   private readonly privateHosts: Set<string>;
+  private readonly trustsAllowedHosts: boolean;
+  /** Keeps other runs out, because each proxy follows the rules of one run. */
+  private readonly password = randomBytes(24).toString("base64url");
   private readonly tunnels = new Set<Socket>();
   readonly auditLog: EgressAuditEntry[] = [];
 
@@ -76,22 +90,31 @@ export class EgressProxy {
   ) {
     this.host = options.listenHost ?? "127.0.0.1";
     this.serverUrls = (options.serverUrls ?? []).map((url) => new URL(url));
-    this.privateHosts = new Set(
-      [...(options.privateHosts ?? []), ...(policy?.allowedHosts ?? [])].map(normalizeHost),
-    );
+    this.trustsAllowedHosts = options.trustsAllowedHosts ?? false;
+    const trusted = this.trustsAllowedHosts ? (policy?.allowedHosts ?? []) : [];
+    this.privateHosts = new Set([...(options.privateHosts ?? []), ...trusted].map(normalizeHost));
   }
 
   get port(): number {
     return this.boundPort;
   }
 
-  get url(): string {
-    return `http://${this.host}:${this.boundPort}`;
+  /** The address to give to clients, with the password. `origin` is where they reach this proxy. */
+  getUrl(origin = `http://${this.host}:${this.boundPort}`): string {
+    return origin.replace("://", `://${USER}:${this.password}@`);
   }
 
-  /** The `serverUrls` as seen by a sandbox that reaches this proxy at `proxyUrl`. */
-  getServerUrls(proxyUrl: string): string[] {
-    return this.serverUrls.map((url, i) => `${proxyUrl}${SERVER_PATH}${i}${url.pathname}`);
+  /** The `serverUrls` as seen by a sandbox that reaches this proxy at `origin`. */
+  getServerUrls(origin: string): string[] {
+    // In the path, because these requests go around the proxy settings that hold the password.
+    const base = `${origin}${SERVER_PATH}${this.password}/`;
+    return this.serverUrls.map((url, i) => `${base}${i}${url.pathname}`);
+  }
+
+  private hasPassword(req: IncomingMessage): boolean {
+    const [scheme = "", value = ""] = (req.headers["proxy-authorization"] ?? "").split(" ");
+    const given = scheme.toLowerCase() === "basic" ? Buffer.from(value, "base64").toString() : "";
+    return isSame(given, `${USER}:${this.password}`);
   }
 
   async start(): Promise<void> {
@@ -137,16 +160,20 @@ export class EgressProxy {
   }
 
   /** The part of the server a request is for, if the sandbox may call it. */
-  private findServerUrl(requested: URL): URL | undefined {
+  private findServerUrl(requested: URL, isDirect: boolean): URL | undefined {
     const matches = (url: URL, path: string) =>
       path === url.pathname || (url.pathname.endsWith("/") && path.startsWith(url.pathname));
 
-    const direct = this.serverUrls.find(
-      (url) => url.origin === requested.origin && matches(url, requested.pathname),
-    );
-    if (direct) return requested;
+    if (!isDirect) {
+      const isOpen = this.serverUrls.some(
+        (url) => url.origin === requested.origin && matches(url, requested.pathname),
+      );
+      return isOpen ? requested : undefined;
+    }
 
-    const [, index = "", path = ""] = /^\/server\/(\d+)(\/.*)$/.exec(requested.pathname) ?? [];
+    const [, password = "", index = "", path = ""] =
+      /^\/server\/([^/]+)\/(\d+)(\/.*)$/.exec(requested.pathname) ?? [];
+    if (!isSame(password, this.password)) return undefined;
     const url = this.serverUrls[Number(index || -1)];
     return url && matches(url, path) ? new URL(url.origin + path + requested.search) : undefined;
   }
@@ -160,8 +187,11 @@ export class EgressProxy {
       allowPrivate: this.privateHosts.has(host),
     });
     if (addresses.length > 0) return { addresses };
+    const fix = this.trustsAllowedHosts
+      ? "add it to allowedHosts or SPECFOUNDRY_SANDBOX_PRIVATE_HOSTS"
+      : "the server's owner has to add it to SPECFOUNDRY_SANDBOX_PRIVATE_HOSTS";
     return {
-      refusal: `Egress blocked: ${host} is on a private network, or is the SpecFoundry server itself. If agents need it, add it to allowedHosts or SPECFOUNDRY_SANDBOX_PRIVATE_HOSTS.\n`,
+      refusal: `Egress blocked: ${host} is on a private network, or is the SpecFoundry server itself. If agents need it, ${fix}.\n`,
     };
   }
 
@@ -177,10 +207,15 @@ export class EgressProxy {
       reply(400, "Invalid proxy URL");
       return;
     }
+    if (!isDirect && !this.hasPassword(req)) {
+      res.setHeader("proxy-authenticate", CHALLENGE);
+      reply(407, NEEDS_PASSWORD);
+      return;
+    }
     const parsed = new URL(req.url, isDirect ? "http://proxy" : undefined);
     const method = req.method ?? "GET";
 
-    const serverUrl = this.findServerUrl(parsed);
+    const serverUrl = this.findServerUrl(parsed, isDirect);
     if (serverUrl) {
       this.record(serverUrl.hostname, getPort(serverUrl), method, true);
       this.forward(req, res, serverUrl, serverUrl.hostname);
@@ -205,13 +240,14 @@ export class EgressProxy {
 
   private forward(req: IncomingMessage, res: ServerResponse, url: URL, address: string): void {
     const send = url.protocol === "https:" ? httpsRequest : httpRequest;
+    const { "proxy-authorization": _password, ...headers } = req.headers;
     const upstream = send(
       {
         hostname: address,
         port: getPort(url),
         path: `${url.pathname}${url.search}`,
         method: req.method,
-        headers: { ...req.headers, host: url.host },
+        headers: { ...headers, host: url.host },
         ...(url.protocol === "https:" ? { servername: url.hostname } : {}),
       },
       (upstreamRes) => {
@@ -242,9 +278,17 @@ export class EgressProxy {
     clientSocket.on("close", () => this.tunnels.delete(clientSocket));
     clientSocket.on("error", () => clientSocket.destroy());
 
-    const refuse = (status: string, text: string) => {
-      clientSocket.end(`HTTP/1.1 ${status}\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n${text}`);
+    const refuse = (status: string, text: string, header = "") => {
+      const length = Buffer.byteLength(text);
+      clientSocket.end(
+        `HTTP/1.1 ${status}\r\nContent-Type: text/plain\r\nContent-Length: ${length}\r\n${header}Connection: close\r\n\r\n${text}`,
+      );
     };
+    if (!this.hasPassword(req)) {
+      // Git only sends its password once it has been asked for one.
+      refuse("407 Proxy Authentication Required", NEEDS_PASSWORD, `Proxy-Authenticate: ${CHALLENGE}\r\n`);
+      return;
+    }
     let upstreamSocket: Socket | undefined;
     try {
       const target = await this.authorize(host);

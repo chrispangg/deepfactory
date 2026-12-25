@@ -41,7 +41,7 @@ Evaluate the completed `implement` stage run as a strict maintainer:
 
 - Target a scorer at `stages: [...]`, `workers: [...]`, or omit both to score the entire Blueprint `task`.
 - `model` and `runner` inherit from `scorerDefaults` in `factory.yaml`.
-- When `llm.provider` is `anthropic` or `openai` (or API keys are configured outside `mock` mode), `ScorerEngine` uses **`LlmScorerJudge`** with automatic fallback to **`HeuristicScorerJudge`**.
+- When `llm.provider` is `anthropic` or `openai` (or API keys are configured outside `mock` mode), `ScorerEngine` uses **`LlmScorerJudge`** with automatic fallback to **`HeuristicScorerJudge`** if the model fails or takes longer than five minutes.
 
 ### Scoring On Demand
 

@@ -52,6 +52,8 @@ The `specfoundry` command [doesn't read a `.env` file by itself](/docs/reference
 | `SPECFOUNDRY_WORKER_CONCURRENCY` | `4` | How many agents one server runs at once. Queued runs, child runs and Blueprint stages [share it](/docs/concepts/cloud-agent-runs#one-limit-per-server) |
 | `SPECFOUNDRY_WORKER_LEASE_TTL_SEC` | `60` | Run and Blueprint task lease duration in seconds. After a crash, a server waits this long before it continues a run or Blueprint task |
 | `SPECFOUNDRY_WORKER_POLL_MS` | `500` | Worker pool polling interval in milliseconds |
+| `SPECFOUNDRY_MAX_RUN_HOURS` | `2` | How many hours one run may work before it's [stopped with its work saved](/docs/foundry-config/runners-and-sandboxes#time-and-disk) |
+| `SPECFOUNDRY_MAX_RUN_DISK_GB` | `10` | How many GB one run may write in a Docker sandbox before it's stopped the same way |
 | `SPECFOUNDRY_BLUEPRINT_MAX_STEPS` | `100` | Stages a Blueprint task can run without an approval before it [stops](/docs/foundry-config/blueprints#stage-limit) |
 | `ANTHROPIC_API_KEY` | — | Anthropic API key for `claude-code` and Anthropic LLM evaluator/judge |
 | `OPENAI_API_KEY` | — | OpenAI API key for `codex` and OpenAI LLM evaluator/judge |
@@ -69,7 +71,7 @@ The three provider keys stay on the server, which calls the models for the agent
 | `SPECFOUNDRY_CONTROL_PLANE_CONTAINER` | `auto` | Control Plane container ID or name, or `auto` to detect it. Sandboxes reach their proxy through its networks |
 | `SPECFOUNDRY_DOCKER_PROXY_HOST` | `host.docker.internal` | Address of the Control Plane for containers, when it runs outside Docker or uses another Docker daemon |
 | `SPECFOUNDRY_DOCKER_INTERNAL_NETWORK` | `true` | Give each sandbox a network that leads only to its own proxy. With `false`, sandboxes can reach the Docker host |
-| `SPECFOUNDRY_SANDBOX_PRIVATE_HOSTS` | — | Hosts on your private network that Docker sandboxes may reach, separated by commas |
+| `SPECFOUNDRY_SANDBOX_PRIVATE_HOSTS` | — | Hosts on your private network that Docker sandboxes may reach, separated by commas. The only way to open one to [a repo's own factory](/docs/self-hosting/security-and-networking#what-its-runs-may-use) |
 | `DOCKER_SOCKET_PATH` | `/var/run/docker.sock` | Host Docker socket path mounted in `docker-compose.yml` |
 | `DOCKER_HOST` | — | Another Docker daemon to run sandboxes on. A network address without TLS lets anyone who can reach it take over that machine |
 

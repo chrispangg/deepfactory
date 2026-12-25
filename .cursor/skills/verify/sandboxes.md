@@ -28,7 +28,19 @@ If the network checks fail with "can't reach this server" or time out, container
 ## Size
 
 - A runner that asks for more CPUs or memory than the Docker host has gets what the host can give, and the run shows a warning: `packages/adapter-sandbox-docker/test/host-limits.test.ts`, which also checks a real daemon when `SPECFOUNDRY_TEST_DOCKER_IMAGE` is set.
+- A factory from a repo never gets more than the server's `limits`, also in a real container: the same file.
 - A sandbox's warnings show once per run and don't lower its score: `packages/core/test/run-recovery.test.ts`.
+
+## Time and disk
+
+- A run that reaches a limit is stopped, saved and marked as failed, and its sandbox goes away even if saving hangs: `packages/core/test/run-limits.test.ts`.
+- Measuring, a nearly full disk, volumes, and removing a sandbox that goes on writing: `packages/adapter-sandbox-docker/test/disk-limit.test.ts`. With `SPECFOUNDRY_TEST_DOCKER_IMAGE` it also fills a real container.
+- Docker holds a container to a size only with `overlay2` on XFS with `pquota`. Elsewhere only the measuring counts, so test that first.
+
+## Proxy password and private hosts
+
+- Each run's proxy password, and which private hosts a factory from a repo reaches: `packages/adapter-sandbox-docker/test/egress-access.test.ts`.
+- `curl` and `git` with the password in a real container: `packages/adapter-sandbox-docker/test/disk-limit.test.ts`. After changing it, also try `npm` and send a request with each agent CLI.
 
 ## Privileges
 

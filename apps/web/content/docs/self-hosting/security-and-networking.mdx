@@ -107,6 +107,22 @@ Names that could act as a path, a command option or a built-in JavaScript name a
 
 The server reads the folder with git, without running anything in it. It sends the git token only to the address of the git host, and doesn't follow redirects. If a repo was renamed, use its new name.
 
+### What Its Runs May Use
+
+Runs that follow a repo's own factory have these limits, which the factory can't change:
+
+| Limit | A repo's own factory | The server's factory |
+| --- | --- | --- |
+| CPU and memory | Never more than [`limits`](/docs/self-hosting/runtime-yaml#limits) | Its runners can ask for more |
+| Disk and time | `limits` | `limits` |
+| Places on each server | Half of [`worker.concurrency`](/docs/concepts/cloud-agent-runs#one-limit-per-server) for all runs of the repo together, and at least one | All of them |
+| Child runs | 10 for each task or request. Child runs can't start their own | No limit |
+| Hosts on private networks | Only those in `SPECFOUNDRY_SANDBOX_PRIVATE_HOSTS` or `sandbox.privateHosts` | Also those in a worker's `allowedHosts` |
+
+**Is your GitLab on a private network?** Add its host to `SPECFOUNDRY_SANDBOX_PRIVATE_HOSTS` before its repos run their own factory. Otherwise their sandboxes can't reach it. The same goes for private package registries. Every repo's factory can then reach these hosts, so list only what all of them may use.
+
+These limits need Docker sandboxes with `useInternalNetwork: true`. With `false`, nothing keeps a sandbox from private networks. The `local` provider limits only time, places and child runs. So does `azure-aca-sessions`, where the session pool sets the size and the network.
+
 ## What Child Runs Can Reach
 
 A run's token only opens `/api/v1/mcp/multi-agent`, and only for that run and its direct children and parent. With auth enabled, it can't read other runs, start unrelated ones, or sign in.
@@ -190,6 +206,7 @@ A Docker sandbox also has:
 - **Few privileges** — Even root in it keeps only what installing packages, owning files and switching users need. Programs can't gain more, so `sudo` doesn't work.
 - **A process limit** — At most 4096 processes and threads, so that a runaway command can't use up the server's.
 - **CPU and memory limits** — From [the runner's size](/docs/foundry-config/runners-and-sandboxes#sandbox-size).
+- **Time and disk limits** — [2 hours and 10 GB](/docs/foundry-config/runners-and-sandboxes#time-and-disk), unless you change them. The disk limit isn't exact.
 
 Two agents behave differently in a Docker sandbox:
 

@@ -83,7 +83,7 @@ SpecFoundry evaluates `networkPolicy` per Open Factory Spec `v0.2.0` §5.1:
 
 - **Omitted or `null`** — Permits all outbound traffic.
 - **`{}` (empty object)** — Denies all non-platform egress.
-- **`allowedHosts`** — Denies every host not listed (case-insensitive hostname matching).
+- **`allowedHosts`** — Denies every host not listed (case-insensitive hostname matching). A host on a private network also opens this way, except for [a repo's own factory](/docs/self-hosting/security-and-networking#what-its-runs-may-use).
 - **`deniedHosts`** — Always overrides `allowedHosts`. If only `deniedHosts` is set, all non-denied hosts are allowed.
 
 <Callout type="info" title="Extension keys">

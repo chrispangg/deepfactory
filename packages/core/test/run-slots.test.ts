@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import type { RunRecord } from "@specfoundry/protocol";
 import { RunSlots, type RunSlot } from "../src/run-slots.ts";
 
 /** Asks for a place and notes it in `order` when it comes. */
@@ -56,6 +57,74 @@ describe("RunSlots", () => {
     expect(order).toEqual(["parent"]);
     child.release();
     await other;
+  });
+
+  test("one repo gets half of the places, and others go past it in the line", async () => {
+    const slots = new RunSlots(5);
+    const order: string[] = [];
+    const askFor = (name: string, repo?: string) =>
+      slots.take(undefined, repo).then((slot) => {
+        order.push(name);
+        slot!.runId = name;
+        return slot!;
+      });
+    const first = askFor("a1", "a");
+    for (const name of ["a2", "a3", "a4"]) void askFor(name, "a");
+    void askFor("b1", "b");
+    void askFor("server");
+    await Bun.sleep(1);
+    expect(order).toEqual(["a1", "a2", "b1", "server"]);
+    (await first).release();
+    await Bun.sleep(1);
+    expect(order).toEqual(["a1", "a2", "b1", "server", "a3"]);
+  });
+
+  test("a repo always gets one place, and its waiting parent lends that to a child", async () => {
+    const slots = new RunSlots(1);
+    const parent = (await slots.take(undefined, "a"))!;
+    parent.runId = "parent";
+    await slots.whileWaiting("parent", async () => {
+      const child = slots.takeLent()!;
+      const fullRepos: string[][] = [];
+      await slots.fill(child, async (full) => {
+        fullRepos.push(full);
+        return { id: "child", factorySource: { codeForge: "github", owner: "A", name: "a" } } as unknown as RunRecord;
+      });
+      expect(fullRepos).toEqual([[]]);
+      expect(child.repo).toBe("github/a/a");
+    });
+  });
+
+  test("tells whoever looks for a run which repos have their share", async () => {
+    const slots = new RunSlots(4);
+    const take = async (repo: string) => ((await slots.take(undefined, repo))!.runId = crypto.randomUUID());
+    await take("a");
+    await take("b");
+    const look = async () => {
+      const slot = (await slots.take())!;
+      let full: string[] = [];
+      await slots.fill(slot, async (repos) => {
+        full = repos;
+        return null;
+      });
+      slot.release();
+      return full;
+    };
+    expect(await look()).toEqual([]);
+    await take("a");
+    expect(await look()).toEqual(["a"]);
+  });
+
+  test("a repo whose parents carry on beside their children takes no places from others", async () => {
+    const slots = new RunSlots(2);
+    const parent = (await slots.take(undefined, "a"))!;
+    parent.runId = "parent";
+    await slots.whileWaiting("parent", async () => {
+      const child = slots.takeLent()!;
+      child.runId = "child";
+      child.repo = "a";
+    });
+    expect(await Promise.race([slots.take(undefined, "b"), Bun.sleep(20)])).toBeTruthy();
   });
 
   test("someone who leaves the line is skipped", async () => {

@@ -6,4 +6,5 @@
 - How changes are merged is shared with child runs: see [child-runs.md](child-runs.md).
 - In those tests, stages share `work.txt` unless `host.writeTo` gives them a file of their own. Sharing it makes them conflict.
 - One merge without conflicts in real containers: `apps/cli/test/docker.test.ts`.
+- The limits of the sandbox that merges, and no half-finished merge when it reaches one: `packages/core/test/run-limits.test.ts`.
 - Not checked: how well a real model resolves a conflict, and how the app shows several stages at once.

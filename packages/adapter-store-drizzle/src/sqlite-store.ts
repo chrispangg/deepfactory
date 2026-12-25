@@ -10,6 +10,7 @@ import type {
   BenchmarkTrialRecord,
   EventRecord,
   FactorySnapshotRecord,
+  FactorySource,
   GateRecord,
   NormalizedEvent,
   RunGitOutcome,
@@ -31,6 +32,7 @@ import type {
   UsageMetrics,
   WebhookDeliveryRecord,
 } from "@specfoundry/protocol";
+import { getRepoKey } from "@specfoundry/protocol";
 import type { CompiledFactory } from "@specfoundry/spec";
 import * as schema from "./schema-sqlite.ts";
 
@@ -58,6 +60,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   error_message TEXT,
   version INTEGER NOT NULL DEFAULT 0,
   budget_json TEXT,
+  factory_source_json TEXT,
   retried_at TEXT,
   lease_owner TEXT,
   lease_expires_at TEXT,
@@ -77,6 +80,7 @@ CREATE TABLE IF NOT EXISTS runs (
   external_ref TEXT,
   factory_name TEXT,
   factory_snapshot_id TEXT,
+  factory_source_json TEXT,
   worker_name TEXT NOT NULL,
   harness_type TEXT NOT NULL,
   model TEXT,
@@ -227,6 +231,7 @@ const EXTRA_TASK_COLUMNS: Array<[string, string]> = [
   ["error_message", "TEXT"],
   ["version", "INTEGER NOT NULL DEFAULT 0"],
   ["budget_json", "TEXT"],
+  ["factory_source_json", "TEXT"],
   ["retried_at", "TEXT"],
 ];
 
@@ -236,6 +241,7 @@ const EXTRA_RUN_COLUMNS: Array<[string, string]> = [
   ["external_ref", "TEXT"],
   ["factory_name", "TEXT"],
   ["factory_snapshot_id", "TEXT"],
+  ["factory_source_json", "TEXT"],
   ["model", "TEXT"],
   ["reported_model", "TEXT"],
   ["reasoning_level", "TEXT"],
@@ -305,6 +311,9 @@ function mapTaskRow(row: typeof schema.tasks.$inferSelect): TaskRecord {
     scopeStack: JSON.parse(row.scopeStackJson) as ScopeFrame[],
     ...(row.errorMessage ? { errorMessage: row.errorMessage } : {}),
     ...(row.budgetJson ? { budget: JSON.parse(row.budgetJson) as TaskBudget } : {}),
+    ...(row.factorySourceJson
+      ? { factorySource: JSON.parse(row.factorySourceJson) as FactorySource }
+      : {}),
     ...(row.retriedAt ? { retriedAt: row.retriedAt } : {}),
     version: row.version,
     createdAt: row.createdAt,
@@ -324,6 +333,9 @@ function mapRunRow(row: typeof schema.runs.$inferSelect): RunRecord {
     ...(row.externalRef ? { externalRef: row.externalRef } : {}),
     ...(row.factoryName ? { factoryName: row.factoryName } : {}),
     ...(row.factorySnapshotId ? { factorySnapshotId: row.factorySnapshotId } : {}),
+    ...(row.factorySourceJson
+      ? { factorySource: JSON.parse(row.factorySourceJson) as FactorySource }
+      : {}),
     workerName: row.workerName,
     harnessType: row.harnessType,
     ...(row.model ? { model: row.model } : {}),
@@ -469,6 +481,7 @@ export class SqliteStateStore implements StateStore {
         scopeStackJson: JSON.stringify(task.scopeStack),
         errorMessage: task.errorMessage ?? null,
         budgetJson: task.budget ? JSON.stringify(task.budget) : null,
+        factorySourceJson: task.factorySource ? JSON.stringify(task.factorySource) : null,
         createdAt: task.createdAt,
         updatedAt: task.updatedAt,
       })
@@ -711,6 +724,7 @@ export class SqliteStateStore implements StateStore {
         externalRef: run.externalRef ?? null,
         factoryName: run.factoryName ?? null,
         factorySnapshotId: run.factorySnapshotId ?? null,
+        factorySourceJson: run.factorySource ? JSON.stringify(run.factorySource) : null,
         workerName: run.workerName,
         harnessType: run.harnessType,
         model: run.model ?? null,
@@ -831,16 +845,16 @@ export class SqliteStateStore implements StateStore {
   async claimNextRunnableRun(
     leaseOwner: string,
     leaseTtlMs: number,
-    { parentRunIds }: { parentRunIds?: string[] } = {},
+    { parentRunIds, exceptRepos = [] }: { parentRunIds?: string[]; exceptRepos?: string[] } = {},
   ): Promise<RunRecord | null> {
     const nowIso = new Date().toISOString();
     const expiresIso = new Date(Date.now() + leaseTtlMs).toISOString();
     const halfLeaseIso = new Date(Date.now() + leaseTtlMs / 2).toISOString();
 
     const claimTx = this.sqlite.transaction((): RunRecord | null => {
-      const candidate = this.sqlite
-        .query<{ id: string }, string[]>(
-          `SELECT id FROM runs
+      const queued = this.sqlite
+        .query<{ id: string; source: string | null }, string[]>(
+          `SELECT id, factory_source_json AS source FROM runs
            WHERE ${RUN_IS_FREE}
              AND status = 'queued'
              AND cancel_requested_at IS NULL
@@ -848,10 +862,13 @@ export class SqliteStateStore implements StateStore {
              AND NOT ${PARENT_MAY_BE_CUT_OFF}
              ${parentRunIds ? `AND parent_run_id IN (${parentRunIds.map(() => "?").join(", ")})` : ""}
            ORDER BY updated_at ASC
-           LIMIT 1`,
+           ${exceptRepos.length > 0 ? "" : "LIMIT 1"}`,
         )
-        .get(nowIso, halfLeaseIso, ...(parentRunIds ?? []));
-
+        .all(nowIso, halfLeaseIso, ...(parentRunIds ?? []));
+      // Not in the query, because SQLite only lowers the case of plain letters.
+      const candidate = queued.find(
+        ({ source }) => !source || !exceptRepos.includes(getRepoKey(JSON.parse(source))),
+      );
       if (!candidate) return null;
 
       this.sqlite

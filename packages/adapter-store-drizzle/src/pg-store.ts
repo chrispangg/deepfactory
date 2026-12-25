@@ -5,6 +5,7 @@ import type {
   BenchmarkTrialRecord,
   EventRecord,
   FactorySnapshotRecord,
+  FactorySource,
   GateRecord,
   NormalizedEvent,
   RunGitOutcome,
@@ -26,6 +27,7 @@ import type {
   UsageMetrics,
   WebhookDeliveryRecord,
 } from "@specfoundry/protocol";
+import { getRepoKey } from "@specfoundry/protocol";
 import type { CompiledFactory } from "@specfoundry/spec";
 
 export interface PgQueryResult<T = Record<string, unknown>> {
@@ -72,6 +74,9 @@ function mapTaskRow(row: Record<string, unknown>): TaskRecord {
     scopeStack: parseJson<ScopeFrame[]>(row.scope_stack),
     ...(row.error_message ? { errorMessage: String(row.error_message) } : {}),
     ...(row.budget != null ? { budget: parseJson<TaskBudget>(row.budget) } : {}),
+    ...(row.factory_source != null
+      ? { factorySource: parseJson<FactorySource>(row.factory_source) }
+      : {}),
     ...(row.retried_at != null ? { retriedAt: asIso(row.retried_at) } : {}),
     version: Number(row.version ?? 0),
     createdAt: asIso(row.created_at),
@@ -91,6 +96,9 @@ function mapRunRow(row: Record<string, unknown>): RunRecord {
     ...(row.external_ref ? { externalRef: String(row.external_ref) } : {}),
     ...(row.factory_name ? { factoryName: String(row.factory_name) } : {}),
     ...(row.factory_snapshot_id ? { factorySnapshotId: String(row.factory_snapshot_id) } : {}),
+    ...(row.factory_source != null
+      ? { factorySource: parseJson<FactorySource>(row.factory_source) }
+      : {}),
     workerName: String(row.worker_name),
     harnessType: String(row.harness_type),
     ...(row.model ? { model: String(row.model) } : {}),
@@ -227,8 +235,8 @@ export class PgStateStore implements StateStore {
   async createTask(task: Omit<TaskRecord, "version">): Promise<void> {
     await this.pg.query(
       `INSERT INTO tasks
-       (id, snapshot_id, trigger_source, trigger_payload, prompt, status, scope_stack, error_message, budget, created_at, updated_at)
-       VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7::jsonb, $8, $9::jsonb, $10::timestamptz, $11::timestamptz)`,
+       (id, snapshot_id, trigger_source, trigger_payload, prompt, status, scope_stack, error_message, budget, created_at, updated_at, factory_source)
+       VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7::jsonb, $8, $9::jsonb, $10::timestamptz, $11::timestamptz, $12::jsonb)`,
       [
         task.id,
         task.snapshotId,
@@ -241,6 +249,7 @@ export class PgStateStore implements StateStore {
         task.budget ? JSON.stringify(task.budget) : null,
         task.createdAt,
         task.updatedAt,
+        task.factorySource ? JSON.stringify(task.factorySource) : null,
       ],
     );
   }
@@ -461,8 +470,8 @@ export class PgStateStore implements StateStore {
     const now = new Date().toISOString();
     await this.pg.query(
       `INSERT INTO runs
-       (id, task_id, parent_run_id, scope_path, stage_name, title, trigger_source, external_ref, factory_name, worker_name, harness_type, model, reasoning_level, runner_name, harness_session_id, sandbox_target, repo_spec, workspace_snapshot_key, git_outcome, status, inputs, outputs, usage, lease_owner, lease_expires_at, cancel_requested_at, error_code, error_message, created_at, started_at, finished_at, updated_at, factory_snapshot_id, reported_model)
-       VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17::jsonb, $18, $19::jsonb, $20, $21::jsonb, $22::jsonb, $23::jsonb, $24, $25::timestamptz, $26::timestamptz, $27, $28, $29::timestamptz, $30::timestamptz, $31::timestamptz, $32::timestamptz, $33, $34)`,
+       (id, task_id, parent_run_id, scope_path, stage_name, title, trigger_source, external_ref, factory_name, worker_name, harness_type, model, reasoning_level, runner_name, harness_session_id, sandbox_target, repo_spec, workspace_snapshot_key, git_outcome, status, inputs, outputs, usage, lease_owner, lease_expires_at, cancel_requested_at, error_code, error_message, created_at, started_at, finished_at, updated_at, factory_snapshot_id, reported_model, factory_source)
+       VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17::jsonb, $18, $19::jsonb, $20, $21::jsonb, $22::jsonb, $23::jsonb, $24, $25::timestamptz, $26::timestamptz, $27, $28, $29::timestamptz, $30::timestamptz, $31::timestamptz, $32::timestamptz, $33, $34, $35::jsonb)`,
       [
         run.id,
         run.taskId ?? null,
@@ -498,6 +507,7 @@ export class PgStateStore implements StateStore {
         run.updatedAt ?? run.startedAt ?? now,
         run.factorySnapshotId ?? null,
         run.reportedModel ?? null,
+        run.factorySource ? JSON.stringify(run.factorySource) : null,
       ],
     );
   }
@@ -663,11 +673,26 @@ export class PgStateStore implements StateStore {
   async claimNextRunnableRun(
     leaseOwner: string,
     leaseTtlMs: number,
-    { parentRunIds }: { parentRunIds?: string[] } = {},
+    { parentRunIds, exceptRepos = [] }: { parentRunIds?: string[]; exceptRepos?: string[] } = {},
   ): Promise<RunRecord | null> {
     const now = new Date();
     const nowIso = now.toISOString();
     const expiresIso = new Date(now.getTime() + leaseTtlMs).toISOString();
+
+    // Compared here, because how Postgres lowers the case of a name depends on the database's locale.
+    const queued =
+      exceptRepos.length > 0
+        ? await this.pg.query<{ source: string }>(
+            "SELECT DISTINCT factory_source::text AS source FROM runs WHERE status = 'queued' AND factory_source IS NOT NULL",
+          )
+        : { rows: [] };
+    const except = queued.rows
+      .map(({ source }) => source)
+      .filter((source) => {
+        // Some clients save the object as text, so it may have to be read twice.
+        const saved: unknown = JSON.parse(source);
+        return exceptRepos.includes(getRepoKey(parseJson<FactorySource>(saved)));
+      });
 
     const res = await this.pg.query(
       `UPDATE runs
@@ -679,7 +704,8 @@ export class PgStateStore implements StateStore {
            AND cancel_requested_at IS NULL
            AND (lease_expires_at IS NULL OR lease_expires_at <= $3::timestamptz)
            AND NOT ${parentMayBeCutOff("$4")}
-           ${parentRunIds ? `AND parent_run_id IN (${parentRunIds.map((_, i) => `$${i + 5}`).join(", ")})` : ""}
+           AND (factory_source IS NULL OR factory_source::text <> ALL($5::text[]))
+           ${parentRunIds ? `AND parent_run_id IN (${parentRunIds.map((_, i) => `$${i + 6}`).join(", ")})` : ""}
          ORDER BY updated_at ASC
          LIMIT 1
          FOR UPDATE SKIP LOCKED
@@ -690,6 +716,7 @@ export class PgStateStore implements StateStore {
         expiresIso,
         nowIso,
         new Date(now.getTime() + leaseTtlMs / 2).toISOString(),
+        except,
         ...(parentRunIds ?? []),
       ],
     );

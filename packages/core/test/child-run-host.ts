@@ -7,6 +7,7 @@ import { EnvSecretProvider } from "@specfoundry/adapter-secrets-env";
 import { connectPgStateStore, LocalFsArtifactStore, SqliteStateStore } from "@specfoundry/adapter-store-drizzle";
 import type {
   CodeForgeAdapter,
+  FactorySource,
   HarnessAdapter,
   HarnessCommandRequest,
   HarnessCommandSpec,
@@ -224,8 +225,13 @@ export async function setUp(
     branches: () => runGit(remote, "branch", "--format=%(refname:short)").split("\n").sort(),
     fileOn: (branch: string, path: string) => runGit(remote, "show", `${branch}:${path}`),
     /** The parent's prompt, as a function or as its source. */
-    async start(work: Work | string, repo: { autoCreatePr?: boolean } = {}) {
+    async start(
+      work: Work | string,
+      repo: { autoCreatePr?: boolean } = {},
+      factorySource?: FactorySource,
+    ) {
       const { run } = await engine.enqueueRun({
+        factorySource,
         prompt: typeof work === "string" ? work : asPrompt(work),
         worker: "foreman",
         repo: {
@@ -239,8 +245,12 @@ export async function setUp(
       });
       return run.id;
     },
-    async run(work: Work | string, repo?: { autoCreatePr?: boolean }) {
-      return settle(await this.start(work, repo));
+    async run(
+      work: Work | string,
+      repo?: { autoCreatePr?: boolean },
+      factorySource?: FactorySource,
+    ) {
+      return settle(await this.start(work, repo, factorySource));
     },
   };
 }
