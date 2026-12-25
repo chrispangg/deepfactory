@@ -6,7 +6,7 @@ import { follow, toOutcome } from "./follow.ts";
 import { COMMAND } from "./names.ts";
 import type { ChosenServer } from "./remotes.ts";
 import { readRepoAddress } from "./repo.ts";
-import type { ServerApi } from "./server-api.ts";
+import { RefusedError, type ServerApi } from "./server-api.ts";
 import { cleanText } from "./servers.ts";
 
 /** What every command that works on a server gets. */
@@ -70,25 +70,47 @@ export async function list({ io, api, flags }: Context): Promise<number> {
   return 0;
 }
 
-/** The work someone named, or the only one going on for this repo. Never guesses between several. */
-export async function findWork({ api }: Context, command: string, id: string | undefined): Promise<string> {
+export const isWorkId = (text: string) => /^(task|run)-[\w-]+$/.test(text);
+
+/**
+ * The work someone named, or the only one going on for this repo. Never guesses between several.
+ * With `isAnswer`, only work that waits for an approval counts.
+ */
+export async function findWork(
+  { api, server }: Context,
+  command: string,
+  id: string | undefined,
+  { isAnswer = false } = {},
+): Promise<string> {
   if (id) {
-    if (!/^(task|run)-[\w-]+$/.test(id)) throw new CliError(`'${cleanText(id)}' isn't an id. '${COMMAND} list' shows them.`);
+    if (!isWorkId(id)) throw new CliError(`'${cleanText(id)}' isn't an id. '${COMMAND} list' shows them.`);
     return id;
   }
   const repo = readRepoAddress();
   const { active } = await loadRequests(api, repo.address);
-  if (active.length === 1) return active[0]!.id;
+  const found = isAnswer ? active.filter(({ state }) => state === "approval") : active;
+  if (found.length === 1) return found[0]!.id;
+  const what = isAnswer ? "waiting for an approval" : "going on";
   throw new CliError(
-    active.length === 0
-      ? `Nothing is going on for ${repo.label} on ${api.name}. '${COMMAND} list' shows what's finished.`
-      : `${active.length} are going on for ${repo.label}. Say which: ${COMMAND} ${command} <id>\n${formatRequests(active).trimEnd()}`,
+    found.length === 0
+      ? `Nothing is ${what} for ${repo.label} on ${api.name}. '${COMMAND} list' shows ${isAnswer ? "everything" : "what's finished"}.`
+      : `${found.length} are ${what} for ${repo.label}. Say which: ${COMMAND} ${command} <id>${server.sameServer}\n${formatRequests(found).trimEnd()}`,
   );
+}
+
+/** Says so when what someone named isn't on the server. */
+export async function orNotFound<T>({ api }: Context, id: string, loading: Promise<T>): Promise<T> {
+  try {
+    return await loading;
+  } catch (err) {
+    if (err instanceof RefusedError && err.status === 404) throw new CliError(`There's no ${id} on ${api.name}.`);
+    throw err;
+  }
 }
 
 export function watch({ io, api, server, flags }: Context, id: string, { skipsPrompt = false } = {}): Promise<number> {
   return follow(io, api, id, {
-    again: `${COMMAND} follow ${id}${server.sameServer}`,
+    sameServer: server.sameServer,
     isJson: Boolean(flags.json),
     waits: Boolean(flags.wait),
     skipsPrompt,

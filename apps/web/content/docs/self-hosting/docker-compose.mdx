@@ -93,6 +93,13 @@ To run a command without starting the server, put it after the image's name:
 docker run --rm <image> agent list --server https://factory.example.com --token <key>
 ```
 
+[`send` and the commands that go with it](/docs/reference/cli#sending-work-specfoundry-send) need your repo too. Run them as yourself, because Git refuses a repo that another user owns:
+
+```bash
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/repo" -w /repo \
+  -e SPECFOUNDRY_SERVER_URL -e SPECFOUNDRY_API_TOKEN <image> list
+```
+
 ## Scaling API & Worker Replicas
 
 Because `PgStateStore` coordinates runs with PostgreSQL `FOR UPDATE SKIP LOCKED` and `LISTEN/NOTIFY`, you can split HTTP serving from sandbox execution by deploying two services against the same `DATABASE_URL` and shared artifact storage:
