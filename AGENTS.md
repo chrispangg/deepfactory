@@ -77,10 +77,11 @@ Paths in the right column are under `apps/web/content/docs/`:
 | `packages/core/src/scorer-engine.ts`, `packages/core/src/llm-judge.ts`, `packages/core/src/benchmark-engine.ts` | `(user-guide)/foundry-config/scorers-and-benchmarks.mdx`, `(user-guide)/reference/rest-api.mdx` |
 | `packages/core/src/custom-harnesses.ts`, `packages/core/src/hooks-staging.ts`, `packages/adapter-harness-*` | `(user-guide)/foundry-config/workers-and-harnesses.mdx`, `developers/plugins/harness-adapter.mdx` |
 | `packages/adapter-sandbox-docker/` (`EgressProxy`, `RepoMirrorCache`, Docker/local sandboxes) | `(user-guide)/foundry-config/runners-and-sandboxes.mdx`, `self-hosting/security-and-networking.mdx`, `developers/plugins/sandbox-provider.mdx` |
+| `docker-compose.dind.yml` | `self-hosting/docker-compose.mdx`, `self-hosting/security-and-networking.mdx` |
 | `packages/protocol/` (7 ports, `NormalizedEvent`, conformance suites) | `developers/protocol-ports.mdx`, `developers/plugins/overview.mdx`, `developers/plugins/conformance-testing.mdx` |
 | `packages/adapter-store-drizzle/`, `packages/adapter-secrets-env/`, `packages/adapter-azure/` | `developers/plugins/state-artifact-secrets.mdx`, `developers/plugins/code-forge-and-notifiers.mdx`, `developers/plugins/sandbox-provider.mdx`, `self-hosting/azure-aca-hybrid.mdx` |
 | `apps/web/src/` (Control Plane views, Factory Studio, Spend Analytics, Auth Gate) | `(user-guide)/foundry-config/studio-and-analytics.mdx`, `developers/extending-control-plane.mdx`, `(user-guide)/index.mdx` |
-| `Dockerfile`, `docker-compose.yml`, `docker-compose.dind.yml`, `deploy/docker/entrypoint.sh`, `deploy/dokploy/docker-compose.azure-aca.yml`, `deploy/azure-aca/main.bicep` | `self-hosting/index.mdx`, `self-hosting/docker-compose.mdx`, `self-hosting/dokploy-and-coolify.mdx`, `self-hosting/azure-aca-hybrid.mdx`, `self-hosting/security-and-networking.mdx` |
+| `Dockerfile`, `docker-compose.yml`, `deploy/docker/entrypoint.sh`, `deploy/dokploy/docker-compose.azure-aca.yml`, `deploy/azure-aca/main.bicep` | `self-hosting/index.mdx`, `self-hosting/docker-compose.mdx`, `self-hosting/dokploy-and-coolify.mdx`, `self-hosting/azure-aca-hybrid.mdx`, `self-hosting/security-and-networking.mdx` |
 | `demo/` | `developers/contributing.mdx` |
 | `package.json`, `apps/web/package.json`, `apps/web/next.config.mjs`, `apps/web/scripts/check-*.mjs`, `origin.ci.ts` | `developers/contributing.mdx`, `developers/index.mdx`, `developers/extending-control-plane.mdx` |
 
