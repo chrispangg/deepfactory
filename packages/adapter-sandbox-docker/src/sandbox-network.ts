@@ -95,7 +95,7 @@ export async function findServerRoute(
     const failure = `Couldn't look up this server's container '${options.container}'`;
     const inspected = await runDocker(cli, ["container", "inspect", options.container], failure);
     const [info] = JSON.parse(inspected) as ContainerInfo[];
-    // The server's own image is always there, and has the Bun that's running this.
+    // The server's own image is always there, and has the Bun, or the CLI built as one file, that's running this.
     if (info?.Image) runtime = { image: info.Image, runtime: process.execPath };
     const targets = Object.entries(info?.NetworkSettings?.Networks ?? {}).flatMap(([network, { IPAddress }]) =>
       IPAddress ? [{ network, host: IPAddress }] : [],
@@ -178,6 +178,9 @@ export async function createSandboxNetwork(
             `TARGET_HOST=${host}`,
             "-e",
             `TARGET_PORT=${proxyPort}`,
+            // Without it, the CLI built as one file runs as itself, not as the Bun inside it.
+            "-e",
+            "BUN_BE_BUN=1",
             "--entrypoint",
             route.runtime,
             route.image,

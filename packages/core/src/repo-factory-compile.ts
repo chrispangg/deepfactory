@@ -23,7 +23,7 @@ function hasHiddenEntries(root: unknown): boolean {
   return false;
 }
 
-const result = compileFactory(process.argv[2]!);
+const result = compileFactory(process.argv.at(-1)!);
 const problems = result.diagnostics
   .filter(({ severity }) => severity === "error")
   .slice(0, 50)

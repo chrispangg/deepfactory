@@ -56,6 +56,9 @@ interface CommandOptions {
   maxOutputBytes: number;
 }
 
+/** What the CLI is started with to run `repo-factory-compile.ts`, when it's built as one file. */
+export const COMPILE_REPO_FACTORY = "compile-repo-factory";
+
 const MB = 1024 * 1024;
 const MAX_CACHED = 20;
 const MAX_TREE_DOWNLOAD_BYTES = 256 * MB;
@@ -301,7 +304,10 @@ export class RepoFactoryReader {
   /** Runs outside the repo's folder, because Bun loads `.env` and `bunfig.toml` from where it starts. */
   private async compile(cwd: string, folder: string): Promise<Loaded> {
     const compiled = await runCommand(
-      [process.execPath, join(import.meta.dir, "repo-factory-compile.ts"), folder],
+      // Built as one file, the CLI is also the only program that can run this.
+      Bun.isStandaloneExecutable
+        ? [process.execPath, COMPILE_REPO_FACTORY, folder]
+        : [process.execPath, join(import.meta.dir, "repo-factory-compile.ts"), folder],
       { cwd, env: {}, timeoutMs: this.compileTimeoutMs, maxOutputBytes: MAX_COMPILED_BYTES },
     );
     if (compiled.stopped === "time") {

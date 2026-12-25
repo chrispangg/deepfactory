@@ -63,6 +63,8 @@ Common CLI workflows against any Open Factory Spec `v0.2.0` directory:
 ./apps/cli/src/index.ts doctor examples/sample-factory --runtime examples/runtime.local.yaml
 ```
 
+To use the command outside this repository, build it as one file that needs neither Bun nor Node.js: `bun run build:web && bun run build:cli`, then put `dist/specfoundry` on your `PATH`. See [Installing the Command](./apps/web/content/docs/(user-guide)/reference/cli.mdx#installing-the-command).
+
 ## Documentation (`/docs`)
 
 SpecFoundry ships a full Fumadocs documentation site bundled directly inside every self-hosted instance at `/docs` (with offline search at `/api/search` and AI-ready exports at `/llms.txt` and `/llms-full.txt`). Source MDX lives in [`apps/web/content/docs/`](./apps/web/content/docs/):

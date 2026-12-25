@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { assertArtifactStoreConformance, type TaskStatus } from "@specfoundry/protocol";
@@ -341,7 +341,10 @@ describe("packages/adapter-store-drizzle", () => {
     ]);
 
     const count = await migratePgStateStore(fakePg);
-    expect(count).toBeGreaterThanOrEqual(10);
+    const folder = join(import.meta.dir, "../drizzle");
+    const files = readdirSync(folder).sort();
+    expect(files.length).toBeGreaterThanOrEqual(11);
+    expect(count).toBe(files.flatMap((file) => splitSqlStatements(readFileSync(join(folder, file), "utf8"))).length);
     expect(executed.some((s) => s.includes("CREATE TABLE IF NOT EXISTS factory_snapshots"))).toBe(true);
     expect(executed.some((s) => s.includes("CREATE TABLE IF NOT EXISTS tasks"))).toBe(true);
     expect(executed.some((s) => s.includes("CREATE TABLE IF NOT EXISTS webhook_deliveries"))).toBe(true);

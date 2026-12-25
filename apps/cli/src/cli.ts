@@ -46,9 +46,11 @@ import {
   type ResolvedBlueprint,
   type ResolvedRunner,
 } from "@specfoundry/spec";
+import packageJson from "../package.json";
 import { checkRepoFactory } from "./check-repo.ts";
 import { CliError } from "./cli-error.ts";
 import { findUnusedEnvFiles, loadEnvFile } from "./env-file.ts";
+import { findWebApp, readLicenses } from "./included-files.ts";
 import { COMMAND, ENV_PREFIX } from "./names.ts";
 import { resolveServer, runRemoteCommand } from "./remotes.ts";
 import { bootstrapRuntime, createHarnessesFromConfig } from "./runtime.ts";
@@ -345,6 +347,8 @@ function printHelp(io: CliIo): void {
       `  ${COMMAND} serve    [dir] [--runtime <runtime.yaml>] [--port 4310] [--host 0.0.0.0|127.0.0.1] [--harness auto|mock|claude-code|codex|opencode|gemini-cli|pi] [--sandbox local|docker|azure-aca-sessions] [--web-dir <dir>]`,
       `  ${COMMAND} admin-key [dir] [--runtime <runtime.yaml>] [--db <path>]  Show the admin key the server made on its first start`,
       `  ${COMMAND} doctor   [dir] [--runtime <runtime.yaml>]  Check local prerequisites and runtime profile`,
+      `  ${COMMAND} --version                               Print the version`,
+      `  ${COMMAND} --licenses                              Print the licenses of this command and what's inside it`,
       "",
       "Any command takes --env-file <file> to read variables from a file. A .env file isn't read by itself.",
       "",
@@ -518,6 +522,14 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
 
 async function runCommand(argv: string[], io: CliIo): Promise<number> {
   const [command, ...rest] = argv;
+  if (command === "--version") {
+    io.stdout(`${COMMAND} ${packageJson.version}\n`);
+    return 0;
+  }
+  if (command === "--licenses") {
+    io.stdout(readLicenses());
+    return 0;
+  }
   if (!command || command === "--help" || command === "-h" || command === "help") {
     printHelp(io);
     return 0;
@@ -2048,16 +2060,8 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
       return 1;
     }
 
-    const nextExportWebDir = resolve(import.meta.dir, "../../web/out");
-    const legacyWebDir = resolve(import.meta.dir, "../../web/dist");
-    const staticDir =
-      typeof flags["web-dir"] === "string"
-        ? resolve(flags["web-dir"])
-        : existsSync(nextExportWebDir)
-          ? nextExportWebDir
-          : existsSync(legacyWebDir)
-            ? legacyWebDir
-            : undefined;
+    const isWebAppInFile = Bun.isStandaloneExecutable && typeof flags["web-dir"] !== "string";
+    const staticDir = typeof flags["web-dir"] === "string" ? resolve(flags["web-dir"]) : findWebApp();
 
     let rt: Awaited<ReturnType<typeof bootstrapRuntime>>;
     try {
@@ -2184,7 +2188,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
         `  Sandbox:   ${rt.sandboxProvider.id} | Harness: ${rt.forceHarnessType ?? "auto (per-worker spec)"}`,
         `  Worker:    mode=${rt.workerConfig.mode} concurrency=${rt.workerConfig.concurrency}`,
         `  Sign-in:   ${describeSignIn(signIn)}`,
-        ...(staticDir ? [`  Web UI:    ${staticDir}`] : ["  Web UI:    API-only (run apps/web dev or build apps/web)"]),
+        ...(staticDir ? [`  Web UI:    ${isWebAppInFile ? "included" : staticDir}`] : ["  Web UI:    API-only (run apps/web dev or build apps/web)"]),
         "",
       ].join("\n"),
     );
