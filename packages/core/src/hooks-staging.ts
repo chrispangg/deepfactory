@@ -61,6 +61,8 @@ export function resolveDefaultHarnessRuntimeDir(harnessType: string): string {
       return "/run/factory/opencode";
     case "gemini-cli":
       return "/run/factory/gemini";
+    case "pi":
+      return "/run/factory/pi";
     case "mock":
       return "/run/factory/mock";
     default:

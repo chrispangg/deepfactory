@@ -1,8 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { ClaudeCodeHarnessAdapter } from "@specfoundry/adapter-harness-claude";
-import { CodexHarnessAdapter } from "@specfoundry/adapter-harness-codex";
-import { MockHarnessAdapter } from "@specfoundry/adapter-harness-mock";
 import {
   DockerSandboxProvider,
   LocalSandboxProvider,
@@ -51,7 +48,7 @@ import {
 } from "@specfoundry/spec";
 import { checkRepoFactory } from "./check-repo.ts";
 import { findUnusedEnvFiles, loadEnvFile } from "./env-file.ts";
-import { bootstrapRuntime } from "./runtime.ts";
+import { bootstrapRuntime, createHarnessesFromConfig } from "./runtime.ts";
 import { requestServer } from "./server-request.ts";
 
 export interface CliIo {
@@ -332,7 +329,7 @@ function printHelp(io: CliIo): void {
       "  specfoundry validate [dir] [--json]                    Validate a Factory tree against v0.2.0 schemas & SPEC.md",
       "  specfoundry validate [server-dir] --repo <owner/name> [--branch <name>] [--forge github|gitlab|azure-devops] [--runtime <runtime.yaml>] [--json]  Check a repo's own factory against the limits, without running it",
       "  specfoundry inspect  [dir] [--worker <name>] [--json]  Print resolved effective Factory IR",
-      "  specfoundry run      <prompt> [dir] [--worker <name>] [--start-stage <name>] [--runtime <runtime.yaml>] [--harness auto|claude-code|codex|mock] [--sandbox docker|local|azure-aca-sessions] [--max-task-tokens <n>] [--max-task-cost-usd <n>] [--db <path>] [--artifacts <dir>] [--json]",
+      "  specfoundry run      <prompt> [dir] [--worker <name>] [--start-stage <name>] [--runtime <runtime.yaml>] [--harness auto|claude-code|codex|opencode|gemini-cli|pi|mock] [--sandbox docker|local|azure-aca-sessions] [--max-task-tokens <n>] [--max-task-cost-usd <n>] [--db <path>] [--artifacts <dir>] [--json]",
       "  specfoundry agent    <run|list|logs|diff|followup|cancel|score|spawn|mailbox> ...  Launch & manage Cloud Agent Runs",
       "  specfoundry benchmark <list|run> [suite] [dir] [--harness ...] [--sandbox ...] [--json]  Run Open Factory Benchmark Suites",
       "  specfoundry task cancel <task-id> [--server <url>] [--token <key>] [--dir <dir>] [--json]  Stop a task and all its runs",
@@ -341,9 +338,9 @@ function printHelp(io: CliIo): void {
       "  specfoundry gate respond <gate-id> --answer <val> [--note <text>] [--by <user>] [--no-resume] [--runtime <runtime.yaml>] [--harness ...] [--sandbox ...] [--dir <dir>] [--db <path>] [--artifacts <dir>] [--json]",
       "  specfoundry runs     [dir] [--task <id>] [--runtime <runtime.yaml>] [--db <path>] [--json]  Inspect persisted tasks and stage runs",
       "  specfoundry scores   [dir] [--task <id>] [--runtime <runtime.yaml>] [--db <path>] [--json]  Inspect persisted scorer evaluations",
-      "  specfoundry trigger  <automation> [dir] [--payload <json>] [--runtime <runtime.yaml>] [--harness auto|mock|claude-code|codex] [--sandbox local|docker|azure-aca-sessions] [--json]",
+      "  specfoundry trigger  <automation> [dir] [--payload <json>] [--runtime <runtime.yaml>] [--harness auto|mock|claude-code|codex|opencode|gemini-cli|pi] [--sandbox local|docker|azure-aca-sessions] [--json]",
       "  specfoundry runners  build [dir] [--registry <acr.azurecr.io>] [--push] [--dry-run] [--json]",
-      "  specfoundry serve    [dir] [--runtime <runtime.yaml>] [--port 4310] [--host 0.0.0.0|127.0.0.1] [--harness auto|mock|claude-code|codex] [--sandbox local|docker|azure-aca-sessions] [--web-dir <dir>]",
+      "  specfoundry serve    [dir] [--runtime <runtime.yaml>] [--port 4310] [--host 0.0.0.0|127.0.0.1] [--harness auto|mock|claude-code|codex|opencode|gemini-cli|pi] [--sandbox local|docker|azure-aca-sessions] [--web-dir <dir>]",
       "  specfoundry admin-key [dir] [--runtime <runtime.yaml>] [--db <path>]  Show the admin key the server made on its first start",
       "  specfoundry doctor   [dir] [--runtime <runtime.yaml>]  Check local prerequisites and runtime profile",
       "",
@@ -354,16 +351,10 @@ function printHelp(io: CliIo): void {
 }
 
 function createHarnessAdapter(type: string): HarnessAdapter {
-  switch (type) {
-    case "claude-code":
-      return new ClaudeCodeHarnessAdapter();
-    case "codex":
-      return new CodexHarnessAdapter();
-    case "mock":
-      return new MockHarnessAdapter();
-    default:
-      throw new Error(`Unsupported harness '${type}'. Supported: claude-code, codex, mock.`);
-  }
+  const harnesses = createHarnessesFromConfig();
+  const harness = harnesses[type];
+  if (!harness) throw new Error(`Unsupported harness '${type}'. Supported: ${Object.keys(harnesses).join(", ")}.`);
+  return harness;
 }
 
 function createSandboxProvider(kind: string): SandboxProvider {
@@ -584,7 +575,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
       const prompt = positional[1];
       if (!prompt) {
         io.stderr(
-          'Usage: specfoundry agent run "<prompt>" [dir] [--repo owner/name|url|path] [--branch main] [--pr] [--harness claude-code|codex|mock] [--sandbox local|docker] [--server <url>] [--detach] [--json]\n',
+          'Usage: specfoundry agent run "<prompt>" [dir] [--repo owner/name|url|path] [--branch main] [--pr] [--harness claude-code|codex|opencode|gemini-cli|pi|mock] [--sandbox local|docker] [--server <url>] [--detach] [--json]\n',
         );
         return 1;
       }
@@ -1520,11 +1511,15 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
 
         let lineBuf = "";
         let exitCode = 0;
+        let agentFailed = false;
         const printLine = (line: string) => {
           const event = harness.parseOutputLine(line);
           // An agent whose models the server calls could say anything about its usage.
           if (!event || (event.kind === "usage" && access.endpoints)) return;
-          if (event.kind === "run_completed" && access.endpoints) delete event.usage;
+          if (event.kind === "run_completed") {
+            agentFailed = event.status === "failed";
+            if (access.endpoints) delete event.usage;
+          }
           printEvent(event);
         };
 
@@ -1546,7 +1541,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
 
         if (lineBuf.trim()) printLine(lineBuf);
 
-        return exitCode;
+        return exitCode || (agentFailed ? 1 : 0);
       } finally {
         await sandbox.release(handle);
         await models?.close();

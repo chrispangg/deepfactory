@@ -16,7 +16,7 @@ platform:
   os: linux
   arch: x86_64
   linux:
-    dockerImage: specfoundry-agents:1
+    dockerImage: specfoundry-agents:2
 setupCommands:
   - export PAGER=cat
   - corepack enable
@@ -54,7 +54,7 @@ If Docker's disk has less than 2 GB left, SpecFoundry stops one run at a time: r
 
 ## Default Sandbox Image
 
-Runs use `specfoundry-agents:1` when their runner doesn't name an image. It's built on your machine from `deploy/sandbox/Dockerfile` and isn't published anywhere. It contains Node.js 22, Git, and these agent CLIs:
+Runs use `specfoundry-agents:2` when their runner doesn't name an image. It's built on your machine from `deploy/sandbox/Dockerfile` and isn't published anywhere. It contains Node.js 22, Git, and these agent CLIs:
 
 | CLI | Version |
 | --- | --- |
@@ -62,6 +62,9 @@ Runs use `specfoundry-agents:1` when their runner doesn't name an image. It's bu
 | Codex | 0.180.0 |
 | Gemini CLI | 0.74.1 |
 | OpenCode | 1.19.6 |
+| Pi | 1.11.0 |
+
+Pi needs `specfoundry-agents:2` or later. If your runners name an older tag, change it there.
 
 `docker compose up --build` builds it for you. If you run SpecFoundry without Compose, build it once from the repository root:
 
@@ -76,7 +79,7 @@ If the image is missing, the run fails with an error that says how to build it.
 Set `dockerImage` to any image that has `sh`, `git`, and the CLIs your workers use. The simplest way is to start from the default image:
 
 ```dockerfile
-FROM specfoundry-agents:1
+FROM specfoundry-agents:2
 RUN apt-get update && apt-get install -y python3
 ```
 

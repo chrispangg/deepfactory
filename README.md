@@ -2,7 +2,7 @@
 
 **The open-source, self-hosted Dokploy / Coolify of Warp.dev** — a pluggable software factory runtime and Cloud Agent Run control plane built on the [Open Factory Spec (`v0.2.0`)](https://github.com/warpdotdev/open-factory-spec).
 
-Run the exact same declarative GitOps software factory (`factory.yaml`, `workers/`, `runners/`, `stages/`, `automations/`, `webhooks/`, `scorers/`, `benchmarks/`) locally with SQLite, on a single VPS with Docker Compose, Dokploy, or Coolify, or in hybrid/full cloud on **Azure Container Apps Dynamic Sessions** — with pluggable coding harnesses (`claude-code`, `codex`, `opencode`, `gemini-cli`, `mock`, and custom CLIs).
+Run the exact same declarative GitOps software factory (`factory.yaml`, `workers/`, `runners/`, `stages/`, `automations/`, `webhooks/`, `scorers/`, `benchmarks/`) locally with SQLite, on a single VPS with Docker Compose, Dokploy, or Coolify, or in hybrid/full cloud on **Azure Container Apps Dynamic Sessions** — with pluggable coding harnesses (`claude-code`, `codex`, `opencode`, `gemini-cli`, `pi`, `mock`, and custom CLIs).
 
 ## Highlights
 
@@ -20,7 +20,7 @@ cp .env.example .env
 docker compose up --build
 ```
 
-The first start also builds the sandbox image with Claude Code, Codex, Gemini CLI, and OpenCode (about 2.5 GB). Its `sandbox-image` container exits when it's done.
+The first start also builds the sandbox image with Claude Code, Codex, Gemini CLI, OpenCode, and Pi (about 2.8 GB). Its `sandbox-image` container exits when it's done.
 
 The first start prints an admin key in the log. `docker compose exec control-plane specfoundry admin-key` shows it again.
 
@@ -76,7 +76,7 @@ Historical design RFCs remain available in [`docs/DESIGN.md`](./docs/DESIGN.md) 
 
 - `packages/spec` (`@specfoundry/spec`) — Bundled Open Factory Spec `v0.2.0` JSON Schemas, YAML/frontmatter parser, inheritance flattener, semantic validator, and `CompiledFactory` IR compiler.
 - `packages/protocol` (`@specfoundry/protocol`) — The 7 pluggable provider ports (`SandboxProvider`, `HarnessAdapter`, `ArtifactStore`, `SecretProvider`, `StateStore`, `GateNotifier` / `TriggerIngress`, `CodeForgeAdapter`), `NormalizedEvent` union, and reusable conformance test suites.
-- `packages/core` (`@specfoundry/core`) — `CloudAgentRunEngine`, `RunWorkerPool`, `BlueprintOrchestrator`, `WorkspaceSnapshotBundle` v2, `GitHub`/`GitLab`/`AzureDevOps` code forges, `OpenCode`/`GeminiCli`/`CustomCli` harnesses, `ScorerEngine`, `BenchmarkEngine`, Control Plane auth/RBAC/redaction/budget guardrails, Multi-Agent MCP server, webhook/cron/interactive triggers, Spend Analytics, Factory Studio, and HTTP/SSE server.
+- `packages/core` (`@specfoundry/core`) — `CloudAgentRunEngine`, `RunWorkerPool`, `BlueprintOrchestrator`, `WorkspaceSnapshotBundle` v2, `GitHub`/`GitLab`/`AzureDevOps` code forges, `OpenCode`/`GeminiCli`/`Pi`/`CustomCli` harnesses, `ScorerEngine`, `BenchmarkEngine`, Control Plane auth/RBAC/redaction/budget guardrails, Multi-Agent MCP server, webhook/cron/interactive triggers, Spend Analytics, Factory Studio, and HTTP/SSE server.
 - `packages/adapter-sandbox-docker` — `DockerSandboxProvider` (cached runner layers, `EgressProxy`, per-run networks, size and disk limits, `RepoMirrorCache`) and `LocalSandboxProvider`.
 - `packages/adapter-harness-{claude,codex,mock}` — Pluggable coding CLI `HarnessAdapter`s.
 - `packages/adapter-secrets-env` — Environment & `.env.secrets` `SecretProvider`.

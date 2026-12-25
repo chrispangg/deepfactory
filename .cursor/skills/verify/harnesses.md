@@ -2,6 +2,7 @@
 
 - `packages/adapter-harness-{claude,codex,mock}` conformance tests, and the `run:sample:mock` end-to-end CLI smoke check.
 - `opencode`, `gemini-cli` and custom CLI harnesses (`packages/core/src/custom-harnesses.ts`): `packages/core/test/spec-harnesses-hooks.test.ts`.
+- `pi` (`packages/core/src/pi-harness.ts`), and runs that fail although the agent exits with 0: `packages/core/test/pi-harness.test.ts`. With `SPECFOUNDRY_TEST_DOCKER_IMAGE` it also runs the real Pi with a fake provider: a tool, an MCP server, a provider error, a stop, a lost session and no key.
 - Which keys and model an agent gets: `packages/core/test/harness-launch.test.ts`.
 
 After changing an agent's flags, also start each agent in a real Docker sandbox, as [model-keys.md](model-keys.md) says: `verify` doesn't run them.

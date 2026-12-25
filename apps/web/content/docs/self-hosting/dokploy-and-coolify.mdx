@@ -68,7 +68,7 @@ Because Dokploy's Traefik proxy streams responses without buffering `text/event-
 <Step>
 ### Deploy and verify
 
-Click **Deploy**. The first deploy also builds the 2.5 GB [sandbox image](/docs/foundry-config/runners-and-sandboxes#default-sandbox-image). Its `sandbox-image` container then exits, which is expected. Once `control-plane` reports healthy, verify:
+Click **Deploy**. The first deploy also builds the 2.8 GB [sandbox image](/docs/foundry-config/runners-and-sandboxes#default-sandbox-image). Its `sandbox-image` container then exits, which is expected. Once `control-plane` reports healthy, verify:
 
 ```bash
 curl -s https://foundry.example.com/api/health

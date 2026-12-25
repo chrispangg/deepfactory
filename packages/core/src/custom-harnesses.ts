@@ -11,7 +11,7 @@ import {
   resolveInSandbox,
 } from "@specfoundry/protocol";
 
-function formatPromptWithSkills(
+export function formatPromptWithSkills(
   systemPrompt: string,
   skills: HarnessStageContext["skills"],
   runtimeDir: string,
@@ -32,7 +32,7 @@ function formatPromptWithSkills(
   };
 }
 
-function parseJsonObject(line: string): Record<string, unknown> | null {
+export function parseJsonObject(line: string): Record<string, unknown> | null {
   const trimmed = line.trim();
   if (!trimmed || !trimmed.startsWith("{")) return null;
   try {

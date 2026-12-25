@@ -1,6 +1,6 @@
 # Sandboxes
 
-To run the checks that need real Docker, set `SPECFOUNDRY_TEST_DOCKER_IMAGE` to an image with `sh`, `git` and no entrypoint, such as `specfoundry-agents:1`. Include its tag, because a name without one is read as a runner's name. The network checks also need `curl` and Node.js in it, and internet access. Every sandbox's network also needs `specfoundry-agents:1` on the machine, whichever image you test. The `services` check does this for every pull request that changes this code.
+To run the checks that need real Docker, set `SPECFOUNDRY_TEST_DOCKER_IMAGE` to an image with `sh`, `git` and no entrypoint, such as `specfoundry-agents:2`. Include its tag, because a name without one is read as a runner's name. The network checks also need `curl` and Node.js in it, and internet access. Every sandbox's network also needs `specfoundry-agents:2` on the machine, whichever image you test. The `services` check does this for every pull request that changes this code.
 
 If the network checks fail with "can't reach this server" or time out, containers can't talk to each other or to the host. A `DROP` policy in `iptables-legacy` does that on some cloud machines, because Docker's own rules are in the newer `iptables`. `sudo sysctl -w net.bridge.bridge-nf-call-iptables=0` lets containers talk to each other again.
 
@@ -12,7 +12,7 @@ If the network checks fail with "can't reach this server" or time out, container
 
   ```bash
   docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
-    -e SPECFOUNDRY_TEST_DOCKER_IMAGE=specfoundry-agents:1 --entrypoint bun \
+    -e SPECFOUNDRY_TEST_DOCKER_IMAGE=specfoundry-agents:2 --entrypoint bun \
     specfoundry-control-plane test packages/adapter-sandbox-docker/test/isolation.test.ts
   ```
 - Docker-in-Docker (`docker-compose.dind.yml`): `packages/core/test/runtime-azure.test.ts` checks that the second Docker has no network port and the server no host socket. After changing it, start the stack and run an agent that tries the second Docker, PostgreSQL and the server. All must be closed, with the internet open.
@@ -48,7 +48,7 @@ If the network checks fail with "can't reach this server" or time out, container
 
 ## Default image
 
-- `deploy/sandbox/Dockerfile` (`specfoundry-agents:1`) holds the four agent CLIs at pinned versions, and Compose builds it.
+- `deploy/sandbox/Dockerfile` (`specfoundry-agents:2`) holds the five agent CLIs at pinned versions, and Compose builds it.
 - Matching tags, the missing-image error, and running, stopping and owning files as the `specfoundry.user`: `packages/adapter-sandbox-docker/test/sandbox-image.test.ts`.
 - Which keys and model an agent gets: `packages/core/test/harness-launch.test.ts`.
 

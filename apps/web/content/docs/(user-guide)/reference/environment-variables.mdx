@@ -46,7 +46,7 @@ The `specfoundry` command [doesn't read a `.env` file by itself](/docs/reference
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `SPECFOUNDRY_HARNESS` | `auto` (`mock` in Compose) | Override harness for all workers (`auto`, `mock`, `claude-code`, `codex`, `opencode`, `gemini-cli`, or custom type) |
+| `SPECFOUNDRY_HARNESS` | `auto` (`mock` in Compose) | Override harness for all workers (`auto`, `mock`, `claude-code`, `codex`, `opencode`, `gemini-cli`, `pi`, or custom type) |
 | `SPECFOUNDRY_LLM_PROVIDER` | Auto-detected | Evaluator & scorer judge provider (`anthropic`, `openai`, `heuristic`) |
 | `SPECFOUNDRY_WORKER_MODE` | `all` | Run mode: `all` (API + worker pool), `api` (enqueue only), or `worker` (poll & execute only). Servers in `api` mode don't continue runs or Blueprint tasks after a restart |
 | `SPECFOUNDRY_WORKER_CONCURRENCY` | `4` | How many agents one server runs at once. Queued runs, child runs and Blueprint stages [share it](/docs/concepts/cloud-agent-runs#one-limit-per-server) |
@@ -60,7 +60,7 @@ The `specfoundry` command [doesn't read a `.env` file by itself](/docs/reference
 | `GEMINI_API_KEY` | — | Gemini API key for `gemini-cli` |
 | `NPM_READ_TOKEN` | `placeholder` in `.env.example` | Secret the sample factory's workers require. Their runs fail while it is empty |
 
-The three provider keys stay on the server, which calls the models for the agents. `opencode` uses whichever of them are set. See [Provider Keys](/docs/foundry-config/workers-and-harnesses#provider-keys).
+The three provider keys stay on the server, which calls the models for the agents. `opencode` and `pi` use whichever of them are set. See [Provider Keys](/docs/foundry-config/workers-and-harnesses#provider-keys).
 
 ## Sandboxes & Docker Networking
 

@@ -52,7 +52,7 @@ export interface RuntimeNotifierConfig {
 }
 
 export interface RuntimeHarnessesConfig {
-  /** Optional harness override (e.g. "mock", "claude-code", "codex", "opencode", "gemini-cli", or "auto" to use each worker's spec harness). */
+  /** Optional harness override (e.g. "mock", "claude-code", "codex", "opencode", "gemini-cli", "pi", or "auto" to use each worker's spec harness). */
   defaultOverride?: string;
   adapters?: Record<string, { binary?: string; runtimeDir?: string }>;
   /** Declarative custom CLI harnesses loaded from runtime.yaml without writing TypeScript. */
