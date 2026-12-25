@@ -47,7 +47,10 @@ import {
   type ResolvedRunner,
 } from "@specfoundry/spec";
 import { checkRepoFactory } from "./check-repo.ts";
+import { CliError } from "./cli-error.ts";
 import { findUnusedEnvFiles, loadEnvFile } from "./env-file.ts";
+import { COMMAND, ENV_PREFIX } from "./names.ts";
+import { resolveServer, runRemoteCommand } from "./remotes.ts";
 import { bootstrapRuntime, createHarnessesFromConfig } from "./runtime.ts";
 import { requestServer } from "./server-request.ts";
 
@@ -90,6 +93,7 @@ const VALUE_FLAGS = new Set([
   "title",
   "server",
   "token",
+  "remote",
   "status",
   "limit",
   "scorer",
@@ -244,20 +248,6 @@ function createOrchestrator(rt: Runtime, onEvent: (event: NormalizedEvent) => vo
   });
 }
 
-function resolveServer(flags: Record<string, string | boolean>) {
-  const serverUrl = (typeof flags.server === "string" ? flags.server : process.env.SPECFOUNDRY_SERVER_URL)
-    ?.trim()
-    .replace(/\/+$/, "");
-  const token = (typeof flags.token === "string" ? flags.token : process.env.SPECFOUNDRY_API_TOKEN)?.trim();
-  return {
-    serverUrl,
-    serverHeaders: (json = false): Record<string, string> => ({
-      ...(json ? { "content-type": "application/json" } : {}),
-      ...(token ? { authorization: `Bearer ${token}` } : {}),
-    }),
-  };
-}
-
 /** Throws if a limit isn't a number. */
 function parseBudgetFlags(flags: Record<string, string | boolean>): TaskBudget | undefined {
   const read = (flag: string) => {
@@ -277,7 +267,7 @@ function formatOutcome({ task, openGates, scores }: RunTaskOutcome): string {
     `Task ${task.id} paused on gate ${gate.id} (${gate.gateName})`,
     `  Prompt: ${gate.prompt}`,
     `  Expected: ${gate.expectedOutputs}`,
-    `  Resume: specfoundry gate respond ${gate.id} --answer <value> [--note "..."]`,
+    `  Resume: ${COMMAND} gate respond ${gate.id} --answer <value> [--note "..."]`,
   ]);
   if (task.status === "waiting_on_gate" && gates.length > 0) return ["", ...gates, ""].join("\n");
   return [
@@ -300,11 +290,11 @@ function describeSignIn({ auth, newKey, usesSavedKey, notSetUp }: SignIn): strin
       "",
       `    ${newKey}`,
       "",
-      "  Use it to sign in. `specfoundry admin-key` shows it again. To choose your own keys, set SPECFOUNDRY_API_KEYS.",
+      `  Use it to sign in. \`${COMMAND} admin-key\` shows it again. To choose your own keys, set SPECFOUNDRY_API_KEYS.`,
       "",
     ].join("\n");
   }
-  if (usesSavedKey) return "on. `specfoundry admin-key` shows the admin key";
+  if (usesSavedKey) return `on. \`${COMMAND} admin-key\` shows the admin key`;
   if (notSetUp) {
     return [
       "off",
@@ -322,26 +312,27 @@ function describeSignIn({ auth, newKey, usesSavedKey, notSetUp }: SignIn): strin
 function printHelp(io: CliIo): void {
   io.stdout(
     [
-      "specfoundry — Open Factory Spec (v0.2.0) runtime CLI",
+      `${COMMAND} — Open Factory Spec (v0.2.0) runtime CLI`,
       "",
       "Usage:",
-      "  specfoundry validate [dir] [--json]                    Validate a Factory tree against v0.2.0 schemas & SPEC.md",
-      "  specfoundry validate [server-dir] --repo <owner/name> [--branch <name>] [--forge github|gitlab|azure-devops] [--runtime <runtime.yaml>] [--json]  Check a repo's own factory against the limits, without running it",
-      "  specfoundry inspect  [dir] [--worker <name>] [--json]  Print resolved effective Factory IR",
-      "  specfoundry run      <prompt> [dir] [--worker <name>] [--start-stage <name>] [--runtime <runtime.yaml>] [--harness auto|claude-code|codex|opencode|gemini-cli|pi|mock] [--sandbox docker|local|azure-aca-sessions] [--max-task-tokens <n>] [--max-task-cost-usd <n>] [--db <path>] [--artifacts <dir>] [--json]",
-      "  specfoundry agent    <run|list|logs|diff|followup|cancel|score|spawn|mailbox> ...  Launch & manage Cloud Agent Runs",
-      "  specfoundry benchmark <list|run> [suite] [dir] [--harness ...] [--sandbox ...] [--json]  Run Open Factory Benchmark Suites",
-      "  specfoundry task cancel <task-id> [--server <url>] [--token <key>] [--dir <dir>] [--json]  Stop a task and all its runs",
-      "  specfoundry task retry  <task-id> [--max-task-tokens <n>] [--max-task-cost-usd <n>] [--no-resume] [--server <url>] [--token <key>] [--dir <dir>] [--json]  Retry a failed or stopped task from where it ended",
-      "  specfoundry gate list [dir] [--runtime <runtime.yaml>] [--db <path>] [--json]     List open human gates",
-      "  specfoundry gate respond <gate-id> --answer <val> [--note <text>] [--by <user>] [--no-resume] [--runtime <runtime.yaml>] [--harness ...] [--sandbox ...] [--dir <dir>] [--db <path>] [--artifacts <dir>] [--json]",
-      "  specfoundry runs     [dir] [--task <id>] [--runtime <runtime.yaml>] [--db <path>] [--json]  Inspect persisted tasks and stage runs",
-      "  specfoundry scores   [dir] [--task <id>] [--runtime <runtime.yaml>] [--db <path>] [--json]  Inspect persisted scorer evaluations",
-      "  specfoundry trigger  <automation> [dir] [--payload <json>] [--runtime <runtime.yaml>] [--harness auto|mock|claude-code|codex|opencode|gemini-cli|pi] [--sandbox local|docker|azure-aca-sessions] [--json]",
-      "  specfoundry runners  build [dir] [--registry <acr.azurecr.io>] [--push] [--dry-run] [--json]",
-      "  specfoundry serve    [dir] [--runtime <runtime.yaml>] [--port 4310] [--host 0.0.0.0|127.0.0.1] [--harness auto|mock|claude-code|codex|opencode|gemini-cli|pi] [--sandbox local|docker|azure-aca-sessions] [--web-dir <dir>]",
-      "  specfoundry admin-key [dir] [--runtime <runtime.yaml>] [--db <path>]  Show the admin key the server made on its first start",
-      "  specfoundry doctor   [dir] [--runtime <runtime.yaml>]  Check local prerequisites and runtime profile",
+      `  ${COMMAND} validate [dir] [--json]                    Validate a Factory tree against v0.2.0 schemas & SPEC.md`,
+      `  ${COMMAND} validate [server-dir] --repo <owner/name> [--branch <name>] [--forge github|gitlab|azure-devops] [--runtime <runtime.yaml>] [--json]  Check a repo's own factory against the limits, without running it`,
+      `  ${COMMAND} inspect  [dir] [--worker <name>] [--json]  Print resolved effective Factory IR`,
+      `  ${COMMAND} run      <prompt> [dir] [--worker <name>] [--start-stage <name>] [--runtime <runtime.yaml>] [--harness auto|claude-code|codex|opencode|gemini-cli|pi|mock] [--sandbox docker|local|azure-aca-sessions] [--max-task-tokens <n>] [--max-task-cost-usd <n>] [--db <path>] [--artifacts <dir>] [--json]`,
+      `  ${COMMAND} agent    <run|list|logs|diff|followup|cancel|score|spawn|mailbox> ...  Launch & manage Cloud Agent Runs`,
+      `  ${COMMAND} remote   [add|use|login|remove] ...      Connect to servers. 'agent' and 'task' use one with --remote <name>`,
+      `  ${COMMAND} benchmark <list|run> [suite] [dir] [--harness ...] [--sandbox ...] [--json]  Run Open Factory Benchmark Suites`,
+      `  ${COMMAND} task cancel <task-id> [--server <url>] [--token <key>] [--dir <dir>] [--json]  Stop a task and all its runs`,
+      `  ${COMMAND} task retry  <task-id> [--max-task-tokens <n>] [--max-task-cost-usd <n>] [--no-resume] [--server <url>] [--token <key>] [--dir <dir>] [--json]  Retry a failed or stopped task from where it ended`,
+      `  ${COMMAND} gate list [dir] [--runtime <runtime.yaml>] [--db <path>] [--json]     List open human gates`,
+      `  ${COMMAND} gate respond <gate-id> --answer <val> [--note <text>] [--by <user>] [--no-resume] [--runtime <runtime.yaml>] [--harness ...] [--sandbox ...] [--dir <dir>] [--db <path>] [--artifacts <dir>] [--json]`,
+      `  ${COMMAND} runs     [dir] [--task <id>] [--runtime <runtime.yaml>] [--db <path>] [--json]  Inspect persisted tasks and stage runs`,
+      `  ${COMMAND} scores   [dir] [--task <id>] [--runtime <runtime.yaml>] [--db <path>] [--json]  Inspect persisted scorer evaluations`,
+      `  ${COMMAND} trigger  <automation> [dir] [--payload <json>] [--runtime <runtime.yaml>] [--harness auto|mock|claude-code|codex|opencode|gemini-cli|pi] [--sandbox local|docker|azure-aca-sessions] [--json]`,
+      `  ${COMMAND} runners  build [dir] [--registry <acr.azurecr.io>] [--push] [--dry-run] [--json]`,
+      `  ${COMMAND} serve    [dir] [--runtime <runtime.yaml>] [--port 4310] [--host 0.0.0.0|127.0.0.1] [--harness auto|mock|claude-code|codex|opencode|gemini-cli|pi] [--sandbox local|docker|azure-aca-sessions] [--web-dir <dir>]`,
+      `  ${COMMAND} admin-key [dir] [--runtime <runtime.yaml>] [--db <path>]  Show the admin key the server made on its first start`,
+      `  ${COMMAND} doctor   [dir] [--runtime <runtime.yaml>]  Check local prerequisites and runtime profile`,
       "",
       "Any command takes --env-file <file> to read variables from a file. A .env file isn't read by itself.",
       "",
@@ -469,17 +460,21 @@ function formatFactorySummary(factory: CompiledFactory): string {
 /** The commands that can work on a server. */
 const SERVER_COMMANDS = new Set(["agent", "task"]);
 /** The ones that only show or change what's on this machine, where someone may expect a server's. */
-const LOCAL_RECORD_COMMANDS = new Set(["runs", "gate", "scores"]);
+const LOCAL_RECORD_COMMANDS = new Set(["runs", "gate", "scores", "admin-key"]);
 const LOCAL_WORK_COMMANDS = new Set([...LOCAL_RECORD_COMMANDS, "run", "trigger", "benchmark", "doctor", "serve"]);
 
 /** Reads --env-file, and refuses what the command would otherwise ignore. Returns an error to show, if any. */
 function prepareCommand(command: string, flags: Record<string, string | boolean>, io: CliIo): string | undefined {
-  for (const flag of ["server", "token", "env-file"]) {
+  for (const flag of ["server", "token", "remote", "env-file"]) {
     if (flags[flag] === true || flags[flag] === "") return `--${flag} needs a value.`;
   }
   const usesServer = SERVER_COMMANDS.has(command);
-  if (!usesServer && (flags.server || flags.token)) {
-    return `'specfoundry ${command}' only works on this machine, so it can't use --${flags.server ? "server" : "token"}.`;
+  if (command === "remote" && flags.token) {
+    return "A key on the command line stays in your shell's history. Leave it out to be asked for it, or use --key-stdin.";
+  }
+  const serverFlag = ["server", "token", "remote"].find((flag) => flags[flag]);
+  if (!usesServer && serverFlag) {
+    return `'${COMMAND} ${command}' only works on this machine, so it can't use --${serverFlag}.`;
   }
 
   if (typeof flags["env-file"] === "string") {
@@ -494,8 +489,8 @@ function prepareCommand(command: string, flags: Record<string, string | boolean>
     }
   }
 
-  if (LOCAL_RECORD_COMMANDS.has(command) && process.env.SPECFOUNDRY_SERVER_URL?.trim()) {
-    io.stderr(`Note: '${command}' uses what's on this machine, not SPECFOUNDRY_SERVER_URL.\n`);
+  if (LOCAL_RECORD_COMMANDS.has(command) && process.env[`${ENV_PREFIX}SERVER_URL`]?.trim()) {
+    io.stderr(`Note: '${command}' uses what's on this machine, not ${ENV_PREFIX}SERVER_URL.\n`);
   }
   return undefined;
 }
@@ -505,7 +500,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
     return await runCommand(argv, io);
   } catch (err) {
     io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
-    return 1;
+    return err instanceof CliError ? err.exitCode : 1;
   }
 }
 
@@ -527,6 +522,8 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
     io.stderr(`${problem}\n`);
     return 1;
   }
+
+  if (command === "remote") return runRemoteCommand(io, positional, flags);
 
   // === agent <run|list|logs|diff|followup|cancel> ===
   if (command === "agent") {
@@ -574,7 +571,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
       const prompt = positional[1];
       if (!prompt) {
         io.stderr(
-          'Usage: specfoundry agent run "<prompt>" [dir] [--repo owner/name|url|path] [--branch main] [--pr] [--harness claude-code|codex|opencode|gemini-cli|pi|mock] [--sandbox local|docker] [--server <url>] [--detach] [--json]\n',
+          `Usage: ${COMMAND} agent run "<prompt>" [dir] [--repo owner/name|url|path] [--branch main] [--pr] [--harness claude-code|codex|opencode|gemini-cli|pi|mock] [--sandbox local|docker] [--server <url>] [--detach] [--json]\n`,
         );
         return 1;
       }
@@ -751,7 +748,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
     if (subcommand === "logs") {
       const runId = positional[1];
       if (!runId) {
-        io.stderr("Usage: specfoundry agent logs <run-id> [dir] [--server <url>] [--json]\n");
+        io.stderr(`Usage: ${COMMAND} agent logs <run-id> [dir] [--server <url>] [--json]\n`);
         return 1;
       }
       if (serverUrl) {
@@ -809,7 +806,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
     if (subcommand === "diff") {
       const runId = positional[1];
       if (!runId) {
-        io.stderr("Usage: specfoundry agent diff <run-id> [dir] [--server <url>] [--json]\n");
+        io.stderr(`Usage: ${COMMAND} agent diff <run-id> [dir] [--server <url>] [--json]\n`);
         return 1;
       }
       if (serverUrl) {
@@ -878,7 +875,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
       const runId = positional[1];
       const content = positional[2];
       if (!runId || !content) {
-        io.stderr('Usage: specfoundry agent followup <run-id> "<message>" [dir] [--server <url>] [--detach] [--json]\n');
+        io.stderr(`Usage: ${COMMAND} agent followup <run-id> "<message>" [dir] [--server <url>] [--detach] [--json]\n`);
         return 1;
       }
 
@@ -960,7 +957,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
     if (subcommand === "cancel") {
       const runId = positional[1];
       if (!runId) {
-        io.stderr("Usage: specfoundry agent cancel <run-id> [dir] [--server <url>] [--json]\n");
+        io.stderr(`Usage: ${COMMAND} agent cancel <run-id> [dir] [--server <url>] [--json]\n`);
         return 1;
       }
       if (serverUrl) {
@@ -1016,7 +1013,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
     if (subcommand === "score") {
       const runId = positional[1];
       if (!runId) {
-        io.stderr("Usage: specfoundry agent score <run-id> [dir] [--scorer <slug>] [--server <url>] [--json]\n");
+        io.stderr(`Usage: ${COMMAND} agent score <run-id> [dir] [--scorer <slug>] [--server <url>] [--json]\n`);
         return 1;
       }
       const scorerSlug = typeof flags.scorer === "string" ? flags.scorer : undefined;
@@ -1089,7 +1086,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
       const prompt = positional[2];
       if (!parentRunId || !prompt) {
         io.stderr(
-          'Usage: specfoundry agent spawn <parent-run-id> "<prompt>" [dir] [--worker <name>] [--harness <h>] [--detach] [--server <url>] [--json]\n',
+          `Usage: ${COMMAND} agent spawn <parent-run-id> "<prompt>" [dir] [--worker <name>] [--harness <h>] [--detach] [--server <url>] [--json]\n`,
         );
         return 1;
       }
@@ -1168,7 +1165,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
     if (subcommand === "mailbox") {
       const runId = positional[1];
       if (!runId) {
-        io.stderr('Usage: specfoundry agent mailbox <run-id> [dir] [--to <target-run-id> "<message>"] [--server <url>] [--json]\n');
+        io.stderr(`Usage: ${COMMAND} agent mailbox <run-id> [dir] [--to <target-run-id> "<message>"] [--server <url>] [--json]\n`);
         return 1;
       }
       const toRunId = typeof flags.to === "string" ? flags.to : undefined;
@@ -1264,7 +1261,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
       }
     }
 
-    io.stderr("Usage: specfoundry agent <run|list|logs|diff|followup|cancel|score|spawn|mailbox> ...\n");
+    io.stderr(`Usage: ${COMMAND} agent <run|list|logs|diff|followup|cancel|score|spawn|mailbox> ...\n`);
     return 1;
   }
 
@@ -1296,7 +1293,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
     if (subcommand === "run") {
       const suiteSlug = positional[1];
       if (!suiteSlug) {
-        io.stderr("Usage: specfoundry benchmark run <suite-slug> [dir] [--harness mock|...] [--sandbox local|docker] [--json]\n");
+        io.stderr(`Usage: ${COMMAND} benchmark run <suite-slug> [dir] [--harness mock|...] [--sandbox local|docker] [--json]\n`);
         return 1;
       }
       const factoryDir = resolve(typeof flags.dir === "string" ? flags.dir : (positional[2] ?? "."));
@@ -1358,7 +1355,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
       }
     }
 
-    io.stderr("Usage: specfoundry benchmark <list|run> ...\n");
+    io.stderr(`Usage: ${COMMAND} benchmark <list|run> ...\n`);
     return 1;
   }
 
@@ -1366,7 +1363,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
   if (command === "run") {
     const prompt = positional[0];
     if (!prompt) {
-      io.stderr("Missing required <prompt> argument. Example: specfoundry run \"Fix bug\" examples/sample-factory\n");
+      io.stderr(`Missing required <prompt> argument. Example: ${COMMAND} run "Fix bug" examples/sample-factory\n`);
       return 1;
     }
 
@@ -1612,15 +1609,15 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
     const [subcommand, taskId] = positional;
     if ((subcommand !== "cancel" && subcommand !== "retry") || !taskId) {
       io.stderr(
-        "Usage: specfoundry task <cancel|retry> <task-id> [--max-task-tokens <n>] [--max-task-cost-usd <n>] [--no-resume] [--server <url>] [--token <key>] [--dir <dir>] [--json]\n",
+        `Usage: ${COMMAND} task <cancel|retry> <task-id> [--max-task-tokens <n>] [--max-task-cost-usd <n>] [--no-resume] [--server <url>] [--token <key>] [--dir <dir>] [--json]\n`,
       );
       return 1;
     }
 
+    const { serverUrl, serverHeaders } = resolveServer(flags);
     let rt: Runtime | undefined;
     try {
       const budget = parseBudgetFlags(flags);
-      const { serverUrl, serverHeaders } = resolveServer(flags);
       if (serverUrl) {
         const res = await requestServer(`${serverUrl}/api/tasks/${encodeURIComponent(taskId)}/${subcommand}`, {
           method: "POST",
@@ -1702,7 +1699,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
       const answer = typeof flags.answer === "string" ? flags.answer : undefined;
       if (!gateId || !answer) {
         io.stderr(
-          "Usage: specfoundry gate respond <gate-id> --answer <val> [--note <text>] [--by <user>] [--dir <dir>]\n",
+          `Usage: ${COMMAND} gate respond <gate-id> --answer <val> [--note <text>] [--by <user>] [--dir <dir>]\n`,
         );
         return 1;
       }
@@ -1764,7 +1761,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
       }
     }
 
-    io.stderr("Usage: specfoundry gate <list|respond> ...\n");
+    io.stderr(`Usage: ${COMMAND} gate <list|respond> ...\n`);
     return 1;
   }
 
@@ -1859,7 +1856,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
   if (command === "runners") {
     const sub = positional[0];
     if (sub !== "build") {
-      io.stderr("Usage: specfoundry runners build [dir] [--registry <acr.azurecr.io>] [--push] [--dry-run] [--json]\n");
+      io.stderr(`Usage: ${COMMAND} runners build [dir] [--registry <acr.azurecr.io>] [--push] [--dry-run] [--json]\n`);
       return 1;
     }
 
@@ -1964,7 +1961,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
   if (command === "trigger") {
     const automationName = positional[0];
     if (!automationName) {
-      io.stderr("Usage: specfoundry trigger <automation-name> [dir] [--payload <json>]\n");
+      io.stderr(`Usage: ${COMMAND} trigger <automation-name> [dir] [--payload <json>]\n`);
       return 1;
     }
     const factoryDir = resolve(typeof flags.dir === "string" ? flags.dir : (positional[1] ?? "."));
@@ -2414,6 +2411,6 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
     return 0;
   }
 
-  io.stderr(`Unknown command '${command}'. Run 'specfoundry --help' for usage.\n`);
+  io.stderr(`Unknown command '${command}'. Run '${COMMAND} --help' for usage.\n`);
   return 1;
 }

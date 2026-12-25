@@ -113,7 +113,7 @@ describe("--server", () => {
     expect(received).toEqual([]);
   });
 
-  test.each(["runs", "gate list", "scores", "run hello"])("%s refuses it", async (command) => {
+  test.each(["runs", "gate list", "scores", "admin-key", "run hello"])("%s refuses it", async (command) => {
     const refused = await specfoundry([...command.split(" "), "--server", server.url.origin]);
     expect(refused.code).toBe(1);
     expect(refused.stderr).toContain("only works on this machine");

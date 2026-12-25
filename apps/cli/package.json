@@ -4,8 +4,7 @@
   "license": "Apache-2.0",
   "type": "module",
   "bin": {
-    "specfoundry": "./src/index.ts",
-    "factory": "./src/index.ts"
+    "specfoundry": "./src/index.ts"
   },
   "dependencies": {
     "@specfoundry/adapter-azure": "workspace:*",
