@@ -139,8 +139,8 @@ origin(({ event, branch }) => ({
           needs: ["unit", "browser"],
           afterNeeds: "finished",
           allowFailure: true,
-          // Only listing the host hangs SSH: Origin looks up its addresses once, and GitHub changes them.
-          egress: { allow: ["github.com"], mode: "alert" },
+          // Origin refuses a job that has secrets unless it blocks all other hosts.
+          egress: { mode: "block", allow: ["github.com"], tcp: ["github.com:22"] },
           ...(GITHUB_COPY.hasKey && { secrets: ["GITHUB_SYNC_KEY"] }),
           steps: [`sh scripts/github-sync.sh ${GITHUB_COPY.repo}`],
         },

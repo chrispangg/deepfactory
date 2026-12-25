@@ -47,8 +47,24 @@ github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okW
 github.com ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEmKSENjQEezOmxkZMy7opKgwFB9nkt5YRrYMjNuG5N87uRgg6CLrbo5wAdT/y6v0mKV0U2w0WZ2YB/++Tpockg=
 github.com ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQCj7ndNxQowgcQnjshcLrqPEiiphnt+VTTvDP6mHBL9j1aNUkY4Ue1gvwnGLVlOhGeYrnZaMgRK6+PKCUXaDbC7qtbW8gIkhL7aGCsOr/C56SJMy/BCZfxd1nWzAOxSDPgVsmerOBYfNqltV9/hWCqBywINIR+5dIg6JTJ72pcEpEjcYgXkE2YEFXV1JHnsKgbLWNlhScqb2UmyRkQyytRLtL+38TGxkxCflmO+5Z8CSSNY7GidjMIZ7Q4zMjA2n1nGrlTDkzwDCsw+wqFPGQA179cnfGWOWRVruj16z6XyvxvjJwbz0wQZ75XK5tKSb7FNyeIEs4TT4jk+S4dhPeAUC5y+bDYirYgM4GC7uEnztnZyaVWQ7B381AK4Qdrwt51ZqExKbQpTUNn+EjqoTwvqNj4kqx5QUCI0ThS/YkOxJCXmPUWZbhjpCg56i+2aB6CmK2JGhn57K5mj0MNdBXA4/WnwH6XoPWJzK5Nyu2zB3nAZp+S5hpQs+p1vN1/wsjk=
 EOF
+
+# The job can only reach the addresses that github.com had when Origin prepared the run, and GitHub gives a
+# different one each minute. So this looks for one that answers, among the current one and some that GitHub
+# has long used, and keeps to it. The keys above prove that it's GitHub.
+address=
+for attempt in 1 2 3 4 5 6 7 8 9 10; do
+  current=$(getent ahostsv4 github.com 2>/dev/null | awk '{ print $1; exit }') || true
+  address=$(ssh-keyscan -T 5 -t ed25519 $current 140.82.112.3 140.82.112.4 140.82.113.3 140.82.113.4 \
+    140.82.114.3 140.82.114.4 2>/dev/null | awk '{ print $1; exit }') || true
+  if [ -n "$address" ]; then break; fi
+  sleep 5
+done
+if [ -z "$address" ]; then
+  fail "couldn't reach GitHub over SSH. Run the job again, or wait for the next merge, which copies this one too. Nothing was pushed."
+fi
+
 export GIT_TERMINAL_PROMPT=0
-export GIT_SSH_COMMAND="ssh -F /dev/null -i $dir/key -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -o ConnectTimeout=20 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$dir/known_hosts -o GlobalKnownHostsFile=/dev/null"
+export GIT_SSH_COMMAND="ssh -F /dev/null -o HostName=$address -o HostKeyAlias=github.com -i $dir/key -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -o ConnectTimeout=20 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$dir/known_hosts -o GlobalKnownHostsFile=/dev/null"
 
 commit=$(git rev-parse HEAD)
 # Another run can move GitHub's `main` between the check and the push, so a rejected push checks again.

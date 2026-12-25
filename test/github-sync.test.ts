@@ -30,12 +30,13 @@ function commit(message: string, cwd = origin) {
 const githubRefs = () => git(github, "for-each-ref", "--format=%(refname) %(objectname)");
 
 /** Runs the script on a commit, as CI does, with a local repository in place of github.com. */
-function sync(at = "HEAD", options: { key?: string; status?: string } = {}) {
+function sync(at = "HEAD", options: { key?: string; status?: string; address?: string } = {}) {
   git(origin, "checkout", "--quiet", "--detach", at);
   const index = Number(process.env.GIT_CONFIG_COUNT ?? 0);
   const result = sh(["sh", join(REPO, "scripts/github-sync.sh"), "owner/name"], origin, {
     PATH: `${join(dir, "bin")}:${process.env.PATH}`,
     GITHUB_STATUS: options.status ?? "401",
+    GITHUB_ADDRESS: options.address ?? "192.0.2.1 ssh-ed25519 AAAA",
     [KEY]: options.key ?? key,
     GIT_CONFIG_COUNT: String(index + 1),
     [`GIT_CONFIG_KEY_${index}`]: `url.${github}.insteadOf`,
@@ -55,8 +56,10 @@ beforeEach(() => {
   sh(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", join(dir, "key")]);
   key = readFileSync(join(dir, "key"), "utf8");
   mkdirSync(join(dir, "bin"));
-  writeFileSync(join(dir, "bin/curl"), '#!/bin/sh\nprintf %s "$GITHUB_STATUS"\n');
-  chmodSync(join(dir, "bin/curl"), 0o755);
+  const commands = { curl: 'printf %s "$GITHUB_STATUS"', "ssh-keyscan": 'echo "$GITHUB_ADDRESS"', sleep: "" };
+  for (const [name, body] of Object.entries(commands)) {
+    writeFileSync(join(dir, "bin", name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  }
   commit("one");
 });
 
@@ -133,6 +136,7 @@ describe("github-sync.sh", () => {
     ["a public repository", { status: "200" }, "owner/name is public"],
     ["a renamed repository", { status: "301" }, "GitHub answered 301"],
     ["no answer from GitHub", { status: "000" }, "GitHub answered 000"],
+    ["no address that answers", { address: "" }, "couldn't reach GitHub over SSH"],
     ["a key that was cut short", { key: "-----BEGIN OPENSSH PRIVATE KEY-----\nabc" }, "isn't a private SSH key"],
   ])("pushes nothing with %s", (_name, options, message) => {
     const { code, output } = sync("HEAD", options);
@@ -147,7 +151,7 @@ describe("github-sync.sh", () => {
 });
 
 test("only a push to main runs the sync job, and no other job gets a secret", async () => {
-  type Jobs = Record<string, { secrets?: string[]; allowFailure?: boolean }>;
+  type Jobs = Record<string, { secrets?: string[]; allowFailure?: boolean; egress?: { mode?: string } }>;
   let config: ((ctx: { event: string; branch: string }) => { jobs: Jobs }) | undefined;
   mock.module("@origin/ci", () => ({ origin: (fn: typeof config) => (config = fn) }));
   // A path in a variable, because TypeScript can't find Origin's package.
@@ -155,7 +159,11 @@ test("only a push to main runs the sync job, and no other job gets a secret", as
   await import(path);
   const jobs = (event: string, branch: string) => config!({ event, branch }).jobs;
 
-  expect(jobs("push", "main")["github-sync"]).toMatchObject({ allowFailure: true });
+  expect(jobs("push", "main")["github-sync"]).toMatchObject({
+    allowFailure: true,
+    // Without this, Origin refuses a job that has secrets.
+    egress: { mode: "block" },
+  });
   expect(jobs("pull_request", "main")).not.toHaveProperty("github-sync");
   expect(jobs("push", "feature")).not.toHaveProperty("github-sync");
   const { "github-sync": _sync, ...checks } = jobs("push", "main");

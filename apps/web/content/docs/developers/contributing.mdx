@@ -104,6 +104,8 @@ ssh-keygen -t ed25519 -N "" -C "origin sync" -f github-sync-key
 
 Set `hasKey` only after the secret exists. Origin fails a job whose secret is missing before the job starts.
 
+The job can reach only `github.com`, because Origin refuses a job that has a secret and open network access. When Origin refuses the job, it has no log, and its page on Origin says why.
+
 To check it, compare the two commits. They match after the job finishes:
 
 ```bash
