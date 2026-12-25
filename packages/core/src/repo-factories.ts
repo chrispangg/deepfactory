@@ -105,6 +105,28 @@ export class RepoFactories {
     });
   }
 
+  getForge(codeForge: string): CodeForgeAdapter | undefined {
+    return Object.hasOwn(this.forges, codeForge) ? this.forges[codeForge] : undefined;
+  }
+
+  getLimits(
+    repo: RepoIdentity,
+    serverFactory: CompiledFactory | undefined,
+  ): RepoFactoryLimits {
+    const forge = this.forges[repo.codeForge];
+    if (!forge) {
+      throw new RepoFactoryRefusedError(`Code host "${repo.codeForge}" isn't configured on this server.`);
+    }
+    return buildRepoFactoryLimits({
+      agents: this.agents,
+      cloneUrl: forge.getCloneUrl(repo.owner, repo.name),
+      serverFactory,
+      secrets: this.secrets.list(repo),
+      settings: this.settings,
+      size: this.options.size,
+    });
+  }
+
   /** Looks at a repo without starting anything. `serverFactory` is trusted. */
   async check(spec: RunRepoSpec, serverFactory: CompiledFactory | undefined): Promise<RepoFactoryCheck> {
     if (this.offReason) return { kind: "off", reason: this.offReason };

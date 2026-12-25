@@ -109,7 +109,7 @@ You can [widen some of these](/docs/self-hosting/runtime-yaml#repofactories) in 
 
 Names that could act as a path, a command option or a built-in JavaScript name are refused too.
 
-The server reads the folder with git, without running anything in it. It sends the git token only to the address of the git host, and doesn't follow redirects.
+The server reads the folder with git, without running anything in it. When proposing factory edits from a run (`POST /api/tasks/:id/factory/pr` or `POST /api/v1/runs/:id/factory/pr`), it compiles and checks the edited files in the same isolated process, commits via git plumbing without checking out a working tree, and pushes to a fresh branch. It sends the git token only to the address of the git host, and doesn't follow redirects.
 
 The limits and secrets belong to the repo under the name its host gives it now. GitHub, GitLab and Azure DevOps are asked for that name first, so using a repo's old name doesn't get it a second set. If the host doesn't answer, the name you entered counts.
 

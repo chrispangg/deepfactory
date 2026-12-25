@@ -48,7 +48,17 @@ A run never switches to the server's factory without telling you.
 
 The factory always comes from the latest commit on the default branch, also when the run starts from another branch. So a branch can't change its own rules before they're merged.
 
-A run [keeps the version it started with](/docs/concepts/cloud-agent-runs#which-factory-version-a-run-uses). Inside the run's [chat page](/docs/cloud-runs/live-streaming-and-diffs#the-chat-page), select **Blueprint** (or **Factory** on a standalone run) to inspect both the pinned Blueprint and the read-only `factory/` files from that exact commit.
+A run [keeps the version it started with](/docs/concepts/cloud-agent-runs#which-factory-version-a-run-uses). Inside the run's [chat page](/docs/cloud-runs/live-streaming-and-diffs#the-chat-page), select **Blueprint** (or **Factory** on a standalone run) to inspect the pinned Blueprint and `factory/` files from that exact commit.
+
+## Editing a Repo's Factory from a Run
+
+Operators and admins can switch a repo-backed run's **Factory files** tab into **Edit** mode, review line-by-line changes in **Diff**, and open a pull request against the repo's default branch directly from inside the run:
+
+- Every edit is validated live against the Open Factory Spec `v0.2.0` schema and the server's [repo-factory limits](/docs/self-hosting/security-and-networking#limits-on-a-repos-own-factory) before anything is pushed.
+- The active run keeps the exact pinned factory version it started with; new runs pick up the change only after the pull request is merged into the default branch.
+- If the default branch moved on after the run started, SpecFoundry cleanly 3-way merges non-overlapping edits onto the latest commit and re-validates the merged factory; if the same lines conflict, it reports the conflict and lets you load the latest files from the default branch without clobbering changes.
+- If two people edit the same repo's factory concurrently, the second save reports the other open pull request instead of overwriting its branch, with an option to open a separate pull request.
+- Runs using the server's factory and `viewer` accounts stay read-only. If the server's git token lacks branch-push or pull-request permissions, SpecFoundry reports the missing scope cleanly without leaking credentials.
 
 With the REST API, [send `factory`](/docs/reference/rest-api#whose-factory-a-run-uses) to choose. [`specfoundry send`](/docs/reference/cli#sending-work-specfoundry-send) follows the same rule as the page: it uses the repo's own if there is one, and stops with the list of problems if that can't run. The command line's `agent run` and `run`, automations, webhooks, schedules and benchmarks still use the server's factory.
 

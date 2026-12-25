@@ -211,6 +211,17 @@ export {
 } from "./repo-factories.ts";
 export { RepoSecretStore } from "./repo-secrets.ts";
 export {
+  isValidRepoFactoryEditPath,
+  RepoFactoryEditor,
+  type FactoryEditConflictFile,
+  type FactoryEditPrSummary,
+  type ProposeRepoFactoryPrInput,
+  type ProposeRepoFactoryPrResult,
+  type RepoFactoryEditState,
+  type ValidateRepoFactoryEditsInput,
+  type ValidateRepoFactoryEditsResult,
+} from "./repo-factory-editor.ts";
+export {
   COMPILE_REPO_FACTORY,
   REPO_FACTORY_FOLDER,
   RepoFactoryReader,

@@ -197,7 +197,10 @@ export function ChatView({
     if (!panel) return;
     panelRef.current?.focus();
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !event.defaultPrevented) closePanel();
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      const target = event.target as HTMLElement | null;
+      if (target && (target.tagName === "TEXTAREA" || target.tagName === "INPUT")) return;
+      closePanel();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
@@ -735,6 +738,11 @@ export function ChatView({
                 taskSteps={factoryTaskSteps}
                 runs={chat.runs}
                 runIdsInChat={runIdsInChat}
+                canWrite={canWrite}
+                targetKind={source.kind}
+                targetId={
+                  source.kind === "task" ? source.detail.task.id : source.detail.run.id
+                }
                 isSampleMode={isSampleMode}
                 isWideScreen={isWideScreen}
                 renderGraph={renderGraph}

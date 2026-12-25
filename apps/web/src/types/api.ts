@@ -93,6 +93,90 @@ export interface FactoryResponse {
   blueprintGraph: BlueprintGraphPayload;
 }
 
+export interface FactoryEditPrSummary {
+  number: number;
+  url: string;
+  state: "open" | "draft" | "merged" | "closed";
+  branch: string;
+  baseBranch: string;
+  baseCommit: string;
+  changedFiles: string[];
+  author?: string;
+  createdAt: string;
+}
+
+export interface RunFactoryEditMeta {
+  canEdit: boolean;
+  reason?: string;
+  editRevision?: string;
+  openPrs?: FactoryEditPrSummary[];
+}
+
+export interface FactoryEditValidationResponse {
+  ok: boolean;
+  problems: string[];
+  notices: string[];
+}
+
+export interface FactoryEditConflictFile {
+  path: string;
+  reason: "content_conflict" | "deleted_on_main" | "added_on_main";
+  baseContent: string | null;
+  currentContent: string | null;
+  yoursContent: string;
+}
+
+export interface FactoryEditPrRequest {
+  baseCommit?: string;
+  baseFiles?: FactoryEditableFile[];
+  edits: Record<string, string>;
+  title?: string;
+  body?: string;
+  expectedEditRevision?: string;
+  allowConcurrentPr?: boolean;
+}
+
+export type FactoryEditPrResponse =
+  | {
+      ok: true;
+      pr: {
+        number: number;
+        url: string;
+        state: "open" | "draft" | "merged" | "closed";
+      };
+      branch: string;
+      baseBranch: string;
+      baseCommit: string;
+      pinnedCommit: string;
+      rebasedFrom?: string;
+      mergedFiles?: string[];
+      changedFiles: string[];
+      notices: string[];
+      editRevision: string;
+    }
+  | {
+      ok: false;
+      code:
+        | "validation_failed"
+        | "no_changes"
+        | "invalid_path"
+        | "not_repo_factory"
+        | "permission_denied"
+        | "pr_permission_denied"
+        | "concurrent_edit"
+        | "merge_conflict"
+        | "merge_validation_failed"
+        | "remote_error";
+      error: string;
+      problems?: string[];
+      branch?: string;
+      latestCommit?: string;
+      editRevision?: string;
+      existingPr?: FactoryEditPrSummary;
+      conflictingFiles?: FactoryEditConflictFile[];
+      latestFiles?: FactoryEditableFile[];
+    };
+
 export interface RunFactoryResponse {
   snapshotId: string;
   sourceKind: "repo" | "server";
@@ -102,6 +186,7 @@ export interface RunFactoryResponse {
   blueprintGraph: BlueprintGraphPayload;
   files: FactoryEditableFile[];
   filesAvailable: boolean;
+  edit?: RunFactoryEditMeta;
 }
 
 export interface ScopeFrame {

@@ -4,6 +4,9 @@ import type {
   BlueprintGraphPayload,
   EnrichedGate,
   EventRecord,
+  FactoryEditPrRequest,
+  FactoryEditPrResponse,
+  FactoryEditValidationResponse,
   FactoryFileSaveResponse,
   FactoryFilesResponse,
   FactoryResponse,
@@ -123,6 +126,46 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   return parsed.value as T;
 }
 
+async function postFactoryEditPr(
+  path: string,
+  body: FactoryEditPrRequest,
+): Promise<FactoryEditPrResponse> {
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  } catch {
+    throw new ApiError("Can't reach the server.", { unavailable: true });
+  }
+
+  const contentType = res.headers.get("content-type") ?? "";
+  const text = await res.text();
+  const html = isHtmlPayload(contentType, text);
+  const parsed = html ? { ok: false as const } : tryParseJson(text);
+
+  if (
+    parsed.ok &&
+    typeof parsed.value === "object" &&
+    parsed.value !== null &&
+    "ok" in parsed.value &&
+    typeof (parsed.value as { ok?: unknown }).ok === "boolean"
+  ) {
+    return parsed.value as FactoryEditPrResponse;
+  }
+
+  const errMsg = parsed.ok
+    ? extractErrorMessage(parsed.value, res.status)
+    : `Request failed (${res.status})`;
+  throw new ApiError(errMsg, {
+    status: res.status,
+    unavailable: html || !parsed.ok,
+  });
+}
+
 export const api = {
   getAuthMe: () => requestJson<AuthMeResponse>("/api/auth/me"),
   login: (apiKey: string) =>
@@ -145,6 +188,17 @@ export const api = {
     requestJson<TaskDetailResponse>(`/api/tasks/${encodeURIComponent(taskId)}`),
   getTaskFactory: (taskId: string) =>
     requestJson<RunFactoryResponse>(`/api/tasks/${encodeURIComponent(taskId)}/factory`),
+  validateTaskFactory: (
+    taskId: string,
+    body: { edits: Record<string, string>; baseFiles?: Array<{ path: string; content: string }> },
+    signal?: AbortSignal,
+  ) =>
+    requestJson<FactoryEditValidationResponse>(
+      `/api/tasks/${encodeURIComponent(taskId)}/factory/validate`,
+      { method: "POST", body: JSON.stringify(body), ...(signal ? { signal } : {}) },
+    ),
+  openTaskFactoryPr: (taskId: string, body: FactoryEditPrRequest) =>
+    postFactoryEditPr(`/api/tasks/${encodeURIComponent(taskId)}/factory/pr`, body),
   createTask: (body: { prompt: string; startStage?: string }) =>
     requestJson<{ task: TaskRecord; openGate?: GateRecord; scores?: ScoreRecord[] }>("/api/tasks", {
       method: "POST",
@@ -226,6 +280,17 @@ export const api = {
     requestJson<RunDetailResponse>(`/api/v1/runs/${encodeURIComponent(runId)}`),
   getRunFactory: (runId: string) =>
     requestJson<RunFactoryResponse>(`/api/v1/runs/${encodeURIComponent(runId)}/factory`),
+  validateRunFactory: (
+    runId: string,
+    body: { edits: Record<string, string>; baseFiles?: Array<{ path: string; content: string }> },
+    signal?: AbortSignal,
+  ) =>
+    requestJson<FactoryEditValidationResponse>(
+      `/api/v1/runs/${encodeURIComponent(runId)}/factory/validate`,
+      { method: "POST", body: JSON.stringify(body), ...(signal ? { signal } : {}) },
+    ),
+  openRunFactoryPr: (runId: string, body: FactoryEditPrRequest) =>
+    postFactoryEditPr(`/api/v1/runs/${encodeURIComponent(runId)}/factory/pr`, body),
   getRunEvents: (runId: string, afterSeq?: number) => {
     const qs = afterSeq !== undefined ? `?afterSeq=${afterSeq}` : "";
     return requestJson<{ events: EventRecord[] }>(

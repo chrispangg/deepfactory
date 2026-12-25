@@ -47,6 +47,9 @@ interface RunFactoryPanelProps {
   taskSteps?: StageStep[];
   runs: RunRecord[];
   runIdsInChat: ReadonlySet<string>;
+  canWrite: boolean;
+  targetKind?: "task" | "run";
+  targetId?: string;
   isSampleMode: boolean;
   isWideScreen: boolean;
   renderGraph: (props: RunFactoryGraphProps) => ReactNode;
@@ -128,6 +131,9 @@ export function RunFactoryPanel({
   taskSteps,
   runs,
   runIdsInChat,
+  canWrite,
+  targetKind,
+  targetId,
   isSampleMode,
   isWideScreen,
   renderGraph,
@@ -357,6 +363,25 @@ export function RunFactoryPanel({
             gitSha={gitSha}
             selectedPath={filePath}
             onSelectPath={onFilePathChange}
+            targetKind={targetKind}
+            targetId={targetId}
+            canEdit={
+              sourceKind === "repo" &&
+              Boolean(factorySource) &&
+              Boolean(runFactory.data?.filesAvailable) &&
+              canWrite &&
+              !isSampleMode &&
+              runFactory.data?.edit?.canEdit !== false
+            }
+            readOnlyReason={
+              !canWrite
+                ? "Your account has read-only access."
+                : runFactory.data?.edit?.canEdit === false
+                  ? runFactory.data.edit.reason
+                  : undefined
+            }
+            editRevision={runFactory.data?.edit?.editRevision}
+            openPrs={runFactory.data?.edit?.openPrs}
           />
         )}
       </div>

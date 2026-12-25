@@ -401,7 +401,7 @@ export interface FactoryFileSaveResponse {
 
 const SAFE_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
-function classifyEditablePath(
+export function classifyEditableFactoryPath(
   relPath: string,
 ): { category: FactoryFileCategory; language: "yaml" | "markdown" } | null {
   if (relPath === "factory.yaml") {
@@ -579,7 +579,7 @@ export function resolveEditableFactoryPath(
     }
   }
 
-  const classification = classifyEditablePath(trimmed);
+  const classification = classifyEditableFactoryPath(trimmed);
   if (!classification) {
     return {
       ok: false,
@@ -646,7 +646,7 @@ export function listEditableFactoryFiles(rootDirInput: string): FactoryEditableF
         walk(absPath);
       } else if (st.isFile()) {
         const relPath = relative(rootDir, absPath).split("\\").join("/");
-        const classification = classifyEditablePath(relPath);
+        const classification = classifyEditableFactoryPath(relPath);
         if (!classification) continue;
         const raw = readFileSync(absPath);
         files.push({
