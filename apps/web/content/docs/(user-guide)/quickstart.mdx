@@ -139,6 +139,17 @@ To inspect active prerequisites and missing secrets at any time, run:
 </Step>
 </Steps>
 
+## Send Work from Your Own Repo
+
+With a server running, connect the CLI to it from a repo you work on:
+
+```bash
+specfoundry remote add local http://localhost:4310
+specfoundry send "Fix the login page"
+```
+
+The work shows in your terminal and in the web chat, and ends with a draft pull request. That needs a git token on the server, such as `GITHUB_TOKEN`. Without one, add `--no-pr`. See [Sending Work](/docs/reference/cli#sending-work-specfoundry-send) for the `specfoundry` command and its flags.
+
 ## Next Steps
 
 - Learn the split between [factory.yaml and runtime.yaml](/docs/concepts/open-factory-spec).

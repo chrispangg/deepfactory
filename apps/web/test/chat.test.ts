@@ -1,12 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import { formatDuration } from "../src/lib/format-duration";
 import { buildChat, splitTurn } from "../src/features/chat/utils/build-chat";
-import { type ChatSource, loadSampleChat, withLiveEvents } from "../src/features/chat/utils/chat-source";
+import { type ChatSource, withLiveEvents } from "../src/features/chat/utils/chat-source";
+import { loadSampleChat } from "../src/features/chat/utils/sample-chat";
 import { buildContinuePayload, describeContinue } from "../src/features/chat/utils/continue-run";
 import { getRaisedLimit } from "../src/features/chat/utils/retry-task";
 import {
   describeRunningStep,
   describeSteps,
+  summarizeInput,
   type ToolStep,
 } from "../src/features/chat/utils/describe-steps";
 import { SAMPLE_CLOUD_RUNS, SAMPLE_FACTORY, SAMPLE_TASKS } from "../src/lib/sample-data";
@@ -548,6 +550,21 @@ describe("describing steps", () => {
       ]),
     ).toBe("Read 2 files, ran a search, ran `bun test`");
     expect(describeSteps([step("workspace_check", {})])).toBe("Used `workspace_check`");
+  });
+
+  test.each([
+    [`/bin/bash -lc "bun test"`, "bun test"],
+    [`/bin/bash -lc 'echo "$HOME"'`, 'echo "$HOME"'],
+    [`/bin/zsh -lc "echo \\"it's \\$5\\" && ls"`, `echo "it's $5" && ls`],
+    [`bash -lc 'echo it'"'"'s'`, "echo it's"],
+    ["/bin/bash -lc ls", "ls"],
+    [["/bin/bash", "-lc", "bun test && ls"], "bun test && ls"],
+    [`bash -c "bun test" && rm -r dist`, `bash -c "bun test" && rm -r dist`],
+    [`bash -c "echo \\"$1\\"" name`, `bash -c "echo \\"$1\\"" name`],
+    [`bash -c "unfinished`, `bash -c "unfinished`],
+    ["bash script.sh -lc x", "bash script.sh -lc x"],
+  ])("shows the command inside %p", (command, shown) => {
+    expect(summarizeInput({ command })).toBe(shown);
   });
 
   test("says what is running", () => {

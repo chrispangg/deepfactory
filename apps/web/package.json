@@ -4,6 +4,12 @@
   "license": "Apache-2.0",
   "private": true,
   "type": "module",
+  "exports": {
+    "./chat/*": "./src/features/chat/utils/*.ts",
+    "./requests": "./src/lib/requests.ts",
+    "./stages": "./src/lib/stages.ts",
+    "./api": "./src/types/api.ts"
+  },
   "scripts": {
     "dev": "next dev -H 127.0.0.1 -p 4311",
     "build": "next build",

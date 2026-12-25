@@ -52,6 +52,9 @@ COPY --from=deps /app/package.json /app/bun.lock /app/tsconfig.json ./
 COPY --from=deps /app/node_modules ./node_modules
 COPY packages ./packages
 COPY apps/cli ./apps/cli
+# The CLI prints chats with the web app's own code.
+COPY apps/web/package.json ./apps/web/package.json
+COPY apps/web/src ./apps/web/src
 COPY --from=web-builder /app/apps/web/out ./apps/web/out
 COPY examples ./examples
 COPY deploy/docker/entrypoint.sh /app/deploy/docker/entrypoint.sh

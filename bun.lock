@@ -26,6 +26,7 @@
         "@specfoundry/core": "workspace:*",
         "@specfoundry/protocol": "workspace:*",
         "@specfoundry/spec": "workspace:*",
+        "@specfoundry/web": "workspace:*",
       },
     },
     "apps/site": {

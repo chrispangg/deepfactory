@@ -56,6 +56,17 @@ specfoundry agent run \
   --pr
 ```
 
+### From a Repo to a Server
+
+`specfoundry send` works out the repo, branch and commit from the folder you're in, runs the server's whole Blueprint, and follows it in the terminal:
+
+```bash
+specfoundry remote add team https://factory.example.com
+specfoundry send "Refactor the webhook signature helper"
+```
+
+See [Sending Work](/docs/reference/cli#sending-work-specfoundry-send). To start one agent instead of the Blueprint, or to choose its worker, use `agent run` as below.
+
 ### Targeting a Remote Control Plane Server
 
 Pass `--server` and `--token` (or set `SPECFOUNDRY_SERVER_URL` and `SPECFOUNDRY_API_TOKEN`) to dispatch runs to a self-hosted Control Plane over HTTP:

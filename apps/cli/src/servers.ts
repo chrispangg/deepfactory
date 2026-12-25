@@ -66,7 +66,7 @@ export function forgetServer(address: string): void {
   writeFile((servers) => delete servers[address]);
 }
 
-function isThisMachine({ hostname }: URL): boolean {
+export function isThisMachine({ hostname }: URL): boolean {
   return hostname === "localhost" || hostname === "[::1]" || /^127\.\d+\.\d+\.\d+$/.test(hostname);
 }
 

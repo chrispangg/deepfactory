@@ -80,6 +80,65 @@ Check `bun`, `git`, and `docker` availability, validate `factory.yaml`, verify r
 specfoundry doctor examples/sample-factory --runtime examples/runtime.local.yaml
 ```
 
+## Sending Work (`specfoundry send`)
+
+Connect to a server once, then send it work from any repo:
+
+```bash
+specfoundry remote add local http://localhost:4310
+specfoundry send "Fix the login page"
+```
+
+The command shows the work as it happens, in the same order as the web chat. If the connection drops it catches up by itself. When the work is done, it prints the link of the draft pull request.
+
+| Command | What it does |
+| --- | --- |
+| `send "<what to do>"` | Sends work on this repo and branch, then follows it |
+| `follow [id]` | Shows work that was already sent, and follows it to the end |
+| `list` | Lists this repo's work, with what needs someone first |
+| `open [id]` | Opens the web chat in a browser, and prints its link |
+
+Without an ID, `follow` and `open` use the only work that's going on for this repo. If there are several, they list them.
+
+| Flag | Description |
+| --- | --- |
+| `--branch <name>` | With `send`: start from this branch, not the one you're on |
+| `--no-pr` | With `send`: don't open a pull request |
+| `--pushed-only` | With `send`: leave out what isn't pushed or committed, without asking |
+| `--detach` | With `send`: don't follow the work |
+| `--wait` | With `send` or `follow`: keep waiting at an approval, also in a script |
+| `--all` | With `list`: every repo's work |
+| `--limit <n>` | With `list`: how many to show (default 20) |
+| `--remote <name>` | Use this server. Without it, these commands use this repo's default [remote](#remotes-specfoundry-remote), then your global one, then the only one you have |
+| `--server <url>`, `--token <key>` | Use a server that isn't saved |
+| `--json` | Print one result at the end, with `id`, `url`, `state`, and `pr`, `error` or `question` when there is one |
+
+### What the Server Starts From
+
+The server clones the repo from its git host, so it only sees what you pushed. `send` checks this with your own git login:
+
+- **Commits you didn't push** — it offers to push them. It never overwrites the branch on the git host.
+- **Files you didn't commit** — it asks before it leaves them out.
+- **Different commits on both sides** — it stops, so you can pull first.
+
+It sends the address of the repo without any login, the branch, and the exact commit. SSH addresses and aliases work too. Before it pushes, it asks the server whether it [can read the repo](/docs/reference/rest-api#checking-a-repo) and open a pull request.
+
+If the git remote is a folder, only a server on this machine can use it, and there's no pull request.
+
+### Stopping and Exit Codes
+
+Ctrl-C stops watching. The work carries on, and the command prints how to watch it again.
+
+| Code | Meaning |
+| --- | --- |
+| `0` | It's done |
+| `1` | It failed, or someone stopped it |
+| `2` | It couldn't start, or the server couldn't be reached for 10 minutes |
+| `3` | It needs an approval, and there's no terminal. The link to answer is in the output |
+| `130` | You pressed Ctrl-C |
+
+In CI, set `SPECFOUNDRY_SERVER_URL` and `SPECFOUNDRY_API_TOKEN`. They win over your remotes. Without a terminal, nothing is ever asked: the command stops and says which flag to add.
+
 ## Remotes (`specfoundry remote`)
 
 A remote is a server that runs factories, saved under a name. Connect once, then use the name.
@@ -106,7 +165,7 @@ If the server has auth on, `remote add` asks for your key. It isn't shown, and n
 | `--key-stdin` | With `add` or `login`: read the key from standard input, for scripts |
 | `--allow-http` | With `add` or `login`: use an `http://` address on another machine. Anyone on the network can read your key |
 
-`agent` and `task` only use a remote when you add `--remote <name>`. They don't use the default yet.
+`send`, `follow`, `list` and `open` use the default. `agent` and `task` only use a remote when you add `--remote <name>`.
 
 ### Where Remotes Are Saved
 
@@ -127,7 +186,7 @@ Every `agent` subcommand works locally against `StateStore` **or** remotely agai
 
 Or use a [remote](#remotes-specfoundry-remote) with `--remote <name>`, which brings its own key and ignores both variables.
 
-`specfoundry task` takes the same flags. Every other command works only on this machine and refuses `--server`, `--token` and `--remote`. If the server redirects to another address, the command stops and shows it, and sends nothing there.
+`specfoundry task` takes the same flags. [`send`, `follow`, `list` and `open`](#sending-work-specfoundry-send) always use a server. Every other command works only on this machine and refuses `--server`, `--token` and `--remote`. If the server redirects to another address, the command stops and shows it, and sends nothing there.
 
 ### `specfoundry agent run <prompt> [dir]`
 

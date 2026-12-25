@@ -16,6 +16,7 @@
     "@specfoundry/adapter-store-drizzle": "workspace:*",
     "@specfoundry/core": "workspace:*",
     "@specfoundry/protocol": "workspace:*",
-    "@specfoundry/spec": "workspace:*"
+    "@specfoundry/spec": "workspace:*",
+    "@specfoundry/web": "workspace:*"
   }
 }
