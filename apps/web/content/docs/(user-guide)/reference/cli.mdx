@@ -80,11 +80,54 @@ Check `bun`, `git`, and `docker` availability, validate `factory.yaml`, verify r
 specfoundry doctor examples/sample-factory --runtime examples/runtime.local.yaml
 ```
 
+## Remotes (`specfoundry remote`)
+
+A remote is a server that runs factories, saved under a name. Connect once, then use the name.
+
+```bash
+specfoundry remote add local http://localhost:4310
+specfoundry remote add team https://factory.example.com
+specfoundry agent list --remote team
+```
+
+If the server has auth on, `remote add` asks for your key. It isn't shown, and nothing is saved if the server doesn't accept it. On a new server of your own, [`admin-key`](#specfoundry-admin-key-dir) shows the first one.
+
+| Command | What it does |
+| --- | --- |
+| `remote` | Lists your remotes, and marks the default with `*`. Supports `--json` |
+| `remote add <name> <address>` | Connects to a server and saves it. The first one becomes the default |
+| `remote use <name>` | Changes the default |
+| `remote login <name>` | Signs in again, or with another key |
+| `remote remove <name>` | Removes the name. Your key stays for your other repos, unless you add `--forget-key` |
+
+| Flag | Description |
+| --- | --- |
+| `--global` | With `add`, `use` or `remove`: for every repo, not only this one |
+| `--key-stdin` | With `add` or `login`: read the key from standard input, for scripts |
+| `--allow-http` | With `add` or `login`: use an `http://` address on another machine. Anyone on the network can read your key |
+
+`agent` and `task` only use a remote when you add `--remote <name>`. They don't use the default yet.
+
+### Where Remotes Are Saved
+
+| What | Where |
+| --- | --- |
+| Names, addresses and the default | Git's own settings, as `deepfactory.<name>.url` and `deepfactory.remote`. Cloning a repo doesn't copy them |
+| Servers you connected to, and your keys | `~/.config/deepfactory/servers.json`, which only you can read. `XDG_CONFIG_HOME` moves it |
+
+A key only goes to the exact address you gave it for. If the address of a remote changes, commands stop until you run `remote login`, which shows the new address and asks first.
+
+Git can choose settings by folder, so everything under `~/work` can use another default. See [conditional includes](https://git-scm.com/docs/git-config#_conditional_includes).
+
+These commands exit with `2` when they couldn't start, for example because of a wrong key or an unknown name.
+
 ## Cloud Agent Runs (`specfoundry agent`)
 
 Every `agent` subcommand works locally against `StateStore` **or** remotely against a running Control Plane when `--server <url>` (or `SPECFOUNDRY_SERVER_URL`) is set. Pass `--token <key>` (or `SPECFOUNDRY_API_TOKEN`) when Control Plane auth is enabled.
 
-`specfoundry task` takes the same flags. Every other command works only on this machine and refuses `--server` and `--token`. If the server redirects to another address, the command stops and shows it, and sends nothing there.
+Or use a [remote](#remotes-specfoundry-remote) with `--remote <name>`, which brings its own key and ignores both variables.
+
+`specfoundry task` takes the same flags. Every other command works only on this machine and refuses `--server`, `--token` and `--remote`. If the server redirects to another address, the command stops and shows it, and sends nothing there.
 
 ### `specfoundry agent run <prompt> [dir]`
 
@@ -103,6 +146,7 @@ Every `agent` subcommand works locally against `StateStore` **or** remotely agai
 | `--detach` | Enqueue and return immediately without blocking |
 | `--server <url>` | Remote Control Plane URL |
 | `--token <key>` | Bearer API key for remote server |
+| `--remote <name>` | Use a [remote](#remotes-specfoundry-remote) instead of `--server` and `--token` |
 
 ### `specfoundry agent list [dir]`
 
@@ -167,6 +211,7 @@ Without `--server`, the command changes the database directly, and a server that
 | `--max-task-cost-usd <n>` | A new cost limit for the whole task, counting what it has cost so far |
 | `--no-resume` | Save the retry without running it. A running server on the same database continues the task |
 | `--server <url>`, `--token <key>` | Use a running Control Plane |
+| `--remote <name>` | Use a [remote](#remotes-specfoundry-remote) instead |
 | `--dir <path>`, `--json` | Factory directory, and JSON output |
 
 ### `specfoundry gate list [dir]`

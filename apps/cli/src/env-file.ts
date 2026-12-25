@@ -1,8 +1,9 @@
 import { readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseEnv } from "node:util";
+import { ENV_PREFIX } from "./names.ts";
 
-const SIGN_IN_NAMES = ["SPECFOUNDRY_API_KEYS", "SPECFOUNDRY_AUTH_ENABLED"];
+const SIGN_IN_NAMES = [`${ENV_PREFIX}API_KEYS`, `${ENV_PREFIX}AUTH_ENABLED`];
 
 /** Adds a file's variables to the environment. Ones that are already set win. Throws if it can't be read. */
 export function loadEnvFile(path: string): void {

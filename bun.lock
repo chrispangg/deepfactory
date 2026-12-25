@@ -14,7 +14,6 @@
       "version": "0.1.0",
       "bin": {
         "specfoundry": "./src/index.ts",
-        "factory": "./src/index.ts",
       },
       "dependencies": {
         "@specfoundry/adapter-azure": "workspace:*",
