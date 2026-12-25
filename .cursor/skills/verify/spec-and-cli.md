@@ -7,3 +7,4 @@
 - `approve`, `revise`, `reply` and `stop`, with an answer in the browser at the same moment, several tasks waiting, parallel stages that each wait, and a reply that gets lost: `apps/cli/test/answer.test.ts`.
 - `validate`, `inspect` and `doctor`: `apps/cli/test/cli.test.ts`.
 - Every command in `--help` after the Docker image's name: `apps/cli/test/entrypoint.test.ts`. A new command goes in the list in `deploy/docker/entrypoint.sh`.
+- The CLI built as one file, run without Bun from a hostile folder: `apps/cli/test/one-file.test.ts`. It only covers the system it runs on. After changing `apps/cli/scripts/build-file.ts`, also run `bun run build:web && bun run build:cli --all` and try the Linux file on a machine with only `git`.

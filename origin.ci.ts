@@ -26,7 +26,8 @@ origin(({ event }) => ({
     types: bunJob("Types", ["bun run typecheck"]),
     // Most tests wait for servers and timers, so three files at a time fit on the job's two CPUs.
     unit: bunJob("Unit tests", ["bun test --parallel=3"]),
-    build: bunJob("Web build", ["bun run build:web", "bun run build:demo", "bun run build:site"], {
+    // The command as one file takes its list of licenses from the web app's build, so it comes right after it.
+    build: bunJob("Web build", ["bun run build:web", "bun run build:cli", "bun run build:demo", "bun run build:site"], {
       outputs: ["apps/web/out/**", "apps/web/out-demo/**", "apps/site/out/**"],
     }),
     docs: bunJob("Docs check", ["bun run docs:check"]),

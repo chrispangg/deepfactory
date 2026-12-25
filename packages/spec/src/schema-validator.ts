@@ -1,7 +1,16 @@
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import Ajv2020, { type ValidateFunction } from "ajv/dist/2020";
+import commonSchema from "../schemas/common.schema.json" with { type: "json" };
+import importSchema from "../schemas/import.schema.json" with { type: "json" };
+import factorySchema from "../schemas/factory.schema.json" with { type: "json" };
+import workerSchema from "../schemas/worker.schema.json" with { type: "json" };
+import runnerSchema from "../schemas/runner.schema.json" with { type: "json" };
+import automationSchema from "../schemas/automation.schema.json" with { type: "json" };
+import webhookSchema from "../schemas/webhook.schema.json" with { type: "json" };
+import scorerSchema from "../schemas/scorer.schema.json" with { type: "json" };
+import benchmarkSuiteSchema from "../schemas/benchmark-suite.schema.json" with { type: "json" };
+import benchmarkTaskSchema from "../schemas/benchmark-task.schema.json" with { type: "json" };
+import componentExportsSchema from "../schemas/component-exports.schema.json" with { type: "json" };
+import settingsSchema from "../schemas/settings.schema.json" with { type: "json" };
 import type { Diagnostic } from "./types.ts";
 
 export type SchemaKind =
@@ -17,28 +26,24 @@ export type SchemaKind =
   | "component-exports"
   | "settings";
 
-const ALL_SCHEMA_FILES = [
-  "common.schema.json",
-  "import.schema.json",
-  "factory.schema.json",
-  "worker.schema.json",
-  "runner.schema.json",
-  "automation.schema.json",
-  "webhook.schema.json",
-  "scorer.schema.json",
-  "benchmark-suite.schema.json",
-  "benchmark-task.schema.json",
-  "component-exports.schema.json",
-  "settings.schema.json",
-] as const;
+// Imported, not read from disk, so they are also there when the CLI is built as one file.
+const SCHEMAS = {
+  "common.schema.json": commonSchema,
+  "import.schema.json": importSchema,
+  "factory.schema.json": factorySchema,
+  "worker.schema.json": workerSchema,
+  "runner.schema.json": runnerSchema,
+  "automation.schema.json": automationSchema,
+  "webhook.schema.json": webhookSchema,
+  "scorer.schema.json": scorerSchema,
+  "benchmark-suite.schema.json": benchmarkSuiteSchema,
+  "benchmark-task.schema.json": benchmarkTaskSchema,
+  "component-exports.schema.json": componentExportsSchema,
+  "settings.schema.json": settingsSchema,
+};
 
 let cachedAjv: Ajv2020 | null = null;
 const cachedValidators = new Map<SchemaKind, ValidateFunction>();
-
-function getSchemasDir(): string {
-  const here = dirname(fileURLToPath(import.meta.url));
-  return join(here, "..", "schemas");
-}
 
 function getAjv(): Ajv2020 {
   if (cachedAjv) return cachedAjv;
@@ -49,13 +54,8 @@ function getAjv(): Ajv2020 {
     allowUnionTypes: true,
   });
 
-  const schemasDir = getSchemasDir();
-  for (const filename of ALL_SCHEMA_FILES) {
-    const raw = JSON.parse(readFileSync(join(schemasDir, filename), "utf8")) as Record<
-      string,
-      unknown
-    >;
-    ajv.addSchema({ $id: filename, ...raw }, filename);
+  for (const [filename, schema] of Object.entries(SCHEMAS)) {
+    ajv.addSchema({ $id: filename, ...schema }, filename);
   }
 
   cachedAjv = ajv;

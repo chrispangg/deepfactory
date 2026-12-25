@@ -12,6 +12,7 @@
     "typecheck": "bunx tsc --noEmit -p tsconfig.json && bunx tsc --noEmit -p demo/tsconfig.json && bunx tsc --noEmit -p apps/site/tsconfig.json && bun run --cwd apps/web typecheck",
     "test": "bun test",
     "build:web": "bun run --cwd apps/web build",
+    "build:cli": "bun apps/cli/scripts/build-file.ts",
     "build:demo": "bun demo/build.ts",
     "serve:demo": "bun demo/serve.ts",
     "demo:record": "bun demo/record.ts",
@@ -26,7 +27,7 @@
     "run:sample:mock": "bun run apps/cli/src/index.ts run \"Smoke test Slice 2\" examples/sample-factory --worker implementer --harness mock --sandbox local",
     "sandbox:build": "docker build -t specfoundry-agents:2 deploy/sandbox",
     "serve:sample": "bun run apps/cli/src/index.ts serve examples/sample-factory --harness mock --sandbox local",
-    "verify": "bun run typecheck && bun test && bun run build:web && bun run build:demo && bun run build:site && bun run docs:check && bun run docs:changed && bun run imports:check && bun run validate:sample && bun run run:sample:mock"
+    "verify": "bun run typecheck && bun test && bun run build:web && bun run build:cli && bun run build:demo && bun run build:site && bun run docs:check && bun run docs:changed && bun run imports:check && bun run validate:sample && bun run run:sample:mock"
   },
   "devDependencies": {
     "@types/bun": "^1.2.15",

@@ -1,22 +1,33 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { SQL } from "bun";
+import migration0001 from "../drizzle/0001_init_pg.sql" with { type: "text" };
+import migration0002 from "../drizzle/0002_webhook_deliveries_pg.sql" with { type: "text" };
+import migration0003 from "../drizzle/0003_cloud_agent_runs_pg.sql" with { type: "text" };
+import migration0004 from "../drizzle/0004_slices_9_10_pg.sql" with { type: "text" };
+import migration0005 from "../drizzle/0005_task_error_pg.sql" with { type: "text" };
+import migration0006 from "../drizzle/0006_task_version_pg.sql" with { type: "text" };
+import migration0007 from "../drizzle/0007_run_restart_pg.sql" with { type: "text" };
+import migration0008 from "../drizzle/0008_task_retry_pg.sql" with { type: "text" };
+import migration0009 from "../drizzle/0009_run_factory_version_pg.sql" with { type: "text" };
+import migration0010 from "../drizzle/0010_settings_pg.sql" with { type: "text" };
+import migration0011 from "../drizzle/0011_run_reported_model_pg.sql" with { type: "text" };
+import migration0012 from "../drizzle/0012_factory_source_pg.sql" with { type: "text" };
 import { PgStateStore, type PgQueryExecutor, type PgQueryResult, type PgStateStoreOptions } from "./pg-store.ts";
 
-const MIGRATION_FILES = [
-  "0001_init_pg.sql",
-  "0002_webhook_deliveries_pg.sql",
-  "0003_cloud_agent_runs_pg.sql",
-  "0004_slices_9_10_pg.sql",
-  "0005_task_error_pg.sql",
-  "0006_task_version_pg.sql",
-  "0007_run_restart_pg.sql",
-  "0008_task_retry_pg.sql",
-  "0009_run_factory_version_pg.sql",
-  "0010_settings_pg.sql",
-  "0011_run_reported_model_pg.sql",
-  "0012_factory_source_pg.sql",
-] as const;
+// Imported, not read from disk, so they are also there when the CLI is built as one file.
+const MIGRATIONS = [
+  migration0001,
+  migration0002,
+  migration0003,
+  migration0004,
+  migration0005,
+  migration0006,
+  migration0007,
+  migration0008,
+  migration0009,
+  migration0010,
+  migration0011,
+  migration0012,
+];
 
 export function splitSqlStatements(sqlText: string): string[] {
   const withoutComments = sqlText
@@ -34,13 +45,7 @@ export function splitSqlStatements(sqlText: string): string[] {
 }
 
 export function loadPgMigrationStatements(): string[] {
-  const drizzleDir = join(import.meta.dir, "..", "drizzle");
-  const statements: string[] = [];
-  for (const filename of MIGRATION_FILES) {
-    const raw = readFileSync(join(drizzleDir, filename), "utf8");
-    statements.push(...splitSqlStatements(raw));
-  }
-  return statements;
+  return MIGRATIONS.flatMap(splitSqlStatements);
 }
 
 /**

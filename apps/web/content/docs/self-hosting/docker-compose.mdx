@@ -100,6 +100,10 @@ docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/repo" -w /repo \
   -e SPECFOUNDRY_SERVER_URL -e SPECFOUNDRY_API_TOKEN <image> list
 ```
 
+With a private repo, `send` needs your Git login too, and the container doesn't have it. Without one, it stops with `could not read Username`.
+
+Mount a home folder that has a Git login for HTTPS, such as a `.git-credentials` file and the `.gitconfig` that uses it, and set `HOME` to it: `-v "<folder>:/home/me" -e HOME=/home/me`. A login that your system's keychain keeps isn't in such a folder.
+
 ## Scaling API & Worker Replicas
 
 Because `PgStateStore` coordinates runs with PostgreSQL `FOR UPDATE SKIP LOCKED` and `LISTEN/NOTIFY`, you can split HTTP serving from sandbox execution by deploying two services against the same `DATABASE_URL` and shared artifact storage:
