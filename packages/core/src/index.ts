@@ -245,6 +245,7 @@ export {
   type RuntimeSecretConfig,
   type RuntimeStateConfig,
   type RuntimeBlueprintConfig,
+  type RuntimeCoordinatorConfig,
   type RuntimeWorkerConfig,
   parseHostList,
 } from "./runtime-config.ts";
@@ -298,5 +299,6 @@ export {
   type RunFactoryPayload,
   type StartServerOptions,
   type TaskListItem,
+  type WorkspaceSummaryItem,
 } from "./server.ts";
 export { listTaskAgents, summarizeTaskStages, type TaskAgent, type TaskStage } from "./task-stages.ts";

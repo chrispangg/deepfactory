@@ -74,6 +74,11 @@ export interface RuntimeBlueprintConfig {
   maxSteps?: number;
 }
 
+export interface RuntimeCoordinatorConfig {
+  /** Set to false to opt out of the Foreman Coordinator workspace API & feature (default true). */
+  enabled?: boolean;
+}
+
 export interface RuntimeLlmConfig {
   /** "anthropic" | "openai" | "heuristic" (default: auto-detects from API keys unless mock harness is forced). */
   provider?: "anthropic" | "openai" | "heuristic";
@@ -98,6 +103,7 @@ export interface RuntimeProfileConfig {
   harnesses?: RuntimeHarnessesConfig;
   worker?: RuntimeWorkerConfig;
   blueprint?: RuntimeBlueprintConfig;
+  coordinator?: RuntimeCoordinatorConfig;
   llm?: RuntimeLlmConfig;
   notifiers?: RuntimeNotifierConfig[];
   auth?: ControlPlaneAuthConfig;
@@ -221,6 +227,11 @@ function normalizeInterpolatedProfile(raw: Record<string, unknown>): RuntimeProf
     const maxSteps = coerceNumber(raw);
     if (maxSteps !== undefined) profile.blueprint.maxSteps = maxSteps;
     else if (raw === "") delete profile.blueprint.maxSteps;
+  }
+
+  if (profile.coordinator && typeof profile.coordinator === "object") {
+    const enabled = coerceBoolean((profile.coordinator as { enabled?: unknown }).enabled);
+    if (enabled !== undefined) profile.coordinator.enabled = enabled;
   }
 
   if (profile.harnesses?.custom !== undefined) {

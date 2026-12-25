@@ -390,6 +390,8 @@ export function getRepoKey({ codeForge, owner, name }: RepoIdentity): string {
 export interface TaskRecord {
   id: string;
   snapshotId: string;
+  /** Optional Foreman workspace this Blueprint task belongs to. */
+  workspaceId?: string;
   /** Missing when the task uses the server's own factory. */
   factorySource?: FactorySource;
   triggerSource: string;
@@ -454,6 +456,8 @@ export interface RunRecord {
   id: string;
   /** Present for Factory Blueprint runs; omitted for standalone Cloud Agent Runs. */
   taskId?: string;
+  /** Optional Foreman workspace this run belongs to. */
+  workspaceId?: string;
   parentRunId?: string;
   scopePath: string[];
   stageName?: string;
@@ -518,9 +522,98 @@ export interface RunListFilter {
   status?: RunStatus | RunStatus[];
   harnessType?: string;
   standaloneOnly?: boolean;
+  workspaceId?: string;
   parentRunId?: string;
   externalRef?: string;
   limit?: number;
+}
+
+export type WorkspaceStatus = "active" | "paused" | "archived";
+export type WorkspaceFactoryChoice = "auto" | "repo" | "server";
+
+export interface WorkspaceRecord {
+  id: string;
+  name: string;
+  goal?: string;
+  instructions?: string;
+  factoryChoice: WorkspaceFactoryChoice;
+  factoryName?: string;
+  factorySource?: FactorySource;
+  /** 0..N attached repositories (`[]` for docs/research workspaces). */
+  repos: RunRepoSpec[];
+  status: WorkspaceStatus;
+  version: number;
+  leaseOwner?: string;
+  leaseExpiresAt?: string;
+  lastWakeAt?: string;
+  wakeCountWindow: number;
+  wakeWindowStartedAt?: string;
+  sessionSummary?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WorkspaceListFilter {
+  status?: WorkspaceStatus | WorkspaceStatus[];
+  limit?: number;
+}
+
+export interface WorkspaceUpdatePatch {
+  name?: string;
+  goal?: string | null;
+  instructions?: string | null;
+  factoryChoice?: WorkspaceFactoryChoice;
+  factoryName?: string | null;
+  factorySource?: FactorySource | null;
+  repos?: RunRepoSpec[];
+  status?: WorkspaceStatus;
+  sessionSummary?: string | null;
+  lastWakeAt?: string | null;
+  wakeCountWindow?: number;
+  wakeWindowStartedAt?: string | null;
+  updatedAt?: string;
+}
+
+export type WorkspaceMessageRole = "user" | "assistant" | "system";
+
+export interface WorkspaceMessageRecord {
+  id: string;
+  workspaceId: string;
+  seq: number;
+  role: WorkspaceMessageRole;
+  content: string;
+  toolCalls?: unknown[];
+  triggerEventIds?: string[];
+  usage?: UsageMetrics;
+  createdAt: string;
+}
+
+export type CoordinatorEventStatus = "pending" | "processing" | "done" | "failed";
+
+export type CoordinatorEventKind =
+  | "user_message"
+  | "child_run_finished"
+  | "blueprint_gate_opened"
+  | "blueprint_task_finished"
+  | "pr_event";
+
+export interface CoordinatorEventRecord {
+  id: string;
+  workspaceId: string;
+  kind: CoordinatorEventKind;
+  dedupeKey?: string;
+  payload: Record<string, unknown>;
+  status: CoordinatorEventStatus;
+  attempts: number;
+  availableAt: string;
+  errorMessage?: string;
+  createdAt: string;
+  processedAt?: string;
+}
+
+export interface CoordinatorEventBatch {
+  workspace: WorkspaceRecord;
+  events: CoordinatorEventRecord[];
 }
 
 export interface GateRecord {
@@ -808,6 +901,68 @@ export interface StateStore {
 
   /** Lists recent recorded webhook deliveries (most recent first). */
   listWebhookDeliveries?(limit?: number): Promise<WebhookDeliveryRecord[]>;
+
+  createWorkspace(
+    workspace: Omit<WorkspaceRecord, "version" | "wakeCountWindow"> & { wakeCountWindow?: number },
+  ): Promise<WorkspaceRecord>;
+  getWorkspace(id: string): Promise<WorkspaceRecord | null>;
+  listWorkspaces(filter?: WorkspaceListFilter): Promise<WorkspaceRecord[]>;
+  /**
+   * Updates a workspace and increments `version`. When `expectedVersion` is provided, returns
+   * `null` without modifying the row if the workspace does not exist or its version does not match.
+   */
+  updateWorkspace(
+    id: string,
+    patch: WorkspaceUpdatePatch,
+    expectedVersion?: number,
+  ): Promise<WorkspaceRecord | null>;
+
+  appendWorkspaceMessage(
+    msg: Omit<WorkspaceMessageRecord, "id" | "seq"> & { id?: string },
+  ): Promise<WorkspaceMessageRecord>;
+  listWorkspaceMessages(
+    workspaceId: string,
+    options?: { limit?: number; afterSeq?: number },
+  ): Promise<WorkspaceMessageRecord[]>;
+
+  /**
+   * Enqueues a coordinator wake event. When `dedupeKey` is non-empty and an event with the same
+   * `(workspaceId, dedupeKey)` already exists, returns `null` without inserting a duplicate.
+   */
+  enqueueCoordinatorEvent(
+    event: Omit<
+      CoordinatorEventRecord,
+      "id" | "status" | "attempts" | "availableAt" | "processedAt"
+    > & {
+      id?: string;
+      availableAt?: string;
+    },
+  ): Promise<CoordinatorEventRecord | null>;
+  listCoordinatorEvents(
+    workspaceId: string,
+    options?: { status?: CoordinatorEventStatus | CoordinatorEventStatus[]; limit?: number },
+  ): Promise<CoordinatorEventRecord[]>;
+  /**
+   * Atomically leases one active workspace with ready wake events (`availableAt <= now`) and
+   * marks those events as `processing`. Two concurrent callers never claim the same workspace.
+   */
+  claimNextCoordinatorBatch(
+    leaseOwner: string,
+    leaseTtlMs: number,
+    options?: { nowIso?: string; maxEvents?: number },
+  ): Promise<CoordinatorEventBatch | null>;
+  completeCoordinatorEvents(
+    eventIds: string[],
+    outcome:
+      | { status: "done"; processedAt?: string }
+      | { status: "failed"; errorMessage: string; retryAt?: string; processedAt?: string },
+  ): Promise<void>;
+  renewWorkspaceLease(workspaceId: string, leaseOwner: string, leaseTtlMs: number): Promise<boolean>;
+  releaseWorkspaceLease(workspaceId: string, leaseOwner: string): Promise<boolean>;
+
+  attachRunToWorkspace(runId: string, workspaceId: string | null): Promise<RunRecord | null>;
+  attachTaskToWorkspace(taskId: string, workspaceId: string | null): Promise<TaskRecord | null>;
+  listTasksForWorkspace(workspaceId: string, limit?: number): Promise<TaskRecord[]>;
 }
 
 // ---------------------------------------------------------------------------

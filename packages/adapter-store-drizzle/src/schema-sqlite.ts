@@ -1,4 +1,76 @@
-import { index, integer, primaryKey, real, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { index, integer, primaryKey, real, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
+import { sql } from "drizzle-orm";
+
+export const workspaces = sqliteTable(
+  "workspaces",
+  {
+    id: text("id").primaryKey(),
+    name: text("name").notNull(),
+    goal: text("goal"),
+    instructions: text("instructions"),
+    factoryChoice: text("factory_choice").notNull().default("auto"),
+    factoryName: text("factory_name"),
+    factorySourceJson: text("factory_source_json"),
+    reposJson: text("repos_json").notNull().default("[]"),
+    status: text("status").notNull().default("active"),
+    version: integer("version").notNull().default(0),
+    leaseOwner: text("lease_owner"),
+    leaseExpiresAt: text("lease_expires_at"),
+    lastWakeAt: text("last_wake_at"),
+    wakeCountWindow: integer("wake_count_window").notNull().default(0),
+    wakeWindowStartedAt: text("wake_window_started_at"),
+    sessionSummary: text("session_summary"),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (t) => [index("idx_workspaces_status_updated").on(t.status, t.updatedAt)],
+);
+
+export const workspaceMessages = sqliteTable(
+  "workspace_messages",
+  {
+    id: text("id").primaryKey(),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    seq: integer("seq").notNull(),
+    role: text("role").notNull(),
+    content: text("content").notNull(),
+    toolCallsJson: text("tool_calls_json"),
+    triggerEventIdsJson: text("trigger_event_ids_json"),
+    usageJson: text("usage_json"),
+    createdAt: text("created_at").notNull(),
+  },
+  (t) => [
+    uniqueIndex("idx_workspace_messages_ws_seq_uniq").on(t.workspaceId, t.seq),
+    index("idx_workspace_messages_ws_seq").on(t.workspaceId, t.seq),
+  ],
+);
+
+export const coordinatorEvents = sqliteTable(
+  "coordinator_events",
+  {
+    id: text("id").primaryKey(),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    kind: text("kind").notNull(),
+    dedupeKey: text("dedupe_key"),
+    payloadJson: text("payload_json").notNull(),
+    status: text("status").notNull().default("pending"),
+    attempts: integer("attempts").notNull().default(0),
+    availableAt: text("available_at").notNull(),
+    errorMessage: text("error_message"),
+    createdAt: text("created_at").notNull(),
+    processedAt: text("processed_at"),
+  },
+  (t) => [
+    index("idx_coord_events_ws_status_avail").on(t.workspaceId, t.status, t.availableAt),
+    uniqueIndex("idx_coord_events_dedupe")
+      .on(t.workspaceId, t.dedupeKey)
+      .where(sql`${t.dedupeKey} IS NOT NULL`),
+  ],
+);
 
 export const factorySnapshots = sqliteTable("factory_snapshots", {
   id: text("id").primaryKey(),
@@ -16,6 +88,7 @@ export const tasks = sqliteTable(
     snapshotId: text("snapshot_id")
       .notNull()
       .references(() => factorySnapshots.id),
+    workspaceId: text("workspace_id").references(() => workspaces.id, { onDelete: "set null" }),
     triggerSource: text("trigger_source").notNull(),
     triggerPayloadJson: text("trigger_payload_json"),
     prompt: text("prompt").notNull(),
@@ -31,7 +104,10 @@ export const tasks = sqliteTable(
     createdAt: text("created_at").notNull(),
     updatedAt: text("updated_at").notNull(),
   },
-  (t) => [index("idx_tasks_status_updated").on(t.status, t.updatedAt)],
+  (t) => [
+    index("idx_tasks_status_updated").on(t.status, t.updatedAt),
+    index("idx_tasks_workspace").on(t.workspaceId, t.updatedAt),
+  ],
 );
 
 export const runs = sqliteTable(
@@ -39,6 +115,7 @@ export const runs = sqliteTable(
   {
     id: text("id").primaryKey(),
     taskId: text("task_id").references(() => tasks.id),
+    workspaceId: text("workspace_id").references(() => workspaces.id, { onDelete: "set null" }),
     parentRunId: text("parent_run_id"),
     scopePathJson: text("scope_path_json").notNull(),
     stageName: text("stage_name"),
@@ -78,6 +155,7 @@ export const runs = sqliteTable(
     index("idx_runs_task").on(t.taskId),
     index("idx_runs_status_updated").on(t.status, t.updatedAt),
     index("idx_runs_parent").on(t.parentRunId),
+    index("idx_runs_workspace").on(t.workspaceId, t.updatedAt),
   ],
 );
 

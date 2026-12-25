@@ -2212,6 +2212,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
       benchmarkEngine,
       workerPool,
       enableWorker,
+      enableCoordinator: rt.profile.coordinator?.enabled ?? true,
       mcpTokenSecret: rt.profile.server?.mcpTokenSecret ?? process.env.DEEPFACTORY_MCP_SECRET,
       mcpControlPlaneUrl: rt.profile.server?.internalUrl ?? process.env.DEEPFACTORY_INTERNAL_URL,
       auth: signIn.auth,

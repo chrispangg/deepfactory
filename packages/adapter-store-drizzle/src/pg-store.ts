@@ -3,6 +3,10 @@ import type {
   BenchmarkRunRecord,
   BenchmarkRunStatus,
   BenchmarkTrialRecord,
+  CoordinatorEventBatch,
+  CoordinatorEventKind,
+  CoordinatorEventRecord,
+  CoordinatorEventStatus,
   EventRecord,
   FactorySnapshotRecord,
   FactorySource,
@@ -28,6 +32,13 @@ import type {
   TaskStep,
   UsageMetrics,
   WebhookDeliveryRecord,
+  WorkspaceFactoryChoice,
+  WorkspaceListFilter,
+  WorkspaceMessageRecord,
+  WorkspaceMessageRole,
+  WorkspaceRecord,
+  WorkspaceStatus,
+  WorkspaceUpdatePatch,
 } from "@deepagentsdk/factory-protocol";
 import { getRepoKey } from "@deepagentsdk/factory-protocol";
 import type { CompiledFactory } from "@deepagentsdk/factory-spec";
@@ -67,6 +78,7 @@ function mapTaskRow(row: Record<string, unknown>): TaskRecord {
   return {
     id: String(row.id),
     snapshotId: String(row.snapshot_id),
+    ...(row.workspace_id ? { workspaceId: String(row.workspace_id) } : {}),
     triggerSource: String(row.trigger_source),
     ...(row.trigger_payload != null
       ? { triggerPayload: parseJson<Record<string, unknown>>(row.trigger_payload) }
@@ -90,6 +102,7 @@ function mapRunRow(row: Record<string, unknown>): RunRecord {
   return {
     id: String(row.id),
     ...(row.task_id ? { taskId: String(row.task_id) } : {}),
+    ...(row.workspace_id ? { workspaceId: String(row.workspace_id) } : {}),
     ...(row.parent_run_id ? { parentRunId: String(row.parent_run_id) } : {}),
     scopePath: row.scope_path != null ? parseJson<string[]>(row.scope_path) : [],
     ...(row.stage_name ? { stageName: String(row.stage_name) } : {}),
@@ -161,6 +174,70 @@ function mapGateRow(row: Record<string, unknown>): GateRecord {
     ...(row.checkpoint_key != null ? { checkpointKey: String(row.checkpoint_key) } : {}),
     createdAt: asIso(row.created_at),
     ...(row.answered_at != null ? { answeredAt: asIso(row.answered_at) } : {}),
+  };
+}
+
+function clampLimit(limit: number | undefined, defaultLimit: number, maxLimit = 200): number {
+  if (limit === undefined || !Number.isFinite(limit)) return defaultLimit;
+  return Math.max(1, Math.min(Math.floor(limit), maxLimit));
+}
+
+function mapWorkspaceRow(row: Record<string, unknown>): WorkspaceRecord {
+  return {
+    id: String(row.id),
+    name: String(row.name),
+    ...(row.goal != null ? { goal: String(row.goal) } : {}),
+    ...(row.instructions != null ? { instructions: String(row.instructions) } : {}),
+    factoryChoice: String(row.factory_choice ?? "auto") as WorkspaceFactoryChoice,
+    ...(row.factory_name != null ? { factoryName: String(row.factory_name) } : {}),
+    ...(row.factory_source_json != null
+      ? { factorySource: parseJson<FactorySource>(row.factory_source_json) }
+      : {}),
+    repos: row.repos_json != null ? parseJson<RunRepoSpec[]>(row.repos_json) : [],
+    status: String(row.status ?? "active") as WorkspaceStatus,
+    version: Number(row.version ?? 0),
+    ...(row.lease_owner != null ? { leaseOwner: String(row.lease_owner) } : {}),
+    ...(row.lease_expires_at != null ? { leaseExpiresAt: asIso(row.lease_expires_at) } : {}),
+    ...(row.last_wake_at != null ? { lastWakeAt: asIso(row.last_wake_at) } : {}),
+    wakeCountWindow: Number(row.wake_count_window ?? 0),
+    ...(row.wake_window_started_at != null
+      ? { wakeWindowStartedAt: asIso(row.wake_window_started_at) }
+      : {}),
+    ...(row.session_summary != null ? { sessionSummary: String(row.session_summary) } : {}),
+    createdAt: asIso(row.created_at),
+    updatedAt: asIso(row.updated_at),
+  };
+}
+
+function mapWorkspaceMessageRow(row: Record<string, unknown>): WorkspaceMessageRecord {
+  return {
+    id: String(row.id),
+    workspaceId: String(row.workspace_id),
+    seq: Number(row.seq),
+    role: String(row.role) as WorkspaceMessageRole,
+    content: String(row.content),
+    ...(row.tool_calls_json != null ? { toolCalls: parseJson<unknown[]>(row.tool_calls_json) } : {}),
+    ...(row.trigger_event_ids_json != null
+      ? { triggerEventIds: parseJson<string[]>(row.trigger_event_ids_json) }
+      : {}),
+    ...(row.usage_json != null ? { usage: parseJson<UsageMetrics>(row.usage_json) } : {}),
+    createdAt: asIso(row.created_at),
+  };
+}
+
+function mapCoordinatorEventRow(row: Record<string, unknown>): CoordinatorEventRecord {
+  return {
+    id: String(row.id),
+    workspaceId: String(row.workspace_id),
+    kind: String(row.kind) as CoordinatorEventKind,
+    ...(row.dedupe_key != null ? { dedupeKey: String(row.dedupe_key) } : {}),
+    payload: parseJson<Record<string, unknown>>(row.payload_json),
+    status: String(row.status) as CoordinatorEventStatus,
+    attempts: Number(row.attempts ?? 0),
+    availableAt: asIso(row.available_at),
+    ...(row.error_message != null ? { errorMessage: String(row.error_message) } : {}),
+    createdAt: asIso(row.created_at),
+    ...(row.processed_at != null ? { processedAt: asIso(row.processed_at) } : {}),
   };
 }
 
@@ -239,11 +316,12 @@ export class PgStateStore implements StateStore {
   async createTask(task: Omit<TaskRecord, "version">): Promise<void> {
     await this.pg.query(
       `INSERT INTO tasks
-       (id, snapshot_id, trigger_source, trigger_payload, prompt, status, scope_stack, error_message, budget, created_at, updated_at, factory_source)
-       VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7::jsonb, $8, $9::jsonb, $10::timestamptz, $11::timestamptz, $12::jsonb)`,
+       (id, snapshot_id, workspace_id, trigger_source, trigger_payload, prompt, status, scope_stack, error_message, budget, created_at, updated_at, factory_source)
+       VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8::jsonb, $9, $10::jsonb, $11::timestamptz, $12::timestamptz, $13::jsonb)`,
       [
         task.id,
         task.snapshotId,
+        task.workspaceId ?? null,
         task.triggerSource,
         task.triggerPayload ? JSON.stringify(task.triggerPayload) : null,
         task.prompt,
@@ -474,11 +552,12 @@ export class PgStateStore implements StateStore {
     const now = new Date().toISOString();
     await this.pg.query(
       `INSERT INTO runs
-       (id, task_id, parent_run_id, scope_path, stage_name, title, trigger_source, external_ref, factory_name, worker_name, harness_type, model, reasoning_level, runner_name, harness_session_id, sandbox_target, repo_spec, workspace_snapshot_key, git_outcome, status, inputs, outputs, usage, lease_owner, lease_expires_at, cancel_requested_at, error_code, error_message, created_at, started_at, finished_at, updated_at, factory_snapshot_id, reported_model, factory_source)
-       VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17::jsonb, $18, $19::jsonb, $20, $21::jsonb, $22::jsonb, $23::jsonb, $24, $25::timestamptz, $26::timestamptz, $27, $28, $29::timestamptz, $30::timestamptz, $31::timestamptz, $32::timestamptz, $33, $34, $35::jsonb)`,
+       (id, task_id, workspace_id, parent_run_id, scope_path, stage_name, title, trigger_source, external_ref, factory_name, worker_name, harness_type, model, reasoning_level, runner_name, harness_session_id, sandbox_target, repo_spec, workspace_snapshot_key, git_outcome, status, inputs, outputs, usage, lease_owner, lease_expires_at, cancel_requested_at, error_code, error_message, created_at, started_at, finished_at, updated_at, factory_snapshot_id, reported_model, factory_source)
+       VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18::jsonb, $19, $20::jsonb, $21, $22::jsonb, $23::jsonb, $24::jsonb, $25, $26::timestamptz, $27::timestamptz, $28, $29, $30::timestamptz, $31::timestamptz, $32::timestamptz, $33::timestamptz, $34, $35, $36::jsonb)`,
       [
         run.id,
         run.taskId ?? null,
+        run.workspaceId ?? null,
         run.parentRunId ?? null,
         JSON.stringify(run.scopePath ?? []),
         run.stageName ?? null,
@@ -545,6 +624,10 @@ export class PgStateStore implements StateStore {
     if (filter.standaloneOnly) {
       conds.push(`task_id IS NULL`);
     }
+    if (filter.workspaceId) {
+      conds.push(`workspace_id = $${idx++}`);
+      params.push(filter.workspaceId);
+    }
     if (filter.parentRunId) {
       conds.push(`parent_run_id = $${idx++}`);
       params.push(filter.parentRunId);
@@ -571,6 +654,10 @@ export class PgStateStore implements StateStore {
     if (patch.title !== undefined) {
       sets.push(`title = $${idx++}`);
       params.push(patch.title);
+    }
+    if (patch.workspaceId !== undefined) {
+      sets.push(`workspace_id = $${idx++}`);
+      params.push(patch.workspaceId);
     }
     if (patch.factorySnapshotId !== undefined) {
       sets.push(`factory_snapshot_id = $${idx++}`);
@@ -1362,6 +1449,447 @@ export class PgStateStore implements StateStore {
       deliveryId: String(row.delivery_id),
       receivedAt: asIso(row.received_at),
     }));
+  }
+
+  async createWorkspace(
+    workspace: Omit<WorkspaceRecord, "version" | "wakeCountWindow"> & { wakeCountWindow?: number },
+  ): Promise<WorkspaceRecord> {
+    const res = await this.pg.query(
+      `INSERT INTO workspaces
+       (id, name, goal, instructions, factory_choice, factory_name, factory_source_json, repos_json, status, version, lease_owner, lease_expires_at, last_wake_at, wake_count_window, wake_window_started_at, session_summary, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 0, $10, $11::timestamptz, $12::timestamptz, $13, $14::timestamptz, $15, $16::timestamptz, $17::timestamptz)
+       RETURNING *`,
+      [
+        workspace.id,
+        workspace.name,
+        workspace.goal ?? null,
+        workspace.instructions ?? null,
+        workspace.factoryChoice ?? "auto",
+        workspace.factoryName ?? null,
+        workspace.factorySource ? JSON.stringify(workspace.factorySource) : null,
+        JSON.stringify(workspace.repos ?? []),
+        workspace.status ?? "active",
+        workspace.leaseOwner ?? null,
+        workspace.leaseExpiresAt ?? null,
+        workspace.lastWakeAt ?? null,
+        workspace.wakeCountWindow ?? 0,
+        workspace.wakeWindowStartedAt ?? null,
+        workspace.sessionSummary ?? null,
+        workspace.createdAt,
+        workspace.updatedAt,
+      ],
+    );
+    if (res.rows[0]) return mapWorkspaceRow(res.rows[0]);
+    return {
+      ...workspace,
+      factoryChoice: workspace.factoryChoice ?? "auto",
+      repos: workspace.repos ?? [],
+      status: workspace.status ?? "active",
+      version: 0,
+      wakeCountWindow: workspace.wakeCountWindow ?? 0,
+    };
+  }
+
+  async getWorkspace(id: string): Promise<WorkspaceRecord | null> {
+    const res = await this.pg.query(`SELECT * FROM workspaces WHERE id = $1 LIMIT 1`, [id]);
+    return res.rows[0] ? mapWorkspaceRow(res.rows[0]) : null;
+  }
+
+  async listWorkspaces(filter: WorkspaceListFilter = {}): Promise<WorkspaceRecord[]> {
+    const conds: string[] = [];
+    const params: unknown[] = [];
+    let idx = 1;
+
+    if (filter.status) {
+      if (Array.isArray(filter.status)) {
+        if (filter.status.length > 0) {
+          const placeholders = filter.status.map(() => `$${idx++}`).join(", ");
+          conds.push(`status IN (${placeholders})`);
+          params.push(...filter.status);
+        }
+      } else {
+        conds.push(`status = $${idx++}`);
+        params.push(filter.status);
+      }
+    }
+
+    const whereClause = conds.length > 0 ? `WHERE ${conds.join(" AND ")}` : "";
+    params.push(clampLimit(filter.limit, 50, 200));
+    const res = await this.pg.query(
+      `SELECT * FROM workspaces ${whereClause} ORDER BY updated_at DESC, created_at DESC LIMIT $${idx}`,
+      params,
+    );
+    return res.rows.map(mapWorkspaceRow);
+  }
+
+  async updateWorkspace(
+    id: string,
+    patch: WorkspaceUpdatePatch,
+    expectedVersion?: number,
+  ): Promise<WorkspaceRecord | null> {
+    const sets: string[] = ["version = version + 1"];
+    const params: unknown[] = [];
+    let idx = 1;
+
+    if (patch.name !== undefined) {
+      sets.push(`name = $${idx++}`);
+      params.push(patch.name);
+    }
+    if (patch.goal !== undefined) {
+      sets.push(`goal = $${idx++}`);
+      params.push(patch.goal);
+    }
+    if (patch.instructions !== undefined) {
+      sets.push(`instructions = $${idx++}`);
+      params.push(patch.instructions);
+    }
+    if (patch.factoryChoice !== undefined) {
+      sets.push(`factory_choice = $${idx++}`);
+      params.push(patch.factoryChoice);
+    }
+    if (patch.factoryName !== undefined) {
+      sets.push(`factory_name = $${idx++}`);
+      params.push(patch.factoryName);
+    }
+    if (patch.factorySource !== undefined) {
+      sets.push(`factory_source_json = $${idx++}`);
+      params.push(patch.factorySource ? JSON.stringify(patch.factorySource) : null);
+    }
+    if (patch.repos !== undefined) {
+      sets.push(`repos_json = $${idx++}`);
+      params.push(JSON.stringify(patch.repos));
+    }
+    if (patch.status !== undefined) {
+      sets.push(`status = $${idx++}`);
+      params.push(patch.status);
+      if (patch.status !== "active") {
+        sets.push("lease_owner = NULL", "lease_expires_at = NULL");
+      }
+    }
+    if (patch.sessionSummary !== undefined) {
+      sets.push(`session_summary = $${idx++}`);
+      params.push(patch.sessionSummary);
+    }
+    if (patch.lastWakeAt !== undefined) {
+      sets.push(`last_wake_at = $${idx++}::timestamptz`);
+      params.push(patch.lastWakeAt);
+    }
+    if (patch.wakeCountWindow !== undefined) {
+      sets.push(`wake_count_window = $${idx++}`);
+      params.push(patch.wakeCountWindow);
+    }
+    if (patch.wakeWindowStartedAt !== undefined) {
+      sets.push(`wake_window_started_at = $${idx++}::timestamptz`);
+      params.push(patch.wakeWindowStartedAt);
+    }
+
+    sets.push(`updated_at = $${idx++}::timestamptz`);
+    params.push(patch.updatedAt ?? new Date().toISOString());
+
+    const idParam = `$${idx++}`;
+    params.push(id);
+    let where = `WHERE id = ${idParam}`;
+    if (expectedVersion !== undefined) {
+      where += ` AND version = $${idx++}`;
+      params.push(expectedVersion);
+    }
+
+    const res = await this.pg.query(
+      `UPDATE workspaces SET ${sets.join(", ")} ${where} RETURNING *`,
+      params,
+    );
+    return res.rows[0] ? mapWorkspaceRow(res.rows[0]) : null;
+  }
+
+  async appendWorkspaceMessage(
+    msg: Omit<WorkspaceMessageRecord, "id" | "seq"> & { id?: string },
+  ): Promise<WorkspaceMessageRecord> {
+    const id = msg.id ?? `wmsg-${randomUUID().slice(0, 8)}`;
+    return this.pg.transaction(async (pg) => {
+      await pg.query(`SELECT id FROM workspaces WHERE id = $1 FOR UPDATE`, [msg.workspaceId]);
+      const res = await pg.query(
+        `INSERT INTO workspace_messages
+         (id, workspace_id, seq, role, content, tool_calls_json, trigger_event_ids_json, usage_json, created_at)
+         VALUES (
+           $1, $2,
+           COALESCE((SELECT MAX(seq) FROM workspace_messages WHERE workspace_id = $2), 0) + 1,
+           $3, $4, $5, $6, $7, $8::timestamptz
+         )
+         RETURNING *`,
+        [
+          id,
+          msg.workspaceId,
+          msg.role,
+          msg.content,
+          msg.toolCalls ? JSON.stringify(msg.toolCalls) : null,
+          msg.triggerEventIds ? JSON.stringify(msg.triggerEventIds) : null,
+          msg.usage ? JSON.stringify(msg.usage) : null,
+          msg.createdAt,
+        ],
+      );
+      if (res.rows[0]) return mapWorkspaceMessageRow(res.rows[0]);
+      return {
+        id,
+        workspaceId: msg.workspaceId,
+        seq: 1,
+        role: msg.role,
+        content: msg.content,
+        ...(msg.toolCalls ? { toolCalls: msg.toolCalls } : {}),
+        ...(msg.triggerEventIds ? { triggerEventIds: msg.triggerEventIds } : {}),
+        ...(msg.usage ? { usage: msg.usage } : {}),
+        createdAt: msg.createdAt,
+      };
+    });
+  }
+
+  async listWorkspaceMessages(
+    workspaceId: string,
+    options: { limit?: number; afterSeq?: number } = {},
+  ): Promise<WorkspaceMessageRecord[]> {
+    const limit = clampLimit(options.limit, 100, 200);
+    if (options.afterSeq !== undefined) {
+      const res = await this.pg.query(
+        `SELECT * FROM workspace_messages
+         WHERE workspace_id = $1 AND seq > $2
+         ORDER BY seq ASC
+         LIMIT $3`,
+        [workspaceId, options.afterSeq, limit],
+      );
+      return res.rows.map(mapWorkspaceMessageRow);
+    }
+
+    const res = await this.pg.query(
+      `SELECT * FROM workspace_messages
+       WHERE workspace_id = $1
+       ORDER BY seq DESC
+       LIMIT $2`,
+      [workspaceId, limit],
+    );
+    return res.rows.map(mapWorkspaceMessageRow).reverse();
+  }
+
+  async enqueueCoordinatorEvent(
+    event: Omit<
+      CoordinatorEventRecord,
+      "id" | "status" | "attempts" | "availableAt" | "processedAt"
+    > & {
+      id?: string;
+      availableAt?: string;
+    },
+  ): Promise<CoordinatorEventRecord | null> {
+    const id = event.id ?? `cev-${randomUUID().slice(0, 8)}`;
+    const availableAt = event.availableAt ?? event.createdAt;
+    const dedupeKey = event.dedupeKey && event.dedupeKey.length > 0 ? event.dedupeKey : null;
+    const res = await this.pg.query(
+      `INSERT INTO coordinator_events
+       (id, workspace_id, kind, dedupe_key, payload_json, status, attempts, available_at, error_message, created_at, processed_at)
+       VALUES ($1, $2, $3, $4, $5, 'pending', 0, $6::timestamptz, $7, $8::timestamptz, NULL)
+       ON CONFLICT (workspace_id, dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING
+       RETURNING *`,
+      [
+        id,
+        event.workspaceId,
+        event.kind,
+        dedupeKey,
+        JSON.stringify(event.payload ?? {}),
+        availableAt,
+        event.errorMessage ?? null,
+        event.createdAt,
+      ],
+    );
+    return res.rows[0] ? mapCoordinatorEventRow(res.rows[0]) : null;
+  }
+
+  async listCoordinatorEvents(
+    workspaceId: string,
+    options: { status?: CoordinatorEventStatus | CoordinatorEventStatus[]; limit?: number } = {},
+  ): Promise<CoordinatorEventRecord[]> {
+    const conds: string[] = ["workspace_id = $1"];
+    const params: unknown[] = [workspaceId];
+    let idx = 2;
+
+    if (options.status) {
+      if (Array.isArray(options.status)) {
+        if (options.status.length > 0) {
+          const placeholders = options.status.map(() => `$${idx++}`).join(", ");
+          conds.push(`status IN (${placeholders})`);
+          params.push(...options.status);
+        }
+      } else {
+        conds.push(`status = $${idx++}`);
+        params.push(options.status);
+      }
+    }
+
+    params.push(clampLimit(options.limit, 50, 200));
+    const res = await this.pg.query(
+      `SELECT * FROM coordinator_events
+       WHERE ${conds.join(" AND ")}
+       ORDER BY available_at ASC, created_at ASC
+       LIMIT $${idx}`,
+      params,
+    );
+    return res.rows.map(mapCoordinatorEventRow);
+  }
+
+  async claimNextCoordinatorBatch(
+    leaseOwner: string,
+    leaseTtlMs: number,
+    options: { nowIso?: string; maxEvents?: number } = {},
+  ): Promise<CoordinatorEventBatch | null> {
+    const nowMs = options.nowIso ? Date.parse(options.nowIso) : Date.now();
+    const safeNowMs = Number.isNaN(nowMs) ? Date.now() : nowMs;
+    const nowIso = new Date(safeNowMs).toISOString();
+    const expiresIso = new Date(safeNowMs + leaseTtlMs).toISOString();
+    const maxEvents = clampLimit(options.maxEvents, 100, 200);
+
+    return this.pg.transaction(async (pg) => {
+      const wsRes = await pg.query(
+        `UPDATE workspaces
+         SET lease_owner = $1, lease_expires_at = $2::timestamptz, updated_at = $3::timestamptz
+         WHERE id = (
+           SELECT w.id FROM workspaces w
+           WHERE w.status = 'active'
+             AND (w.lease_expires_at IS NULL OR w.lease_expires_at <= $3::timestamptz)
+             AND EXISTS (
+               SELECT 1 FROM coordinator_events e
+               WHERE e.workspace_id = w.id
+                 AND (
+                   (e.status = 'pending' AND e.available_at <= $3::timestamptz)
+                   OR (e.status = 'processing' AND w.lease_expires_at IS NOT NULL AND w.lease_expires_at <= $3::timestamptz)
+                 )
+             )
+           ORDER BY w.updated_at ASC
+           LIMIT 1
+           FOR UPDATE SKIP LOCKED
+         )
+         RETURNING *`,
+        [leaseOwner, expiresIso, nowIso],
+      );
+
+      const wsRow = wsRes.rows[0];
+      if (!wsRow) return null;
+      const workspace = mapWorkspaceRow(wsRow);
+
+      const evRes = await pg.query(
+        `UPDATE coordinator_events
+         SET status = 'processing', attempts = attempts + 1
+         WHERE id IN (
+           SELECT id FROM coordinator_events
+           WHERE workspace_id = $1
+             AND ((status = 'pending' AND available_at <= $2::timestamptz) OR status = 'processing')
+           ORDER BY available_at ASC, created_at ASC, id ASC
+           LIMIT $3
+           FOR UPDATE SKIP LOCKED
+         )
+         RETURNING *`,
+        [workspace.id, nowIso, maxEvents],
+      );
+
+      if (evRes.rows.length === 0) {
+        await pg.query(
+          `UPDATE workspaces SET lease_owner = NULL, lease_expires_at = NULL WHERE id = $1 AND lease_owner = $2`,
+          [workspace.id, leaseOwner],
+        );
+        return null;
+      }
+
+      const events = evRes.rows.map(mapCoordinatorEventRow).sort((a, b) => {
+        if (a.availableAt !== b.availableAt) return a.availableAt.localeCompare(b.availableAt);
+        if (a.createdAt !== b.createdAt) return a.createdAt.localeCompare(b.createdAt);
+        return a.id.localeCompare(b.id);
+      });
+
+      return { workspace, events };
+    });
+  }
+
+  async completeCoordinatorEvents(
+    eventIds: string[],
+    outcome:
+      | { status: "done"; processedAt?: string }
+      | { status: "failed"; errorMessage: string; retryAt?: string; processedAt?: string },
+  ): Promise<void> {
+    if (eventIds.length === 0) return;
+    const nowIso = outcome.processedAt ?? new Date().toISOString();
+
+    if (outcome.status === "done") {
+      await this.pg.query(
+        `UPDATE coordinator_events
+         SET status = 'done', error_message = NULL, processed_at = $1::timestamptz
+         WHERE id = ANY($2::text[])`,
+        [nowIso, eventIds],
+      );
+      return;
+    }
+
+    if (outcome.retryAt) {
+      await this.pg.query(
+        `UPDATE coordinator_events
+         SET status = 'pending', error_message = $1, available_at = $2::timestamptz, processed_at = NULL
+         WHERE id = ANY($3::text[])`,
+        [outcome.errorMessage, outcome.retryAt, eventIds],
+      );
+      return;
+    }
+
+    await this.pg.query(
+      `UPDATE coordinator_events
+       SET status = 'failed', error_message = $1, processed_at = $2::timestamptz
+       WHERE id = ANY($3::text[])`,
+      [outcome.errorMessage, nowIso, eventIds],
+    );
+  }
+
+  async renewWorkspaceLease(
+    workspaceId: string,
+    leaseOwner: string,
+    leaseTtlMs: number,
+  ): Promise<boolean> {
+    const now = Date.now();
+    const res = await this.pg.query(
+      `UPDATE workspaces
+       SET lease_expires_at = $1::timestamptz, updated_at = $2::timestamptz
+       WHERE id = $3 AND status = 'active' AND lease_owner = $4
+       RETURNING id`,
+      [new Date(now + leaseTtlMs).toISOString(), new Date(now).toISOString(), workspaceId, leaseOwner],
+    );
+    return res.rows.length > 0;
+  }
+
+  async releaseWorkspaceLease(workspaceId: string, leaseOwner: string): Promise<boolean> {
+    const res = await this.pg.query(
+      `UPDATE workspaces
+       SET lease_owner = NULL, lease_expires_at = NULL, updated_at = $1::timestamptz
+       WHERE id = $2 AND lease_owner = $3
+       RETURNING id`,
+      [new Date().toISOString(), workspaceId, leaseOwner],
+    );
+    return res.rows.length > 0;
+  }
+
+  async attachRunToWorkspace(runId: string, workspaceId: string | null): Promise<RunRecord | null> {
+    const res = await this.pg.query(
+      `UPDATE runs SET workspace_id = $1, updated_at = $2::timestamptz WHERE id = $3 RETURNING *`,
+      [workspaceId, new Date().toISOString(), runId],
+    );
+    return res.rows[0] ? mapRunRow(res.rows[0]) : null;
+  }
+
+  async attachTaskToWorkspace(taskId: string, workspaceId: string | null): Promise<TaskRecord | null> {
+    const res = await this.pg.query(
+      `UPDATE tasks SET workspace_id = $1, updated_at = $2::timestamptz WHERE id = $3 RETURNING *`,
+      [workspaceId, new Date().toISOString(), taskId],
+    );
+    return res.rows[0] ? mapTaskRow(res.rows[0]) : null;
+  }
+
+  async listTasksForWorkspace(workspaceId: string, limit = 50): Promise<TaskRecord[]> {
+    const res = await this.pg.query(
+      `SELECT * FROM tasks WHERE workspace_id = $1 ORDER BY updated_at DESC LIMIT $2`,
+      [workspaceId, clampLimit(limit, 50, 200)],
+    );
+    return res.rows.map(mapTaskRow);
   }
 
   async close(): Promise<void> {

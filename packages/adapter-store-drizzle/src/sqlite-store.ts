@@ -8,6 +8,10 @@ import type {
   BenchmarkRunRecord,
   BenchmarkRunStatus,
   BenchmarkTrialRecord,
+  CoordinatorEventBatch,
+  CoordinatorEventKind,
+  CoordinatorEventRecord,
+  CoordinatorEventStatus,
   EventRecord,
   FactorySnapshotRecord,
   FactorySource,
@@ -33,6 +37,13 @@ import type {
   TaskStep,
   UsageMetrics,
   WebhookDeliveryRecord,
+  WorkspaceFactoryChoice,
+  WorkspaceListFilter,
+  WorkspaceMessageRecord,
+  WorkspaceMessageRole,
+  WorkspaceRecord,
+  WorkspaceStatus,
+  WorkspaceUpdatePatch,
 } from "@deepagentsdk/factory-protocol";
 import { getRepoKey } from "@deepagentsdk/factory-protocol";
 import type { CompiledFactory } from "@deepagentsdk/factory-spec";
@@ -42,6 +53,58 @@ const SQLITE_DDL = `
 PRAGMA busy_timeout = 5000;
 PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS workspaces (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  goal TEXT,
+  instructions TEXT,
+  factory_choice TEXT NOT NULL DEFAULT 'auto',
+  factory_name TEXT,
+  factory_source_json TEXT,
+  repos_json TEXT NOT NULL DEFAULT '[]',
+  status TEXT NOT NULL DEFAULT 'active',
+  version INTEGER NOT NULL DEFAULT 0,
+  lease_owner TEXT,
+  lease_expires_at TEXT,
+  last_wake_at TEXT,
+  wake_count_window INTEGER NOT NULL DEFAULT 0,
+  wake_window_started_at TEXT,
+  session_summary TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_workspaces_status_updated ON workspaces (status, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS workspace_messages (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+  seq INTEGER NOT NULL,
+  role TEXT NOT NULL,
+  content TEXT NOT NULL,
+  tool_calls_json TEXT,
+  trigger_event_ids_json TEXT,
+  usage_json TEXT,
+  created_at TEXT NOT NULL,
+  UNIQUE (workspace_id, seq)
+);
+CREATE INDEX IF NOT EXISTS idx_workspace_messages_ws_seq ON workspace_messages (workspace_id, seq);
+
+CREATE TABLE IF NOT EXISTS coordinator_events (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,
+  dedupe_key TEXT,
+  payload_json TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  attempts INTEGER NOT NULL DEFAULT 0,
+  available_at TEXT NOT NULL,
+  error_message TEXT,
+  created_at TEXT NOT NULL,
+  processed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_coord_events_ws_status_avail ON coordinator_events (workspace_id, status, available_at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_coord_events_dedupe ON coordinator_events (workspace_id, dedupe_key) WHERE dedupe_key IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS factory_snapshots (
   id TEXT PRIMARY KEY,
@@ -55,6 +118,7 @@ CREATE TABLE IF NOT EXISTS factory_snapshots (
 CREATE TABLE IF NOT EXISTS tasks (
   id TEXT PRIMARY KEY,
   snapshot_id TEXT NOT NULL REFERENCES factory_snapshots(id),
+  workspace_id TEXT REFERENCES workspaces(id) ON DELETE SET NULL,
   trigger_source TEXT NOT NULL,
   trigger_payload_json TEXT,
   prompt TEXT NOT NULL,
@@ -75,6 +139,7 @@ CREATE INDEX IF NOT EXISTS idx_tasks_status_updated ON tasks (status, updated_at
 CREATE TABLE IF NOT EXISTS runs (
   id TEXT PRIMARY KEY,
   task_id TEXT REFERENCES tasks(id),
+  workspace_id TEXT REFERENCES workspaces(id) ON DELETE SET NULL,
   parent_run_id TEXT,
   scope_path_json TEXT NOT NULL,
   stage_name TEXT,
@@ -258,6 +323,7 @@ CREATE TABLE IF NOT EXISTS server_model_usage (
 `;
 
 const EXTRA_TASK_COLUMNS: Array<[string, string]> = [
+  ["workspace_id", "TEXT"],
   ["error_message", "TEXT"],
   ["version", "INTEGER NOT NULL DEFAULT 0"],
   ["budget_json", "TEXT"],
@@ -268,6 +334,7 @@ const EXTRA_TASK_COLUMNS: Array<[string, string]> = [
 const EXTRA_BENCHMARK_TRIAL_COLUMNS: Array<[string, string]> = [["is_scored", "INTEGER NOT NULL DEFAULT 1"]];
 
 const EXTRA_RUN_COLUMNS: Array<[string, string]> = [
+  ["workspace_id", "TEXT"],
   ["title", "TEXT"],
   ["trigger_source", "TEXT NOT NULL DEFAULT 'blueprint'"],
   ["external_ref", "TEXT"],
@@ -334,6 +401,7 @@ function mapTaskRow(row: typeof schema.tasks.$inferSelect): TaskRecord {
   return {
     id: row.id,
     snapshotId: row.snapshotId,
+    ...(row.workspaceId ? { workspaceId: row.workspaceId } : {}),
     triggerSource: row.triggerSource,
     ...(row.triggerPayloadJson
       ? { triggerPayload: JSON.parse(row.triggerPayloadJson) as Record<string, unknown> }
@@ -357,6 +425,7 @@ function mapRunRow(row: typeof schema.runs.$inferSelect): RunRecord {
   return {
     id: row.id,
     ...(row.taskId ? { taskId: row.taskId } : {}),
+    ...(row.workspaceId ? { workspaceId: row.workspaceId } : {}),
     ...(row.parentRunId ? { parentRunId: row.parentRunId } : {}),
     scopePath: JSON.parse(row.scopePathJson) as string[],
     ...(row.stageName ? { stageName: row.stageName } : {}),
@@ -431,6 +500,77 @@ function mapGateRow(row: typeof schema.gates.$inferSelect): GateRecord {
   };
 }
 
+function clampLimit(limit: number | undefined, defaultLimit: number, maxLimit = 200): number {
+  if (limit === undefined || !Number.isFinite(limit)) return defaultLimit;
+  return Math.max(1, Math.min(Math.floor(limit), maxLimit));
+}
+
+function normalizeIso(ts: string): string {
+  const parsed = Date.parse(ts);
+  return Number.isNaN(parsed) ? ts : new Date(parsed).toISOString();
+}
+
+function mapWorkspaceRow(row: typeof schema.workspaces.$inferSelect): WorkspaceRecord {
+  return {
+    id: row.id,
+    name: row.name,
+    ...(row.goal != null ? { goal: row.goal } : {}),
+    ...(row.instructions != null ? { instructions: row.instructions } : {}),
+    factoryChoice: row.factoryChoice as WorkspaceFactoryChoice,
+    ...(row.factoryName != null ? { factoryName: row.factoryName } : {}),
+    ...(row.factorySourceJson
+      ? { factorySource: JSON.parse(row.factorySourceJson) as FactorySource }
+      : {}),
+    repos: JSON.parse(row.reposJson || "[]") as RunRepoSpec[],
+    status: row.status as WorkspaceStatus,
+    version: row.version,
+    ...(row.leaseOwner != null ? { leaseOwner: row.leaseOwner } : {}),
+    ...(row.leaseExpiresAt != null ? { leaseExpiresAt: row.leaseExpiresAt } : {}),
+    ...(row.lastWakeAt != null ? { lastWakeAt: row.lastWakeAt } : {}),
+    wakeCountWindow: row.wakeCountWindow,
+    ...(row.wakeWindowStartedAt != null ? { wakeWindowStartedAt: row.wakeWindowStartedAt } : {}),
+    ...(row.sessionSummary != null ? { sessionSummary: row.sessionSummary } : {}),
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+function mapWorkspaceMessageRow(
+  row: typeof schema.workspaceMessages.$inferSelect,
+): WorkspaceMessageRecord {
+  return {
+    id: row.id,
+    workspaceId: row.workspaceId,
+    seq: row.seq,
+    role: row.role as WorkspaceMessageRole,
+    content: row.content,
+    ...(row.toolCallsJson ? { toolCalls: JSON.parse(row.toolCallsJson) as unknown[] } : {}),
+    ...(row.triggerEventIdsJson
+      ? { triggerEventIds: JSON.parse(row.triggerEventIdsJson) as string[] }
+      : {}),
+    ...(row.usageJson ? { usage: JSON.parse(row.usageJson) as UsageMetrics } : {}),
+    createdAt: row.createdAt,
+  };
+}
+
+function mapCoordinatorEventRow(
+  row: typeof schema.coordinatorEvents.$inferSelect,
+): CoordinatorEventRecord {
+  return {
+    id: row.id,
+    workspaceId: row.workspaceId,
+    kind: row.kind as CoordinatorEventKind,
+    ...(row.dedupeKey != null ? { dedupeKey: row.dedupeKey } : {}),
+    payload: JSON.parse(row.payloadJson) as Record<string, unknown>,
+    status: row.status as CoordinatorEventStatus,
+    attempts: row.attempts,
+    availableAt: row.availableAt,
+    ...(row.errorMessage != null ? { errorMessage: row.errorMessage } : {}),
+    createdAt: row.createdAt,
+    ...(row.processedAt != null ? { processedAt: row.processedAt } : {}),
+  };
+}
+
 export class SqliteStateStore implements StateStore {
   readonly id = "sqlite";
   private readonly sqlite: Database;
@@ -466,6 +606,10 @@ export class SqliteStateStore implements StateStore {
         }
       }
     }
+    this.sqlite.exec(`
+      CREATE INDEX IF NOT EXISTS idx_runs_workspace ON runs (workspace_id, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_tasks_workspace ON tasks (workspace_id, updated_at DESC);
+    `);
   }
 
   close(): void {
@@ -510,6 +654,7 @@ export class SqliteStateStore implements StateStore {
       .values({
         id: task.id,
         snapshotId: task.snapshotId,
+        workspaceId: task.workspaceId ?? null,
         triggerSource: task.triggerSource,
         triggerPayloadJson: task.triggerPayload ? JSON.stringify(task.triggerPayload) : null,
         prompt: task.prompt,
@@ -752,6 +897,7 @@ export class SqliteStateStore implements StateStore {
       .values({
         id: run.id,
         taskId: run.taskId ?? null,
+        workspaceId: run.workspaceId ?? null,
         parentRunId: run.parentRunId ?? null,
         scopePathJson: JSON.stringify(run.scopePath ?? []),
         stageName: run.stageName ?? null,
@@ -805,6 +951,7 @@ export class SqliteStateStore implements StateStore {
     }
     if (filter.harnessType) conditions.push(eq(schema.runs.harnessType, filter.harnessType));
     if (filter.standaloneOnly) conditions.push(isNull(schema.runs.taskId));
+    if (filter.workspaceId) conditions.push(eq(schema.runs.workspaceId, filter.workspaceId));
     if (filter.parentRunId) conditions.push(eq(schema.runs.parentRunId, filter.parentRunId));
     if (filter.externalRef) conditions.push(eq(schema.runs.externalRef, filter.externalRef));
 
@@ -826,6 +973,7 @@ export class SqliteStateStore implements StateStore {
       updatedAt: patch.updatedAt ?? new Date().toISOString(),
     };
     if (patch.title !== undefined) values.title = patch.title;
+    if (patch.workspaceId !== undefined) values.workspaceId = patch.workspaceId;
     if (patch.factorySnapshotId !== undefined) values.factorySnapshotId = patch.factorySnapshotId;
     if (patch.model !== undefined) values.model = patch.model;
     if (patch.reportedModel !== undefined) values.reportedModel = patch.reportedModel;
@@ -1565,5 +1713,478 @@ export class SqliteStateStore implements StateStore {
       deliveryId: row.deliveryId,
       receivedAt: row.receivedAt,
     }));
+  }
+
+  async createWorkspace(
+    workspace: Omit<WorkspaceRecord, "version" | "wakeCountWindow"> & { wakeCountWindow?: number },
+  ): Promise<WorkspaceRecord> {
+    const createdAt = normalizeIso(workspace.createdAt);
+    const updatedAt = normalizeIso(workspace.updatedAt);
+    this.db
+      .insert(schema.workspaces)
+      .values({
+        id: workspace.id,
+        name: workspace.name,
+        goal: workspace.goal ?? null,
+        instructions: workspace.instructions ?? null,
+        factoryChoice: workspace.factoryChoice ?? "auto",
+        factoryName: workspace.factoryName ?? null,
+        factorySourceJson: workspace.factorySource ? JSON.stringify(workspace.factorySource) : null,
+        reposJson: JSON.stringify(workspace.repos ?? []),
+        status: workspace.status ?? "active",
+        version: 0,
+        leaseOwner: workspace.leaseOwner ?? null,
+        leaseExpiresAt: workspace.leaseExpiresAt ? normalizeIso(workspace.leaseExpiresAt) : null,
+        lastWakeAt: workspace.lastWakeAt ? normalizeIso(workspace.lastWakeAt) : null,
+        wakeCountWindow: workspace.wakeCountWindow ?? 0,
+        wakeWindowStartedAt: workspace.wakeWindowStartedAt
+          ? normalizeIso(workspace.wakeWindowStartedAt)
+          : null,
+        sessionSummary: workspace.sessionSummary ?? null,
+        createdAt,
+        updatedAt,
+      })
+      .run();
+    const saved = this.db
+      .select()
+      .from(schema.workspaces)
+      .where(eq(schema.workspaces.id, workspace.id))
+      .get();
+    return mapWorkspaceRow(saved!);
+  }
+
+  async getWorkspace(id: string): Promise<WorkspaceRecord | null> {
+    const row = this.db
+      .select()
+      .from(schema.workspaces)
+      .where(eq(schema.workspaces.id, id))
+      .get();
+    return row ? mapWorkspaceRow(row) : null;
+  }
+
+  async listWorkspaces(filter: WorkspaceListFilter = {}): Promise<WorkspaceRecord[]> {
+    const conditions = [];
+    if (filter.status) {
+      if (Array.isArray(filter.status)) {
+        if (filter.status.length > 0) conditions.push(inArray(schema.workspaces.status, filter.status));
+      } else {
+        conditions.push(eq(schema.workspaces.status, filter.status));
+      }
+    }
+    const query = this.db.select().from(schema.workspaces);
+    const filtered = conditions.length > 0 ? query.where(and(...conditions)) : query;
+    const rows = filtered
+      .orderBy(desc(schema.workspaces.updatedAt), desc(schema.workspaces.createdAt))
+      .limit(clampLimit(filter.limit, 50, 200))
+      .all();
+    return rows.map(mapWorkspaceRow);
+  }
+
+  async updateWorkspace(
+    id: string,
+    patch: WorkspaceUpdatePatch,
+    expectedVersion?: number,
+  ): Promise<WorkspaceRecord | null> {
+    const nowIso = normalizeIso(patch.updatedAt ?? new Date().toISOString());
+    const tx = this.sqlite.transaction((): WorkspaceRecord | null => {
+      const sets: string[] = ["version = version + 1", "updated_at = ?"];
+      const params: Array<string | number | null> = [nowIso];
+
+      if (patch.name !== undefined) {
+        sets.push("name = ?");
+        params.push(patch.name);
+      }
+      if (patch.goal !== undefined) {
+        sets.push("goal = ?");
+        params.push(patch.goal);
+      }
+      if (patch.instructions !== undefined) {
+        sets.push("instructions = ?");
+        params.push(patch.instructions);
+      }
+      if (patch.factoryChoice !== undefined) {
+        sets.push("factory_choice = ?");
+        params.push(patch.factoryChoice);
+      }
+      if (patch.factoryName !== undefined) {
+        sets.push("factory_name = ?");
+        params.push(patch.factoryName);
+      }
+      if (patch.factorySource !== undefined) {
+        sets.push("factory_source_json = ?");
+        params.push(patch.factorySource ? JSON.stringify(patch.factorySource) : null);
+      }
+      if (patch.repos !== undefined) {
+        sets.push("repos_json = ?");
+        params.push(JSON.stringify(patch.repos));
+      }
+      if (patch.status !== undefined) {
+        sets.push("status = ?");
+        params.push(patch.status);
+        if (patch.status !== "active") {
+          sets.push("lease_owner = NULL", "lease_expires_at = NULL");
+        }
+      }
+      if (patch.sessionSummary !== undefined) {
+        sets.push("session_summary = ?");
+        params.push(patch.sessionSummary);
+      }
+      if (patch.lastWakeAt !== undefined) {
+        sets.push("last_wake_at = ?");
+        params.push(patch.lastWakeAt ? normalizeIso(patch.lastWakeAt) : null);
+      }
+      if (patch.wakeCountWindow !== undefined) {
+        sets.push("wake_count_window = ?");
+        params.push(patch.wakeCountWindow);
+      }
+      if (patch.wakeWindowStartedAt !== undefined) {
+        sets.push("wake_window_started_at = ?");
+        params.push(patch.wakeWindowStartedAt ? normalizeIso(patch.wakeWindowStartedAt) : null);
+      }
+
+      const where = expectedVersion !== undefined ? "WHERE id = ? AND version = ?" : "WHERE id = ?";
+      params.push(id);
+      if (expectedVersion !== undefined) params.push(expectedVersion);
+
+      const res = this.sqlite.query(`UPDATE workspaces SET ${sets.join(", ")} ${where}`).run(...params);
+      if (res.changes === 0) return null;
+
+      const row = this.db.select().from(schema.workspaces).where(eq(schema.workspaces.id, id)).get();
+      return row ? mapWorkspaceRow(row) : null;
+    });
+    return tx.immediate();
+  }
+
+  async appendWorkspaceMessage(
+    msg: Omit<WorkspaceMessageRecord, "id" | "seq"> & { id?: string },
+  ): Promise<WorkspaceMessageRecord> {
+    const id = msg.id ?? `wmsg-${randomUUID().slice(0, 8)}`;
+    const createdAt = normalizeIso(msg.createdAt);
+    const tx = this.sqlite.transaction((): WorkspaceMessageRecord => {
+      const latest = this.sqlite
+        .query<{ max_seq: number | null }, [string]>(
+          `SELECT MAX(seq) AS max_seq FROM workspace_messages WHERE workspace_id = ?`,
+        )
+        .get(msg.workspaceId);
+      const seq = (latest?.max_seq ?? 0) + 1;
+
+      this.db
+        .insert(schema.workspaceMessages)
+        .values({
+          id,
+          workspaceId: msg.workspaceId,
+          seq,
+          role: msg.role,
+          content: msg.content,
+          toolCallsJson: msg.toolCalls ? JSON.stringify(msg.toolCalls) : null,
+          triggerEventIdsJson: msg.triggerEventIds ? JSON.stringify(msg.triggerEventIds) : null,
+          usageJson: msg.usage ? JSON.stringify(msg.usage) : null,
+          createdAt,
+        })
+        .run();
+
+      return {
+        id,
+        workspaceId: msg.workspaceId,
+        seq,
+        role: msg.role,
+        content: msg.content,
+        ...(msg.toolCalls ? { toolCalls: msg.toolCalls } : {}),
+        ...(msg.triggerEventIds ? { triggerEventIds: msg.triggerEventIds } : {}),
+        ...(msg.usage ? { usage: msg.usage } : {}),
+        createdAt,
+      };
+    });
+    return tx.immediate();
+  }
+
+  async listWorkspaceMessages(
+    workspaceId: string,
+    options: { limit?: number; afterSeq?: number } = {},
+  ): Promise<WorkspaceMessageRecord[]> {
+    const limit = clampLimit(options.limit, 100, 200);
+    if (options.afterSeq !== undefined) {
+      const rows = this.db
+        .select()
+        .from(schema.workspaceMessages)
+        .where(
+          and(
+            eq(schema.workspaceMessages.workspaceId, workspaceId),
+            gt(schema.workspaceMessages.seq, options.afterSeq),
+          ),
+        )
+        .orderBy(asc(schema.workspaceMessages.seq))
+        .limit(limit)
+        .all();
+      return rows.map(mapWorkspaceMessageRow);
+    }
+
+    const rows = this.db
+      .select()
+      .from(schema.workspaceMessages)
+      .where(eq(schema.workspaceMessages.workspaceId, workspaceId))
+      .orderBy(desc(schema.workspaceMessages.seq))
+      .limit(limit)
+      .all();
+    rows.reverse();
+    return rows.map(mapWorkspaceMessageRow);
+  }
+
+  async enqueueCoordinatorEvent(
+    event: Omit<
+      CoordinatorEventRecord,
+      "id" | "status" | "attempts" | "availableAt" | "processedAt"
+    > & {
+      id?: string;
+      availableAt?: string;
+    },
+  ): Promise<CoordinatorEventRecord | null> {
+    const id = event.id ?? `cev-${randomUUID().slice(0, 8)}`;
+    const createdAt = normalizeIso(event.createdAt);
+    const availableAt = normalizeIso(event.availableAt ?? createdAt);
+    const dedupeKey = event.dedupeKey && event.dedupeKey.length > 0 ? event.dedupeKey : null;
+    const payloadJson = JSON.stringify(event.payload ?? {});
+
+    const res = this.sqlite
+      .query(
+        `INSERT INTO coordinator_events
+           (id, workspace_id, kind, dedupe_key, payload_json, status, attempts, available_at, error_message, created_at, processed_at)
+         VALUES (?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, NULL)
+         ON CONFLICT (workspace_id, dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING`,
+      )
+      .run(
+        id,
+        event.workspaceId,
+        event.kind,
+        dedupeKey,
+        payloadJson,
+        availableAt,
+        event.errorMessage ?? null,
+        createdAt,
+      );
+
+    if (res.changes === 0) return null;
+
+    return {
+      id,
+      workspaceId: event.workspaceId,
+      kind: event.kind,
+      ...(dedupeKey ? { dedupeKey } : {}),
+      payload: event.payload ?? {},
+      status: "pending",
+      attempts: 0,
+      availableAt,
+      ...(event.errorMessage ? { errorMessage: event.errorMessage } : {}),
+      createdAt,
+    };
+  }
+
+  async listCoordinatorEvents(
+    workspaceId: string,
+    options: { status?: CoordinatorEventStatus | CoordinatorEventStatus[]; limit?: number } = {},
+  ): Promise<CoordinatorEventRecord[]> {
+    const conditions = [eq(schema.coordinatorEvents.workspaceId, workspaceId)];
+    if (options.status) {
+      if (Array.isArray(options.status)) {
+        if (options.status.length > 0) {
+          conditions.push(inArray(schema.coordinatorEvents.status, options.status));
+        }
+      } else {
+        conditions.push(eq(schema.coordinatorEvents.status, options.status));
+      }
+    }
+    const rows = this.db
+      .select()
+      .from(schema.coordinatorEvents)
+      .where(and(...conditions))
+      .orderBy(asc(schema.coordinatorEvents.availableAt), asc(schema.coordinatorEvents.createdAt))
+      .limit(clampLimit(options.limit, 50, 200))
+      .all();
+    return rows.map(mapCoordinatorEventRow);
+  }
+
+  async claimNextCoordinatorBatch(
+    leaseOwner: string,
+    leaseTtlMs: number,
+    options: { nowIso?: string; maxEvents?: number } = {},
+  ): Promise<CoordinatorEventBatch | null> {
+    const nowMs = options.nowIso ? Date.parse(options.nowIso) : Date.now();
+    const nowIso = new Date(Number.isNaN(nowMs) ? Date.now() : nowMs).toISOString();
+    const expiresIso = new Date((Number.isNaN(nowMs) ? Date.now() : nowMs) + leaseTtlMs).toISOString();
+    const maxEvents = clampLimit(options.maxEvents, 100, 200);
+
+    const tx = this.sqlite.transaction((): CoordinatorEventBatch | null => {
+      const candidate = this.sqlite
+        .query<{ id: string }, [string, string, string]>(
+          `SELECT w.id FROM workspaces w
+           WHERE w.status = 'active'
+             AND (w.lease_expires_at IS NULL OR w.lease_expires_at <= ?)
+             AND EXISTS (
+               SELECT 1 FROM coordinator_events e
+               WHERE e.workspace_id = w.id
+                 AND (
+                   (e.status = 'pending' AND e.available_at <= ?)
+                   OR (e.status = 'processing' AND w.lease_expires_at IS NOT NULL AND w.lease_expires_at <= ?)
+                 )
+             )
+           ORDER BY w.updated_at ASC
+           LIMIT 1`,
+        )
+        .get(nowIso, nowIso, nowIso);
+
+      if (!candidate) return null;
+
+      const eventIds = this.sqlite
+        .query<{ id: string }, [string, string, number]>(
+          `SELECT id FROM coordinator_events
+           WHERE workspace_id = ?
+             AND ((status = 'pending' AND available_at <= ?) OR status = 'processing')
+           ORDER BY available_at ASC, created_at ASC, id ASC
+           LIMIT ?`,
+        )
+        .all(candidate.id, nowIso, maxEvents)
+        .map((r) => r.id);
+
+      if (eventIds.length === 0) return null;
+
+      this.sqlite
+        .query(
+          `UPDATE workspaces
+           SET lease_owner = ?, lease_expires_at = ?, updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(leaseOwner, expiresIso, nowIso, candidate.id);
+
+      const placeholders = eventIds.map(() => "?").join(", ");
+      this.sqlite
+        .query(
+          `UPDATE coordinator_events
+           SET status = 'processing', attempts = attempts + 1
+           WHERE id IN (${placeholders})`,
+        )
+        .run(...eventIds);
+
+      const wsRow = this.db
+        .select()
+        .from(schema.workspaces)
+        .where(eq(schema.workspaces.id, candidate.id))
+        .get();
+      if (!wsRow) return null;
+
+      const eventRows = this.db
+        .select()
+        .from(schema.coordinatorEvents)
+        .where(inArray(schema.coordinatorEvents.id, eventIds))
+        .orderBy(
+          asc(schema.coordinatorEvents.availableAt),
+          asc(schema.coordinatorEvents.createdAt),
+          asc(schema.coordinatorEvents.id),
+        )
+        .all();
+
+      return {
+        workspace: mapWorkspaceRow(wsRow),
+        events: eventRows.map(mapCoordinatorEventRow),
+      };
+    });
+
+    return tx.immediate();
+  }
+
+  async completeCoordinatorEvents(
+    eventIds: string[],
+    outcome:
+      | { status: "done"; processedAt?: string }
+      | { status: "failed"; errorMessage: string; retryAt?: string; processedAt?: string },
+  ): Promise<void> {
+    if (eventIds.length === 0) return;
+    const nowIso = normalizeIso(outcome.processedAt ?? new Date().toISOString());
+    const placeholders = eventIds.map(() => "?").join(", ");
+
+    if (outcome.status === "done") {
+      this.sqlite
+        .query(
+          `UPDATE coordinator_events
+           SET status = 'done', error_message = NULL, processed_at = ?
+           WHERE id IN (${placeholders})`,
+        )
+        .run(nowIso, ...eventIds);
+      return;
+    }
+
+    if (outcome.retryAt) {
+      this.sqlite
+        .query(
+          `UPDATE coordinator_events
+           SET status = 'pending', error_message = ?, available_at = ?, processed_at = NULL
+           WHERE id IN (${placeholders})`,
+        )
+        .run(outcome.errorMessage, normalizeIso(outcome.retryAt), ...eventIds);
+      return;
+    }
+
+    this.sqlite
+      .query(
+        `UPDATE coordinator_events
+         SET status = 'failed', error_message = ?, processed_at = ?
+         WHERE id IN (${placeholders})`,
+      )
+      .run(outcome.errorMessage, nowIso, ...eventIds);
+  }
+
+  async renewWorkspaceLease(
+    workspaceId: string,
+    leaseOwner: string,
+    leaseTtlMs: number,
+  ): Promise<boolean> {
+    const now = Date.now();
+    const res = this.sqlite
+      .query(
+        `UPDATE workspaces
+         SET lease_expires_at = ?, updated_at = ?
+         WHERE id = ? AND status = 'active' AND lease_owner = ?`,
+      )
+      .run(new Date(now + leaseTtlMs).toISOString(), new Date(now).toISOString(), workspaceId, leaseOwner);
+    return res.changes > 0;
+  }
+
+  async releaseWorkspaceLease(workspaceId: string, leaseOwner: string): Promise<boolean> {
+    const res = this.sqlite
+      .query(
+        `UPDATE workspaces
+         SET lease_owner = NULL, lease_expires_at = NULL, updated_at = ?
+         WHERE id = ? AND lease_owner = ?`,
+      )
+      .run(new Date().toISOString(), workspaceId, leaseOwner);
+    return res.changes > 0;
+  }
+
+  async attachRunToWorkspace(runId: string, workspaceId: string | null): Promise<RunRecord | null> {
+    const res = this.sqlite
+      .query(`UPDATE runs SET workspace_id = ?, updated_at = ? WHERE id = ?`)
+      .run(workspaceId, new Date().toISOString(), runId);
+    if (res.changes === 0) return null;
+    const row = this.db.select().from(schema.runs).where(eq(schema.runs.id, runId)).get();
+    return row ? mapRunRow(row) : null;
+  }
+
+  async attachTaskToWorkspace(taskId: string, workspaceId: string | null): Promise<TaskRecord | null> {
+    const res = this.sqlite
+      .query(`UPDATE tasks SET workspace_id = ?, updated_at = ? WHERE id = ?`)
+      .run(workspaceId, new Date().toISOString(), taskId);
+    if (res.changes === 0) return null;
+    const row = this.db.select().from(schema.tasks).where(eq(schema.tasks.id, taskId)).get();
+    return row ? mapTaskRow(row) : null;
+  }
+
+  async listTasksForWorkspace(workspaceId: string, limit = 50): Promise<TaskRecord[]> {
+    const rows = this.db
+      .select()
+      .from(schema.tasks)
+      .where(eq(schema.tasks.workspaceId, workspaceId))
+      .orderBy(desc(schema.tasks.updatedAt))
+      .limit(clampLimit(limit, 50, 200))
+      .all();
+    return rows.map(mapTaskRow);
   }
 }

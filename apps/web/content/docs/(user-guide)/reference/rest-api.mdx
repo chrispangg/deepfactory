@@ -32,6 +32,7 @@ Look for a name in `features` instead of comparing versions. A server from befor
 | `repo-check` | [`POST /api/v1/repos/check`](#checking-a-repo) |
 | `repo-commit` | [`repo.commit`](/docs/cloud-runs/launching-runs#where-the-work-starts), and an error when a branch is missing |
 | `repo-filter` | [`?repo=`](#listing-one-repos-work) on tasks and runs |
+| `foreman` | [Foreman Workspaces (`/api/v1/workspaces`)](#foreman-workspaces-apiv1workspaces) and workspace SSE streams (enabled by default; opt out via `coordinator.enabled: false` in `runtime.yaml`) |
 
 ### Checking a Repo
 
@@ -53,7 +54,7 @@ When auth is on, `answeredBy` and `author` are always the user that the key or c
 | Method | Path | Description |
 | --- | --- | --- |
 | `GET` | `/api/factory` | Returns live `CompiledFactory` IR and React Flow `blueprintGraph` (`nodes`, `edges`). `scopePath` lists the groups a node is in, outermost first, and a group's last stage links to whatever follows the group. [Stages that run at the same time](/docs/concepts/blueprints-and-gates#stages-that-run-at-the-same-time) lead to a node of the `kind` `merge`, whose `merges` lists them |
-| `GET` | `/api/events/stream` | Global SSE stream (`connected`, `task_updated`, `run_updated`, `message_updated`, `event`, `gate_opened`, `gate_answered`, `scores_updated`). Optional `?taskId=` and `?runId=` filters |
+| `GET` | `/api/events/stream` | Global SSE stream (`connected`, `task_updated`, `run_updated`, `message_updated`, `event`, `gate_opened`, `gate_answered`, `scores_updated`, `workspace_updated`, `workspace_message_updated`). Optional `?taskId=`, `?runId=`, and `?workspaceId=` filters |
 | `GET` | `/api/tasks` | Lists Blueprint tasks (`?limit=50`, [`?repo=`](#listing-one-repos-work)), each with its `task`, [`stages`](#task-stages), [`agents`](#agents-and-models), `openGates`, `scores` and [`missingScores`](#missing-scores). `openGate` is the one that has been open longest. `blueprints` has the Blueprint of each task whose factory came from its repo, by `snapshotId` |
 | `POST` | `/api/tasks` | Starts a Blueprint task `{ prompt, startStage?, triggerSource?, repo?, factory?, budget? }`. Runs synchronously by default; pass `?sync=false` to run in background |
 | `GET` | `/api/tasks/:id` | Returns `{ task, stages, runs, gates, events, scores, missingScores, usage, limit, reachedLimit?, blueprintGraph? }` for one task. `blueprintGraph` comes from the task's pinned factory snapshot |
@@ -171,6 +172,20 @@ Scoring the run again replaces the entry, with a score or a newer reason.
 | `POST` | `/api/v1/runs/:id/children` | Spawns a child run (`202`, or `?sync=true` for `201`); enforces `spawnableBy` (`403` on violation) and refuses unknown workers (`400`). Without `worker`, the child gets its parent's. The child starts with [the parent's files](/docs/cloud-runs/multi-agent-orchestration#how-files-move-between-runs), or from a clean clone when the body has `repo`. The response has `start` when files were left out |
 | `GET` | `/api/v1/runs/:id/mailbox` | Lists durable inter-agent mailbox messages involving `:id` |
 | `POST` | `/api/v1/runs/:id/mailbox` | Posts a mailbox message `{ toRunId, body, kind? }` (`201`) |
+
+## Foreman Workspaces (`/api/v1/workspaces`)
+
+Enabled by default (`coordinator.enabled: true` in `runtime.yaml`, exposing `"foreman"` in `/api/version` `features`; returns `404` when opted out). Every write requires `operator` or `admin` when auth is enabled (`403` for `viewer`), and `goal`, `instructions`, and message bodies are redacted through `SecretRedactor` before persistence or SSE broadcast.
+
+| Method | Path | Description |
+| --- | --- | --- |
+| `GET` | `/api/v1/workspaces` | Lists workspaces (`?status=active,paused,archived`, `?limit=50`, max `200`), each with `{ workspace, activeRunsCount, activeTasksCount, openGatesCount }` |
+| `POST` | `/api/v1/workspaces` | Creates a workspace (`201`). Body: `{ name, goal?, instructions?, repos?, factoryChoice?, factoryName? }`. `repos` supports `0..N` `RunRepoSpec` entries (`[]` by default) |
+| `GET` | `/api/v1/workspaces/:id` | Returns `{ workspace, messages, runs, tasks, gates }` with bounded recent `messages` (`?limit=100`, max `200`, optional `?afterSeq=`), linked runs/tasks, and open gates |
+| `PATCH` | `/api/v1/workspaces/:id` | Updates `{ name?, goal?, instructions?, repos?, factoryChoice?, status?, expectedVersion? }` (`status`: `active`, `paused`, `archived`). Returns `409` with `code: "WORKSPACE_VERSION_CONFLICT"` when `expectedVersion` does not match |
+| `POST` | `/api/v1/workspaces/:id/messages` | Appends a user message `{ content, author? }` and enqueues an immediate `user_message` coordinator wake event (`202`). Returns `409` if the workspace is `archived` |
+| `POST` | `/api/v1/workspaces/:id/attach` | Links an existing standalone `runId` and/or Blueprint `taskId` into this workspace (`200`) |
+| `GET` | `/api/v1/workspaces/:id/stream` | Workspace-scoped SSE stream; replays recent persisted messages honoring `?afterSeq=` or `Last-Event-ID`, then streams live `workspace_updated`, `workspace_message_updated`, and linked run/task frames |
 
 ## Benchmarks, Analytics, Server Factory, Repo Secrets & Webhook Inspector
 

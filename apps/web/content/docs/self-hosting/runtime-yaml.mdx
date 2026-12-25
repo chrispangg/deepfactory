@@ -158,6 +158,15 @@ blueprint:
 
 See [Stage Limit](/docs/foundry-config/blueprints#stage-limit) for what counts.
 
+### `coordinator`
+
+Enable or opt out of the Foreman Coordinator workspace API and `"foreman"` capability flag:
+
+```yaml title="runtime.yaml"
+coordinator:
+  enabled: true # default; set to false to disable /api/v1/workspaces
+```
+
 ### `llm`
 
 Configure the LLM client powering `LlmBlueprintEvaluator` and `LlmScorerJudge`:
