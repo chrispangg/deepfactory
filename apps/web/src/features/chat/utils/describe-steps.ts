@@ -26,14 +26,32 @@ export function isCommand(toolName: string): boolean {
   return toAction(toolName) === "run";
 }
 
+const SHELL_CALL = /^(?:\S*\/)?(?:ba|z|da)?sh -l?c (.+)$/s;
+/** Text in quotes, or outside them without a space or anything else the shell would act on. */
+const QUOTED_PART = /'([^']*)'|"((?:[^"\\]|\\.)*)"|((?:[^\s'"\\;&|<>()$`]|\\.)+)/gsy;
+
+/** Codex runs everything as `/bin/bash -lc "<command>"`. Gives the command, or the text as it was. */
+function unwrapShell(text: string): string {
+  const quoted = SHELL_CALL.exec(text)?.[1];
+  if (!quoted) return text;
+  let command = "";
+  let end = 0;
+  for (const [part, single, double, bare] of quoted.matchAll(QUOTED_PART)) {
+    command += single ?? double?.replace(/\\([$`"\\])/g, "$1") ?? bare!.replace(/\\(.)/gs, "$1");
+    end += part.length;
+  }
+  return end === quoted.length && command.trim() ? command.trim() : text;
+}
+
 /** The part of a tool's input worth showing on one line. */
 export function summarizeInput(input: unknown): string {
   if (!input || typeof input !== "object") return "";
   const fields = input as Record<string, unknown>;
   for (const key of INPUT_KEYS) {
     const value = fields[key];
+    if (Array.isArray(value) && value.length === 3 && SHELL_CALL.test(value.join(" "))) return String(value[2]).trim();
     const text = Array.isArray(value) ? value.join(" ") : value;
-    if (typeof text === "string" && text.trim()) return text.trim();
+    if (typeof text === "string" && text.trim()) return unwrapShell(text.trim());
   }
   return "";
 }

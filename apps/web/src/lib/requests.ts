@@ -1,5 +1,4 @@
 import { summarizeAgents } from "./agents";
-import { isSafeHttpUrl } from "./utils";
 import {
   buildStageSteps,
   getCurrentSteps,
@@ -14,7 +13,7 @@ import type {
   RunRecord,
   TaskDetailResponse,
   TaskListItem,
-} from "@/types/api";
+} from "../types/api";
 
 /** How many runs the pages load. The server sends the most recently updated ones. */
 export const RUN_LIST_LIMIT = 100;
@@ -79,6 +78,16 @@ export interface RequestGroups {
 }
 
 const TITLE_LENGTH = 100;
+
+function isSafeHttpUrl(url: string | null | undefined): url is string {
+  if (!url) return false;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
 
 function toTitle(text: string): string {
   const firstLine = text.trim().split(/\r?\n/)[0] ?? "";

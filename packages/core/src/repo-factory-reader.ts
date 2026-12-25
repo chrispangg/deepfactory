@@ -92,16 +92,7 @@ export class RepoFactoryReader {
 
   async read(request: RepoFactoryRequest): Promise<RepoFactoryResult> {
     const { forge, owner, name, limits } = request;
-    if (![...owner.split("/"), name].every(isSafePathPart)) {
-      throw new RepoFactoryReadError(`"${cleanText(`${owner}/${name}`)}" isn't a repo name.`);
-    }
-    const url = forge.getCloneUrl(owner, name);
-    const headers = await forge.resolveGitAuthHeaders({
-      factoryName: "repo-factory",
-      purpose: "worker",
-    });
-    const label = `${owner}/${name}`;
-    const env = buildGitEnv(url, headers);
+    const { url, env, label } = await this.connect(request);
     const tip = await this.findCommit({ url, env, label, branch: request.branch });
     if (!tip) return { kind: "no-branch", ...(request.branch ? { branch: request.branch } : {}) };
 
@@ -130,6 +121,28 @@ export class RepoFactoryReader {
     return confined.ok
       ? { kind: "ok", ...tip, factory: confined.factory, notices: confined.notices }
       : { kind: "invalid", ...tip, problems: confined.problems };
+  }
+
+  async hasBranch(request: Omit<RepoFactoryRequest, "limits"> & { branch: string }): Promise<boolean> {
+    return (await this.findCommit({ ...(await this.connect(request)), branch: request.branch })) !== null;
+  }
+
+  private async connect({ forge, owner, name }: Pick<RepoFactoryRequest, "forge" | "owner" | "name">) {
+    const label = `${owner}/${name}`;
+    if (![...owner.split("/"), name].every(isSafePathPart)) {
+      throw new RepoFactoryReadError(`"${cleanText(label)}" isn't a repo name.`);
+    }
+    let url: string;
+    try {
+      url = forge.getCloneUrl(owner, name);
+    } catch (error) {
+      throw new RepoFactoryReadError((error as Error).message);
+    }
+    const headers = await forge.resolveGitAuthHeaders({
+      factoryName: "repo-factory",
+      purpose: "worker",
+    });
+    return { url, env: buildGitEnv(url, headers), label };
   }
 
   private async findCommit(request: {

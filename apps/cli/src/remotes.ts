@@ -1,6 +1,7 @@
 import { canAsk, confirm } from "./ask.ts";
 import { CliError } from "./cli-error.ts";
 import type { CliIo } from "./cli.ts";
+import { isInRepo, runGit } from "./git.ts";
 import { COMMAND, ENV_PREFIX, SETTINGS_NAME } from "./names.ts";
 import { cleanText, connect, findServer, forgetServer, normalizeAddress, parseServerAddress } from "./servers.ts";
 
@@ -13,31 +14,18 @@ const isName = (name: string) => /^[a-z0-9][a-z0-9_-]{0,63}$/i.test(name);
 
 /**
  * Names and addresses live in Git's own settings. A clone never brings those along, and Git can already
- * choose them by folder. The options keep a downloaded folder from running programs through its settings.
+ * choose them by folder.
  */
 function gitConfig(args: string[]): { exitCode: number; stdout: string } {
-  const command = ["git", "--no-pager", "-c", "core.fsmonitor=false", "-c", "safe.bareRepository=explicit"];
-  let done: Bun.SyncSubprocess<"pipe", "pipe">;
-  try {
-    done = Bun.spawnSync([...command, "config", ...args], { stdout: "pipe", stderr: "pipe" });
-  } catch {
-    throw new CliError("Git isn't installed, and remotes are saved in its settings.");
-  }
+  const { exitCode, stdout, stderr } = runGit(["config", ...args]);
   // 1 means that nothing matched.
-  const exitCode = done.exitCode ?? 128;
-  if (exitCode > 1) {
-    throw new CliError(`Git couldn't use its settings: ${cleanText(done.stderr.toString().trim())}`);
-  }
-  return { exitCode, stdout: done.stdout.toString() };
+  if (exitCode > 1) throw new CliError(`Git couldn't use its settings: ${cleanText(stderr)}`);
+  return { exitCode, stdout };
 }
 
 function readSetting(key: string, scope?: Scope): string | undefined {
   const { exitCode, stdout } = gitConfig([...(scope ? [scope] : []), "-z", "--get", key]);
   return exitCode === 0 ? stdout.replace(/\0$/, "") : undefined;
-}
-
-function isInRepo(): boolean {
-  return Bun.spawnSync(["git", "-c", "safe.bareRepository=explicit", "rev-parse", "--git-dir"]).exitCode === 0;
 }
 
 function getScope(flags: Flags): Scope {
@@ -104,6 +92,47 @@ export function resolveServer(flags: Flags): ServerChoice {
       ...(key ? { authorization: `Bearer ${key}` } : {}),
     }),
   };
+}
+
+export interface ChosenServer extends ServerChoice {
+  serverUrl: string;
+  /** The remote's name, or the address for a server without one. */
+  name: string;
+  isRemote: boolean;
+  /** The flag that chooses the same server again. Empty when it's chosen without one. */
+  sameServer: string;
+}
+
+/**
+ * The server for a command that always needs one: the one it was told to use, then this repo's default,
+ * then the one for every repo.
+ */
+export function chooseServer(flags: Flags): ChosenServer {
+  const told = resolveServer(flags);
+  if (typeof flags.remote === "string") {
+    const sameServer = ` --remote ${flags.remote}`;
+    return { ...told, serverUrl: told.serverUrl!, name: flags.remote, isRemote: true, sameServer };
+  }
+  if (told.serverUrl) {
+    if (!URL.canParse(told.serverUrl) || !/^https?:/.test(told.serverUrl)) {
+      throw new CliError("The server's address must start with http:// or https://.");
+    }
+    const sameServer = flags.server ? ` --server ${told.serverUrl}` : "";
+    return { ...told, serverUrl: told.serverUrl, name: new URL(told.serverUrl).host, isRemote: false, sameServer };
+  }
+  if (flags.token) throw new CliError("--token also needs --server.");
+
+  const { addresses, defaultName } = readRemotes();
+  const names = [...addresses.keys()];
+  const name = defaultName ?? (names.length === 1 ? names[0] : undefined);
+  if (!name) {
+    throw new CliError(
+      names.length === 0
+        ? `You haven't connected to a server yet. Connect to one: ${COMMAND} remote add local http://localhost:4310`
+        : `Which server? You have: ${names.join(", ")}. Add --remote <name>, or choose a default: ${COMMAND} remote use <name>`,
+    );
+  }
+  return { ...chooseServer({ ...flags, remote: name }), sameServer: "" };
 }
 
 const USAGE = `Usage:

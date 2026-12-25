@@ -97,8 +97,12 @@ function git(cwd: string, ...args: string[]): string {
   return proc.stdout.toString().trim();
 }
 
-export async function waitFor<T>(what: string, check: () => Promise<T | undefined | false> | T | undefined | false) {
-  const deadline = Date.now() + 20_000;
+export async function waitFor<T>(
+  what: string,
+  check: () => Promise<T | undefined | false> | T | undefined | false,
+  timeoutMs = 20_000,
+) {
+  const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const value = await check();
     if (value) return value;
@@ -365,6 +369,8 @@ export async function createHost(options: HostOptions) {
   }
 
   const host = {
+    /** The bare repo that tasks start from. */
+    remote,
     forge,
     /** The factory's folder. */
     factory,
@@ -417,6 +423,8 @@ export async function createHost(options: HostOptions) {
         leaseSec?: number;
         maxSteps?: number;
         concurrency?: number;
+        /** For a server that comes back at the same address. */
+        port?: number;
         /** The agent for every new run, set the way a host would. */
         agent?: string;
       } = {},
@@ -431,7 +439,7 @@ export async function createHost(options: HostOptions) {
           "--runtime",
           runtime,
           "--port",
-          "0",
+          String(options.port ?? 0),
         ],
         {
           env: {
@@ -597,11 +605,15 @@ export async function createHost(options: HostOptions) {
         /** Sends a follow-up and waits for the agent to finish. */
         reply: (runId: string, content: string) =>
           request(`/api/v1/runs/${runId}/followups?sync=true`, { content }),
-        waitForEnd: (id: string) =>
-          waitFor("the task to end", async () => {
-            const { task } = await getTask(id);
-            return ["completed", "failed", "cancelled"].includes(task.status) && task;
-          }),
+        waitForEnd: (id: string, timeoutMs?: number) =>
+          waitFor(
+            "the task to end",
+            async () => {
+              const { task } = await getTask(id);
+              return ["completed", "failed", "cancelled"].includes(task.status) && task;
+            },
+            timeoutMs,
+          ),
         listRuns: async (id: string) => {
           const { runs } = (await request("/api/v1/runs")) as { runs: RunRecord[] };
           return runs

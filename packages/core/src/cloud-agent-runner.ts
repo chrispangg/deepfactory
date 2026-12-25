@@ -1467,14 +1467,16 @@ export class CloudAgentRunEngine {
 
   /**
    * Runs a queued Blueprint stage once this server has a place for it. `beforeStart` runs when its
-   * turn comes, and can throw to leave the stage queued.
+   * turn comes, and can throw to leave the stage queued. It gets in line before this returns, so that
+   * stages keep the order they were started in.
    */
   async executeStage(
-    runId: string,
+    run: RunRecord,
     leaseOwner: string,
     opts: { factoryOverride: CompiledFactory; beforeStart: () => Promise<void> },
   ): Promise<RunRecord> {
-    return this.withSlot((await this.stateStore.getRun(runId))!, async () => {
+    const runId = run.id;
+    return this.withSlot(run, async () => {
       await opts.beforeStart();
       // Someone may have stopped it through another server.
       if (!(await this.stateStore.claimRun(runId, leaseOwner, this.leaseTtlMs))) {

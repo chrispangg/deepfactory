@@ -1,11 +1,11 @@
-import { describeOwnAgent, summarizeAgents } from "@/lib/agents";
+import { describeOwnAgent, summarizeAgents } from "../../../lib/agents";
 import {
   buildRunRequest,
   buildTaskDetailRequest,
   type RequestItem,
   summarizeSubAgents,
-} from "@/lib/requests";
-import { getStageLabel } from "@/lib/stages";
+} from "../../../lib/requests";
+import { getStageLabel } from "../../../lib/stages";
 import type {
   BlueprintGraphPayload,
   EventRecord,
@@ -13,8 +13,8 @@ import type {
   RunMessageRecord,
   RunRecord,
   RunRepoSpec,
-} from "@/types/api";
-import type { ChatSource } from "./chat-source";
+} from "../../../types/api";
+import { type ChatSource, eventKey } from "./chat-source";
 import type { ToolStep } from "./describe-steps";
 
 export type Activity =
@@ -26,7 +26,7 @@ export type Activity =
 
 export type TurnLead =
   | { kind: "message"; text: string; author?: string; unsent?: boolean }
-  | { kind: "answer"; question: string; answer: string; note?: string; by?: string };
+  | { kind: "answer"; gateId: string; question: string; answer: string; note?: string; by?: string };
 
 export interface TurnStage {
   runId: string;
@@ -91,8 +91,9 @@ function toEntries(records: EventRecord[], gates: GateRecord[]): Entry[] {
   const entries: Entry[] = [];
   const spoke = new Set<string>();
 
-  records.forEach(({ event, runId, seq, ts: at }, index) => {
-    const id = `${runId ?? "task"}:${seq}:${index}`;
+  records.forEach((record) => {
+    const { event, runId, ts: at } = record;
+    const id = eventKey(record);
     switch (event.kind) {
       case "assistant_text":
         if (!text(event.text)) return;
@@ -154,6 +155,7 @@ function toEntries(records: EventRecord[], gates: GateRecord[]): Entry[] {
           id,
           lead: {
             kind: "answer",
+            gateId: gate?.id ?? text(event.gateId),
             question: gate?.prompt ?? "",
             answer: text(event.answer),
             note: text(event.note) || undefined,

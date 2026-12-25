@@ -33,6 +33,7 @@ Follow the Bulletproof React conventions in `apps/web/src/`:
 8. Name agents with the helpers in `apps/web/src/lib/agents.ts`, and say "agent" in the interface, not "harness". `summarizeAgents` says once what a group of runs shares.
 9. If the screen calls a new endpoint, answer it in `demo/stand-in.ts` too, so the [browser demo](/docs/developers/contributing#browser-demo) can show it.
 10. Add the screen to the [browser smoke tests](/docs/developers/contributing#browser-smoke-tests) in `apps/web/e2e/`.
+11. The CLI builds chats and lists with the files under `exports` in `apps/web/package.json`. Give those files, and what they import, relative imports and no React or browser code.
 
 ## Authoring Fumadocs Documentation
 
