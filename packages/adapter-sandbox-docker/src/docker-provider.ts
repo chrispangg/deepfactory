@@ -13,6 +13,15 @@ import type {
 import { DEFAULT_SANDBOX_IMAGE } from "@specfoundry/protocol";
 import type { ResolvedRunner } from "@specfoundry/spec";
 import { EgressProxy } from "./egress-proxy.ts";
+import {
+  createSandboxNetwork,
+  findServerRoute,
+  removeSandboxNetwork,
+  SANDBOX_NO_PROXY,
+  SANDBOX_PROXY_URL,
+  type SandboxNetwork,
+  type ServerRoute,
+} from "./sandbox-network.ts";
 import { type DockerHost, fitToHost, type InstanceShape, parseDockerHost } from "./host-limits.ts";
 
 const EXEC_ID_ENV = "SPECFOUNDRY_EXEC_ID";
@@ -155,17 +164,17 @@ export interface DockerSandboxOptions {
    */
   controlPlaneContainer?: string;
   /**
-   * Attach sandboxes with a `networkPolicy` to a `--internal` Docker network (default `true`).
-   * Set to `false` when targeting a remote/DinD daemon where `--internal` blocks routing
-   * back to the Control Plane's EgressProxy.
+   * Gives each sandbox a Docker network that leads only to its own proxy (default `true`). With
+   * `false`, sandboxes can reach the Docker host and everything it can.
    */
   useInternalNetwork?: boolean;
+  /** Hosts on a private network that sandboxes may reach without naming them in `allowedHosts`. */
+  privateHosts?: string[];
 }
 
 interface ActiveDockerSandbox {
-  containerId: string;
-  networkName?: string;
-  attachedControlPlaneContainer?: string;
+  containerId?: string;
+  network?: SandboxNetwork;
   proxy?: EgressProxy;
   user?: SandboxUser;
 }
@@ -178,6 +187,22 @@ interface SandboxUser {
 }
 
 const USER_LABEL = "specfoundry.user";
+
+/**
+ * What root in a sandbox still needs to install packages, own files and switch users. Docker's other
+ * defaults are left out, such as sending forged network packets and creating devices.
+ */
+const PRIVILEGE_ARGS = [
+  "--cap-drop",
+  "ALL",
+  ...["CHOWN", "DAC_OVERRIDE", "FOWNER", "KILL", "SETGID", "SETUID"].flatMap((cap) => ["--cap-add", cap]),
+  "--security-opt",
+  "no-new-privileges",
+  // Counts threads too. Big builds and browsers stay well below it, and a runaway loop hits it
+  // before the host runs out.
+  "--pids-limit",
+  "4096",
+];
 /** Where harnesses stage their config. Codex also writes here. */
 const RUNTIME_DIR = "/run/factory";
 
@@ -185,11 +210,9 @@ export const MISSING_DEFAULT_IMAGE = [
   `The default sandbox image '${DEFAULT_SANDBOX_IMAGE}' is not on this Docker host.`,
   "Build it from your SpecFoundry checkout, then start the run again.",
   "Docker Compose: `docker compose build sandbox-image`.",
-  "Compose with the dind profile: `docker compose --profile dind run --rm sandbox-image-dind`.",
+  "With docker-compose.dind.yml: `docker compose -f docker-compose.yml -f docker-compose.dind.yml run --rm sandbox-image-dind`.",
   `Without Compose: \`docker build -t ${DEFAULT_SANDBOX_IMAGE} deploy/sandbox\`.`,
 ].join(" ");
-
-const CONTROL_PLANE_PROXY_ALIAS = "specfoundry-proxy";
 
 function networkPrefix(runId: string): string {
   return `specfoundry-net-${runId}-`.replace(/[^a-zA-Z0-9_.-]/g, "-");
@@ -214,7 +237,7 @@ export function buildRunnerDockerfile(runner: ResolvedRunner): string {
 /**
  * Local Docker Engine SandboxProvider implementing:
  * - Derived runner image layer caching keyed by runnerHash (`specfoundry-runner:<hash>`)
- * - Internal Docker network + host CONNECT EgressProxy for strict `networkPolicy`
+ * - A network of its own for each sandbox, which leads only to its `EgressProxy`
  * - Tar-stream file transfer (`putFiles`/`getFiles`) with zero host bind mounts
  * - Streaming `docker exec`
  */
@@ -231,11 +254,14 @@ export class DockerSandboxProvider implements SandboxProvider {
   private readonly imagePrefix: string;
   private readonly workspaceDir: string;
   private readonly executor: ProcessExecutor;
-  private readonly proxyListenHost: string;
+  private readonly proxyListenHost?: string;
   private readonly containerProxyHost: string;
   private readonly controlPlaneContainerOption?: string;
   private readonly useInternalNetwork: boolean;
+  private readonly privateHosts: string[];
+  private readonly cli: { docker: string; executor: ProcessExecutor };
   private resolvedControlPlaneContainer?: string | null;
+  private serverRoute?: Promise<ServerRoute>;
   private readonly active = new Map<string, ActiveDockerSandbox>();
 
   constructor(options: DockerSandboxOptions = {}) {
@@ -243,10 +269,12 @@ export class DockerSandboxProvider implements SandboxProvider {
     this.imagePrefix = options.imagePrefix ?? "specfoundry-runner";
     this.workspaceDir = options.workspaceDir ?? "/workspace";
     this.executor = options.executor ?? new BunProcessExecutor();
-    this.proxyListenHost = options.proxyListenHost ?? "0.0.0.0";
+    this.proxyListenHost = options.proxyListenHost;
     this.containerProxyHost = options.containerProxyHost ?? "host.docker.internal";
     this.controlPlaneContainerOption = options.controlPlaneContainer;
     this.useInternalNetwork = options.useInternalNetwork ?? true;
+    this.privateHosts = options.privateHosts ?? [];
+    this.cli = { docker: this.docker, executor: this.executor };
   }
 
   private async resolveControlPlaneContainer(): Promise<string | null> {
@@ -371,6 +399,13 @@ export class DockerSandboxProvider implements SandboxProvider {
   }
 
   async allocate(req: SandboxAllocateRequest): Promise<SandboxHandle> {
+    const labels = [
+      "--label",
+      "specfoundry.managed=true",
+      ...(req.taskId ? ["--label", `specfoundry.task=${req.taskId}`] : []),
+      "--label",
+      `specfoundry.run=${req.runId}`,
+    ];
     const args: string[] = [
       this.docker,
       "run",
@@ -378,11 +413,8 @@ export class DockerSandboxProvider implements SandboxProvider {
       "--init",
       "-w",
       this.workspaceDir,
-      "--label",
-      "specfoundry.managed=true",
-      ...(req.taskId ? ["--label", `specfoundry.task=${req.taskId}`] : []),
-      "--label",
-      `specfoundry.run=${req.runId}`,
+      ...PRIVILEGE_ARGS,
+      ...labels,
     ];
 
     const shape = req.target.metadata?.instanceShape as InstanceShape | undefined;
@@ -391,118 +423,95 @@ export class DockerSandboxProvider implements SandboxProvider {
       : undefined;
     if (limits) args.push(...limits.args);
 
-    let proxy: EgressProxy | undefined;
-    let networkName: string | undefined;
-    let attachedControlPlaneContainer: string | undefined;
+    const state: ActiveDockerSandbox = {};
     const containerEnv: Record<string, string> = { ...req.env };
+    let proxyUrl: string | undefined;
+    try {
+      const isIsolated = this.useInternalNetwork;
+      const usesProxy = isIsolated || (req.networkPolicy !== undefined && req.networkPolicy !== null);
+      if (usesProxy || req.serverUrls?.length) {
+        const route = isIsolated ? await this.getServerRoute() : undefined;
+        const proxy = new EgressProxy(req.networkPolicy, {
+          listenHost: this.proxyListenHost ?? route?.listenHost ?? "0.0.0.0",
+          serverUrls: req.serverUrls,
+          privateHosts: this.privateHosts,
+        });
+        await proxy.start();
+        state.proxy = proxy;
+        proxyUrl = `http://${this.containerProxyHost}:${proxy.port}`;
 
-    if (req.networkPolicy !== undefined && req.networkPolicy !== null) {
-      proxy = new EgressProxy(req.networkPolicy, { listenHost: this.proxyListenHost });
-      await proxy.start();
-
-      const controlPlaneContainer = await this.resolveControlPlaneContainer();
-      let proxyHost = this.containerProxyHost;
-
-      if (this.useInternalNetwork) {
-        networkName = `${networkPrefix(req.runId)}${Date.now()}`;
-        const netRes = await this.executor.run([
-          this.docker,
-          "network",
-          "create",
-          "--internal",
-          "--label",
-          "specfoundry.managed=true",
-          networkName,
-        ]);
-        if (netRes.exitCode !== 0) {
-          await proxy.stop();
-          throw new Error(`Failed to create internal Docker network: ${netRes.stderr.trim()}`);
+        if (route) {
+          state.network = await createSandboxNetwork(this.cli, {
+            name: `${networkPrefix(req.runId)}${Date.now()}`,
+            labels,
+            route,
+            proxyPort: proxy.port,
+          });
+          args.push("--network", state.network.name);
+          proxyUrl = SANDBOX_PROXY_URL;
+          containerEnv.NO_PROXY = SANDBOX_NO_PROXY;
+          containerEnv.no_proxy = SANDBOX_NO_PROXY;
         }
-        args.push("--network", networkName);
-
-        if (controlPlaneContainer) {
-          const connectRes = await this.executor.run([
-            this.docker,
-            "network",
-            "connect",
-            "--alias",
-            CONTROL_PLANE_PROXY_ALIAS,
-            networkName,
-            controlPlaneContainer,
-          ]);
-          if (connectRes.exitCode !== 0) {
-            await this.executor.run([this.docker, "network", "rm", networkName]);
-            await proxy.stop();
-            throw new Error(
-              `Failed to attach Control Plane container '${controlPlaneContainer}' to internal network: ${connectRes.stderr.trim()}`,
-            );
-          }
-          attachedControlPlaneContainer = controlPlaneContainer;
-          proxyHost = CONTROL_PLANE_PROXY_ALIAS;
-        } else {
-          args.push("--add-host", `${this.containerProxyHost}:host-gateway`);
+        if (usesProxy) {
+          containerEnv.HTTP_PROXY = proxyUrl;
+          containerEnv.HTTPS_PROXY = proxyUrl;
+          containerEnv.http_proxy = proxyUrl;
+          containerEnv.https_proxy = proxyUrl;
         }
-      } else if (!controlPlaneContainer && this.containerProxyHost === "host.docker.internal") {
+      }
+      if (!isIsolated && this.containerProxyHost === "host.docker.internal") {
         args.push("--add-host", `${this.containerProxyHost}:host-gateway`);
       }
 
-      const proxyUrl = `http://${proxyHost}:${proxy.port}`;
-      containerEnv.HTTP_PROXY = proxyUrl;
-      containerEnv.HTTPS_PROXY = proxyUrl;
-      containerEnv.http_proxy = proxyUrl;
-      containerEnv.https_proxy = proxyUrl;
-    } else if (this.containerProxyHost === "host.docker.internal") {
-      args.push("--add-host", `${this.containerProxyHost}:host-gateway`);
-    }
-
-    for (const [k, v] of Object.entries(containerEnv)) {
-      args.push("-e", `${k}=${v}`);
-    }
-
-    args.push(req.target.targetRef, "sleep", "infinity");
-
-    const res = await this.executor.run(args);
-    if (res.exitCode !== 0) {
-      if (attachedControlPlaneContainer && networkName) {
-        await this.executor.run([
-          this.docker,
-          "network",
-          "disconnect",
-          "-f",
-          networkName,
-          attachedControlPlaneContainer,
-        ]);
+      for (const [k, v] of Object.entries(containerEnv)) {
+        args.push("-e", `${k}=${v}`);
       }
-      if (proxy) await proxy.stop();
-      if (networkName) await this.executor.run([this.docker, "network", "rm", networkName]);
-      throw new Error(`Failed to start Docker sandbox container: ${res.stderr.trim()}`);
+      args.push(req.target.targetRef, "sleep", "infinity");
+
+      const res = await this.executor.run(args);
+      if (res.exitCode !== 0) {
+        throw new Error(`Failed to start Docker sandbox container: ${res.stderr.trim()}`);
+      }
+      state.containerId = res.stdout.trim();
+      state.user = await this.prepareSandboxUser(state.containerId);
+    } catch (err) {
+      await this.tearDown(state);
+      throw err;
     }
 
-    const containerId = res.stdout.trim();
-    const state: ActiveDockerSandbox = {
-      containerId,
-      networkName,
-      attachedControlPlaneContainer,
-      proxy,
-    };
-    this.active.set(containerId, state);
-
-    const handle: SandboxHandle = {
-      sandboxId: containerId,
+    this.active.set(state.containerId, state);
+    return {
+      sandboxId: state.containerId,
       providerId: this.id,
       taskId: req.taskId,
       runId: req.runId,
       workspaceDir: this.workspaceDir,
       ...(limits?.warning ? { warnings: [limits.warning] } : {}),
-      ...(proxy ? { metadata: { proxyPort: proxy.port, networkName } } : {}),
+      ...(state.proxy && proxyUrl && req.serverUrls
+        ? { serverUrls: state.proxy.getServerUrls(proxyUrl) }
+        : {}),
+      ...(state.proxy
+        ? { metadata: { proxyPort: state.proxy.port, networkName: state.network?.name } }
+        : {}),
     };
-    try {
-      state.user = await this.prepareSandboxUser(containerId);
-    } catch (err) {
-      await this.release(handle);
-      throw err;
-    }
-    return handle;
+  }
+
+  private getServerRoute(): Promise<ServerRoute> {
+    this.serverRoute ??= this.resolveControlPlaneContainer()
+      .then((container) =>
+        findServerRoute(this.cli, { container, proxyHost: this.containerProxyHost }),
+      )
+      .catch((err) => {
+        this.serverRoute = undefined;
+        throw err;
+      });
+    return this.serverRoute;
+  }
+
+  private async tearDown({ containerId, network, proxy }: ActiveDockerSandbox): Promise<void> {
+    if (containerId) await this.executor.run([this.docker, "rm", "-f", containerId]);
+    if (network) await removeSandboxNetwork(this.cli, network);
+    if (proxy) await proxy.stop();
   }
 
   /** Gives the image's `specfoundry.user`, if it names one, the folders an agent writes to. */
@@ -658,23 +667,7 @@ export class DockerSandboxProvider implements SandboxProvider {
     if (!state) return;
     this.active.delete(handle.sandboxId);
 
-    await this.executor.run([this.docker, "rm", "-f", state.containerId]);
-    if (state.attachedControlPlaneContainer && state.networkName) {
-      await this.executor.run([
-        this.docker,
-        "network",
-        "disconnect",
-        "-f",
-        state.networkName,
-        state.attachedControlPlaneContainer,
-      ]);
-    }
-    if (state.networkName) {
-      await this.executor.run([this.docker, "network", "rm", state.networkName]);
-    }
-    if (state.proxy) {
-      await state.proxy.stop();
-    }
+    await this.tearDown(state);
   }
 
   async releaseLeftover(runId: string): Promise<void> {

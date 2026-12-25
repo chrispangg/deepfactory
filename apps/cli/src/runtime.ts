@@ -28,6 +28,7 @@ import {
   LlmBlueprintEvaluator,
   LlmScorerJudge,
   loadRuntimeProfile,
+  parseHostList,
   OpenAIChatClient,
   OpenCodeHarnessAdapter,
   ScorerEngine,
@@ -168,6 +169,9 @@ export function resolveEffectiveRuntimeProfile(
           : {}),
         ...(env.SPECFOUNDRY_DOCKER_INTERNAL_NETWORK
           ? { useInternalNetwork: env.SPECFOUNDRY_DOCKER_INTERNAL_NETWORK !== "false" }
+          : {}),
+        ...(env.SPECFOUNDRY_SANDBOX_PRIVATE_HOSTS
+          ? { privateHosts: parseHostList(env.SPECFOUNDRY_SANDBOX_PRIVATE_HOSTS) }
           : {}),
       };
     } else if (sandboxKind === "local") {
@@ -414,6 +418,7 @@ export async function bootstrapRuntime(
       ...(profile.sandbox.useInternalNetwork !== undefined
         ? { useInternalNetwork: profile.sandbox.useInternalNetwork }
         : {}),
+      ...(profile.sandbox.privateHosts ? { privateHosts: profile.sandbox.privateHosts } : {}),
     });
   } else if (profile.sandbox.provider === "local") {
     sandboxProvider = new LocalSandboxProvider({

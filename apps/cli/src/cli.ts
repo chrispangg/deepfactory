@@ -16,6 +16,8 @@ import {
   CloudAgentRunEngine,
   ControlPlaneEventBus,
   loadRuntimeProfile,
+  ModelConnector,
+  ModelGateway,
   parseTaskBudget,
   resolveEnvironmentAuth,
   resolveWorkerModel,
@@ -25,6 +27,7 @@ import {
   setUpSignIn,
   type SignIn,
   startControlPlaneServer,
+  type ModelAccess,
   type RunTaskOutcome,
 } from "@specfoundry/core";
 import { DEFAULT_SANDBOX_IMAGE } from "@specfoundry/protocol";
@@ -232,6 +235,7 @@ function createOrchestrator(rt: Runtime, onEvent: (event: NormalizedEvent) => vo
     runEngine: new CloudAgentRunEngine({
       ...adapters,
       budgets: rt.profile.budgets,
+      modelPrices: rt.profile.modelPrices,
       onRunEvent: (_runId, event) => onEvent(event),
     }),
     maxSteps: rt.maxBlueprintSteps,
@@ -364,7 +368,7 @@ function createHarnessAdapter(type: string): HarnessAdapter {
 function createSandboxProvider(kind: string): SandboxProvider {
   switch (kind) {
     case "docker":
-      return new DockerSandboxProvider();
+      return new DockerSandboxProvider({ controlPlaneContainer: "auto" });
     case "local":
       return new LocalSandboxProvider();
     default:
@@ -648,6 +652,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
           secretProvider: rt.secretProvider,
           harnesses: rt.harnesses,
           codeForges: rt.codeForges,
+          modelPrices: rt.profile.modelPrices,
           forceHarnessType: rt.forceHarnessType,
           onRunEvent: (_runId, event) => {
             if (!flags.json) io.stdout(`${formatNormalizedEvent(event)}\n`);
@@ -927,6 +932,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
           secretProvider: rt.secretProvider,
           harnesses: rt.harnesses,
           codeForges: rt.codeForges,
+          modelPrices: rt.profile.modelPrices,
           forceHarnessType: rt.forceHarnessType,
           onRunEvent: (_runId, event) => {
             if (!flags.json) io.stdout(`${formatNormalizedEvent(event)}\n`);
@@ -1142,6 +1148,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
           secretProvider: rt.secretProvider,
           harnesses: rt.harnesses,
           codeForges: rt.codeForges,
+          modelPrices: rt.profile.modelPrices,
           forceHarnessType: rt.forceHarnessType,
         });
         const spawned = await engine.spawnChildRun(parentRunId, payload, { deferWake: !flags.detach });
@@ -1323,6 +1330,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
           secretProvider: rt.secretProvider,
           harnesses: rt.harnesses,
           codeForges: rt.codeForges,
+          modelPrices: rt.profile.modelPrices,
           forceHarnessType: rt.forceHarnessType,
         });
         const benchEngine = new BenchmarkEngine({
@@ -1448,42 +1456,69 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
 
       const taskId = `task-${Date.now()}`;
       const runId = `run-${Date.now()}`;
+      const printEvent = (event: NormalizedEvent) =>
+        io.stdout(flags.json ? `${JSON.stringify(event)}\n` : `${formatNormalizedEvent(event)}\n`);
+
       const target = await sandbox.resolveRunner(runnerSpec);
+      const models = harness.findModelRoutes
+        ? new ModelGateway().open(async ({ usage }) => printEvent({ kind: "usage", usage }))
+        : undefined;
       const handle = await sandbox.allocate({
         taskId,
         runId,
         target,
-        env: resolvedSecrets,
+        // The agent gets the secrets with its command. Anything in the sandbox could read them here.
+        env: {},
         networkPolicy: worker.networkPolicy,
+        serverUrls: models ? [models.url] : [],
       });
 
-      const printEvent = (event: NormalizedEvent) =>
-        io.stdout(flags.json ? `${JSON.stringify(event)}\n` : `${formatNormalizedEvent(event)}\n`);
-
       try {
-        for (const warning of handle.warnings ?? []) {
+        const { model, reasoningLevel } = resolveWorkerModel(worker, harness.type);
+        const authEnv = { ...resolveEnvironmentAuth(harness, worker), ...resolvedSecrets };
+        const access: ModelAccess = models
+          ? await new ModelConnector().connect({
+              session: models,
+              sessionUrl: handle.serverUrls?.at(-1) ?? (handle.rootDir ? models.url : undefined),
+              harness,
+              sandbox,
+              handle,
+              targetRef: target.targetRef,
+              authEnv,
+              model,
+            })
+          : { authEnv };
+        for (const warning of [...(handle.warnings ?? []), ...(access.warning ? [access.warning] : [])]) {
           printEvent({ kind: "error", ...warning, fatal: false });
         }
         const stagedFiles = harness.buildStagedFiles({
           systemPrompt: worker.prompt,
           skills: worker.skills,
           mcpServers: worker.mcpServers,
+          modelEndpoints: access.endpoints,
           ...(handle.rootDir ? { rootDir: handle.rootDir } : {}),
         });
         await sandbox.putFiles(handle, stagedFiles);
 
-        const { model, reasoningLevel } = resolveWorkerModel(worker, harness.type);
         const cmdSpec = harness.buildCommand({
           prompt,
           model,
           reasoningLevel,
-          authEnv: { ...resolveEnvironmentAuth(harness, worker), ...resolvedSecrets },
+          authEnv: access.authEnv,
+          modelEndpoints: access.endpoints,
           containerIsolation: sandbox.capabilities.containerIsolation === true,
           ...(handle.rootDir ? { rootDir: handle.rootDir } : {}),
         });
 
         let lineBuf = "";
         let exitCode = 0;
+        const printLine = (line: string) => {
+          const event = harness.parseOutputLine(line);
+          // An agent whose models the server calls could say anything about its usage.
+          if (!event || (event.kind === "usage" && access.endpoints)) return;
+          if (event.kind === "run_completed" && access.endpoints) delete event.usage;
+          printEvent(event);
+        };
 
         for await (const chunk of sandbox.execStream(handle, {
           cmd: cmdSpec.cmd,
@@ -1493,11 +1528,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
             lineBuf += chunk.data;
             const lines = lineBuf.split("\n");
             lineBuf = lines.pop() ?? "";
-            for (const line of lines) {
-              const event = harness.parseOutputLine(line);
-              if (!event) continue;
-              printEvent(event);
-            }
+            for (const line of lines) printLine(line);
           } else if (chunk.stream === "stderr" && chunk.data.trim()) {
             io.stderr(chunk.data);
           } else if (chunk.stream === "exit") {
@@ -1505,14 +1536,12 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
           }
         }
 
-        if (lineBuf.trim()) {
-          const event = harness.parseOutputLine(lineBuf);
-          if (event) printEvent(event);
-        }
+        if (lineBuf.trim()) printLine(lineBuf);
 
         return exitCode;
       } finally {
         await sandbox.release(handle);
+        await models?.close();
       }
     }
 
@@ -2049,6 +2078,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
       concurrency: rt.workerConfig.concurrency,
       leaseTtlMs: rt.workerConfig.leaseTtlMs,
       budgets: rt.profile.budgets,
+      modelPrices: rt.profile.modelPrices,
       onRunEvent: (runId, event, meta) => {
         eventBus.publish({
           type: "event",

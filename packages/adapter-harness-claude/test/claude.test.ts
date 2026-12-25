@@ -58,6 +58,17 @@ describe("packages/adapter-harness-claude", () => {
     });
   });
 
+  test("reads what the agent says it used from its last line", () => {
+    const usage = { input_tokens: 500, cache_read_input_tokens: 400, cache_creation_input_tokens: 100, output_tokens: 50 };
+    const line = JSON.stringify({ type: "result", is_error: false, result: "Done", usage, total_cost_usd: 0.25 });
+    expect(new ClaudeCodeHarnessAdapter().parseOutputLine(line)).toEqual({
+      kind: "run_completed",
+      status: "succeeded",
+      summary: "Done",
+      usage: { inputTokens: 1000, outputTokens: 50, cachedInputTokens: 400, costUsd: 0.25 },
+    });
+  });
+
   test("includes --resume and CLAUDE_CODE_EFFORT_LEVEL when specified", () => {
     const adapter = new ClaudeCodeHarnessAdapter();
     const spec = adapter.buildCommand({

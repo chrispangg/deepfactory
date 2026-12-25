@@ -4,4 +4,4 @@
 - `opencode`, `gemini-cli` and custom CLI harnesses (`packages/core/src/custom-harnesses.ts`): `packages/core/test/spec-harnesses-hooks.test.ts`.
 - Which keys and model an agent gets: `packages/core/test/harness-launch.test.ts`.
 
-After changing an agent's flags, also start each agent in a real Docker sandbox: `verify` doesn't run them.
+After changing an agent's flags, also start each agent in a real Docker sandbox, as [model-keys.md](model-keys.md) says: `verify` doesn't run them.

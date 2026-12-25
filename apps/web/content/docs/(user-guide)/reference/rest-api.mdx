@@ -81,7 +81,7 @@ Each run records which agent did the work. In `GET /api/tasks`, `agents` lists t
 | Method | Path | Description |
 | --- | --- | --- |
 | `GET` | `/api/v1/runs` | Lists runs. Query params: `status` (CSV), `harness`, `parentRunId`, `standalone=true`, `limit` (default `50`) |
-| `POST` | `/api/v1/runs` | Enqueues a new run (`202`, or `?sync=true` for `201`). Body: `{ prompt, title?, worker?, harness?, model?, reasoningLevel?, runner?, repo?, triggerSource?, externalRef?, parentRunId?, author?, budget? }` |
+| `POST` | `/api/v1/runs` | Enqueues a new run (`202`, or `?sync=true` for `201`). Body: `{ prompt, title?, worker?, harness?, model?, reasoningLevel?, runner?, repo?, triggerSource?, externalRef?, parentRunId?, author?, budget? }`. A `worker` that isn't in the factory is refused (`400`) |
 | `GET` | `/api/v1/runs/:id` | Returns `{ run, messages, eventsCount, scores, children, mailbox }`. `run.factorySnapshotId` names [the factory version the run uses](/docs/concepts/cloud-agent-runs#which-factory-version-a-run-uses), except for a Blueprint's stages, which use their task's `snapshotId` |
 | `GET` | `/api/v1/runs/:id/events` | Lists normalized events for a run. Optional `?afterSeq=<n>` |
 | `GET` | `/api/v1/runs/:id/stream` | Per-run SSE stream; replays backlog honoring `?afterSeq=` or `Last-Event-ID`, then streams live frames |
@@ -93,7 +93,7 @@ Each run records which agent did the work. In `GET /api/tasks`, `agents` lists t
 | `GET` | `/api/v1/runs/:id/scores` | Lists scorer evaluations recorded for this run |
 | `POST` | `/api/v1/runs/:id/score` | Scores a run on demand (`201`). Optional body `{ scorerSlug? }` |
 | `GET` | `/api/v1/runs/:id/children` | Lists direct child runs (`parentRunId = :id`) |
-| `POST` | `/api/v1/runs/:id/children` | Spawns a child run (`202`, or `?sync=true` for `201`); enforces `spawnableBy` (`403` on violation). The child starts with [the parent's files](/docs/cloud-runs/multi-agent-orchestration#how-files-move-between-runs), or from a clean clone when the body has `repo`. The response has `start` when files were left out |
+| `POST` | `/api/v1/runs/:id/children` | Spawns a child run (`202`, or `?sync=true` for `201`); enforces `spawnableBy` (`403` on violation) and refuses unknown workers (`400`). Without `worker`, the child gets its parent's. The child starts with [the parent's files](/docs/cloud-runs/multi-agent-orchestration#how-files-move-between-runs), or from a clean clone when the body has `repo`. The response has `start` when files were left out |
 | `GET` | `/api/v1/runs/:id/mailbox` | Lists durable inter-agent mailbox messages involving `:id` |
 | `POST` | `/api/v1/runs/:id/mailbox` | Posts a mailbox message `{ toRunId, body, kind? }` (`201`) |
 

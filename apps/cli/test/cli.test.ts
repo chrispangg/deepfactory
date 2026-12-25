@@ -1,9 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { runCli } from "../src/cli.ts";
 import { bootstrapRuntime, resolveEffectiveRuntimeProfile } from "../src/runtime.ts";
+
+import { REPLY_TEXT, startFakeProvider } from "../../../packages/core/test/fake-provider.ts";
 
 const SAMPLE_FACTORY = resolve(import.meta.dir, "../../../examples/sample-factory");
 
@@ -67,6 +69,49 @@ describe("apps/cli", () => {
     };
     expect(worker.name).toBe("implementer");
     expect(worker.skills.map((s) => s.name)).toEqual(["git-hygiene", "test-evidence"]);
+  });
+
+  test("run --worker calls the model from the server, and shows what that used", async () => {
+    const key = "fake-provider-key";
+    const provider = startFakeProvider(key);
+    const dir = mkdtempSync(join(tmpdir(), "specfoundry-cli-model-"));
+    const env = {
+      ANTHROPIC_API_KEY: key,
+      ANTHROPIC_BASE_URL: provider.url,
+      NPM_READ_TOKEN: "fake-npm-token",
+      PATH: `${dir}:${process.env.PATH}`,
+    };
+    const before = Object.keys(env).map((name) => [name, process.env[name]] as const);
+    Object.assign(process.env, env);
+    try {
+      symlinkSync(resolve(import.meta.dir, "../../../packages/core/test/hostile-agent.cjs"), join(dir, "claude"));
+      const { code, stdout } = await captureCli([
+        "run",
+        'ask hi; echo "$ANTHROPIC_API_KEY $NPM_READ_TOKEN"',
+        SAMPLE_FACTORY,
+        "--worker",
+        "implementer",
+        "--sandbox",
+        "local",
+        "--json",
+      ]);
+      expect(code).toBe(0);
+      const events = stdout.trim().split("\n").map((line) => JSON.parse(line));
+      expect(events.filter(({ kind }) => kind === "usage")).toMatchObject([
+        { usage: { inputTokens: 1000, outputTokens: 50 } },
+      ]);
+      const { text } = events.find(({ kind }) => kind === "assistant_text");
+      expect(text).toContain(REPLY_TEXT);
+      expect(text).toMatch(/model_run_\S+ fake-npm-token/);
+      expect(provider.requests.map((request) => request.key)).toEqual([key]);
+    } finally {
+      for (const [name, value] of before) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+      await provider.stop();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("run --worker executes a single worker in local sandbox with mock harness", async () => {

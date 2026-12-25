@@ -1,0 +1,15 @@
+# Model keys and token counts
+
+The server calls model providers for the agents, so that keys stay out of sandboxes, and counts what each reply used.
+
+- `packages/core/src/model-gateway.ts` and `model-usage.ts`: each API's requests and replies, a run's token, refused paths, provider errors, hang-ups, cut-off replies and prices: `packages/core/test/model-gateway.test.ts`.
+- `packages/core/src/model-access.ts` and the engine: an agent that lies about its usage, a run's and a task's limit, a subscription login, custom agents and restarts: `packages/core/test/model-key.test.ts`.
+- `packages/core/src/model-prices.json` is generated. To update it, run `bun packages/core/scripts/update-model-prices.ts`.
+
+`verify` skips the real agents, so after changing this, an agent's flags or the sandbox image, also run:
+
+```bash
+SPECFOUNDRY_TEST_DOCKER_IMAGE=specfoundry-agents:1 bun test packages/core/test/model-key.test.ts
+```
+
+It uses fake providers and keys. It starts every agent, with a reply in the same chat, and Codex with OpenRouter from a settings file and from a wrapper script. Agents that can't be trusted look for the key and use another run's token. One test takes six minutes, because its model thinks for longer than five. To test a server in a container too, run it like the network checks in [sandboxes.md](sandboxes.md).

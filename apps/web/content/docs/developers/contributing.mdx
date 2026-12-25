@@ -86,13 +86,13 @@ To read a job's log, run `origin pr checks <number> --log <check>`.
 `bun test` skips these unless you say where to run them. With Docker running and an empty PostgreSQL database:
 
 ```bash
-printf 'FROM alpine/git:v2.52.0\nENTRYPOINT []\n' | docker build -t specfoundry-test:1 -
-export SPECFOUNDRY_TEST_DOCKER_IMAGE=specfoundry-test:1
+bun run sandbox:build
+export SPECFOUNDRY_TEST_DOCKER_IMAGE=specfoundry-agents:1
 export SPECFOUNDRY_TEST_POSTGRES_URL=postgres://postgres@127.0.0.1:5432/postgres
 bun test
 ```
 
-You can use any image that has `sh` and `git`, no entrypoint, and a tag in its name. The tests create their own databases, so the user in the URL needs permission to do that. They use a scripted agent, so they need no model or keys.
+This tests with the default sandbox image. You can set another one that has `sh`, `git`, `curl` and Node.js, no entrypoint, and a tag in its name, but keep the default image too: each sandbox's network runs on it. The network tests need internet access. The tests create their own databases, so the user in the URL needs permission to do that. They use a scripted agent, so they need no model or keys.
 
 ### Docs With Every Change
 

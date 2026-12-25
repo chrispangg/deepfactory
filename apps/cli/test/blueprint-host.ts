@@ -16,6 +16,7 @@ import {
   SqliteStateStore,
 } from "@specfoundry/adapter-store-drizzle";
 import type { TaskAgent } from "@specfoundry/core";
+import { DEFAULT_SANDBOX_IMAGE } from "@specfoundry/protocol";
 import type {
   GateRecord,
   RunMailboxMessage,
@@ -26,10 +27,14 @@ import type {
   TaskRecord,
 } from "@specfoundry/protocol";
 import { SQL } from "bun";
+import { Database } from "bun:sqlite";
 
 /** Starts, stops and kills real `specfoundry serve` processes. */
 const POSTGRES_URL = process.env.SPECFOUNDRY_TEST_POSTGRES_URL;
-/** An image with `sh` and `git`, and a tag. Set it to also check sandboxes on a real Docker daemon. */
+/**
+ * An image with `sh` and `git`, and a tag. Set it to also check sandboxes on a real Docker daemon, which
+ * needs `specfoundry-agents:1` too.
+ */
 export const DOCKER_IMAGE = process.env.SPECFOUNDRY_TEST_DOCKER_IMAGE;
 export const DATABASES = POSTGRES_URL ? (["sqlite", "postgres"] as const) : (["sqlite"] as const);
 export const LEASE_SEC = 2;
@@ -141,7 +146,7 @@ function startForge() {
 }
 
 /** Serves the Git repositories in a folder over HTTP, because a container can't read this machine's files. */
-function serveRepositories(root: string): string {
+function serveRepositories(root: string): number {
   const server = Bun.serve({
     port: 0,
     async fetch(req) {
@@ -178,7 +183,34 @@ function serveRepositories(root: string): string {
     },
   });
   cleanups.push(() => server.stop(true));
-  return `http://host.docker.internal:${server.port}`;
+  return server.port!;
+}
+
+/**
+ * Passes connections on to a port of this machine from a container, and returns its address. Sandboxes
+ * can't reach this machine, but they can reach a private address that is in `privateHosts`.
+ */
+async function startGitHost(port: number): Promise<{ address: string; url: string }> {
+  const script = `require("node:net").createServer((client) => {
+    const server = require("node:net").connect(${port}, "host.docker.internal");
+    client.on("error", () => server.destroy());
+    server.on("error", () => client.destroy());
+    client.pipe(server).pipe(client);
+  }).listen(8080)`;
+  const docker = (...args: string[]) => {
+    const proc = Bun.spawnSync(["docker", ...args]);
+    if (proc.exitCode !== 0) throw new Error(`docker ${args.join(" ")}: ${proc.stderr}`);
+    return proc.stdout.toString().trim();
+  };
+  const id = docker(
+    ...["run", "-d", "--init", "--add-host", "host.docker.internal:host-gateway"],
+    ...["--entrypoint", "node", DEFAULT_SANDBOX_IMAGE, "-e", script],
+  );
+  cleanups.push(() => docker("rm", "-f", id));
+  const address = docker("inspect", "--format", "{{.NetworkSettings.Networks.bridge.IPAddress}}", id);
+  const url = `http://${address}:8080`;
+  await waitFor("the Git host", () => fetch(url, { method: "HEAD" }).then(() => true, () => false));
+  return { address, url };
 }
 
 /** An OpenAI-compatible API that replies with whatever the test decides. */
@@ -210,6 +242,29 @@ async function createPostgresDatabase(): Promise<string> {
   return url.toString();
 }
 
+/** Whether a server is in the middle of a write to the database, which keeps others from writing. */
+async function hasOpenWrite(dbPath: string, databaseUrl?: string): Promise<boolean> {
+  if (databaseUrl) {
+    const sql = new SQL({ url: databaseUrl, max: 1 });
+    const open = await sql`
+      SELECT 1 FROM pg_stat_activity
+      WHERE datname = current_database() AND xact_start IS NOT NULL AND pid <> pg_backend_pid()`;
+    await sql.close();
+    return open.length > 0;
+  }
+  const db = new Database(dbPath);
+  try {
+    db.run("BEGIN IMMEDIATE");
+    db.run("ROLLBACK");
+    return false;
+  } catch (err) {
+    if ((err as { code?: string }).code?.startsWith("SQLITE_BUSY")) return true;
+    throw err;
+  } finally {
+    db.close();
+  }
+}
+
 interface HostOptions {
   /** The text of factory.yaml. Its workers can be "foreman" and "builder". */
   factory: string;
@@ -225,8 +280,6 @@ interface StartOptions {
   prompt?: string;
   startStage?: string;
   opensPr?: boolean;
-  /** Whether the task works on the repository. A Docker sandbox with a network policy can't reach it. */
-  hasRepo?: boolean;
   budget?: TaskBudget;
 }
 
@@ -265,7 +318,8 @@ export async function createHost(options: HostOptions) {
   git(checkout, "commit", "--quiet", "-m", "Initial commit");
   git(checkout, "push", "--quiet", remote, "main");
 
-  const cloneUrl = sandbox === "docker" ? `${serveRepositories(dir)}/remote.git` : remote;
+  const gitHost = sandbox === "docker" ? await startGitHost(serveRepositories(dir)) : undefined;
+  const cloneUrl = gitHost ? `${gitHost.url}/remote.git` : remote;
 
   const forge = startForge();
   const databaseUrl = database === "postgres" ? await createPostgresDatabase() : undefined;
@@ -279,7 +333,7 @@ export async function createHost(options: HostOptions) {
         : { provider: "sqlite", path: dbPath },
       artifacts: { provider: "local-fs", root: join(dir, "artifacts") },
       secrets: { provider: "env" },
-      sandbox: { provider: sandbox },
+      sandbox: { provider: sandbox, ...(gitHost ? { privateHosts: [gitHost.address] } : {}) },
       harnesses: {
         custom: [
           sandbox === "local"
@@ -439,13 +493,25 @@ export async function createHost(options: HostOptions) {
           proc.kill("SIGTERM");
           return proc.exited;
         },
-        pause: () => proc.kill("SIGSTOP"),
+        /** Freezes the server between two writes. In the middle of one, it would keep its database lock. */
+        pause: () =>
+          waitFor("a moment without writes", async () => {
+            proc.kill("SIGSTOP");
+            // Alpine's ps, which CI has, can't look up one process.
+            const isFrozen = () =>
+              new RegExp(`^ *${proc.pid} +T`, "m").test(
+                Bun.spawnSync(["ps", "-A", "-o", "pid=,stat="]).stdout.toString(),
+              );
+            await waitFor("the server to freeze", isFrozen);
+            if (!(await hasOpenWrite(dbPath, databaseUrl))) return true;
+            proc.kill("SIGCONT");
+            return false;
+          }),
         resume: () => proc.kill("SIGCONT"),
         async start({
           prompt = "Do the thing",
           startStage,
           opensPr = true,
-          hasRepo = true,
           budget,
         }: StartOptions = {}): Promise<string> {
           const repo = {
@@ -460,7 +526,7 @@ export async function createHost(options: HostOptions) {
             prompt,
             ...(startStage ? { startStage } : {}),
             ...(budget ? { budget } : {}),
-            ...(hasRepo ? { repo } : {}),
+            repo,
           })) as { task: TaskRecord };
           return task.id;
         },

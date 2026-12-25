@@ -126,6 +126,24 @@ A follow-up often runs in a new sandbox, so the conversation has to travel in th
 - **Export the session if it isn't in its own files.** `buildSessionExport` returns a command that runs after every turn and writes the session to a path in `sessionStatePaths`. `buildSessionImport` returns one that loads it in a new sandbox. `OpenCodeHarnessAdapter` does this because its data folder also holds logins.
 - **Recognize a failed resume.** Return `true` from `isResumeFailure` when the CLI's output says it couldn't resume the session. The turn then runs again in a new session with a `SESSION_NOT_RESTORED` event, instead of failing with the CLI's own error. It's only asked when the CLI failed before the agent did anything.
 
+## Model Requests Through the Server
+
+Implement `findModelRoutes` to keep provider keys out of the sandbox and let the server count tokens. Without it, the agent gets the real key.
+
+```ts
+async findModelRoutes({ env }: HarnessModelRequest): Promise<ModelRoute[]> {
+  if (!env.EXAMPLE_API_KEY) throw new ModelRouteError("Example CLI has no EXAMPLE_API_KEY, so it signs in by itself");
+  return [{ id: "example", api: "openai", upstream: "https://api.example.com/v1", keyName: "EXAMPLE_API_KEY" }];
+}
+```
+
+- **Return each provider the CLI may call.** `api` is the format it speaks: `openai` (Responses or Chat Completions), `anthropic` or `gemini`. `upstream` is where the requests really go. `keyName` is the variable in `authEnv` that holds the key.
+- **Look in the image if you need to.** `env` includes the sandbox's own environment, and `run` runs a command there. The repository isn't in the sandbox yet.
+- **Throw a `ModelRouteError` if the CLI signs in another way.** The run goes on with the real key, and its warning shows your message after "because".
+- **Point the CLI at the server.** `buildCommand` and `buildStagedFiles` get `modelEndpoints`, the same routes with a `url` for use in the sandbox. `authEnv` then holds the run's token instead of the key. Both are called without `modelEndpoints` when the agent calls its model itself.
+
+Before the first run in an image, the engine starts the CLI with a short prompt and checks that a model request arrives.
+
 ## Critical Invariants
 
 - **Report the model** — Add `model` to `session_init` when the CLI says which one it uses. It is saved as the run's `reportedModel`, and the app shows it before the model that was asked for.

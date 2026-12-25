@@ -71,10 +71,12 @@ sandbox:
   repoCacheDir: ${SPECFOUNDRY_REPO_CACHE_DIR:-/data/repo-cache}
   imagePrefix: specfoundry-runner
   workspaceDir: /workspace
-  proxyListenHost: 0.0.0.0
   containerProxyHost: ${SPECFOUNDRY_DOCKER_PROXY_HOST:-host.docker.internal}
   controlPlaneContainer: ${SPECFOUNDRY_CONTROL_PLANE_CONTAINER:-auto}
   useInternalNetwork: ${SPECFOUNDRY_DOCKER_INTERNAL_NETWORK:-true}
+  # Hosts on your private network that every sandbox may reach
+  privateHosts:
+    - npm.corp.example
 ```
 
 ```yaml tab="Local"
@@ -94,6 +96,8 @@ sandbox:
   clientId: ${AZURE_CLIENT_ID:-}
   clientSecret: ${AZURE_CLIENT_SECRET:-}
 ```
+
+With `docker`, sandboxes [can't reach private networks](/docs/foundry-config/runners-and-sandboxes#what-agents-can-reach) unless a worker's `allowedHosts` or `privateHosts` names the host. `privateHosts` also takes text with commas, as in `${SPECFOUNDRY_SANDBOX_PRIVATE_HOSTS:-}`. A worker with `allowedHosts` still needs the host in that list too.
 
 ## Optional Sections
 
@@ -220,6 +224,21 @@ budgets:
 | `maxTaskCostUsd`, `maxTaskTokens` | A whole Blueprint task, with its child runs | [Nothing new starts, and running agents finish](/docs/concepts/blueprints-and-gates#a-limit-for-the-whole-task) |
 
 Leave a key out for no limit. The server doesn't start if a task limit isn't a number.
+
+### `modelPrices`
+
+SpecFoundry has a list of public model prices. Add models that aren't on it, or prices that differ for you, in US dollars for a million tokens:
+
+```yaml title="runtime.yaml"
+modelPrices:
+  my-company/coder-large:
+    input: 0.5
+    output: 2
+    cacheRead: 0.05
+    cacheWrite: 0.6
+```
+
+Use the model's name as the agent sends it to the provider. `cacheRead` and `cacheWrite` are for input that the provider had cached or adds to its cache. Without them, it costs as much as other input. OpenRouter reports the real cost of each request, so its models need no price here.
 
 ### `server`
 

@@ -433,7 +433,7 @@ describe.each(DATABASES)(
         host.hold("code");
         const taskId = await first.start();
         await host.waitForStage("code");
-        first.pause();
+        await first.pause();
         const second = await host.serve();
         await host.waitForStage("code", 2);
         host.release("code");

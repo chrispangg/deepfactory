@@ -45,7 +45,8 @@ export class AcaDynamicSessionsSandboxProvider implements SandboxProvider {
   readonly id = "azure-aca-sessions";
   readonly capabilities: SandboxCapabilities = {
     supportedOs: ["linux"],
-    networkPolicyEnforcement: "strict",
+    // The session pool decides what its sessions reach. A run's own policy never gets to Azure.
+    networkPolicyEnforcement: "none",
     supportsLiveExec: true,
     maxSessionDurationSec: 3600,
   };

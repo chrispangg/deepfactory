@@ -774,6 +774,8 @@ export async function pushBranchAndOpenPr(params: {
   gitOutcome: RunGitOutcome;
   codeForge?: CodeForgeAdapter;
   secretScope: SecretScope;
+  /** For the repository's commit hooks: what the agent had. Never the forge's token. */
+  commitEnv?: Record<string, string>;
   /** Called once there is something to push, before anything reaches the forge. */
   onBeforePush?: () => Promise<void>;
 }): Promise<RunGitOutcome> {
@@ -823,7 +825,7 @@ export async function pushBranchAndOpenPr(params: {
         "-m",
         title || `SpecFoundry cloud agent run ${runId}`,
       ],
-      { cwd: handle.workspaceDir },
+      { cwd: handle.workspaceDir, env: params.commitEnv },
     );
     if (commitRes.exitCode === 0) {
       const shaRes = await execInSandbox(sandbox, handle, ["git", "rev-parse", "HEAD"], {
