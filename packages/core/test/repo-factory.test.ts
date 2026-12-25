@@ -21,37 +21,14 @@ import {
   RepoFactoryReadError,
   type RepoFactoryResult,
 } from "../src/index.ts";
+import { BASE, commit, createForge, createRepo, FACTORY, git, LEAD, root, type Files } from "./repo-host.ts";
 
-const root = mkdtempSync(join(tmpdir(), "specfoundry-repo-factory-test-"));
 const servers: Array<{ stop: (force: boolean) => unknown }> = [];
-let repoCount = 0;
 
 afterAll(() => {
   for (const server of servers) server.stop(true);
   rmSync(root, { recursive: true, force: true });
 });
-
-function git(cwd: string, args: string[], stdin?: string | Uint8Array): string {
-  const done = Bun.spawnSync(
-    ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", ...args],
-    { cwd, ...(stdin === undefined ? {} : { stdin: Buffer.from(stdin) }) },
-  );
-  if (done.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${done.stderr.toString()}`);
-  return done.stdout.toString().trim();
-}
-
-type Files = Record<string, string | Uint8Array>;
-
-const FACTORY = `schemaVersion: "0.2.0"
-name: shop
-repositories:
-  - owner: acme
-    name: shop
-workerDefaults:
-  harness: { type: claude-code, model: claude-sonnet-4-6 }
-`;
-const LEAD = "---\nworkerRole: foreman\n---\nLead the work.\n";
-const BASE: Files = { "factory.yaml": FACTORY, "workers/lead/worker.md": LEAD };
 
 const worker = (frontmatter: string): Files => ({
   "workers/lead/worker.md": `---\nworkerRole: foreman\n${frontmatter}\n---\nLead the work.\n`,
@@ -64,44 +41,6 @@ const stagesYaml = (count: number): string => {
   );
   return `blueprint:\n  worker: lead\n  start: { to: s0 }\n  stages:\n${stages.join("\n")}`;
 };
-
-interface TestRepo {
-  name: string;
-  dir: string;
-}
-
-/** Saves the files under `factory/` in a new repo at `<root>/acme/<name>.git`. */
-function createRepo(files: Files, prepare?: (dir: string) => void): TestRepo {
-  repoCount += 1;
-  const name = `repo-${repoCount}`;
-  const dir = join(root, "acme", `${name}.git`);
-  mkdirSync(dir, { recursive: true });
-  git(dir, ["init", "--quiet", "--initial-branch=main"]);
-  // What GitHub and GitLab allow.
-  git(dir, ["config", "uploadpack.allowFilter", "true"]);
-  git(dir, ["config", "uploadpack.allowAnySHA1InWant", "true"]);
-  writeFileSync(join(dir, "README.md"), "# Shop\n");
-  commit(dir, files, prepare);
-  return { name, dir };
-}
-
-function commit(dir: string, files: Files, prepare?: (dir: string) => void): void {
-  for (const [path, content] of Object.entries(files)) {
-    const file = join(dir, "factory", path);
-    mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, content);
-  }
-  git(dir, ["add", "--all", "--force"]);
-  prepare?.(dir);
-  git(dir, ["commit", "--quiet", "--allow-empty", "--message", "Change"]);
-}
-
-function createForge(webBaseUrl = pathToFileURL(root).href, env: Record<string, string> = {}) {
-  return new GitHubCodeForgeAdapter({
-    webBaseUrl,
-    secretProvider: new EnvSecretProvider({ env }),
-  });
-}
 
 function read(
   repo: { name: string },
@@ -148,7 +87,7 @@ describe("reading a repo's factory", () => {
       branch: "main",
       commit: git(repo.dir, ["rev-parse", "HEAD"]),
       factory: { name: "shop", foreman: "lead" },
-      notices: ["Only acme/repo-1 is used. Left out: acme/shop."],
+      notices: [`Only acme/${repo.name} is used. Left out: acme/shop.`],
     });
   });
 

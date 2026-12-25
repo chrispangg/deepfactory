@@ -9,6 +9,11 @@ import { createForgeFetch } from "./git-auth.ts";
 
 export type ForgeFetchLike = (input: string | URL, init?: RequestInit) => Promise<Response>;
 
+/** Short, because a run waits for it and can start without it. */
+export const REPO_NAME_TIMEOUT_MS = 5_000;
+const PUBLIC_API = "https://api.github.com";
+const PUBLIC_WEB = "https://github.com";
+
 export interface GitHubForgeOptions {
   secretProvider: SecretProvider;
   /** Secret name(s) to try in order (defaults to ["GITHUB_TOKEN", "GH_TOKEN"]). */
@@ -36,8 +41,8 @@ export class GitHubCodeForgeAdapter implements CodeForgeAdapter {
   constructor(options: GitHubForgeOptions) {
     this.secretProvider = options.secretProvider;
     this.tokenSecretNames = options.tokenSecretNames ?? ["GITHUB_TOKEN", "GH_TOKEN"];
-    this.apiBaseUrl = (options.apiBaseUrl ?? "https://api.github.com").replace(/\/+$/, "");
-    this.webBaseUrl = (options.webBaseUrl ?? "https://github.com").replace(/\/+$/, "");
+    this.apiBaseUrl = (options.apiBaseUrl ?? PUBLIC_API).replace(/\/+$/, "");
+    this.webBaseUrl = (options.webBaseUrl ?? PUBLIC_WEB).replace(/\/+$/, "");
     this.fetchImpl = createForgeFetch(options.fetchImpl);
   }
 
@@ -63,6 +68,31 @@ export class GitHubCodeForgeAdapter implements CodeForgeAdapter {
     if (!token) return {};
     const basic = Buffer.from(`x-access-token:${token}`, "utf8").toString("base64");
     return { Authorization: `Basic ${basic}` };
+  }
+
+  async getRepoName(
+    owner: string,
+    repo: string,
+    scope: SecretScope,
+  ): Promise<{ owner: string; name: string } | null> {
+    // Another server's repos aren't on github.com, where the same name can be someone else's repo.
+    if (this.apiBaseUrl === PUBLIC_API && this.webBaseUrl !== PUBLIC_WEB) return null;
+    const token = await this.resolveToken(scope);
+    const res = await this.fetchImpl(
+      `${this.apiBaseUrl}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`,
+      {
+        headers: {
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          Accept: "application/vnd.github+json",
+          "X-GitHub-Api-Version": "2022-11-28",
+          "user-agent": "specfoundry",
+        },
+        signal: AbortSignal.timeout(REPO_NAME_TIMEOUT_MS),
+      },
+    );
+    if (!res.ok) return null;
+    const found = (await res.json()) as { name?: string; owner?: { login?: string } };
+    return found.name && found.owner?.login ? { owner: found.owner.login, name: found.name } : null;
   }
 
   async createOrUpdatePullRequest(

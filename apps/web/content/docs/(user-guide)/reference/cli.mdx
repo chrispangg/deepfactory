@@ -85,6 +85,30 @@ Exits `0` when the factory is within the limits or the repo has none, and `1` ot
 specfoundry validate /srv/specfoundry/factory --repo acme/shop --branch new-review-stage
 ```
 
+### `specfoundry secrets <set|list|remove> <owner/name> [NAME]`
+
+Choose which secrets [a repo's own factory](/docs/foundry-config/repo-factories#giving-a-repo-a-secret) can use. Run it on the server.
+
+| Action | What it does |
+| --- | --- |
+| `set <owner/name> <NAME>` | Gives the repo a secret, or replaces its value. Asks for the value, or reads it from a pipe |
+| `list <owner/name>` | Lists the names. Values are never shown |
+| `remove <owner/name> <NAME>` | Takes the secret away |
+
+| Flag | Description |
+| --- | --- |
+| `--dir <path>` | The server's own factory folder (default: `SPECFOUNDRY_FACTORY_DIR`, or the current folder) |
+| `--runtime <runtime.yaml>` | The server's runtime profile, which says where these secrets are kept |
+| `--forge <name>` | `github` (default), `gitlab` or `azure-devops` |
+| `--json` | Print the names as JSON |
+
+```bash
+docker compose exec control-plane specfoundry secrets set acme/shop NPM_READ_TOKEN
+printf %s "$TOKEN" | specfoundry secrets set acme/shop NPM_READ_TOKEN --dir /srv/specfoundry/factory
+```
+
+A change applies from the next turn. Values are kept in files that only the server's user can read, and aren't encrypted.
+
 ### `specfoundry inspect [dir]`
 
 Print the compiled `CompiledFactory` IR after inheritance flattening and `runnerHash` calculation.

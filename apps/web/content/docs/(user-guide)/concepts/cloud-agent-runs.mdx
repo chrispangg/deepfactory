@@ -68,13 +68,16 @@ A run keeps the factory it started with: its workers, instructions, skills and s
 
 A Blueprint's stages, their replies and their child runs use the version their task started with, and so does a retry.
 
-New runs and tasks use the server's current factory. A save in [Factory Studio](/docs/foundry-config/studio-and-analytics#when-a-change-takes-effect) replaces it at once. Files changed in another way are read when the server starts.
+New runs and tasks use [the factory in their repo](/docs/foundry-config/repo-factories), read from its latest commit, or else the server's current one. A save in [Factory Studio](/docs/foundry-config/studio-and-analytics#when-a-change-takes-effect) replaces it at once. Files changed in another way are read when the server starts.
+
+`factorySource` on a run or task names the repo, branch and commit its factory came from. It isn't there if that's the server's.
 
 `factorySnapshotId` on a run, or `snapshotId` on its task, names the saved version. It isn't there for a run from before versions were saved. Such a run gets the current factory with its next reply or attempt, and keeps that one.
 
 These aren't part of the version:
 
 - **Secret values** — Only the names of secrets are saved. Each turn gets their current values. Anything you write into a factory file itself is saved, so refer to secrets by name there.
+- **A repo's limits** — Checked when a run starts. If you turn off factories from repos, or stop using Docker sandboxes, runs that use one fail with their next turn.
 - **Hook files** — They're read from the factory folder each time an agent starts, so a change reaches earlier runs too.
 
 ### One Limit per Server

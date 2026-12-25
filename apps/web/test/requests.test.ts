@@ -19,11 +19,12 @@ import {
   buildStartPayload,
   countChangedOptions,
   DEFAULT_RUN_OPTIONS,
+  isBlocked,
   OTHER_REPO,
   parseRunOptions,
 } from "../src/features/requests/utils/run-options";
 import { SAMPLE_FACTORY } from "../src/lib/sample-data";
-import type { GateRecord, RunRecord, TaskListItem } from "../src/types/api";
+import type { GateRecord, RepoFactoryCheck, RunRecord, TaskListItem } from "../src/types/api";
 
 const at = (minute: number) => new Date(Date.UTC(2026, 11, 22, 10, minute)).toISOString();
 
@@ -174,6 +175,31 @@ describe("Blueprint stages", () => {
   const list = (tasks: TaskListItem[], runs: RunRecord[] = []) =>
     buildRequests({ runs, tasks, openGates: [], graph: SAMPLE_FACTORY.blueprintGraph })[0]!;
   const states = (request: ReturnType<typeof list>) => request.stages?.map((step) => step.state);
+
+  test("come from the repo's own Blueprint if the task brought one", () => {
+    const own = {
+      ...SAMPLE_FACTORY.blueprintGraph,
+      nodes: SAMPLE_FACTORY.blueprintGraph.nodes
+        .filter((node) => node.id === "triage")
+        .map((node) => ({ ...node, id: "plan", label: "plan" })),
+      edges: [],
+    };
+    const [fromRepo, fromServer] = ["repo-version", "s1"].map((snapshotId) => {
+      const item = task("t1", "running", {
+        stages: [],
+        activeStage: snapshotId === "s1" ? "triage" : "plan",
+      });
+      return buildRequests({
+        runs: [],
+        tasks: [{ ...item, task: { ...item.task, snapshotId } }],
+        openGates: [],
+        graph: SAMPLE_FACTORY.blueprintGraph,
+        blueprints: { "repo-version": own },
+      })[0]!.stages?.map((step) => step.name);
+    });
+    expect(fromRepo).toEqual(["plan"]);
+    expect(fromServer).toContain("triage");
+  });
 
   test("come from the task's history, even when its runs are too old to be loaded", () => {
     const stages = [stage("triage"), stage("spec", "failed")];
@@ -430,6 +456,41 @@ describe("prompt box choices", () => {
     expect(parseRunOptions(null, factory, AGENTS).mode).toBe("agent");
     expect(parseRunOptions('{"mode":"blueprint"}', factory, AGENTS).mode).toBe("blueprint");
     expect(parseRunOptions('{"mode":"swarm"}', factory, AGENTS).mode).toBe("agent");
+  });
+
+  test("where repos bring their own factory, sends the one the page showed", () => {
+    const options = {
+      ...DEFAULT_RUN_OPTIONS,
+      repo: OTHER_REPO,
+      otherRepo: "a/b",
+      branch: "remembered-from-before",
+    };
+    const repoId = { codeForge: "github", owner: "a", name: "b" };
+    const at = { repo: repoId, branch: "trunk", commit: "c1" };
+    const send = (check: RepoFactoryCheck, patch: object = {}) =>
+      buildStartPayload("x", { ...options, ...patch }, factory, {
+        isChecking: false,
+        usesServer: false,
+        check,
+      });
+    const ok = { kind: "ok" as const, ...at, factory, blueprintGraph: SAMPLE_FACTORY.blueprintGraph, notices: [] };
+    expect(send(ok)).toMatchObject({ factory: "repo" });
+    expect(send({ kind: "none", ...at })).toMatchObject({ factory: "server" });
+    expect(send({ kind: "invalid", ...at, problems: ["No"] })).toMatchObject({ factory: "server" });
+    expect(send(ok).repo).not.toHaveProperty("baseBranch");
+    expect(send(ok, { baseBranch: " dev " }).repo?.baseBranch).toBe("dev");
+  });
+
+  test("waits for the repo's factory, and stops on one that can't run until the server's is chosen", () => {
+    const at = { repo: { codeForge: "github", owner: "a", name: "b" }, branch: "main", commit: "c1" };
+    const blocked = (check?: RepoFactoryCheck, usesServer = false) =>
+      isBlocked({ isChecking: !check, check, usesServer });
+    expect(blocked()).toBe(true);
+    expect(blocked({ kind: "none", ...at })).toBe(false);
+    expect(blocked({ kind: "unknown-repo" })).toBe(false);
+    expect(blocked({ kind: "invalid", ...at, problems: ["No"] })).toBe(true);
+    expect(blocked({ kind: "invalid", ...at, problems: ["No"] }, true)).toBe(false);
+    expect(blocked({ kind: "no-branch", repo: at.repo, branch: "dev" }, true)).toBe(true);
   });
 
   test("counts choices hidden behind Options", () => {

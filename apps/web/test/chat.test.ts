@@ -481,6 +481,7 @@ describe("continuing a finished Blueprint", () => {
       title: "Add saved carts",
       triggerSource: "web",
       repo: repoSpec,
+      factory: "server",
     });
     expect(describeContinue(chat)).toContain("updates PR #7. The agent sees");
     expect(describeContinue(chat, "the practice agent")).toContain("The practice agent sees");
@@ -494,7 +495,16 @@ describe("continuing a finished Blueprint", () => {
       prompt: "Go on",
       triggerSource: "web",
       repo,
+      factory: "server",
     });
+  });
+
+  test("uses the repo's own factory again if the task did", () => {
+    const factorySource = { codeForge: "github", owner: "acme", name: "shop", branch: "main", commit: "c1" };
+    const chat = buildChat(
+      blueprint("completed", [{ run: run("r1", { repoSpec, factorySource }) }]),
+    );
+    expect(buildContinuePayload(chat, "Go on").factory).toBe("repo");
   });
 });
 

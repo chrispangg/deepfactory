@@ -13,6 +13,7 @@ import {
   type ResolvedScorer,
   type ResolvedWorker,
 } from "@specfoundry/spec";
+import { DEFAULT_RUN_LIMITS } from "./run-limits.ts";
 
 /**
  * What a factory that comes from a repo may ask for. Its author may be hostile, so anything that
@@ -60,6 +61,14 @@ const GITHUB_HOSTS = [
   "release-assets.githubusercontent.com",
 ];
 
+/** What the server's owner can change for every repo, under `repoFactories` in runtime.yaml. */
+export interface RepoFactorySettings {
+  /** Hosts to allow as well. */
+  hosts?: string[];
+  /** Docker images to allow as well. */
+  images?: string[];
+}
+
 export function buildRepoFactoryLimits(options: {
   agents: readonly string[];
   /** The repo's clone address. Its host is allowed. */
@@ -67,8 +76,11 @@ export function buildRepoFactoryLimits(options: {
   /** The server's own, trusted factory. Repos may use its images and hosts. */
   serverFactory?: CompiledFactory;
   secrets?: readonly string[];
+  settings?: RepoFactorySettings;
+  /** The most the server gives one run's sandbox. */
+  size?: Partial<Pick<RepoFactoryLimits, "vcpus" | "memoryGb">>;
 }): RepoFactoryLimits {
-  const { serverFactory } = options;
+  const { serverFactory, settings, size } = options;
   const gitHost = new URL(options.cloneUrl).hostname;
   const serverPolicies = [
     serverFactory?.networkPolicy,
@@ -78,9 +90,10 @@ export function buildRepoFactoryLimits(options: {
     ...PACKAGE_HOSTS,
     ...(gitHost === "github.com" ? GITHUB_HOSTS : [gitHost]),
     ...serverPolicies.flatMap((policy) => policy?.allowedHosts ?? []).map(normalizeHost),
+    ...(settings?.hosts ?? []).map(normalizeHost),
   ]);
   hosts.delete("");
-  const images = new Set(sandboxImageNames(DEFAULT_SANDBOX_IMAGE));
+  const images = new Set([DEFAULT_SANDBOX_IMAGE, ...(settings?.images ?? [])].flatMap(sandboxImageNames));
   for (const runner of Object.values(serverFactory?.runners ?? {})) {
     if (runner.linux) images.add(runner.linux.dockerImage);
   }
@@ -89,8 +102,8 @@ export function buildRepoFactoryLimits(options: {
     images: [...images],
     hosts: [...hosts].sort(),
     secrets: options.secrets ?? [],
-    vcpus: 2,
-    memoryGb: 4,
+    vcpus: size?.vcpus ?? DEFAULT_RUN_LIMITS.vcpus,
+    memoryGb: size?.memoryGb ?? DEFAULT_RUN_LIMITS.memoryGb,
     files: 200,
     bytes: 1024 * 1024,
     stages: 100,
@@ -118,6 +131,14 @@ export function cleanText(text: string, maxLength = 300): string {
 
 function normalizeHost(host: string): string {
   return host.trim().toLowerCase().replace(/:\d+$/, "");
+}
+
+/** Whether a model or reasoning level is safe to put on an agent's command line. */
+export function isSafeModel(model: string | undefined, reasoningLevel: string | undefined): boolean {
+  return (
+    (model === undefined || MODEL_RE.test(model)) &&
+    (reasoningLevel === undefined || REASONING_RE.test(reasoningLevel))
+  );
 }
 
 /** `name in Object.prototype` covers `constructor`, `toString`, `__proto__` and the rest. */

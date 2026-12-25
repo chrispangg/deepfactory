@@ -94,6 +94,11 @@ describe("validate --repo", () => {
     const json = await check("acme/shop", "--forge", "gitlab", "--branch", "sample", "--json");
     expect(json.code).toBe(1);
     expect(JSON.parse(json.stdout)).toMatchObject({ ok: false, kind: "invalid" });
+
+    const set = ["secrets", "set", "acme/shop", "NPM_READ_TOKEN", "--forge", "gitlab", "--dir", root];
+    await runCli(set, { stdout: () => {}, stderr: () => {}, readSecret: async () => "value" });
+    const after = await check("acme/shop", "--forge", "gitlab", "--branch", "sample");
+    expect(after.stderr).not.toContain("NPM_READ_TOKEN");
   });
 
   test("says when there's no factory, branch or repo", async () => {

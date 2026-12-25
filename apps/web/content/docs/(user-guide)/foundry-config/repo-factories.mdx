@@ -1,0 +1,77 @@
+---
+title: A Factory in Your Repo
+description: Keep a factory in a repo's factory/ folder, so runs on that repo use its own workers and Blueprint within the server's limits.
+---
+
+To give a repo its own factory, put one in a folder called `factory/` and push it to the default branch. Runs on that repo then use its workers, runners and Blueprint instead of the server's.
+
+Nobody has to approve it first, because it only runs within [limits](/docs/self-hosting/security-and-networking#limits-on-a-repos-own-factory), also on [what it may spend](/docs/self-hosting/security-and-networking#what-its-runs-may-use).
+
+```text
+your-repo/
+├── factory/
+│   ├── factory.yaml
+│   └── workers/
+│       └── lead/
+│           └── worker.md
+└── src/
+```
+
+A repo without this folder uses the server's factory.
+
+## What the Server Needs
+
+Repos can bring their own factory when all of these are true:
+
+- Agents run in [Docker sandboxes](/docs/foundry-config/runners-and-sandboxes), on the same machine as the server.
+- `sandbox.useInternalNetwork` isn't `false`. In the Docker Compose setup, that's `SPECFOUNDRY_DOCKER_INTERNAL_NETWORK`.
+- [Sign-in](/docs/self-hosting/security-and-networking) is on.
+- `repoFactories.enabled` isn't `false` in [`runtime.yaml`](/docs/self-hosting/runtime-yaml#repofactories).
+
+The first two keep an agent off private network addresses, such as your other machines, databases and cloud metadata services. Nobody approves a repo's factory first, so a server that can't do that never runs one. That rules out `local` sandboxes, Azure and a Docker on another machine. [Docker-in-Docker with Docker Compose](/docs/self-hosting/docker-compose) works, because its sandboxes get the same closed networks.
+
+If your git host is itself on a private network, runs can't clone from it until you add it to [`SPECFOUNDRY_SANDBOX_PRIVATE_HOSTS`](/docs/reference/environment-variables), or to `sandbox.privateHosts` in your own `runtime.yaml`.
+
+Otherwise every run uses the server's factory, as before. The page says why when you choose a repo, and so does the `Factories:` line when `specfoundry serve` starts.
+
+## Starting a Run
+
+Choose the repo in the [prompt box](/docs/cloud-runs/launching-runs#web-control-plane). The page reads its factory and says what it found:
+
+| The repo has | What happens |
+| --- | --- |
+| A factory within the limits | The run uses it. **See it** shows its Blueprint |
+| No factory | The run uses the server's |
+| A factory with errors, or one that asks for too much | The page lists each problem. Fix them and select **Check again**, or select **Use the server's factory for this run** |
+
+A run never switches to the server's factory without telling you.
+
+The factory always comes from the latest commit on the default branch, also when the run starts from another branch. So a branch can't change its own rules before they're merged.
+
+A run [keeps the version it started with](/docs/concepts/cloud-agent-runs#which-factory-version-a-run-uses).
+
+With the REST API, [send `factory`](/docs/reference/rest-api#whose-factory-a-run-uses) to choose. [`specfoundry send`](/docs/reference/cli#sending-work-specfoundry-send) follows the same rule as the page: it uses the repo's own if there is one, and stops with the list of problems if that can't run. The command line's `agent run` and `run`, automations, webhooks, schedules and benchmarks still use the server's factory.
+
+## Giving a Repo a Secret
+
+A repo's factory gets no secrets, not even ones the server's own factory uses. If it names one in `secrets`, it can't run until someone with access to the server gives it that secret:
+
+```bash
+specfoundry secrets set acme/shop NPM_READ_TOKEN --dir /srv/specfoundry/factory
+```
+
+The command asks for the value without showing it. Use the repo's current name.
+
+If you rename a repo, remove its secrets from the old name and give them to the new one. Otherwise a new repo that takes the old name can use them.
+
+Anyone who can push to the repo's default branch can then use the secret, so give it one made for that repo with few permissions. See the [command reference](/docs/reference/cli#specfoundry-secrets-setlistremove-ownername-name).
+
+## Trying a Change First
+
+Runs only use the default branch, so check a change on another branch before you merge it:
+
+```bash
+specfoundry validate /srv/specfoundry/factory --repo acme/shop --branch new-review-stage
+```
+
+This [checks it against the limits](/docs/foundry-config/validation-and-inspection#check-a-repos-own-factory) without running anything. To see it run, push it to the default branch of a copy of the repo, and start a run there.

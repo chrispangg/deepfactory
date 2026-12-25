@@ -17,6 +17,7 @@ import {
   OpenCodeHarnessAdapter,
   PiHarnessAdapter,
 } from "../src/index.ts";
+import { allowRepoFactories } from "./allow-repo-factories.ts";
 import { REPLY_TEXT, startFakeProvider } from "./fake-provider.ts";
 
 /** Set it to the agents' image to run these against a real Docker daemon. */
@@ -88,6 +89,10 @@ function createSetup(options: {
       secretProvider: new EnvSecretProvider({ env: secrets }),
       factory,
       harnesses: { [harness.type]: harness },
+      repoFactories: allowRepoFactories(dir, {
+        secrets,
+        repos: [{ codeForge: "github", owner: "acme", name: "shop" }],
+      }),
       ...options.engine,
       ...overrides,
     });

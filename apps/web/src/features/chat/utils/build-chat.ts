@@ -70,6 +70,8 @@ export interface Chat {
   /** Messages the agent hasn't picked up yet. */
   queued: RunMessageRecord[];
   repoSpec?: RunRepoSpec;
+  /** Whether it uses the repo's own factory, not the server's. */
+  usesRepoFactory: boolean;
   /** The run whose workspace holds the latest changes. */
   changesRun?: RunRecord;
   /** The run that opened the PR. */
@@ -295,9 +297,13 @@ function findChangesRun(runs: RunRecord[]): RunRecord | undefined {
   );
 }
 
-/** `graph` is the factory's Blueprint, which names the stages a task hasn't reached yet. */
-export function buildChat(source: ChatSource, graph?: BlueprintGraphPayload): Chat {
+/**
+ * The Blueprint names the stages a task hasn't reached yet. `serverGraph` is the server's own, for
+ * tasks that didn't bring theirs.
+ */
+export function buildChat(source: ChatSource, serverGraph?: BlueprintGraphPayload): Chat {
   const isTask = source.kind === "task";
+  const graph = (isTask ? source.detail.blueprintGraph : undefined) ?? serverGraph;
   const runs = isTask ? source.detail.runs : [source.detail.run];
   const gates = isTask ? source.detail.gates : [];
   const gate = gates.find((g) => g.status === "open");
@@ -360,6 +366,7 @@ export function buildChat(source: ChatSource, graph?: BlueprintGraphPayload): Ch
     turns: toTurns(entries, request.state === "working", toTurnStages(runs, graph)),
     queued,
     repoSpec: newestFirst.find((r) => r.repoSpec)?.repoSpec,
+    usesRepoFactory: runs.some((r) => r.factorySource),
     changesRun: findChangesRun(runs),
     prRun,
     parentRunId: isTask ? undefined : source.detail.run.parentRunId,

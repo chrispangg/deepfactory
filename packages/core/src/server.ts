@@ -18,6 +18,7 @@ import type {
   TaskBudget,
   TaskRecord,
 } from "@specfoundry/protocol";
+import { getRepoKey } from "@specfoundry/protocol";
 import type { BlueprintEdge, CompiledFactory, ResolvedBlueprintStage } from "@specfoundry/spec";
 import {
   authenticateCredentials,
@@ -47,9 +48,15 @@ import {
 import { MULTI_AGENT_MCP_PATH, MultiAgentMcpServer } from "./multi-agent-mcp.ts";
 import { TaskConflictError, type BlueprintOrchestrator, type RunTaskOutcome } from "./orchestrator.ts";
 import { RepoFactoryReader, RepoFactoryReadError } from "./repo-factory-reader.ts";
-import { createRepoFilter, findRepo } from "./repo-spec.ts";
+import { assertRepoStart, createRepoFilter, findRepo } from "./repo-spec.ts";
 import { TaskRecoveryLoop } from "./task-recovery.ts";
 import { handlePlatformApiRequest } from "./platform-api.ts";
+import {
+  RepoFactoryRefusedError,
+  type ChosenFactory,
+  type FactoryChoice,
+  type RepoFactories,
+} from "./repo-factories.ts";
 import { ScorerEngine } from "./scorer-engine.ts";
 import { removeLeftoverPushes } from "./server-push.ts";
 import { parseTaskBudget } from "./task-limit.ts";
@@ -296,6 +303,8 @@ export interface ControlPlaneDeps {
   /** Optional CodeForge adapters (e.g. GitHub PR comment replies). */
   codeForges?: Record<string, CodeForgeAdapter>;
   secretProvider?: SecretProvider;
+  /** Lets a run use the factory in its repo. Without it, everything uses `factory`. */
+  repoFactories?: RepoFactories;
   eventBus?: ControlPlaneEventBus;
   /** Optional built web UI directory (e.g. apps/web/out) for single-binary `specfoundry serve`. */
   staticDir?: string;
@@ -343,6 +352,19 @@ function jsonResponse(data: unknown, status = 200): Response {
       "cache-control": "no-store",
     },
   });
+}
+
+/** A request that couldn't start something. Says which problems a repo's factory has, if it was that. */
+function refusalResponse(error: unknown): Response {
+  return jsonResponse(
+    {
+      error: error instanceof Error ? error.message : String(error),
+      ...(error instanceof RepoFactoryRefusedError
+        ? { code: "REPO_FACTORY_REFUSED", problems: error.problems }
+        : {}),
+    },
+    400,
+  );
 }
 
 function isCrossSiteWrite(req: Request): boolean {
@@ -474,6 +496,72 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
   let blueprintGraph = buildBlueprintGraph(currentFactory);
   const repoReader = new RepoFactoryReader();
   const authConfig = resolveControlPlaneAuthConfig(deps.auth);
+  const repoFactories = deps.repoFactories?.withSignIn(authConfig.enabled);
+
+  const chooseFactory = async (
+    repo: RunRepoSpec | undefined,
+    choice: FactoryChoice | undefined,
+  ): Promise<ChosenFactory> => {
+    if (choice !== undefined && choice !== "repo" && choice !== "server") {
+      throw new Error("'factory' must be 'repo' or 'server'.");
+    }
+    // Before the choice, which fills in the branch that a commit needs.
+    assertRepoStart(repo);
+    if (repoFactories) return repoFactories.choose(repo, choice, currentFactory);
+    if (choice === "repo") throw new RepoFactoryRefusedError("This server can't run factories from repos.");
+    return repo ? { repo } : {};
+  };
+
+  const codeForges = CODE_HOSTS.flatMap(
+    (host) => deps.codeForges?.[host] ?? deps.runEngine?.getCodeForge(host) ?? [],
+  );
+
+  /** Keeps the work on one repo. A renamed repo is also found by its old name, which clones still have. */
+  const keepWithRepo = async <T>(
+    wanted: string,
+    items: T[],
+    getRepo: (item: T) => RunRepoSpec | undefined,
+  ): Promise<T[]> => {
+    const getCloneUrl = ({ codeForge = "github", owner, name }: RunRepoSpec) =>
+      owner && name ? codeForges.find(({ forge }) => forge === codeForge)?.getCloneUrl(owner, name) : undefined;
+    const named = /^([^/:\s]+)\/([^/:\s]+)$/.exec(wanted);
+    const found = findRepo(wanted, codeForges);
+    // A name can be on any host, but only the ones with work are worth asking.
+    const asked = named
+      ? codeForges
+          .filter(({ forge }) => items.some((item) => (getRepo(item)?.codeForge ?? "github") === forge))
+          .map(({ forge }) => ({ codeForge: forge, owner: named[1]!, name: named[2]! }))
+      : found
+        ? [found]
+        : [];
+    const renamed = await Promise.all(
+      asked.map(async (repo) => {
+        const current = await repoFactories?.findCurrentName(repo);
+        return current && getRepoKey(current) !== getRepoKey(repo) ? getCloneUrl(current) : undefined;
+      }),
+    );
+    const filters = [wanted, ...renamed.filter((address) => address !== undefined)].map((address) =>
+      createRepoFilter(address, getCloneUrl),
+    );
+    return items.filter((item) => filters.some((isWanted) => isWanted(getRepo(item))));
+  };
+
+  /** By saved version, which never changes. Without the prompts, because a list can have many. */
+  const savedGraphs = new Map<string, BlueprintGraphPayload>();
+  const getSavedGraph = async (snapshotId: string): Promise<BlueprintGraphPayload | null> => {
+    const known = savedGraphs.get(snapshotId);
+    if (known) return known;
+    const snapshot = await deps.stateStore.getSnapshot(snapshotId);
+    if (!snapshot) return null;
+    const graph = buildBlueprintGraph(snapshot.compiledIr);
+    const compact = {
+      ...graph,
+      nodes: graph.nodes.map(({ prompt: _prompt, inputs: _inputs, outputs: _outputs, ...node }) => node),
+    };
+    if (savedGraphs.size >= 200) savedGraphs.delete(savedGraphs.keys().next().value!);
+    savedGraphs.set(snapshotId, compact);
+    return compact;
+  };
 
   const broadcastOutcome = (outcome: RunTaskOutcome) => publishOutcome(eventBus, outcome);
 
@@ -749,7 +837,16 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             : 0,
           scorers: Object.keys(currentFactory.scorers).length,
         },
-        ...(deps.runtimeInfo ? { runtime: deps.runtimeInfo } : {}),
+        ...(deps.runtimeInfo
+          ? {
+              runtime: {
+                ...deps.runtimeInfo,
+                // Whether a run uses the factory in its repo, if that has one.
+                repoFactories: repoFactories !== undefined && !repoFactories.offReason,
+                ...(repoFactories?.offReason ? { repoFactoriesOffReason: repoFactories.offReason } : {}),
+              },
+            }
+          : {}),
       });
     }
 
@@ -871,13 +968,6 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
     const getAuthor = (claimed: string | undefined) => principal?.user ?? (claimed?.trim() || undefined);
 
     const repoParam = url.searchParams.get("repo")?.trim();
-    const isWantedRepo = repoParam
-      ? createRepoFilter(repoParam, ({ codeForge = "github", owner, name }) => {
-          const forge = deps.codeForges?.[codeForge] ?? deps.runEngine?.getCodeForge(codeForge);
-          return owner && name ? forge?.getCloneUrl(owner, name) : undefined;
-        })
-      : undefined;
-
     if (pathname === "/api/version" && req.method === "GET") {
       return jsonResponse({ version: packageJson.version, features: API_FEATURES });
     }
@@ -894,12 +984,10 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       if (typeof address !== "string" || typeof branch !== "string" || !address.trim() || !branch.trim()) {
         return jsonResponse({ error: "Fields 'address' and 'branch' are required." }, 400);
       }
-      const forges = CODE_HOSTS.flatMap(
-        (host) => deps.codeForges?.[host] ?? deps.runEngine?.getCodeForge(host) ?? [],
-      );
-      const repo = findRepo(address, forges);
-      if (!repo) return jsonResponse({ kind: "unknown-host" });
-      const forge = forges.find((candidate) => candidate.forge === repo.codeForge)!;
+      const asked = findRepo(address, codeForges);
+      if (!asked) return jsonResponse({ kind: "unknown-host" });
+      const repo = (await repoFactories?.findCurrentName(asked)) ?? asked;
+      const forge = codeForges.find((candidate) => candidate.forge === repo.codeForge)!;
       try {
         const { owner, name } = repo;
         const hasBranch = await repoReader.hasBranch({ forge, owner, name, branch: branch.trim() });
@@ -969,13 +1057,35 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       });
     }
 
+    // A POST, because an address can hold more than a log should, and viewers don't start anything.
+    if (pathname === "/api/v1/repo-factory/check" && req.method === "POST") {
+      let repo: RunRepoSpec | undefined;
+      try {
+        repo = ((await req.json()) as { repo?: RunRepoSpec }).repo;
+      } catch {
+        return jsonResponse({ error: "Invalid JSON body." }, 400);
+      }
+      if (!repo || typeof repo !== "object") {
+        return jsonResponse({ error: "Field 'repo' is required." }, 400);
+      }
+      if (!repoFactories) {
+        return jsonResponse({ kind: "off", reason: "This server can't run factories from repos." });
+      }
+      try {
+        const found = await repoFactories.check(repo, currentFactory);
+        if (found.kind !== "ok") return jsonResponse(found);
+        return jsonResponse({ ...found, blueprintGraph: buildBlueprintGraph(found.factory) });
+      } catch (err) {
+        return refusalResponse(err);
+      }
+    }
+
     if (pathname === "/api/tasks" && req.method === "GET") {
       const limitParam = Number(url.searchParams.get("limit") ?? 50);
       const limit = Number.isFinite(limitParam) ? limitParam : 50;
-      const tasks = isWantedRepo
-        ? (await deps.stateStore.listTasks(REPO_FILTER_DEPTH))
-            .filter((task) => isWantedRepo(task.triggerPayload?._repo as RunRepoSpec | undefined))
-            .slice(0, limit)
+      const getRepo = (task: TaskRecord) => task.triggerPayload?._repo as RunRepoSpec | undefined;
+      const tasks = repoParam
+        ? (await keepWithRepo(repoParam, await deps.stateStore.listTasks(REPO_FILTER_DEPTH), getRepo)).slice(0, limit)
         : await deps.stateStore.listTasks(limit);
       const items: TaskListItem[] = await Promise.all(
         tasks.map(async (task) => {
@@ -1000,7 +1110,14 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           };
         }),
       );
-      return jsonResponse({ tasks: items });
+      // Tasks that use the server's own factory are drawn with the Blueprint from /api/factory.
+      const blueprints: Record<string, BlueprintGraphPayload> = {};
+      for (const { factorySource, snapshotId } of tasks) {
+        if (!factorySource || Object.hasOwn(blueprints, snapshotId)) continue;
+        const graph = await getSavedGraph(snapshotId);
+        if (graph) blueprints[snapshotId] = graph;
+      }
+      return jsonResponse({ tasks: items, blueprints });
     }
 
     if (pathname === "/api/tasks" && req.method === "POST") {
@@ -1009,6 +1126,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         startStage?: string;
         triggerSource?: string;
         repo?: RunRepoSpec;
+        factory?: FactoryChoice;
         budget?: unknown;
       };
       try {
@@ -1024,11 +1142,13 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
 
       try {
         const budget = parseTaskBudget(body.budget);
-        const task = await deps.orchestrator.startTask(currentFactory, {
+        const chosen = await chooseFactory(body.repo, body.factory);
+        const task = await deps.orchestrator.startTask(chosen.factory ?? currentFactory, {
           prompt,
           triggerSource: body.triggerSource ?? "web",
           ...(body.startStage ? { startStage: body.startStage } : {}),
-          ...(body.repo ? { repo: body.repo } : {}),
+          ...(chosen.repo ? { repo: chosen.repo } : {}),
+          ...(chosen.factorySource ? { factorySource: chosen.factorySource } : {}),
           ...(budget ? { budget } : {}),
         });
         eventBus.publish({ type: "task_updated", taskId: task.id, payload: task });
@@ -1042,10 +1162,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         executeTaskInBackground(task.id);
         return jsonResponse({ task }, 201);
       } catch (err) {
-        return jsonResponse(
-          { error: err instanceof Error ? err.message : String(err) },
-          400,
-        );
+        return refusalResponse(err);
       }
     }
 
@@ -1063,8 +1180,18 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         deps.stateStore.listMissingScores({ taskId }),
         deps.orchestrator.getTaskUsage(task),
       ]);
-      const stages = summarizeTaskStages(runs);
-      return jsonResponse({ task, runs, stages, gates, events, scores, missingScores, ...usage });
+      const snapshot = task.factorySource && (await deps.stateStore.getSnapshot(task.snapshotId));
+      return jsonResponse({
+        task,
+        runs,
+        stages: summarizeTaskStages(runs),
+        gates,
+        events,
+        scores,
+        missingScores,
+        ...usage,
+        ...(snapshot ? { blueprintGraph: buildBlueprintGraph(snapshot.compiledIr) } : {}),
+      });
     }
 
     const taskActionMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/(cancel|retry)$/);
@@ -1263,11 +1390,13 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         ...(harnessParam ? { harnessType: harnessParam } : {}),
         ...(parentRunIdParam ? { parentRunId: parentRunIdParam } : {}),
         ...(standaloneParam === "true" ? { standaloneOnly: true } : {}),
-        limit: isWantedRepo ? REPO_FILTER_DEPTH : limit,
+        limit: repoParam ? REPO_FILTER_DEPTH : limit,
       });
 
       return jsonResponse({
-        runs: isWantedRepo ? runs.filter((run) => isWantedRepo(run.repoSpec)).slice(0, limit) : runs,
+        runs: repoParam
+          ? (await keepWithRepo(repoParam, runs, (run) => run.repoSpec)).slice(0, limit)
+          : runs,
       });
     }
 
@@ -1291,6 +1420,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         externalRef?: string;
         parentRunId?: string;
         author?: string;
+        factory?: FactoryChoice;
         budget?: RunBudgetConfig;
       };
       try {
@@ -1305,6 +1435,10 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
 
       const sync = url.searchParams.get("sync") === "true";
       try {
+        // A child run has its parent's factory.
+        const chosen: ChosenFactory = body.parentRunId
+          ? { repo: body.repo }
+          : await chooseFactory(body.repo, body.factory);
         const created = await deps.runEngine.enqueueRun(
           {
             prompt: body.prompt,
@@ -1314,7 +1448,9 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             model: body.model,
             reasoningLevel: body.reasoningLevel,
             runner: body.runner,
-            repo: body.repo,
+            repo: chosen.repo,
+            factory: chosen.factory,
+            factorySource: chosen.factorySource,
             triggerSource: body.triggerSource ?? "api",
             externalRef: body.externalRef,
             parentRunId: body.parentRunId,
@@ -1332,10 +1468,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
 
         return jsonResponse(created, 202);
       } catch (err) {
-        return jsonResponse(
-          { error: err instanceof Error ? err.message : String(err) },
-          400,
-        );
+        return refusalResponse(err);
       }
     }
 

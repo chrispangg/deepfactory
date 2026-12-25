@@ -1,16 +1,12 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import {
-  buildRepoFactoryLimits,
-  REPO_FACTORY_FOLDER,
-  RepoFactoryReader,
-  RepoFactoryReadError,
-} from "@specfoundry/core";
+import { REPO_FACTORY_FOLDER } from "@specfoundry/core";
 import { compileFactory } from "@specfoundry/spec";
 import type { CliIo } from "./cli.ts";
+import { parseRepoName } from "./repo-secrets.ts";
 import {
   createCodeForges,
-  createHarnessesFromConfig,
+  createRepoFactories,
   createSecretProvider,
   resolveEffectiveRuntimeProfile,
 } from "./runtime.ts";
@@ -36,12 +32,8 @@ export async function checkRepoFactory(io: CliIo, options: CheckRepoOptions): Pr
     return 1;
   };
 
-  const slash = options.repo.lastIndexOf("/");
-  if (slash < 1 || slash === options.repo.length - 1 || options.repo.includes(":")) {
-    return fail("--repo needs a repo as owner/name.");
-  }
-  const owner = options.repo.slice(0, slash);
-  const name = options.repo.slice(slash + 1);
+  const parsed = parseRepoName(options.repo);
+  if (!parsed) return fail("--repo needs a repo as owner/name.");
 
   const profile = resolveEffectiveRuntimeProfile({
     factoryDir: options.serverDir,
@@ -59,52 +51,42 @@ export async function checkRepoFactory(io: CliIo, options: CheckRepoOptions): Pr
     return fail(`The server's own factory in ${options.serverDir} has mistakes. Fix it first.`);
   }
 
-  try {
-    const result = await new RepoFactoryReader().read({
-      forge,
-      owner,
-      name,
-      ...(options.branch ? { branch: options.branch } : {}),
-      limits: buildRepoFactoryLimits({
-        agents: Object.keys(createHarnessesFromConfig(profile)),
-        cloneUrl: forge.getCloneUrl(owner, name),
-        ...(server ? { serverFactory: server.factory } : {}),
-      }),
-    });
-    const isOk = result.kind === "ok" || result.kind === "none";
-    if (options.isJson) {
-      const { factory, ...rest } = { factory: undefined, ...result };
-      io.stdout(
-        `${JSON.stringify({ ok: isOk, ...rest, ...(factory ? { factoryName: factory.name } : {}) }, null, 2)}\n`,
-      );
-      return isOk ? 0 : 1;
-    }
-
-    if (result.kind === "no-branch") {
-      return fail(
-        result.branch
-          ? `${options.repo} has no branch called ${result.branch}.`
-          : `${options.repo} is empty.`,
-      );
-    }
-    const where = `${options.repo} (${result.branch}, ${result.commit.slice(0, 7)})`;
-    if (result.kind === "none") {
-      io.stdout(`${where} has no ${REPO_FACTORY_FOLDER}/factory.yaml.\n`);
-    } else if (result.kind === "invalid") {
-      io.stderr(`The factory in ${where} isn't allowed to run:\n`);
-      for (const problem of result.problems) io.stderr(`  - ${problem}\n`);
-    } else {
-      const { workers, blueprint } = result.factory;
-      io.stdout(
-        `The factory in ${where} is within the limits: ${result.factory.name} ` +
-          `(${Object.keys(workers).length} workers, ` +
-          `${Object.keys(blueprint?.stageIndex ?? {}).length} stages)\n`,
-      );
-      for (const notice of result.notices) io.stdout(`  Note: ${notice}\n`);
-    }
+  const { repo: _repo, ...result } = await createRepoFactories(profile, options.serverDir, env, forges).read(
+    { codeForge: forge.forge, ...parsed },
+    server?.factory,
+    { branch: options.branch },
+  );
+  if (result.kind === "unreadable") return fail(result.problems[0]!);
+  const isOk = result.kind === "ok" || result.kind === "none";
+  if (options.isJson) {
+    const { factory, ...rest } = { factory: undefined, ...result };
+    io.stdout(
+      `${JSON.stringify({ ok: isOk, ...rest, ...(factory ? { factoryName: factory.name } : {}) }, null, 2)}\n`,
+    );
     return isOk ? 0 : 1;
-  } catch (error) {
-    if (error instanceof RepoFactoryReadError) return fail(error.message);
-    throw error;
   }
+
+  if (result.kind === "no-branch") {
+    return fail(
+      result.branch
+        ? `${options.repo} has no branch called ${result.branch}.`
+        : `${options.repo} is empty.`,
+    );
+  }
+  const where = `${options.repo} (${result.branch}, ${result.commit.slice(0, 7)})`;
+  if (result.kind === "none") {
+    io.stdout(`${where} has no ${REPO_FACTORY_FOLDER}/factory.yaml.\n`);
+  } else if (result.kind === "invalid") {
+    io.stderr(`The factory in ${where} isn't allowed to run:\n`);
+    for (const problem of result.problems) io.stderr(`  - ${problem}\n`);
+  } else {
+    const { workers, blueprint } = result.factory;
+    io.stdout(
+      `The factory in ${where} is within the limits: ${result.factory.name} ` +
+        `(${Object.keys(workers).length} workers, ` +
+        `${Object.keys(blueprint?.stageIndex ?? {}).length} stages)\n`,
+    );
+    for (const notice of result.notices) io.stdout(`  Note: ${notice}\n`);
+  }
+  return isOk ? 0 : 1;
 }

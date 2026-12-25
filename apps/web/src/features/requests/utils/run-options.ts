@@ -1,4 +1,4 @@
-import type { FactoryInfo, RunRepoSpec } from "@/types/api";
+import type { FactoryInfo, RepoFactoryCheck, RunRepoSpec } from "@/types/api";
 
 export const NO_REPO = "none";
 export const OTHER_REPO = "other";
@@ -14,6 +14,8 @@ export interface RunOptions {
   /** Opens the PR as ready for review instead of as a draft. */
   prReady: boolean;
   branch: string;
+  /** The same where repos bring their own factory. Empty means the repo's default branch. */
+  baseBranch: string;
   harness: string;
   worker: string;
   model: string;
@@ -27,10 +29,21 @@ export interface StartRunPayload {
   model?: string;
   runner?: string;
   repo?: RunRepoSpec;
+  factory?: FactoryChoice;
   triggerSource: "web";
 }
 
-export type StartBlueprintPayload = Pick<StartRunPayload, "prompt" | "repo" | "triggerSource">;
+export type FactoryChoice = "repo" | "server";
+
+/** What the page learned about the chosen repo, on a server where repos bring their own factory. */
+export interface RepoFactoryState {
+  isChecking: boolean;
+  check?: RepoFactoryCheck;
+  /** Set once someone chose the server's factory because the repo's own can't run. */
+  usesServer: boolean;
+}
+
+export type StartBlueprintPayload = Pick<StartRunPayload, "prompt" | "repo" | "factory" | "triggerSource">;
 
 export const DEFAULT_RUN_OPTIONS: RunOptions = {
   mode: "agent",
@@ -39,6 +52,7 @@ export const DEFAULT_RUN_OPTIONS: RunOptions = {
   openPr: false,
   prReady: false,
   branch: "main",
+  baseBranch: "",
   harness: "",
   worker: "",
   model: "",
@@ -72,6 +86,7 @@ export function parseRunOptions(
     openPr: saved.openPr === true,
     prReady: saved.prReady === true,
     branch: text("branch"),
+    baseBranch: text("baseBranch"),
     harness: oneOf("harness", agentTypes),
     worker: oneOf("worker", Object.keys(factory.workers)),
     model: text("model"),
@@ -79,9 +94,15 @@ export function parseRunOptions(
   };
 }
 
-function buildRepoSpec(options: RunOptions, factory: FactoryInfo): RunRepoSpec | undefined {
+/** `own` is set where repos bring their own factory. The server then knows the default branch. */
+export function buildRepoSpec(
+  options: RunOptions,
+  factory: FactoryInfo,
+  own?: RepoFactoryState,
+): RunRepoSpec | undefined {
+  const baseBranch = own ? options.baseBranch.trim() : options.branch.trim() || "main";
   const delivery = {
-    baseBranch: options.branch.trim() || "main",
+    ...(baseBranch ? { baseBranch } : {}),
     autoCreatePr: options.openPr,
     prDraft: !options.prReady,
   };
@@ -103,19 +124,32 @@ function buildRepoSpec(options: RunOptions, factory: FactoryInfo): RunRepoSpec |
   };
 }
 
+/** The factory the page showed. The server's own default would be the same, but it may have changed. */
+function chooseFactory(own: RepoFactoryState | undefined): { factory?: FactoryChoice } {
+  if (!own) return {};
+  return { factory: own.check?.kind === "ok" ? "repo" : "server" };
+}
+
+/** Why a run can't start with the chosen repo yet. */
+export function isBlocked({ isChecking, check, usesServer }: RepoFactoryState): boolean {
+  if (isChecking || !check || check.kind === "no-branch") return true;
+  return (check.kind === "invalid" || check.kind === "unreadable") && !usesServer;
+}
+
 export function buildStartPayload(
   prompt: string,
   options: RunOptions,
   factory: FactoryInfo,
+  own?: RepoFactoryState,
 ): StartRunPayload {
-  const repo = buildRepoSpec(options, factory);
+  const repo = buildRepoSpec(options, factory, own);
   return {
     prompt: prompt.trim(),
     ...(options.worker ? { worker: options.worker } : {}),
     ...(options.harness ? { harness: options.harness } : {}),
     ...(options.model.trim() ? { model: options.model.trim() } : {}),
     ...(options.runner ? { runner: options.runner } : {}),
-    ...(repo ? { repo } : {}),
+    ...(repo ? { repo, ...chooseFactory(own) } : {}),
     triggerSource: "web",
   };
 }
@@ -125,16 +159,18 @@ export function buildBlueprintPayload(
   prompt: string,
   options: RunOptions,
   factory: FactoryInfo,
+  own?: RepoFactoryState,
 ): StartBlueprintPayload {
-  const repo = buildRepoSpec(options, factory);
-  return { prompt: prompt.trim(), ...(repo ? { repo } : {}), triggerSource: "web" };
+  const repo = buildRepoSpec(options, factory, own);
+  return { prompt: prompt.trim(), ...(repo ? { repo, ...chooseFactory(own) } : {}), triggerSource: "web" };
 }
 
 /** How many choices behind "Options" differ from the defaults, so remembered ones aren't hidden. */
-export function countChangedOptions(options: RunOptions): number {
+export function countChangedOptions(options: RunOptions, own?: RepoFactoryState): number {
   const agentOptions = [options.harness, options.worker, options.model.trim(), options.runner];
   const changed = options.mode === "agent" ? agentOptions.filter(Boolean).length : 0;
   if (options.repo === NO_REPO) return changed;
-  const branch = options.branch.trim();
+  // With `own`, the branch is next to the repo and not behind "Options".
+  const branch = own ? "" : options.branch.trim();
   return changed + Number(Boolean(branch && branch !== "main")) + Number(options.openPr && options.prReady);
 }

@@ -11,6 +11,7 @@ Run the exact same GitOps factory definition (`factory.yaml`, `workers/`, `runne
 
 - **Cloud Agent Runs** — Launch sandboxed coding agents (`claude-code`, `codex`, `opencode`, `gemini-cli`, `pi`, `mock`, or custom CLIs) with live SSE transcripts, changes grouped by file, multi-turn follow-ups, cooperative cancellation, and opt-in pull request delivery across GitHub, GitLab, and Azure DevOps.
 - **Blueprints & Human Gates** — Execute durable database-backed multi-stage DAGs with nested scopes, conditional routing evaluators, same-worker session continuity, and stateless human approval gates.
+- **Factories in Repos** — Keep a factory in a repo's `factory/` folder, and runs on that repo [use it within the server's limits](/docs/foundry-config/repo-factories).
 - **Automations & Interactive Triggers** — Dispatch runs from GitHub webhooks, `/specfoundry` PR comments, Slack slash commands and mentions, Microsoft Teams outgoing webhooks, custom signed webhooks, or 5-field UTC cron schedules.
 - **Scorers, Benchmarks & Analytics** — Evaluate completed runs with LLM judges, run multi-configuration benchmark suites, inspect token and USD spend by worker/model/day, and edit factory files safely in Factory Studio.
 - **Security & Budget Guardrails** — Built-in API key and session-cookie authentication with RBAC (`admin`, `operator`, `viewer`), automatic secret redaction before persistence or broadcast, provider keys that stay on the server, token/USD caps per run and per Blueprint task, and `EgressProxy` outbound allowlists.

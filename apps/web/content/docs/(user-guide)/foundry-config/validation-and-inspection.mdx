@@ -45,7 +45,7 @@ Keys under `x-deepfactory` that this version doesn't know give an `UNKNOWN_EXTEN
 
 ### Check a repo's own factory
 
-A repo can keep a factory in a folder called `factory/`. Runs don't use it yet, but you can already check one:
+Runs on a repo use [the factory in its `factory/` folder](/docs/foundry-config/repo-factories). Check one before you merge a change to it:
 
 ```bash
 specfoundry validate /srv/specfoundry/factory --repo acme/shop --branch new-review-stage

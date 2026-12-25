@@ -31,7 +31,8 @@ import type {
 interface StageInspectorProps {
   stage: BlueprintGraphNode | null;
   graph: BlueprintGraphPayload;
-  factory: FactoryInfo;
+  /** Null when the task uses its repo's own factory, which the page doesn't have. */
+  factory: FactoryInfo | null;
   runtime: ControlPlaneRuntimeInfo | undefined;
   taskDetail: TaskDetailResponse | null;
   onRespondGate: (gateId: string, answer: string, note?: string) => Promise<void>;
@@ -139,7 +140,7 @@ export function StageInspector({
   const nextStages = graph.edges.filter(
     ({ source, target }) => source === stage.id && !childNames.has(target),
   );
-  const worker = stage.worker ? factory.workers[stage.worker] : undefined;
+  const worker = stage.worker ? factory?.workers[stage.worker] : undefined;
   const stageRuns = (taskDetail?.runs ?? []).filter((r) => r.stageName === stage.id);
   const stageEvents = (taskDetail?.events ?? []).filter((ev) => ev.stageName === stage.id);
   const openGate = (taskDetail?.gates ?? []).find(
@@ -147,7 +148,7 @@ export function StageInspector({
   );
   const isSubmitting = openGate ? submittingGateId === openGate.id : false;
 
-  const nextAgent = worker && planAgent({ factory, runtime, worker: worker.name });
+  const nextAgent = factory && worker && planAgent({ factory, runtime, worker: worker.name });
 
   return (
     <ScrollArea className="h-full">

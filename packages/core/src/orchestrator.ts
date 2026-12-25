@@ -49,6 +49,7 @@ import {
   readMergedRunIds,
   splitIntoBranches,
 } from "./parallel-stages.ts";
+import type { RepoFactories } from "./repo-factories.ts";
 import { assertRepoStart } from "./repo-spec.ts";
 import { ScorerEngine } from "./scorer-engine.ts";
 import { describeReachedLimit, TASK_LIMIT_REACHED, type TaskUsage } from "./task-limit.ts";
@@ -62,6 +63,7 @@ export interface OrchestratorOptions {
   artifactStore: ArtifactStore;
   sandboxProvider: SandboxProvider;
   secretProvider: SecretProvider;
+  repoFactories?: RepoFactories;
   harnesses: Record<string, HarnessAdapter>;
   codeForges?: Record<string, CodeForgeAdapter>;
   /** Optional shared CloudAgentRunEngine to execute Blueprint stages on the unified primitive. */
@@ -89,7 +91,7 @@ export interface StartTaskRequest {
   triggerPayload?: Record<string, unknown>;
   startStage?: string;
   gitSha?: string;
-  /** The repo the factory came from, unless it's the server's own. */
+  /** The repo the factory came from, unless it's the server's own. Its commit takes the place of `gitSha`. */
   factorySource?: FactorySource;
   /** Optional repository context hydrated across every Blueprint stage run. */
   repo?: RunRepoSpec;
@@ -355,6 +357,7 @@ export class BlueprintOrchestrator {
         artifactStore: options.artifactStore,
         sandboxProvider: options.sandboxProvider,
         secretProvider: options.secretProvider,
+        repoFactories: options.repoFactories,
         harnesses: options.harnesses,
         codeForges: options.codeForges,
         forceHarnessType: options.forceHarnessType,
@@ -372,7 +375,11 @@ export class BlueprintOrchestrator {
   async startTask(factory: CompiledFactory, req: StartTaskRequest): Promise<TaskRecord> {
     assertRepoStart(req.repo);
     const now = new Date().toISOString();
-    const snapshotId = await saveFactoryVersion(this.stateStore, factory, req.gitSha);
+    const snapshotId = await saveFactoryVersion(
+      this.stateStore,
+      factory,
+      req.factorySource?.commit ?? req.gitSha,
+    );
 
     const taskId = `task-${randomUUID().slice(0, 8)}`;
     const scopeStack: ScopeFrame[] = [];

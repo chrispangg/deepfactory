@@ -24,6 +24,7 @@ import {
   RunWorkerPool,
   startControlPlaneServer,
 } from "../src/index.ts";
+import { allowRepoFactories } from "./allow-repo-factories.ts";
 
 const SECRET = "npm-secret-value-1234";
 const POSTGRES_URL = process.env.SPECFOUNDRY_TEST_POSTGRES_URL;
@@ -163,7 +164,8 @@ export async function setUp(
 
   const pullRequests: string[] = [];
   const codeForge = {
-    type: "fake",
+    forge: "github",
+    getCloneUrl: () => remote,
     resolveGitAuthHeaders: async () => ({}),
     createOrUpdatePullRequest: async ({ headBranch }: { headBranch: string }) => {
       pullRequests.push(headBranch);
@@ -186,6 +188,10 @@ export async function setUp(
     factory: compiled.factory,
     forceHarnessType: "scripted",
     codeForges: { github: codeForge },
+    repoFactories: allowRepoFactories(dir, {
+      secrets: { NPM_READ_TOKEN: SECRET },
+      repos: [{ codeForge: "github", owner: "acme", name: "app" }],
+    }),
     concurrency: opts.concurrency ?? 4,
   });
   const server = startControlPlaneServer({
@@ -233,10 +239,11 @@ export async function setUp(
     ) {
       const { run } = await engine.enqueueRun({
         factorySource,
+        factory: factorySource && compiled.factory,
         prompt: typeof work === "string" ? work : asPrompt(work),
         worker: "foreman",
         repo: {
-          cloneUrl: remote,
+          codeForge: "github",
           owner: "acme",
           name: "app",
           baseBranch: "main",

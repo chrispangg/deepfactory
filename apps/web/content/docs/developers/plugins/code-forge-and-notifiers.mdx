@@ -62,6 +62,7 @@ export class BitbucketCodeForgeAdapter implements CodeForgeAdapter {
 - **Say where the token belongs** — SpecFoundry calls `resolveGitAuthHeaders` only for clone URLs with the same scheme, host and port as `webBaseUrl`, and sends the headers nowhere else. Without `webBaseUrl`, they're never sent.
 - **Never persist credentials into `.git/config`** — Return HTTP headers from `resolveGitAuthHeaders`, and SpecFoundry passes them to each git command.
 - **Keep API calls on one host** — `fetch` passes headers such as `PRIVATE-TOKEN` on when it follows a redirect. The first-party adapters use `createForgeFetch` (`packages/core/src/git-auth.ts`), which stops at another host.
+- **Say what a repo is called now** — `getRepoName` is optional. It returns the host's own name for a repo, also when it's asked for by an old one, or `null`. Without it, a renamed repo that [brings its own factory](/docs/foundry-config/repo-factories) counts as two.
 - **Make `createOrUpdatePullRequest` idempotent** — Follow-up turns on a run with `autoCreatePr: true` call `createOrUpdatePullRequest` again on the same `headBranch`; update the existing open PR instead of failing with a duplicate PR error.
 - **Wire in `apps/cli/src/runtime.ts`** — Register the adapter in the `codeForges` map passed into `CloudAgentRunEngine`, `BlueprintOrchestrator`, and `startControlPlaneServer`.
 

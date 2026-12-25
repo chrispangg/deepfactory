@@ -97,7 +97,7 @@ export function BlueprintsPageClient() {
   }, [stageParam, selectedStageId, setSelectedStageId]);
 
   const isWideScreen = useMediaQuery(WIDE_SCREEN);
-  const graph = factoryData?.blueprintGraph;
+  const graph = taskDetail?.blueprintGraph ?? factoryData?.blueprintGraph;
   const blueprintSteps = useMemo(() => graph && getBlueprintSteps(graph), [graph]);
   const hasChanged = Boolean(
     graph && taskDetail?.stages && !fitsBlueprint(graph, taskDetail.stages),
@@ -274,7 +274,8 @@ export function BlueprintsPageClient() {
         <StageInspector
           stage={selectedStageNode}
           graph={graph}
-          factory={factory}
+          // A repo's worker can have the same name as one of the server's.
+          factory={taskDetail?.blueprintGraph ? null : factory}
           runtime={healthData?.runtime}
           taskDetail={taskDetail}
           onRespondGate={handleRespondGate}

@@ -87,25 +87,31 @@ Even when auth is disabled locally, `server.ts` rejects cross-site browser mutat
 
 ## Limits on a Repo's Own Factory
 
-The factory folder you give the server is trusted. A factory from a repo's `factory/` folder isn't, because anyone who can push there can change it. SpecFoundry can [read and check one](/docs/foundry-config/validation-and-inspection#check-a-repos-own-factory) today. Runs don't use it yet.
+The factory folder you give the server is trusted. A factory from a repo's `factory/` folder isn't, because anyone who can push there can change it. So [runs that use one](/docs/foundry-config/repo-factories) stay within these limits, which no setting in the repo can change.
 
 | A repo's factory asks for | What happens |
 | --- | --- |
-| A secret | Refused, unless the secret was given to that repo. There's no way to give one yet |
+| A secret | Refused, unless [the secret was given to that repo](/docs/foundry-config/repo-factories#giving-a-repo-a-secret) |
 | Hooks, links, submodules, or files outside `factory/` | Refused |
-| A Docker image | Only `specfoundry-agents:2`, and images that the server's own factory uses |
+| A Docker image | Only `specfoundry-agents:2`, images that the server's own factory uses, and `repoFactories.images` |
 | Setup commands for the image | Refused |
-| A network host | Only the repo's git host, the common package sites, and hosts that the server's own factory lists. A factory that doesn't mention the network gets that same list |
+| A network host | Only the repo's git host, the common package sites, hosts that the server's own factory lists, and `repoFactories.hosts`. A factory that doesn't mention the network gets that same list |
 | An MCP server | Allowed. If it has a URL, the host must be on the list |
-| A larger sandbox | Lowered to 2 CPUs and 4 GB, with a note |
+| A larger sandbox | Lowered to the server's [`limits`](/docs/self-hosting/runtime-yaml#limits), with a note |
 | Other repositories | Left out, with a note. Only the repo itself is used |
 | Automations, webhooks, benchmarks, integrations or cloud providers | Left out, with a note |
 | Settings that start with `x-` | Ignored, with a note |
 | Many or large files | Refused over 200 files, 1 MB, 100 stages or 10 scorers, or if reading it takes over 10 seconds |
 
+A server that can't keep sandboxes off private network addresses refuses every repo's own factory. That's the case with `local` and Azure sandboxes, with Docker on another machine, and with `useInternalNetwork: false`. No setting overrides it.
+
+You can [widen some of these](/docs/self-hosting/runtime-yaml#repofactories) in `runtime.yaml`, for every repo at once. The limits also apply to child runs, replies and retries.
+
 Names that could act as a path, a command option or a built-in JavaScript name are refused too.
 
-The server reads the folder with git, without running anything in it. It sends the git token only to the address of the git host, and doesn't follow redirects. If a repo was renamed, use its new name.
+The server reads the folder with git, without running anything in it. It sends the git token only to the address of the git host, and doesn't follow redirects.
+
+The limits and secrets belong to the repo under the name its host gives it now. GitHub, GitLab and Azure DevOps are asked for that name first, so using a repo's old name doesn't get it a second set. If the host doesn't answer, the name you entered counts.
 
 ### What Its Runs May Use
 

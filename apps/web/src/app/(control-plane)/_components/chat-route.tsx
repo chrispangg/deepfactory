@@ -105,11 +105,14 @@ function ChatLoader({ id, headerStart }: { id: string; headerStart: ReactNode })
     );
   }
 
-  const graph = factoryData?.blueprintGraph;
-  const nextAgent = factoryData
-    ? planAgent({ factory: factoryData.factory, runtime: healthData?.runtime })
-    : undefined;
-  const ranStages = source.kind === "task" ? source.detail.stages : undefined;
+  const detail = source.kind === "task" ? source.detail : undefined;
+  const graph = detail?.blueprintGraph ?? factoryData?.blueprintGraph;
+  // The page doesn't have the factory of a repo that brought its own.
+  const nextAgent =
+    factoryData && !chat.usesRepoFactory
+      ? planAgent({ factory: factoryData.factory, runtime: healthData?.runtime })
+      : undefined;
+  const ranStages = detail?.stages;
   return (
     <ChatView
       chat={chat}
@@ -150,7 +153,8 @@ function ChatLoader({ id, headerStart }: { id: string; headerStart: ReactNode })
 export function ChatPageClient() {
   const router = useRouter();
   const id = useSearchParams().get("id");
-  const { isSampleMode, authState, factoryData, cloudRuns, runsLoadedAt, tasks, gates } = useControlPlane();
+  const { isSampleMode, authState, factoryData, cloudRuns, runsLoadedAt, tasks, taskBlueprints, gates } =
+    useControlPlane();
   const [isSidebarOpen, setIsSidebarOpen] = useState(
     () => browserStorage.get(SIDEBAR_KEY) !== "closed",
   );
@@ -161,9 +165,10 @@ export function ChatPageClient() {
         tasks,
         openGates: gates,
         graph: factoryData?.blueprintGraph,
+        blueprints: taskBlueprints,
         loadedAt: runsLoadedAt,
       }),
-    [cloudRuns, runsLoadedAt, tasks, gates, factoryData],
+    [cloudRuns, runsLoadedAt, tasks, taskBlueprints, gates, factoryData],
   );
 
   useEffect(() => {

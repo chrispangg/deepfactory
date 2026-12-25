@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { ClaudeCodeHarnessAdapter } from "@specfoundry/adapter-harness-claude";
 import { LocalSandboxProvider } from "@specfoundry/adapter-sandbox-docker";
 import { EnvSecretProvider } from "@specfoundry/adapter-secrets-env";
@@ -12,11 +13,13 @@ import {
   BlueprintOrchestrator,
   CloudAgentRunEngine,
   getSpendingDay,
+  GitHubCodeForgeAdapter,
   ModelGateway,
   parseRepoBudget,
   parseRuntimeYaml,
   type CloudAgentRunEngineOptions,
 } from "../src/index.ts";
+import { allowRepoFactories } from "./allow-repo-factories.ts";
 import { startFakeProvider } from "./fake-provider.ts";
 
 const KEY = "fake-provider-key-0123456789";
@@ -79,6 +82,13 @@ function setUp(budgets: CloudAgentRunEngineOptions["budgets"] = {}, extraSecrets
     artifactStore: new LocalFsArtifactStore(join(dir, "artifacts")),
     sandboxProvider: new LocalSandboxProvider(),
     secretProvider: new EnvSecretProvider({ env: secrets }),
+    codeForges: {
+      github: new GitHubCodeForgeAdapter({
+        webBaseUrl: pathToFileURL(dir).href,
+        secretProvider: new EnvSecretProvider({ env: {} }),
+      }),
+    },
+    repoFactories: allowRepoFactories(dir, { secrets, repos: [SHOP, OTHER] }),
     factory,
     harnesses: { "claude-code": new ClaudeCodeHarnessAdapter({ binary: HOSTILE_AGENT }) },
     budgets,
@@ -139,10 +149,10 @@ describe("a task of a repo's factory", () => {
     ["starts no merge once those stages have used it up", 2, 2, "failed"],
   ])("%s", async (_, maxReplies, replies, status) => {
     const { dir, engine, adapters, provider, stateStore, spend } = setUp({ repos: { maxTaskTokens: maxReplies * REPLY_TOKENS } });
-    const cloneUrl = join(dir, "repo");
+    const folder = join(dir, SHOP.owner, `${SHOP.name}.git`);
     const git = (...args: string[]) =>
-      Bun.spawnSync(["git", "-c", "user.name=a", "-c", "user.email=a@b.c", "-C", cloneUrl, ...args]);
-    mkdirSync(cloneUrl);
+      Bun.spawnSync(["git", "-c", "user.name=a", "-c", "user.email=a@b.c", "-C", folder, ...args]);
+    mkdirSync(folder, { recursive: true });
     git("init", "-q", "-b", "main");
     git("commit", "-q", "--allow-empty", "-m", "first");
     const stage = (name: string, next: string): ResolvedBlueprintStage => ({
@@ -172,7 +182,7 @@ describe("a task of a repo's factory", () => {
       // Every agent runs this line, whatever else it's asked.
       prompt: "Work\nask one",
       factorySource: SHOP,
-      repo: { cloneUrl, owner: "acme", name: "shop" },
+      repo: { codeForge: SHOP.codeForge, owner: SHOP.owner, name: SHOP.name },
     });
     const { task } = await orchestrator.runUntilBlocked(started.id);
 

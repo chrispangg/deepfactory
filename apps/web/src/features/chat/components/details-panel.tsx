@@ -225,6 +225,10 @@ export function DetailsPanel({
             {[run.runnerName, run.sandboxTarget].filter(Boolean).join(", ") || "Default"}
           </Row>
           <Row label="Repository">{repoLabel(run)}</Row>
+          <Row label="Factory">
+            {run.factorySource &&
+              `${run.factorySource.owner}/${run.factorySource.name}, ${run.factorySource.branch} at ${run.factorySource.commit.slice(0, 7)}`}
+          </Row>
           <Row label="Branch">{gitOutcome?.branchName ?? run.repoSpec?.workingBranch}</Row>
           <Row label="Started by">
             {[run.triggerSource, run.externalRef].filter(Boolean).join(", ")}

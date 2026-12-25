@@ -5,7 +5,12 @@ import { type ReactNode, useId, useMemo, useState } from "react";
 import { getStageNames } from "@/lib/stages";
 import { useLiveClock } from "@/lib/use-live-clock";
 import { cn } from "@/lib/utils";
-import type { ControlPlaneRuntimeInfo, FactoryResponse, GateRecord } from "@/types/api";
+import type {
+  BlueprintGraphPayload,
+  ControlPlaneRuntimeInfo,
+  FactoryResponse,
+  GateRecord,
+} from "@/types/api";
 import { useOpenedRequests } from "../hooks/use-opened-requests";
 import { groupRequests, matchesSearch, type RequestItem } from "@/lib/requests";
 import type { StartBlueprintPayload, StartRunPayload } from "../utils/run-options";
@@ -46,6 +51,7 @@ export function RequestsHome({
   requests,
   factoryData: { factory, blueprintGraph },
   runtime,
+  renderGraph,
   isSampleMode,
   canWrite,
   approvingGateIds,
@@ -59,6 +65,7 @@ export function RequestsHome({
   factoryData: FactoryResponse;
   /** Missing when the server didn't say how it is set up. */
   runtime: ControlPlaneRuntimeInfo | undefined;
+  renderGraph: (graph: BlueprintGraphPayload) => ReactNode;
   isSampleMode: boolean;
   /** False for viewers, who can look but not start or approve anything. */
   canWrite: boolean;
@@ -84,7 +91,8 @@ export function RequestsHome({
 
   const hasProgressColumn = useMemo(
     () =>
-      getStageNames(blueprintGraph).length > 0 || requests.some((request) => request.subAgents),
+      getStageNames(blueprintGraph).length > 0 ||
+      requests.some((request) => request.subAgents || request.stages?.length),
     [blueprintGraph, requests],
   );
 
@@ -116,6 +124,7 @@ export function RequestsHome({
             factory={factory}
             blueprintGraph={blueprintGraph}
             runtime={runtime}
+            renderGraph={renderGraph}
             onStart={onStart}
             onStartBlueprint={onStartBlueprint}
           />

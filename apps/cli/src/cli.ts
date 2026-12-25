@@ -54,6 +54,7 @@ import { CliError } from "./cli-error.ts";
 import { findUnusedEnvFiles, loadEnvFile, useBothSettingNames } from "./env-file.ts";
 import { findWebApp, readLicenses } from "./included-files.ts";
 import { COMMAND, ENV_PREFIX } from "./names.ts";
+import { manageRepoSecrets, readSecret } from "./repo-secrets.ts";
 import { resolveServer, runRemoteCommand } from "./remotes.ts";
 import { bootstrapRuntime, createHarnessesFromConfig } from "./runtime.ts";
 import { requestServer } from "./server-request.ts";
@@ -62,11 +63,14 @@ import { runWorkCommand, WORK_COMMANDS } from "./work.ts";
 export interface CliIo {
   stdout: (text: string) => void;
   stderr: (text: string) => void;
+  /** Asks for a secret, or takes it from a pipe. */
+  readSecret?: (question: string) => Promise<string>;
 }
 
 const defaultIo: CliIo = {
   stdout: (text) => process.stdout.write(text),
   stderr: (text) => process.stderr.write(text),
+  readSecret,
 };
 
 const VALUE_FLAGS = new Set([
@@ -233,6 +237,7 @@ function createOrchestrator(rt: Runtime, onEvent: (event: NormalizedEvent) => vo
     artifactStore: rt.artifactStore,
     sandboxProvider: rt.sandboxProvider,
     secretProvider: rt.secretProvider,
+    repoFactories: rt.repoFactories,
     harnesses: rt.harnesses,
     codeForges: rt.codeForges,
     forceHarnessType: rt.forceHarnessType,
@@ -346,6 +351,7 @@ function printHelp(io: CliIo): void {
       "Work on this machine:",
       `  ${COMMAND} validate [dir] [--json]                    Validate a Factory tree against v0.2.0 schemas & SPEC.md`,
       `  ${COMMAND} validate [server-dir] --repo <owner/name> [--branch <name>] [--forge github|gitlab|azure-devops] [--runtime <runtime.yaml>] [--json]  Check a repo's own factory against the limits, without running it`,
+      `  ${COMMAND} secrets  <set|list|remove> <owner/name> [NAME] [--forge github|gitlab|azure-devops] [--dir <server-dir>] [--runtime <runtime.yaml>] [--json]  Give a repo's own factory a secret, or take it away. Reads the value from a prompt or a pipe`,
       `  ${COMMAND} inspect  [dir] [--worker <name>] [--json]  Print resolved effective Factory IR`,
       `  ${COMMAND} run      <prompt> [dir] [--worker <name>] [--start-stage <name>] [--runtime <runtime.yaml>] [--harness auto|claude-code|codex|opencode|gemini-cli|pi|mock] [--sandbox docker|local|azure-aca-sessions] [--max-task-tokens <n>] [--max-task-cost-usd <n>] [--db <path>] [--artifacts <dir>] [--json]`,
       `  ${COMMAND} agent    <run|list|logs|diff|followup|cancel|score|spawn|mailbox> ...  Launch & manage Cloud Agent Runs`,
@@ -679,6 +685,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
           artifactStore: rt.artifactStore,
           sandboxProvider: rt.sandboxProvider,
           secretProvider: rt.secretProvider,
+          repoFactories: rt.repoFactories,
           harnesses: rt.harnesses,
           codeForges: rt.codeForges,
           modelPrices: rt.profile.modelPrices,
@@ -889,6 +896,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
           artifactStore: rt.artifactStore,
           sandboxProvider: rt.sandboxProvider,
           secretProvider: rt.secretProvider,
+          repoFactories: rt.repoFactories,
           harnesses: rt.harnesses,
           codeForges: rt.codeForges,
         });
@@ -961,6 +969,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
           artifactStore: rt.artifactStore,
           sandboxProvider: rt.sandboxProvider,
           secretProvider: rt.secretProvider,
+          repoFactories: rt.repoFactories,
           harnesses: rt.harnesses,
           codeForges: rt.codeForges,
           modelPrices: rt.profile.modelPrices,
@@ -1035,6 +1044,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
           artifactStore: rt.artifactStore,
           sandboxProvider: rt.sandboxProvider,
           secretProvider: rt.secretProvider,
+          repoFactories: rt.repoFactories,
           harnesses: rt.harnesses,
           codeForges: rt.codeForges,
         });
@@ -1176,6 +1186,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
           artifactStore: rt.artifactStore,
           sandboxProvider: rt.sandboxProvider,
           secretProvider: rt.secretProvider,
+          repoFactories: rt.repoFactories,
           harnesses: rt.harnesses,
           codeForges: rt.codeForges,
           modelPrices: rt.profile.modelPrices,
@@ -1359,6 +1370,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
           artifactStore: rt.artifactStore,
           sandboxProvider: rt.sandboxProvider,
           secretProvider: rt.secretProvider,
+          repoFactories: rt.repoFactories,
           harnesses: rt.harnesses,
           codeForges: rt.codeForges,
           modelPrices: rt.profile.modelPrices,
@@ -2117,6 +2129,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
       artifactStore: rt.artifactStore,
       sandboxProvider: rt.sandboxProvider,
       secretProvider: rt.secretProvider,
+      repoFactories: rt.repoFactories,
       harnesses: rt.harnesses,
       codeForges: rt.codeForges,
       forceHarnessType: rt.forceHarnessType,
@@ -2146,6 +2159,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
       artifactStore: rt.artifactStore,
       sandboxProvider: rt.sandboxProvider,
       secretProvider: rt.secretProvider,
+      repoFactories: rt.repoFactories,
       harnesses: rt.harnesses,
       codeForges: rt.codeForges,
       runEngine,
@@ -2203,6 +2217,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
       auth: signIn.auth,
       signInNotSetUp: signIn.notSetUp,
       secretProvider: rt.secretProvider,
+      repoFactories: rt.repoFactories,
       eventBus,
       staticDir,
       runtimeInfo: rt.runtimeInfo,
@@ -2221,6 +2236,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
         `  Artifacts: ${rt.artifactStore.id} | Secrets: ${rt.secretProvider.id}`,
         `  Sandbox:   ${rt.sandboxProvider.id} | Harness: ${rt.forceHarnessType ?? "auto (per-worker spec)"}`,
         `  Worker:    mode=${rt.workerConfig.mode} concurrency=${rt.workerConfig.concurrency}`,
+        `  Factories: ${rt.repoFactories.withSignIn(signIn.auth.enabled).offReason ?? "a repo with its own factory/ folder uses that, within limits"}`,
         `  Sign-in:   ${describeSignIn(signIn)}`,
         ...(staticDir ? [`  Web UI:    ${isWebAppInFile ? "included" : staticDir}`] : ["  Web UI:    API-only (run apps/web dev or build apps/web)"]),
         "",
@@ -2291,6 +2307,21 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
     } finally {
       await rt.close();
     }
+  }
+
+  if (command === "secrets") {
+    const [action, repo, name] = positional;
+    return manageRepoSecrets(io, {
+      action,
+      repo,
+      name,
+      forge: typeof flags.forge === "string" ? flags.forge : "github",
+      serverDir: resolve(
+        typeof flags.dir === "string" ? flags.dir : (process.env.SPECFOUNDRY_FACTORY_DIR ?? "."),
+      ),
+      ...(typeof flags.runtime === "string" ? { runtimePath: flags.runtime } : {}),
+      isJson: Boolean(flags.json),
+    });
   }
 
   const targetDir = resolve(positional[0] ?? ".");
