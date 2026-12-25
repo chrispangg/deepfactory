@@ -26,7 +26,7 @@ A child follows its own worker's `networkPolicy`, which can allow more than its 
 
 The workers, their `spawnableBy` lists and their `networkPolicy` come from [the factory version the parent started with](/docs/concepts/cloud-agent-runs#which-factory-version-a-run-uses), and the child uses that version too.
 
-When [a repository brings its own factory](/docs/self-hosting/security-and-networking#factories-that-come-from-a-repository), each task or request can start 10 child runs, and child runs can't start their own. A reply or a retry can start 10 more.
+When [a repo brings its own factory](/docs/self-hosting/security-and-networking#what-its-runs-may-use), each task or request can start 10 child runs, and child runs can't start their own. A reply or a retry can start 10 more.
 
 ## How Files Move Between Runs
 

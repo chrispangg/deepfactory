@@ -66,7 +66,7 @@ The [default sandbox image](/docs/foundry-config/runners-and-sandboxes#default-s
 
 ### Provider Keys
 
-With `auth.source: environment` (the default), the agent gets its provider's key from the Control Plane's environment. No other variables are passed on.
+With `auth.source: environment` (the default), a run uses its provider's key from the Control Plane's environment. No other variables are passed on.
 
 | Harness | Keys |
 | --- | --- |
@@ -75,7 +75,35 @@ With `auth.source: environment` (the default), the agent gets its provider's key
 | `gemini-cli` | `GEMINI_API_KEY` |
 | `opencode` | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` |
 
-The key is visible to the agent and to any command it runs. If the worker has a `networkPolicy`, allow the provider's host too: `api.anthropic.com`, `api.openai.com`, or `generativelanguage.googleapis.com`.
+The key stays on the server. The agent sends its model requests to the server with a token that only works for its own run, and only until the run ends. The server swaps the token for the key, passes the request on, and counts what the reply used. So the worker's `networkPolicy` doesn't need the provider's host.
+
+This needs no settings. SpecFoundry finds out which provider the agent uses, including one from the sandbox image:
+
+| Harness | What the server calls for it |
+| --- | --- |
+| `claude-code` | Anthropic, or the address in `ANTHROPIC_BASE_URL` |
+| `codex` | The provider in Codex's own settings, such as OpenRouter. They can be in `/etc/codex/config.toml` in the image, or flags in a wrapper script |
+| `gemini-cli` | The Gemini API, or the address in `GOOGLE_GEMINI_BASE_URL` |
+| `opencode` | Anthropic, OpenAI, Gemini, OpenRouter and DeepSeek |
+
+For a provider that isn't in the first table, add its key to the worker's `secrets`, for example `OPENROUTER_API_KEY`.
+
+When a run starts in a new image, SpecFoundry first starts the agent once to check that its requests reach the server. That takes a few seconds, uses no tokens, and happens again after the server restarts.
+
+### When the Agent Calls Its Model Itself
+
+Some agents can't work through the server. They still run, but the key or login is in the sandbox, where the agent and its commands can read it, and token counts are what the agent reports. The run then shows a `MODEL_CALLED_BY_AGENT` warning with the reason:
+
+- **A subscription login**, such as `CLAUDE_CODE_OAUTH_TOKEN` or a login saved in the image. It only works for the agent that signed in.
+- **Amazon Bedrock, Google Vertex AI or Microsoft Foundry**, which don't sign in with a simple key.
+- **A key that is part of the sandbox image.** Move it to the server's environment or the worker's `secrets`.
+- **Custom agents**, because SpecFoundry doesn't know how to give them another address.
+- **Azure Container Apps sandboxes**, which can't reach the server.
+- **An agent whose test request didn't reach the server.** The warning shows the last thing it said.
+
+If the worker has a `networkPolicy`, allow the provider's host for these agents.
+
+In the `local` sandbox, agents use the server too, but they run as your user and can read the server's environment.
 
 When a run uses a different harness from its worker, the worker's `model` and `reasoningLevel` are ignored, because they belong to the other CLI. Set the run's own model, or leave it out to use the CLI's default.
 
@@ -90,7 +118,7 @@ Agents never stop to ask for permission. What limits them depends on the sandbox
 | `gemini-cli` | The container, and the workspace is marked as trusted | Nothing. Gemini CLI may refuse to start until you trust the folder yourself |
 | `opencode` | The container | Nothing. It can change any file you can |
 
-With the `local` sandbox, Gemini CLI uses the staged directory as its home (`GEMINI_CLI_HOME`), so it doesn't see a login saved in `~/.gemini`. Set `GEMINI_API_KEY` instead.
+With the `local` sandbox, Gemini CLI uses the staged directory as its home (`GEMINI_CLI_HOME`), so it doesn't see a login saved in `~/.gemini`. Set `GEMINI_API_KEY` instead. In a Docker sandbox, SpecFoundry's settings for Gemini CLI, including MCP servers, are its user settings. If your image has its own `~/.gemini/settings.json`, Gemini CLI uses only that.
 
 ## Declarative Custom CLI Harnesses
 

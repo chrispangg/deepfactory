@@ -64,6 +64,7 @@ export interface HarnessAdapter {
   buildSessionExport?(req: HarnessSessionRequest): HarnessCommandSpec;
   buildSessionImport?(req: HarnessSessionRequest): HarnessCommandSpec;
   isResumeFailure?(output: string): boolean;
+  findModelRoutes?(req: HarnessModelRequest): Promise<ModelRoute[]>;
 }
 ```
 
@@ -78,6 +79,7 @@ Key invariants:
 - `buildCommand` may switch off the CLI's own sandbox only when `req.containerIsolation` is `true`.
 - `buildSessionExport` and `buildSessionImport` are for CLIs that don't keep each conversation in its own files. See [Resumable Sessions](/docs/developers/plugins/harness-adapter#resumable-sessions).
 - `isResumeFailure` recognizes the CLI's message for a session it can't resume, so the turn can start a new one and say so.
+- `findModelRoutes` says which providers the CLI will call, so that the server can call them instead and keep their keys. See [Model Requests Through the Server](/docs/developers/plugins/harness-adapter#model-requests-through-the-server).
 
 ## `NormalizedEvent` Union
 
@@ -89,13 +91,13 @@ All coding harnesses and orchestrator transitions normalize onto a single discri
 | `assistant_text` | `text` | `HarnessAdapter` |
 | `tool_use` | `callId`, `name`, `input` | `HarnessAdapter` |
 | `tool_result` | `callId`, `output`, `isError` | `HarnessAdapter` |
-| `usage` | `usage: { inputTokens, outputTokens, cachedInputTokens?, costUsd? }` | `HarnessAdapter` |
+| `usage` | `usage: { inputTokens, outputTokens, cachedInputTokens?, costUsd? }` | Engine, or `HarnessAdapter` if the agent calls its model itself |
 | `stage_transition` | `fromStage`, `toStage`, `reason?` | `BlueprintOrchestrator` |
 | `gate_opened` | `gateId`, `gateName`, `prompt`, `expectedOutputs` | `BlueprintOrchestrator` |
 | `gate_answered` | `gateId`, `gateName`, `answer`, `note?`, `answeredBy?` | `BlueprintOrchestrator` |
 | `user_message` | `messageId`, `content`, `author?` | `CloudAgentRunEngine` |
 | `run_status` | `status`, `reason?` | `CloudAgentRunEngine` |
-| `run_completed` | `status`, `summary?`, `outputs?` | `HarnessAdapter` / Engine |
+| `run_completed` | `status`, `summary?`, `outputs?`, `usage?` (counts like a `usage` event) | `HarnessAdapter` / Engine |
 | `error` | `code`, `message`, `fatal` (`false` shows it as a warning) | `HarnessAdapter` / Engine |
 
 `ExecStreamChunk` is the lower-level sandbox output stream: `{ stream: "stdout", data }`, `{ stream: "stderr", data }`, or `{ stream: "exit", code }`.

@@ -30,6 +30,8 @@ When `RunWorkerPool` claims a queued run, `CloudAgentRunEngine` executes six det
 5. **Snapshot capture** — After every turn, including one that fails, captures `WorkspaceSnapshotBundle` v2 (the agent's changes, up to 25 MiB of new files, and harness session state with the run's secrets removed) into `ArtifactStore` at `snapshots/<runId>/<messageId>.json`. The diff is taken against the commit the working branch started from, so it holds only the run's own changes even after the base branch moves on.
 6. **Optional PR delivery & cleanup** — If `repo.autoCreatePr` is enabled and changes exist, commits dirty files, pushes the working branch [from the server](/docs/cloud-runs/pull-request-delivery#where-the-push-happens), and opens or updates a PR through the configured `CodeForgeAdapter`, then releases the sandbox. A Blueprint's runs skip this, because [the task opens one pull request](/docs/concepts/blueprints-and-gates#the-pull-request) at the end.
 
+Before the agent starts, the engine finds out which model provider it uses, so that [the server can call it](/docs/foundry-config/workers-and-harnesses#provider-keys) and the key stays there.
+
 ## Async Worker Pool & Leases
 
 `RunWorkerPool` polls `StateStore.claimNextRunnableRun` for queued runs and holds each one with a renewable lease (`worker.leaseTtlSec`, default `60`).
@@ -85,9 +87,9 @@ These aren't part of the version:
 
 Work that starts again after a restart waits for a place like anything else.
 
-Runs that follow [a repository's own factory](/docs/self-hosting/security-and-networking#factories-that-come-from-a-repository) get at most half of the places for each repository, and at least one. The others wait, while other work passes them. With several servers, each counts its own places.
+Runs that follow [a repo's own factory](/docs/self-hosting/security-and-networking#what-its-runs-may-use) get at most half of the places for each repository, and at least one. The others wait, while other work passes them. With several servers, each counts its own places.
 
-These start at once and don't count towards the limit, unless they follow a repository's own factory:
+These start at once and don't count towards the limit, unless they follow a repo's own factory:
 
 - Runs and replies that a request waits for, with `?sync=true` or the CLI without `--detach`
 - Webhook automations that start a run, and benchmarks

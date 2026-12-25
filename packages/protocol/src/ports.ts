@@ -135,6 +135,34 @@ export interface SandboxProvider {
 // 2. HarnessAdapter (claude-code, codex, cursor-cli, mock)
 // ---------------------------------------------------------------------------
 
+/** A model provider that an agent's CLI calls with a key. */
+export interface ModelRoute {
+  /** Names the provider, for example "openrouter". Letters, digits, "-" and "_" only. */
+  id: string;
+  /** Which provider's API it speaks. */
+  api: "openai" | "anthropic" | "gemini";
+  /** The base URL, up to where the CLI adds a path such as `/responses` or `/v1/messages`. */
+  upstream: string;
+  /** The environment variable that holds the key. */
+  keyName: string;
+}
+
+export interface ModelEndpoint extends ModelRoute {
+  /** What the CLI must call instead of `upstream`. Its key there is already in `authEnv`. */
+  url: string;
+}
+
+export interface HarnessModelRequest {
+  /** The CLI's environment, which includes what the sandbox image sets. */
+  env: Record<string, string>;
+  model?: string;
+  /** Runs a command in the sandbox and returns its output, stopping it once that contains `until`. */
+  run(cmd: string[], options?: { env?: Record<string, string>; until?: string }): Promise<string>;
+}
+
+/** Why an agent has to call its model itself, as the end of a sentence that starts with "because". */
+export class ModelRouteError extends Error {}
+
 export interface HarnessStageContext {
   systemPrompt: string;
   skills: ResolvedSkill[];
@@ -145,6 +173,8 @@ export interface HarnessStageContext {
   factoryRoot?: string;
   /** `SandboxHandle.rootDir`. Pass absolute paths through `resolveInSandbox`, including those written into files. */
   rootDir?: string;
+  /** See `HarnessCommandRequest.modelEndpoints`. */
+  modelEndpoints?: ModelEndpoint[];
 }
 
 export interface HarnessCommandRequest {
@@ -157,6 +187,11 @@ export interface HarnessCommandRequest {
   rootDir?: string;
   /** `SandboxCapabilities.containerIsolation` of the sandbox this command will run in. */
   containerIsolation?: boolean;
+  /**
+   * Set when the server calls the model for the agent. Point the CLI at each `url`: the real keys
+   * aren't in the sandbox.
+   */
+  modelEndpoints?: ModelEndpoint[];
 }
 
 export interface HarnessSessionRequest {
@@ -179,6 +214,14 @@ export interface HarnessAdapter {
   readonly sessionStatePaths: string[];
   /** Provider keys this CLI can use, passed through for workers with `auth.source: environment`. */
   readonly environmentAuthKeys?: string[];
+  /**
+   * Finds the model providers this CLI will call, so that the server can call them for it, keep
+   * their keys out of the sandbox and count what they report. Throws a `ModelRouteError` if the
+   * server can't. Without this method, the CLI gets the keys and its own counts are used.
+   *
+   * It runs before anything from a repository is in the sandbox.
+   */
+  findModelRoutes?(req: HarnessModelRequest): Promise<ModelRoute[]>;
 
   buildStagedFiles(ctx: HarnessStageContext): Record<string, string>;
   buildCommand(req: HarnessCommandRequest): HarnessCommandSpec;

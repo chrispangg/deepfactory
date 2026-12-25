@@ -92,4 +92,8 @@ You can also override caps per run in `POST /api/v1/runs`:
 
 When cumulative `inputTokens + outputTokens` exceeds `maxRunTokens`, or `costUsd` exceeds `maxRunCostUsd`, `CloudAgentRunEngine` aborts the sandbox and records the budget error cleanly on the run.
 
+The server counts each model reply as it ends, so a run stops partway through a turn. Only an agent that [calls its model itself](/docs/foundry-config/workers-and-harnesses#when-the-agent-calls-its-model-itself) is counted by its own report, which often comes at the end of a turn.
+
+Costs are estimates. OpenRouter says what each request cost. For other providers, SpecFoundry uses a built-in list of public prices, without extra fees such as web search. If it doesn't know a model's price, the run shows `MODEL_PRICE_UNKNOWN` when a limit in dollars applies. Add the price under [`modelPrices`](/docs/self-hosting/runtime-yaml#modelprices).
+
 These caps apply to each run by itself. To limit a Blueprint task with all its stages and child runs, set [a limit for the whole task](/docs/concepts/blueprints-and-gates#a-limit-for-the-whole-task).

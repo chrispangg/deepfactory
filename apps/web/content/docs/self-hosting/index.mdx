@@ -12,7 +12,7 @@ By default, the Bun Control Plane serves the REST API, SSE streams, Multi-Agent 
 | Topology | State & Artifacts | Sandboxes | Profile / Compose File | Best For |
 | --- | --- | --- | --- | --- |
 | **Local CLI** | SQLite + Local FS | `local` or `docker` | `examples/runtime.local.yaml` | Authoring factories, fast iteration, CI smoke tests |
-| **All-in-One VPS** | PostgreSQL 16 + Local FS | Sibling Docker (or `--profile dind`) | `docker-compose.yml` + `examples/runtime.docker-compose.yaml` | Small-to-medium teams on Dokploy, Coolify, or a single Linux VPS |
+| **All-in-One VPS** | PostgreSQL 16 + Local FS | Sibling Docker (or [Docker-in-Docker](/docs/self-hosting/docker-compose#docker-in-docker)) | `docker-compose.yml` + `examples/runtime.docker-compose.yaml` | Small-to-medium teams on Dokploy, Coolify, or a single Linux VPS |
 | **Hybrid VPS + Azure ACA** | PostgreSQL 16 + Local FS | Azure ACA Dynamic Sessions (Hyper-V microVMs) | `deploy/dokploy/docker-compose.azure-aca.yml` + `examples/runtime.dokploy-azure-aca.yaml` | Self-hosted Control Plane on Dokploy/Coolify with zero Docker socket mount and elastic microVM isolation |
 | **Full Azure ACA Cloud** | Azure Postgres + Azure Blob + Key Vault | Azure ACA Dynamic Sessions | `deploy/azure-aca/main.bicep` + `examples/runtime.azure-aca.yaml` | Enterprise Azure deployments with Managed Identity and multi-replica HA |
 | **Standalone Docs / Web** | Connects to API via `SPECFOUNDRY_API_URL` | — | `NEXT_OUTPUT=standalone bun run build:web` | Hosting a dedicated public documentation or SSR site |
@@ -34,9 +34,9 @@ Agents don't run in the Control Plane image. They run in a second image, `specfo
 
 <Cards>
   <Card
-    title="Docker Compose & DinD"
+    title="Docker Compose"
     href="/docs/self-hosting/docker-compose"
-    description="Run the full stack locally or on any Docker host with optional isolated Docker-in-Docker."
+    description="Run the full stack locally or on any Docker host with the host's Docker or one of its own."
   />
   <Card
     title="Dokploy & Coolify Setup"

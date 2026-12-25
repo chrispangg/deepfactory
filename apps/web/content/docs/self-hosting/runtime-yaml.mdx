@@ -97,7 +97,7 @@ sandbox:
   clientSecret: ${AZURE_CLIENT_SECRET:-}
 ```
 
-With `docker`, sandboxes [can't reach private networks](/docs/foundry-config/runners-and-sandboxes#what-agents-can-reach) unless a worker's `allowedHosts` or `privateHosts` names the host. `privateHosts` also takes text with commas, as in `${SPECFOUNDRY_SANDBOX_PRIVATE_HOSTS:-}`. A worker with `allowedHosts` still needs the host in that list too. For [a repository's own factory](/docs/self-hosting/security-and-networking#factories-that-come-from-a-repository), only `privateHosts` opens private hosts.
+With `docker`, sandboxes [can't reach private networks](/docs/foundry-config/runners-and-sandboxes#what-agents-can-reach) unless a worker's `allowedHosts` or `privateHosts` names the host. `privateHosts` also takes text with commas, as in `${SPECFOUNDRY_SANDBOX_PRIVATE_HOSTS:-}`. A worker with `allowedHosts` still needs the host in that list too. For [a repo's own factory](/docs/self-hosting/security-and-networking#what-its-runs-may-use), only `privateHosts` opens private hosts.
 
 ## Optional Sections
 
@@ -225,6 +225,21 @@ budgets:
 
 Leave a key out for no limit. The server doesn't start if a task limit isn't a number.
 
+### `modelPrices`
+
+SpecFoundry has a list of public model prices. Add models that aren't on it, or prices that differ for you, in US dollars for a million tokens:
+
+```yaml title="runtime.yaml"
+modelPrices:
+  my-company/coder-large:
+    input: 0.5
+    output: 2
+    cacheRead: 0.05
+    cacheWrite: 0.6
+```
+
+Use the model's name as the agent sends it to the provider. `cacheRead` and `cacheWrite` are for input that the provider had cached or adds to its cache. Without them, it costs as much as other input. OpenRouter reports the real cost of each request, so its models need no price here.
+
 ### `limits`
 
 Limit what one run may use of the server:
@@ -239,7 +254,7 @@ limits:
 
 | Key | What it limits | At the limit |
 | --- | --- | --- |
-| `vcpus`, `memoryGb` | [The sandbox's size](/docs/foundry-config/runners-and-sandboxes#sandbox-size). Your factory's runners can ask for more, a repository's own factory can't | The agent works more slowly, or a process that needs more memory is ended |
+| `vcpus`, `memoryGb` | [The sandbox's size](/docs/foundry-config/runners-and-sandboxes#sandbox-size). Your factory's runners can ask for more, a repo's own factory can't | The agent works more slowly, or a process that needs more memory is ended |
 | `diskGb` | Files the run writes | [The run is stopped](/docs/foundry-config/runners-and-sandboxes#time-and-disk), and its work is saved |
 | `hours` | How long the run works | The same |
 

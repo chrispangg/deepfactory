@@ -15,6 +15,7 @@ If the network checks fail with "can't reach this server" or time out, container
     -e SPECFOUNDRY_TEST_DOCKER_IMAGE=specfoundry-agents:1 --entrypoint bun \
     specfoundry-control-plane test packages/adapter-sandbox-docker/test/isolation.test.ts
   ```
+- Docker-in-Docker (`docker-compose.dind.yml`): `packages/core/test/runtime-azure.test.ts` checks that the second Docker has no network port and the server no host socket. After changing it, start the stack and run an agent that tries the second Docker, PostgreSQL and the server. All must be closed, with the internet open.
 - Which addresses count as private: `packages/adapter-sandbox-docker/test/private-addresses.test.ts`.
 - A worker's secrets reach the agent, but not the sandbox's own environment: `packages/core/test/staged-config.test.ts`.
 - Link escapes: `packages/adapter-sandbox-docker/test/links.test.ts`.
@@ -41,10 +42,14 @@ If the network checks fail with "can't reach this server" or time out, container
 - Each run's proxy password, and which private hosts a factory from a repo reaches: `packages/adapter-sandbox-docker/test/egress-access.test.ts`.
 - `curl` and `git` with the password in a real container: `packages/adapter-sandbox-docker/test/disk-limit.test.ts`. After changing it, also try `npm` and send a request with each agent CLI.
 
+## Privileges
+
+- Few privileges, even as root, and a process limit in a real container: `packages/adapter-sandbox-docker/test/privileges.test.ts`.
+
 ## Default image
 
 - `deploy/sandbox/Dockerfile` (`specfoundry-agents:1`) holds the four agent CLIs at pinned versions, and Compose builds it.
 - Matching tags, the missing-image error, and running, stopping and owning files as the `specfoundry.user`: `packages/adapter-sandbox-docker/test/sandbox-image.test.ts`.
 - Which keys and model an agent gets: `packages/core/test/harness-launch.test.ts`.
 
-After changing the image or an agent's flags, also start each agent in a real Docker sandbox: `verify` doesn't run them.
+After changing the image or an agent's flags, also start each agent in a real Docker sandbox, as [model-keys.md](model-keys.md) says: `verify` doesn't run them.

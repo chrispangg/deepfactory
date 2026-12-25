@@ -35,7 +35,7 @@ With the `docker` provider, `instanceShape` limits each sandbox's CPUs and memor
 
 SpecFoundry reads these numbers from the Docker daemon that runs the sandboxes, so they're right for Docker-in-Docker and remote daemons too. To stop the warning, lower `instanceShape`.
 
-Without an `instanceShape`, a sandbox gets 2 CPUs and 4 GB, or [what the server's `limits` say](/docs/self-hosting/runtime-yaml#limits). Your factory's runners may ask for more than that. [A repository's own factory](/docs/self-hosting/security-and-networking#factories-that-come-from-a-repository) may not.
+Without an `instanceShape`, a sandbox gets 2 CPUs and 4 GB, or [what the server's `limits` say](/docs/self-hosting/runtime-yaml#limits). Your factory's runners may ask for more than that. [A repo's own factory](/docs/self-hosting/security-and-networking#what-its-runs-may-use) may not.
 
 The size is for one sandbox. Sandboxes that run at the same time share the host, so on a small server lower [`worker.concurrency`](/docs/concepts/cloud-agent-runs#one-limit-per-server) as well.
 
@@ -50,7 +50,7 @@ At a limit, SpecFoundry stops everything in the sandbox, saves the work and mark
 
 **The disk limit isn't exact.** Most Docker installs can't hold a container to a size, so SpecFoundry measures each sandbox every few seconds. An agent that writes quickly can go past the limit before it's stopped, so keep more free space than the limit. For an exact limit, Docker needs the `overlay2` storage driver on an XFS disk mounted with `pquota`. SpecFoundry then also has Docker enforce the limit, with 1 GB on top so that work can still be saved.
 
-If Docker's disk has less than 2 GB left, SpecFoundry stops one run at a time: runs from a repository's own factory first, then the one that uses the most. This check needs [the sandbox's own network](#egressproxy-networking), so it's off with `useInternalNetwork: false`.
+If Docker's disk has less than 2 GB left, SpecFoundry stops one run at a time: runs from a repo's own factory first, then the one that uses the most. This check needs [the sandbox's own network](#egressproxy-networking), so it's off with `useInternalNetwork: false`.
 
 ## Default Sandbox Image
 
@@ -101,9 +101,9 @@ Select the sandbox provider in `runtime.yaml` (`sandbox.provider`), via `SPECFOU
 
 | Provider | Isolation | `networkPolicy` Enforcement | Best For |
 | --- | --- | --- | --- |
-| `docker` | Sibling or DinD Docker container per run | Strict (a network of its own + `EgressProxy`) | Self-hosted VPS, Docker Compose, Dokploy, Coolify, local dev |
+| `docker` | Docker container per run | Strict (a network of its own + `EgressProxy`) | Self-hosted VPS, Docker Compose, Dokploy, Coolify, local dev |
 | `local` | Temp directory on host OS | None (trusts host) | Fast smoke tests, CI unit tests, `mock` harness |
-| `azure-aca-sessions` | Hyper-V microVM session pool | Enforced by ACA environment | Hybrid Dokploy + Azure or full Azure ACA deployments |
+| `azure-aca-sessions` | Hyper-V microVM session pool | None. A worker's `networkPolicy` has no effect, so limit the network on the session pool | Hybrid Dokploy + Azure or full Azure ACA deployments |
 
 The `local` provider gives each run a temp directory. The agent works in `workspace/`. Prompts, MCP settings, and the run's access token go in `root/` beside it, where the agent won't commit them by accident.
 
@@ -142,6 +142,13 @@ For local sandboxes, `RepoMirrorCache` maintains bare Git mirrors on disk (`sand
 
 Containerized and remote sandboxes fall back automatically to direct `git clone` with ephemeral HTTP `Authorization` headers that are never written into `.git/config`.
 
+## Privileges and Processes
+
+Docker sandboxes start with few privileges and a limit of 4096 processes and threads. Installing packages as root, running databases and listening on any port still work. These don't:
+
+- `sudo` and other programs that raise a user's privileges. Install what agents need in `setupCommands`, which run as root while the image is built, unless your image sets another user.
+- Docker inside the sandbox, `mount`, and tools that send raw network packets, such as `tcpdump`.
+
 ## `EgressProxy` Networking
 
 Every Docker sandbox gets a network of its own that leads only to a proxy, with or without a `networkPolicy`. For each run, `DockerSandboxProvider`:
@@ -151,17 +158,17 @@ Every Docker sandbox gets a network of its own that leads only to a proxy, with 
 3. Starts a small forwarder container on that network, which passes connections on to the proxy and nowhere else. It uses the Control Plane's own image, or the default sandbox image when the Control Plane runs outside Docker.
 4. Points `HTTP_PROXY` and `HTTPS_PROXY` in the sandbox at the forwarder, with the password in the address.
 
-The network, the forwarder and the proxy go away with the sandbox. This needs Docker Engine 20.10 or later. With an older one, runs fail with a message that says so.
+The network, the forwarder and the proxy go away with the sandbox. This needs Docker Engine 20.10 or later. With an older one, runs fail with a message that says so. If sandboxes have no network at all, see [If Containers Can't Reach Each Other](/docs/self-hosting/security-and-networking#if-containers-cant-reach-each-other).
 
 ### What Agents Can Reach
 
 - **The internet** — Over HTTP and HTTPS, for programs that use the proxy settings. `git`, `curl`, `npm`, `pip` and the agents in the default image do. Other protocols, such as SSH or a direct database connection, are blocked, so clone over `https://`.
-- **Private networks** — Blocked unless you list the host in `allowedHosts` or, for every worker, in [`sandbox.privateHosts`](/docs/self-hosting/runtime-yaml#sandbox-sandboxprovider). For [a repository's own factory](/docs/self-hosting/security-and-networking#factories-that-come-from-a-repository), only `sandbox.privateHosts` counts.
-- **The Control Plane and its host** — Only the [multi-agent tools](/docs/cloud-runs/multi-agent-orchestration), with the run's own token. `allowedHosts` can't open anything else on them.
+- **Private networks** — Blocked unless you list the host in `allowedHosts` or, for every worker, in [`sandbox.privateHosts`](/docs/self-hosting/runtime-yaml#sandbox-sandboxprovider). For [a repo's own factory](/docs/self-hosting/security-and-networking#what-its-runs-may-use), only `sandbox.privateHosts` counts.
+- **The Control Plane and its host** — Only the [multi-agent tools](/docs/cloud-runs/multi-agent-orchestration) and the run's [models](/docs/foundry-config/workers-and-harnesses#provider-keys), with the run's own tokens. `allowedHosts` can't open anything else on them.
 - **Servers the agent starts** — Work as usual on `localhost`.
 
 Scripts that use Node.js's own `fetch` ignore the proxy settings until you set `NODE_USE_ENV_PROXY=1`, for example in your runner's image. It needs Node.js 22.21 or 24 and later.
 
 A runner's `setupCommands` run while its image is built, on Docker's normal network, so none of this applies to them.
 
-See [Security & Networking](/docs/self-hosting/security-and-networking) for Docker socket vs DinD and proxy topology details.
+See [Security & Networking](/docs/self-hosting/security-and-networking) for the Docker socket, Docker-in-Docker and proxy details.
