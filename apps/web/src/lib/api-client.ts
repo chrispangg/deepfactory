@@ -228,17 +228,12 @@ export const api = {
       body: JSON.stringify(budget ? { budget } : {}),
     }),
   listOpenGates: () => requestJson<{ gates: EnrichedGate[] }>("/api/gates"),
+  /** Comes back once the answer is saved. Without `sync=false` it waits until the task needs someone again. */
   respondToGate: (
     gateId: string,
     body: { answer: string; note?: string; answeredBy?: string },
   ) =>
-    requestJson<{
-      gate: GateRecord;
-      task: TaskRecord;
-      openGate?: GateRecord;
-      scores: ScoreRecord[];
-      missingScores: MissingScoreRecord[];
-    }>(`/api/gates/${encodeURIComponent(gateId)}/respond`, {
+    requestJson<{ gate: GateRecord }>(`/api/gates/${encodeURIComponent(gateId)}/respond?sync=false`, {
       method: "POST",
       body: JSON.stringify(body),
     }),

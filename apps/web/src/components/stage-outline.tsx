@@ -1,5 +1,5 @@
-import { ChevronRight } from "lucide-react";
-import { useId, useState } from "react";
+import { ChevronRight, Split } from "lucide-react";
+import { Fragment, useId, useState } from "react";
 import { StageIcon } from "@/components/stage-track";
 import { describeOwnAgent, summarizeAgents } from "@/lib/agents";
 import { formatDuration } from "@/lib/format-duration";
@@ -80,6 +80,11 @@ function Stage({ step, context }: { step: StageStep; context: OutlineContext }) 
             Sent back by {step.sentBackBy}
           </span>
         )}
+        {step.merges && step.state !== "done" && (
+          <span className="block text-[11px] text-muted-foreground">
+            When {step.merges.length === 2 ? "both" : `all ${step.merges.length}`} finish
+          </span>
+        )}
         {agent && <span className="block text-[11px] break-words text-muted-foreground">{agent}</span>}
       </span>
       {note && <Note>{note}</Note>}
@@ -157,13 +162,22 @@ function Group({ step, context }: { step: StageStep; context: OutlineContext }) 
 }
 
 function OutlineItems({ steps, context }: { steps: StageStep[]; context: OutlineContext }) {
-  return steps.map((step) =>
-    step.children ? (
-      <Group key={step.name} step={step} context={context} />
-    ) : (
-      <Stage key={step.name} step={step} context={context} />
-    ),
-  );
+  const firstInSet = new Set(steps.map(({ merges }) => merges?.[0]));
+  return steps.map((step) => (
+    <Fragment key={step.name}>
+      {firstInSet.has(step.name) && (
+        <li className="flex items-center gap-2 px-2 pt-2 pb-1 font-mono text-[11px] text-muted-foreground">
+          <Split className="size-3.5 shrink-0 rotate-180" aria-hidden />
+          At the same time
+        </li>
+      )}
+      {step.children ? (
+        <Group step={step} context={context} />
+      ) : (
+        <Stage step={step} context={context} />
+      )}
+    </Fragment>
+  ));
 }
 
 /** Every stage of a Blueprint, grouped the way the factory groups them. */

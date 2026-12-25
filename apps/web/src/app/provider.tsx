@@ -272,12 +272,13 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
       const { payload } = JSON.parse((event as MessageEvent<string>).data) as { payload: RunRecord };
       // The server doesn't announce that a task moved to its next stage, only the stage's new run.
       // It announces the last run again when it starts to open the pull request.
+      const isStage = payload.stageName || payload.inputs?.mergedRunIds;
       const isNewStep =
         payload.taskId &&
         !tasksRef.current.some(
           ({ task, stages }) =>
             task.id === payload.taskId &&
-            (!payload.stageName || stages?.some(({ runId }) => runId === payload.id)),
+            (!isStage || stages?.some(({ runId }) => runId === payload.id)),
         );
       const isStepDone = payload.taskId && payload.status === "succeeded";
       if (isNewStep || isStepDone) refresh();

@@ -1,7 +1,9 @@
 import { summarizeAgents } from "./agents";
 import {
   buildStageSteps,
+  type CurrentStage,
   getCurrentSteps,
+  getMergeName,
   type StageState,
   type StageStep,
   toStageName,
@@ -11,8 +13,10 @@ import type {
   EnrichedGate,
   GateRecord,
   RunRecord,
+  StageRun,
   TaskDetailResponse,
   TaskListItem,
+  TaskRecord,
 } from "../types/api";
 
 /** How many runs the pages load. The server sends the most recently updated ones. */
@@ -48,7 +52,10 @@ export interface RequestItem {
   state: RequestState;
   runIds: string[];
   taskId?: string;
+  /** The approval that has been open the longest. */
   gate?: GateRecord;
+  /** Every open approval, oldest first. Stages that run at the same time can each have one. */
+  gates: GateRecord[];
   /** Every Blueprint stage. Missing for a run on its own and when the history isn't loaded. */
   stages?: StageStep[];
   /** The stages it is at, or was at when it failed or stopped. Empty once it has finished. */
@@ -104,7 +111,7 @@ function endOf(run: RunRecord): string {
   return run.finishedAt ?? run.updatedAt ?? run.startedAt;
 }
 
-function isActive(run: RunRecord): boolean {
+function isActive(run: Pick<RunRecord, "status">): boolean {
   return run.status === "queued" || run.status === "running" || run.status === "cancelling";
 }
 
@@ -139,15 +146,67 @@ function findStall(
     : undefined;
 }
 
+export function hasStalled(run: RunRecord, loadedAt: number | undefined): boolean {
+  return findStall(run, loadedAt) !== undefined;
+}
+
 /** Whether a run's lease has run out, which only loading it again can confirm. */
 export function mayHaveStalled(run: RunRecord): boolean {
   return findStall(run, Date.now() + STALLED_AFTER_MS) !== undefined;
 }
 
-function activeState(run: RunRecord | undefined): "stopping" | "queued" | "working" {
-  if (run?.status === "cancelling") return "stopping";
-  if (run?.status === "queued") return "queued";
-  return "working";
+/**
+ * Whether a run is only queued for a message that someone sent after its stage had finished. The
+ * server starts it again once the task has ended, so the task isn't at that stage any more.
+ */
+export function waitsForTaskEnd(
+  task: TaskRecord | undefined,
+  run: { id: string; status: RunRecord["status"] },
+  newestRunId: string | undefined,
+): boolean {
+  if (run.status !== "queued") return false;
+  if (!task || !["queued", "running", "waiting_on_gate"].includes(task.status)) return false;
+  const parallel = task.scopeStack.at(-1)?.parallel;
+  if (!parallel || parallel.mergeRunId) return run.id !== (parallel?.mergeRunId ?? newestRunId);
+  return !parallel.branches.some(
+    ({ scopeStack, lastRunId }) => scopeStack.length > 0 && lastRunId === run.id,
+  );
+}
+
+/** The state of what is going on. Several stages can run at the same time. */
+function activeState(runs: Array<Pick<RunRecord, "status">>): "stopping" | "queued" | "working" {
+  if (runs.some((run) => run.status === "cancelling")) return "stopping";
+  return runs.length > 0 && runs.every((run) => run.status === "queued") ? "queued" : "working";
+}
+
+/** Adds up the sub-agents of stages that run at the same time. */
+function addSubAgents(all: Array<SubAgentProgress | undefined>): SubAgentProgress | undefined {
+  return all.reduce(
+    (sum, next) =>
+      sum && next
+        ? {
+            total: sum.total + next.total,
+            finished: sum.finished + next.finished,
+            failed: sum.failed + next.failed,
+            active: [...sum.active, ...next.active],
+          }
+        : (sum ?? next),
+    undefined,
+  );
+}
+
+/** The stages a task is at while several run at the same time, or the step that merges them. */
+function getParallelPlaces(task: TaskRecord | undefined): Array<{ name: string; retriedRunId?: string }> {
+  const frame = task?.scopeStack.at(-1);
+  if (!frame?.parallel) return [];
+  const { branches } = frame.parallel;
+  const places = branches.flatMap((branch) => {
+    const place = branch.scopeStack.at(-1);
+    return place ? [{ name: place.currentStage, retriedRunId: place.retriedRunId }] : [];
+  });
+  return places.length > 0
+    ? places
+    : [{ name: getMergeName(branches.map(({ stage }) => stage)), retriedRunId: frame.retriedRunId }];
 }
 
 function settledRunState(run: RunRecord): RequestState {
@@ -160,7 +219,7 @@ function buildItem(
   input: Pick<RequestItem, "id" | "title" | "state" | "since"> & {
     runs: RunRecord[];
     taskId?: string;
-    gate?: GateRecord;
+    gates?: GateRecord[];
     stages?: StageStep[];
     currentStages?: StageStep[];
     agents?: string;
@@ -170,7 +229,7 @@ function buildItem(
     lastSeenAt?: string;
   },
 ): RequestItem {
-  const { runs, gate, state } = input;
+  const { runs, gates = [], state } = input;
   const newest = runs[0];
   const failedRun = runs.find((r) => r.status === "failed");
   const prRun = runs.find((r) => isSafeHttpUrl(r.gitOutcome?.prUrl));
@@ -182,7 +241,8 @@ function buildItem(
     state,
     runIds: runs.map((r) => r.id),
     taskId: input.taskId,
-    gate,
+    gate: gates[0],
+    gates,
     stages: input.stages,
     currentStages: input.currentStages ?? [],
     agents: input.agents,
@@ -219,26 +279,65 @@ interface RequestContext {
   loadedAt?: number;
 }
 
-/** Runs are newest first. */
+/** Runs are newest first, and approvals oldest first. */
 export function buildTaskRequest(
   taskId: string,
   runs: RunRecord[],
   item: TaskListItem | undefined,
-  enrichedGate: EnrichedGate | undefined,
+  enrichedGates: EnrichedGate[],
   { graph, getSubAgents, loadedAt }: RequestContext = {},
 ): RequestItem {
   const task = item?.task;
   const newest = runs[0];
-  const active = runs.find(isActive);
-  const gate = enrichedGate?.gate ?? item?.openGate;
-  const latest = active ?? newest;
-  const stageName = toStageName(
-    active?.stageName ?? gate?.stageName ?? item?.activeStage ?? newest?.stageName,
-  );
+  const active = runs.filter((run) => isActive(run) && !waitsForTaskEnd(task, run, newest?.id));
+  const gates =
+    enrichedGates.length > 0
+      ? enrichedGates.map(({ gate }) => gate)
+      : (item?.openGates ?? (item?.openGate ? [item.openGate] : []));
+  const latest = active[0] ?? newest;
+  const stageByRun = new Map(item?.stages?.map((stage) => [stage.runId, stage]));
+  const isGoing = !task || task.status === "queued" || task.status === "running" || gates.length > 0;
+  /** What agents work on now. The runs loaded here can be only the latest few. */
+  const working: Array<Pick<StageRun, "status" | "leaseExpiresAt"> & { name?: string; runId: string }> = [
+    ...active.map((run) => ({
+      ...run,
+      name: toStageName(run.stageName) ?? stageByRun.get(run.id)?.name,
+      runId: run.id,
+    })),
+    ...(isGoing ? (item?.stages ?? []) : []).filter(
+      (stage) =>
+        isActive(stage) &&
+        !runs.some((run) => run.id === stage.runId) &&
+        !waitsForTaskEnd(task, { id: stage.runId, status: stage.status }, newest?.id ?? stage.runId),
+    ),
+  ];
   // After the last stage, the server opens the pull request, which can fail too.
-  const isPastStages = !active && task?.scopeStack.length === 0;
+  const isPastStages = working.length === 0 && task?.scopeStack.length === 0;
+
+  /** `state` is the task's own, for stages whose run doesn't say more. */
+  const findCurrent = (state?: StageState): CurrentStage[] => {
+    if (!state || isPastStages) return [];
+    const current = new Map<string, StageState>(gates.map((gate) => [gate.stageName, "approval"]));
+    for (const run of working) {
+      if (!run.name || current.has(run.name)) continue;
+      current.set(run.name, findStall(run, loadedAt) ? "stalled" : activeState([run]));
+    }
+    const seenRunIds = new Set([...gates, ...working].map(({ runId }) => runId));
+    const hasEnded = state === "failed" || state === "stopped";
+    for (const { name, retriedRunId } of getParallelPlaces(task)) {
+      const run = item?.stages?.find((stage) => stage.name === name);
+      if (current.has(name) || (run && seenRunIds.has(run.runId))) continue;
+      const isRetried = run !== undefined && run.runId === retriedRunId;
+      if (run?.status === "failed" && !isRetried) current.set(name, "failed");
+      else if (run?.status === "cancelled" && !isRetried) current.set(name, "stopped");
+      else current.set(name, hasEnded ? state : run && !isRetried ? "working" : "queued");
+    }
+    const only = toStageName(item?.activeStage ?? newest?.stageName);
+    if (current.size === 0 && only) current.set(only, state);
+    return [...current].map(([name, stageState]) => ({ name, state: stageState }));
+  };
   const trackStages = (state?: StageState) => {
-    const current = state && stageName && !isPastStages ? [{ name: stageName, state }] : [];
+    const current = findCurrent(state);
     const isFinished = task?.status === "completed" || isPastStages;
     // Without the history, stages that did run would look skipped, so say only where it is.
     const history =
@@ -252,33 +351,35 @@ export function buildTaskRequest(
     taskId,
     runs,
     title: toTitle(
-      task?.prompt ?? enrichedGate?.taskPrompt ?? newest?.title?.replace(/^\[[^\]]+\]\s*/, "") ?? "",
+      task?.prompt ??
+        enrichedGates[0]?.taskPrompt ??
+        newest?.title?.replace(/^\[[^\]]+\]\s*/, "") ??
+        "",
     ) || taskId,
     // The runs loaded here can be only the latest few, and the server counts them all.
     agents: summarizeAgents(item?.agents ?? [])?.label,
-    subAgents: latest && getSubAgents?.(latest),
+    subAgents: addSubAgents(
+      (active.length > 0 ? active : runs.slice(0, 1)).map((run) => getSubAgents?.(run)),
+    ),
     taskError: task?.errorMessage,
   };
 
-  if (gate || task?.status === "waiting_on_gate") {
+  if (gates.length > 0 || task?.status === "waiting_on_gate") {
     return buildItem({
       ...base,
       ...trackStages("approval"),
-      gate,
+      gates,
       state: "approval",
-      since: gate?.createdAt ?? task?.updatedAt ?? "",
+      since: gates[0]?.createdAt ?? task?.updatedAt ?? "",
     });
   }
 
   // A follow-up can set a step running again after its task has finished.
-  if (active || task?.status === "queued" || task?.status === "running") {
-    const lastSeenAt = findStall(
-      active ?? item?.stages?.find(({ name }) => name === stageName),
-      loadedAt,
-    );
+  if (active.length > 0 || task?.status === "queued" || task?.status === "running") {
+    const lastSeenAt = working.map((run) => findStall(run, loadedAt)).find(Boolean);
     const state = lastSeenAt
       ? "stalled"
-      : !active && task?.status === "queued"
+      : active.length === 0 && task?.status === "queued"
         ? "queued"
         : activeState(active);
     return buildItem({
@@ -287,7 +388,7 @@ export function buildTaskRequest(
       isOpeningPr: isPastStages && state === "working",
       lastSeenAt,
       state,
-      since: task?.createdAt ?? startOf(active!),
+      since: task?.createdAt ?? startOf(active[0]!),
     });
   }
 
@@ -330,10 +431,10 @@ export function buildTaskDetailRequest(
     activeStage: task.scopeStack.at(-1)?.currentStage,
     stages,
     agents: runs,
-    openGate: gates.find((gate) => gate.status === "open"),
+    openGates: gates.filter((gate) => gate.status === "open"),
     scores: [],
   };
-  return buildTaskRequest(task.id, [...runs].reverse(), item, undefined, context);
+  return buildTaskRequest(task.id, [...runs].reverse(), item, [], context);
 }
 
 export function buildRunRequest(
@@ -356,7 +457,7 @@ export function buildRunRequest(
     return buildItem({ ...base, state: "stalled", since: run.startedAt, lastSeenAt });
   }
   return isActive(run)
-    ? buildItem({ ...base, state: activeState(run), since: run.startedAt })
+    ? buildItem({ ...base, state: activeState([run]), since: run.startedAt })
     : buildItem({ ...base, state: settledRunState(run), since: endOf(run) });
 }
 
@@ -402,14 +503,17 @@ export function buildRequests(input: {
     runsByTask.set(run.taskId, [...(runsByTask.get(run.taskId) ?? []), run]);
   }
   const taskById = new Map(input.tasks.map((t) => [t.task.id, t]));
-  const gateByTask = new Map(input.openGates.map((g) => [g.gate.taskId, g]));
-  const taskIds = new Set([...taskById.keys(), ...runsByTask.keys(), ...gateByTask.keys()]);
+  const gatesByTask = new Map<string, EnrichedGate[]>();
+  for (const open of [...input.openGates].sort((a, b) => Date.parse(a.gate.createdAt) - Date.parse(b.gate.createdAt))) {
+    gatesByTask.set(open.gate.taskId, [...(gatesByTask.get(open.gate.taskId) ?? []), open]);
+  }
+  const taskIds = new Set([...taskById.keys(), ...runsByTask.keys(), ...gatesByTask.keys()]);
 
   return [
     ...[...taskIds].map((id) => {
       const item = taskById.get(id);
       const own = item && input.blueprints?.[item.task.snapshotId];
-      return buildTaskRequest(id, runsByTask.get(id) ?? [], item, gateByTask.get(id), {
+      return buildTaskRequest(id, runsByTask.get(id) ?? [], item, gatesByTask.get(id) ?? [], {
         ...context,
         graph: own ?? context.graph,
       });

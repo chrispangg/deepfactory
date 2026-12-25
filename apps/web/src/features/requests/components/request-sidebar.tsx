@@ -6,7 +6,7 @@ import { ThemeToggle } from "@/components/theme-toggle";
 import { Button } from "@/components/ui/button";
 import { chatRoute, HOME_ROUTE, SETTINGS_ROUTE } from "@/lib/control-plane-routes";
 import { describeSubAgents, groupRequests, type RequestItem } from "@/lib/requests";
-import { describeStep } from "@/lib/stages";
+import { countCurrent, describeStep } from "@/lib/stages";
 import { cn } from "@/lib/utils";
 import { useOpenedRequests } from "../hooks/use-opened-requests";
 import { REQUEST_ICONS } from "./request-row";
@@ -22,7 +22,9 @@ function describeProgress(request: RequestItem): string {
   if (state === "stalled") return "Stopped responding";
   if (state === "pr" && pr?.number) return `PR #${pr.number}`;
   if (state === "working" && subAgents?.active.length) return describeSubAgents(subAgents);
-  const stage = currentStages[0];
+  const [stage] = currentStages;
+  const [most] = countCurrent(currentStages);
+  if (most && most.count > 1) return most.text;
   return stage ? [stage.label, describeStep(stage)].filter(Boolean).join(", ") : "";
 }
 

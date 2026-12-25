@@ -1,4 +1,10 @@
-import type { BlueprintGraphEdge, BlueprintGraphPayload, StageRun } from "../types/api";
+import type {
+  BlueprintGraphEdge,
+  BlueprintGraphNode,
+  BlueprintGraphPayload,
+  RunRecord,
+  StageRun,
+} from "../types/api";
 
 export type StageState =
   | "done"
@@ -30,6 +36,8 @@ export interface StageStep {
   startedAt?: string;
   /** Only groups have these. */
   children?: StageStep[];
+  /** Only for the step that combines the work of stages that ran at the same time: their names. */
+  merges?: string[];
 }
 
 /** A mark on the one-line track. */
@@ -73,8 +81,35 @@ const STATE_NOTES: Partial<Record<StageState, string>> = {
   stopped: "stopped",
 };
 
+const MERGE_PREFIX = "merge:";
+
+export function isMergeStage(name: string | undefined): boolean {
+  return name?.startsWith(MERGE_PREFIX) ?? false;
+}
+
+/** What the server calls the step that merges these stages, so keep it the same as `getMergeName` there. */
+export function getMergeName(stages: string[]): string {
+  return `${MERGE_PREFIX}${stages.join("+")}`;
+}
+
+/** Gives each run that merged other stages' work the name of that step, because the server saves none. */
+export function withMergeNames(runs: RunRecord[]): RunRecord[] {
+  const runById = new Map(runs.map((run) => [run.id, run]));
+  return runs.map((run) => {
+    const ids = run.inputs?.mergedRunIds;
+    if (run.stageName || !Array.isArray(ids)) return run;
+    const stages = ids.flatMap((id) => {
+      const merged = runById.get(String(id));
+      // A group's last run belongs to a stage inside it.
+      return merged?.scopePath[run.scopePath.length] ?? merged?.stageName ?? [];
+    });
+    return stages.length > 0 ? { ...run, stageName: getMergeName(stages) } : run;
+  });
+}
+
 export function stageLabel(name: string, displayName?: string): string {
   if (displayName) return displayName;
+  if (isMergeStage(name)) return "Merge";
   const words = name.replace(/[-_]+/g, " ").trim();
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
@@ -102,6 +137,21 @@ function isActive(state: StageState): boolean {
   return ACTIVE_STATES.includes(state);
 }
 
+/** For each stage that runs at the same time as others, all of them. */
+export function getParallelSets(graph: BlueprintGraphPayload): Map<string, string[]> {
+  return new Map(
+    graph.nodes.flatMap(({ merges = [] }) => merges.map((name) => [name, merges] as const)),
+  );
+}
+
+/** Whether other stages can run at the same time as this one. */
+export function isParallelStage(graph: BlueprintGraphPayload | undefined, name: string): boolean {
+  const node = graph?.nodes.find(({ id }) => id === name);
+  if (!graph || !node) return false;
+  const sets = getParallelSets(graph);
+  return [...node.scopePath, name].some((part) => sets.has(part));
+}
+
 /**
  * Links that return the work to a stage it must already have been through. Where two stages lead
  * to each other, the one the factory lists first counts as the earlier one.
@@ -115,8 +165,11 @@ export function getSendBacks(graph: BlueprintGraphPayload): Set<string> {
   const sendBacks = new Set<string>();
   const finished = new Set<string>();
   const open = new Set<string>();
+  const parallelSets = getParallelSets(graph);
   const visit = (id: string) => {
-    open.add(id);
+    // Work that goes back to one of the parallel stages goes back to all of them.
+    const together = parallelSets.get(id) ?? [id];
+    for (const name of together) open.add(name);
     const next = (links.get(id) ?? []).sort(
       (a, b) => order.get(a.target)! - order.get(b.target)!,
     );
@@ -124,7 +177,7 @@ export function getSendBacks(graph: BlueprintGraphPayload): Set<string> {
       if (open.has(edge.target)) sendBacks.add(edge.id);
       else if (!finished.has(edge.target)) visit(edge.target);
     }
-    open.delete(id);
+    for (const name of together) open.delete(name);
     finished.add(id);
   };
   for (const { id } of graph.nodes) if (!finished.has(id)) visit(id);
@@ -164,6 +217,7 @@ interface TreeNode {
   name: string;
   scopePath: string[];
   isGroup: boolean;
+  merges?: string[];
 }
 
 /** The stages a task ran, for when the Blueprint no longer describes them. */
@@ -197,18 +251,24 @@ export function fitsBlueprint(graph: BlueprintGraphPayload, history: StageRun[])
   return history.every(({ name, scopePath }) => scopes.get(name) === scopePath.join("/"));
 }
 
+/** Whether it's something the work goes through, and not where it starts or ends. */
+export function isStageNode({ kind }: BlueprintGraphNode): boolean {
+  return kind !== "start" && kind !== "end";
+}
+
 /** The Blueprint's stages before any work has started. */
 export function getBlueprintSteps(graph: BlueprintGraphPayload): StageStep[] {
   const buildLevel = (parent: string | undefined): StageStep[] =>
     graph.nodes
-      .filter(({ kind, scopePath }) => (kind === "leaf" || kind === "scope") && scopePath.at(-1) === parent)
-      .map(({ id, label, displayName, scopePath, kind }) => ({
+      .filter((node) => isStageNode(node) && node.scopePath.at(-1) === parent)
+      .map(({ id, label, displayName, scopePath, kind, merges }) => ({
         name: id,
         label: stageLabel(label, displayName),
         path: scopePath.map((name) => getStageLabel(graph, name)),
         state: "todo",
         visits: 0,
         children: kind === "scope" ? buildLevel(id) : undefined,
+        merges,
       }));
   return buildLevel(undefined);
 }
@@ -237,8 +297,13 @@ export function buildStageSteps(input: {
   const nodes: TreeNode[] =
     isKnown
       ? graph.nodes
-          .filter((node) => node.kind === "scope" || node.kind === "leaf")
-          .map(({ id, scopePath, kind }) => ({ name: id, scopePath, isGroup: kind === "scope" }))
+          .filter(isStageNode)
+          .map(({ id, scopePath, kind, merges }) => ({
+            name: id,
+            scopePath,
+            isGroup: kind === "scope",
+            merges,
+          }))
       : toRanNodes(history, current);
 
   const runByName = new Map(history.map((run) => [run.name, run]));
@@ -253,7 +318,7 @@ export function buildStageSteps(input: {
   const buildLevel = (depth: number, parent: string | undefined): StageStep[] =>
     nodes
       .filter(({ scopePath }) => scopePath.length === depth && scopePath.at(-1) === parent)
-      .map(({ name, scopePath, isGroup }): StageStep => {
+      .map(({ name, scopePath, isGroup, merges }): StageStep => {
         const step = { name, label: labelOf(name), path: scopePath.map(labelOf) };
         if (isGroup) {
           const children = buildLevel(depth + 1, name);
@@ -275,6 +340,7 @@ export function buildStageSteps(input: {
           sentBackBy: run?.sentBackBy && labelOf(run.sentBackBy),
           runId: run?.runId,
           startedAt: run?.startedAt,
+          merges,
         };
       });
   return buildLevel(0, undefined);
@@ -285,9 +351,11 @@ export function getAllSteps(steps: StageStep[]): StageStep[] {
   return steps.flatMap((step) => [step, ...getAllSteps(step.children ?? [])]);
 }
 
-/** Every stage in the tree, without the groups. */
+/** Every stage the Blueprint declares, without the groups and merges. */
 export function getLeafSteps(steps: StageStep[]): StageStep[] {
-  return steps.flatMap((step) => (step.children ? getLeafSteps(step.children) : [step]));
+  return steps.flatMap((step) =>
+    step.children ? getLeafSteps(step.children) : isMergeStage(step.name) ? [] : [step],
+  );
 }
 
 /** The stages the task is at, the one that needs someone soonest first. */
@@ -301,6 +369,16 @@ export function getCurrentSteps(steps: StageStep[]): StageStep[] {
     .sort((a, b) => ACTIVE_STATES.indexOf(a.state) - ACTIVE_STATES.indexOf(b.state));
 }
 
+/** How many stages need approval, work and so on, when there are too many to name. */
+export function countCurrent(current: StageStep[]): Array<{ state: StageState; count: number; text: string }> {
+  return ACTIVE_STATES.flatMap((state) => {
+    const count = current.filter((step) => step.state === state).length;
+    if (count === 0) return [];
+    const note = state === "approval" && count > 1 ? "need approval" : (STATE_NOTES[state] ?? state);
+    return [{ state, count, text: `${count} ${count === 1 ? "stage" : "stages"} ${note}` }];
+  });
+}
+
 /** What to say after a group's name, when the group itself is waiting and not a stage inside it. */
 export function describeGroupState(step: StageStep): string {
   return step.children && isActive(step.state) && getCurrentSteps(step.children).length === 0
@@ -308,13 +386,16 @@ export function describeGroupState(step: StageStep): string {
     : "";
 }
 
-/** Shows an approval as under way from the moment someone answers it. */
-export function withAnswerSent(steps: StageStep[]): StageStep[] {
-  return steps.map((step) => ({
-    ...step,
-    state: step.state === "approval" ? "working" : step.state,
-    children: step.children && withAnswerSent(step.children),
-  }));
+/** Shows the approvals of these stages as under way from the moment someone answers them. */
+export function withAnswerSent(steps: StageStep[], answered: string[]): StageStep[] {
+  if (answered.length === 0) return steps;
+  return steps.map((step) => {
+    if (answered.includes(step.name) && step.state === "approval") return { ...step, state: "working" };
+    if (!step.children) return step;
+    const children = withAnswerSent(step.children, answered);
+    // A group that waits itself doesn't follow its stages.
+    return { ...step, children, state: describeGroupState(step) ? step.state : getGroupState(children) };
+  });
 }
 
 export function describeVisit(visits: number): string {
@@ -331,13 +412,19 @@ export function describeStep(step: StageStep): string {
     .join(", ");
 }
 
-/** Where a stage is inside the top-level group, which the track beside it already names. */
-export function describePlace(step: StageStep): string {
-  return [...step.path.slice(1), step.label].join(" › ");
+/**
+ * Where a stage is inside the top-level group, which the track beside it already names. Stages in
+ * different top-level groups need those too, so pass every one that is shown with it.
+ */
+export function describePlace(step: StageStep, shownWith: StageStep[] = []): string {
+  const isInSameGroup = shownWith.every(({ path }) => path[0] === step.path[0]);
+  return [...step.path.slice(isInSameGroup ? 1 : 0), step.label].join(" › ");
 }
 
 /** The top level on one line. */
-export function getTrackMarks(steps: StageStep[]): TrackMark[] {
+export function getTrackMarks(allSteps: StageStep[]): TrackMark[] {
+  // A merge only matters while it's where the work is.
+  const steps = allSteps.filter((step) => !isMergeStage(step.name) || isActive(step.state));
   const toMark = (step: StageStep): TrackMark => ({
     key: step.name,
     state: step.state,
@@ -350,7 +437,8 @@ export function getTrackMarks(steps: StageStep[]): TrackMark[] {
 
   const finished = steps.filter((step) => step.state === "done").length;
   const current = steps.filter((step) => isActive(step.state));
-  const hasEnded = current.some(({ state }) => state === "failed" || state === "stopped");
+  const hasEnded =
+    current.length > 0 && current.every(({ state }) => state === "failed" || state === "stopped");
   const hasMore = !hasEnded && steps.some((step) => step.state === "todo");
   const summary = { note: "", isCurrent: false };
   return [

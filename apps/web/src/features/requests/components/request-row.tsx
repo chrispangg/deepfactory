@@ -17,6 +17,7 @@ import { chatRoute } from "@/lib/control-plane-routes";
 import { formatAge, type RequestItem, type RequestState } from "@/lib/requests";
 import { describePlace, describeVisit, type StageStep, withAnswerSent } from "@/lib/stages";
 import { cn } from "@/lib/utils";
+import type { GateRecord } from "@/types/api";
 
 export const REQUEST_ICONS: Record<RequestState, { icon: LucideIcon; className: string }> = {
   approval: { icon: CircleDot, className: "text-signal-text" },
@@ -46,11 +47,37 @@ function describeWork(stage: StageStep | undefined, nowMs: number | undefined): 
   return age && age !== "now" ? `Working for ${age}` : "Working";
 }
 
-function describe(request: RequestItem, isApproving: boolean, nowMs: number | undefined): string {
+/** With more stages at work than this, the rest are only counted. */
+const MAX_NAMED = 2;
+
+function listPlaces(stages: StageStep[]): string {
+  const named = stages.slice(0, stages.length > MAX_NAMED + 1 ? MAX_NAMED : undefined);
+  const places = named.map((stage) => describePlace(stage, stages)).join(", ");
+  return named.length < stages.length ? `${places} and ${stages.length - named.length} more` : places;
+}
+
+/** What else is going on while a stage waits for approval. */
+function describeOthers(stages: StageStep[]): string {
+  const working = stages.filter((stage) => stage.state === "working").length;
+  if (working === 0) return "";
+  return working === 1 ? "1 other stage is still working." : `${working} other stages are still working.`;
+}
+
+/** Agents write in Markdown, and a row shows plain text. */
+function toPlainText(markdown: string): string {
+  return markdown.replaceAll(/`|\*\*/g, "");
+}
+
+function describe(
+  request: RequestItem,
+  isApproving: boolean,
+  question: string | undefined,
+  nowMs: number | undefined,
+): string {
   const [stage, ...otherStages] = request.currentStages;
   switch (request.state) {
     case "approval":
-      return isApproving ? "Approving" : (request.gate?.prompt ?? "Waiting for approval");
+      return isApproving ? "Approving" : (question ?? "Waiting for approval");
     case "stalled": {
       const age = request.lastSeenAt && nowMs !== undefined ? formatAge(request.lastSeenAt, nowMs) : "";
       const place = stage ? ` at ${describePlace(stage)}` : "";
@@ -75,7 +102,7 @@ function describe(request: RequestItem, isApproving: boolean, nowMs: number | un
       if (subAgent) {
         return `Working on ${subAgent}${others.length > 0 ? ` and ${others.length} more` : ""}`;
       }
-      if (otherStages.length > 0) return request.currentStages.map(describePlace).join(", ");
+      if (otherStages.length > 0) return listPlaces(request.currentStages);
       return describeWork(stage, nowMs);
     }
     case "stopping":
@@ -108,19 +135,19 @@ function DoneNote({ request }: { request: RequestItem }) {
 function RowProgress({
   request,
   isDone,
-  isApproving,
+  answeredStages,
 }: {
   request: RequestItem;
   isDone: boolean;
-  isApproving: boolean;
+  answeredStages: string[];
 }) {
   const { stages, subAgents, currentStages, agents } = request;
   // Once everything is over, how it was split up is only of interest in the chat.
   const showSubAgents = subAgents && (!isDone || subAgents.active.length > 0);
-  const place = !stages && !showSubAgents && !isDone && currentStages.map(describePlace).join(", ");
+  const place = !stages && !showSubAgents && !isDone && listPlaces(currentStages);
   return (
     <>
-      {stages && <StageTrack steps={isApproving ? withAnswerSent(stages) : stages} />}
+      {stages && <StageTrack steps={withAnswerSent(stages, answeredStages)} />}
       {showSubAgents && <SubAgentProgressBar progress={subAgents} />}
       {place && <p className="font-mono text-xs text-muted-foreground">{place}</p>}
       {agents && (
@@ -140,7 +167,7 @@ export function RequestRow({
   isSampleMode,
   nowMs,
   canApprove,
-  isApproving,
+  approvingGateIds,
   onApprove,
 }: {
   request: RequestItem;
@@ -149,22 +176,36 @@ export function RequestRow({
   isSampleMode: boolean;
   nowMs: number;
   canApprove: boolean;
-  isApproving: boolean;
-  onApprove: (request: RequestItem) => void;
+  approvingGateIds: ReadonlyMap<string, unknown>;
+  onApprove: (gate: GateRecord) => void;
 }) {
+  const waiting = request.gates.filter((gate) => !approvingGateIds.has(gate.id));
+  const answeredStages = request.gates.flatMap((gate) =>
+    approvingGateIds.has(gate.id) ? [gate.stageName] : [],
+  );
+  const isApproving = answeredStages.length > 0 && waiting.length === 0;
   const { icon: Icon, className } = isApproving
     ? REQUEST_ICONS.working
     : REQUEST_ICONS[request.state];
   const href = chatRoute(request.id);
-  // Agents write these in Markdown, and a row shows plain text.
   const description = isDone
     ? ""
     : // How long sample data has been working is made up.
-      describe(request, isApproving, isSampleMode ? undefined : nowMs).replaceAll("`", "");
+      toPlainText(describe(request, isApproving, waiting[0]?.prompt, isSampleMode ? undefined : nowMs));
   const action = isDone ? undefined : ACTIONS[request.state];
   const isWaiting = request.state === "approval" && !isApproving;
-  const showApprove = isWaiting && canApprove && request.gate !== undefined;
-  const waitingAt = isWaiting ? request.currentStages.find((stage) => stage.path.length > 0) : undefined;
+  // Each question of several has a button of its own, so nobody approves one they haven't read.
+  const areSeveral = isWaiting && waiting.length > 1;
+  const [gate] = waiting;
+  const showApprove = isWaiting && canApprove && gate !== undefined && !areSeveral;
+  const placeOf = (stageName: string | undefined) => {
+    const stage = request.currentStages.find(({ name }) => name === stageName);
+    return stage && (areSeveral || stage.path.length > 0 || request.currentStages.length > 1)
+      ? describePlace(stage, request.currentStages)
+      : "";
+  };
+  const place = isWaiting && !areSeveral ? placeOf(gate?.stageName) : "";
+  const others = isWaiting ? describeOthers(request.currentStages) : "";
 
   return (
     <li
@@ -193,12 +234,39 @@ export function RequestRow({
             "lg:col-start-3 lg:row-span-3 lg:row-start-1 lg:mt-0 lg:self-center",
         )}
       >
-        <RowProgress request={request} isDone={isDone} isApproving={isApproving} />
+        <RowProgress request={request} isDone={isDone} answeredStages={answeredStages} />
       </div>
-      {description && (
+      {areSeveral && (
+        <div className="col-start-2 col-end-4 row-start-3 mt-1.5 text-[13px] leading-relaxed text-muted-foreground sm:col-end-3">
+          <ul aria-label="Approvals" className="divide-y divide-border border-t border-border">
+            {waiting.map((open) => (
+              <li key={open.id} className="flex items-center gap-3 py-2">
+                <div className="min-w-0 flex-1 break-words">
+                  <p className="font-mono text-xs text-foreground">{placeOf(open.stageName)}</p>
+                  <p className="line-clamp-2">{toPlainText(open.prompt)}</p>
+                </div>
+                {canApprove && (
+                  <Button
+                    variant="signal"
+                    className="relative z-10 px-3 text-xs font-semibold"
+                    aria-label={`Approve ${placeOf(open.stageName)}: ${request.title}`}
+                    onClick={() => onApprove(open)}
+                  >
+                    Approve
+                  </Button>
+                )}
+              </li>
+            ))}
+          </ul>
+          {others && <p className="border-t border-border pt-1.5 font-mono text-xs">{others}</p>}
+        </div>
+      )}
+      {description && !areSeveral && (
         <div className="col-start-2 row-start-3 mt-0.5 text-[13px] leading-relaxed break-words text-muted-foreground">
           <p className="line-clamp-2">{description}</p>
-          {waitingAt && <p className="font-mono text-xs">{describePlace(waitingAt)}</p>}
+          {(place || others) && (
+            <p className="font-mono text-xs">{[place, others].filter(Boolean).join(". ")}</p>
+          )}
         </div>
       )}
       <span
@@ -238,7 +306,7 @@ export function RequestRow({
               variant="signal"
               className="px-3 text-xs font-semibold"
               aria-label={`Approve: ${request.title}`}
-              onClick={() => onApprove(request)}
+              onClick={() => onApprove(gate)}
             >
               Approve
             </Button>

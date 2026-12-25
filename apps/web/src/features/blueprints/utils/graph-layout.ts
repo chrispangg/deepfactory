@@ -1,5 +1,5 @@
-import { getSendBacks, stageLabel } from "@/lib/stages";
-import type { BlueprintGraphEdge, BlueprintGraphNode, BlueprintGraphPayload } from "@/types/api";
+import { getParallelSets, getSendBacks, isStageNode, stageLabel } from "@/lib/stages";
+import type { BlueprintGraphNode, BlueprintGraphPayload } from "@/types/api";
 
 export interface PlacedStage {
   id: string;
@@ -53,6 +53,10 @@ const LANE = 14;
 /** Keeps a line that leaves a stage apart from one that arrives. */
 const PORT_OFFSET = 6;
 const SELF_LOOP_OFFSET = 14;
+/** How far a line runs from a row of stages when it can't reach the lane past the ones beside it. */
+const DETOUR = 7;
+/** Keeps that line apart from the one in the middle of a stage. */
+const DETOUR_OFFSET = 24;
 /** Without groups, more stages than this read better from top to bottom. */
 const MAX_ACROSS = 6;
 
@@ -70,31 +74,59 @@ interface Box {
   inner?: GraphLayout;
 }
 
-function isDrawn(node: BlueprintGraphNode): boolean {
-  return node.kind === "leaf" || node.kind === "scope";
+/** Where a stage goes. "Along" follows the work, and "beside" is at right angles to it. */
+interface Place {
+  along: number;
+  beside: number;
+  /** Where the longest stage in its row ends. */
+  rowEnd: number;
+  isFirst: boolean;
+  isLast: boolean;
+  box: Box;
 }
 
 /** The links a task has followed, from the order its stages ran. */
-function getUsedLinks(edges: BlueprintGraphEdge[], visits: StageVisit[]): Set<string> {
+function getUsedLinks(graph: BlueprintGraphPayload, visits: StageVisit[]): Set<string> {
   const used = new Set<string>();
-  const stages = visits.filter((visit) => visit.stageName !== undefined);
-  stages.slice(1).forEach((next, index) => {
-    const previous = stages[index]!;
+  const parallelSets = getParallelSets(graph);
+  const mergedBy = new Map(graph.nodes.map(({ id, merges }) => [id, merges]));
+  const follow = (previous: StageVisit | undefined, next: StageVisit) => {
     // The same stage again after a failure is another try, not a send-back.
-    if (previous.status === "failed" || previous.status === "cancelled") return;
-    for (const { id, source, target } of edges) {
+    if (!previous || previous.status === "failed" || previous.status === "cancelled") return;
+    for (const { id, source, target } of graph.edges) {
       if (source !== previous.stageName) continue;
       if (target === next.stageName || next.scopePath.includes(target)) used.add(id);
     }
-  });
+  };
+
+  let latest: StageVisit | undefined;
+  /** Where each stage or group that runs beside others has got to. */
+  const latestInBranch = new Map<string, StageVisit>();
+  for (const visit of visits) {
+    if (visit.stageName === undefined) continue;
+    const branch = [...visit.scopePath, visit.stageName].find((name) => parallelSets.has(name));
+    if (branch !== undefined) {
+      follow(latestInBranch.get(branch) ?? latest, visit);
+      latestInBranch.set(branch, visit);
+      continue;
+    }
+    const merged = mergedBy.get(visit.stageName);
+    if (merged) {
+      for (const name of merged) follow(latestInBranch.get(name), visit);
+      for (const name of merged) latestInBranch.delete(name);
+    } else {
+      follow(latest, visit);
+    }
+    latest = visit;
+  }
   return used;
 }
 
 /** Links between stages of the same group. One that leaves a group starts at the group's box. */
 function getLinksByParent(graph: BlueprintGraphPayload, visits: StageVisit[]) {
-  const nodes = new Map(graph.nodes.filter(isDrawn).map((node) => [node.id, node]));
+  const nodes = new Map(graph.nodes.filter(isStageNode).map((node) => [node.id, node]));
   const sendBacks = getSendBacks(graph);
-  const used = getUsedLinks(graph.edges, visits);
+  const used = getUsedLinks(graph, visits);
   const byParent = new Map<string | undefined, Map<string, Link>>();
   for (const edge of graph.edges) {
     const from = nodes.get(edge.source);
@@ -134,10 +166,14 @@ function getRanks(ids: string[], links: Link[]): Map<string, number> {
   return ranks;
 }
 
-/** Gives lines that run beside each other a lane each, the shortest nearest the stages. */
+/**
+ * Gives lines that run beside each other a lane each, the shortest nearest the stages. Lines from
+ * one stage to several side by side share a lane, because work goes back to parallel stages at once.
+ */
 function assignLanes(links: Link[], ranks: Map<string, number>) {
   const lanes: Array<Array<[start: number, end: number]>> = [];
   const laneOf = new Map<Link, number>();
+  const shared = new Map<string, number>();
   const spanOf = ({ source, target }: Link): [number, number] => {
     const ends = [ranks.get(source)!, ranks.get(target)!];
     return [Math.min(...ends), Math.max(...ends)];
@@ -146,12 +182,19 @@ function assignLanes(links: Link[], ranks: Map<string, number>) {
     .map((link) => ({ link, span: spanOf(link) }))
     .sort((a, b) => a.span[1] - a.span[0] - (b.span[1] - b.span[0]));
   for (const { link, span } of byLength) {
+    const key = `${link.source}>${ranks.get(link.target)}`;
+    const known = shared.get(key);
+    if (known !== undefined) {
+      laneOf.set(link, known);
+      continue;
+    }
     let lane = lanes.findIndex((taken) =>
       taken.every(([start, end]) => span[1] < start || span[0] > end),
     );
     if (lane === -1) lane = lanes.push([]) - 1;
     lanes[lane]!.push(span);
     laneOf.set(link, lane);
+    shared.set(key, lane);
   }
   return { laneOf, size: lanes.length * LANE };
 }
@@ -169,7 +212,7 @@ export function layoutBlueprint(input: {
   notedStages?: ReadonlySet<string>;
 }): GraphLayout {
   const { graph, visits = [], notedStages } = input;
-  const nodes = graph.nodes.filter(isDrawn);
+  const nodes = graph.nodes.filter(isStageNode);
   const linksByParent = getLinksByParent(graph, visits);
 
   const layoutLevel = (parent: string | undefined, isAcross: boolean): GraphLayout => {
@@ -190,8 +233,13 @@ export function layoutBlueprint(input: {
     const links = [...(linksByParent.get(parent)?.values() ?? [])];
     const ranks = getRanks([...boxes.keys()], links);
     const isNext = ({ source, target }: Link) => ranks.get(target)! - ranks.get(source)! === 1;
+    const rows: Box[][] = [];
+    for (const box of boxes.values()) (rows[ranks.get(box.node.id)!] ??= []).push(box);
+    const hasNoneAfter = new Set(rows.map((row) => row.at(-1)!.node.id));
+    /** It loops in the gap beside its stage, where another stage is between that and the lanes. */
+    const isTightLoop = ({ source, target }: Link) => source === target && !hasNoneAfter.has(source);
     const sendBacks = assignLanes(
-      links.filter((link) => link.isSendBack),
+      links.filter((link) => link.isSendBack && !isTightLoop(link)),
       ranks,
     );
     const skips = assignLanes(
@@ -199,35 +247,41 @@ export function layoutBlueprint(input: {
       ranks,
     );
 
-    const rows: Box[][] = [];
-    for (const box of boxes.values()) (rows[ranks.get(box.node.id)!] ??= []).push(box);
-    // "Along" follows the work, and "beside" is at right angles to it.
     const along = (box: Box) => (isAcross ? box.width : box.height);
     const beside = (box: Box) => (isAcross ? box.height : box.width);
     const rowSize = (row: Box[]) =>
       row.reduce((total, box) => total + beside(box), (row.length - 1) * GAP_BESIDE);
     const widest = Math.max(0, ...rows.map(rowSize));
 
-    const places = new Map<string, { along: number; beside: number; box: Box }>();
+    const places = new Map<string, Place>();
     let nextAlong = 0;
     for (const row of rows) {
       let nextBeside = skips.size + (isAcross ? 0 : (widest - rowSize(row)) / 2);
-      for (const box of row) {
-        places.set(box.node.id, { along: nextAlong, beside: nextBeside, box });
+      const rowEnd = nextAlong + Math.max(...row.map(along));
+      for (const [index, box] of row.entries()) {
+        places.set(box.node.id, {
+          along: nextAlong,
+          beside: nextBeside,
+          rowEnd,
+          isFirst: index === 0,
+          isLast: index === row.length - 1,
+          box,
+        });
         nextBeside += beside(box) + GAP_BESIDE;
       }
-      nextAlong += Math.max(...row.map(along)) + (isAcross ? GAP_ACROSS : GAP_DOWN);
+      nextAlong = rowEnd + (isAcross ? GAP_ACROSS : GAP_DOWN);
     }
     const length = Math.max(0, nextAlong - (isAcross ? GAP_ACROSS : GAP_DOWN));
     const toPoint = (a: number, b: number): Point => (isAcross ? { x: a, y: b } : { x: b, y: a });
+
+    const middle = (place: Place) =>
+      place.beside + (isAcross ? STAGE_HEIGHT / 2 : beside(place.box) / 2);
 
     const route = (link: Link): Point[] => {
       const from = places.get(link.source)!;
       const to = places.get(link.target)!;
       const lane = sendBacks.laneOf.get(link) ?? skips.laneOf.get(link);
-      if (lane === undefined) {
-        const middle = (place: typeof from) =>
-          place.beside + (isAcross ? STAGE_HEIGHT / 2 : beside(place.box) / 2);
+      if (lane === undefined && !isTightLoop(link)) {
         const start = from.along + along(from.box);
         const turn = to.along - (isAcross ? GAP_ACROSS : GAP_DOWN) / 2;
         return [
@@ -237,23 +291,32 @@ export function layoutBlueprint(input: {
           toPoint(to.along, middle(to)),
         ];
       }
-      const port = (place: typeof from, shift: number) => {
-        const { box } = place;
-        const middle = !isAcross && box.inner ? GROUP_HEADER / 2 : along(box) / 2;
-        return place.along + middle + shift;
-      };
-      const edge = (place: typeof from) =>
+      const edge = (place: Place) =>
         link.isSendBack ? place.beside + beside(place.box) : place.beside;
       const offset = link.source === link.target ? SELF_LOOP_OFFSET : PORT_OFFSET;
-      const laneAt = link.isSendBack
-        ? skips.size + widest + LANE * (lane + 1)
-        : skips.size - LANE * (lane + 1);
-      return [
-        toPoint(port(from, offset), edge(from)),
-        toPoint(port(from, offset), laneAt),
-        toPoint(port(to, -offset), laneAt),
-        toPoint(port(to, -offset), edge(to)),
-      ];
+      const laneAt =
+        lane === undefined
+          ? edge(from) + GAP_BESIDE / 2
+          : link.isSendBack
+            ? skips.size + widest + LANE * (lane + 1)
+            : skips.size - LANE * (lane + 1);
+      /** From the stage to the lane, around the stages between them. */
+      const reach = (place: Place, isStart: boolean): Point[] => {
+        const isClear = lane === undefined || (link.isSendBack ? place.isLast : place.isFirst);
+        if (isClear) {
+          const center = !isAcross && place.box.inner ? GROUP_HEADER / 2 : along(place.box) / 2;
+          const port = place.along + center + (isStart ? offset : -offset);
+          return [toPoint(port, edge(place)), toPoint(port, laneAt)];
+        }
+        const port = middle(place) + (link.isSendBack ? DETOUR_OFFSET : -DETOUR_OFFSET);
+        const turn = isStart ? place.rowEnd + DETOUR : place.along - DETOUR;
+        return [
+          toPoint(isStart ? place.along + along(place.box) : place.along, port),
+          toPoint(turn, port),
+          toPoint(turn, laneAt),
+        ];
+      };
+      return [...reach(from, true), ...reach(to, false).reverse()];
     };
 
     const stages: PlacedStage[] = [];

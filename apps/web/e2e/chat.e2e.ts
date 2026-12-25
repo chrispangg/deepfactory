@@ -278,7 +278,7 @@ test.describe("live", () => {
     await page.goto(`/chat?id=${task.id}`);
     await expect(status(page)).toHaveText("Waiting for your approval");
 
-    const answered = page.waitForRequest("**/api/gates/*/respond");
+    const answered = page.waitForRequest("**/api/gates/*/respond*");
     await messageBox(page).fill("Use a 7-day expiry instead");
     await messageBox(page).press("Control+Enter");
     expect((await answered).postDataJSON()).toEqual({
@@ -304,7 +304,7 @@ test.describe("live", () => {
     request,
     consoleErrors,
   }) => {
-    await page.route("**/api/gates/*/respond", (route) => route.abort(), { times: 1 });
+    await page.route("**/api/gates/*/respond*", (route) => route.abort(), { times: 1 });
     const { task } = await startTask(request, "Add a database schema migration for gift cards");
     await page.goto(`/chat?id=${task.id}`);
     await messageBox(page).fill("Split it in two");
@@ -325,7 +325,7 @@ test.describe("live", () => {
     const released = new Promise<void>((resolve) => {
       release = resolve;
     });
-    await page.route("**/api/gates/*/respond", async (route) => {
+    await page.route("**/api/gates/*/respond*", async (route) => {
       await released;
       await route.fetch();
       await new Promise(() => {});

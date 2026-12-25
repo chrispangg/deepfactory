@@ -23,7 +23,13 @@ import { Button } from "@/components/ui/button";
 import { browserStorage } from "@/lib/browser-storage";
 import { chatRoute, HOME_ROUTE } from "@/lib/control-plane-routes";
 import { formatAge, type RequestState } from "@/lib/requests";
-import { fitsBlueprint, type StageStep, withAnswerSent } from "@/lib/stages";
+import {
+  fitsBlueprint,
+  getAllSteps,
+  stageLabel,
+  type StageStep,
+  withAnswerSent,
+} from "@/lib/stages";
 import { useLiveClock } from "@/lib/use-live-clock";
 import { useMediaQuery, WIDE_SCREEN } from "@/lib/use-media-query";
 import { cn } from "@/lib/utils";
@@ -39,7 +45,8 @@ import { type Chat, repoName } from "../utils/build-chat";
 import type { ChatSource } from "../utils/chat-source";
 import { describeContinue } from "../utils/continue-run";
 import { getRaisedLimit } from "../utils/retry-task";
-import { Composer } from "./composer";
+import { ApprovalList } from "./approval-list";
+import { Composer, type ComposerTarget } from "./composer";
 import { DetailsPanel } from "./details-panel";
 import { Markdown } from "./markdown";
 import {
@@ -89,10 +96,13 @@ interface ChatViewProps {
   nextAgent?: string;
   /** False for viewers, who can read a chat but not act on it. */
   canWrite: boolean;
-  /** An answer on its way to the server. */
-  pendingAnswer?: ChatAnswer;
+  /** Answers on their way to the server, by approval. */
+  answering: ReadonlyMap<string, ChatAnswer>;
   changes: { files: number; additions: number; deletions: number };
-  renderChanges: (actions: ReactNode) => ReactNode;
+  /** Whose changes those are, while stages that run at the same time each have their own. */
+  changesBranch?: string;
+  onChangesBranch: (name: string) => void;
+  renderChanges: (actions: ReactNode, picker: ReactNode) => ReactNode;
   /** Renders the interactive Blueprint graph inside the Factory panel. */
   renderGraph?: (props: RunFactoryGraphProps) => ReactNode;
   /** Initial Blueprint graph known before the run's full factory bundle loads. */
@@ -118,6 +128,17 @@ function retryMessage(chat: Chat): string {
     : "Please retry the previous step, verify all checks pass, and summarize the result.";
 }
 
+const listFormat = new Intl.ListFormat("en-GB");
+
+/** Says which stages carry on while others wait for an answer. */
+function describeCarryOn({ branches, activeRuns }: Chat, waiting: GateRecord[]): string | undefined {
+  const working = branches.filter(({ run }) => activeRuns.includes(run)).map(({ label }) => label);
+  if (working.length === 0) return undefined;
+  const others = `${listFormat.format(working)} ${working.length === 1 ? "carries" : "carry"} on.`;
+  const only = branches.find(({ run }) => run.id === waiting[0]?.runId);
+  return waiting.length === 1 && only ? `Only ${only.label} waits for this. ${others}` : others;
+}
+
 function isGitHub(url: string): boolean {
   return new URL(url).hostname === "github.com";
 }
@@ -129,8 +150,10 @@ export function ChatView({
   isSampleMode,
   nextAgent,
   canWrite,
-  pendingAnswer,
+  answering,
   changes,
+  changesBranch,
+  onChangesBranch,
   renderChanges,
   renderGraph,
   fallbackGraph,
@@ -150,6 +173,7 @@ export function ChatView({
   const [isExpanded, setIsExpanded] = useState(false);
   const [detailsRunId, setDetailsRunId] = useState(linkedRunId);
   const [isRetrying, setIsRetrying] = useState(false);
+  const [targetKey, setTargetKey] = useState<string>();
   const [isTerminal, setIsTerminal] = useState(() => browserStorage.get(TERMINAL_KEY) === "on");
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -157,17 +181,27 @@ export function ChatView({
   const openerRef = useRef<HTMLElement | null>(null);
   const runFactory = useRunFactory(source, isSampleMode, panel === "factory");
 
-  const { request, activeRun, gate } = chat;
+  const { request, activeRuns } = chat;
   const { state, pr } = request;
-  const stateLabel = request.isOpeningPr ? "Opening the pull request" : STATE_LABELS[state];
+  // The answer is saved before its request ends, so stop waiting once the approval closes.
+  const pending = request.gates.flatMap((gate) => {
+    const answer = answering.get(gate.id);
+    return answer ? [{ gate, answer }] : [];
+  });
+  const pendingAnswer = pending[0]?.answer;
+  const waiting = request.gates.filter((gate) => !answering.has(gate.id));
+  const stateLabel = request.isOpeningPr
+    ? "Opening the pull request"
+    : state === "approval" && waiting.length > 1
+      ? `${waiting.length} stages need your approval`
+      : STATE_LABELS[state];
   const isStalled = state === "stalled";
   const isActive =
     state === "working" || state === "stopping" || state === "queued" || isStalled;
-  const isWaiting = state === "approval" && !pendingAnswer;
   const { isBehind, jumpToLatest, scrollToElement, onScroll } = useFollowOutput(
     scrollRef,
     chat,
-    pendingAnswer,
+    answering,
     isTerminal,
   );
 
@@ -267,9 +301,26 @@ export function ChatView({
     [pr?.url, pr?.number, isExpanded, closeButton],
   );
 
-  const approve = () => {
-    if (gate) void onAnswer(gate, { answer: "approved" });
+  const approve = (gate: GateRecord) => void onAnswer(gate, { answer: "approved" });
+  const labelOf = (stageName: string) => {
+    const step = getAllSteps(request.stages ?? request.currentStages).find(({ name }) => name === stageName);
+    return step ? [...step.path, step.label].join(" › ") : stageLabel(stageName);
   };
+  const branchOf = (gate: GateRecord) => chat.branches.find(({ run }) => run.id === gate.runId);
+  const messageable = activeRuns.filter(({ status }) => status !== "cancelling");
+  const areSeveral = waiting.length + messageable.length > 1;
+  const targets: ComposerTarget[] = [
+    ...waiting.map(({ id, stageName }) => ({
+      key: id,
+      label: `${labelOf(stageName)}, what to change`,
+      placeholder: areSeveral ? `Or say what to change in ${labelOf(stageName)}` : "Or say what to change",
+    })),
+    ...messageable.map(({ id, stageName }) => ({
+      key: id,
+      label: stageName ? labelOf(stageName) : id,
+      placeholder: areSeveral && stageName ? `Send a follow-up to ${labelOf(stageName)}` : "Send a follow-up",
+    })),
+  ];
   const raisedLimit = source.kind === "task" ? getRaisedLimit(source.detail) : undefined;
   const retry = async () => {
     setIsRetrying(true);
@@ -302,64 +353,86 @@ export function ChatView({
 
   const composer = ((): ReactNode => {
     if (!canWrite) {
-      return isWaiting && gate ? (
-        <div className="rounded-[2px] border border-signal bg-signal-surface px-4 py-3.5">
-          <Markdown text={gate.prompt} />
-          <p className="mt-2 font-mono text-xs text-muted-foreground">
-            Your account can&apos;t approve this.
+      return waiting.length > 0 ? (
+        <div className="max-h-[45dvh] space-y-4 overflow-y-auto rounded-[2px] border border-signal bg-signal-surface px-4 py-3.5">
+          {waiting.map((gate) => (
+            <div key={gate.id}>
+              {waiting.length > 1 && (
+                <h3 className="mb-1 font-mono text-xs font-semibold text-signal-text">
+                  {labelOf(gate.stageName)}
+                </h3>
+              )}
+              <Markdown text={gate.prompt} />
+            </div>
+          ))}
+          <p className="font-mono text-xs text-muted-foreground">
+            Your account can&apos;t approve {waiting.length > 1 ? "these" : "this"}.
           </p>
         </div>
       ) : null;
     }
     const shared = { chatId: chat.id, inputRef };
-    const canStopRun = activeRun !== undefined && activeRun.status !== "cancelling";
     const onStop =
       chat.taskId && chat.canStopTask
         ? () => void actions.stopTask(chat.taskId!)
-        : canStopRun
-          ? () => void actions.stop(activeRun.id)
+        : messageable[0]
+          ? () => void actions.stop(messageable[0]!.id)
           : undefined;
-    if (pendingAnswer || (state === "approval" && !gate)) {
+    if (waiting.length > 0 || messageable.length > 0) {
+      const isShown = (gate: GateRecord) =>
+        panel === "changes" && (waiting.length === 1 || branchOf(gate)?.name === changesBranch);
       return (
         <Composer
           {...shared}
-          placeholder={pendingAnswer ? "Sending your answer" : "Loading the question"}
+          targets={targets}
+          targetKey={targetKey}
+          onTargetChange={setTargetKey}
+          placeholder=""
+          approval={
+            waiting.length > 0 && (
+              <ApprovalList
+                approvals={waiting.map((gate) => ({
+                  gate,
+                  label: labelOf(gate.stageName),
+                  areChangesShown: isShown(gate),
+                }))}
+                note={describeCarryOn(chat, waiting)}
+                onApprove={approve}
+                onAskForChanges={(gate) => {
+                  setTargetKey(gate.id);
+                  inputRef.current?.focus();
+                }}
+                onToggleChanges={(gate) => {
+                  const branch = branchOf(gate);
+                  if (branch) onChangesBranch(branch.name);
+                  if (panel !== "changes" || isShown(gate)) togglePanel("changes");
+                }}
+              />
+            )
+          }
+          onSend={(text, target) => {
+            const gate = waiting.find(({ id }) => id === target);
+            if (gate) return onAnswer(gate, { answer: "revise", note: text });
+            return target ? actions.send(target, text) : Promise.resolve(false);
+          }}
+          onStop={onStop}
+        />
+      );
+    }
+    if (pendingAnswer || state === "approval" || isActive) {
+      return (
+        <Composer
+          {...shared}
+          placeholder={
+            pendingAnswer
+              ? "Sending your answer"
+              : state === "approval"
+                ? "Loading the question"
+                : stateLabel
+          }
           disabled
           onSend={async () => false}
-        />
-      );
-    }
-    if (gate && isWaiting) {
-      return (
-        <Composer
-          {...shared}
-          placeholder="Or say what to change"
-          approval={
-            <div className="flex flex-col gap-3 bg-signal-surface px-4 py-3.5">
-              <div className="max-h-[35dvh] overflow-y-auto">
-                <Markdown text={gate.prompt} />
-              </div>
-              <div className="flex justify-end gap-2 max-sm:[&>*]:flex-1">
-                {changesToggle("See changes", undefined, "outline")}
-                <Button variant="signal" className="px-3 text-xs font-semibold" onClick={approve}>
-                  Approve
-                </Button>
-              </div>
-            </div>
-          }
-          onSend={(note) => onAnswer(gate, { answer: "revise", note })}
-          onStop={onStop}
-        />
-      );
-    }
-    if (isActive) {
-      return (
-        <Composer
-          {...shared}
-          placeholder={canStopRun ? "Send a follow-up" : stateLabel}
-          disabled={!canStopRun}
-          onSend={(text) => (canStopRun ? actions.send(activeRun.id, text) : Promise.resolve(false))}
-          onStop={onStop}
+          onStop={pendingAnswer || state === "approval" ? undefined : onStop}
         />
       );
     }
@@ -386,15 +459,21 @@ export function ChatView({
     );
   })();
 
-  const liveLabel = pendingAnswer
-    ? pendingAnswer.answer === "approved"
-      ? "Approving"
-      : "Sending your changes"
-    : isActive && !isStalled
-      ? stateLabel
-      : null;
+  const pendingLabel =
+    pendingAnswer && (pendingAnswer.answer === "approved" ? "Approving" : "Sending your changes");
+  // A stage at work says so in its own turn.
+  const liveLabel =
+    pendingLabel ??
+    (isActive && !isStalled && !chat.turns.some((turn) => turn.live) ? stateLabel : null);
   const stages =
-    pendingAnswer && request.stages ? withAnswerSent(request.stages) : request.stages;
+    request.stages && withAnswerSent(request.stages, pending.map(({ gate }) => gate.stageName));
+  /** On a phone the changes cover the approvals, so only the stage they belong to can be approved. */
+  const panelGate =
+    waiting.length === 1
+      ? waiting[0]
+      : panel === "changes"
+        ? waiting.find((gate) => branchOf(gate)?.name === changesBranch)
+        : undefined;
   // The outline is short enough for a narrow panel, and is for moving around the chat beside it.
   const isWide = panel === "factory" || (isExpanded && panel !== "stages");
   const hasMessages = ({ runId }: StageStep) => runId !== undefined && runIdsInChat.has(runId);
@@ -532,8 +611,11 @@ export function ChatView({
           isOutlineOpen={panel === "stages"}
           onToggleOutline={() => togglePanel("stages")}
           onShowSubAgents={() => {
-            // Details opens on the newest step, which is the one the count is about.
-            setDetailsRunId((activeRun ?? chat.runs.at(-1))?.id);
+            const withSubAgents =
+              source.kind === "task"
+                ? activeRuns.find(({ id }) => source.steps.get(id)?.children?.length)
+                : undefined;
+            setDetailsRunId((withSubAgents ?? chat.activeRun ?? chat.runs.at(-1))?.id);
             if (panel !== "details") togglePanel("details");
           }}
         />
@@ -560,42 +642,50 @@ export function ChatView({
                 </p>
               )}
               {isTerminal ? (
-                <TerminalList turns={chat.turns} />
+                <TerminalList turns={chat.turns} isTimed={!isSampleMode} />
               ) : (
-                <TurnList turns={chat.turns} isOpen={state !== "pr" && state !== "done"} />
-              )}
-
-              {pendingAnswer?.note && <UserBubble text={pendingAnswer.note} pending />}
-              {liveLabel && (
-                <LiveLine
-                  label={liveLabel}
-                  step={pendingAnswer ? undefined : chat.turns.at(-1)?.running}
+                <TurnList
+                  turns={chat.turns}
+                  isOpen={state !== "pr" && state !== "done"}
                   isTimed={!isSampleMode}
                 />
               )}
-              {chat.queued.map((message) => (
-                <UserBubble
-                  key={message.id}
-                  text={message.content}
-                  pending
-                  note={
-                    activeRun?.status === "running"
-                      ? "Sends when this step finishes"
-                      : "Waiting to start"
-                  }
-                >
-                  {canWrite && activeRun?.status === "running" && (
-                    <button
-                      type="button"
-                      title="Interrupts what the agent is doing now"
-                      onClick={() => void actions.interrupt(activeRun.id)}
-                      className="rounded-[2px] font-mono text-signal-text underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-signal"
-                    >
-                      Send now
-                    </button>
-                  )}
-                </UserBubble>
-              ))}
+
+              {pending.map(
+                ({ gate, answer }) =>
+                  answer.note && <UserBubble key={gate.id} text={answer.note} pending />,
+              )}
+              {liveLabel && <LiveLine label={liveLabel} isTimed={!isSampleMode} />}
+              {chat.queued.map((message) => {
+                const run = activeRuns.find(({ id }) => id === message.runId);
+                const isRunning = run?.status === "running";
+                const to = run?.stageName && activeRuns.length > 1 ? labelOf(run.stageName) : "";
+                return (
+                  <UserBubble
+                    key={message.id}
+                    text={message.content}
+                    pending
+                    note={
+                      !run
+                        ? "Sends when the whole task ends"
+                        : isRunning
+                          ? `Sends when ${to || "this step"} finishes`
+                          : [to, "Waiting to start"].filter(Boolean).join(": ")
+                    }
+                  >
+                    {canWrite && isRunning && (
+                      <button
+                        type="button"
+                        title="Interrupts what the agent is doing now"
+                        onClick={() => void actions.interrupt(run.id)}
+                        className="rounded-[2px] font-mono text-signal-text underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-signal"
+                      >
+                        Send now
+                      </button>
+                    )}
+                  </UserBubble>
+                );
+              })}
 
               {isStalled && (
                 <p className="flex items-center gap-2 font-mono text-xs text-status-warn">
@@ -652,7 +742,7 @@ export function ChatView({
                 </section>
               )}
               <p role="status" className="sr-only">
-                {liveLabel ?? STATE_LABELS[state]}
+                {pendingLabel ?? stateLabel}
               </p>
             </div>
           </div>
@@ -711,7 +801,25 @@ export function ChatView({
         >
           <div className="min-h-0 flex-1">
             {panel === "changes" ? (
-              renderChanges(panelButtons)
+              renderChanges(
+                panelButtons,
+                chat.branches.length > 1 && (
+                  <label className="flex shrink-0 items-center gap-2 border-b border-border px-4 py-2 font-mono text-xs text-muted-foreground">
+                    <span className="shrink-0">Not merged yet. Showing</span>
+                    <select
+                      value={changesBranch}
+                      onChange={(e) => onChangesBranch(e.target.value)}
+                      className="h-7 min-w-0 rounded-[2px] border border-border bg-card px-1.5 text-foreground focus-visible:border-signal focus-visible:outline-none"
+                    >
+                      {chat.branches.map(({ name, label }) => (
+                        <option key={name} value={name}>
+                          {label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ),
+              )
             ) : panel === "stages" ? (
               <section aria-label="Stages" className="flex h-full flex-col">
                 <div className="flex h-12 shrink-0 items-center justify-between border-b border-border pr-2 pl-4">
@@ -802,16 +910,18 @@ export function ChatView({
             <Button variant="outline" onClick={closePanel}>
               Back to chat
             </Button>
-            {canWrite && isWaiting && gate && (
+            {canWrite && panelGate && (
               <Button
                 variant="signal"
                 className="font-semibold"
                 onClick={() => {
-                  approve();
+                  approve(panelGate);
                   closePanel();
                 }}
               >
-                Approve
+                {waiting.length > 1 || chat.branches.length > 1
+                  ? `Approve ${branchOf(panelGate)?.label ?? labelOf(panelGate.stageName)}`
+                  : "Approve"}
               </Button>
             )}
           </div>

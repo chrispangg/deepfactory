@@ -2,10 +2,12 @@ import { describeOwnAgent, summarizeAgents } from "../../../lib/agents";
 import {
   buildRunRequest,
   buildTaskDetailRequest,
+  hasStalled,
   type RequestItem,
   summarizeSubAgents,
+  waitsForTaskEnd,
 } from "../../../lib/requests";
-import { getStageLabel } from "../../../lib/stages";
+import { getStageLabel, isParallelStage, withMergeNames } from "../../../lib/stages";
 import type {
   BlueprintGraphPayload,
   EventRecord,
@@ -26,7 +28,16 @@ export type Activity =
 
 export type TurnLead =
   | { kind: "message"; text: string; author?: string; unsent?: boolean }
-  | { kind: "answer"; gateId: string; question: string; answer: string; note?: string; by?: string };
+  | {
+      kind: "answer";
+      gateId: string;
+      /** The stage that asked, when others can run at the same time. */
+      stage?: string;
+      question: string;
+      answer: string;
+      note?: string;
+      by?: string;
+    };
 
 export interface TurnStage {
   runId: string;
@@ -35,6 +46,25 @@ export interface TurnStage {
   visit: number;
   /** What sets its agent or model apart from the other stages'. */
   agent?: string;
+  /** Another turn above already starts this run, and someone wrote to it since. */
+  isContinued?: boolean;
+}
+
+/** What a stage's agent is doing now. */
+export interface LiveWork {
+  status: "queued" | "running" | "cancelling";
+  /** A tool call that has no result yet. */
+  step?: ToolStep;
+}
+
+/** One of several stages, or groups of them, that run at the same time. */
+export interface Branch {
+  name: string;
+  label: string;
+  /** Its latest run. */
+  run: RunRecord;
+  /** The run that holds its changes, which nobody has merged yet. */
+  changesRun: RunRecord;
 }
 
 /** What someone said, and everything the agent did about it. */
@@ -44,8 +74,8 @@ export interface Turn {
   /** The Blueprint stage that starts here. */
   stage?: TurnStage;
   activity: Activity[];
-  /** A tool call that has no result yet, while the agent is still working. */
-  running?: ToolStep;
+  /** Set while its agent is at work. Stages that run at the same time each have a turn with this. */
+  live?: LiveWork;
   startedAt: string;
   endedAt: string;
 }
@@ -58,13 +88,15 @@ export interface Chat {
   prompt: string;
   /** Oldest first. A run on its own has one. */
   runs: RunRecord[];
-  /** The run to stop, interrupt or message. */
+  /** The newest run at work, to stop, interrupt or message. */
   activeRun?: RunRecord;
+  /** Every run at work, oldest first. Stages can run at the same time. */
+  activeRuns: RunRecord[];
+  /** The stages that run at the same time now, in the Blueprint's order. */
+  branches: Branch[];
   /** Stopping ends the whole task, also while no agent works. */
   canStopTask: boolean;
-  /** The approval that has been open the longest. */
-  gate?: GateRecord;
-  /** Every approval that was ever asked for, oldest first. Several can be open at once. */
+  /** Every approval that was ever asked for, oldest first. `request.gates` has the open ones. */
   gates: GateRecord[];
   turns: Turn[];
   /** Messages the agent hasn't picked up yet. */
@@ -90,9 +122,15 @@ type Entry = { at: string; runId?: string } & (
 /** What the server records when sign-in is off, which names nobody. */
 export const UNNAMED_REVIEWER = "web-reviewer";
 
+/** A stage's groups and its own name, such as "Build › Backend › Database migration". */
+function getStagePath(graph: BlueprintGraphPayload | undefined, name: string): string {
+  const groups = graph?.nodes.find(({ id }) => id === name)?.scopePath ?? [];
+  return [...groups, name].map((part) => getStageLabel(graph, part)).join(" › ");
+}
+
 const text = (value: unknown) => (typeof value === "string" ? value.trim() : "");
 
-function toEntries(records: EventRecord[], gates: GateRecord[]): Entry[] {
+function toEntries(records: EventRecord[], gates: GateRecord[], graph?: BlueprintGraphPayload): Entry[] {
   const entries: Entry[] = [];
   const spoke = new Set<string>();
 
@@ -161,6 +199,10 @@ function toEntries(records: EventRecord[], gates: GateRecord[]): Entry[] {
           lead: {
             kind: "answer",
             gateId: gate?.id ?? text(event.gateId),
+            stage:
+              gate && isParallelStage(graph, gate.stageName)
+                ? getStagePath(graph, gate.stageName)
+                : undefined,
             question: gate?.prompt ?? "",
             answer: text(event.answer),
             note: text(event.note) || undefined,
@@ -180,6 +222,7 @@ function toMessageEntry(message: RunMessageRecord): Entry {
   return {
     // The agent reads a message when its turn starts, which can be long after it was sent.
     at: message.startedAt ?? message.createdAt,
+    runId: message.runId,
     id: message.id,
     lead: {
       kind: "message",
@@ -210,15 +253,43 @@ function toTurnStages(runs: RunRecord[], graph?: BlueprintGraphPayload): Map<str
   return stages;
 }
 
+/**
+ * Each run of a stage has its own turn, so what stages say while they run at the same time isn't
+ * mixed up. A message starts a new turn for the run it was sent to.
+ */
 function toTurns(
   entries: Entry[],
-  isWorking: boolean,
+  workingRuns: RunRecord[],
   stageByRun: ReadonlyMap<string, TurnStage>,
 ): Turn[] {
-  let stageRunId: string | undefined;
   const turns: Turn[] = [];
+  const turnByRun = new Map<string, Turn>();
+  const startedRuns = new Set<string>();
+  /** The stage whose heading the last turn is under. */
+  let lastRunId: string | undefined;
   const steps = new Map<string, ToolStep>();
   let shownWarnings = new Set<string>();
+
+  const addTurn = (id: string, at: string): Turn => {
+    const turn: Turn = { id, activity: [], startedAt: at, endedAt: at };
+    turns.push(turn);
+    return turn;
+  };
+  const getLastTurn = (at: string) => turns.at(-1) ?? addTurn("start", at);
+  const openTurn = (runId: string, at: string): Turn => {
+    const known = turnByRun.get(runId);
+    if (known && startedRuns.has(runId)) return known;
+    const last = turns.at(-1);
+    // What someone said to one stage isn't what started another.
+    const isFree = last && last.activity.length === 0 && !last.stage && ![...turnByRun.values()].includes(last);
+    const turn = known ?? (isFree ? last : addTurn(`run:${runId}`, at));
+    turnByRun.set(runId, turn);
+    startedRuns.add(runId);
+    lastRunId = runId;
+    turn.stage = stageByRun.get(runId);
+    turn.startedAt = at;
+    return turn;
+  };
 
   const byTime = entries
     .map((entry, index) => ({ entry, index, ms: Date.parse(entry.at) }))
@@ -229,30 +300,24 @@ function toTurns(
   for (const entry of byTime) {
     if ("lead" in entry) {
       shownWarnings = new Set();
-      turns.push({
+      const turn: Turn = {
         id: entry.id,
         lead: entry.lead,
         activity: [],
         startedAt: entry.at,
         endedAt: entry.at,
-      });
+      };
+      turns.push(turn);
+      if (entry.runId && stageByRun.has(entry.runId)) {
+        turnByRun.set(entry.runId, turn);
+        if (startedRuns.has(entry.runId) && entry.runId !== lastRunId) {
+          turn.stage = { ...stageByRun.get(entry.runId)!, isContinued: true };
+          lastRunId = entry.runId;
+        }
+      }
       continue;
     }
-    let turn = turns.at(-1);
-    if (!turn) {
-      turn = { id: "start", activity: [], startedAt: entry.at, endedAt: entry.at };
-      turns.push(turn);
-    }
-    const stage = entry.runId ? stageByRun.get(entry.runId) : undefined;
-    if (stage && entry.runId !== stageRunId) {
-      stageRunId = entry.runId;
-      if (turn.activity.length > 0) {
-        turn = { id: `${entry.runId}:${entry.at}`, activity: [], startedAt: entry.at, endedAt: entry.at };
-        turns.push(turn);
-      }
-      turn.stage = stage;
-      turn.startedAt = entry.at;
-    }
+    const turn = entry.runId && stageByRun.has(entry.runId) ? openTurn(entry.runId, entry.at) : getLastTurn(entry.at);
     turn.endedAt = entry.at;
 
     if ("result" in entry) {
@@ -277,14 +342,30 @@ function toTurns(
     else turn.activity.push({ kind: "tools", id: step.id, steps: [step], at: entry.at });
   }
 
-  const current = turns.at(-1);
-  const group = current?.activity.at(-1);
-  const lastStep = group?.kind === "tools" ? group.steps.at(-1) : undefined;
-  if (isWorking && current && group?.kind === "tools" && lastStep?.output === undefined) {
-    current.running = group.steps.pop();
-    if (group.steps.length === 0) current.activity.pop();
+  for (const { id, status, startedAt } of workingRuns) {
+    // A stage that hasn't said anything yet still needs a place to show that it's at work.
+    const turn = stageByRun.has(id) ? openTurn(id, startedAt) : turns.at(-1);
+    if (!turn) continue;
+    turn.live = { status: status as LiveWork["status"] };
+    if (status !== "running") continue;
+    const group = turn.activity.at(-1);
+    if (group?.kind !== "tools" || group.steps.at(-1)?.output !== undefined) continue;
+    turn.live.step = group.steps.pop();
+    if (group.steps.length === 0) turn.activity.pop();
   }
   return turns;
+}
+
+/** While stages run at the same time, each has changes of its own until they are merged. */
+function findBranches(source: ChatSource, runs: RunRecord[], graph?: BlueprintGraphPayload): Branch[] {
+  const parallel = source.kind === "task" ? source.detail.task.scopeStack.at(-1)?.parallel : undefined;
+  if (!parallel || parallel.mergeRunId) return [];
+  return parallel.branches.flatMap(({ stage: name }) => {
+    const own = runs.filter(({ stageName, scopePath }) => stageName === name || scopePath.includes(name));
+    const run = own.at(-1);
+    if (!run) return [];
+    return [{ name, label: getStageLabel(graph, name), run, changesRun: findChangesRun(own) ?? run }];
+  });
 }
 
 /** The run holding the newest snapshot. Later steps start from the one before them. */
@@ -304,9 +385,8 @@ function findChangesRun(runs: RunRecord[]): RunRecord | undefined {
 export function buildChat(source: ChatSource, serverGraph?: BlueprintGraphPayload): Chat {
   const isTask = source.kind === "task";
   const graph = (isTask ? source.detail.blueprintGraph : undefined) ?? serverGraph;
-  const runs = isTask ? source.detail.runs : [source.detail.run];
+  const runs = isTask ? withMergeNames(source.detail.runs) : [source.detail.run];
   const gates = isTask ? source.detail.gates : [];
-  const gate = gates.find((g) => g.status === "open");
   const newestFirst = [...runs].reverse();
   const getSubAgents = (run: RunRecord) =>
     summarizeSubAgents((isTask ? source.steps.get(run.id) : source.detail)?.children ?? []);
@@ -332,15 +412,19 @@ export function buildChat(source: ChatSource, serverGraph?: BlueprintGraphPayloa
         ]
       : []),
     ...messages.filter((m) => !queued.includes(m)).map(toMessageEntry),
-    ...toEntries(isTask ? source.detail.events : source.events, gates).filter(
+    ...toEntries(isTask ? source.detail.events : source.events, gates, graph).filter(
       // The failure card already says this.
       (e) =>
         !("activity" in e && e.activity.kind === "error" && e.activity.text === request.errorMessage),
     ),
   ];
 
-  const activeRun = newestFirst.find(
-    (r) => r.status === "running" || r.status === "queued" || r.status === "cancelling",
+  const task = isTask ? source.detail.task : undefined;
+  const activeRuns = runs.filter(
+    (r) =>
+      r.status === "running" ||
+      r.status === "cancelling" ||
+      (r.status === "queued" && !waitsForTaskEnd(task, r, runs.at(-1)?.id)),
   );
   const prRun = request.pr
     ? newestFirst.find((r) => r.gitOutcome?.prUrl === request.pr?.url)
@@ -354,16 +438,21 @@ export function buildChat(source: ChatSource, serverGraph?: BlueprintGraphPayloa
       ? source.detail.task.prompt
       : text(source.detail.run.inputs?.prompt) || text(source.detail.messages[0]?.content),
     runs,
-    activeRun,
+    activeRun: activeRuns.at(-1),
+    activeRuns,
+    branches: findBranches(source, runs, graph),
     // The server refuses while the pull request is being opened. In an ended task, a follow-up can
     // still have a run at work, which stops on its own.
     canStopTask:
       isTask &&
       ["queued", "running", "waiting_on_gate"].includes(source.detail.task.status) &&
       !request.isOpeningPr,
-    gate,
     gates,
-    turns: toTurns(entries, request.state === "working", toTurnStages(runs, graph)),
+    turns: toTurns(
+      entries,
+      activeRuns.filter((run) => !hasStalled(run, source.loadedAt)),
+      toTurnStages(runs, graph),
+    ),
     queued,
     repoSpec: newestFirst.find((r) => r.repoSpec)?.repoSpec,
     usesRepoFactory: runs.some((r) => r.factorySource),

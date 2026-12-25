@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   buildStageSteps,
+  countCurrent,
   describeGroupState,
   describeMarks,
   describePlace,
@@ -11,9 +12,11 @@ import {
   getTrackMarks,
   type StageState,
   withAnswerSent,
+  withMergeNames,
 } from "../src/lib/stages";
 import { SAMPLE_FACTORY } from "../src/lib/sample-data";
-import type { BlueprintGraphPayload, StageRun } from "../src/types/api";
+import type { BlueprintGraphPayload, RunRecord, StageRun } from "../src/types/api";
+import { MERGE, PARALLEL_GRAPH, scopeOf as parallelScopeOf } from "./parallel-fixtures";
 
 /** Triage can go to spec, implement or handoff. Spec can repeat. */
 const graph = SAMPLE_FACTORY.blueprintGraph;
@@ -264,7 +267,70 @@ test("a group that waits for its own approval says so, and its stages stay done"
 });
 
 test("an answered approval shows as working straight away", () => {
-  const steps = withAnswerSent(track(["plan", "api"], ["api", "approval"], nested)!);
+  const steps = withAnswerSent(track(["plan", "api"], ["api", "approval"], nested)!, ["api"]);
   expect(steps[1]!.state).toBe("working");
   expect(getCurrentSteps(steps).map((step) => step.state)).toEqual(["working"]);
+});
+
+describe("stages that run at the same time", () => {
+  const build = (names: string[], current: Array<[name: string, state: StageState]>) =>
+    buildStageSteps({
+      graph: PARALLEL_GRAPH,
+      history: names.map((name) => ({
+        name,
+        scopePath: parallelScopeOf(name),
+        visits: 1,
+        runId: `run-${name}`,
+        status: "succeeded",
+        startedAt: "2026-12-22T10:00:00.000Z",
+      })),
+      current: current.map(([name, state]) => ({ name, state })),
+      isFinished: false,
+    })!;
+  const states = (steps: ReturnType<typeof build>) =>
+    Object.fromEntries(getLeafSteps(steps).map((step) => [step.name, step.state]));
+  const split = build(
+    ["plan", "migration", "page", "check", "emails"],
+    [["migration", "approval"], ["check", "approval"], ["emails", "working"]],
+  );
+
+  test("are all current, the ones that need someone first", () => {
+    expect(getCurrentSteps(split).map(({ name }) => name)).toEqual(["migration", "check", "emails"]);
+    expect(states(split)).toMatchObject({ plan: "done", api: "todo", page: "done", integrate: "todo", ship: "todo" });
+    expect(countCurrent(getCurrentSteps(split)).map(({ text }) => text)).toEqual([
+      "2 stages need approval",
+      "1 stage working",
+    ]);
+    expect(describeMarks(getTrackMarks(split))).toBe("Plan done, Build, Ship still to come");
+  });
+
+  test("keep other approvals open when one is answered", () => {
+    const after = withAnswerSent(split, ["migration"]);
+    expect(getCurrentSteps(after).map(({ name, state }) => [name, state])).toEqual([
+      ["check", "approval"],
+      ["migration", "working"],
+      ["emails", "working"],
+    ]);
+    expect(after[1]!.state).toBe("approval");
+  });
+
+  test("are merged in a step that isn't counted as a stage", () => {
+    const merging = build(["plan", "api", "check", "emails", MERGE], [[MERGE, "working"]]);
+    expect(getCurrentSteps(merging)).toMatchObject([{ label: "Merge", path: ["Build"] }]);
+    expect(getLeafSteps(merging).map(({ name }) => name)).not.toContain(MERGE);
+    expect(getStageNames(PARALLEL_GRAPH)).not.toContain(MERGE);
+  });
+
+  test("give the merge run the name of its step, in the order they are merged", () => {
+    const run = (id: string, stageName?: string, inputs?: Record<string, unknown>) =>
+      ({ id, stageName, scopePath: stageName ? parallelScopeOf(stageName) : ["build"], inputs }) as RunRecord;
+    const runs = [
+      run("r1", "emails"),
+      run("r2", "api"),
+      run("r3", "check"),
+      run("r4", undefined, { mergedRunIds: ["r2", "r3", "r1"] }),
+      run("r5", undefined, { mergedRunIds: ["gone"] }),
+    ];
+    expect(withMergeNames(runs).map(({ stageName }) => stageName)).toEqual(["emails", "api", "check", MERGE, undefined]);
+  });
 });

@@ -43,7 +43,7 @@ The next stage starts from the merged files, and its `inputs` hold the summary o
 The merge needs git 2.38 or newer in the sandbox image, unless the changes fit exactly. The bundled image has it. Changes that an agent makes inside a submodule can't be merged, and the merge's summary names them.
 </Callout>
 
-**Approvals.** Each stage asks for its own. Only that stage waits, while the others carry on. Several approvals can be open at once, and you can answer them in any order. The task is `waiting_on_gate` once nothing else is left to do. If you send one stage back, only that one runs again.
+**Approvals.** Each stage asks for its own. Only that stage waits, while the others carry on. Several approvals can be open at once, and you can answer them in any order. The task is `waiting_on_gate` once nothing else is left to do. If you send one stage back, only that one runs again. The [home page](/docs/cloud-runs/launching-runs#your-runs) and the [chat](/docs/cloud-runs/live-streaming-and-diffs#blueprint-stages) list all of them.
 
 **If one fails.** The others carry on until they have finished, and their work is kept. Then the task fails, or waits if an approval is still open. [A retry](#retrying-a-task) only repeats the stage that failed.
 
@@ -199,7 +199,7 @@ When a gate opens:
 
 ### Answering an Approval
 
-Select **Approve** on the home page or in the chat to answer `approved`.
+Select **Approve** on the home page or in the chat to answer `approved`. If the server goes away at that moment, the page keeps checking for up to a minute whether your answer arrived.
 
 To ask for changes, open the chat and say what to change in the message box. This answers `revise` with your message as the note, and the stage runs again with it.
 

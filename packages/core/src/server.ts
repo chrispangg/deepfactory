@@ -23,7 +23,7 @@ import type {
   TaskRecord,
 } from "@deepagentsdk/factory-protocol";
 import { getRepoKey } from "@deepagentsdk/factory-protocol";
-import type { BlueprintEdge, CompiledFactory, ResolvedBlueprintStage } from "@deepagentsdk/factory-spec";
+import type { BlueprintEdge, CompiledFactory, ResolvedBlueprint } from "@deepagentsdk/factory-spec";
 import {
   authenticateCredentials,
   authenticateRequest,
@@ -52,6 +52,7 @@ import {
 } from "./interactive-triggers.ts";
 import { MULTI_AGENT_MCP_PATH, MultiAgentMcpServer } from "./multi-agent-mcp.ts";
 import { TaskConflictError, type BlueprintOrchestrator, type RunTaskOutcome } from "./orchestrator.ts";
+import { getMergeName } from "./parallel-stages.ts";
 import {
   RepoFactoryEditor,
   type FactoryEditPrSummary,
@@ -88,7 +89,10 @@ export interface BlueprintGraphNode {
   label: string;
   /** The stage's `displayName` in factory.yaml. */
   displayName?: string;
-  kind: "start" | "end" | "leaf" | "scope";
+  /** `merge` is where the work of stages that ran at the same time comes together. */
+  kind: "start" | "end" | "leaf" | "scope" | "merge";
+  /** Only for `merge`: the stages whose work it combines. */
+  merges?: string[];
   worker?: string;
   scopePath: string[];
   gates: Array<{ name: string; prompt: string; outputs: string; when?: string }>;
@@ -180,7 +184,14 @@ export function buildBlueprintGraph(factory: CompiledFactory): BlueprintGraphPay
   ];
   const edges: BlueprintGraphEdge[] = [];
 
-  for (const edge of factory.blueprint.start) {
+  /** Work that goes on to the first of the parallel stages starts all of them. */
+  const enter = (to: BlueprintEdge[], parallel: string[][] = []): BlueprintEdge[] =>
+    to.flatMap((edge) => {
+      const together = parallel.find(([first]) => first === edge.stage) ?? [edge.stage];
+      return together.map((stage) => ({ ...edge, stage }));
+    });
+
+  for (const edge of enter(factory.blueprint.start, factory.blueprint.parallel)) {
     edges.push({
       id: `e-__start__-${edge.stage}`,
       source: "__start__",
@@ -201,12 +212,36 @@ export function buildBlueprintGraph(factory: CompiledFactory): BlueprintGraphPay
     });
 
   const walkStages = (
-    stages: Record<string, ResolvedBlueprintStage>,
+    { stages, parallel = [], worker }: Omit<ResolvedBlueprint, "start" | "stageIndex">,
     scopePath: string[],
     /** Where the work goes once this scope reaches its `end`. */
     afterScope: BlueprintEdge[],
   ) => {
-    for (const stage of Object.values(stages)) {
+    const addEdges = (source: string, to: BlueprintEdge[]) =>
+      leaveScope(to, afterScope).forEach((edge, idx) => {
+        edges.push({
+          id: `e-${source}-${edge.stage}-${idx}`,
+          source,
+          target: edge.stage,
+          ...(edge.when ? { when: edge.when } : {}),
+          conditional: Boolean(edge.when),
+        });
+      });
+    // The file links parallel stages one after another, for servers that don't know `parallel`.
+    const inOrder = Object.values(stages).flatMap((stage) => {
+      const together = parallel.find((names) => names.includes(stage.name));
+      if (!together) return [stage];
+      return together[0] === stage.name ? together.map((name) => stages[name]!) : [];
+    });
+    for (const stage of inOrder) {
+      const together = parallel.find((names) => names.includes(stage.name));
+      const isLast = together?.at(-1) === stage.name;
+      const repeats = stage.to.filter((edge) => edge.stage === stage.name);
+      const onward = stage.to.filter((edge) => edge.stage !== stage.name);
+      const mergeName = together && getMergeName(together);
+      const to = mergeName
+        ? [...repeats, ...(isLast ? [{ stage: mergeName }] : onward.map((edge) => ({ ...edge, stage: mergeName })))]
+        : enter(stage.to, parallel);
       if (stage.kind === "leaf") {
         nodes.push({
           id: stage.name,
@@ -241,7 +276,7 @@ export function buildBlueprintGraph(factory: CompiledFactory): BlueprintGraphPay
             ...(g.when ? { when: g.when } : {}),
           })),
         });
-        for (const innerStart of stage.start) {
+        for (const innerStart of enter(stage.start, stage.parallel)) {
           edges.push({
             id: `e-${stage.name}-entry-${innerStart.stage}`,
             source: stage.name,
@@ -250,22 +285,18 @@ export function buildBlueprintGraph(factory: CompiledFactory): BlueprintGraphPay
             conditional: Boolean(innerStart.when),
           });
         }
-        walkStages(stage.stages, [...scopePath, stage.name], leaveScope(stage.to, afterScope));
+        walkStages(stage, [...scopePath, stage.name], leaveScope(to, afterScope));
       }
 
-      leaveScope(stage.to, afterScope).forEach((edge, idx) => {
-        edges.push({
-          id: `e-${stage.name}-${edge.stage}-${idx}`,
-          source: stage.name,
-          target: edge.stage,
-          ...(edge.when ? { when: edge.when } : {}),
-          conditional: Boolean(edge.when),
-        });
-      });
+      addEdges(stage.name, to);
+      if (mergeName && isLast) {
+        nodes.push({ id: mergeName, label: "Merge", kind: "merge", merges: together, worker, scopePath, gates: [] });
+        addEdges(mergeName, enter(onward, parallel));
+      }
     }
   };
 
-  walkStages(factory.blueprint.stages, [], [{ stage: "__end__" }]);
+  walkStages(factory.blueprint, [], [{ stage: "__end__" }]);
   nodes.push({ id: "__end__", label: "End", kind: "end", scopePath: [], gates: [] });
 
   return {
@@ -1412,7 +1443,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             task,
             runsCount: runs.length,
             ...(topFrame ? { activeStage: topFrame.currentStage } : {}),
-            stages: summarizeTaskStages(runs),
+            stages: summarizeTaskStages(runs, task.scopeStack),
             agents: listTaskAgents(runs),
             ...(openGates[0] ? { openGate: openGates[0] } : {}),
             openGates,
@@ -1496,7 +1527,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       return jsonResponse({
         task,
         runs,
-        stages: summarizeTaskStages(runs),
+        stages: summarizeTaskStages(runs, task.scopeStack),
         gates,
         events,
         scores,

@@ -85,7 +85,8 @@ function getNotes(steps: StageStep[], runs: RunRecord[]): Map<string, string> {
   return new Map(
     steps.flatMap((step) => {
       if (step.children) return [];
-      const run = step.runId ? runById.get(step.runId) : undefined;
+      const latest = step.runId ? runById.get(step.runId) : undefined;
+      const run = latest?.inputs?.hasNoAgent ? undefined : latest;
       const note = [
         describeStep(step) || (step.visits > 1 ? `ran ${step.visits} times` : ""),
         run && differsBy === "agent" ? getAgentName(run.harnessType) : "",

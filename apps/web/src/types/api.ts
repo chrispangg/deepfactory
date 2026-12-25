@@ -2,7 +2,10 @@ export interface BlueprintGraphNode {
   id: string;
   label: string;
   displayName?: string;
-  kind: "start" | "end" | "leaf" | "scope";
+  /** `merge` is where the work of stages that ran at the same time comes together. */
+  kind: "start" | "end" | "leaf" | "scope" | "merge";
+  /** Only for `merge`: the stages whose work it combines. */
+  merges?: string[];
   worker?: string;
   scopePath: string[];
   gates: Array<{ name: string; prompt: string; outputs: string; when?: string }>;
@@ -194,6 +197,14 @@ export interface ScopeFrame {
   currentStage: string;
   scopeWorker: string;
   activeSessionId?: string;
+  /** The last attempt at `currentStage` that someone retried. */
+  retriedRunId?: string;
+  /** Set while `currentStage` and others next to it run at the same time. */
+  parallel?: {
+    /** In the order they're merged. `scopeStack` is empty once a branch has finished. */
+    branches: Array<{ stage: string; scopeStack: ScopeFrame[]; lastRunId: string | null }>;
+    mergeRunId?: string;
+  };
 }
 
 /** Limits on a whole task. 0 means no limit. */
@@ -515,7 +526,10 @@ export interface TaskListItem {
   stages?: StageRun[];
   /** Each agent and model that worked on it, in the order they started. */
   agents?: RunAgent[];
+  /** The approval that has been open the longest. */
   openGate?: GateRecord;
+  /** Every open approval, oldest first. */
+  openGates?: GateRecord[];
   scores: ScoreRecord[];
   missingScores?: MissingScoreRecord[];
 }
