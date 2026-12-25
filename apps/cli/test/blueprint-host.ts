@@ -497,7 +497,11 @@ export async function createHost(options: HostOptions) {
         pause: () =>
           waitFor("a moment without writes", async () => {
             proc.kill("SIGSTOP");
-            const isFrozen = () => Bun.spawnSync(["ps", "-o", "stat=", "-p", String(proc.pid)]).stdout.toString().startsWith("T");
+            // Alpine's ps, which CI has, can't look up one process.
+            const isFrozen = () =>
+              new RegExp(`^ *${proc.pid} +T`, "m").test(
+                Bun.spawnSync(["ps", "-A", "-o", "pid=,stat="]).stdout.toString(),
+              );
             await waitFor("the server to freeze", isFrozen);
             if (!(await hasOpenWrite(dbPath, databaseUrl))) return true;
             proc.kill("SIGCONT");
