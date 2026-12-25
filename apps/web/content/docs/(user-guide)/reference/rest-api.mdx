@@ -8,7 +8,7 @@ All Control Plane endpoints are served on port `4310` by default (`packages/core
 ## Authentication & CSRF Rules
 
 - **Public endpoints** — `GET /api/health`, `GET /api/auth/me`, `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/search`, and static UI/docs routes.
-- **Protected `/api/*` & `/api/v1/*`** — When Control Plane auth is enabled (`auth.enabled: true` or `SPECFOUNDRY_API_KEYS` set), requests must supply `Authorization: Bearer <key>`, `X-API-Key: <key>`, a valid `sf_session` cookie, or `?token=<key>` on SSE `/stream` endpoints.
+- **Protected `/api/*` & `/api/v1/*`** — When [sign-in is on](/docs/self-hosting/security-and-networking#when-no-keys-are-set), requests must supply `Authorization: Bearer <key>`, `X-API-Key: <key>`, a valid `sf_session` cookie, or `?token=<key>` on SSE `/stream` endpoints.
 - **RBAC** — `viewer` tokens are limited to read-only `GET` requests (`403` on `POST`/`PUT`/`PATCH`/`DELETE`). `operator` and `admin` tokens can perform mutations.
 - **CSRF protection** — Mutating browser requests with a cross-site `Sec-Fetch-Site` header (anything other than `same-origin` or `none`) are rejected with `403`.
 
@@ -17,7 +17,7 @@ All Control Plane endpoints are served on port `4310` by default (`packages/core
 | Method | Path | Description |
 | --- | --- | --- |
 | `GET` | `/api/health` | Verifies `StateStore` connectivity; returns `factoryName`, `schemaVersion`, `authEnabled`, entity `counts`, and active `runtime` providers (`503` if DB unreachable) |
-| `GET` | `/api/auth/me` | Returns `{ authenticated, user, role, authEnabled }` for the current cookie or header credentials |
+| `GET` | `/api/auth/me` | Returns `{ authenticated, user, role, authEnabled }` for the current cookie or header credentials. Also `signInNotSetUp: true` when other machines can use the server without signing in and nobody chose that |
 | `POST` | `/api/auth/login` | Exchanges `{ apiKey }` (also accepts `key` or `token`) for a signed `HttpOnly` `sf_session` cookie (`SameSite=Lax`) |
 | `POST` | `/api/auth/logout` | Clears the `sf_session` cookie |
 
@@ -27,7 +27,7 @@ All Control Plane endpoints are served on port `4310` by default (`packages/core
 | --- | --- | --- |
 | `GET` | `/api/factory` | Returns live `CompiledFactory` IR and React Flow `blueprintGraph` (`nodes`, `edges`). `scopePath` lists the groups a node is in, outermost first, and a group's last stage links to whatever follows the group |
 | `GET` | `/api/events/stream` | Global SSE stream (`connected`, `task_updated`, `run_updated`, `message_updated`, `event`, `gate_opened`, `gate_answered`, `scores_updated`). Optional `?taskId=` and `?runId=` filters |
-| `GET` | `/api/tasks` | Lists Blueprint tasks (`?limit=50`), each with its `task`, [`stages`](#task-stages), open gate, and scores |
+| `GET` | `/api/tasks` | Lists Blueprint tasks (`?limit=50`), each with its `task`, [`stages`](#task-stages), [`agents`](#agents-and-models), open gate, and scores |
 | `POST` | `/api/tasks` | Starts a Blueprint task `{ prompt, startStage?, triggerSource?, repo?, budget? }`. Runs synchronously by default; pass `?sync=false` to run in background |
 | `GET` | `/api/tasks/:id` | Returns `{ task, stages, runs, gates, events, scores, usage, limit, reachedLimit? }` for one task |
 | `POST` | `/api/tasks/:id/cancel` | [Stops the task](/docs/concepts/blueprints-and-gates#stopping-a-task) and all its runs (`202`). Does nothing if it was already stopped |
@@ -66,13 +66,23 @@ In `GET /api/tasks/:id`, `usage` is `{ tokens, costUsd }` for all the task's run
 
 When a task fails for a reason that isn't a failed run, `task.errorMessage` says why, such as [reaching the stage limit](/docs/foundry-config/blueprints#stage-limit) or [a pull request that couldn't be opened](/docs/cloud-runs/pull-request-delivery#when-a-blueprints-pull-request-cant-be-opened).
 
+### Agents and Models
+
+Each run records which agent did the work. In `GET /api/tasks`, `agents` lists the different ones among the task's runs, oldest first, without child runs.
+
+| Field | Description |
+| --- | --- |
+| `harnessType` | The [agent's `type`](/docs/foundry-config/workers-and-harnesses#built-in-coding-harnesses), such as `claude-code`. It never changes after the run is created |
+| `model` | The model the run asked for. Missing when the agent chooses for itself |
+| `reportedModel` | The model the agent said it used. Missing until it says so. Some agents never do, and runs from before this field don't have it |
+
 ## Cloud Agent Runs (`/api/v1/runs`)
 
 | Method | Path | Description |
 | --- | --- | --- |
 | `GET` | `/api/v1/runs` | Lists runs. Query params: `status` (CSV), `harness`, `parentRunId`, `standalone=true`, `limit` (default `50`) |
 | `POST` | `/api/v1/runs` | Enqueues a new run (`202`, or `?sync=true` for `201`). Body: `{ prompt, title?, worker?, harness?, model?, reasoningLevel?, runner?, repo?, triggerSource?, externalRef?, parentRunId?, author?, budget? }`. A `worker` that isn't in the factory is refused (`400`) |
-| `GET` | `/api/v1/runs/:id` | Returns `{ run, messages, eventsCount, scores, children, mailbox }` |
+| `GET` | `/api/v1/runs/:id` | Returns `{ run, messages, eventsCount, scores, children, mailbox }`. `run.factorySnapshotId` names [the factory version the run uses](/docs/concepts/cloud-agent-runs#which-factory-version-a-run-uses), except for a Blueprint's stages, which use their task's `snapshotId` |
 | `GET` | `/api/v1/runs/:id/events` | Lists normalized events for a run. Optional `?afterSeq=<n>` |
 | `GET` | `/api/v1/runs/:id/stream` | Per-run SSE stream; replays backlog honoring `?afterSeq=` or `Last-Event-ID`, then streams live frames |
 | `GET` | `/api/v1/runs/:id/diff` | Returns `{ runId, snapshotKey, stats, unifiedDiff, untrackedFiles }`, compared with the commit the run's branch started from |
@@ -96,7 +106,7 @@ When a task fails for a reason that isn't a failed run, `task.errorMessage` says
 | `POST` | `/api/v1/benchmarks/:slug/run` | Runs a benchmark suite (`201`). Optional body `{ configFilter?, taskFilter? }` |
 | `GET` | `/api/v1/analytics/spend` | Aggregates up to 500 recent runs into `{ totals, byWorker, byModel, byDay }` |
 | `GET` | `/api/v1/factory/files` | Lists all editable Open Factory Spec files under the factory root, or reads a single file with `?path=<relPath>` |
-| `PUT` | `/api/v1/factory/files` | Validates `{ path, content, validateOnly? }` against the full `v0.2.0` compiler in an isolated temp overlay; saves and hot-reloads when `validateOnly` is false |
+| `PUT` | `/api/v1/factory/files` | Validates `{ path, content, validateOnly? }` against the full `v0.2.0` compiler in an isolated temp overlay; saves when `validateOnly` is false. [Whatever starts next](/docs/foundry-config/studio-and-analytics#when-a-change-takes-effect) uses the change, without a restart |
 | `GET` | `/api/v1/webhooks/deliveries` | Lists configured custom webhooks and recent recorded webhook deliveries (`?limit=50`, max `500`) |
 
 ## Multi-Agent MCP & External Webhooks
@@ -104,7 +114,7 @@ When a task fails for a reason that isn't a failed run, `task.errorMessage` says
 | Method | Path | Authentication | Description |
 | --- | --- | --- | --- |
 | `POST` | `/api/v1/mcp/multi-agent` | Run-scoped HMAC `Bearer sf_run_...` | Streamable HTTP JSON-RPC 2.0 MCP server exposing `spawn_child_run`, `list_child_runs`, `get_child_run`, `get_child_changes`, `apply_child_changes`, `wait_for_children`, `send_mailbox_message`, and `read_mailbox`. Returns `401` once the token's run has ended |
-| `POST` | `/webhooks/github` | `X-Hub-Signature-256` (`GITHUB_WEBHOOK_SECRET`) | Dispatches GitHub automations and handles `/specfoundry` / `@specfoundry` PR comment triggers |
+| `POST` | `/webhooks/github` | `X-Hub-Signature-256` (`GITHUB_WEBHOOK_SECRET`) | Dispatches GitHub automations and handles `/specfoundry` / `@specfoundry` PR comment triggers. A comment from someone who [may not start agents](/docs/foundry-config/automations-and-webhooks#whose-github-comments-count) returns `200` with the reason in `ignored` |
 | `POST` | `/webhooks/slack` | `X-Slack-Signature` + timestamp (`SLACK_SIGNING_SECRET`) | Handles `url_verification`, slash commands, and `app_mention` thread runs |
 | `POST` | `/webhooks/teams` | `Authorization: HMAC <base64>` (`TEAMS_WEBHOOK_SECRET`) | Handles Teams outgoing webhook mentions and returns an Adaptive Card |
 | `POST` | `/webhooks/:name` | Configured `authMode` (`token`, `url-token`, `signature`) | Custom webhook defined in `webhooks/<name>.yaml` with durable delivery-ID deduplication |

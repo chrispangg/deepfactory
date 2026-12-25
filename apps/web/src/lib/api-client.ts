@@ -30,6 +30,8 @@ export interface AuthMeResponse {
   user: string | null;
   role: "admin" | "operator" | "viewer" | null;
   authEnabled: boolean;
+  /** Other machines can use the server without signing in, and nobody chose that. */
+  signInNotSetUp?: boolean;
 }
 
 export class ApiError extends Error {

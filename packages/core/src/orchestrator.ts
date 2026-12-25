@@ -33,6 +33,7 @@ import {
   type BlueprintEvaluator,
   type TransitionDecision,
 } from "./evaluator.ts";
+import { saveFactoryVersion } from "./factory-version.ts";
 import { describeSendBack, findSendBackEdges, isSendBack } from "./gate-answers.ts";
 import { addRetryNote, planInterruptedRun, SERVER_STOPPED } from "./interrupted-run.ts";
 import { SecretRedactor } from "./auth-guardrails.ts";
@@ -272,14 +273,7 @@ export class BlueprintOrchestrator {
 
   async startTask(factory: CompiledFactory, req: StartTaskRequest): Promise<TaskRecord> {
     const now = new Date().toISOString();
-    const snapshotId = `snap-${randomUUID().slice(0, 8)}`;
-    await this.stateStore.saveSnapshot({
-      id: snapshotId,
-      factoryName: factory.name,
-      ...(req.gitSha ? { gitSha: req.gitSha } : {}),
-      compiledIr: factory,
-      createdAt: now,
-    });
+    const snapshotId = await saveFactoryVersion(this.stateStore, factory, req.gitSha);
 
     const scopeStack: ScopeFrame[] = [];
     if (factory.blueprint) {

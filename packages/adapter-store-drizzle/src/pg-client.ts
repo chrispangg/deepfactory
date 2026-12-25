@@ -12,8 +12,11 @@ const MIGRATION_FILES = [
   "0006_task_version_pg.sql",
   "0007_run_restart_pg.sql",
   "0008_task_retry_pg.sql",
-  "0010_factory_source_pg.sql",
-  "0011_repo_spending_pg.sql",
+  "0009_run_factory_version_pg.sql",
+  "0010_settings_pg.sql",
+  "0011_run_reported_model_pg.sql",
+  "0012_factory_source_pg.sql",
+  "0013_repo_spending_pg.sql",
 ] as const;
 
 export function splitSqlStatements(sqlText: string): string[] {

@@ -79,9 +79,10 @@ services:
       # Hosts on your private network that agents may reach, separated by commas
       SPECFOUNDRY_SANDBOX_PRIVATE_HOSTS: ${SPECFOUNDRY_SANDBOX_PRIVATE_HOSTS:-}
       DOCKER_HOST: ${DOCKER_HOST:-}
-      # Without API keys, anyone who can reach the port can use the server. These three are passed on
+      # Without API keys, a new install makes an admin key and prints it in the log. These are passed on
       # only when .env sets them, because an empty value would hide one from runtime.yaml or the secrets file.
       SPECFOUNDRY_API_KEYS:
+      SPECFOUNDRY_AUTH_ENABLED:
       SPECFOUNDRY_SESSION_SECRET:
       GITHUB_TOKEN:
       # Coding harness credentials (used by every harness except mock)
@@ -92,6 +93,7 @@ services:
       NPM_READ_TOKEN: ${NPM_READ_TOKEN:-}
       GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:-}
       SENTRY_WEBHOOK_SECRET: ${SENTRY_WEBHOOK_SECRET:-}
+      SPECFOUNDRY_GITHUB_COMMENT_ROLES: ${SPECFOUNDRY_GITHUB_COMMENT_ROLES:-}
       # Optional gate notifications
       TEAMS_GATE_WEBHOOK_URL: ${TEAMS_GATE_WEBHOOK_URL:-}
       CONTROL_PLANE_URL: ${CONTROL_PLANE_URL:-http://localhost:4310}

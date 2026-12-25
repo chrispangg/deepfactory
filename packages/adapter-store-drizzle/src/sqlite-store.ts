@@ -79,10 +79,12 @@ CREATE TABLE IF NOT EXISTS runs (
   trigger_source TEXT NOT NULL DEFAULT 'blueprint',
   external_ref TEXT,
   factory_name TEXT,
+  factory_snapshot_id TEXT,
   factory_source_json TEXT,
   worker_name TEXT NOT NULL,
   harness_type TEXT NOT NULL,
   model TEXT,
+  reported_model TEXT,
   reasoning_level TEXT,
   runner_name TEXT,
   harness_session_id TEXT,
@@ -219,6 +221,11 @@ CREATE TABLE IF NOT EXISTS webhook_deliveries (
   PRIMARY KEY (webhook_name, delivery_id)
 );
 
+CREATE TABLE IF NOT EXISTS settings (
+  name TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS repo_spending (
   repo TEXT NOT NULL,
   day TEXT NOT NULL,
@@ -240,8 +247,10 @@ const EXTRA_RUN_COLUMNS: Array<[string, string]> = [
   ["trigger_source", "TEXT NOT NULL DEFAULT 'blueprint'"],
   ["external_ref", "TEXT"],
   ["factory_name", "TEXT"],
+  ["factory_snapshot_id", "TEXT"],
   ["factory_source_json", "TEXT"],
   ["model", "TEXT"],
+  ["reported_model", "TEXT"],
   ["reasoning_level", "TEXT"],
   ["runner_name", "TEXT"],
   ["repo_spec_json", "TEXT"],
@@ -324,12 +333,14 @@ function mapRunRow(row: typeof schema.runs.$inferSelect): RunRecord {
     ...(row.triggerSource ? { triggerSource: row.triggerSource } : {}),
     ...(row.externalRef ? { externalRef: row.externalRef } : {}),
     ...(row.factoryName ? { factoryName: row.factoryName } : {}),
+    ...(row.factorySnapshotId ? { factorySnapshotId: row.factorySnapshotId } : {}),
     ...(row.factorySourceJson
       ? { factorySource: JSON.parse(row.factorySourceJson) as FactorySource }
       : {}),
     workerName: row.workerName,
     harnessType: row.harnessType,
     ...(row.model ? { model: row.model } : {}),
+    ...(row.reportedModel ? { reportedModel: row.reportedModel } : {}),
     ...(row.reasoningLevel ? { reasoningLevel: row.reasoningLevel } : {}),
     ...(row.runnerName ? { runnerName: row.runnerName } : {}),
     ...(row.harnessSessionId ? { harnessSessionId: row.harnessSessionId } : {}),
@@ -438,6 +449,7 @@ export class SqliteStateStore implements StateStore {
         compiledIrJson: JSON.stringify(snapshot.compiledIr),
         createdAt: snapshot.createdAt,
       })
+      .onConflictDoNothing()
       .run();
   }
 
@@ -705,10 +717,12 @@ export class SqliteStateStore implements StateStore {
         triggerSource: run.triggerSource ?? (run.taskId ? "blueprint" : "api"),
         externalRef: run.externalRef ?? null,
         factoryName: run.factoryName ?? null,
+        factorySnapshotId: run.factorySnapshotId ?? null,
         factorySourceJson: run.factorySource ? JSON.stringify(run.factorySource) : null,
         workerName: run.workerName,
         harnessType: run.harnessType,
         model: run.model ?? null,
+        reportedModel: run.reportedModel ?? null,
         reasoningLevel: run.reasoningLevel ?? null,
         runnerName: run.runnerName ?? null,
         harnessSessionId: run.harnessSessionId ?? null,
@@ -770,7 +784,9 @@ export class SqliteStateStore implements StateStore {
       updatedAt: patch.updatedAt ?? new Date().toISOString(),
     };
     if (patch.title !== undefined) values.title = patch.title;
+    if (patch.factorySnapshotId !== undefined) values.factorySnapshotId = patch.factorySnapshotId;
     if (patch.model !== undefined) values.model = patch.model;
+    if (patch.reportedModel !== undefined) values.reportedModel = patch.reportedModel;
     if (patch.reasoningLevel !== undefined) values.reasoningLevel = patch.reasoningLevel;
     if (patch.runnerName !== undefined) values.runnerName = patch.runnerName;
     if (patch.harnessSessionId !== undefined) values.harnessSessionId = patch.harnessSessionId;
@@ -1413,6 +1429,19 @@ export class SqliteStateStore implements StateStore {
       )
       .run(webhookName, deliveryId, new Date().toISOString());
     return res.changes > 0;
+  }
+
+  async getSetting(name: string): Promise<string | null> {
+    const [row] = await this.db
+      .select()
+      .from(schema.settings)
+      .where(eq(schema.settings.name, name));
+    return row?.value ?? null;
+  }
+
+  async saveSettingOnce(name: string, value: string): Promise<string> {
+    await this.db.insert(schema.settings).values({ name, value }).onConflictDoNothing();
+    return (await this.getSetting(name))!;
   }
 
   async addRepoSpending(repo: string, day: string, costUsd: number): Promise<number> {

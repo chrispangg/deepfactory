@@ -10,9 +10,37 @@ Every Cloud Agent Run streams normalized events in real time and persists a `Wor
 Each request opens as one chat at `/chat?id=<id>`, where the ID is a run or a Blueprint task. A Blueprint's stages read as one conversation, so you don't open each stage separately. The ID of any run in a Blueprint opens the whole Blueprint.
 
 - **Conversation** — Your messages, the agent's replies and what it did, updated live. Similar steps are grouped into one line, such as "Read 6 files". Select it to see each step's input and output. When the agent finishes, its steps fold into a "Worked for" line.
+- **Terminal** — [The same run as terminal output](#terminal-view). Select **Chat** to go back.
 - **Message box** — Reply, stop the agent, or [answer an approval](/docs/concepts/blueprints-and-gates#answering-an-approval). See [Follow-Ups & Cancellation](/docs/cloud-runs/followups-and-cancellation).
 - **Changes** — [Every file the run changed](#changes-by-file). The button shows the lines added and removed.
-- **Details** (the info button) — Run ID, status, tokens, cost, agent, branch, scores, sub-agents, messages between agents and raw events. For a Blueprint, choose a stage at the top, and see what [the whole task](/docs/concepts/blueprints-and-gates#a-limit-for-the-whole-task) has used. You can also [score a run](/docs/foundry-config/scorers-and-benchmarks) or interrupt a turn here.
+- **Details** (the info button) — Run ID, status, tokens, cost, agent, model, branch, scores, sub-agents, messages between agents and raw events. For a Blueprint, choose a stage at the top, and see what [the whole task](/docs/concepts/blueprints-and-gates#a-limit-for-the-whole-task) has used. You can also [score a run](/docs/foundry-config/scorers-and-benchmarks) or interrupt a turn here.
+
+### Which Agent Did the Work
+
+The agent's name and model are beside the chat's title, or below it when there is little room. A Blueprint whose stages differ names them all there, and each stage then names its own.
+
+The names come from the run, not from today's settings:
+
+| Case | What the chat shows |
+| --- | --- |
+| A reply, or a run that goes on after a restart | The run's own agent, which also does the new work |
+| A stage that is tried again or sent back | The agent of that new run. It has the same [factory version](/docs/concepts/cloud-agent-runs#which-factory-version-a-run-uses), but a changed `SPECFOUNDRY_HARNESS` can give it another agent |
+| The agent said which model it uses | That model. Otherwise, the model it was asked to use |
+| Neither is known, such as Codex with its own default | **Details** says the model isn't known |
+| The practice agent (`mock`) | No model, because it doesn't use one |
+
+### Terminal View
+
+**Terminal** shows the conversation the way a terminal would print it: each command with its output and colours, what the agent wrote, and your messages. Nothing folds away when the agent finishes. It works for running and finished runs, and for Blueprints.
+
+Only the display changes. The message box, approvals, **Changes** and **Details** work the same in both views, so you can switch at any time, even halfway through a message. Your browser remembers which view you used last.
+
+- **Live output** — A command's output appears when the command finishes, because that's when agents report it. Until then you see the command and how long it has been running.
+- **Long output** — Each command shows the end of its output. Select **Show earlier output** for more.
+- **Other tools** — A step such as reading a file is one line. Select it to see its output.
+- **Colours** — The 16 standard terminal colours, bold and underline show. Codes that would move the cursor, clear the screen or change the page title are removed.
+
+This is SpecFoundry's record of the run, not the agent's own full-screen interface, and it isn't a shell in the sandbox. It shows the same saved events as the chat, so [secrets are hidden](/docs/self-hosting/security-and-networking) in the same way.
 
 ### Blueprint Stages
 

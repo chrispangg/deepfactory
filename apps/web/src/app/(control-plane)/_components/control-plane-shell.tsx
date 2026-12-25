@@ -19,6 +19,7 @@ import { Button } from "@/components/ui/button";
 import { AuthGate } from "@/features/auth/components/auth-gate";
 import { CHAT_PATH, HOME_ROUTE, SETTINGS_ROUTE } from "@/lib/control-plane-routes";
 import { cn } from "@/lib/utils";
+import { DemoBar } from "./demo-bar";
 
 function TopBarLink({
   href,
@@ -164,6 +165,8 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
         </div>
       </header>}
 
+      {process.env.NEXT_PUBLIC_DEMO_REQUEST && <DemoBar />}
+
       {/* Sample Data Preview Banner */}
       {isSampleMode && (
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-amber-500/25 bg-amber-950/25 px-4 py-2 text-xs text-amber-100">
@@ -186,6 +189,18 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
             <BookOpen className="h-3.5 w-3.5" />
             Read Docs
             <ArrowUpRight className="h-3 w-3" />
+          </Link>
+        </div>
+      )}
+
+      {authState?.signInNotSetUp && (
+        <div
+          role="alert"
+          className="shrink-0 border-b border-amber-500/30 bg-amber-950/40 px-4 py-1.5 text-xs text-amber-200"
+        >
+          Sign-in is off. Anyone who can reach this server can start runs and read your code.{" "}
+          <Link href="/docs/self-hosting/security-and-networking#when-no-keys-are-set" className="underline hover:text-white">
+            Turn it on
           </Link>
         </div>
       )}

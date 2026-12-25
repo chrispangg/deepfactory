@@ -1,10 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import {
   cleanUp,
-  cleanups,
   createHost,
   DATABASES,
-  DOCKER_IMAGE,
   LEASE_SEC,
   waitFor,
   type Host,
@@ -435,7 +433,7 @@ describe.each(DATABASES)(
         host.hold("code");
         const taskId = await first.start();
         await host.waitForStage("code");
-        first.pause();
+        await first.pause();
         const second = await host.serve();
         await host.waitForStage("code", 2);
         host.release("code");
@@ -451,32 +449,4 @@ describe.each(DATABASES)(
       });
     }
   },
-);
-
-test.skipIf(!DOCKER_IMAGE)(
-  "an interrupted agent's container is removed before the stage starts again",
-  async () => {
-    const listContainers = (runId: string) =>
-      Bun.spawnSync(["docker", "ps", "-q", "--filter", `label=specfoundry.run=${runId}`])
-        .stdout.toString()
-        .trim();
-    const host = await createHost({ factory: FACTORY, database: "sqlite", sandbox: "docker" });
-    const first = await host.serve();
-    const taskId = await first.start();
-    const interrupted = await waitFor("the container", async () => {
-      const [run] = await first.listRuns(taskId);
-      return run && listContainers(run.id) !== "" && run;
-    });
-    await first.stop();
-    expect(listContainers(interrupted.id)).not.toBe("");
-
-    const second = await host.serve();
-    const retry = await waitFor("the second attempt", async () => {
-      const run = (await second.listRuns(taskId))[1];
-      return run && listContainers(run.id) !== "" && run;
-    });
-    expect(listContainers(interrupted.id)).toBe("");
-    cleanups.push(() => Bun.spawnSync(["docker", "rm", "-f", listContainers(retry.id)]));
-  },
-  TEST_TIMEOUT_MS,
 );

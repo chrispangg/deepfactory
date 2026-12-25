@@ -15,6 +15,8 @@ import {
   LocalFsArtifactStore,
   SqliteStateStore,
 } from "@specfoundry/adapter-store-drizzle";
+import type { TaskAgent } from "@specfoundry/core";
+import { DEFAULT_SANDBOX_IMAGE } from "@specfoundry/protocol";
 import type {
   GateRecord,
   RunMailboxMessage,
@@ -25,23 +27,28 @@ import type {
   TaskRecord,
 } from "@specfoundry/protocol";
 import { SQL } from "bun";
+import { Database } from "bun:sqlite";
 
 /** Starts, stops and kills real `specfoundry serve` processes. */
 const POSTGRES_URL = process.env.SPECFOUNDRY_TEST_POSTGRES_URL;
-/** An image with `sh` and `git`. Set it to also check sandboxes on a real Docker daemon. */
+/**
+ * An image with `sh` and `git`, and a tag. Set it to also check sandboxes on a real Docker daemon, which
+ * needs `specfoundry-agents:1` too.
+ */
 export const DOCKER_IMAGE = process.env.SPECFOUNDRY_TEST_DOCKER_IMAGE;
 export const DATABASES = POSTGRES_URL ? (["sqlite", "postgres"] as const) : (["sqlite"] as const);
 export const LEASE_SEC = 2;
 export const MCP_SECRET = "test-signing-secret";
 
 /**
- * Notes the stage it was started for, adds a line to work.txt, and prints what the test asked it to
- * say. It waits for as long as the test holds that stage, and fails if the test asked for that. It can
- * also report how many tokens it used.
+ * Notes the stage it was started for and its worker's instructions, adds a line to work.txt, and
+ * prints what the test asked it to say. It waits for as long as the test holds that stage, and fails
+ * if the test asked for that. It can also report how many tokens it used.
  */
 const AGENT = `#!/bin/sh
 stage=$(printf '%s\\n' "$1" | sed -n 's/^Blueprint Stage: //p')
 printf '%s\\n' "$1" > "$CONTROL/prompt-$stage"
+cp "$2" "$CONTROL/instructions-$stage"
 echo "$stage" >> "$CONTROL/started"
 visit=$(grep -c "^$stage$" "$CONTROL/started")
 echo "$stage" >> work.txt
@@ -52,6 +59,21 @@ while [ -e "$CONTROL/hold-$stage" ]; do sleep 0.05; done
 [ -e "$CONTROL/fail-$stage" ] && exit 1
 say=$(cat "$CONTROL/say-$stage-$visit" 2>/dev/null || echo "$stage finished")
 echo "{\\"kind\\":\\"assistant_text\\",\\"text\\":\\"$say\\"}"
+`;
+
+/**
+ * The agent for Docker sandboxes, which can't see the control folder. It adds its stage to work.txt
+ * and, at a stage called "wait", waits until the test creates /tmp/go in its container.
+ */
+const DOCKER_AGENT = `
+stage=$(printf '%s\\n' "$1" | sed -n 's/^Blueprint Stage: //p')
+echo "$stage" >> work.txt
+echo '{"kind":"session_init","sessionId":"session-1"}'
+if [ "$stage" = wait ]; then
+  touch /tmp/waiting
+  while [ ! -e /tmp/go ]; do sleep 0.1; done
+fi
+echo "{\\"kind\\":\\"assistant_text\\",\\"text\\":\\"$stage finished\\"}"
 `;
 
 export const cleanups: Array<() => unknown> = [];
@@ -123,6 +145,74 @@ function startForge() {
   return forge;
 }
 
+/** Serves the Git repositories in a folder over HTTP, because a container can't read this machine's files. */
+function serveRepositories(root: string): number {
+  const server = Bun.serve({
+    port: 0,
+    async fetch(req) {
+      if (req.method === "HEAD") return portProbeReply();
+      const url = new URL(req.url);
+      const proc = Bun.spawn(["git", "http-backend"], {
+        env: {
+          ...process.env,
+          GIT_PROJECT_ROOT: root,
+          GIT_HTTP_EXPORT_ALL: "1",
+          // Git only accepts a push from someone who is signed in.
+          REMOTE_USER: "test",
+          REQUEST_METHOD: req.method,
+          PATH_INFO: url.pathname,
+          QUERY_STRING: url.search.slice(1),
+          CONTENT_TYPE: req.headers.get("content-type") ?? "",
+          HTTP_CONTENT_ENCODING: req.headers.get("content-encoding") ?? "",
+        },
+        stdin: await req.bytes(),
+        stdout: "pipe",
+      });
+      const output = Buffer.from(await new Response(proc.stdout).bytes());
+      const headersEnd = output.indexOf("\r\n\r\n");
+      const headers = new Headers(
+        output
+          .subarray(0, headersEnd)
+          .toString()
+          .split("\r\n")
+          .map((line) => line.split(": ", 2) as [string, string]),
+      );
+      const status = Number.parseInt(headers.get("status") ?? "200", 10);
+      headers.delete("status");
+      return new Response(output.subarray(headersEnd + 4), { status, headers });
+    },
+  });
+  cleanups.push(() => server.stop(true));
+  return server.port!;
+}
+
+/**
+ * Passes connections on to a port of this machine from a container, and returns its address. Sandboxes
+ * can't reach this machine, but they can reach a private address that is in `privateHosts`.
+ */
+async function startGitHost(port: number): Promise<{ address: string; url: string }> {
+  const script = `require("node:net").createServer((client) => {
+    const server = require("node:net").connect(${port}, "host.docker.internal");
+    client.on("error", () => server.destroy());
+    server.on("error", () => client.destroy());
+    client.pipe(server).pipe(client);
+  }).listen(8080)`;
+  const docker = (...args: string[]) => {
+    const proc = Bun.spawnSync(["docker", ...args]);
+    if (proc.exitCode !== 0) throw new Error(`docker ${args.join(" ")}: ${proc.stderr}`);
+    return proc.stdout.toString().trim();
+  };
+  const id = docker(
+    ...["run", "-d", "--init", "--add-host", "host.docker.internal:host-gateway"],
+    ...["--entrypoint", "node", DEFAULT_SANDBOX_IMAGE, "-e", script],
+  );
+  cleanups.push(() => docker("rm", "-f", id));
+  const address = docker("inspect", "--format", "{{.NetworkSettings.Networks.bridge.IPAddress}}", id);
+  const url = `http://${address}:8080`;
+  await waitFor("the Git host", () => fetch(url, { method: "HEAD" }).then(() => true, () => false));
+  return { address, url };
+}
+
 /** An OpenAI-compatible API that replies with whatever the test decides. */
 function startModel(reply: (prompt: string) => object): string {
   const server = Bun.serve({
@@ -150,6 +240,29 @@ async function createPostgresDatabase(): Promise<string> {
   const url = new URL(POSTGRES_URL!);
   url.pathname = `/${name}`;
   return url.toString();
+}
+
+/** Whether a server is in the middle of a write to the database, which keeps others from writing. */
+async function hasOpenWrite(dbPath: string, databaseUrl?: string): Promise<boolean> {
+  if (databaseUrl) {
+    const sql = new SQL({ url: databaseUrl, max: 1 });
+    const open = await sql`
+      SELECT 1 FROM pg_stat_activity
+      WHERE datname = current_database() AND xact_start IS NOT NULL AND pid <> pg_backend_pid()`;
+    await sql.close();
+    return open.length > 0;
+  }
+  const db = new Database(dbPath);
+  try {
+    db.run("BEGIN IMMEDIATE");
+    db.run("ROLLBACK");
+    return false;
+  } catch (err) {
+    if ((err as { code?: string }).code?.startsWith("SQLITE_BUSY")) return true;
+    throw err;
+  } finally {
+    db.close();
+  }
 }
 
 interface HostOptions {
@@ -205,6 +318,9 @@ export async function createHost(options: HostOptions) {
   git(checkout, "commit", "--quiet", "-m", "Initial commit");
   git(checkout, "push", "--quiet", remote, "main");
 
+  const gitHost = sandbox === "docker" ? await startGitHost(serveRepositories(dir)) : undefined;
+  const cloneUrl = gitHost ? `${gitHost.url}/remote.git` : remote;
+
   const forge = startForge();
   const databaseUrl = database === "postgres" ? await createPostgresDatabase() : undefined;
   const dbPath = join(dir, "state.db");
@@ -217,12 +333,13 @@ export async function createHost(options: HostOptions) {
         : { provider: "sqlite", path: dbPath },
       artifacts: { provider: "local-fs", root: join(dir, "artifacts") },
       secrets: { provider: "env" },
-      sandbox: { provider: sandbox },
+      sandbox: { provider: sandbox, ...(gitHost ? { privateHosts: [gitHost.address] } : {}) },
       harnesses: {
         custom: [
           sandbox === "local"
-            ? { type: "scripted", binary: agent, argsTemplate: ["{{prompt}}"] }
-            : { type: "scripted", binary: "sleep", argsTemplate: ["600"] },
+            ? { type: "scripted", binary: agent, argsTemplate: ["{{prompt}}", "{{systemPromptFile}}"] }
+            : { type: "scripted", binary: "sh", argsTemplate: ["-c", DOCKER_AGENT, "sh", "{{prompt}}"] },
+          { type: "other", binary: agent, argsTemplate: ["{{prompt}}"] },
         ],
       },
       llm: options.model
@@ -264,6 +381,8 @@ export async function createHost(options: HostOptions) {
     forge,
     started: () => readFileSync(join(control, "started"), "utf8").split("\n").filter(Boolean),
     promptFor: (stage: string) => readFileSync(join(control, `prompt-${stage}`), "utf8"),
+    /** What the worker's file told the agent. */
+    instructionsFor: (stage: string) => readFileSync(join(control, `instructions-${stage}`), "utf8"),
     hold: (stage: string) => writeFileSync(join(control, `hold-${stage}`), ""),
     release: (stage: string) => rmSync(join(control, `hold-${stage}`)),
     fail: (stage: string) => writeFileSync(join(control, `fail-${stage}`), ""),
@@ -306,6 +425,8 @@ export async function createHost(options: HostOptions) {
         leaseSec?: number;
         maxSteps?: number;
         concurrency?: number;
+        /** The agent for every new run, set the way a host would. */
+        agent?: string;
       } = {},
     ) {
       const proc = Bun.spawn(
@@ -317,8 +438,6 @@ export async function createHost(options: HostOptions) {
           factory,
           "--runtime",
           runtime,
-          "--harness",
-          "scripted",
           "--port",
           "0",
         ],
@@ -326,6 +445,7 @@ export async function createHost(options: HostOptions) {
           env: {
             ...env,
             CRASH_AT: options.crashAt ?? "",
+            SPECFOUNDRY_HARNESS: options.agent ?? "scripted",
             SPECFOUNDRY_WORKER_LEASE_TTL_SEC: String(options.leaseSec ?? LEASE_SEC),
             SPECFOUNDRY_WORKER_MODE: options.mode ?? "all",
             SPECFOUNDRY_WORKER_CONCURRENCY: String(options.concurrency ?? ""),
@@ -356,7 +476,7 @@ export async function createHost(options: HostOptions) {
       };
       const getTask = async (id: string) => {
         const { tasks } = (await request("/api/tasks")) as {
-          tasks: Array<{ task: TaskRecord; openGate?: GateRecord }>;
+          tasks: Array<{ task: TaskRecord; openGate?: GateRecord; agents: TaskAgent[] }>;
         };
         return tasks.find((t) => t.task.id === id)!;
       };
@@ -373,7 +493,20 @@ export async function createHost(options: HostOptions) {
           proc.kill("SIGTERM");
           return proc.exited;
         },
-        pause: () => proc.kill("SIGSTOP"),
+        /** Freezes the server between two writes. In the middle of one, it would keep its database lock. */
+        pause: () =>
+          waitFor("a moment without writes", async () => {
+            proc.kill("SIGSTOP");
+            // Alpine's ps, which CI has, can't look up one process.
+            const isFrozen = () =>
+              new RegExp(`^ *${proc.pid} +T`, "m").test(
+                Bun.spawnSync(["ps", "-A", "-o", "pid=,stat="]).stdout.toString(),
+              );
+            await waitFor("the server to freeze", isFrozen);
+            if (!(await hasOpenWrite(dbPath, databaseUrl))) return true;
+            proc.kill("SIGCONT");
+            return false;
+          }),
         resume: () => proc.kill("SIGCONT"),
         async start({
           prompt = "Do the thing",
@@ -382,7 +515,7 @@ export async function createHost(options: HostOptions) {
           budget,
         }: StartOptions = {}): Promise<string> {
           const repo = {
-            cloneUrl: remote,
+            cloneUrl,
             baseBranch: "main",
             codeForge: "gitlab",
             owner: "acme",
@@ -393,18 +526,29 @@ export async function createHost(options: HostOptions) {
             prompt,
             ...(startStage ? { startStage } : {}),
             ...(budget ? { budget } : {}),
-            // A container can't reach the repository, which is a folder on this machine.
-            ...(sandbox === "local" ? { repo } : {}),
+            repo,
           })) as { task: TaskRecord };
           return task.id;
+        },
+        /** Saves a file in Factory Studio. */
+        saveFactoryFile: async (path: string, content: string) => {
+          const res = await fetch(`${url}/api/v1/factory/files`, {
+            method: "PUT",
+            body: JSON.stringify({ path, content }),
+          });
+          if (!res.ok) throw new Error(await res.text());
         },
         stopTask: (taskId: string) => request(`/api/tasks/${taskId}/cancel`, {}),
         retryTask: (taskId: string, budget?: TaskBudget) =>
           request(`/api/tasks/${taskId}/retry`, budget ? { budget } : {}),
         /** Starts a run outside a Blueprint. `name` takes the place of a stage's name for the agent. */
-        async startRun(name: string, { opensPr = true, parentId }: { opensPr?: boolean; parentId?: string } = {}) {
+        async startRun(
+          name: string,
+          { opensPr = true, parentId, worker }: { opensPr?: boolean; parentId?: string; worker?: string } = {},
+        ) {
           const { run } = (await request(parentId ? `/api/v1/runs/${parentId}/children` : "/api/v1/runs", {
             prompt: `Blueprint Stage: ${name}`,
+            ...(worker ? { worker } : {}),
             ...(parentId || sandbox !== "local"
               ? {}
               : {

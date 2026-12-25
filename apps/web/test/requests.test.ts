@@ -231,6 +231,34 @@ describe("Blueprint stages", () => {
   });
 });
 
+describe("the agents of a request", () => {
+  const codex = { harnessType: "codex", model: "gpt-5-codex" };
+
+  test("come from the task, because the runs loaded can be only the latest few", () => {
+    const agents = [{ harnessType: "claude-code", model: "claude-opus-4-6" }, codex];
+    const [request] = buildRequests({
+      tasks: [task("t1", "running", { agents })],
+      runs: [run("r2", { taskId: "t1", ...codex, status: "running" })],
+      openGates: [],
+    });
+    expect(request!.agents).toBe("Claude Code and Codex");
+  });
+
+  test("are left out for a task the server didn't list them for", () => {
+    const [request] = buildRequests({
+      tasks: [task("t1", "running")],
+      runs: [run("r2", { taskId: "t1", ...codex })],
+      openGates: [],
+    });
+    expect(request!.agents).toBeUndefined();
+  });
+
+  test("are the run's own without a task", () => {
+    const [request] = buildRequests({ tasks: [], runs: [run("r1", codex)], openGates: [] });
+    expect(request!.agents).toBe("Codex, gpt-5-codex");
+  });
+});
+
 describe("a run nobody is working on any more", () => {
   const quiet = { status: "running", leaseExpiresAt: at(10) } as const;
   const load = (minute: number, runs: RunRecord[], tasks: TaskListItem[] = []) =>
@@ -323,6 +351,7 @@ describe("opened requests", () => {
 });
 
 describe("prompt box choices", () => {
+  const AGENTS = ["claude-code", "codex"];
   const { factory } = SAMPLE_FACTORY;
   const repo = factory.repositories[0]!;
 
@@ -364,12 +393,13 @@ describe("prompt box choices", () => {
 
   test("forgets remembered choices the factory no longer has", () => {
     const saved = JSON.stringify({ repo: "gone/gone", worker: "gone", harness: "codex", openPr: true });
-    expect(parseRunOptions(saved, factory)).toEqual({
+    expect(parseRunOptions(saved, factory, AGENTS)).toEqual({
       ...DEFAULT_RUN_OPTIONS,
       harness: "codex",
       openPr: true,
     });
-    expect(parseRunOptions("{", factory)).toEqual(DEFAULT_RUN_OPTIONS);
+    expect(parseRunOptions("{", factory, AGENTS)).toEqual(DEFAULT_RUN_OPTIONS);
+    expect(parseRunOptions(saved, factory, ["claude-code"]).harness).toBe("");
   });
 
   test("a Blueprint gets the repository but none of the agent settings", () => {
@@ -397,9 +427,9 @@ describe("prompt box choices", () => {
   });
 
   test("starts with one agent and remembers the last pick", () => {
-    expect(parseRunOptions(null, factory).mode).toBe("agent");
-    expect(parseRunOptions('{"mode":"blueprint"}', factory).mode).toBe("blueprint");
-    expect(parseRunOptions('{"mode":"swarm"}', factory).mode).toBe("agent");
+    expect(parseRunOptions(null, factory, AGENTS).mode).toBe("agent");
+    expect(parseRunOptions('{"mode":"blueprint"}', factory, AGENTS).mode).toBe("blueprint");
+    expect(parseRunOptions('{"mode":"swarm"}', factory, AGENTS).mode).toBe("agent");
   });
 
   test("counts choices hidden behind Options", () => {

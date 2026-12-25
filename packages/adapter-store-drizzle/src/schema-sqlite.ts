@@ -45,10 +45,12 @@ export const runs = sqliteTable(
     triggerSource: text("trigger_source").notNull().default("blueprint"),
     externalRef: text("external_ref"),
     factoryName: text("factory_name"),
+    factorySnapshotId: text("factory_snapshot_id"),
     factorySourceJson: text("factory_source_json"),
     workerName: text("worker_name").notNull(),
     harnessType: text("harness_type").notNull(),
     model: text("model"),
+    reportedModel: text("reported_model"),
     reasoningLevel: text("reasoning_level"),
     runnerName: text("runner_name"),
     harnessSessionId: text("harness_session_id"),
@@ -208,6 +210,11 @@ export const benchmarkTrials = sqliteTable(
   },
   (t) => [index("idx_benchmark_trials_run").on(t.benchmarkRunId)],
 );
+
+export const settings = sqliteTable("settings", {
+  name: text("name").primaryKey(),
+  value: text("value").notNull(),
+});
 
 export const webhookDeliveries = sqliteTable(
   "webhook_deliveries",

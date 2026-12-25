@@ -7,6 +7,8 @@ Environment variables configure both the default runtime bootstrap (when no `run
 
 With Docker Compose, Dokploy or Coolify, the server only gets variables that the Compose file lists under `environment:` in the `control-plane` service. Setting any other one in `.env` or an **Environment** tab does nothing until you [add it there](/docs/self-hosting/dokploy-and-coolify#raw-compose-files).
 
+The `specfoundry` command [doesn't read a `.env` file by itself](/docs/reference/cli#inside-a-repository-you-dont-trust). Docker Compose reads its own `.env` as before. Without Compose, add `--env-file .env`.
+
 ## Server, Factory & Runtime Selection
 
 | Variable | Default | Description |
@@ -25,10 +27,10 @@ With Docker Compose, Dokploy or Coolify, the server only gets variables that the
 | Variable | Default | Description |
 | --- | --- | --- |
 | `SPECFOUNDRY_API_KEYS` | — | Comma-separated API keys: `<key>` (defaults to `admin`) or `<user>:<role>:<key>` where role is `admin`, `operator`, or `viewer` |
-| `SPECFOUNDRY_AUTH_ENABLED` | Auto (`true` if keys exist) | Explicitly force authentication on (`true`) or off (`false`) |
+| `SPECFOUNDRY_AUTH_ENABLED` | [Depends on the server](/docs/self-hosting/security-and-networking#when-no-keys-are-set) | Turns sign-in on (`true`) or off (`false`). When it's on without any keys, the server makes an admin key |
 | `SPECFOUNDRY_SESSION_SECRET` | Derived from keys or random | HMAC secret for signing `sf_session` HttpOnly cookies |
-| `SPECFOUNDRY_SERVER_URL` | — | Default `--server` URL for remote `specfoundry agent` CLI commands |
-| `SPECFOUNDRY_API_TOKEN` | — | Default `--token` Bearer key for remote `specfoundry agent` CLI commands |
+| `SPECFOUNDRY_SERVER_URL` | — | Default `--server` URL for `specfoundry agent` and `specfoundry task` |
+| `SPECFOUNDRY_API_TOKEN` | — | Default `--token` Bearer key for `specfoundry agent` and `specfoundry task` |
 
 ## State, Artifacts & Secrets
 
@@ -84,6 +86,7 @@ The three provider keys stay on the server, which calls the models for the agent
 | `GITLAB_TOKEN` / `GITLAB_BASE_URL` | `https://gitlab.com` | GitLab access token and optional self-hosted instance URL. The token is sent only to that address |
 | `AZURE_DEVOPS_PAT` / `AZURE_DEVOPS_BASE_URL` / `AZURE_DEVOPS_PROJECT` | `https://dev.azure.com` | Azure DevOps PAT, base URL, and optional default project. The PAT is sent only to that address |
 | `GITHUB_WEBHOOK_SECRET` | — | HMAC-SHA256 secret for `POST /webhooks/github` |
+| `SPECFOUNDRY_GITHUB_COMMENT_ROLES` | `OWNER,MEMBER,COLLABORATOR` | [Whose GitHub comments](/docs/foundry-config/automations-and-webhooks#whose-github-comments-count) may start agents |
 | `SLACK_SIGNING_SECRET` | — | Signing secret for `POST /webhooks/slack` |
 | `TEAMS_WEBHOOK_SECRET` | — | HMAC secret for `POST /webhooks/teams` |
 | `TEAMS_GATE_WEBHOOK_URL` | — | Incoming webhook URL for `TeamsGateNotifier` gate alerts |
@@ -101,4 +104,4 @@ The three provider keys stay on the server, which calls the models for the agent
 | `NEXT_OUTPUT` | `export` | Set `NEXT_OUTPUT=standalone` to build a standalone Next.js server instead of static `apps/web/out` |
 | `SPECFOUNDRY_API_URL` | `http://127.0.0.1:4310` | Backend API proxy target during `next dev` or `standalone` mode |
 | `NEXT_PUBLIC_SITE_URL` | `http://localhost:4310` | Canonical site URL for Next.js metadata |
-| `NEXT_PUBLIC_GITHUB_URL` | `https://github.com/specfoundry/specfoundry` | Repository link rendered in the Fumadocs navbar |
+| `NEXT_PUBLIC_GITHUB_URL` | — | Repository link in the docs navigation. Without it, there is no link. Set it when you build the web app |

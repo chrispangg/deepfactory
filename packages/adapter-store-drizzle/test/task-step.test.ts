@@ -25,23 +25,47 @@ function createSqliteFile(): string {
 }
 
 async function openStore(database: (typeof DATABASES)[number]): Promise<StateStore> {
+  return (await createDatabase(database)).open();
+}
+
+/** A database that a test can change with SQL and open again. */
+async function createDatabase(database: (typeof DATABASES)[number]) {
   if (database === "sqlite") {
-    const store = new SqliteStateStore(createSqliteFile());
-    cleanups.push(() => store.close());
-    return store;
+    const path = createSqliteFile();
+    return {
+      open: async (): Promise<StateStore> => {
+        const store = new SqliteStateStore(path);
+        cleanups.push(() => store.close());
+        return store;
+      },
+      exec: async (sql: string) => {
+        const db = new Database(path);
+        db.exec(sql);
+        db.close();
+      },
+    };
   }
   const name = `step_${randomUUID().replaceAll("-", "")}`;
   const admin = new SQL(POSTGRES_URL!);
   await admin.unsafe(`CREATE DATABASE ${name}`);
   const url = new URL(POSTGRES_URL!);
   url.pathname = `/${name}`;
-  const store = await connectPgStateStore(url.toString());
   cleanups.push(async () => {
-    await store.close();
     await admin.unsafe(`DROP DATABASE ${name} WITH (FORCE)`);
     await admin.close();
   });
-  return store;
+  return {
+    open: async (): Promise<StateStore> => {
+      const store = await connectPgStateStore(url.toString());
+      cleanups.push(() => store.close());
+      return store;
+    },
+    exec: async (sql: string) => {
+      const db = new SQL(url.toString());
+      await db.unsafe(sql);
+      await db.close();
+    },
+  };
 }
 
 const now = new Date().toISOString();
@@ -93,6 +117,17 @@ async function createTask(store: StateStore): Promise<void> {
 }
 
 describe.each(DATABASES)("state store (%s)", (database) => {
+  test("keeps the model an agent said it used apart from the one asked for", async () => {
+    const store = await openStore(database);
+    await store.createRun(createRun("known", { model: "asked", reportedModel: "used" }));
+    await store.createRun(createRun("silent"));
+    expect(await store.getRun("known")).toMatchObject({ model: "asked", reportedModel: "used" });
+    expect((await store.getRun("silent"))!.reportedModel).toBeUndefined();
+    await store.updateRun("silent", { reportedModel: "used" });
+    await store.updateRun("silent", { status: "succeeded" });
+    expect((await store.getRun("silent"))!.reportedModel).toBe("used");
+  });
+
   test("saves a task's position, run and message together, once", async () => {
     const store = await openStore(database);
     await createTask(store);
@@ -112,6 +147,30 @@ describe.each(DATABASES)("state store (%s)", (database) => {
     expect(await store.getTask("task")).toMatchObject({ version: 1, scopeStack: [frame("two")] });
     expect(await store.listRunsForTask("task")).toHaveLength(1);
     expect(await store.listRunMessages("run-1")).toMatchObject([{ seq: 1, content: "Go" }]);
+  });
+
+  test("keeps the factory version of a run, and the first snapshot saved with an id", async () => {
+    const store = await openStore(database);
+    await createTask(store);
+    const changed = { name: "changed" } as CompiledFactory;
+    await store.saveSnapshot({ id: "snap", factoryName: "changed", compiledIr: changed, createdAt: now });
+    expect((await store.getSnapshot("snap"))?.factoryName).toBe("f");
+
+    await store.createRun(createRun("run", { factorySnapshotId: "snap" }));
+    expect((await store.getRun("run"))?.factorySnapshotId).toBe("snap");
+    await store.updateRun("run", { status: "succeeded" });
+    expect((await store.getRun("run"))?.factorySnapshotId).toBe("snap");
+  });
+
+  test("opens a database from before runs had a factory version", async () => {
+    const { open, exec } = await createDatabase(database);
+    await (await open()).createRun(createRun("run"));
+    await exec("ALTER TABLE runs DROP COLUMN factory_snapshot_id");
+
+    const upgraded = await open();
+    expect(await upgraded.getRun("run")).not.toHaveProperty("factorySnapshotId");
+    await upgraded.updateRun("run", { factorySnapshotId: "snap" });
+    expect((await (await open()).getRun("run"))?.factorySnapshotId).toBe("snap");
   });
 
   test("keeps the repo that a task's and a run's factory came from", async () => {
@@ -438,4 +497,22 @@ test("SqliteStateStore opens a database from before tasks had a version", async 
   expect((await upgraded.getTask("task"))?.version).toBe(0);
   const step = { taskId: "task", leaseOwner: "me", version: 0, task: { scopeStack: [] } };
   expect(await upgraded.commitTaskStep(step)).toBe(true);
+});
+
+test("SqliteStateStore opens a database from before runs kept the model an agent said it used", async () => {
+  const path = createSqliteFile();
+  const store = new SqliteStateStore(path);
+  await store.createRun(createRun("old", { harnessType: "codex", model: "gpt-5-codex" }));
+  store.close();
+  const db = new Database(path);
+  db.exec("ALTER TABLE runs DROP COLUMN reported_model");
+  db.close();
+
+  const upgraded = new SqliteStateStore(path);
+  cleanups.push(() => upgraded.close());
+  const old = (await upgraded.getRun("old"))!;
+  expect(old).toMatchObject({ harnessType: "codex", model: "gpt-5-codex" });
+  expect(old.reportedModel).toBeUndefined();
+  await upgraded.updateRun("old", { reportedModel: "gpt-5-codex-1" });
+  expect((await upgraded.getRun("old"))!.reportedModel).toBe("gpt-5-codex-1");
 });

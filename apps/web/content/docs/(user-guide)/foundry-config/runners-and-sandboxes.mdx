@@ -158,7 +158,7 @@ Every Docker sandbox gets a network of its own that leads only to a proxy, with 
 3. Starts a small forwarder container on that network, which passes connections on to the proxy and nowhere else. It uses the Control Plane's own image, or the default sandbox image when the Control Plane runs outside Docker.
 4. Points `HTTP_PROXY` and `HTTPS_PROXY` in the sandbox at the forwarder, with the password in the address.
 
-The network, the forwarder and the proxy go away with the sandbox. This needs Docker Engine 20.10 or later. With an older one, runs fail with a message that says so.
+The network, the forwarder and the proxy go away with the sandbox. This needs Docker Engine 20.10 or later. With an older one, runs fail with a message that says so. If sandboxes have no network at all, see [If Containers Can't Reach Each Other](/docs/self-hosting/security-and-networking#if-containers-cant-reach-each-other).
 
 ### What Agents Can Reach
 
