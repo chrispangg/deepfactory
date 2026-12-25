@@ -43,7 +43,7 @@ import {
   type CompiledFactory,
   type Diagnostic,
   type ExecutionModel,
-  type ResolvedBlueprintStage,
+  type ResolvedBlueprint,
   type ResolvedRunner,
 } from "@specfoundry/spec";
 import { checkRepoFactory } from "./check-repo.ts";
@@ -154,17 +154,17 @@ function formatNormalizedEvent(event: NormalizedEvent): string {
 }
 
 function formatBlueprintStages(
-  stages: Record<string, ResolvedBlueprintStage>,
+  { stages, parallel = [] }: Pick<ResolvedBlueprint, "stages" | "parallel">,
   indent = "  ",
 ): string[] {
-  const lines: string[] = [];
+  const lines = parallel.map((names) => `${indent}At the same time: ${names.join(", ")}`);
   for (const stage of Object.values(stages)) {
     const gates =
       stage.gates.length > 0 ? ` [gates: ${stage.gates.map((g) => g.name).join(", ")}]` : "";
     const edges = stage.to.map((e) => (e.when ? `${e.stage} (conditional)` : e.stage)).join(", ");
     lines.push(`${indent}- ${stage.name} (${stage.kind}, worker=${stage.worker})${gates} -> ${edges}`);
     if (stage.kind === "scope") {
-      lines.push(...formatBlueprintStages(stage.stages, `${indent}  `));
+      lines.push(...formatBlueprintStages(stage, `${indent}  `));
     }
   }
   return lines;
@@ -261,20 +261,19 @@ function parseBudgetFlags(flags: Record<string, string | boolean>): TaskBudget |
   });
 }
 
-function formatOutcome({ task, openGate, scores }: RunTaskOutcome): string {
-  if (openGate) {
-    return [
-      "",
-      `Task ${task.id} paused on gate ${openGate.id} (${openGate.gateName})`,
-      `  Prompt: ${openGate.prompt}`,
-      `  Expected: ${openGate.expectedOutputs}`,
-      `  Resume: ${COMMAND} gate respond ${openGate.id} --answer <value> [--note "..."]`,
-      "",
-    ].join("\n");
-  }
+function formatOutcome({ task, openGates, scores }: RunTaskOutcome): string {
+  const gates = openGates.flatMap((gate) => [
+    `Task ${task.id} paused on gate ${gate.id} (${gate.gateName})`,
+    `  Prompt: ${gate.prompt}`,
+    `  Expected: ${gate.expectedOutputs}`,
+    `  Resume: ${COMMAND} gate respond ${gate.id} --answer <value> [--note "..."]`,
+  ]);
+  if (task.status === "waiting_on_gate" && gates.length > 0) return ["", ...gates, ""].join("\n");
   return [
     "",
     `Task ${task.id} status=${task.status}`,
+    // Its other parallel stages are still at work.
+    ...gates,
     ...(task.errorMessage ? [`  ${task.errorMessage}`] : []),
     ...scores.map(
       (s) => `  [score:${s.passed ? "PASS" : "FAIL"}] ${s.scorerName}: ${s.label} (${s.score}) — ${s.rationale}`,
@@ -418,7 +417,7 @@ function formatFactorySummary(factory: CompiledFactory): string {
         .map((e) => e.stage)
         .join(", ")}):`,
     );
-    lines.push(...formatBlueprintStages(factory.blueprint.stages));
+    lines.push(...formatBlueprintStages(factory.blueprint));
   }
 
   if (Object.keys(factory.automations).length > 0) {
@@ -1576,6 +1575,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
             {
               task: outcome.task,
               openGate: outcome.openGate ?? null,
+              openGates: outcome.openGates,
               scores: outcome.scores,
               events: streamedEvents,
             },
@@ -1637,7 +1637,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
           : await orchestrator.retryTask(taskId, { budget });
       const outcome: RunTaskOutcome =
         subcommand === "cancel" || flags["no-resume"]
-          ? { task, scores: [] }
+          ? { task, openGates: [], scores: [] }
           : await orchestrator.runUntilBlocked(taskId);
       io.stdout(flags.json ? `${JSON.stringify(outcome, null, 2)}\n` : formatOutcome(outcome));
       return outcome.task.status === "failed" ? 1 : 0;
@@ -1724,7 +1724,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
         });
 
         const outcome = flags["no-resume"]
-          ? { task: (await rt.stateStore.getTask(answeredGate.taskId))!, openGate: undefined, scores: [] }
+          ? { task: (await rt.stateStore.getTask(answeredGate.taskId))!, openGates: [], scores: [] }
           : await orchestrator.runUntilBlocked(answeredGate.taskId);
 
         if (flags.json) {
@@ -1734,6 +1734,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
                 gate: answeredGate,
                 task: outcome.task,
                 openGate: outcome.openGate ?? null,
+                openGates: outcome.openGates,
                 scores: outcome.scores,
               },
               null,
@@ -2104,6 +2105,12 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
       leaseTtlMs: rt.workerConfig.leaseTtlMs,
       onEvent: (taskId, event, meta) => {
         eventBus.publish({ type: "event", taskId, runId: meta.runId, payload: { event, ...meta } });
+        if (event.kind !== "gate_opened") return;
+        // Other parallel stages may keep the task busy for a long time before it waits.
+        void rt.stateStore
+          .getGate(event.gateId)
+          .then((gate) => gate && eventBus.publish({ type: "gate_opened", taskId, payload: gate }))
+          .catch(() => {});
       },
     });
 

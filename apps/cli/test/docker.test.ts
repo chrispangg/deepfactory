@@ -32,6 +32,22 @@ blueprint:
     wait: { worker: builder, prompt: Check it., to: ship }
     ship: { worker: foreman, prompt: Ship it., to: end }
 `;
+const PARALLEL = `
+schemaVersion: "0.2.0"
+name: docker-factory
+repositories: []
+workerDefaults:
+  harness: { type: claude-code, model: none }
+blueprint:
+  worker: foreman
+  x-deepfactory: { parallel: [[own-api, own-page]] }
+  start: { to: plan }
+  stages:
+    plan: { worker: foreman, prompt: Plan it., to: own-api }
+    own-api: { worker: builder, prompt: Build the API., to: own-page }
+    own-page: { worker: builder, prompt: Build the page., to: ship }
+    ship: { worker: foreman, prompt: Ship it., to: end }
+`;
 /** A run's sandbox, and the forwarder on its network. */
 const CONTAINERS_PER_RUN = 2;
 
@@ -86,10 +102,31 @@ describe.skipIf(!DOCKER_IMAGE)("a Blueprint task on real Docker", () => {
 
       expect((await server.waitForEnd(taskId)).status).toBe("completed");
       expect(host.pushedWork(taskId)).toEqual(["code", "wait", "ship"]);
-      expect(host.forge.opened).toHaveLength(1);
+      expect([host.forge.pushes, host.forge.opened.length]).toEqual([1, 1]);
       const runs = await server.listRuns(taskId);
       expect(runs).toHaveLength(3);
       for (const run of runs) expect([...listContainers(run.id), ...listNetworks(run.id)]).toEqual([]);
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  test(
+    "merges stages that ran at the same time, and pushes their work once",
+    async () => {
+      const host = await createHost({ factory: PARALLEL, database: DATABASE, sandbox: "docker" });
+      const server = await host.serve();
+      const taskId = await server.start();
+
+      const task = await server.waitForEnd(taskId);
+      expect([task.status, task.errorMessage]).toEqual(["completed", undefined]);
+      expect(host.pushedWork(taskId)).toEqual(["plan", "ship"]);
+      for (const stage of ["own-api", "own-page"]) {
+        expect(host.pushedWork(taskId, `${stage}.txt`)).toEqual([stage]);
+      }
+      expect([host.forge.pushes, host.forge.opened.length]).toEqual([1, 1]);
+      for (const run of await server.listRuns(taskId)) {
+        expect([...listContainers(run.id), ...listNetworks(run.id)]).toEqual([]);
+      }
     },
     TEST_TIMEOUT_MS,
   );
@@ -111,7 +148,7 @@ describe.skipIf(!DOCKER_IMAGE)("a Blueprint task on real Docker", () => {
 
       expect((await second.waitForEnd(taskId)).status).toBe("completed");
       expect(host.pushedWork(taskId)).toEqual(["code", "wait", "ship"]);
-      expect(host.forge.opened).toHaveLength(1);
+      expect([host.forge.pushes, host.forge.opened.length]).toEqual([1, 1]);
     },
     TEST_TIMEOUT_MS,
   );

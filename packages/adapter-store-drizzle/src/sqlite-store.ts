@@ -274,6 +274,12 @@ const RUN_TREE = `WITH RECURSIVE tree(id) AS (
   SELECT runs.id FROM runs JOIN tree ON runs.parent_run_id = tree.id
 )`;
 
+/** Runs of a task that someone has answered an approval of, and that wait for no other. */
+const ANSWERED_RUNS = `SELECT id FROM runs
+  WHERE task_id = ? AND status = 'paused_on_gate' AND NOT EXISTS (
+    SELECT 1 FROM gates WHERE gates.run_id = runs.id AND gates.status = 'open'
+  )`;
+
 function toTaskValues(
   patch: Partial<Pick<TaskRecord, "status" | "scopeStack" | "errorMessage" | "updatedAt">>,
 ): Partial<typeof schema.tasks.$inferInsert> {
@@ -565,7 +571,7 @@ export class SqliteStateStore implements StateStore {
     return this.sqlite.transaction((): boolean => {
       const moved = this.db
         .update(schema.tasks)
-        .set({ ...toTaskValues(task), version: version + 1 })
+        .set({ version: version + 1 })
         .where(
           and(
             eq(schema.tasks.id, taskId),
@@ -584,6 +590,12 @@ export class SqliteStateStore implements StateStore {
         this.patchRun(gate.runId, { status: "paused_on_gate" });
         this.insertGate(gate);
       }
+      const isAnswered = task.status === "waiting_on_gate" && this.sqlite.query(ANSWERED_RUNS).get(taskId);
+      this.db
+        .update(schema.tasks)
+        .set(toTaskValues(isAnswered ? { ...task, status: undefined } : task))
+        .where(eq(schema.tasks.id, taskId))
+        .run();
       return true;
     }).immediate();
   }
@@ -645,35 +657,36 @@ export class SqliteStateStore implements StateStore {
     return Promise.all(ids.map(async (runId) => (await this.getRun(runId))!));
   }
 
-  async retryTask({ taskId, version, scopeStack, budget, retriedAt, resume }: TaskRetry): Promise<boolean> {
+  async retryTask({ taskId, version, scopeStack, budget, retriedAt, reopen = [], waits, push }: TaskRetry): Promise<boolean> {
     return this.sqlite.transaction((): boolean => {
       const moved = this.sqlite
         .query(
           `UPDATE tasks
            SET status = ?, scope_stack_json = ?, budget_json = ?, retried_at = ?, error_message = NULL,
                version = version + 1, lease_owner = NULL, lease_expires_at = ?, updated_at = ?
-           WHERE id = ? AND version = ? AND status IN ('failed', 'cancelled') AND NOT EXISTS (
+           WHERE id = ? AND version = ? AND status IN ('failed', 'cancelled', 'waiting_on_gate') AND NOT EXISTS (
              SELECT 1 FROM runs
              WHERE runs.task_id = tasks.id AND runs.status IN ('queued', 'running', 'cancelling')
            )`,
         )
         .run(
-          resume?.kind === "gate" ? "waiting_on_gate" : "running",
+          waits ? "waiting_on_gate" : "running",
           JSON.stringify(scopeStack),
           budget ? JSON.stringify(budget) : null,
           retriedAt,
-          resume?.kind === "gate" ? null : retriedAt,
+          waits ? null : retriedAt,
           retriedAt,
           taskId,
           version,
         );
       if (moved.changes === 0) return false;
-      if (resume?.kind === "gate") {
-        this.db.update(schema.gates).set({ status: "open" }).where(eq(schema.gates.id, resume.gateId)).run();
-        this.patchRun(resume.runId, { status: "paused_on_gate" });
-      } else if (resume) {
-        this.patchRun(resume.runId, { gitOutcome: resume.gitOutcome });
-        if (resume.requeue) this.resetRun(resume.runId);
+      for (const { gateId, runId } of reopen) {
+        this.db.update(schema.gates).set({ status: "open" }).where(eq(schema.gates.id, gateId)).run();
+        this.patchRun(runId, { status: "paused_on_gate" });
+      }
+      if (push) {
+        this.patchRun(push.runId, { gitOutcome: push.gitOutcome });
+        if (push.requeue) this.resetRun(push.runId);
       }
       return true;
     }).immediate();

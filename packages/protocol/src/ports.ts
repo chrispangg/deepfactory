@@ -283,6 +283,31 @@ export interface ScopeFrame {
   previousRunId?: string | null;
   /** The last attempt at `currentStage` that someone retried. A later run belongs to the new attempt. */
   retriedRunId?: string;
+  /** Set while `currentStage` and others next to it run at the same time. Only the last frame has it. */
+  parallel?: ParallelStages;
+}
+
+/** Stages that run at the same time, from their start until their work is merged. */
+export interface ParallelStages {
+  /** The task's latest run when they started, or null if it had none. */
+  startRunId: string | null;
+  /** The files that every branch starts from. Without it, they start from a clone. */
+  startSnapshotKey?: string;
+  /** In the order the Blueprint lists them, which is also the order they're merged in. */
+  branches: ParallelBranch[];
+  /** The run that merges the branches, once all of them have finished. */
+  mergeRunId?: string;
+}
+
+/** One of the stages that run at the same time. If it's a group, the stages inside it take turns. */
+export interface ParallelBranch {
+  stage: string;
+  /** Where the branch is. Empty once it has finished. */
+  scopeStack: ScopeFrame[];
+  /** The branch's latest run, or null before its first. */
+  lastRunId: string | null;
+  /** Where the Blueprint goes after `stage`, once the branch has finished. */
+  nextStage?: string;
 }
 
 /** What a whole task may use, with all its child runs. Without a value, that isn't limited. */
@@ -542,12 +567,12 @@ export interface TaskRetry {
   scopeStack: ScopeFrame[];
   budget?: TaskBudget;
   retriedAt: string;
-  /** What to pick up again. Without it, the task goes on from `scopeStack`. */
-  resume?:
-    /** Opens the approval again that the task was stopped at. */
-    | { kind: "gate"; gateId: string; runId: string }
-    /** Pushes the run's work again. With `requeue`, the run does that itself. */
-    | { kind: "push"; runId: string; gitOutcome: RunGitOutcome; requeue: boolean };
+  /** Approvals to open again that the task was stopped at. */
+  reopen?: Array<{ gateId: string; runId: string }>;
+  /** Whether there's nothing to do until someone answers an approval. */
+  waits?: boolean;
+  /** Pushes the run's work again. With `requeue`, the run does that itself. */
+  push?: { runId: string; gitOutcome: RunGitOutcome; requeue: boolean };
 }
 
 export interface StateStore {
@@ -578,7 +603,8 @@ export interface StateStore {
   renewTaskLease(id: string, leaseOwner: string, leaseTtlMs: number): Promise<boolean>;
   /**
    * Saves a step in one transaction. Returns false, and changes nothing, if the lease went to
-   * someone else or the task isn't at `version` any more.
+   * someone else or the task isn't at `version` any more. A task with several approvals only starts
+   * to wait if none of them has been answered by now. Otherwise it stays "running", with its lease.
    */
   commitTaskStep(step: TaskStep): Promise<boolean>;
   /**
@@ -590,7 +616,8 @@ export interface StateStore {
   stopTask(id: string, stoppedAt: string): Promise<RunRecord[] | null>;
   /**
    * Saves a retry in one transaction, after which anyone can lease the task at once. Returns false,
-   * and changes nothing, if the task isn't at `version`, hasn't ended, or has an unfinished run.
+   * and changes nothing, if the task isn't at `version`, has an unfinished run, or neither has ended
+   * nor waits for an approval.
    */
   retryTask(retry: TaskRetry): Promise<boolean>;
 

@@ -28,6 +28,7 @@ import type {
 } from "@specfoundry/protocol";
 import { SQL } from "bun";
 import { Database } from "bun:sqlite";
+import { serveGit } from "../../../test/git-http.ts";
 
 /** Starts, stops and kills real `specfoundry serve` processes. */
 const POSTGRES_URL = process.env.SPECFOUNDRY_TEST_POSTGRES_URL;
@@ -41,33 +42,40 @@ export const LEASE_SEC = 2;
 export const MCP_SECRET = "test-signing-secret";
 
 /**
- * Notes the stage it was started for and its worker's instructions, adds a line to work.txt, and
- * prints what the test asked it to say. It waits for as long as the test holds that stage, and fails
- * if the test asked for that. It can also report how many tokens it used.
+ * Notes the stage it was started for and its worker's instructions, adds a line to work.txt or the
+ * stage's own file, and prints what the test asked it to say. It waits for as long as the test holds
+ * that stage, and fails if the test asked for that. It can also report how many tokens it used. As
+ * "merge", it resolves conflicts by keeping both versions, unless the test asked it not to.
  */
 const AGENT = `#!/bin/sh
-stage=$(printf '%s\\n' "$1" | sed -n 's/^Blueprint Stage: //p')
+stage=$(printf '%s\\n' "$1" | sed -n -e 's/^Blueprint Stage: //p' -e 's/^These stages worked at the same time.*/merge/p')
 printf '%s\\n' "$1" > "$CONTROL/prompt-$stage"
 cp "$2" "$CONTROL/instructions-$stage"
 echo "$stage" >> "$CONTROL/started"
 visit=$(grep -c "^$stage$" "$CONTROL/started")
-echo "$stage" >> work.txt
+file=$(cat "$CONTROL/file-$stage" 2>/dev/null || echo work.txt)
+echo "$stage" >> "$file"
 echo '{"kind":"session_init","sessionId":"session-1"}'
 tokens=$(cat "$CONTROL/tokens-$stage" 2>/dev/null) &&
   echo "{\\"kind\\":\\"usage\\",\\"usage\\":{\\"inputTokens\\":$tokens,\\"outputTokens\\":0}}"
 while [ -e "$CONTROL/hold-$stage" ]; do sleep 0.05; done
 [ -e "$CONTROL/fail-$stage" ] && exit 1
+if [ "$stage" = merge ] && [ ! -e "$CONTROL/leave-conflicts" ]; then
+  sed -e '/^<<<<<<< /d' -e '/^=======$/d' -e '/^>>>>>>> /d' work.txt > resolved && mv resolved work.txt
+fi
 say=$(cat "$CONTROL/say-$stage-$visit" 2>/dev/null || echo "$stage finished")
 echo "{\\"kind\\":\\"assistant_text\\",\\"text\\":\\"$say\\"}"
 `;
 
 /**
- * The agent for Docker sandboxes, which can't see the control folder. It adds its stage to work.txt
- * and, at a stage called "wait", waits until the test creates /tmp/go in its container.
+ * The agent for Docker sandboxes, which can't see the control folder. It adds its stage to work.txt,
+ * or to a file of its own if the stage's name starts with "own-". At a stage called "wait", it waits
+ * until the test creates /tmp/go in its container.
  */
 const DOCKER_AGENT = `
 stage=$(printf '%s\\n' "$1" | sed -n 's/^Blueprint Stage: //p')
-echo "$stage" >> work.txt
+case "$stage" in own-*) file="$stage.txt" ;; *) file=work.txt ;; esac
+echo "$stage" >> "$file"
 echo '{"kind":"session_init","sessionId":"session-1"}'
 if [ "$stage" = wait ]; then
   touch /tmp/waiting
@@ -107,11 +115,19 @@ interface MergeRequest {
 /** Editors in cloud environments send `HEAD` to each new port, and an error here fails the running test. */
 const portProbeReply = () => new Response();
 
-/** A GitLab API that counts the merge requests it opens and updates. */
-function startForge() {
+const FORGE_TOKEN = "token";
+const GIT_AUTH = `Basic ${Buffer.from(`oauth2:${FORGE_TOKEN}`).toString("base64")}`;
+
+/**
+ * A GitLab server with the bare repositories in `root`. Git needs the token. It counts the pushes,
+ * and the merge requests that are opened and updated.
+ */
+function startForge(root: string) {
   const toReply = (iid: number) => ({ iid, web_url: `http://forge.test/mr/${iid}` });
   const forge = {
+    /** Where the server and its sandboxes reach it. */
     url: "",
+    port: 0,
     opened: [] as MergeRequest[],
     updated: [] as MergeRequest[],
     /** The number of a merge request that is already open for the branch. */
@@ -120,11 +136,20 @@ function startForge() {
     /** Requests that open a merge request wait for this. */
     hold: undefined as Promise<void> | undefined,
     requests: 0,
+    pushes: 0,
   };
   const server = Bun.serve({
     port: 0,
     async fetch(req) {
       if (req.method === "HEAD") return portProbeReply();
+      const { pathname } = new URL(req.url);
+      if (pathname.includes(".git/")) {
+        if (req.headers.get("authorization") !== GIT_AUTH) {
+          return new Response("Sign in", { status: 401, headers: { "www-authenticate": "Basic" } });
+        }
+        if (pathname.endsWith("/git-receive-pack")) forge.pushes += 1;
+        return serveGit(root, req);
+      }
       if (req.method === "GET") {
         return Response.json(forge.existing === undefined ? [] : [toReply(forge.existing)]);
       }
@@ -141,49 +166,9 @@ function startForge() {
     },
   });
   cleanups.push(() => server.stop(true));
+  forge.port = server.port!;
   forge.url = `http://127.0.0.1:${server.port}`;
   return forge;
-}
-
-/** Serves the Git repositories in a folder over HTTP, because a container can't read this machine's files. */
-function serveRepositories(root: string): number {
-  const server = Bun.serve({
-    port: 0,
-    async fetch(req) {
-      if (req.method === "HEAD") return portProbeReply();
-      const url = new URL(req.url);
-      const proc = Bun.spawn(["git", "http-backend"], {
-        env: {
-          ...process.env,
-          GIT_PROJECT_ROOT: root,
-          GIT_HTTP_EXPORT_ALL: "1",
-          // Git only accepts a push from someone who is signed in.
-          REMOTE_USER: "test",
-          REQUEST_METHOD: req.method,
-          PATH_INFO: url.pathname,
-          QUERY_STRING: url.search.slice(1),
-          CONTENT_TYPE: req.headers.get("content-type") ?? "",
-          HTTP_CONTENT_ENCODING: req.headers.get("content-encoding") ?? "",
-        },
-        stdin: await req.bytes(),
-        stdout: "pipe",
-      });
-      const output = Buffer.from(await new Response(proc.stdout).bytes());
-      const headersEnd = output.indexOf("\r\n\r\n");
-      const headers = new Headers(
-        output
-          .subarray(0, headersEnd)
-          .toString()
-          .split("\r\n")
-          .map((line) => line.split(": ", 2) as [string, string]),
-      );
-      const status = Number.parseInt(headers.get("status") ?? "200", 10);
-      headers.delete("status");
-      return new Response(output.subarray(headersEnd + 4), { status, headers });
-    },
-  });
-  cleanups.push(() => server.stop(true));
-  return server.port!;
 }
 
 /**
@@ -280,6 +265,8 @@ interface StartOptions {
   prompt?: string;
   startStage?: string;
   opensPr?: boolean;
+  /** Whether the task works on the repository. */
+  hasRepo?: boolean;
   budget?: TaskBudget;
 }
 
@@ -289,7 +276,7 @@ export async function createHost(options: HostOptions) {
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
   const control = join(dir, "control");
   const factory = join(dir, "factory");
-  const remote = join(dir, "remote.git");
+  const remote = join(dir, "acme", "app.git");
   mkdirSync(control);
   writeFileSync(join(control, "started"), "");
   const agent = join(dir, "agent.sh");
@@ -318,10 +305,10 @@ export async function createHost(options: HostOptions) {
   git(checkout, "commit", "--quiet", "-m", "Initial commit");
   git(checkout, "push", "--quiet", remote, "main");
 
-  const gitHost = sandbox === "docker" ? await startGitHost(serveRepositories(dir)) : undefined;
-  const cloneUrl = gitHost ? `${gitHost.url}/remote.git` : remote;
-
-  const forge = startForge();
+  const forge = startForge(dir);
+  const gitHost = sandbox === "docker" ? await startGitHost(forge.port) : undefined;
+  if (gitHost) forge.url = gitHost.url;
+  const cloneUrl = `${forge.url}/acme/app.git`;
   const databaseUrl = database === "postgres" ? await createPostgresDatabase() : undefined;
   const dbPath = join(dir, "state.db");
   const runtime = join(dir, "runtime.yaml");
@@ -356,7 +343,7 @@ export async function createHost(options: HostOptions) {
     CRASH_AT: "",
     TMPDIR: mkdirp(join(dir, "tmp")),
     GITLAB_BASE_URL: forge.url,
-    GITLAB_TOKEN: "token",
+    GITLAB_TOKEN: FORGE_TOKEN,
     SPECFOUNDRY_MCP_SECRET: MCP_SECRET,
     ANTHROPIC_API_KEY: "",
     OPENAI_API_KEY: options.model ? "key" : "",
@@ -379,6 +366,8 @@ export async function createHost(options: HostOptions) {
 
   const host = {
     forge,
+    /** The factory's folder. */
+    factory,
     started: () => readFileSync(join(control, "started"), "utf8").split("\n").filter(Boolean),
     promptFor: (stage: string) => readFileSync(join(control, `prompt-${stage}`), "utf8"),
     /** What the worker's file told the agent. */
@@ -389,6 +378,9 @@ export async function createHost(options: HostOptions) {
     allow: (stage: string) => rmSync(join(control, `fail-${stage}`)),
     say: (stage: string, visit: number, text: string) =>
       writeFileSync(join(control, `say-${stage}-${visit}`), text),
+    /** Has a stage add its line to this file rather than work.txt. */
+    writeTo: (stage: string, file: string) => writeFileSync(join(control, `file-${stage}`), file),
+    leaveConflicts: () => writeFileSync(join(control, "leave-conflicts"), ""),
     useTokens: (stage: string, tokens: number) =>
       writeFileSync(join(control, `tokens-${stage}`), String(tokens)),
     waitForStage: (stage: string, visit = 1) =>
@@ -476,7 +468,7 @@ export async function createHost(options: HostOptions) {
       };
       const getTask = async (id: string) => {
         const { tasks } = (await request("/api/tasks")) as {
-          tasks: Array<{ task: TaskRecord; openGate?: GateRecord; agents: TaskAgent[] }>;
+          tasks: Array<{ task: TaskRecord; openGate?: GateRecord; openGates: GateRecord[]; agents: TaskAgent[] }>;
         };
         return tasks.find((t) => t.task.id === id)!;
       };
@@ -512,6 +504,7 @@ export async function createHost(options: HostOptions) {
           prompt = "Do the thing",
           startStage,
           opensPr = true,
+          hasRepo = true,
           budget,
         }: StartOptions = {}): Promise<string> {
           const repo = {
@@ -526,7 +519,7 @@ export async function createHost(options: HostOptions) {
             prompt,
             ...(startStage ? { startStage } : {}),
             ...(budget ? { budget } : {}),
-            repo,
+            ...(hasRepo ? { repo } : {}),
           })) as { task: TaskRecord };
           return task.id;
         },
@@ -553,7 +546,7 @@ export async function createHost(options: HostOptions) {
               ? {}
               : {
                   repo: {
-                    cloneUrl: remote,
+                    cloneUrl,
                     baseBranch: "main",
                     codeForge: "gitlab",
                     owner: "acme",
@@ -583,6 +576,13 @@ export async function createHost(options: HostOptions) {
           waitFor("the approval", async () => {
             const { task, openGate } = await getTask(id);
             return task.status === "waiting_on_gate" && openGate;
+          }),
+        /** Waits until the approvals with these names are the ones that are open. */
+        waitForGates: (id: string, names: string[]) =>
+          waitFor(`the approvals ${names.join(", ")}`, async () => {
+            const { openGates } = await getTask(id);
+            const found = names.map((name) => openGates.find((gate) => gate.gateName === name)!);
+            return openGates.length === names.length && found.every(Boolean) && found;
           }),
         answer: (gate: GateRecord, answer: string, note?: string) =>
           request(`/api/gates/${gate.id}/respond`, { answer, ...(note ? { note } : {}) }),
@@ -615,13 +615,20 @@ export async function createHost(options: HostOptions) {
      * The lines the pull request branch of a task or run holds, one for each stage or reply whose
      * work was kept.
      */
-    pushedWork(id: string): string[] {
-      return git(remote, "show", `specfoundry/${id}:work.txt`).split("\n");
+    pushedWork(id: string, file = "work.txt"): string[] {
+      return git(remote, "show", `specfoundry/${id}:${file}`).split("\n");
     },
     /** The runs whose sandbox is still there. */
     sandboxes: () =>
       readdirSync(env.TMPDIR).flatMap((name) => /^specfoundry-local-(.+)-\w+$/.exec(name)?.[1] ?? []),
     hasBranch: (taskId: string) => git(remote, "branch", "--list", `specfoundry/${taskId}`) !== "",
+    /** Someone else's commit on the base branch. */
+    commitToMain(file: string, content: string): void {
+      writeFileSync(join(checkout, file), content);
+      git(checkout, "add", ".");
+      git(checkout, "commit", "--quiet", "-m", `Change ${file}`);
+      git(checkout, "push", "--quiet", remote, "HEAD:main");
+    },
     /** Pushes the work of these stages, as an earlier version did when a group's last stage finished. */
     pushEarly(taskId: string, stages: string[]): void {
       git(checkout, "checkout", "--quiet", "-b", `specfoundry/${taskId}`);

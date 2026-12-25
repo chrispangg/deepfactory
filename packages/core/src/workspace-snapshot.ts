@@ -802,9 +802,11 @@ export async function pushBranchAndOpenPr(params: {
   handle: SandboxHandle;
   runId: string;
   title: string;
-  /** The pull request's text. Defaults to one that names the run and holds the summary. */
-  body?: string;
+  /** How the pull request's text starts. Defaults to a sentence that names the run. */
+  intro?: string;
   summary: string;
+  /** Sections for the end of the text. */
+  notes?: string[];
   repoSpec: RunRepoSpec;
   repoMeta: HydrateRepoResult;
   gitOutcome: RunGitOutcome;
@@ -913,15 +915,11 @@ export async function pushBranchAndOpenPr(params: {
         headBranch: repoMeta.workingBranch,
         baseBranch: repoMeta.baseBranch,
         title: title || `SpecFoundry run ${runId}`,
-        body:
-          params.body ??
-          [
-            `Automated changes from SpecFoundry Cloud Agent Run \`${runId}\`.`,
-            "",
-            summary ? `### Summary\n\n${summary}` : "",
-          ]
-            .filter(Boolean)
-            .join("\n"),
+        body: [
+          params.intro ?? `Automated changes from SpecFoundry Cloud Agent Run \`${runId}\`.`,
+          ...(summary ? [`### Summary\n\n${summary}`] : []),
+          ...(params.notes ?? []),
+        ].join("\n\n"),
         draft: repoSpec.prDraft ?? true,
       },
       secretScope,

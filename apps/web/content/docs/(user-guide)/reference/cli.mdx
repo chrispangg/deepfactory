@@ -220,7 +220,7 @@ List currently open human approval gates.
 
 ### `specfoundry gate respond <gate-id> --answer <val>`
 
-Answer an open gate and resume the paused Blueprint task. If [another gate](/docs/concepts/blueprints-and-gates#where-an-answer-leads) opens next, the command prints it.
+Answer an open gate and resume the paused Blueprint task. The command then prints every gate of the task that is open: the [next one](/docs/concepts/blueprints-and-gates#where-an-answer-leads), and those of [stages that run at the same time](/docs/concepts/blueprints-and-gates#stages-that-run-at-the-same-time).
 
 | Flag | Description |
 | --- | --- |

@@ -439,15 +439,18 @@ export interface TaskListItem {
   stages: TaskStage[];
   /** Each agent and model that worked on the task, in the order they started. */
   agents: TaskAgent[];
+  /** The approval that has been open the longest. */
   openGate?: GateRecord;
+  /** Every open approval, oldest first. */
+  openGates: GateRecord[];
   scores: ScoreRecord[];
 }
 
 function publishOutcome(eventBus: ControlPlaneEventBus, outcome: RunTaskOutcome): void {
   const taskId = outcome.task.id;
   eventBus.publish({ type: "task_updated", taskId, payload: outcome.task });
-  if (outcome.openGate) {
-    eventBus.publish({ type: "gate_opened", taskId, payload: outcome.openGate });
+  for (const gate of outcome.openGates) {
+    eventBus.publish({ type: "gate_opened", taskId, payload: gate });
   }
   if (outcome.scores.length > 0) {
     eventBus.publish({ type: "scores_updated", taskId, payload: outcome.scores });
@@ -944,15 +947,15 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             deps.stateStore.listScoresForTask(task.id),
           ]);
           const topFrame = task.scopeStack[task.scopeStack.length - 1];
+          const openGates = gates.filter((g) => g.status === "open");
           return {
             task,
             runsCount: runs.length,
             ...(topFrame ? { activeStage: topFrame.currentStage } : {}),
             stages: summarizeTaskStages(runs),
             agents: listTaskAgents(runs),
-            ...(gates.find((g) => g.status === "open")
-              ? { openGate: gates.find((g) => g.status === "open") }
-              : {}),
+            ...(openGates[0] ? { openGate: openGates[0] } : {}),
+            openGates,
             scores,
           };
         }),
