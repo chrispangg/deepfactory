@@ -117,6 +117,44 @@ test("a child gets its worker from the factory its parent started with, not from
   expect((await startRun("newcomer")).workerName).toBe("newcomer");
 });
 
+test("a run records its worker's agent and model, and a child records those of the worker it gets", async () => {
+  const useAgent = (name: string, type: string, model: string) => ({
+    ...factory.workers[name]!,
+    execution: { kind: "harness" as const, harness: { type, model } },
+  });
+  const mock = new MockHarnessAdapter();
+  engine = new CloudAgentRunEngine({
+    factory: {
+      ...factory,
+      workers: {
+        foreman: useAgent("foreman", "claude-code", "claude-model"),
+        implementer: useAgent("implementer", "codex", "codex-model"),
+      },
+    },
+    stateStore,
+    artifactStore: new LocalFsArtifactStore(join(dir, "artifacts")),
+    sandboxProvider: new LocalSandboxProvider({ baseTempDir: join(dir, "sandboxes") }),
+    secretProvider: new EnvSecretProvider({ env: {} }),
+    harnesses: { "claude-code": mock, codex: mock },
+  });
+  const claude = { workerName: "foreman", harnessType: "claude-code", model: "claude-model" };
+  const codex = { workerName: "implementer", harnessType: "codex", model: "codex-model" };
+
+  const parent = await startRun("implementer");
+  expect(parent).toMatchObject(codex);
+  expect((await spawn(parent.id)).run).toMatchObject(codex);
+
+  const lead = await startRun("foreman");
+  expect(lead).toMatchObject(claude);
+  expect((await spawn(lead.id, "implementer")).run).toMatchObject(codex);
+
+  engine.setFactory({
+    ...factory,
+    workers: { ...factory.workers, implementer: useAgent("implementer", "claude-code", "later-model") },
+  });
+  expect((await spawn(parent.id)).run).toMatchObject(codex);
+});
+
 test("a run whose worker is no longer in the factory gets the factory's network policy", async () => {
   const run = await startRun("implementer");
   await stateStore.createRun({ ...run, id: "run-old", workerName: "renamed" });
