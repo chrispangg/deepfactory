@@ -58,6 +58,7 @@ import { DEFAULT_RUN_LIMITS, MAX_CHILD_RUNS } from "./run-limits.ts";
 import { ModelConnector, type ModelAccess } from "./model-access.ts";
 import { ModelGateway, type ModelSession } from "./model-gateway.ts";
 import type { ModelCall, ModelPrices } from "./model-usage.ts";
+import { assertRepoStart } from "./repo-spec.ts";
 import { RunSlots, type RunSlot } from "./run-slots.ts";
 import {
   buildMultiAgentSystemPromptHint,
@@ -450,6 +451,7 @@ export class CloudAgentRunEngine {
       );
     }
 
+    assertRepoStart(req.repo);
     const runnerName = req.runner?.trim() || worker?.runner || undefined;
     const runId = `run-${randomUUID().slice(0, 8)}`;
     const now = new Date().toISOString();

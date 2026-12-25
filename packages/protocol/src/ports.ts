@@ -375,6 +375,8 @@ export interface RunRepoSpec {
   /** Explicit git clone URL or local repo path (overrides forge/owner/name when set). */
   cloneUrl?: string;
   baseBranch?: string;
+  /** The full id of the commit to start from. Needs `baseBranch`, whose latest is the default. */
+  commit?: string;
   workingBranch?: string;
   /** Opt-in branch push & PR creation when the run produces changes (default false). */
   autoCreatePr?: boolean;

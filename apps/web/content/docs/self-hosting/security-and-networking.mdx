@@ -68,6 +68,8 @@ All key and cookie signature comparisons use constant-time `timingSafeEqual`.
 | `operator` | Full read and write access (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`) |
 | `viewer` | Read-only `GET` access; mutating requests return `403 Forbidden` |
 
+Give each person their own key. Approvals and messages are saved under the name on the key, and [a request can't choose another name](/docs/reference/rest-api#whose-name-is-saved).
+
 ### Built-In CSRF Protection
 
 Even when auth is disabled locally, `server.ts` rejects cross-site browser mutations (`POST`, `PUT`, `PATCH`, `DELETE`) whenever the `Sec-Fetch-Site` header is present and not `same-origin` or `none`.
