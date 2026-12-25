@@ -29,9 +29,34 @@ export function resolveWorkerModel(
   worker: ResolvedWorker | undefined,
   harnessType: string,
 ): { model?: string; reasoningLevel?: string } {
-  if (!worker) return {};
+  // The mock agent uses no model, so naming the worker's would mislead whoever reads the run.
+  if (!worker || harnessType === "mock") return {};
   if (worker.execution.kind === "model") return { model: worker.execution.model };
   const { type, model, reasoningLevel } = worker.execution.harness;
-  if (harnessType !== type && harnessType !== "mock") return {};
+  if (harnessType !== type) return {};
   return { model, ...(reasoningLevel ? { reasoningLevel } : {}) };
+}
+
+/**
+ * Which agent and model a new run gets. `planAgent` in `apps/web/src/lib/agents.ts` tells people
+ * the same before they start one, so change them together.
+ */
+export function resolveRunAgent(
+  request: { harness?: string; model?: string; reasoningLevel?: string },
+  worker: ResolvedWorker | undefined,
+  forceHarnessType?: string,
+): { harnessType: string; model?: string; reasoningLevel?: string } {
+  const harnessType =
+    request.harness?.trim() ||
+    forceHarnessType ||
+    (worker?.execution.kind === "harness" ? worker.execution.harness.type : undefined) ||
+    "claude-code";
+  const inherited = resolveWorkerModel(worker, harnessType);
+  const model = request.model?.trim() || inherited.model;
+  const reasoningLevel = request.reasoningLevel?.trim() || inherited.reasoningLevel;
+  return {
+    harnessType,
+    ...(model ? { model } : {}),
+    ...(reasoningLevel ? { reasoningLevel } : {}),
+  };
 }

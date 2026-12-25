@@ -17,10 +17,12 @@ import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import { Textarea } from "@/components/ui/textarea";
+import { describeAgent, getAgentName, planAgent } from "@/lib/agents";
 import { getStageLabel } from "@/lib/stages";
 import type {
   BlueprintGraphNode,
   BlueprintGraphPayload,
+  ControlPlaneRuntimeInfo,
   EventRecord,
   FactoryInfo,
   TaskDetailResponse,
@@ -30,6 +32,7 @@ interface StageInspectorProps {
   stage: BlueprintGraphNode | null;
   graph: BlueprintGraphPayload;
   factory: FactoryInfo;
+  runtime: ControlPlaneRuntimeInfo | undefined;
   taskDetail: TaskDetailResponse | null;
   onRespondGate: (gateId: string, answer: string, note?: string) => Promise<void>;
   onInspectRun?: (runId: string) => void;
@@ -43,7 +46,7 @@ function renderEventLine(ev: EventRecord): { tag: string; tone: string; body: st
       return {
         tag: "session",
         tone: "text-sky-300",
-        body: `${String(e.harnessType ?? "")} session=${String(e.sessionId ?? "")}`,
+        body: `${getAgentName(String(e.harnessType ?? ""))} session=${String(e.sessionId ?? "")}`,
       };
     case "tool_use":
       return {
@@ -108,6 +111,7 @@ export function StageInspector({
   stage,
   graph,
   factory,
+  runtime,
   taskDetail,
   onRespondGate,
   onInspectRun,
@@ -143,11 +147,7 @@ export function StageInspector({
   );
   const isSubmitting = openGate ? submittingGateId === openGate.id : false;
 
-  const execSummary = worker
-    ? worker.execution.kind === "model"
-      ? worker.execution.model
-      : `${worker.execution.harness.type} · ${worker.execution.harness.model}`
-    : "—";
+  const nextAgent = worker && planAgent({ factory, runtime, worker: worker.name });
 
   return (
     <ScrollArea className="h-full">
@@ -166,7 +166,7 @@ export function StageInspector({
                 <Cpu className="h-3 w-3 text-zinc-400" />
                 {worker.name}
               </span>
-              <span className="font-mono text-[11px] text-zinc-400">{execSummary}</span>
+              {nextAgent && <span className="text-[11px]">New runs use {describeAgent(nextAgent)}</span>}
             </div>
           )}
         </div>
@@ -346,7 +346,7 @@ export function StageInspector({
                     </div>
                   </div>
                   <div className="flex flex-wrap gap-x-3 gap-y-1 font-mono text-[10px] text-zinc-400">
-                    <span>harness={run.harnessType}</span>
+                    <span>{describeAgent(run)}</span>
                     {run.harnessSessionId && <span>session={run.harnessSessionId}</span>}
                     {run.usage && (
                       <span>

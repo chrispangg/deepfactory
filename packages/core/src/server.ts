@@ -48,7 +48,7 @@ import { TaskRecoveryLoop } from "./task-recovery.ts";
 import { handlePlatformApiRequest } from "./platform-api.ts";
 import { ScorerEngine } from "./scorer-engine.ts";
 import { parseTaskBudget } from "./task-limit.ts";
-import { summarizeTaskStages, type TaskStage } from "./task-stages.ts";
+import { listTaskAgents, summarizeTaskStages, type TaskAgent, type TaskStage } from "./task-stages.ts";
 import { verifyAndNormalizeGitHubWebhook, verifyCustomWebhook } from "./webhook-ingress.ts";
 
 export interface BlueprintGraphNode {
@@ -425,6 +425,8 @@ export interface TaskListItem {
   activeStage?: string;
   /** One entry for each Blueprint stage the task has run. */
   stages: TaskStage[];
+  /** Each agent and model that worked on the task, in the order they started. */
+  agents: TaskAgent[];
   openGate?: GateRecord;
   scores: ScoreRecord[];
 }
@@ -910,6 +912,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             runsCount: runs.length,
             ...(topFrame ? { activeStage: topFrame.currentStage } : {}),
             stages: summarizeTaskStages(runs),
+            agents: listTaskAgents(runs),
             ...(gates.find((g) => g.status === "open")
               ? { openGate: gates.find((g) => g.status === "open") }
               : {}),

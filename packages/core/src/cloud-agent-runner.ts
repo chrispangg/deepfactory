@@ -46,7 +46,7 @@ import {
   type ChildChanges,
 } from "./child-handoff.ts";
 import { saveFactoryVersion } from "./factory-version.ts";
-import { resolveEnvironmentAuth, resolveWorkerModel } from "./harness-launch.ts";
+import { resolveEnvironmentAuth, resolveRunAgent } from "./harness-launch.ts";
 import {
   buildHookStagedFiles,
   resolveDefaultHarnessRuntimeDir,
@@ -239,7 +239,7 @@ function assertStagedOutsideWorkspace(
   });
   if (inside === undefined) return;
   throw new Error(
-    `Harness '${harnessType}' puts '${inside}' inside the workspace, where the agent could commit it. Set its runtimeDir to an absolute path outside '${workspaceDir}'.`,
+    `Agent '${harnessType}' puts '${inside}' inside the workspace, where the agent could commit it. Set its runtimeDir to an absolute path outside '${workspaceDir}'.`,
   );
 }
 
@@ -402,21 +402,16 @@ export class CloudAgentRunEngine {
           ? effectiveFactory.workers[effectiveFactory.foreman]
           : undefined;
 
-    const harnessType =
-      req.harness?.trim() ||
-      this.forceHarnessType ||
-      (worker?.execution.kind === "harness" ? worker.execution.harness.type : undefined) ||
-      "claude-code";
-
+    const { harnessType, model, reasoningLevel } = resolveRunAgent(
+      req,
+      worker,
+      this.forceHarnessType,
+    );
     if (!this.harnesses[harnessType]) {
       throw new Error(
-        `Unsupported harness '${harnessType}'. Available: ${Object.keys(this.harnesses).join(", ")}`,
+        `Unsupported agent '${harnessType}'. Available: ${Object.keys(this.harnesses).join(", ")}`,
       );
     }
-
-    const inherited = resolveWorkerModel(worker, harnessType);
-    const model = req.model?.trim() || inherited.model;
-    const reasoningLevel = req.reasoningLevel?.trim() || inherited.reasoningLevel;
 
     const runnerName = req.runner?.trim() || worker?.runner || undefined;
     const runId = `run-${randomUUID().slice(0, 8)}`;
@@ -1272,7 +1267,7 @@ export class CloudAgentRunEngine {
       await this.stateStore.updateRun(runId, {
         status: "failed",
         errorCode: "UNSUPPORTED_HARNESS",
-        errorMessage: `No HarnessAdapter registered for '${initialRun.harnessType}'.`,
+        errorMessage: `Agent '${initialRun.harnessType}' isn't set up on this server.`,
         finishedAt: failedAt,
       });
       const failed = (await this.stateStore.getRun(runId))!;
@@ -1345,6 +1340,7 @@ export class CloudAgentRunEngine {
       ? { filesChanged: 0, insertions: 0, deletions: 0, ...initialRun.gitOutcome, pushStarted: false }
       : initialRun.gitOutcome;
     let cumulativeUsage: UsageMetrics | undefined = initialRun.usage;
+    let reportedModel = initialRun.reportedModel;
     let lastSummary =
       typeof initialRun.outputs?.summary === "string" ? initialRun.outputs.summary : "";
     let finalStatus: RunRecord["status"] = "succeeded";
@@ -1691,10 +1687,20 @@ export class CloudAgentRunEngine {
         let lineBuf = "";
         let exitCode = 0;
 
+        const saveReportedModel = async (reported: string | undefined) => {
+          const model = reported && redactor.redactString(reported).trim();
+          if (!model || model === reportedModel) return;
+          reportedModel = model;
+          await this.stateStore.updateRun(runId, { reportedModel });
+          const updated = await this.stateStore.getRun(runId);
+          if (updated) this.onRunUpdated?.(updated);
+        };
+
         let announcedSessionId: string | undefined;
         const processParsedEvent = async (event: NormalizedEvent): Promise<boolean> => {
           if (takenOver) return false;
           if (event.kind === "session_init") {
+            await saveReportedModel(event.model);
             if (event.sessionId === announcedSessionId) return true;
             announcedSessionId = event.sessionId;
           }
@@ -1862,8 +1868,8 @@ export class CloudAgentRunEngine {
           errorCode = "HARNESS_EXIT_NONZERO";
           errorMessage =
             exitCode === 127
-              ? `Harness '${harness.type}' exited with code 127, which usually means '${cmdSpec.cmd[0]}' is not installed in sandbox '${target.targetRef}'. Use an image that has it, such as '${DEFAULT_SANDBOX_IMAGE}'.`
-              : `Harness '${harness.type}' exited with code ${exitCode}.`;
+              ? `Agent '${harness.type}' exited with code 127, which usually means '${cmdSpec.cmd[0]}' is not installed in sandbox '${target.targetRef}'. Use an image that has it, such as '${DEFAULT_SANDBOX_IMAGE}'.`
+              : `Agent '${harness.type}' exited with code ${exitCode}.`;
           break;
         }
       }

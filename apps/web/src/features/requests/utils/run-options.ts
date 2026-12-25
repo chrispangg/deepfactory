@@ -45,10 +45,12 @@ export const DEFAULT_RUN_OPTIONS: RunOptions = {
   runner: "",
 };
 
-export const HARNESSES = ["claude-code", "codex", "mock"];
-
-/** Reads remembered choices, dropping any the factory no longer offers. */
-export function parseRunOptions(raw: string | null, factory: FactoryInfo): RunOptions {
+/** Reads remembered choices, dropping any the factory or server no longer offers. */
+export function parseRunOptions(
+  raw: string | null,
+  factory: FactoryInfo,
+  agentTypes: string[],
+): RunOptions {
   let saved: Record<string, unknown> = {};
   try {
     const parsed: unknown = JSON.parse(raw ?? "{}");
@@ -70,7 +72,7 @@ export function parseRunOptions(raw: string | null, factory: FactoryInfo): RunOp
     openPr: saved.openPr === true,
     prReady: saved.prReady === true,
     branch: text("branch"),
-    harness: oneOf("harness", HARNESSES),
+    harness: oneOf("harness", agentTypes),
     worker: oneOf("worker", Object.keys(factory.workers)),
     model: text("model"),
     runner: oneOf("runner", Object.keys(factory.runners)),

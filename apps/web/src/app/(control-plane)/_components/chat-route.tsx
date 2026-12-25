@@ -16,6 +16,7 @@ import { buildContinuePayload } from "@/features/chat/utils/continue-run";
 import { RequestSidebar } from "@/features/requests/components/request-sidebar";
 import { useAnswerGate } from "@/features/requests/hooks/use-answer-gate";
 import { useMarkOpened } from "@/features/requests/hooks/use-opened-requests";
+import { getAgentNameInText, planAgent } from "@/lib/agents";
 import { browserStorage } from "@/lib/browser-storage";
 import { HOME_ROUTE } from "@/lib/control-plane-routes";
 import { buildRequests } from "@/lib/requests";
@@ -39,6 +40,7 @@ function ChatLoader({ id, headerStart }: { id: string; headerStart: ReactNode })
   const {
     isSampleMode,
     authState,
+    healthData,
     factoryData,
     loadSnapshot,
     refreshCloudRuns,
@@ -104,6 +106,9 @@ function ChatLoader({ id, headerStart }: { id: string; headerStart: ReactNode })
   }
 
   const graph = factoryData?.blueprintGraph;
+  const nextAgent = factoryData
+    ? planAgent({ factory: factoryData.factory, runtime: healthData?.runtime })
+    : undefined;
   const ranStages = source.kind === "task" ? source.detail.stages : undefined;
   return (
     <ChatView
@@ -111,6 +116,7 @@ function ChatLoader({ id, headerStart }: { id: string; headerStart: ReactNode })
       source={source}
       linkedRunId={id === chat.id ? undefined : id}
       isSampleMode={isSampleMode}
+      nextAgent={nextAgent && getAgentNameInText(nextAgent.harnessType)}
       canWrite={authState?.role !== "viewer"}
       // The answer is saved long before its request ends, so stop waiting once the gate closes.
       pendingAnswer={chat.gate && answering.get(chat.gate.id)}

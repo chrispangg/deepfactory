@@ -13,7 +13,21 @@ Each request opens as one chat at `/chat?id=<id>`, where the ID is a run or a Bl
 - **Terminal** — [The same run as terminal output](#terminal-view). Select **Chat** to go back.
 - **Message box** — Reply, stop the agent, or [answer an approval](/docs/concepts/blueprints-and-gates#answering-an-approval). See [Follow-Ups & Cancellation](/docs/cloud-runs/followups-and-cancellation).
 - **Changes** — [Every file the run changed](#changes-by-file). The button shows the lines added and removed.
-- **Details** (the info button) — Run ID, status, tokens, cost, agent, branch, scores, sub-agents, messages between agents and raw events. For a Blueprint, choose a stage at the top, and see what [the whole task](/docs/concepts/blueprints-and-gates#a-limit-for-the-whole-task) has used. You can also [score a run](/docs/foundry-config/scorers-and-benchmarks) or interrupt a turn here.
+- **Details** (the info button) — Run ID, status, tokens, cost, agent, model, branch, scores, sub-agents, messages between agents and raw events. For a Blueprint, choose a stage at the top, and see what [the whole task](/docs/concepts/blueprints-and-gates#a-limit-for-the-whole-task) has used. You can also [score a run](/docs/foundry-config/scorers-and-benchmarks) or interrupt a turn here.
+
+### Which Agent Did the Work
+
+The agent's name and model are beside the chat's title, or below it when there is little room. A Blueprint whose stages differ names them all there, and each stage then names its own.
+
+The names come from the run, not from today's settings:
+
+| Case | What the chat shows |
+| --- | --- |
+| A reply, or a run that goes on after a restart | The run's own agent, which also does the new work |
+| A stage that is tried again or sent back | The agent of that new run. It has the same [factory version](/docs/concepts/cloud-agent-runs#which-factory-version-a-run-uses), but a changed `SPECFOUNDRY_HARNESS` can give it another agent |
+| The agent said which model it uses | That model. Otherwise, the model it was asked to use |
+| Neither is known, such as Codex with its own default | **Details** says the model isn't known |
+| The practice agent (`mock`) | No model, because it doesn't use one |
 
 ### Terminal View
 

@@ -27,7 +27,7 @@ All Control Plane endpoints are served on port `4310` by default (`packages/core
 | --- | --- | --- |
 | `GET` | `/api/factory` | Returns live `CompiledFactory` IR and React Flow `blueprintGraph` (`nodes`, `edges`). `scopePath` lists the groups a node is in, outermost first, and a group's last stage links to whatever follows the group |
 | `GET` | `/api/events/stream` | Global SSE stream (`connected`, `task_updated`, `run_updated`, `message_updated`, `event`, `gate_opened`, `gate_answered`, `scores_updated`). Optional `?taskId=` and `?runId=` filters |
-| `GET` | `/api/tasks` | Lists Blueprint tasks (`?limit=50`), each with its `task`, [`stages`](#task-stages), open gate, and scores |
+| `GET` | `/api/tasks` | Lists Blueprint tasks (`?limit=50`), each with its `task`, [`stages`](#task-stages), [`agents`](#agents-and-models), open gate, and scores |
 | `POST` | `/api/tasks` | Starts a Blueprint task `{ prompt, startStage?, triggerSource?, repo?, budget? }`. Runs synchronously by default; pass `?sync=false` to run in background |
 | `GET` | `/api/tasks/:id` | Returns `{ task, stages, runs, gates, events, scores, usage, limit, reachedLimit? }` for one task |
 | `POST` | `/api/tasks/:id/cancel` | [Stops the task](/docs/concepts/blueprints-and-gates#stopping-a-task) and all its runs (`202`). Does nothing if it was already stopped |
@@ -65,6 +65,16 @@ In `GET /api/tasks/:id`, `usage` is `{ tokens, costUsd }` for all the task's run
 | `sentBackBy` | The later stage that sent the work back, if that started the latest visit |
 
 When a task fails for a reason that isn't a failed run, `task.errorMessage` says why, such as [reaching the stage limit](/docs/foundry-config/blueprints#stage-limit) or [a pull request that couldn't be opened](/docs/cloud-runs/pull-request-delivery#when-a-blueprints-pull-request-cant-be-opened).
+
+### Agents and Models
+
+Each run records which agent did the work. In `GET /api/tasks`, `agents` lists the different ones among the task's runs, oldest first, without child runs.
+
+| Field | Description |
+| --- | --- |
+| `harnessType` | The [agent's `type`](/docs/foundry-config/workers-and-harnesses#built-in-coding-harnesses), such as `claude-code`. It never changes after the run is created |
+| `model` | The model the run asked for. Missing when the agent chooses for itself |
+| `reportedModel` | The model the agent said it used. Missing until it says so. Some agents never do, and runs from before this field don't have it |
 
 ## Cloud Agent Runs (`/api/v1/runs`)
 
