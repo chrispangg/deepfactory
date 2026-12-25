@@ -1,6 +1,6 @@
 {
   "extends": "./tsconfig.json",
-  "compilerOptions": { "incremental": false },
+  "compilerOptions": { "incremental": false, "allowImportingTsExtensions": true },
   "include": [
     "next-env.d.ts",
     "src/**/*.test.ts",

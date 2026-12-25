@@ -232,6 +232,29 @@ describe.each(DATABASES)("retrying a task (%s)", (database) => {
     expect(host.started()).toEqual(["code", "ship", "ship"]);
   });
 
+  hostTest("after a restart uses today's agent, and earlier runs keep theirs", TWO_STAGES, async (host) => {
+    const first = await host.serve();
+    host.fail("ship");
+    const taskId = await first.start();
+    expect((await first.waitForEnd(taskId)).status).toBe("failed");
+    await first.stop();
+
+    const second = await host.serve({ agent: "other" });
+    host.allow("ship");
+    await second.retryTask(taskId);
+    await expectFinished(host, second, taskId, ["code", "ship"]);
+    const runs = await second.listRuns(taskId);
+    expect(runs.map((run) => [run.stageName, run.harnessType])).toEqual([
+      ["code", "scripted"],
+      ["ship", "scripted"],
+      ["ship", "other"],
+    ]);
+    expect((await second.getTask(taskId)).agents).toEqual([
+      { harnessType: "scripted" },
+      { harnessType: "other" },
+    ]);
+  });
+
   hostTest("works without a Blueprint", HEADER, async (host) => {
     const server = await host.serve();
     host.fail("solo");

@@ -3,6 +3,7 @@
  * `recording.json` and keeps what the visitor does in their tab. It refuses anything it can't
  * answer, so no API call reaches a network. `build.ts` loads it before the app.
  */
+import { getAgentModel } from "../apps/web/src/lib/agents";
 import type { RunRecord, ScoresResponse, SpendAnalyticsResponse } from "../apps/web/src/types/api";
 import { type Frame, type Recording, type Tape, unpack } from "./recording";
 
@@ -184,7 +185,7 @@ function getSpending(runs: RunRecord[]): SpendAnalyticsResponse {
   return {
     totals: { ...totals, totalRuns, totalCostUsd },
     byWorker: groupBy((run) => run.workerName).map(([workerName, list]) => ({ workerName, ...sum(list) })),
-    byModel: groupBy((run) => run.model ?? "default").map(([model, list]) => ({
+    byModel: groupBy((run) => getAgentModel(run) ?? "default").map(([model, list]) => ({
       model,
       harnessType: list[0]!.harnessType,
       ...sum(list),

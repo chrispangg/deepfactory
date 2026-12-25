@@ -83,6 +83,8 @@ interface ChatViewProps {
   /** The step to show first under Details, when the address names one. */
   linkedRunId?: string;
   isSampleMode: boolean;
+  /** The agent a new run from here would use. */
+  nextAgent?: string;
   /** False for viewers, who can read a chat but not act on it. */
   canWrite: boolean;
   /** An answer on its way to the server. */
@@ -119,6 +121,7 @@ export function ChatView({
   source,
   linkedRunId,
   isSampleMode,
+  nextAgent,
   canWrite,
   pendingAnswer,
   changes,
@@ -343,7 +346,7 @@ export function ChatView({
               ? "Or start a new run"
               : "Start a new run to continue"
           }
-          hint={describeContinue(chat)}
+          hint={describeContinue(chat, nextAgent)}
           onSend={onContinue}
         />
       );
@@ -383,7 +386,7 @@ export function ChatView({
       <section
         aria-label="Chat"
         className={cn(
-          "flex min-w-0 flex-1 flex-col",
+          "@container flex min-w-0 flex-1 flex-col",
           panel && "max-lg:invisible",
           panel && isWide && "lg:hidden",
         )}
@@ -395,10 +398,23 @@ export function ChatView({
               <ArrowLeft />
             </Link>
           </Button>
-          <h1 className="min-w-0 truncate font-medium text-zinc-100 lg:pl-1" title={request.title}>
-            {request.title}
-          </h1>
-          {repo && <span className="hidden shrink-0 text-[13px] text-zinc-400 sm:inline">{repo}</span>}
+          <div className="flex min-w-0 flex-col lg:pl-1 @3xl:flex-row @3xl:items-baseline @3xl:gap-3">
+            <h1
+              className="min-w-0 truncate leading-5 font-medium text-zinc-100"
+              title={request.title}
+            >
+              {request.title}
+            </h1>
+            <p className="flex min-w-0 gap-3 text-xs leading-4 text-zinc-400 @3xl:shrink-0 @3xl:text-[13px]">
+              {repo && <span className="hidden shrink-0 sm:inline">{repo}</span>}
+              {request.agents && (
+                <span className="truncate" title={request.agents}>
+                  <span className="sr-only">Agent: </span>
+                  {request.agents}
+                </span>
+              )}
+            </p>
+          </div>
           <div className="ml-auto flex shrink-0 items-center gap-1">
             <Button
               variant="ghost"
@@ -631,7 +647,11 @@ export function ChatView({
             ) : panel === "stages" ? (
               <section aria-label="Stages" className="flex h-full flex-col">
                 <div className="flex h-12 shrink-0 items-center justify-between border-b border-zinc-800 pr-2 pl-4">
-                  <h2 className="mr-auto text-sm font-medium text-zinc-100">Stages</h2>
+                  <h2 className="text-sm font-medium text-zinc-100">Stages</h2>
+                  {/* On a phone this covers the header that already says it. */}
+                  <p className="mr-auto min-w-0 truncate px-3 text-xs text-zinc-400 lg:invisible">
+                    {request.agents}
+                  </p>
                   {renderGraph && isWideScreen && (
                     <Button
                       variant="ghost"
@@ -675,6 +695,7 @@ export function ChatView({
                   {stages && (
                     <span className="shrink-0 text-[13px] text-zinc-400">
                       {getLeafSteps(stages).length} stages in this Blueprint
+                      {request.agents && `, ${request.agents}`}
                     </span>
                   )}
                 </div>

@@ -51,7 +51,7 @@ export function BenchmarksView({
             Benchmark Suites &amp; Matrix Trials
           </h1>
           <p className="mt-1 text-xs text-zinc-400">
-            Compare worker configurations, models, and harnesses across repeatable Open Factory
+            Compare worker configurations, models, and agents across repeatable Open Factory
             Spec benchmark tasks graded by the Correctness Scorer.
           </p>
         </div>
@@ -68,7 +68,7 @@ export function BenchmarksView({
             <p className="text-xs text-zinc-500">
               Add a <code className="font-mono text-zinc-300">benchmarks/&lt;suite&gt;/suite.yaml</code>{" "}
               and task YAML files under <code className="font-mono text-zinc-300">tasks/</code> to
-              run model &amp; harness comparison matrices.
+              run model &amp; agent comparison matrices.
             </p>
           </div>
         ) : (

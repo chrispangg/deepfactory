@@ -114,22 +114,22 @@ function RowProgress({
   isDone: boolean;
   isApproving: boolean;
 }) {
-  const { stages, subAgents, currentStages } = request;
+  const { stages, subAgents, currentStages, agents } = request;
   // Once everything is over, how it was split up is only of interest in the chat.
   const showSubAgents = subAgents && (!isDone || subAgents.active.length > 0);
-  if (stages || showSubAgents) {
-    return (
-      <>
-        {stages && <StageTrack steps={isApproving ? withAnswerSent(stages) : stages} />}
-        {showSubAgents && <SubAgentProgressBar progress={subAgents} />}
-      </>
-    );
-  }
-  if (isDone) return null;
+  const place = !stages && !showSubAgents && !isDone && currentStages.map(describePlace).join(", ");
   return (
-    <p className="hidden text-[13px] text-zinc-500 lg:block">
-      {request.taskId ? currentStages.map(describePlace).join(", ") : "One agent, no stages"}
-    </p>
+    <>
+      {stages && <StageTrack steps={isApproving ? withAnswerSent(stages) : stages} />}
+      {showSubAgents && <SubAgentProgressBar progress={subAgents} />}
+      {place && <p className="text-[13px] text-zinc-500">{place}</p>}
+      {agents && (
+        <p title={agents} className="truncate text-[13px] text-zinc-500">
+          <span className="sr-only">Agent: </span>
+          {agents}
+        </p>
+      )}
+    </>
   );
 }
 
@@ -171,7 +171,8 @@ export function RequestRow({
       className={cn(
         "relative grid grid-cols-[1rem_minmax(0,1fr)_auto] gap-x-3 border-b border-zinc-800/80 py-3.5 last:border-b-0",
         !isDone && "sm:grid-cols-[1rem_minmax(0,1fr)_auto_auto]",
-        hasProgressColumn && "lg:grid-cols-[1rem_minmax(0,1fr)_18.75rem_4.5rem_5.25rem]",
+        hasProgressColumn &&
+          "lg:grid-cols-[1rem_minmax(0,1fr)_18.75rem_4.5rem_5.25rem] lg:grid-rows-[auto_auto_1fr]",
       )}
     >
       <Icon className={`mt-0.5 h-4 w-4 ${className}`} aria-hidden />
@@ -185,7 +186,7 @@ export function RequestRow({
       </Link>
       <div
         className={cn(
-          "col-start-2 row-start-2 mt-1.5 space-y-1.5 empty:hidden max-lg:has-[p]:hidden",
+          "col-start-2 row-start-2 mt-1.5 space-y-1 empty:hidden",
           hasProgressColumn &&
             "lg:col-start-3 lg:row-span-3 lg:row-start-1 lg:mt-0 lg:self-center",
         )}

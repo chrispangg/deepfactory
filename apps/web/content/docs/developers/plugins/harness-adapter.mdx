@@ -89,7 +89,12 @@ export class ExampleHarnessAdapter implements HarnessAdapter {
     try {
       const obj = JSON.parse(trimmed) as Record<string, unknown>;
       if (obj.type === "init" && typeof obj.session_id === "string") {
-        return { kind: "session_init", sessionId: obj.session_id, harnessType: this.type };
+        return {
+          kind: "session_init",
+          sessionId: obj.session_id,
+          harnessType: this.type,
+          ...(typeof obj.model === "string" ? { model: obj.model } : {}),
+        };
       }
       if (obj.type === "text" && typeof obj.text === "string") {
         return { kind: "assistant_text", text: obj.text };
@@ -123,6 +128,8 @@ A follow-up often runs in a new sandbox, so the conversation has to travel in th
 
 ## Critical Invariants
 
+- **Report the model** — Add `model` to `session_init` when the CLI says which one it uses. It is saved as the run's `reportedModel`, and the app shows it before the model that was asked for.
+- **Give it a name** — Add the product's name to `AGENT_NAMES` in `apps/web/src/lib/agents.ts`. Without one, the app shows the `type`.
 - **Deterministic staging** — Sort `ctx.skills` by `name` and `Object.keys(ctx.mcpServers)` alphabetically. `assertHarnessAdapterConformance` verifies identical inputs produce identical JSON output so provider prompt caches stay hot.
 - **Stage outside the workspace** — Stage prompts, MCP configs, and skills under `/run/factory/<harness>`. They hold the run's access token, and an agent may commit anything in its workspace. A run fails before the agent starts if a staged file is inside it.
 - **Resolve absolute paths with `resolveInSandbox`** — The `local` sandbox has no filesystem of its own, so `rootDir` names the directory that stands in for `/`. Use it in every method that builds a path, and for paths written inside files.

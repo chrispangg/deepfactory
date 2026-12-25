@@ -1,3 +1,4 @@
+import { describeOwnAgent, summarizeAgents } from "@/lib/agents";
 import {
   buildRunRequest,
   buildTaskDetailRequest,
@@ -32,6 +33,8 @@ export interface TurnStage {
   /** Its groups and its own name, such as "Build › Backend › Database migration". */
   label: string;
   visit: number;
+  /** What sets its agent or model apart from the other stages'. */
+  agent?: string;
 }
 
 /** What someone said, and everything the agent did about it. */
@@ -184,13 +187,16 @@ function toMessageEntry(message: RunMessageRecord): Entry {
 function toTurnStages(runs: RunRecord[], graph?: BlueprintGraphPayload): Map<string, TurnStage> {
   const finishedVisits = new Map<string, number>();
   const stages = new Map<string, TurnStage>();
-  for (const { id, stageName, scopePath, status } of runs) {
+  const agents = summarizeAgents(runs);
+  for (const run of runs) {
+    const { id, stageName, scopePath, status } = run;
     if (!stageName) continue;
     const earlier = finishedVisits.get(stageName) ?? 0;
     stages.set(id, {
       runId: id,
       label: [...scopePath, stageName].map((name) => getStageLabel(graph, name)).join(" › "),
       visit: earlier + 1,
+      agent: describeOwnAgent(run, agents),
     });
     if (status !== "failed" && status !== "cancelled") finishedVisits.set(stageName, earlier + 1);
   }

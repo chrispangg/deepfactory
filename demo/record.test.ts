@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { record } from "./record";
-import { pack, unpack } from "./recording";
+import { pack, type Recording, unpack } from "./recording";
 
 const saved = unpack(await Bun.file(join(import.meta.dir, "recording.json")).json());
 
@@ -14,6 +14,8 @@ test("the recorder still works, and the saved recording matches the shop", async
 
   // If this fails, `demo/shop` or the API changed. Run `bun run demo:record`.
   for (const path of ["/api/factory", "/api/v1/factory/files"]) expect(saved.shared[path]).toEqual(fresh.shared[path]);
+  const listAgents = ({ tapes }: Recording) => Object.values(tapes).map((tape) => tape.frames.at(-1)!.item.agents);
+  expect(listAgents(saved)).toEqual(listAgents(fresh));
 }, 60_000);
 
 test("the saved recording holds nothing from the machine that made it", () => {

@@ -50,3 +50,21 @@ export function summarizeTaskStages(runs: RunRecord[]): TaskStage[] {
     };
   });
 }
+
+/** An agent that worked on a task, as its runs recorded it. */
+export type TaskAgent = Pick<RunRecord, "harnessType" | "model" | "reportedModel">;
+
+/** The different agents and models in a task's runs, oldest first. */
+export function listTaskAgents(runs: RunRecord[]): TaskAgent[] {
+  const agents = new Map<string, TaskAgent>();
+  for (const { harnessType, model, reportedModel } of runs) {
+    const key = JSON.stringify([harnessType, model, reportedModel]);
+    if (agents.has(key)) continue;
+    agents.set(key, {
+      harnessType,
+      ...(model ? { model } : {}),
+      ...(reportedModel ? { reportedModel } : {}),
+    });
+  }
+  return [...agents.values()];
+}
