@@ -18,6 +18,7 @@ import {
 import Link from "next/link";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { StageOutline } from "@/components/stage-outline";
+import { ThemeToggle } from "@/components/theme-toggle";
 import { Button } from "@/components/ui/button";
 import { browserStorage } from "@/lib/browser-storage";
 import { chatRoute, HOME_ROUTE } from "@/lib/control-plane-routes";
@@ -63,8 +64,6 @@ const STATE_LABELS: Record<RequestState, string> = {
 };
 
 const TERMINAL_KEY = "deepfactory:chat-terminal";
-
-const APPROVE_CLASS = "bg-emerald-500 px-3 text-[13px] text-zinc-950 hover:bg-emerald-400";
 
 type Panel = "changes" | "details" | "stages" | "factory";
 
@@ -229,7 +228,7 @@ export function ChatView({
       <Button
         size="icon"
         variant="ghost"
-        className="text-zinc-400"
+        className="text-muted-foreground"
         aria-label="Close"
         title="Close (Esc)"
         onClick={closePanel}
@@ -243,7 +242,7 @@ export function ChatView({
     () => (
       <>
         {pr && (
-          <Button asChild variant="ghost" size="sm" className="text-zinc-300">
+          <Button asChild variant="ghost" size="sm" className="text-foreground">
             <a href={pr.url} target="_blank" rel="noreferrer">
               {pr.number ? `PR #${pr.number}` : "PR"}
               <ExternalLink />
@@ -254,7 +253,7 @@ export function ChatView({
         <Button
           size="icon"
           variant="ghost"
-          className="hidden text-zinc-400 lg:inline-flex"
+          className="hidden text-muted-foreground lg:inline-flex"
           aria-label={isExpanded ? "Show the chat" : "Use the full width"}
           title={isExpanded ? "Show the chat" : "Use the full width"}
           onClick={() => setIsExpanded((expanded) => !expanded)}
@@ -281,15 +280,19 @@ export function ChatView({
   };
   const retryButton = (label: string) =>
     canWrite && (
-      <Button className="px-3 text-[13px]" disabled={isRetrying} onClick={() => void retry()}>
+      <Button className="px-3 text-xs" disabled={isRetrying} onClick={() => void retry()}>
         {raisedLimit ? `${label} with ${raisedLimit.label}` : label}
       </Button>
     );
 
-  const changesToggle = (label: string, className?: string, variant?: "outline") => (
+  const changesToggle = (
+    label: string,
+    className?: string,
+    variant: "default" | "outline" | "signal" = "default",
+  ) => (
     <Button
       variant={variant}
-      className={cn("px-3 text-[13px]", className)}
+      className={cn("px-3 text-xs", className)}
       aria-expanded={panel === "changes"}
       onClick={() => togglePanel("changes")}
     >
@@ -300,9 +303,11 @@ export function ChatView({
   const composer = ((): ReactNode => {
     if (!canWrite) {
       return isWaiting && gate ? (
-        <div className="rounded-2xl border border-amber-500/50 bg-zinc-900 px-4 py-3.5">
+        <div className="rounded-[2px] border border-signal bg-signal-surface px-4 py-3.5">
           <Markdown text={gate.prompt} />
-          <p className="mt-2 text-xs text-zinc-400">Your account can&apos;t approve this.</p>
+          <p className="mt-2 font-mono text-xs text-muted-foreground">
+            Your account can&apos;t approve this.
+          </p>
         </div>
       ) : null;
     }
@@ -330,13 +335,13 @@ export function ChatView({
           {...shared}
           placeholder="Or say what to change"
           approval={
-            <div className="flex flex-col gap-3 px-4 py-3.5">
+            <div className="flex flex-col gap-3 bg-signal-surface px-4 py-3.5">
               <div className="max-h-[35dvh] overflow-y-auto">
                 <Markdown text={gate.prompt} />
               </div>
               <div className="flex justify-end gap-2 max-sm:[&>*]:flex-1">
                 {changesToggle("See changes", undefined, "outline")}
-                <Button className={APPROVE_CLASS} onClick={approve}>
+                <Button variant="signal" className="px-3 text-xs font-semibold" onClick={approve}>
                   Approve
                 </Button>
               </div>
@@ -413,7 +418,7 @@ export function ChatView({
   const fileCount = `${changes.files} ${changes.files === 1 ? "file" : "files"}`;
 
   return (
-    <div className="relative flex h-full min-w-0 flex-1 text-sm leading-relaxed text-zinc-200">
+    <div className="relative flex h-full min-w-0 flex-1 bg-background text-sm leading-relaxed text-foreground">
       <section
         aria-label="Chat"
         className={cn(
@@ -422,21 +427,21 @@ export function ChatView({
           panel && isWide && "lg:hidden",
         )}
       >
-        <header className="flex h-12 shrink-0 items-center gap-2 border-b border-zinc-800 px-2 sm:px-3">
+        <header className="flex h-12 shrink-0 items-center gap-1.5 border-b border-border bg-background px-2 sm:gap-2 sm:px-3">
           {headerStart}
-          <Button asChild size="icon" variant="ghost" className="text-zinc-300 lg:hidden">
+          <Button asChild size="icon" variant="ghost" className="text-foreground lg:hidden">
             <Link href={HOME_ROUTE} aria-label="All runs">
               <ArrowLeft />
             </Link>
           </Button>
           <div className="flex min-w-0 flex-col lg:pl-1 @3xl:flex-row @3xl:items-baseline @3xl:gap-3">
             <h1
-              className="min-w-0 truncate leading-5 font-medium text-zinc-100"
+              className="min-w-0 truncate font-sans leading-5 font-medium text-foreground"
               title={request.title}
             >
               {request.title}
             </h1>
-            <p className="flex min-w-0 gap-3 text-xs leading-4 text-zinc-400 @3xl:shrink-0 @3xl:text-[13px]">
+            <p className="flex min-w-0 gap-3 font-mono text-[11px] leading-4 text-muted-foreground @3xl:shrink-0 @3xl:text-xs">
               {repo && <span className="hidden shrink-0 sm:inline">{repo}</span>}
               {request.agents && (
                 <span className="truncate" title={request.agents}>
@@ -446,10 +451,13 @@ export function ChatView({
               )}
             </p>
           </div>
-          <div className="ml-auto flex shrink-0 items-center gap-1">
+          <div className="ml-auto flex shrink-0 items-center gap-0.5 sm:gap-1">
             <Button
               variant="ghost"
-              className="text-[13px] text-zinc-400"
+              className={cn(
+                "px-2 text-xs",
+                isTerminal ? "bg-secondary text-foreground" : "text-muted-foreground",
+              )}
               title={isTerminal ? "Show as a chat" : "Show as terminal output"}
               onClick={toggleTerminal}
             >
@@ -459,7 +467,10 @@ export function ChatView({
             {renderGraph && (
               <Button
                 variant="ghost"
-                className="text-[13px] text-zinc-400"
+                className={cn(
+                  "px-2 text-xs",
+                  panel === "factory" ? "bg-secondary text-foreground" : "text-muted-foreground",
+                )}
                 aria-expanded={panel === "factory"}
                 title={stages ? "Blueprint and factory files" : "Factory files and Blueprint"}
                 onClick={() =>
@@ -474,19 +485,26 @@ export function ChatView({
             )}
             <Button
               variant="ghost"
-              className={cn("text-[13px]", changes.files > 0 ? "text-zinc-200" : "text-zinc-400")}
+              className={cn(
+                "px-2 text-xs",
+                panel === "changes"
+                  ? "bg-secondary text-foreground"
+                  : changes.files > 0
+                    ? "text-foreground"
+                    : "text-muted-foreground",
+              )}
               aria-expanded={panel === "changes"}
               onClick={() => togglePanel("changes")}
             >
               <FileDiff className="sm:hidden" />
               <span className="max-sm:sr-only">Changes</span>
               {changes.additions > 0 && (
-                <span className="font-mono text-xs text-emerald-400 max-sm:sr-only">
+                <span className="font-mono text-xs text-status-ok max-sm:sr-only">
                   +{changes.additions.toLocaleString()}
                 </span>
               )}
               {changes.deletions > 0 && (
-                <span className="font-mono text-xs text-rose-400 max-sm:sr-only">
+                <span className="font-mono text-xs text-status-fail max-sm:sr-only">
                   −{changes.deletions.toLocaleString()}
                 </span>
               )}
@@ -494,7 +512,9 @@ export function ChatView({
             <Button
               size="icon"
               variant="ghost"
-              className="text-zinc-400"
+              className={cn(
+                panel === "details" ? "bg-secondary text-foreground" : "text-muted-foreground",
+              )}
               aria-label="Details"
               title="Details"
               aria-expanded={panel === "details"}
@@ -502,6 +522,7 @@ export function ChatView({
             >
               <Info />
             </Button>
+            <ThemeToggle className="lg:hidden" />
           </div>
         </header>
         <StageStrip
@@ -524,15 +545,15 @@ export function ChatView({
             tabIndex={0}
             role="region"
             aria-label="Messages"
-            className="relative h-full overflow-y-auto outline-none focus-visible:ring-1 focus-visible:ring-zinc-600 focus-visible:ring-inset"
+            className="relative h-full overflow-y-auto outline-none focus-visible:ring-1 focus-visible:ring-signal focus-visible:ring-inset"
           >
             <div className="mx-auto max-w-[44rem] space-y-6 px-4 py-6">
               {chat.parentRunId && (
-                <p className="text-[13px] text-zinc-400">
+                <p className="font-mono text-xs text-muted-foreground">
                   Another run started this one.{" "}
                   <Link
                     href={chatRoute(chat.parentRunId)}
-                    className="text-emerald-300 underline-offset-4 hover:underline"
+                    className="text-signal-text underline underline-offset-4 hover:text-foreground"
                   >
                     Open it
                   </Link>
@@ -568,7 +589,7 @@ export function ChatView({
                       type="button"
                       title="Interrupts what the agent is doing now"
                       onClick={() => void actions.interrupt(activeRun.id)}
-                      className="rounded text-zinc-200 underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-zinc-500"
+                      className="rounded-[2px] font-mono text-signal-text underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-signal"
                     >
                       Send now
                     </button>
@@ -577,15 +598,15 @@ export function ChatView({
               ))}
 
               {isStalled && (
-                <p className="flex items-center gap-2 text-[13px] text-zinc-300">
-                  <CircleAlert className="size-4 shrink-0 text-amber-400" aria-hidden />
+                <p className="flex items-center gap-2 font-mono text-xs text-status-warn">
+                  <CircleAlert className="size-4 shrink-0" aria-hidden />
                   Stopped responding
                   {request.lastSeenAt && ` ${formatAge(request.lastSeenAt, nowMs)} ago`}. The server
                   running it may have stopped.
                 </p>
               )}
               {state === "stopped" && (
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-3 text-[13px] text-zinc-400">
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-3 font-mono text-xs text-muted-foreground">
                   Stopped
                   {chat.taskId && retryButton("Continue")}
                 </div>
@@ -593,14 +614,14 @@ export function ChatView({
               {state === "failed" && (
                 <section
                   aria-label="Failure"
-                  className="space-y-2.5 rounded-xl border border-rose-500/40 px-4 py-3.5"
+                  className="space-y-2.5 rounded-[2px] border border-status-fail/50 bg-status-fail-surface px-4 py-3.5"
                 >
-                  <h2 className="flex items-center gap-2 font-medium text-zinc-100">
-                    <CircleX className="size-4 shrink-0 text-rose-400" aria-hidden />
+                  <h2 className="flex items-center gap-2 font-mono text-xs font-semibold text-status-fail">
+                    <CircleX className="size-4 shrink-0" aria-hidden />
                     The run failed
                   </h2>
                   {request.errorMessage && (
-                    <p className="max-h-60 overflow-y-auto font-mono text-xs leading-5 break-words whitespace-pre-wrap text-zinc-300">
+                    <p className="max-h-60 overflow-y-auto font-mono text-xs leading-5 break-words whitespace-pre-wrap text-foreground">
                       {request.errorMessage}
                     </p>
                   )}
@@ -614,19 +635,19 @@ export function ChatView({
               {state === "pr" && pr && (
                 <section
                   aria-label="Pull request"
-                  className="flex flex-wrap items-center gap-x-4 gap-y-3 rounded-xl border border-zinc-700 px-4 py-3.5"
+                  className="flex flex-wrap items-center gap-x-4 gap-y-3 rounded-[2px] border border-border bg-card px-4 py-3.5"
                 >
-                  <h2 className="flex items-center gap-2 font-medium text-zinc-100">
-                    <GitPullRequest className="size-4 shrink-0 text-emerald-400" aria-hidden />
+                  <h2 className="flex items-center gap-2 font-mono text-xs font-semibold text-foreground">
+                    <GitPullRequest className="size-4 shrink-0 text-status-ok" aria-hidden />
                     {pr.number ? `PR #${pr.number}` : "The PR"} is ready
                   </h2>
                   <div className="flex flex-wrap gap-2 sm:ml-auto">
-                    <Button asChild variant="outline" className="px-3 text-[13px]">
+                    <Button asChild variant="outline" className="px-3 text-xs">
                       <a href={pr.url} target="_blank" rel="noreferrer">
                         {isGitHub(pr.url) ? "Open on GitHub" : "Open PR"}
                       </a>
                     </Button>
-                    {changesToggle("Review changes", APPROVE_CLASS)}
+                    {changesToggle("Review changes", undefined, "default")}
                   </div>
                 </section>
               )}
@@ -641,7 +662,7 @@ export function ChatView({
               variant="outline"
               aria-label="Jump to latest"
               title="Jump to latest"
-              className="absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full dark:bg-zinc-900"
+              className="absolute bottom-3 left-1/2 -translate-x-1/2 bg-card"
               onClick={jumpToLatest}
             >
               <ArrowDown />
@@ -652,21 +673,21 @@ export function ChatView({
         {(composer || error || isStale) && (
           <div className="mx-auto w-full max-w-[44rem] shrink-0 space-y-2 px-3 pt-1 pb-3 sm:px-4 sm:pb-4">
             {isStale && !error && (
-              <p role="alert" className="text-[13px] text-zinc-400">
+              <p role="alert" className="font-mono text-xs text-muted-foreground">
                 Can&apos;t reach the server, so this chat may be out of date. Trying again.
               </p>
             )}
             {error && (
               <div
                 role="alert"
-                className="flex items-start justify-between gap-3 rounded-lg border border-rose-500/40 px-3 py-2 text-[13px] text-rose-200"
+                className="flex items-start justify-between gap-3 rounded-[2px] border border-status-fail/50 bg-status-fail-surface px-3 py-2 font-mono text-xs text-status-fail"
               >
                 <span className="min-w-0 break-words">{error}</span>
                 <button
                   type="button"
                   aria-label="Dismiss"
                   onClick={onDismissError}
-                  className="mt-0.5 shrink-0 text-rose-300 hover:text-rose-100"
+                  className="mt-0.5 shrink-0 hover:text-foreground"
                 >
                   <X className="size-4" />
                 </button>
@@ -683,8 +704,8 @@ export function ChatView({
           tabIndex={-1}
           aria-label={PANEL_LABELS[panel]}
           className={cn(
-            "absolute inset-0 z-20 flex min-w-0 flex-col bg-zinc-950 outline-none lg:static",
-            isWide ? "lg:flex-1" : "lg:shrink-0 lg:border-l lg:border-zinc-800",
+            "absolute inset-0 z-20 flex min-w-0 flex-col bg-background outline-none lg:static",
+            isWide ? "lg:flex-1" : "lg:shrink-0 lg:border-l lg:border-border",
             !isWide && (panel === "stages" ? "lg:w-[25rem]" : "lg:w-[43%]"),
           )}
         >
@@ -693,16 +714,18 @@ export function ChatView({
               renderChanges(panelButtons)
             ) : panel === "stages" ? (
               <section aria-label="Stages" className="flex h-full flex-col">
-                <div className="flex h-12 shrink-0 items-center justify-between border-b border-zinc-800 pr-2 pl-4">
-                  <h2 className="text-sm font-medium text-zinc-100">Stages</h2>
+                <div className="flex h-12 shrink-0 items-center justify-between border-b border-border pr-2 pl-4">
+                  <h2 className="font-mono text-xs font-semibold text-foreground uppercase">
+                    Stages
+                  </h2>
                   {/* On a phone this covers the header that already says it. */}
-                  <p className="mr-auto min-w-0 truncate px-3 text-xs text-zinc-400 lg:invisible">
+                  <p className="mr-auto min-w-0 truncate px-3 font-mono text-xs text-muted-foreground lg:invisible">
                     {request.agents}
                   </p>
                   {renderGraph && isWideScreen && (
                     <Button
                       variant="ghost"
-                      className="h-8 px-2 text-[13px] text-zinc-300"
+                      className="h-8 px-2 text-xs text-muted-foreground"
                       onClick={() => openFactory("blueprint")}
                     >
                       <Workflow aria-hidden />
@@ -751,8 +774,10 @@ export function ChatView({
               />
             ) : (
               <section aria-label="Details" className="flex h-full flex-col">
-                <div className="flex h-12 shrink-0 items-center gap-1 border-b border-zinc-800 pr-2 pl-4">
-                  <h2 className="mr-auto text-sm font-medium text-zinc-100">Details</h2>
+                <div className="flex h-12 shrink-0 items-center gap-1 border-b border-border pr-2 pl-4">
+                  <h2 className="mr-auto font-mono text-xs font-semibold text-foreground uppercase">
+                    Details
+                  </h2>
                   {panelButtons}
                 </div>
                 <div className="min-h-0 flex-1 overflow-y-auto">
@@ -773,13 +798,14 @@ export function ChatView({
               </section>
             )}
           </div>
-          <div className="flex shrink-0 gap-2 border-t border-zinc-800 p-3 lg:hidden [&>*]:flex-1">
+          <div className="flex shrink-0 gap-2 border-t border-border p-3 lg:hidden [&>*]:flex-1">
             <Button variant="outline" onClick={closePanel}>
               Back to chat
             </Button>
             {canWrite && isWaiting && gate && (
               <Button
-                className={APPROVE_CLASS}
+                variant="signal"
+                className="font-semibold"
                 onClick={() => {
                   approve();
                   closePanel();

@@ -10,11 +10,11 @@ import {
   summarizeAgents,
 } from "@/lib/agents";
 import { chatRoute } from "@/lib/control-plane-routes";
+import { formatDuration } from "@/lib/format-duration";
 import { useLiveClock } from "@/lib/use-live-clock";
 import type { RunDetailResponse, RunRecord, RunStatus } from "@/types/api";
 import type { ChatActions } from "../hooks/use-chat-actions";
 import type { ChatSource } from "../utils/chat-source";
-import { formatDuration } from "@/lib/format-duration";
 
 const STATUS_LABELS: Record<RunStatus, string> = {
   queued: "Waiting to start",
@@ -34,7 +34,7 @@ const MESSAGE_LABELS: Record<string, string> = {
   cancelled: "Not finished",
 };
 
-const LINK_CLASS = "text-emerald-300 underline-offset-4 hover:underline";
+const LINK_CLASS = "text-signal-text underline-offset-4 hover:underline";
 
 function formatTime(iso: string | undefined): string | undefined {
   if (!iso) return undefined;
@@ -60,8 +60,8 @@ function ofLimit(used: number, limit: number | undefined, format: (value: number
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <section className="space-y-2.5 border-t border-zinc-800 px-4 py-4">
-      <h3 className="text-[13px] font-medium text-zinc-100">{title}</h3>
+    <section className="space-y-2.5 border-t border-border px-4 py-4">
+      <h3 className="font-mono text-xs font-semibold text-foreground uppercase">{title}</h3>
       {children}
     </section>
   );
@@ -71,8 +71,8 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
   if (!children) return null;
   return (
     <div className="grid grid-cols-[7.5rem_1fr] gap-3 py-1">
-      <dt className="text-zinc-400">{label}</dt>
-      <dd className="min-w-0 break-words text-zinc-200">{children}</dd>
+      <dt className="font-mono text-xs text-muted-foreground">{label}</dt>
+      <dd className="min-w-0 break-words text-foreground">{children}</dd>
     </div>
   );
 }
@@ -94,11 +94,11 @@ function CopyId({ id }: { id: string }) {
       <Button
         size="icon-xs"
         variant="ghost"
-        className="text-zinc-400"
+        className="text-muted-foreground"
         aria-label={copied ? "Run ID copied" : "Copy run ID"}
         onClick={() => void copy()}
       >
-        {copied ? <Check className="text-emerald-400" /> : <Copy />}
+        {copied ? <Check className="text-status-ok" /> : <Copy />}
       </Button>
     </span>
   );
@@ -109,7 +109,7 @@ function Json({ label, value }: { label: string; value: unknown }) {
     <pre
       tabIndex={0}
       aria-label={label}
-      className="max-h-96 overflow-auto rounded-md bg-zinc-900/70 p-3 font-mono text-xs leading-5 text-zinc-300"
+      className="max-h-96 overflow-auto rounded-[2px] border border-border bg-muted p-3 font-mono text-xs leading-5 text-foreground"
     >
       {JSON.stringify(value, null, 2)}
     </pre>
@@ -142,7 +142,7 @@ export function DetailsPanel({
   const isLive = run?.status === "running" || run?.status === "cancelling";
   const nowMs = useLiveClock(isLive && !isSampleMode);
 
-  if (!run) return <p className="p-4 text-[13px] text-zinc-400">No steps have started yet.</p>;
+  if (!run) return <p className="p-4 font-mono text-xs text-muted-foreground">No steps have started yet.</p>;
 
   const step: Partial<RunDetailResponse> | undefined =
     source.kind === "task" ? source.steps.get(run.id) : source.detail;
@@ -184,11 +184,11 @@ export function DetailsPanel({
       <div className="space-y-3 px-4 py-4">
         {runs.length > 1 && (
           <label className="flex items-center gap-3">
-            <span className="text-zinc-400">Step</span>
+            <span className="font-mono text-xs text-muted-foreground">Step</span>
             <select
               value={run.id}
               onChange={(e) => onSelectRun(e.target.value)}
-              className="h-8 min-w-0 flex-1 rounded-md border border-zinc-700 bg-zinc-950 px-2 text-zinc-100 focus-visible:border-zinc-500 focus-visible:outline-none"
+              className="h-8 min-w-0 flex-1 rounded-[2px] border border-border bg-card px-2 font-mono text-xs text-foreground focus-visible:border-signal focus-visible:outline-none"
             >
               {runs.map((r, i) => (
                 <option key={r.id} value={r.id}>
@@ -241,7 +241,7 @@ export function DetailsPanel({
                   <button
                     type="button"
                     onClick={onOpenFactory}
-                    className={`mt-1 block text-left ${LINK_CLASS}`}
+                    className={`mt-1 block text-left font-mono text-xs ${LINK_CLASS}`}
                   >
                     View Blueprint &amp; files
                   </button>
@@ -271,7 +271,7 @@ export function DetailsPanel({
           </Row>
           <Row label="Parent run">
             {run.parentRunId && (
-              <Link href={chatRoute(run.parentRunId)} className={LINK_CLASS}>
+              <Link href={chatRoute(run.parentRunId)} className={`font-mono text-xs ${LINK_CLASS}`}>
                 {run.parentRunId}
               </Link>
             )}
@@ -282,12 +282,12 @@ export function DetailsPanel({
                 <button
                   type="button"
                   onClick={onOpenFactory}
-                  className={`text-left ${LINK_CLASS}`}
+                  className={`text-left font-mono text-xs ${LINK_CLASS}`}
                 >
                   {run.stageName ?? run.taskId}
                 </button>
               ) : (
-                <Link href={chatRoute(run.taskId)} className={LINK_CLASS}>
+                <Link href={chatRoute(run.taskId)} className={`font-mono text-xs ${LINK_CLASS}`}>
                   {run.stageName ?? run.taskId}
                 </Link>
               ))}
@@ -342,26 +342,26 @@ export function DetailsPanel({
           <ul className="space-y-3">
             {scores.map((score) => (
               <li key={score.id}>
-                <p className="flex justify-between gap-3 text-zinc-200">
+                <p className="flex justify-between gap-3 font-mono text-xs text-foreground">
                   {score.scorerName}
-                  <span className={score.passed ? "text-emerald-300" : "text-rose-300"}>
+                  <span className={score.passed ? "text-status-ok" : "text-status-fail"}>
                     {score.passed ? "Passed" : "Failed"}, {score.score}
                   </span>
                 </p>
-                <p className="text-zinc-400">{score.rationale}</p>
-                <p className="text-xs text-zinc-500">
+                <p className="text-muted-foreground">{score.rationale}</p>
+                <p className="font-mono text-[11px] text-muted-foreground">
                   {[score.label, score.modelUsed].filter(Boolean).join(", ")}
                 </p>
               </li>
             ))}
             {missingScores.map((missing) => (
               <li key={missing.scorerName}>
-                <p className="flex justify-between gap-3 text-zinc-200">
+                <p className="flex justify-between gap-3 font-mono text-xs text-foreground">
                   {missing.scorerName}
-                  <span className="shrink-0 text-amber-300">No score</span>
+                  <span className="shrink-0 text-status-warn">No score</span>
                 </p>
-                <p className="text-zinc-400">{missing.reason}</p>
-                {missing.model && <p className="text-xs text-zinc-500">{missing.model}</p>}
+                <p className="text-muted-foreground">{missing.reason}</p>
+                {missing.model && <p className="font-mono text-[11px] text-muted-foreground">{missing.model}</p>}
               </li>
             ))}
           </ul>
@@ -373,18 +373,18 @@ export function DetailsPanel({
           <ol className="space-y-3">
             {messages.map((message) => (
               <li key={message.id}>
-                <p className="text-xs text-zinc-400">
+                <p className="font-mono text-[11px] text-muted-foreground">
                   {[
                     message.author ?? message.role,
                     formatTime(message.createdAt),
                     MESSAGE_LABELS[message.status] ?? message.status,
                   ].join(", ")}
                 </p>
-                <p className="mt-0.5 line-clamp-6 whitespace-pre-wrap break-words text-zinc-200">
+                <p className="mt-0.5 line-clamp-6 whitespace-pre-wrap break-words text-foreground">
                   {message.content}
                 </p>
                 {message.snapshotKey && (
-                  <p className="mt-0.5 font-mono text-xs break-all text-zinc-500">
+                  <p className="mt-0.5 font-mono text-[11px] break-all text-muted-foreground">
                     {message.snapshotKey}
                   </p>
                 )}
@@ -399,7 +399,7 @@ export function DetailsPanel({
           {children.length > 0 && (
             <>
               {childAgents?.differsBy !== "agent" && (
-                <p className="text-zinc-400">{childAgents?.label}</p>
+                <p className="font-mono text-xs text-muted-foreground">{childAgents?.label}</p>
               )}
               <ul className="space-y-2">
                 {children.map((child) => {
@@ -410,9 +410,11 @@ export function DetailsPanel({
                         <Link href={chatRoute(child.id)} className={`block truncate ${LINK_CLASS}`}>
                           {child.title || child.id}
                         </Link>
-                        {agent && <span className="block text-xs text-zinc-400">{agent}</span>}
+                        {agent && <span className="block font-mono text-[11px] text-muted-foreground">{agent}</span>}
                       </span>
-                      <span className="shrink-0 text-zinc-400">{STATUS_LABELS[child.status]}</span>
+                      <span className="shrink-0 font-mono text-xs text-muted-foreground">
+                        {STATUS_LABELS[child.status]}
+                      </span>
                     </li>
                   );
                 })}
@@ -426,7 +428,7 @@ export function DetailsPanel({
                 placeholder="Give a sub-agent a task"
                 value={subAgentPrompt}
                 onChange={(e) => setSubAgentPrompt(e.target.value)}
-                className="h-8 min-w-0 flex-1 rounded-md border border-zinc-700 bg-transparent px-2.5 text-zinc-100 placeholder:text-zinc-500 focus-visible:border-zinc-500 focus-visible:outline-none"
+                className="h-8 min-w-0 flex-1 rounded-[2px] border border-border bg-transparent px-2.5 font-mono text-xs text-foreground placeholder:text-muted-foreground focus-visible:border-signal focus-visible:outline-none"
               />
               <Button
                 type="submit"
@@ -446,10 +448,10 @@ export function DetailsPanel({
           <ul className="space-y-3">
             {mailbox.map((mail) => (
               <li key={mail.id}>
-                <p className="text-xs break-all text-zinc-400">
+                <p className="font-mono text-[11px] break-all text-muted-foreground">
                   {mail.kind} from {mail.fromRunId} to {mail.toRunId}
                 </p>
-                <p className="mt-0.5 whitespace-pre-wrap break-words text-zinc-200">{mail.body}</p>
+                <p className="mt-0.5 whitespace-pre-wrap break-words text-foreground">{mail.body}</p>
               </li>
             ))}
           </ul>
@@ -462,9 +464,9 @@ export function DetailsPanel({
         </Section>
       )}
 
-      <section className="border-t border-zinc-800 px-4 py-4">
+      <section className="border-t border-border px-4 py-4">
         <details>
-          <summary className="cursor-pointer font-medium text-zinc-100">
+          <summary className="cursor-pointer font-mono text-xs font-semibold text-foreground uppercase">
             Raw events ({events.length})
           </summary>
           <div className="mt-2.5">

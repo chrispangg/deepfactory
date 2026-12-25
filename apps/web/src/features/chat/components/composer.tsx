@@ -49,12 +49,14 @@ export function Composer({
       onSubmit={handleSubmit}
       aria-label="Message"
       className={cn(
-        "rounded-2xl border bg-zinc-900 focus-within:border-zinc-500",
-        approval ? "border-amber-500/50 focus-within:border-amber-400/70" : "border-zinc-700",
+        "rounded-[2px] border bg-card transition-colors",
+        approval
+          ? "border-signal focus-within:border-signal"
+          : "border-border focus-within:border-foreground",
       )}
     >
       {approval}
-      <div className={cn("flex items-end gap-2 p-2 pl-4", approval && "border-t border-zinc-800")}>
+      <div className={cn("flex items-end gap-2 p-2 pl-3.5", approval && "border-t border-border")}>
         <textarea
           ref={inputRef}
           rows={1}
@@ -70,7 +72,7 @@ export function Composer({
               e.currentTarget.form?.requestSubmit();
             }
           }}
-          className="field-sizing-content max-h-48 min-h-8 flex-1 resize-none bg-transparent py-1.5 text-[15px] leading-5 text-zinc-100 placeholder:text-zinc-400 focus:outline-none disabled:opacity-60 sm:text-sm"
+          className="field-sizing-content max-h-48 min-h-8 flex-1 resize-none bg-transparent py-1.5 font-sans text-[15px] leading-5 text-foreground placeholder:text-muted-foreground focus:outline-none disabled:opacity-60 sm:text-sm"
         />
         {onStop && (
           <Button
@@ -80,7 +82,6 @@ export function Composer({
             variant={approval ? "secondary" : "default"}
             aria-label="Stop"
             title="Stop"
-            className="rounded-full"
             onClick={onStop}
           >
             <Square className="size-3 fill-current" />
@@ -94,13 +95,12 @@ export function Composer({
             disabled={!text.trim() || disabled}
             aria-label="Send"
             title="Send (Ctrl or ⌘ + Enter)"
-            className="rounded-full"
           >
             <ArrowUp className="size-4" />
           </Button>
         )}
       </div>
-      {hint && <p className="px-4 pb-3 text-xs text-zinc-400">{hint}</p>}
+      {hint && <p className="border-t border-border px-3.5 py-2 font-mono text-[11px] text-muted-foreground">{hint}</p>}
     </form>
   );
 }

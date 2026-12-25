@@ -2,11 +2,11 @@ import { ListTree } from "lucide-react";
 import { Fragment } from "react";
 import { StageIcon, StageTrack } from "@/components/stage-track";
 import { SubAgentProgressBar } from "@/components/sub-agent-progress";
+import { formatDuration } from "@/lib/format-duration";
 import type { SubAgentProgress } from "@/lib/requests";
 import { describeStep, getCurrentSteps, getTrackMarks, type StageStep } from "@/lib/stages";
 import { useLiveClock } from "@/lib/use-live-clock";
 import { cn } from "@/lib/utils";
-import { formatDuration } from "@/lib/format-duration";
 
 /** A Blueprint's top level, where the work is inside it, and how far its sub-agents are. */
 export function StageStrip({
@@ -43,7 +43,7 @@ export function StageStrip({
   return (
     <section
       aria-label="Progress"
-      className="@container relative shrink-0 border-b border-zinc-800 px-4 text-[13px]"
+      className="@container relative shrink-0 border-b border-border bg-card/50 px-4 font-mono text-xs"
     >
       {steps && (
         <div className="flex h-10 items-center gap-3">
@@ -57,7 +57,7 @@ export function StageStrip({
               const note = [mark.note, step && workedFor(step)].filter(Boolean).join(", ");
               return (
                 <Fragment key={mark.key}>
-                  {index > 0 && <li aria-hidden className="h-px w-4 shrink-0 bg-zinc-700" />}
+                  {index > 0 && <li aria-hidden className="h-px w-4 shrink-0 bg-border" />}
                   <li
                     aria-current={mark.isCurrent ? "step" : undefined}
                     className={cn("flex items-center gap-1.5", mark.label.length > 12 && "min-w-0")}
@@ -68,10 +68,12 @@ export function StageStrip({
                       className={cn(
                         "truncate",
                         mark.isCurrent
-                          ? "font-medium text-zinc-50"
+                          ? mark.state === "approval"
+                            ? "font-semibold text-signal-text"
+                            : "font-semibold text-foreground"
                           : mark.state === "done"
-                            ? "text-zinc-300"
-                            : "text-zinc-500",
+                            ? "text-foreground/80"
+                            : "text-muted-foreground",
                       )}
                     >
                       {mark.label}
@@ -82,7 +84,7 @@ export function StageStrip({
                     {mark.state === "todo" && mark.key !== "more" && (
                       <span className="sr-only">still to come</span>
                     )}
-                    {note && <span className="shrink-0 text-zinc-400 tabular-nums">{note}</span>}
+                    {note && <span className="shrink-0 text-muted-foreground tabular-nums">{note}</span>}
                   </li>
                 </Fragment>
               );
@@ -93,12 +95,12 @@ export function StageStrip({
             aria-expanded={isOutlineOpen}
             onClick={onToggleOutline}
             className={cn(
-              "ml-auto flex h-8 shrink-0 items-center gap-1.5 rounded text-zinc-300 outline-none hover:text-zinc-100 focus-visible:ring-2 focus-visible:ring-zinc-500",
+              "ml-auto flex h-8 shrink-0 items-center gap-1.5 rounded-[2px] text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-signal",
               // On a phone the whole strip opens the stages.
               "max-lg:after:absolute max-lg:after:inset-0",
             )}
           >
-            <ListTree className="size-3.5 text-zinc-400" aria-hidden />
+            <ListTree className="size-3.5" aria-hidden />
             <span className="max-lg:sr-only">All stages</span>
           </button>
         </div>
@@ -113,11 +115,11 @@ export function StageStrip({
           {nested.map((step) => {
             const note = [describeStep(step), workedFor(step)].filter(Boolean).join(", ");
             return (
-              <p key={step.name} className="flex min-w-0 items-baseline gap-1.5 text-zinc-400">
+              <p key={step.name} className="flex min-w-0 items-baseline gap-1.5 text-muted-foreground">
                 <StageIcon state={step.state} className="self-center max-sm:mt-1 max-sm:self-start" />
                 <span className="min-w-0">
                   {step.path.slice(1).map((group) => `${group} › `)}
-                  <span className="font-medium text-zinc-100">{step.label}</span>
+                  <span className="font-medium text-foreground">{step.label}</span>
                   {note && <span className="tabular-nums"> {note}</span>}
                   {step.sentBackBy && `. Sent back by ${step.sentBackBy}`}
                 </span>
@@ -129,9 +131,9 @@ export function StageStrip({
               type="button"
               onClick={onShowSubAgents}
               title="See the sub-agents under Details"
-              className="relative z-1 flex items-center rounded underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-zinc-500"
+              className="relative z-1 flex items-center rounded-[2px] underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-signal"
             >
-              <SubAgentProgressBar progress={subAgents} className="text-zinc-300" />
+              <SubAgentProgressBar progress={subAgents} className="text-foreground/85" />
             </button>
           )}
         </div>

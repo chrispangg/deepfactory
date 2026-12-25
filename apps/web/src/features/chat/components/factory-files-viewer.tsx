@@ -385,11 +385,11 @@ export function FactoryFilesViewer({
   if (!filesAvailable || baseFiles.length === 0) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center">
-        <Lock className="size-5 text-zinc-500" aria-hidden />
-        <p className="text-sm font-medium text-zinc-200">
+        <Lock className="size-5 text-muted-foreground" aria-hidden />
+        <p className="font-mono text-sm font-medium text-foreground">
           Factory files aren&apos;t available for this run
         </p>
-        <p className="max-w-md text-[13px] text-zinc-400">
+        <p className="max-w-md text-[13px] text-muted-foreground">
           This run started before factory source files were saved with each run, so the exact files
           it used aren&apos;t on record.
         </p>
@@ -400,7 +400,12 @@ export function FactoryFilesViewer({
   const repoShortName = factorySource?.name ?? factoryName;
   const defaultBranch = factorySource?.branch ?? "main";
   const showEditFooter =
-    canEdit && (mode !== "view" || hasChanges || prResponse !== null || submitError !== null || reloadedBase !== null);
+    canEdit &&
+    (mode !== "view" ||
+      hasChanges ||
+      prResponse !== null ||
+      submitError !== null ||
+      reloadedBase !== null);
   const canSubmitPr =
     canEdit &&
     hasChanges &&
@@ -412,12 +417,12 @@ export function FactoryFilesViewer({
       {/* Desktop grouped file tree */}
       <nav
         aria-label="Factory files"
-        className="hidden w-64 shrink-0 overflow-y-auto border-r border-zinc-800 bg-zinc-950/60 p-2.5 lg:block"
+        className="hidden w-64 shrink-0 overflow-y-auto border-r border-border bg-card/50 p-2.5 lg:block"
       >
         <div className="space-y-4">
           {groups.map((group) => (
             <div key={group.category} className="space-y-1">
-              <p className="px-2 text-[11px] font-medium tracking-wider text-zinc-500 uppercase">
+              <p className="px-2 font-mono text-[11px] font-medium tracking-wider text-muted-foreground uppercase">
                 {group.label}
               </p>
               <ul className="space-y-0.5">
@@ -433,18 +438,18 @@ export function FactoryFilesViewer({
                         title={file.path}
                         onClick={() => onSelectPath(file.path)}
                         className={cn(
-                          "flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left font-mono text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-zinc-500",
+                          "flex w-full items-center justify-between gap-2 rounded-[2px] border-l-2 px-2 py-1.5 text-left font-mono text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-signal",
                           isActive
-                            ? "bg-zinc-800/90 text-zinc-100"
-                            : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200",
+                            ? "border-signal bg-secondary text-foreground"
+                            : "border-transparent text-muted-foreground hover:bg-secondary/60 hover:text-foreground",
                         )}
                       >
                         <span className="flex min-w-0 items-center gap-2">
-                          <FileIcon className="size-3.5 shrink-0 text-zinc-500" aria-hidden />
+                          <FileIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
                           <span className="min-w-0 truncate">{file.path}</span>
                         </span>
                         {isEdited && (
-                          <span className="shrink-0 font-sans text-[11px] font-medium text-amber-300">
+                          <span className="shrink-0 font-mono text-[11px] font-medium text-status-warn">
                             edited
                           </span>
                         )}
@@ -459,14 +464,14 @@ export function FactoryFilesViewer({
       </nav>
 
       {/* Phone file picker */}
-      <div className="shrink-0 border-b border-zinc-800 px-3 py-2 lg:hidden">
-        <label className="flex items-center gap-2 text-xs text-zinc-400">
+      <div className="shrink-0 border-b border-border px-3 py-2 lg:hidden">
+        <label className="flex items-center gap-2 text-xs text-muted-foreground">
           <span className="sr-only">Factory file</span>
           <select
             aria-label="Factory file"
             value={activeFile?.path ?? ""}
             onChange={(e) => onSelectPath(e.target.value)}
-            className="h-9 min-w-0 flex-1 rounded-md border border-zinc-700 bg-zinc-900 px-2.5 font-mono text-xs text-zinc-100 focus-visible:border-zinc-500 focus-visible:outline-none"
+            className="h-9 min-w-0 flex-1 rounded-[2px] border border-border bg-card px-2.5 font-mono text-xs text-foreground focus-visible:border-signal focus-visible:outline-none"
           >
             {groups.map((group) => (
               <optgroup key={group.category} label={group.label}>
@@ -485,20 +490,20 @@ export function FactoryFilesViewer({
       {activeFile && (
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           {/* File toolbar */}
-          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-zinc-800/80 px-3 py-2 sm:px-4">
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2 sm:px-4">
             <div className="flex min-w-0 items-center gap-2">
               <span
-                className="min-w-0 truncate font-mono text-xs font-medium text-zinc-100"
+                className="min-w-0 truncate font-mono text-xs font-medium text-foreground"
                 title={activeFile.path}
               >
                 {activeFile.path}
               </span>
-              <span className="hidden shrink-0 text-xs text-zinc-500 sm:inline">
+              <span className="hidden shrink-0 font-mono text-xs text-muted-foreground sm:inline">
                 {lines.length} {lines.length === 1 ? "line" : "lines"} ·{" "}
                 {formatBytes(activeByteLength)}
               </span>
               {activeIsEdited && (
-                <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] font-medium text-amber-300">
+                <span className="shrink-0 rounded-[2px] border border-status-warn/40 bg-status-warn-surface px-1.5 py-0.5 font-mono text-[11px] font-medium text-status-warn">
                   edited
                 </span>
               )}
@@ -508,17 +513,17 @@ export function FactoryFilesViewer({
                 <div
                   role="group"
                   aria-label="File view mode"
-                  className="inline-flex items-center rounded-md border border-zinc-800 bg-zinc-900/70 p-0.5"
+                  className="inline-flex items-center rounded-[2px] border border-border bg-card p-0.5"
                 >
                   <button
                     type="button"
                     aria-pressed={mode === "view"}
                     onClick={() => setMode("view")}
                     className={cn(
-                      "inline-flex h-6 items-center gap-1 rounded px-2 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-zinc-500",
+                      "inline-flex h-6 items-center gap-1 rounded-[2px] px-2 font-mono text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-signal",
                       mode === "view"
-                        ? "bg-zinc-800 text-zinc-100"
-                        : "text-zinc-400 hover:text-zinc-200",
+                        ? "bg-foreground text-background"
+                        : "text-muted-foreground hover:text-foreground",
                     )}
                   >
                     <Eye className="size-3" aria-hidden />
@@ -529,10 +534,10 @@ export function FactoryFilesViewer({
                     aria-pressed={mode === "edit"}
                     onClick={() => setMode("edit")}
                     className={cn(
-                      "inline-flex h-6 items-center gap-1 rounded px-2 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-zinc-500",
+                      "inline-flex h-6 items-center gap-1 rounded-[2px] px-2 font-mono text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-signal",
                       mode === "edit"
-                        ? "bg-zinc-800 text-zinc-100"
-                        : "text-zinc-400 hover:text-zinc-200",
+                        ? "bg-foreground text-background"
+                        : "text-muted-foreground hover:text-foreground",
                     )}
                   >
                     <Pencil className="size-3" aria-hidden />
@@ -544,10 +549,10 @@ export function FactoryFilesViewer({
                       aria-pressed={mode === "diff"}
                       onClick={() => setMode("diff")}
                       className={cn(
-                        "inline-flex h-6 items-center gap-1 rounded px-2 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-zinc-500",
+                        "inline-flex h-6 items-center gap-1 rounded-[2px] px-2 font-mono text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-signal",
                         mode === "diff"
-                          ? "bg-zinc-800 text-zinc-100"
-                          : "text-zinc-400 hover:text-zinc-200",
+                          ? "bg-foreground text-background"
+                          : "text-muted-foreground hover:text-foreground",
                       )}
                     >
                       <FileDiff className="size-3" aria-hidden />
@@ -556,7 +561,7 @@ export function FactoryFilesViewer({
                   )}
                 </div>
               ) : (
-                <span className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900/70 px-2 py-0.5 text-[11px] text-zinc-400">
+                <span className="inline-flex items-center gap-1 rounded-[2px] border border-border bg-card px-2 py-0.5 font-mono text-[11px] text-muted-foreground">
                   <Lock className="size-3" aria-hidden />
                   Read-only
                 </span>
@@ -565,12 +570,12 @@ export function FactoryFilesViewer({
                 type="button"
                 variant="ghost"
                 size="sm"
-                className="h-7 px-2 text-xs text-zinc-300"
+                className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
                 onClick={() => void copyContent()}
               >
                 {copiedPath === activeFile.path ? (
                   <>
-                    <Check className="size-3.5 text-emerald-400" aria-hidden />
+                    <Check className="size-3.5 text-status-ok" aria-hidden />
                     Copied
                   </>
                 ) : (
@@ -589,8 +594,8 @@ export function FactoryFilesViewer({
             openPrs &&
             openPrs.length > 0 &&
             prResponse === null && (
-              <div className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-zinc-800 bg-zinc-900/60 px-3 py-1.5 text-xs text-zinc-300 sm:px-4">
-                <GitPullRequest className="size-3.5 shrink-0 text-amber-400" aria-hidden />
+              <div className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-border bg-status-warn-surface px-3 py-1.5 font-mono text-xs text-foreground sm:px-4">
+                <GitPullRequest className="size-3.5 shrink-0 text-status-warn" aria-hidden />
                 <span className="min-w-0">
                   Open factory PR{openPrs.length > 1 ? "s" : ""} on {repoShortName}:{" "}
                   {openPrs.slice(0, 2).map((pr, idx) => (
@@ -600,7 +605,7 @@ export function FactoryFilesViewer({
                         href={pr.url}
                         target="_blank"
                         rel="noreferrer"
-                        className="font-mono text-emerald-300 underline-offset-2 hover:underline"
+                        className="font-mono text-signal-text underline-offset-2 hover:underline"
                       >
                         #{pr.number}
                       </a>
@@ -613,7 +618,7 @@ export function FactoryFilesViewer({
 
           {/* Content area: Edit textarea, Diff table, or Read-only line-numbered view */}
           {canEdit && mode === "edit" ? (
-            <div className="flex min-h-0 flex-1 flex-col bg-zinc-950">
+            <div className="flex min-h-0 flex-1 flex-col bg-background">
               <textarea
                 key={`${activeFile.path}:${baseCommit ?? "pinned"}`}
                 aria-label={`Edit ${activeFile.path}`}
@@ -623,7 +628,7 @@ export function FactoryFilesViewer({
                 spellCheck={false}
                 autoCapitalize="off"
                 autoCorrect="off"
-                className="min-h-0 w-full flex-1 resize-none bg-zinc-950 p-3 font-mono text-xs leading-5 text-zinc-100 outline-none selection:bg-emerald-500/30 sm:p-4"
+                className="min-h-0 w-full flex-1 resize-none bg-background p-3 font-mono text-xs leading-5 text-foreground outline-none selection:bg-signal/25 sm:p-4"
               />
             </div>
           ) : canEdit && mode === "diff" ? (
@@ -631,7 +636,7 @@ export function FactoryFilesViewer({
               tabIndex={0}
               role="region"
               aria-label={`Diff of ${activeFile.path}`}
-              className="min-h-0 flex-1 overflow-auto bg-zinc-950 outline-none focus-visible:ring-1 focus-visible:ring-zinc-600 focus-visible:ring-inset"
+              className="min-h-0 flex-1 overflow-auto bg-background outline-none focus-visible:ring-1 focus-visible:ring-signal focus-visible:ring-inset"
             >
               <pre className="min-w-full py-2 font-mono text-xs leading-5 sm:py-3">
                 <table className="w-full border-collapse">
@@ -642,13 +647,13 @@ export function FactoryFilesViewer({
                         <tr
                           key={idx}
                           className={cn(
-                            row.kind === "removed" && "bg-rose-500/15",
-                            row.kind === "added" && "bg-emerald-500/15",
+                            row.kind === "removed" && "bg-diff-del-bg",
+                            row.kind === "added" && "bg-diff-add-bg",
                           )}
                         >
                           <td
                             aria-hidden
-                            className="w-11 pr-2 pl-3 text-right align-top text-zinc-500 select-none tabular-nums"
+                            className="w-11 pr-2 pl-3 text-right align-top text-muted-foreground select-none tabular-nums"
                           >
                             {lineNum}
                           </td>
@@ -656,9 +661,9 @@ export function FactoryFilesViewer({
                             aria-hidden
                             className={cn(
                               "w-5 pr-2 text-center align-top select-none",
-                              row.kind === "removed" && "text-rose-400",
-                              row.kind === "added" && "text-emerald-400",
-                              row.kind === "context" && "text-zinc-600",
+                              row.kind === "removed" && "text-status-fail",
+                              row.kind === "added" && "text-status-ok",
+                              row.kind === "context" && "text-muted-foreground",
                             )}
                           >
                             {row.kind === "removed" ? "−" : row.kind === "added" ? "+" : " "}
@@ -666,9 +671,9 @@ export function FactoryFilesViewer({
                           <td
                             className={cn(
                               "pr-4 whitespace-pre",
-                              row.kind === "removed" && "text-rose-200",
-                              row.kind === "added" && "text-emerald-200",
-                              row.kind === "context" && "text-zinc-200",
+                              row.kind === "removed" && "text-diff-del-fg",
+                              row.kind === "added" && "text-diff-add-fg",
+                              row.kind === "context" && "text-foreground",
                             )}
                           >
                             {row.text || " "}
@@ -685,20 +690,20 @@ export function FactoryFilesViewer({
               tabIndex={0}
               role="region"
               aria-label={`Contents of ${activeFile.path}`}
-              className="min-h-0 flex-1 overflow-auto bg-zinc-950 outline-none focus-visible:ring-1 focus-visible:ring-zinc-600 focus-visible:ring-inset"
+              className="min-h-0 flex-1 overflow-auto bg-background outline-none focus-visible:ring-1 focus-visible:ring-signal focus-visible:ring-inset"
             >
-              <pre className="min-w-full p-3 font-mono text-xs leading-5 text-zinc-200 sm:p-4">
+              <pre className="min-w-full p-3 font-mono text-xs leading-5 text-foreground sm:p-4">
                 <table className="w-full border-collapse">
                   <tbody>
                     {lines.map((line, idx) => (
                       <tr key={idx}>
                         <td
                           aria-hidden
-                          className="w-10 pr-4 text-right align-top text-zinc-600 select-none tabular-nums"
+                          className="w-10 pr-4 text-right align-top text-muted-foreground select-none tabular-nums"
                         >
                           {idx + 1}
                         </td>
-                        <td className="whitespace-pre text-zinc-200">{line || " "}</td>
+                        <td className="whitespace-pre text-foreground">{line || " "}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -709,26 +714,26 @@ export function FactoryFilesViewer({
 
           {/* Bottom bar: Edit / Validation / PR action bar OR Read-only pinned footer */}
           {showEditFooter ? (
-            <div className="shrink-0 space-y-2.5 border-t border-zinc-800 bg-zinc-950/95 px-3 py-3 sm:px-4">
+            <div className="shrink-0 space-y-2.5 border-t border-border bg-card px-3 py-3 sm:px-4">
               {/* PR Created Banner */}
               {prResponse?.ok && (
                 <div
                   role="status"
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-100"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-[2px] border border-status-ok/40 bg-status-ok-surface px-3 py-2 font-mono text-xs text-foreground"
                 >
                   <div className="min-w-0 space-y-0.5">
-                    <p className="flex items-center gap-1.5 font-medium text-emerald-200">
+                    <p className="flex items-center gap-1.5 font-medium text-status-ok">
                       <GitPullRequest className="size-3.5 shrink-0" aria-hidden />
                       Opened PR #{prResponse.pr.number} in {factorySource?.owner}/{repoShortName}
                     </p>
-                    <p className="text-zinc-300">
-                      Branch <span className="font-mono">{prResponse.branch}</span> →{" "}
-                      <span className="font-mono">{prResponse.baseBranch}</span>
+                    <p className="text-muted-foreground">
+                      Branch <span className="text-foreground">{prResponse.branch}</span> →{" "}
+                      <span className="text-foreground">{prResponse.baseBranch}</span>
                       {prResponse.rebasedFrom && (
                         <>
                           {" "}
                           (rebased cleanly onto latest{" "}
-                          <span className="font-mono">{prResponse.baseCommit.slice(0, 7)}</span>)
+                          <span className="text-foreground">{prResponse.baseCommit.slice(0, 7)}</span>)
                         </>
                       )}
                     </p>
@@ -747,15 +752,15 @@ export function FactoryFilesViewer({
               {prResponse && !prResponse.ok && prResponse.code === "concurrent_edit" && (
                 <div
                   role="alert"
-                  className="space-y-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-100"
+                  className="space-y-2 rounded-[2px] border border-status-warn/40 bg-status-warn-surface px-3 py-2.5 font-mono text-xs text-foreground"
                 >
                   <div className="flex items-start gap-2">
-                    <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-400" aria-hidden />
+                    <AlertTriangle className="mt-0.5 size-4 shrink-0 text-status-warn" aria-hidden />
                     <div className="min-w-0 space-y-1">
-                      <p className="font-medium text-amber-200">
+                      <p className="font-medium text-status-warn">
                         Someone else just opened a pull request for this factory
                       </p>
-                      <p className="break-words text-amber-100/90">{prResponse.error}</p>
+                      <p className="break-words text-foreground">{prResponse.error}</p>
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
@@ -788,17 +793,17 @@ export function FactoryFilesViewer({
                   prResponse.code === "merge_validation_failed") && (
                   <div
                     role="alert"
-                    className="space-y-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-100"
+                    className="space-y-2 rounded-[2px] border border-status-warn/40 bg-status-warn-surface px-3 py-2.5 font-mono text-xs text-foreground"
                   >
                     <div className="flex items-start gap-2">
-                      <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-400" aria-hidden />
+                      <AlertTriangle className="mt-0.5 size-4 shrink-0 text-status-warn" aria-hidden />
                       <div className="min-w-0 space-y-1">
-                        <p className="font-medium text-amber-200">
+                        <p className="font-medium text-status-warn">
                           {prResponse.branch ?? defaultBranch} changed since this run started
                         </p>
-                        <p className="break-words text-amber-100/90">{prResponse.error}</p>
+                        <p className="break-words text-foreground">{prResponse.error}</p>
                         {prResponse.problems && prResponse.problems.length > 0 && (
-                          <ul className="list-disc space-y-0.5 pl-4 text-rose-200">
+                          <ul className="list-disc space-y-0.5 pl-4 text-status-fail">
                             {prResponse.problems.map((problem, idx) => (
                               <li key={idx}>{problem}</li>
                             ))}
@@ -838,9 +843,9 @@ export function FactoryFilesViewer({
                 submitError) && (
                 <div
                   role="alert"
-                  className="flex items-start gap-2 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-100"
+                  className="flex items-start gap-2 rounded-[2px] border border-status-fail/50 bg-status-fail-surface px-3 py-2 font-mono text-xs text-status-fail"
                 >
-                  <XCircle className="mt-0.5 size-4 shrink-0 text-rose-400" aria-hidden />
+                  <XCircle className="mt-0.5 size-4 shrink-0" aria-hidden />
                   <p className="min-w-0 break-words">
                     {submitError ?? (!prResponse?.ok ? prResponse?.error : "")}
                   </p>
@@ -849,21 +854,21 @@ export function FactoryFilesViewer({
 
               {/* Live Validation Status */}
               {hasChanges && (
-                <div className="space-y-1 text-xs">
+                <div className="space-y-1 font-mono text-xs">
                   {validation.status === "checking" && (
-                    <p className="flex items-center gap-1.5 text-zinc-400">
-                      <Loader2 className="size-3.5 shrink-0 animate-spin" aria-hidden />
+                    <p className="flex items-center gap-1.5 text-muted-foreground">
+                      <Loader2 className="size-3.5 shrink-0 animate-spin text-signal-text" aria-hidden />
                       Checking against schema and server limits...
                     </p>
                   )}
                   {validation.status === "valid" && (
                     <div className="space-y-1">
-                      <p className="flex items-center gap-1.5 text-emerald-400">
+                      <p className="flex items-center gap-1.5 text-status-ok">
                         <CheckCircle2 className="size-3.5 shrink-0" aria-hidden />
                         Valid, and within this server&apos;s limits
                       </p>
                       {validation.notices.length > 0 && (
-                        <ul className="space-y-0.5 pl-5 text-amber-300/90">
+                        <ul className="space-y-0.5 pl-5 text-status-warn">
                           {validation.notices.map((notice, idx) => (
                             <li key={idx}>{notice}</li>
                           ))}
@@ -872,12 +877,12 @@ export function FactoryFilesViewer({
                     </div>
                   )}
                   {validation.status === "invalid" && (
-                    <div role="alert" className="space-y-1 text-rose-300">
+                    <div role="alert" className="space-y-1 text-status-fail">
                       <p className="flex items-center gap-1.5 font-medium">
-                        <XCircle className="size-3.5 shrink-0 text-rose-400" aria-hidden />
+                        <XCircle className="size-3.5 shrink-0" aria-hidden />
                         Can&apos;t open a PR yet
                       </p>
-                      <ul className="max-h-28 list-disc space-y-0.5 overflow-y-auto pl-5 text-rose-200">
+                      <ul className="max-h-28 list-disc space-y-0.5 overflow-y-auto pl-5">
                         {validation.problems.map((problem, idx) => (
                           <li key={idx} className="break-words">
                             {problem}
@@ -887,8 +892,8 @@ export function FactoryFilesViewer({
                     </div>
                   )}
                   {validation.status === "error" && validation.error && (
-                    <p role="alert" className="flex items-center gap-1.5 text-rose-300">
-                      <XCircle className="size-3.5 shrink-0 text-rose-400" aria-hidden />
+                    <p role="alert" className="flex items-center gap-1.5 text-status-fail">
+                      <XCircle className="size-3.5 shrink-0" aria-hidden />
                       {validation.error}
                     </p>
                   )}
@@ -896,16 +901,16 @@ export function FactoryFilesViewer({
               )}
 
               {/* Pinned run invariant reminder */}
-              <div className="flex items-center gap-2 text-xs text-zinc-400">
-                <Lock className="size-3.5 shrink-0 text-zinc-500" aria-hidden />
+              <div className="flex items-center gap-2 font-mono text-xs text-muted-foreground">
+                <Lock className="size-3.5 shrink-0" aria-hidden />
                 <p className="min-w-0 break-words">
                   This run keeps the version it started with. New runs use your change once the PR
                   is merged.
                   {reloadedBase && (
                     <>
                       {" "}
-                      Editing from <span className="font-mono">{defaultBranch}</span> at{" "}
-                      <span className="font-mono">{reloadedBase.commit.slice(0, 7)}</span>.
+                      Editing from <span className="text-foreground">{defaultBranch}</span> at{" "}
+                      <span className="text-foreground">{reloadedBase.commit.slice(0, 7)}</span>.
                     </>
                   )}
                 </p>
@@ -916,8 +921,9 @@ export function FactoryFilesViewer({
                 <Button
                   type="button"
                   size="sm"
+                  variant="default"
                   disabled={!canSubmitPr}
-                  className="bg-emerald-500 px-3 text-xs font-medium text-zinc-950 hover:bg-emerald-400 disabled:bg-emerald-500/40 disabled:text-zinc-950/70"
+                  className="px-3 text-xs font-semibold"
                   onClick={() => void handleOpenPr()}
                 >
                   {submitting ? (
@@ -935,7 +941,7 @@ export function FactoryFilesViewer({
                     size="sm"
                     variant="ghost"
                     disabled={submitting}
-                    className="px-2.5 text-xs text-zinc-300"
+                    className="px-2.5 text-xs text-muted-foreground hover:text-foreground"
                     onClick={handleDiscard}
                   >
                     Discard
@@ -944,8 +950,8 @@ export function FactoryFilesViewer({
               </div>
             </div>
           ) : (
-            <div className="flex shrink-0 items-center gap-2 border-t border-zinc-800 bg-zinc-950/90 px-3 py-2 text-xs text-zinc-400 sm:px-4">
-              <Lock className="size-3.5 shrink-0 text-zinc-500" aria-hidden />
+            <div className="flex shrink-0 items-center gap-2 border-t border-border bg-card px-3 py-2 font-mono text-xs text-muted-foreground sm:px-4">
+              <Lock className="size-3.5 shrink-0" aria-hidden />
               <p className="min-w-0 break-words">
                 {formatPinnedFooter(sourceKind, factoryName, factorySource, gitSha, readOnlyReason)}
               </p>

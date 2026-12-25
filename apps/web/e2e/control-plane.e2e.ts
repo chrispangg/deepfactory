@@ -169,6 +169,32 @@ test("warns when anyone who can reach the server can use it", async ({ page }) =
   await expect(page.getByRole("heading", { name: "When No Keys Are Set" })).toBeInViewport();
 });
 
+test("defaults to dark theme and syncs the light mode toggle across Control Plane and docs", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await expect(page.getByRole("button", { name: "Start run" })).toBeVisible();
+  const html = page.locator("html");
+  await expect(html).toHaveClass(/\bdark\b/);
+
+  await page.getByRole("button", { name: "Switch to light mode" }).click();
+  await expect(html).not.toHaveClass(/\bdark\b/);
+  await expectNoSidewaysScroll(page);
+
+  await page.goto("/docs/concepts/spec-support");
+  await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+  await expect(html).not.toHaveClass(/\bdark\b/);
+  await expectNoSidewaysScroll(page);
+
+  await page.reload();
+  await expect(html).not.toHaveClass(/\bdark\b/);
+
+  await page.goto("/");
+  await expect(page.getByRole("button", { name: "Switch to dark mode" })).toBeVisible();
+  await page.getByRole("button", { name: "Switch to dark mode" }).click();
+  await expect(html).toHaveClass(/\bdark\b/);
+});
+
 test.describe("with sign-in on", () => {
   test.use({ baseURL: AUTH_URL });
 

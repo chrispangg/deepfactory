@@ -35,6 +35,14 @@ Follow the Bulletproof React conventions in `apps/web/src/`:
 10. Add the screen to the [browser smoke tests](/docs/developers/contributing#browser-smoke-tests) in `apps/web/e2e/`.
 11. The CLI builds chats and lists with the files under `exports` in `apps/web/package.json`. Give those files, and what they import, relative imports and no React or browser code.
 
+## Design System & Theme Tokens
+
+Both the Control Plane and `/docs` share a monochrome high-contrast token set in `apps/web/src/app/globals.css` with a dark default (`#0a0a0a` canvas, `#f5f5f5` ink) and a synchronized light mode (`#f5f5f5` canvas, `#0a0a0a` ink) managed by `next-themes` through `FumadocsProvider` (`apps/web/src/features/docs/components/fumadocs-provider.tsx`) and `<ThemeToggle />` (`apps/web/src/components/theme-toggle.tsx`).
+
+- **Typography (locally bundled, zero external font requests):** `Jersey 15` (`@fontsource/jersey-15`, `.font-display`) for display headings and KPI numbers, `IBM Plex Mono` (`@fontsource/ibm-plex-mono`, `font-mono`) for UI chrome, controls, metadata, and code, and `Geist` (`@fontsource-variable/geist`, `font-sans`) for long chat and docs prose.
+- **Geometry:** Sharp `2px` radii (`--radius: 2px`) and `1px` hairline borders (`border-border`, `border-border-strong`).
+- **Signal vs. status colors:** Reserve signal red (`bg-signal`, `text-signal-text`, `border-signal`, `bg-signal-surface`) for brand emphasis, focus/selection, primary CTA hover, approvals, and items that need user attention. Use muted semantic tokens (`text-status-ok`, `text-status-warn`, `text-status-fail`, `bg-diff-add-bg`, `bg-diff-del-bg`) for machine outcomes, diffs, and logs. Never hardcode dark-only Tailwind palette classes (`zinc-*`, `emerald-*`, `rose-*`) in components; use semantic tokens so both dark and light modes keep readable contrast.
+
 ## Authoring Fumadocs Documentation
 
 Documentation lives in `apps/web/content/docs/` across three Layout Tabs (`(user-guide)`, `self-hosting`, `developers`) loaded via `fumadocs-mdx/macro` in `apps/web/src/lib/source.ts`.

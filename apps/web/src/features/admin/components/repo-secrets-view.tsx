@@ -90,12 +90,14 @@ export function RepoSecretsView({
     return (
       <div className="h-full overflow-y-auto">
         <div className="mx-auto max-w-3xl p-4 sm:p-6 xl:mx-0 xl:px-10 xl:py-8">
-          <div className="rounded-xl border border-zinc-800 bg-zinc-900/40 p-6">
+          <div className="rounded-[2px] border border-border bg-card p-6">
             <div className="flex items-start gap-3">
-              <Lock className="mt-0.5 size-5 shrink-0 text-zinc-400" aria-hidden />
+              <Lock className="mt-0.5 size-5 shrink-0 text-muted-foreground" aria-hidden />
               <div className="space-y-1.5">
-                <h1 className="text-base font-semibold text-zinc-100">Admin access required</h1>
-                <p className="text-sm leading-relaxed text-zinc-400">
+                <h1 className="font-display text-2xl leading-none tracking-wide text-foreground">
+                  Admin access required
+                </h1>
+                <p className="text-sm leading-relaxed text-muted-foreground">
                   Only administrators can view or manage per-repository secrets. Sign in with an
                   admin account to configure secrets for repository factories.
                 </p>
@@ -197,20 +199,20 @@ export function RepoSecretsView({
     <div className="h-full overflow-y-auto">
       <div className="mx-auto max-w-4xl space-y-8 p-4 sm:p-6 xl:mx-0 xl:px-10 xl:py-8">
         <div>
-          <h1 className="flex items-center gap-2 text-base font-semibold text-zinc-100">
-            <KeyRound className="h-4 w-4 text-emerald-400" aria-hidden />
+          <h1 className="flex items-center gap-2.5 font-display text-[32px] leading-none tracking-wide text-foreground">
+            <KeyRound className="h-5 w-5 text-signal-text" aria-hidden />
             Repo secrets
           </h1>
-          <p className="mt-1 max-w-2xl text-xs leading-relaxed text-zinc-400">
+          <p className="mt-2 max-w-2xl text-xs leading-relaxed text-muted-foreground">
             Write-only secrets scoped to a single repository&apos;s{" "}
-            <code className="font-mono text-zinc-300">factory/</code> workers. Values are stored
+            <code className="font-mono text-foreground">factory/</code> workers. Values are stored
             write-only on the server and never shown again after saving.
           </p>
         </div>
 
         {data && !data.repoFactoriesEnabled && data.repoFactoriesOffReason && (
-          <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/35 bg-amber-950/25 px-4 py-3 text-xs text-amber-100">
-            <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-400" aria-hidden />
+          <div className="flex items-start gap-2.5 rounded-[2px] border border-status-warn/40 bg-status-warn-surface px-4 py-3 font-mono text-xs text-foreground">
+            <AlertTriangle className="mt-0.5 size-4 shrink-0 text-status-warn" aria-hidden />
             <p className="min-w-0 break-words">
               Repository factories are currently off on this server ({data.repoFactoriesOffReason}).
               Secrets saved here will be available once repository factories are enabled.
@@ -221,7 +223,7 @@ export function RepoSecretsView({
         {loadError && (
           <div
             role="alert"
-            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/35 bg-rose-950/30 px-4 py-3 text-xs text-rose-100"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-[2px] border border-status-fail/50 bg-status-fail-surface px-4 py-3 font-mono text-xs text-status-fail"
           >
             <span>{loadError}</span>
             <Button variant="outline" size="sm" onClick={() => void loadSecrets()}>
@@ -231,21 +233,25 @@ export function RepoSecretsView({
         )}
 
         {/* Add or update form */}
-        <section className="rounded-xl border border-zinc-800 bg-zinc-900/40 p-4 sm:p-5">
-          <h2 className="text-sm font-semibold text-zinc-100">Add or update a secret</h2>
-          <p className="mt-0.5 text-xs text-zinc-400">
+        <section className="rounded-[2px] border border-border bg-card p-4 sm:p-5">
+          <h2 className="font-mono text-xs font-semibold tracking-wider text-foreground uppercase">
+            Add or update a secret
+          </h2>
+          <p className="mt-1 text-xs text-muted-foreground">
             Saving an existing secret name for the same repository overwrites its value.
           </p>
 
           <form onSubmit={(e) => void handleSave(e)} className="mt-4 space-y-4">
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-[10rem_1fr]">
               <label className="space-y-1.5 text-xs">
-                <span className="block text-zinc-300">Code forge</span>
+                <span className="block font-mono text-[11px] text-muted-foreground uppercase">
+                  Code forge
+                </span>
                 <select
                   aria-label="Code forge"
                   value={codeForge}
                   onChange={(e) => setCodeForge(e.target.value)}
-                  className="h-9 w-full rounded-md border border-zinc-700 bg-zinc-950 px-2.5 text-xs text-zinc-100 focus-visible:border-zinc-500 focus-visible:outline-none"
+                  className="h-9 w-full rounded-[2px] border border-border bg-background px-2.5 font-mono text-xs text-foreground focus-visible:border-signal focus-visible:outline-none"
                 >
                   {forges.map((forge) => (
                     <option key={forge} value={forge}>
@@ -256,7 +262,9 @@ export function RepoSecretsView({
               </label>
 
               <label className="space-y-1.5 text-xs">
-                <span className="block text-zinc-300">Repository</span>
+                <span className="block font-mono text-[11px] text-muted-foreground uppercase">
+                  Repository
+                </span>
                 <Input
                   aria-label="Repository"
                   list={datalistId}
@@ -266,7 +274,7 @@ export function RepoSecretsView({
                   autoCapitalize="off"
                   autoCorrect="off"
                   spellCheck={false}
-                  className="h-9 border-zinc-700 bg-zinc-950 font-mono text-xs text-zinc-100 placeholder:text-zinc-500"
+                  className="h-9 font-mono text-xs"
                 />
                 <datalist id={datalistId}>
                   {suggestedRepos.map((name) => (
@@ -278,7 +286,9 @@ export function RepoSecretsView({
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <label className="space-y-1.5 text-xs">
-                <span className="block text-zinc-300">Secret name</span>
+                <span className="block font-mono text-[11px] text-muted-foreground uppercase">
+                  Secret name
+                </span>
                 <Input
                   aria-label="Secret name"
                   value={secretName}
@@ -287,12 +297,14 @@ export function RepoSecretsView({
                   autoCapitalize="off"
                   autoCorrect="off"
                   spellCheck={false}
-                  className="h-9 border-zinc-700 bg-zinc-950 font-mono text-xs text-zinc-100 placeholder:text-zinc-500"
+                  className="h-9 font-mono text-xs"
                 />
               </label>
 
               <label className="space-y-1.5 text-xs">
-                <span className="block text-zinc-300">Secret value</span>
+                <span className="block font-mono text-[11px] text-muted-foreground uppercase">
+                  Secret value
+                </span>
                 <Input
                   aria-label="Secret value"
                   type="password"
@@ -300,7 +312,7 @@ export function RepoSecretsView({
                   value={secretValue}
                   onChange={(e) => setSecretValue(e.target.value)}
                   placeholder="Write-only value"
-                  className="h-9 border-zinc-700 bg-zinc-950 font-mono text-xs text-zinc-100 placeholder:text-zinc-500"
+                  className="h-9 font-mono text-xs"
                 />
               </label>
             </div>
@@ -310,12 +322,12 @@ export function RepoSecretsView({
                 role={feedback.kind === "error" ? "alert" : "status"}
                 className={
                   feedback.kind === "ok"
-                    ? "flex items-center gap-2 rounded-lg border border-emerald-500/35 bg-emerald-950/30 px-3 py-2 text-xs text-emerald-100"
-                    : "flex items-center gap-2 rounded-lg border border-rose-500/35 bg-rose-950/30 px-3 py-2 text-xs text-rose-100"
+                    ? "flex items-center gap-2 rounded-[2px] border border-status-ok/40 bg-status-ok-surface px-3 py-2 font-mono text-xs text-status-ok"
+                    : "flex items-center gap-2 rounded-[2px] border border-status-fail/50 bg-status-fail-surface px-3 py-2 font-mono text-xs text-status-fail"
                 }
               >
                 {feedback.kind === "ok" && (
-                  <CheckCircle2 className="size-3.5 shrink-0 text-emerald-400" aria-hidden />
+                  <CheckCircle2 className="size-3.5 shrink-0" aria-hidden />
                 )}
                 <span className="min-w-0 break-words">{feedback.message}</span>
               </div>
@@ -325,8 +337,9 @@ export function RepoSecretsView({
               <Button
                 type="submit"
                 size="sm"
+                variant="default"
                 disabled={!canSubmit}
-                className="h-8 bg-emerald-600 px-3 text-xs text-white hover:bg-emerald-500"
+                className="h-8 px-3 text-xs font-semibold"
               >
                 {saving ? (
                   <>
@@ -346,21 +359,23 @@ export function RepoSecretsView({
 
         {/* Configured repositories */}
         <section className="space-y-3">
-          <div className="text-[11px] font-medium tracking-wider text-zinc-400 uppercase">
+          <div className="font-mono text-[11px] font-medium tracking-wider text-muted-foreground uppercase">
             Configured repositories ({repos.length})
           </div>
 
           {loading ? (
-            <div className="flex items-center gap-2 rounded-xl border border-zinc-800 bg-zinc-900/30 p-6 text-xs text-zinc-400">
-              <Loader2 className="size-4 animate-spin text-emerald-400" aria-hidden />
+            <div className="flex items-center gap-2 rounded-[2px] border border-border bg-card p-6 font-mono text-xs text-muted-foreground">
+              <Loader2 className="size-4 animate-spin text-signal-text" aria-hidden />
               Loading repository secrets...
             </div>
           ) : repos.length === 0 ? (
-            <div className="space-y-1.5 rounded-xl border border-dashed border-zinc-800 bg-zinc-900/30 p-6 text-center">
-              <p className="text-sm font-medium text-zinc-300">No repository secrets stored yet</p>
-              <p className="text-xs text-zinc-500">
+            <div className="space-y-1.5 rounded-[2px] border border-dashed border-border bg-card p-6 text-center">
+              <p className="font-mono text-sm font-medium text-foreground">
+                No repository secrets stored yet
+              </p>
+              <p className="text-xs text-muted-foreground">
                 Add one using the form above or run{" "}
-                <code className="font-mono text-zinc-300">
+                <code className="font-mono text-foreground">
                   deepfactory secrets set owner/name SECRET_NAME
                 </code>{" "}
                 from the CLI.
@@ -373,20 +388,15 @@ export function RepoSecretsView({
                 return (
                   <div
                     key={key}
-                    className="rounded-xl border border-zinc-800 bg-zinc-900/40 p-4"
+                    className="rounded-[2px] border border-border bg-card p-4"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-mono text-sm font-medium break-all text-zinc-100">
+                      <span className="font-mono text-sm font-medium break-all text-foreground">
                         {entry.repo.owner}/{entry.repo.name}
                       </span>
-                      <Badge
-                        variant="outline"
-                        className="border-zinc-700 font-mono text-[10px] text-zinc-400"
-                      >
-                        {entry.repo.codeForge}
-                      </Badge>
+                      <Badge variant="outline">{entry.repo.codeForge}</Badge>
                     </div>
-                    <ul className="mt-3 divide-y divide-zinc-800/80 rounded-lg border border-zinc-800/80 bg-zinc-950/60">
+                    <ul className="mt-3 divide-y divide-border rounded-[2px] border border-border bg-background">
                       {entry.secrets.map((name) => {
                         const rowKey = `${key}:${name}`;
                         const isRemoving = removingKey === rowKey;
@@ -395,7 +405,9 @@ export function RepoSecretsView({
                             key={name}
                             className="flex items-center justify-between gap-3 px-3 py-2 text-xs"
                           >
-                            <span className="min-w-0 font-mono break-all text-zinc-200">{name}</span>
+                            <span className="min-w-0 font-mono break-all text-foreground">
+                              {name}
+                            </span>
                             <Button
                               type="button"
                               variant="ghost"
@@ -403,7 +415,7 @@ export function RepoSecretsView({
                               disabled={removingKey !== null}
                               aria-label={`Remove ${name} from ${entry.repo.owner}/${entry.repo.name}`}
                               onClick={() => void handleRemove(entry.repo, name)}
-                              className="h-7 shrink-0 px-2 text-xs text-zinc-400 hover:text-rose-300"
+                              className="h-7 shrink-0 px-2 text-xs text-muted-foreground hover:text-status-fail"
                             >
                               {isRemoving ? (
                                 <Loader2 className="size-3.5 animate-spin" aria-hidden />

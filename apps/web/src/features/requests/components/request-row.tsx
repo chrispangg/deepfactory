@@ -19,15 +19,15 @@ import { describePlace, describeVisit, type StageStep, withAnswerSent } from "@/
 import { cn } from "@/lib/utils";
 
 export const REQUEST_ICONS: Record<RequestState, { icon: LucideIcon; className: string }> = {
-  approval: { icon: CircleDot, className: "text-amber-400" },
-  stalled: { icon: CircleAlert, className: "text-amber-400" },
-  failed: { icon: CircleX, className: "text-rose-400" },
-  pr: { icon: GitPullRequest, className: "text-emerald-400" },
-  working: { icon: Loader2, className: "text-zinc-300 motion-safe:animate-spin" },
-  stopping: { icon: Loader2, className: "text-zinc-400 motion-safe:animate-spin" },
-  queued: { icon: Clock, className: "text-zinc-400" },
-  stopped: { icon: Square, className: "text-zinc-500" },
-  done: { icon: Check, className: "text-zinc-500" },
+  approval: { icon: CircleDot, className: "text-signal-text" },
+  stalled: { icon: CircleAlert, className: "text-status-warn" },
+  failed: { icon: CircleX, className: "text-status-fail" },
+  pr: { icon: GitPullRequest, className: "text-status-ok" },
+  working: { icon: Loader2, className: "text-foreground motion-safe:animate-spin" },
+  stopping: { icon: Loader2, className: "text-muted-foreground motion-safe:animate-spin" },
+  queued: { icon: Clock, className: "text-muted-foreground" },
+  stopped: { icon: Square, className: "text-muted-foreground" },
+  done: { icon: Check, className: "text-muted-foreground" },
 };
 
 const ACTIONS: Partial<Record<RequestState, string>> = {
@@ -88,7 +88,7 @@ function describe(request: RequestItem, isApproving: boolean, nowMs: number | un
 }
 
 function DoneNote({ request }: { request: RequestItem }) {
-  if (request.state === "failed") return <span className="text-rose-300">Failed</span>;
+  if (request.state === "failed") return <span className="text-status-fail">Failed</span>;
   if (request.state === "stopped") return <span>Stopped</span>;
   if (!request.pr) return null;
   return (
@@ -96,7 +96,7 @@ function DoneNote({ request }: { request: RequestItem }) {
       href={request.pr.url}
       target="_blank"
       rel="noreferrer"
-      className="relative z-10 underline-offset-4 hover:text-zinc-200 hover:underline"
+      className="relative z-10 text-status-ok underline-offset-4 hover:underline"
     >
       {request.pr.number ? `#${request.pr.number}` : "PR"}
       <span className="sr-only"> (opens the pull request)</span>
@@ -122,9 +122,9 @@ function RowProgress({
     <>
       {stages && <StageTrack steps={isApproving ? withAnswerSent(stages) : stages} />}
       {showSubAgents && <SubAgentProgressBar progress={subAgents} />}
-      {place && <p className="text-[13px] text-zinc-500">{place}</p>}
+      {place && <p className="font-mono text-xs text-muted-foreground">{place}</p>}
       {agents && (
-        <p title={agents} className="truncate text-[13px] text-zinc-500">
+        <p title={agents} className="truncate font-mono text-xs text-muted-foreground">
           <span className="sr-only">Agent: </span>
           {agents}
         </p>
@@ -169,18 +169,20 @@ export function RequestRow({
   return (
     <li
       className={cn(
-        "relative grid grid-cols-[1rem_minmax(0,1fr)_auto] gap-x-3 border-b border-zinc-800/80 py-3.5 last:border-b-0",
+        "relative grid grid-cols-[1rem_minmax(0,1fr)_auto] gap-x-3 border-b border-border py-3.5 last:border-b-0",
+        isWaiting && "border-l-2 border-l-signal bg-signal-surface px-3",
         !isDone && "sm:grid-cols-[1rem_minmax(0,1fr)_auto_auto]",
         hasProgressColumn &&
           "lg:grid-cols-[1rem_minmax(0,1fr)_18.75rem_4.5rem_5.25rem] lg:grid-rows-[auto_auto_1fr]",
       )}
     >
-      <Icon className={`mt-0.5 h-4 w-4 ${className}`} aria-hidden />
+      <Icon className={cn("mt-0.5 h-4 w-4", className)} aria-hidden />
       <Link
         href={href}
-        className={`text-sm break-words underline-offset-4 after:absolute after:inset-0 hover:underline focus-visible:underline focus-visible:outline-none ${
-          isDone ? "text-zinc-400" : "font-medium text-zinc-100"
-        }`}
+        className={cn(
+          "text-sm break-words underline-offset-4 after:absolute after:inset-0 hover:underline focus-visible:underline focus-visible:outline-none",
+          isDone ? "text-muted-foreground" : "font-medium text-foreground",
+        )}
       >
         {request.title}
       </Link>
@@ -194,14 +196,14 @@ export function RequestRow({
         <RowProgress request={request} isDone={isDone} isApproving={isApproving} />
       </div>
       {description && (
-        <div className="col-start-2 row-start-3 mt-0.5 text-[13px] leading-relaxed break-words text-zinc-400">
+        <div className="col-start-2 row-start-3 mt-0.5 text-[13px] leading-relaxed break-words text-muted-foreground">
           <p className="line-clamp-2">{description}</p>
-          {waitingAt && <p>{describePlace(waitingAt)}</p>}
+          {waitingAt && <p className="font-mono text-xs">{describePlace(waitingAt)}</p>}
         </div>
       )}
       <span
         className={cn(
-          "col-start-3 row-start-1 flex justify-end gap-2 pt-px text-[13px] whitespace-nowrap text-zinc-500 tabular-nums",
+          "col-start-3 row-start-1 flex justify-end gap-2 pt-px font-mono text-xs whitespace-nowrap text-muted-foreground tabular-nums",
           (action || isWaiting) && "sm:row-span-3 sm:self-center",
           hasProgressColumn && "lg:col-start-4 lg:row-span-3 lg:self-center",
           hasProgressColumn && isDone && "lg:col-span-2",
@@ -215,7 +217,7 @@ export function RequestRow({
           asChild
           variant="outline"
           className={cn(
-            "relative z-10 col-start-4 row-span-3 row-start-1 hidden self-center px-3 text-[13px] text-zinc-200 sm:flex",
+            "relative z-10 col-start-4 row-span-3 row-start-1 hidden self-center px-3 text-xs sm:flex",
             hasProgressColumn && "lg:col-start-5",
           )}
         >
@@ -233,7 +235,8 @@ export function RequestRow({
         >
           {showApprove && (
             <Button
-              className="bg-emerald-500 px-3 text-[13px] text-zinc-950 hover:bg-emerald-400"
+              variant="signal"
+              className="px-3 text-xs font-semibold"
               aria-label={`Approve: ${request.title}`}
               onClick={() => onApprove(request)}
             >
@@ -243,7 +246,7 @@ export function RequestRow({
           <Button
             asChild
             variant="outline"
-            className={cn("px-3 text-[13px]", showApprove && "sm:hidden")}
+            className={cn("px-3 text-xs", showApprove && "sm:hidden")}
           >
             <Link href={href} aria-label={`Open: ${request.title}`}>
               Open

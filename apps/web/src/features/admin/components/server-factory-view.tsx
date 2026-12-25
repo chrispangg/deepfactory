@@ -105,9 +105,9 @@ function groupFiles(
 
 function DetailRow({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div className="flex flex-col gap-0.5 border-t border-zinc-800/80 py-2.5 text-[13px] sm:flex-row sm:gap-6">
-      <dt className="shrink-0 text-zinc-400 sm:w-44">{label}</dt>
-      <dd className="min-w-0 break-words text-zinc-100">{children}</dd>
+    <div className="flex flex-col gap-0.5 border-t border-border py-2.5 text-[13px] sm:flex-row sm:gap-6">
+      <dt className="shrink-0 font-mono text-xs text-muted-foreground sm:w-44">{label}</dt>
+      <dd className="min-w-0 break-words text-foreground">{children}</dd>
     </div>
   );
 }
@@ -115,7 +115,9 @@ function DetailRow({ label, children }: { label: string; children: ReactNode }) 
 function InspectorSection({ title, children }: { title: string; children: ReactNode }) {
   return (
     <section className="space-y-1.5">
-      <h4 className="text-xs font-medium text-zinc-400">{title}</h4>
+      <h4 className="font-mono text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+        {title}
+      </h4>
       {children}
     </section>
   );
@@ -140,7 +142,7 @@ function StageDetails({
 }) {
   if (!stage) {
     return (
-      <div className="flex h-full items-center justify-center p-6 text-center text-[13px] text-zinc-400">
+      <div className="flex h-full items-center justify-center p-6 text-center font-mono text-xs text-muted-foreground">
         Select a stage to inspect its instructions, worker, approvals, and transitions.
       </div>
     );
@@ -174,7 +176,7 @@ function StageDetails({
             <button
               type="button"
               onClick={onBack}
-              className="inline-flex items-center gap-1.5 text-xs text-zinc-400 transition-colors hover:text-zinc-100"
+              className="inline-flex items-center gap-1.5 font-mono text-xs text-muted-foreground transition-colors hover:text-foreground"
             >
               <ArrowLeft className="size-3.5" aria-hidden />
               All stages
@@ -183,36 +185,36 @@ function StageDetails({
 
           <div className="space-y-1">
             {stage.scopePath.length > 0 && (
-              <p className="text-xs text-zinc-400">
+              <p className="font-mono text-xs text-muted-foreground">
                 {stage.scopePath.map((scopeId) => getStageLabel(graph, scopeId)).join(" › ")}
               </p>
             )}
-            <h3 className="text-base font-medium text-zinc-100">
+            <h3 className="font-display text-2xl leading-none tracking-wide text-foreground">
               {getStageLabel(graph, stage.id)}
             </h3>
-            <p className="font-mono text-xs text-zinc-500">{stage.id}</p>
+            <p className="font-mono text-xs text-muted-foreground">{stage.id}</p>
           </div>
 
           {(stage.prompt || stage.promptFile) && (
             <InspectorSection title="Instructions">
               {stage.prompt && (
-                <p className="rounded-lg border border-zinc-800/80 bg-zinc-900/50 p-3 whitespace-pre-wrap break-words text-zinc-200">
+                <p className="rounded-[2px] border border-border bg-muted p-3 font-sans whitespace-pre-wrap break-words text-foreground">
                   {stage.prompt}
                 </p>
               )}
               {stage.promptFile && (
-                <p className="text-xs text-zinc-400">
+                <p className="font-mono text-xs text-muted-foreground">
                   From{" "}
                   {promptFileTarget ? (
                     <button
                       type="button"
                       onClick={() => onViewInFiles(promptFileTarget)}
-                      className="font-mono text-zinc-300 underline-offset-4 hover:text-zinc-100 hover:underline"
+                      className="font-mono text-signal-text underline-offset-4 hover:underline"
                     >
                       {stage.promptFile}
                     </button>
                   ) : (
-                    <span className="font-mono text-zinc-300">{stage.promptFile}</span>
+                    <span className="font-mono text-foreground">{stage.promptFile}</span>
                   )}
                 </p>
               )}
@@ -221,13 +223,13 @@ function StageDetails({
 
           {stage.inputs && (
             <InspectorSection title="Inputs">
-              <p className="break-words text-zinc-300">{stage.inputs}</p>
+              <p className="break-words text-foreground">{stage.inputs}</p>
             </InspectorSection>
           )}
 
           {stage.outputs && (
             <InspectorSection title="Outputs">
-              <p className="break-words text-zinc-300">{stage.outputs}</p>
+              <p className="break-words text-foreground">{stage.outputs}</p>
             </InspectorSection>
           )}
 
@@ -237,15 +239,17 @@ function StageDetails({
                 {stage.gates.map((gate) => (
                   <li
                     key={gate.name}
-                    className="rounded-lg border border-zinc-800/80 bg-zinc-900/40 p-2.5"
+                    className="rounded-[2px] border border-border bg-card p-2.5"
                   >
-                    <p className="font-mono text-xs text-zinc-200">
+                    <p className="font-mono text-xs text-foreground">
                       {gate.name}
-                      <span className="font-sans text-zinc-400">
+                      <span className="font-sans text-muted-foreground">
                         {gate.when ? ` — ${gate.when}` : " — every time"}
                       </span>
                     </p>
-                    {gate.prompt && <p className="mt-1 text-xs text-zinc-300">{gate.prompt}</p>}
+                    {gate.prompt && (
+                      <p className="mt-1 font-sans text-xs text-muted-foreground">{gate.prompt}</p>
+                    )}
                   </li>
                 ))}
               </ul>
@@ -254,20 +258,22 @@ function StageDetails({
 
           {workerName && (
             <InspectorSection title="Worker">
-              <p className="text-zinc-200">
+              <p className="text-foreground">
                 <span className="font-mono">{workerName}</span>
-                {agentDescription && <span className="text-zinc-400"> · {agentDescription}</span>}
+                {agentDescription && (
+                  <span className="text-muted-foreground"> · {agentDescription}</span>
+                )}
               </p>
               {worker?.runner && (
-                <p className="text-xs text-zinc-500">
-                  Runner: <span className="font-mono">{worker.runner}</span>
+                <p className="font-mono text-xs text-muted-foreground">
+                  Runner: <span>{worker.runner}</span>
                   {worker.skills.length > 0 &&
                     ` · Skills: ${worker.skills.map((s) => s.name).join(", ")}`}
                 </p>
               )}
               {worker && worker.secrets.length > 0 && (
-                <p className="text-xs text-zinc-500">
-                  Secrets: <span className="font-mono">{worker.secrets.join(", ")}</span>
+                <p className="font-mono text-xs text-muted-foreground">
+                  Secrets: <span>{worker.secrets.join(", ")}</span>
                 </p>
               )}
             </InspectorSection>
@@ -283,13 +289,13 @@ function StageDetails({
                     edge.target !== stage.id && canSendBackToHere.has(edge.target);
                   return (
                     <Fragment key={edge.id}>
-                      <dt className="text-zinc-200">
+                      <dt className="font-mono text-xs text-foreground">
                         {targetLabel}
                         {loopsBack && (
-                          <span className="text-zinc-400">, which can send it back here</span>
+                          <span className="text-muted-foreground">, which can send it back here</span>
                         )}
                       </dt>
-                      {edge.when && <dd className="text-xs text-zinc-400">{edge.when}</dd>}
+                      {edge.when && <dd className="text-xs text-muted-foreground">{edge.when}</dd>}
                     </Fragment>
                   );
                 })}
@@ -300,12 +306,12 @@ function StageDetails({
       </div>
 
       {defaultFileTarget && (
-        <div className="flex shrink-0 items-center gap-2 border-t border-zinc-800 px-4 py-3">
+        <div className="flex shrink-0 items-center gap-2 border-t border-border px-4 py-3">
           <Button
             type="button"
             variant="ghost"
             size="sm"
-            className="text-[13px] text-zinc-300"
+            className="text-xs text-muted-foreground hover:text-foreground"
             onClick={() => onViewInFiles(defaultFileTarget)}
           >
             <FileCode2 className="size-3.5" aria-hidden />
@@ -419,8 +425,8 @@ export function ServerFactoryView({
 
   if (!factory || !graph) {
     return (
-      <div className="flex h-full items-center justify-center p-12 text-xs text-zinc-400">
-        <Loader2 className="mr-2 h-4 w-4 animate-spin text-emerald-400" />
+      <div className="flex h-full items-center justify-center p-12 font-mono text-xs text-muted-foreground">
+        <Loader2 className="mr-2 h-4 w-4 animate-spin text-signal-text" />
         Loading server factory...
       </div>
     );
@@ -438,23 +444,23 @@ export function ServerFactoryView({
 
   const tabClass = (isActive: boolean) =>
     cn(
-      "inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-[13px] font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-zinc-500",
-      isActive ? "bg-zinc-800 text-zinc-100" : "text-zinc-400 hover:text-zinc-200",
+      "inline-flex h-7 items-center gap-1.5 rounded-[2px] px-2.5 font-mono text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-signal",
+      isActive ? "bg-foreground text-background" : "text-muted-foreground hover:text-foreground",
     );
 
   return (
     <div className="flex h-full min-h-0 flex-col">
       {/* Header + view switcher */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-zinc-800/90 px-4 py-3 sm:px-6">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-border px-4 py-3 sm:px-6">
         <div className="flex min-w-0 items-center gap-2.5">
-          <Server className="h-4 w-4 shrink-0 text-emerald-400" aria-hidden />
+          <Server className="h-4 w-4 shrink-0 text-signal-text" aria-hidden />
           <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <h1 className="text-base font-semibold text-zinc-100">Server factory</h1>
-              <Badge variant="outline" className="border-zinc-700 font-mono text-[11px] text-zinc-300">
-                {factory.name}
-              </Badge>
-              <span className="font-mono text-xs text-zinc-500">v{factory.schemaVersion}</span>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h1 className="font-display text-[32px] leading-none tracking-wide text-foreground">
+                Server factory
+              </h1>
+              <Badge variant="outline">{factory.name}</Badge>
+              <span className="font-mono text-xs text-muted-foreground">v{factory.schemaVersion}</span>
             </div>
           </div>
         </div>
@@ -462,7 +468,7 @@ export function ServerFactoryView({
         <div
           role="tablist"
           aria-label="Server factory view"
-          className="flex shrink-0 items-center gap-0.5 rounded-lg border border-zinc-800 bg-zinc-900/70 p-0.5"
+          className="flex shrink-0 items-center gap-0.5 rounded-[2px] border border-border bg-card p-0.5"
         >
           <button
             type="button"
@@ -501,10 +507,10 @@ export function ServerFactoryView({
       {view === "overview" ? (
         <div className="min-h-0 flex-1 overflow-y-auto">
           <div className="mx-auto max-w-5xl space-y-8 p-4 sm:p-6 xl:mx-0 xl:px-10 xl:py-8">
-            <p className="max-w-2xl text-sm leading-relaxed text-zinc-400">
+            <p className="max-w-2xl text-sm leading-relaxed text-muted-foreground">
               {factory.description ? `${factory.description} ` : ""}
               Runs on repositories without their own{" "}
-              <code className="font-mono text-zinc-300">factory/factory.yaml</code> use this server
+              <code className="font-mono text-foreground">factory/factory.yaml</code> use this server
               factory by default.
             </p>
 
@@ -518,10 +524,12 @@ export function ServerFactoryView({
               ].map((stat) => (
                 <div
                   key={stat.label}
-                  className="rounded-xl border border-zinc-800 bg-zinc-900/40 px-4 py-3"
+                  className="rounded-[2px] border border-border bg-card px-4 py-3"
                 >
-                  <div className="text-xs text-zinc-400">{stat.label}</div>
-                  <div className="mt-1 font-mono text-lg font-semibold text-zinc-100 tabular-nums">
+                  <div className="font-mono text-[11px] tracking-wider text-muted-foreground uppercase">
+                    {stat.label}
+                  </div>
+                  <div className="mt-1 font-display text-3xl leading-none text-foreground tabular-nums">
                     {stat.value}
                   </div>
                 </div>
@@ -530,27 +538,29 @@ export function ServerFactoryView({
 
             {/* Health & runtime */}
             <section>
-              <h2 className="mb-3 text-sm font-semibold text-zinc-100">Health &amp; runtime</h2>
-              <dl className="border-b border-zinc-800/80">
+              <h2 className="mb-3 font-mono text-xs font-semibold tracking-wider text-foreground uppercase">
+                Health &amp; runtime
+              </h2>
+              <dl className="border-b border-border">
                 <DetailRow label="Status">
                   <span
                     className={cn(
-                      "inline-flex items-center gap-1.5 font-medium",
+                      "inline-flex items-center gap-1.5 font-mono text-xs font-medium",
                       isSampleMode
-                        ? "text-zinc-300"
+                        ? "text-muted-foreground"
                         : healthData?.ok !== false
-                          ? "text-emerald-300"
-                          : "text-rose-300",
+                          ? "text-status-ok"
+                          : "text-status-fail",
                     )}
                   >
                     <span
                       className={cn(
                         "inline-block h-2 w-2 rounded-full",
                         isSampleMode
-                          ? "bg-zinc-400"
+                          ? "bg-muted-foreground"
                           : healthData?.ok !== false
-                            ? "bg-emerald-400"
-                            : "bg-rose-400",
+                            ? "bg-status-ok"
+                            : "bg-status-fail",
                       )}
                       aria-hidden
                     />
@@ -569,7 +579,10 @@ export function ServerFactoryView({
                     <span>
                       Off
                       {runtime.repoFactoriesOffReason ? (
-                        <span className="text-zinc-400"> — {runtime.repoFactoriesOffReason}</span>
+                        <span className="text-muted-foreground">
+                          {" "}
+                          — {runtime.repoFactoriesOffReason}
+                        </span>
                       ) : null}
                     </span>
                   ) : (
@@ -584,10 +597,10 @@ export function ServerFactoryView({
                   <DetailRow label="Agents">
                     <span className="font-mono text-xs">{runtime.harnesses.join(", ")}</span>
                     {runtime.defaultHarnessOverride && (
-                      <span className="text-zinc-400">
+                      <span className="text-muted-foreground">
                         {" "}
                         (override:{" "}
-                        <code className="font-mono text-zinc-300">
+                        <code className="font-mono text-foreground">
                           {runtime.defaultHarnessOverride}
                         </code>
                         )
@@ -603,35 +616,39 @@ export function ServerFactoryView({
 
             {/* Workers */}
             <section className="space-y-3">
-              <h2 className="text-sm font-semibold text-zinc-100">Workers ({workers.length})</h2>
-              <div className="overflow-x-auto rounded-xl border border-zinc-800 bg-zinc-950">
+              <h2 className="font-mono text-xs font-semibold tracking-wider text-foreground uppercase">
+                Workers ({workers.length})
+              </h2>
+              <div className="overflow-x-auto rounded-[2px] border border-border bg-card">
                 <table className="w-full text-left text-xs">
                   <thead>
-                    <tr className="border-b border-zinc-800 bg-zinc-900/70 font-mono text-[11px] text-zinc-400">
+                    <tr className="border-b border-border bg-muted font-mono text-[11px] text-muted-foreground uppercase">
                       <th className="px-4 py-2.5">Worker</th>
                       <th className="px-4 py-2.5">Agent</th>
                       <th className="px-4 py-2.5">Runner</th>
                       <th className="px-4 py-2.5">Skills &amp; secrets</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-zinc-800/80">
+                  <tbody className="divide-y divide-border">
                     {workers.map((worker) => {
                       const planned = planAgent({ factory, runtime, worker: worker.name });
                       return (
-                        <tr key={worker.name} className="hover:bg-zinc-900/30">
+                        <tr key={worker.name} className="hover:bg-secondary/40">
                           <td className="px-4 py-3 align-top">
-                            <div className="font-mono font-medium text-zinc-100">{worker.name}</div>
+                            <div className="font-mono font-medium text-foreground">{worker.name}</div>
                             {worker.role && (
-                              <div className="mt-0.5 text-[11px] text-zinc-400">{worker.role}</div>
+                              <div className="mt-0.5 text-[11px] text-muted-foreground">
+                                {worker.role}
+                              </div>
                             )}
                           </td>
-                          <td className="px-4 py-3 align-top text-zinc-300">
+                          <td className="px-4 py-3 align-top text-foreground">
                             {planned ? describeAgent(planned) : "—"}
                           </td>
-                          <td className="px-4 py-3 align-top font-mono text-zinc-300">
+                          <td className="px-4 py-3 align-top font-mono text-foreground">
                             {worker.runner ?? "Default"}
                           </td>
-                          <td className="px-4 py-3 align-top text-zinc-400">
+                          <td className="px-4 py-3 align-top text-muted-foreground">
                             {worker.skills.length === 0 && worker.secrets.length === 0 ? (
                               <span>—</span>
                             ) : (
@@ -639,7 +656,7 @@ export function ServerFactoryView({
                                 {worker.skills.length > 0 && (
                                   <div>
                                     Skills:{" "}
-                                    <span className="font-mono text-zinc-300">
+                                    <span className="font-mono text-foreground">
                                       {worker.skills.map((s) => s.name).join(", ")}
                                     </span>
                                   </div>
@@ -647,7 +664,7 @@ export function ServerFactoryView({
                                 {worker.secrets.length > 0 && (
                                   <div>
                                     Secrets:{" "}
-                                    <span className="font-mono text-zinc-300">
+                                    <span className="font-mono text-foreground">
                                       {worker.secrets.join(", ")}
                                     </span>
                                   </div>
@@ -666,20 +683,22 @@ export function ServerFactoryView({
             {/* Runners */}
             {runners.length > 0 && (
               <section className="space-y-3">
-                <h2 className="text-sm font-semibold text-zinc-100">Runners ({runners.length})</h2>
+                <h2 className="font-mono text-xs font-semibold tracking-wider text-foreground uppercase">
+                  Runners ({runners.length})
+                </h2>
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   {runners.map((runner) => (
                     <div
                       key={runner.name}
-                      className="rounded-xl border border-zinc-800 bg-zinc-900/40 p-4 text-xs"
+                      className="rounded-[2px] border border-border bg-card p-4 text-xs"
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-mono font-medium text-zinc-100">{runner.name}</span>
-                        <span className="font-mono text-zinc-400">
+                        <span className="font-mono font-medium text-foreground">{runner.name}</span>
+                        <span className="font-mono text-muted-foreground">
                           {[runner.os, runner.arch].filter(Boolean).join(" / ")}
                         </span>
                       </div>
-                      <p className="mt-1.5 font-mono text-[11px] text-zinc-500 break-all">
+                      <p className="mt-1.5 font-mono text-[11px] break-all text-muted-foreground">
                         {runner.runnerHash}
                       </p>
                     </div>
@@ -691,21 +710,19 @@ export function ServerFactoryView({
             {/* Default repositories */}
             {factory.repositories.length > 0 && (
               <section className="space-y-3">
-                <h2 className="text-sm font-semibold text-zinc-100">
+                <h2 className="font-mono text-xs font-semibold tracking-wider text-foreground uppercase">
                   Default repositories ({factory.repositories.length})
                 </h2>
-                <ul className="divide-y divide-zinc-800/80 rounded-xl border border-zinc-800 bg-zinc-900/30 text-xs">
+                <ul className="divide-y divide-border rounded-[2px] border border-border bg-card text-xs">
                   {factory.repositories.map((repo) => (
                     <li
                       key={`${repo.codeForge}:${repo.owner}/${repo.name}`}
                       className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5"
                     >
-                      <span className="font-mono text-zinc-200">
+                      <span className="font-mono text-foreground">
                         {repo.owner}/{repo.name}
                       </span>
-                      <Badge variant="outline" className="border-zinc-700 font-mono text-[10px] text-zinc-400">
-                        {repo.codeForge}
-                      </Badge>
+                      <Badge variant="outline">{repo.codeForge}</Badge>
                     </li>
                   ))}
                 </ul>
@@ -715,20 +732,22 @@ export function ServerFactoryView({
             {/* Scorers */}
             {scorers.length > 0 && (
               <section className="space-y-3">
-                <h2 className="text-sm font-semibold text-zinc-100">Scorers ({scorers.length})</h2>
+                <h2 className="font-mono text-xs font-semibold tracking-wider text-foreground uppercase">
+                  Scorers ({scorers.length})
+                </h2>
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   {scorers.map((scorer) => (
                     <div
                       key={scorer.slug}
-                      className="rounded-xl border border-zinc-800 bg-zinc-900/40 p-4 text-xs"
+                      className="rounded-[2px] border border-border bg-card p-4 text-xs"
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-medium text-zinc-100">{scorer.name}</span>
-                        <span className="font-mono text-zinc-400">
+                        <span className="font-medium text-foreground">{scorer.name}</span>
+                        <span className="font-mono text-muted-foreground">
                           pass &ge; {scorer.passingScore}
                         </span>
                       </div>
-                      <p className="mt-1 font-mono text-[11px] text-zinc-500">
+                      <p className="mt-1 font-mono text-[11px] text-muted-foreground">
                         {scorer.slug} · {Math.round(scorer.samplingRate * 100)}% sampled
                         {scorer.model ? ` · ${scorer.model}` : ""}
                       </p>
@@ -753,7 +772,7 @@ export function ServerFactoryView({
               </div>
               <div
                 aria-label="Stage details"
-                className="w-72 shrink-0 border-l border-zinc-800 bg-zinc-950 xl:w-80"
+                className="w-72 shrink-0 border-l border-border bg-background xl:w-80"
               >
                 <StageDetails
                   stage={selectedStage}
@@ -794,20 +813,20 @@ export function ServerFactoryView({
         /* Factory files (read-only) */
         <div className="min-h-0 flex-1">
           {filesLoading && files.length === 0 ? (
-            <div className="flex h-full items-center justify-center gap-2 p-6 text-sm text-zinc-400">
-              <Loader2 className="size-4 animate-spin" aria-hidden />
+            <div className="flex h-full items-center justify-center gap-2 p-6 font-mono text-xs text-muted-foreground">
+              <Loader2 className="size-4 animate-spin text-signal-text" aria-hidden />
               Loading factory files...
             </div>
           ) : filesError && files.length === 0 ? (
-            <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center text-sm text-zinc-400">
+            <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center font-mono text-xs text-muted-foreground">
               <p role="alert">Couldn&apos;t load factory files. {filesError}</p>
               <Button variant="outline" size="sm" onClick={() => void loadFiles()}>
                 Try again
               </Button>
             </div>
           ) : files.length === 0 ? (
-            <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center text-sm text-zinc-400">
-              <FileCode2 className="size-5 text-zinc-500" aria-hidden />
+            <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center font-mono text-xs text-muted-foreground">
+              <FileCode2 className="size-5" aria-hidden />
               <p>No factory files found on this server.</p>
             </div>
           ) : (
@@ -815,17 +834,17 @@ export function ServerFactoryView({
               {/* Desktop file list */}
               <nav
                 aria-label="Server factory files"
-                className="hidden w-64 shrink-0 overflow-y-auto border-r border-zinc-800 bg-zinc-950/60 p-2.5 lg:block"
+                className="hidden w-64 shrink-0 overflow-y-auto border-r border-border bg-card/50 p-2.5 lg:block"
               >
                 <div className="mb-2 flex items-center justify-between px-2">
-                  <span className="text-[11px] font-medium tracking-wider text-zinc-500 uppercase">
+                  <span className="font-mono text-[11px] font-medium tracking-wider text-muted-foreground uppercase">
                     Files ({files.length})
                   </span>
                   <Button
                     type="button"
                     size="icon"
                     variant="ghost"
-                    className="h-6 w-6 text-zinc-400 hover:text-zinc-100"
+                    className="h-6 w-6 text-muted-foreground hover:text-foreground"
                     aria-label="Reload factory files"
                     onClick={() => void loadFiles()}
                   >
@@ -835,7 +854,7 @@ export function ServerFactoryView({
                 <div className="space-y-4">
                   {fileGroups.map((group) => (
                     <div key={group.category} className="space-y-1">
-                      <p className="px-2 text-[11px] font-medium tracking-wider text-zinc-500 uppercase">
+                      <p className="px-2 font-mono text-[11px] font-medium tracking-wider text-muted-foreground uppercase">
                         {group.label}
                       </p>
                       <ul className="space-y-0.5">
@@ -850,17 +869,17 @@ export function ServerFactoryView({
                                 title={file.path}
                                 onClick={() => setSelectedFilePath(file.path)}
                                 className={cn(
-                                  "flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left font-mono text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-zinc-500",
+                                  "flex w-full items-center justify-between gap-2 rounded-[2px] border-l-2 px-2 py-1.5 text-left font-mono text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-signal",
                                   isActive
-                                    ? "bg-zinc-800/90 text-zinc-100"
-                                    : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200",
+                                    ? "border-signal bg-secondary text-foreground"
+                                    : "border-transparent text-muted-foreground hover:bg-secondary/60 hover:text-foreground",
                                 )}
                               >
                                 <span className="flex min-w-0 items-center gap-2">
-                                  <FileIcon className="size-3.5 shrink-0 text-zinc-500" aria-hidden />
+                                  <FileIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
                                   <span className="min-w-0 truncate">{file.path}</span>
                                 </span>
-                                <span className="shrink-0 text-[10px] text-zinc-500">
+                                <span className="shrink-0 text-[10px] text-muted-foreground">
                                   {formatBytes(file.sizeBytes)}
                                 </span>
                               </button>
@@ -874,14 +893,14 @@ export function ServerFactoryView({
               </nav>
 
               {/* Phone file picker */}
-              <div className="shrink-0 border-b border-zinc-800 px-3 py-2 lg:hidden">
-                <label className="flex items-center gap-2 text-xs text-zinc-400">
+              <div className="shrink-0 border-b border-border px-3 py-2 lg:hidden">
+                <label className="flex items-center gap-2 text-xs text-muted-foreground">
                   <span className="sr-only">Factory file</span>
                   <select
                     aria-label="Factory file"
                     value={activeFile?.path ?? ""}
                     onChange={(e) => setSelectedFilePath(e.target.value)}
-                    className="h-9 min-w-0 flex-1 rounded-md border border-zinc-700 bg-zinc-900 px-2.5 font-mono text-xs text-zinc-100 focus-visible:border-zinc-500 focus-visible:outline-none"
+                    className="h-9 min-w-0 flex-1 rounded-[2px] border border-border bg-card px-2.5 font-mono text-xs text-foreground focus-visible:border-signal focus-visible:outline-none"
                   >
                     {fileGroups.map((group) => (
                       <optgroup key={group.category} label={group.label}>
@@ -899,21 +918,21 @@ export function ServerFactoryView({
               {/* Read-only file viewer */}
               {activeFile && (
                 <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-                  <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-zinc-800/80 px-3 py-2 sm:px-4">
+                  <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2 sm:px-4">
                     <div className="flex min-w-0 items-center gap-2">
                       <span
-                        className="min-w-0 truncate font-mono text-xs font-medium text-zinc-100"
+                        className="min-w-0 truncate font-mono text-xs font-medium text-foreground"
                         title={activeFile.path}
                       >
                         {activeFile.path}
                       </span>
-                      <span className="hidden shrink-0 text-xs text-zinc-500 sm:inline">
+                      <span className="hidden shrink-0 font-mono text-xs text-muted-foreground sm:inline">
                         {activeLines.length} {activeLines.length === 1 ? "line" : "lines"} ·{" "}
                         {formatBytes(activeFile.sizeBytes)}
                       </span>
                     </div>
                     <div className="flex shrink-0 items-center gap-1.5">
-                      <span className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900/70 px-2 py-0.5 text-[11px] text-zinc-400">
+                      <span className="inline-flex items-center gap-1 rounded-[2px] border border-border bg-card px-2 py-0.5 font-mono text-[11px] text-muted-foreground">
                         <Lock className="size-3" aria-hidden />
                         Read-only
                       </span>
@@ -921,12 +940,12 @@ export function ServerFactoryView({
                         type="button"
                         variant="ghost"
                         size="sm"
-                        className="h-7 px-2 text-xs text-zinc-300"
+                        className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
                         onClick={() => void handleCopyFile()}
                       >
                         {copiedPath === activeFile.path ? (
                           <>
-                            <Check className="size-3.5 text-emerald-400" aria-hidden />
+                            <Check className="size-3.5 text-status-ok" aria-hidden />
                             Copied
                           </>
                         ) : (
@@ -943,20 +962,20 @@ export function ServerFactoryView({
                     tabIndex={0}
                     role="region"
                     aria-label={`Contents of ${activeFile.path}`}
-                    className="min-h-0 flex-1 overflow-auto bg-zinc-950 outline-none focus-visible:ring-1 focus-visible:ring-zinc-600 focus-visible:ring-inset"
+                    className="min-h-0 flex-1 overflow-auto bg-background outline-none focus-visible:ring-1 focus-visible:ring-signal focus-visible:ring-inset"
                   >
-                    <pre className="min-w-full p-3 font-mono text-xs leading-5 text-zinc-200 sm:p-4">
+                    <pre className="min-w-full p-3 font-mono text-xs leading-5 text-foreground sm:p-4">
                       <table className="w-full border-collapse">
                         <tbody>
                           {activeLines.map((line, idx) => (
                             <tr key={idx}>
                               <td
                                 aria-hidden
-                                className="w-10 pr-4 text-right align-top text-zinc-600 select-none tabular-nums"
+                                className="w-10 pr-4 text-right align-top text-muted-foreground select-none tabular-nums"
                               >
                                 {idx + 1}
                               </td>
-                              <td className="whitespace-pre text-zinc-200">{line || " "}</td>
+                              <td className="whitespace-pre text-foreground">{line || " "}</td>
                             </tr>
                           ))}
                         </tbody>
@@ -964,8 +983,8 @@ export function ServerFactoryView({
                     </pre>
                   </div>
 
-                  <div className="flex shrink-0 items-center gap-2 border-t border-zinc-800 bg-zinc-950/90 px-3 py-2 text-xs text-zinc-400 sm:px-4">
-                    <Lock className="size-3.5 shrink-0 text-zinc-500" aria-hidden />
+                  <div className="flex shrink-0 items-center gap-2 border-t border-border bg-card px-3 py-2 font-mono text-xs text-muted-foreground sm:px-4">
+                    <Lock className="size-3.5 shrink-0" aria-hidden />
                     <p className="min-w-0 break-words">
                       Read-only view of this server&apos;s factory. Update it in its source repo or
                       directory, or open Factory files from any run to propose a PR to a

@@ -13,7 +13,7 @@ const SHOWN_AT_FIRST = 2_000;
 const SHOWN_PER_CLICK = 100_000;
 
 const LINK_CLASS =
-  "rounded text-zinc-400 underline underline-offset-4 outline-none hover:text-zinc-200 focus-visible:ring-2 focus-visible:ring-zinc-500";
+  "rounded-[2px] text-muted-foreground underline underline-offset-4 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-signal";
 
 function Output({ text }: { text: string }) {
   const [limit, setLimit] = useState(SHOWN_AT_FIRST);
@@ -22,7 +22,7 @@ function Output({ text }: { text: string }) {
   const spans = useMemo(() => parseTerminalOutput(shown), [shown]);
   if (!output) return null;
   return (
-    <div className="text-zinc-400">
+    <div className="text-muted-foreground">
       {shown.length < output.length && (
         <button
           type="button"
@@ -47,8 +47,8 @@ function Command({ text }: { text: string }) {
   const [isWhole, setIsWhole] = useState(false);
   const isCut = !isWhole && text.length > SHOWN_AT_FIRST;
   return (
-    <div className="text-zinc-100">
-      <span className="text-emerald-400 select-none">$ </span>
+    <div className="text-foreground">
+      <span className="text-signal-text select-none">$ </span>
       {removeControlCharacters(isCut ? text.slice(0, SHOWN_AT_FIRST) : text)}
       {isCut && (
         <button type="button" className={cn(LINK_CLASS, "block")} onClick={() => setIsWhole(true)}>
@@ -71,7 +71,7 @@ const Step = memo(function Step({
   output?: string;
   isError?: boolean;
 }) {
-  const failed = isError && <div className="text-rose-300">Failed</div>;
+  const failed = isError && <div className="text-status-fail">Failed</div>;
   if (target && isCommand(name)) {
     return (
       <div>
@@ -84,7 +84,7 @@ const Step = memo(function Step({
   const title = removeControlCharacters(`${name} ${target}`.trim());
   if (!output.trim()) {
     return (
-      <div className="text-zinc-300">
+      <div className="text-foreground/90">
         {title}
         {failed}
       </div>
@@ -92,7 +92,7 @@ const Step = memo(function Step({
   }
   return (
     <details open={isError}>
-      <summary className="cursor-pointer rounded text-zinc-300 outline-none hover:text-zinc-100 focus-visible:ring-2 focus-visible:ring-zinc-500">
+      <summary className="cursor-pointer rounded-[2px] text-foreground/90 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-signal">
         {title}
       </summary>
       <Output text={output} />
@@ -104,16 +104,14 @@ const Step = memo(function Step({
 function Entry({ item }: { item: Activity }) {
   switch (item.kind) {
     case "text":
-      return (
-        <div className="text-zinc-200">{removeControlCharacters(item.text)}</div>
-      );
+      return <div className="text-foreground">{removeControlCharacters(item.text)}</div>;
     case "error":
       return (
-        <div className="text-rose-300">{removeControlCharacters(`Error: ${item.text}`)}</div>
+        <div className="text-status-fail">{removeControlCharacters(`Error: ${item.text}`)}</div>
       );
     case "warning":
       return (
-        <div className="text-amber-300">{removeControlCharacters(`Warning: ${item.text}`)}</div>
+        <div className="text-status-warn">{removeControlCharacters(`Warning: ${item.text}`)}</div>
       );
     default:
       return item.steps.map((step) => (
@@ -145,13 +143,13 @@ function Lead({ lead }: { lead: TurnLead }) {
   return (
     <>
       {lead.kind === "answer" && lead.question && (
-        <div className="text-zinc-400">{removeControlCharacters(lead.question)}</div>
+        <div className="text-muted-foreground">{removeControlCharacters(lead.question)}</div>
       )}
-      <div className="text-sky-300">
+      <div className="font-medium text-foreground">
         <h3 className="sr-only">You said</h3>
-        <span className="select-none">&gt; </span>
+        <span className="text-signal-text select-none">&gt; </span>
         {removeControlCharacters(text)}
-        {note && <div className="text-zinc-400">{note}</div>}
+        {note && <div className="font-normal text-muted-foreground">{note}</div>}
       </div>
     </>
   );
@@ -160,7 +158,7 @@ function Lead({ lead }: { lead: TurnLead }) {
 /** The same turns as `TurnList`, shown the way a terminal would print them. */
 export const TerminalList = memo(function TerminalList({ turns }: { turns: Turn[] }) {
   return (
-    <div className="space-y-3 font-mono text-xs leading-5 whitespace-pre-wrap [overflow-wrap:anywhere]">
+    <div className="df-terminal space-y-3 font-mono text-xs leading-5 whitespace-pre-wrap [overflow-wrap:anywhere]">
       {turns.map((turn) => (
         <div key={turn.id} className="space-y-3">
           {turn.lead && <Lead lead={turn.lead} />}

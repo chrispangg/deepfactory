@@ -18,7 +18,7 @@ export const metadata: Metadata = {
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="en" className="dark" suppressHydrationWarning>
-      <body className="flex min-h-screen flex-col bg-background text-foreground antialiased selection:bg-primary/20">
+      <body className="flex min-h-screen flex-col bg-background text-foreground antialiased">
         <FumadocsProvider>{children}</FumadocsProvider>
       </body>
     </html>

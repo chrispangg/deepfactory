@@ -33,7 +33,9 @@ const STEP_STATE_LABELS: Record<StageState, string> = {
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <section className="space-y-1.5">
-      <h4 className="text-xs font-medium text-zinc-400">{title}</h4>
+      <h4 className="font-mono text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+        {title}
+      </h4>
       {children}
     </section>
   );
@@ -68,7 +70,7 @@ export function RunStageInspector({
 }: RunStageInspectorProps) {
   if (!stage) {
     return (
-      <div className="flex h-full items-center justify-center p-6 text-center text-[13px] text-zinc-400">
+      <div className="flex h-full items-center justify-center p-6 text-center font-mono text-xs text-muted-foreground">
         Select a stage to read its instructions, worker, and next steps.
       </div>
     );
@@ -113,7 +115,7 @@ export function RunStageInspector({
             <button
               type="button"
               onClick={onBack}
-              className="inline-flex items-center gap-1.5 text-xs text-zinc-400 transition-colors hover:text-zinc-100"
+              className="inline-flex items-center gap-1.5 font-mono text-xs text-muted-foreground transition-colors hover:text-foreground"
             >
               <ArrowLeft className="size-3.5" aria-hidden />
               All stages
@@ -123,19 +125,19 @@ export function RunStageInspector({
           {/* Breadcrumb + title + current state */}
           <div className="space-y-1.5">
             {stage.scopePath.length > 0 && (
-              <p className="text-xs text-zinc-400">
+              <p className="font-mono text-xs text-muted-foreground">
                 {stage.scopePath.map((scopeId) => getStageLabel(graph, scopeId)).join(" › ")}
               </p>
             )}
-            <h3 className="text-base font-medium text-zinc-100">
+            <h3 className="font-display text-2xl leading-none tracking-wide text-foreground">
               {getStageLabel(graph, stage.id)}
             </h3>
             {step && (
-              <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-300">
+              <div className="flex flex-wrap items-center gap-2 font-mono text-xs text-foreground">
                 <StageIcon state={step.state} />
                 <span>{stepDetail}</span>
                 {step.sentBackBy && (
-                  <span className="text-zinc-400">
+                  <span className="text-muted-foreground">
                     · Sent back by {getStageLabel(graph, step.sentBackBy)}
                   </span>
                 )}
@@ -147,23 +149,23 @@ export function RunStageInspector({
           {(stage.prompt || stage.promptFile) && (
             <Section title="Instructions">
               {stage.prompt && (
-                <p className="rounded-lg border border-zinc-800/80 bg-zinc-900/50 p-3 whitespace-pre-wrap break-words text-zinc-200">
+                <p className="rounded-[2px] border border-border bg-muted p-3 font-sans whitespace-pre-wrap break-words text-foreground">
                   {stage.prompt}
                 </p>
               )}
               {stage.promptFile && (
-                <p className="text-xs text-zinc-400">
+                <p className="font-mono text-xs text-muted-foreground">
                   From{" "}
                   {promptFileTarget && onViewInFiles ? (
                     <button
                       type="button"
                       onClick={() => onViewInFiles(promptFileTarget)}
-                      className="font-mono text-zinc-300 underline-offset-4 hover:text-zinc-100 hover:underline"
+                      className="font-mono text-signal-text underline-offset-4 hover:underline"
                     >
                       {stage.promptFile}
                     </button>
                   ) : (
-                    <span className="font-mono text-zinc-300">{stage.promptFile}</span>
+                    <span className="font-mono text-foreground">{stage.promptFile}</span>
                   )}
                 </p>
               )}
@@ -172,13 +174,13 @@ export function RunStageInspector({
 
           {stage.inputs && (
             <Section title="Inputs">
-              <p className="break-words text-zinc-300">{stage.inputs}</p>
+              <p className="break-words text-foreground">{stage.inputs}</p>
             </Section>
           )}
 
           {stage.outputs && (
             <Section title="Outputs">
-              <p className="break-words text-zinc-300">{stage.outputs}</p>
+              <p className="break-words text-foreground">{stage.outputs}</p>
             </Section>
           )}
 
@@ -189,15 +191,17 @@ export function RunStageInspector({
                 {stage.gates.map((gate) => (
                   <li
                     key={gate.name}
-                    className="rounded-lg border border-zinc-800/80 bg-zinc-900/40 p-2.5"
+                    className="rounded-[2px] border border-border bg-card p-2.5"
                   >
-                    <p className="font-mono text-xs text-zinc-200">
+                    <p className="font-mono text-xs text-foreground">
                       {gate.name}
-                      <span className="font-sans text-zinc-400">
+                      <span className="font-sans text-muted-foreground">
                         {gate.when ? ` — ${gate.when}` : " — every time"}
                       </span>
                     </p>
-                    {gate.prompt && <p className="mt-1 text-xs text-zinc-300">{gate.prompt}</p>}
+                    {gate.prompt && (
+                      <p className="mt-1 font-sans text-xs text-muted-foreground">{gate.prompt}</p>
+                    )}
                   </li>
                 ))}
               </ul>
@@ -207,13 +211,15 @@ export function RunStageInspector({
           {/* Worker */}
           {workerName && (
             <Section title="Worker">
-              <p className="text-zinc-200">
+              <p className="text-foreground">
                 <span className="font-mono">{workerName}</span>
-                {agentDescription && <span className="text-zinc-400"> · {agentDescription}</span>}
+                {agentDescription && (
+                  <span className="text-muted-foreground"> · {agentDescription}</span>
+                )}
               </p>
               {worker?.runner && (
-                <p className="text-xs text-zinc-500">
-                  Runner: <span className="font-mono">{worker.runner}</span>
+                <p className="font-mono text-xs text-muted-foreground">
+                  Runner: <span>{worker.runner}</span>
                   {worker.skills.length > 0 &&
                     ` · Skills: ${worker.skills.map((s) => s.name).join(", ")}`}
                 </p>
@@ -232,13 +238,13 @@ export function RunStageInspector({
                     edge.target !== stage.id && canSendBackToHere.has(edge.target);
                   return (
                     <Fragment key={edge.id}>
-                      <dt className="text-zinc-200">
+                      <dt className="font-mono text-xs text-foreground">
                         {targetLabel}
                         {loopsBack && (
-                          <span className="text-zinc-400">, which can send it back here</span>
+                          <span className="text-muted-foreground">, which can send it back here</span>
                         )}
                       </dt>
-                      {edge.when && <dd className="text-xs text-zinc-400">{edge.when}</dd>}
+                      {edge.when && <dd className="text-xs text-muted-foreground">{edge.when}</dd>}
                     </Fragment>
                   );
                 })}
@@ -250,13 +256,13 @@ export function RunStageInspector({
 
       {/* Footer actions (strictly read-only) */}
       {(canShowInChat || (defaultFileTarget && onViewInFiles)) && (
-        <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-zinc-800 px-4 py-3">
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-border px-4 py-3">
           {canShowInChat && onShowInChat && (
             <Button
               type="button"
               variant="outline"
               size="sm"
-              className="text-[13px]"
+              className="text-xs"
               onClick={onShowInChat}
             >
               <MessageSquareText className="size-3.5" aria-hidden />
@@ -268,7 +274,7 @@ export function RunStageInspector({
               type="button"
               variant="ghost"
               size="sm"
-              className="text-[13px] text-zinc-300"
+              className="text-xs text-muted-foreground hover:text-foreground"
               onClick={() => onViewInFiles(defaultFileTarget)}
             >
               <FileCode2 className="size-3.5" aria-hidden />

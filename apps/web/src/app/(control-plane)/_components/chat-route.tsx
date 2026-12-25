@@ -28,7 +28,7 @@ function Message({ headerStart, children }: { headerStart: ReactNode; children: 
   return (
     <div className="flex min-w-0 flex-1 flex-col">
       <div className="p-2">{headerStart}</div>
-      <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-sm text-zinc-300">
+      <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-sm text-foreground">
         {children}
       </div>
     </div>
@@ -95,8 +95,8 @@ function ChatLoader({ id, headerStart }: { id: string; headerStart: ReactNode })
             </Button>
           </>
         ) : (
-          <p className="flex items-center gap-2 text-zinc-400">
-            <Loader2 className="size-4 animate-spin" aria-hidden />
+          <p className="flex items-center gap-2 font-mono text-xs text-muted-foreground">
+            <Loader2 className="size-4 animate-spin text-signal-text" aria-hidden />
             Loading
           </p>
         )}
@@ -198,7 +198,7 @@ export function ChatPageClient() {
             <Button
               size="icon"
               variant="ghost"
-              className="hidden text-zinc-400 lg:inline-flex"
+              className="hidden text-muted-foreground lg:inline-flex"
               aria-label="Show sidebar"
               title="Show sidebar"
               onClick={() => toggleSidebar(true)}

@@ -87,14 +87,14 @@ function PinnedBadge({
   if (sourceKind === "repo" && factorySource) {
     return (
       <span
-        className="inline-flex min-w-0 items-center gap-1.5 rounded-md border border-zinc-800 bg-zinc-900/70 px-2 py-1 text-xs text-zinc-300"
+        className="inline-flex min-w-0 items-center gap-1.5 rounded-[2px] border border-border bg-card px-2 py-1 font-mono text-xs text-foreground"
         title={`${factorySource.owner}/${factorySource.name} · ${factorySource.branch} at ${factorySource.commit}`}
       >
-        <GitBranch className="size-3.5 shrink-0 text-zinc-400" aria-hidden />
-        <span className="truncate font-mono">
+        <GitBranch className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+        <span className="truncate">
           {factorySource.owner}/{factorySource.name}
         </span>
-        <span className="shrink-0 font-mono text-zinc-400">
+        <span className="shrink-0 text-muted-foreground">
           {factorySource.branch} @ {factorySource.commit.slice(0, 7)}
         </span>
       </span>
@@ -102,17 +102,19 @@ function PinnedBadge({
   }
   return (
     <span
-      className="inline-flex min-w-0 items-center gap-1.5 rounded-md border border-zinc-800 bg-zinc-900/70 px-2 py-1 text-xs text-zinc-300"
+      className="inline-flex min-w-0 items-center gap-1.5 rounded-[2px] border border-border bg-card px-2 py-1 font-mono text-xs text-foreground"
       title={
         factoryName
           ? `Server factory: ${factoryName}${gitSha ? ` at ${gitSha}` : ""}`
           : "Server factory"
       }
     >
-      <Server className="size-3.5 shrink-0 text-zinc-400" aria-hidden />
+      <Server className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
       <span className="truncate">Server factory</span>
-      {factoryName && <span className="hidden truncate font-mono text-zinc-400 xl:inline">· {factoryName}</span>}
-      {gitSha && <span className="shrink-0 font-mono text-zinc-400">@ {gitSha.slice(0, 7)}</span>}
+      {factoryName && (
+        <span className="hidden truncate text-muted-foreground xl:inline">· {factoryName}</span>
+      )}
+      {gitSha && <span className="shrink-0 text-muted-foreground">@ {gitSha.slice(0, 7)}</span>}
     </span>
   );
 }
@@ -194,26 +196,26 @@ export function RunFactoryPanel({
 
   const tabClass = (isActive: boolean) =>
     cn(
-      "inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-[13px] font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-zinc-500",
-      isActive ? "bg-zinc-800 text-zinc-100" : "text-zinc-400 hover:text-zinc-200",
+      "inline-flex h-7 items-center gap-1.5 rounded-[2px] px-2.5 font-mono text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-signal",
+      isActive ? "bg-foreground text-background" : "text-muted-foreground hover:text-foreground",
     );
 
   return (
     <section aria-label="Blueprint and factory files" className="flex h-full min-h-0 flex-col">
       {/* Header */}
-      <div className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-zinc-800 px-2 py-2 sm:h-12 sm:flex-nowrap sm:px-3 sm:py-0">
+      <div className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-border px-2 py-2 sm:h-12 sm:flex-nowrap sm:px-3 sm:py-0">
         <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:flex-initial sm:max-w-[36%]">
           <Button
             size="icon"
             variant="ghost"
-            className="shrink-0 text-zinc-300"
+            className="shrink-0 text-foreground"
             aria-label="Back to chat"
             title="Back to chat (Esc)"
             onClick={onClose}
           >
             <ArrowLeft />
           </Button>
-          <h2 className="min-w-0 truncate text-sm font-medium text-zinc-100" title={title}>
+          <h2 className="min-w-0 truncate font-sans text-sm font-medium text-foreground" title={title}>
             {title}
           </h2>
         </div>
@@ -221,7 +223,7 @@ export function RunFactoryPanel({
         <div
           role="tablist"
           aria-label="Run factory view"
-          className="flex shrink-0 items-center gap-0.5 rounded-lg border border-zinc-800 bg-zinc-900/70 p-0.5"
+          className="flex shrink-0 items-center gap-0.5 rounded-[2px] border border-border bg-card p-0.5"
         >
           <button
             type="button"
@@ -253,7 +255,7 @@ export function RunFactoryPanel({
             gitSha={gitSha}
           />
           {tab === "blueprint" && leafCount > 0 && (
-            <span className="shrink-0 text-xs text-zinc-400 tabular-nums sm:hidden">
+            <span className="shrink-0 font-mono text-xs text-muted-foreground tabular-nums sm:hidden">
               {leafCount} {leafCount === 1 ? "stage" : "stages"}
             </span>
           )}
@@ -264,7 +266,7 @@ export function RunFactoryPanel({
       <div className="min-h-0 flex-1">
         {tab === "blueprint" ? (
           !graph ? (
-            <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center text-sm text-zinc-400">
+            <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center font-mono text-xs text-muted-foreground">
               {runFactory.error ? (
                 <>
                   <p role="alert">Couldn&apos;t load the Blueprint. {runFactory.error}</p>
@@ -274,7 +276,7 @@ export function RunFactoryPanel({
                 </>
               ) : (
                 <p className="flex items-center gap-2">
-                  <Loader2 className="size-4 animate-spin" aria-hidden />
+                  <Loader2 className="size-4 animate-spin text-signal-text" aria-hidden />
                   Loading Blueprint
                 </p>
               )}
@@ -293,7 +295,7 @@ export function RunFactoryPanel({
               </div>
               <div
                 aria-label="Stage details"
-                className="w-72 shrink-0 border-l border-zinc-800 bg-zinc-950 xl:w-80"
+                className="w-72 shrink-0 border-l border-border bg-background xl:w-80"
               >
                 <RunStageInspector
                   stage={selectedStage}
@@ -342,12 +344,12 @@ export function RunFactoryPanel({
             </div>
           )
         ) : runFactory.loading && !runFactory.data ? (
-          <div className="flex h-full items-center justify-center gap-2 p-6 text-sm text-zinc-400">
-            <Loader2 className="size-4 animate-spin" aria-hidden />
+          <div className="flex h-full items-center justify-center gap-2 p-6 font-mono text-xs text-muted-foreground">
+            <Loader2 className="size-4 animate-spin text-signal-text" aria-hidden />
             Loading factory files
           </div>
         ) : runFactory.error && !runFactory.data ? (
-          <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center text-sm text-zinc-400">
+          <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center font-mono text-xs text-muted-foreground">
             <p role="alert">Couldn&apos;t load factory files. {runFactory.error}</p>
             <Button variant="outline" size="sm" onClick={() => void runFactory.reload()}>
               Try again
