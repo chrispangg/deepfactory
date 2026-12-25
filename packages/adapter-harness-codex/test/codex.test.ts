@@ -84,14 +84,14 @@ describe("packages/adapter-harness-codex", () => {
     expect(config).toContain('base_url = "https://openrouter.ai/api/v1"');
     expect(config).toContain('wire_api = "responses"');
     expect(config).toContain('env_key = "OPENAI_API_KEY"');
-    expect(adapter.environmentAuthKeys).toContain("OPENAI_BASE_URL");
+    expect(adapter.environmentAuthKeys).not.toContain("OPENAI_BASE_URL");
 
     const spec = adapter.buildCommand({
       prompt: "Hi",
       model: "openai/gpt-5.6-sol",
       authEnv: { OPENAI_API_KEY: "sk-or-test" },
     });
-    expect(spec.env.OPENAI_BASE_URL).toBe("https://openrouter.ai/api/v1");
+    expect(spec.env.OPENAI_BASE_URL).toBeUndefined();
     expect(spec.env.CODEX_API_KEY).toBe("sk-or-test");
   });
 

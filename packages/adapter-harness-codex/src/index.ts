@@ -64,7 +64,7 @@ export class CodexHarnessAdapter implements HarnessAdapter {
   private readonly wireApi: string;
   private readonly providerName: string;
 
-  readonly environmentAuthKeys = ["OPENAI_API_KEY", "OPENAI_BASE_URL"];
+  readonly environmentAuthKeys = ["OPENAI_API_KEY"];
 
   constructor(options: CodexAdapterOptions = {}) {
     this.runtimeDir = (options.runtimeDir ?? "/run/factory/codex").replace(/\/+$/, "");
@@ -209,7 +209,6 @@ export class CodexHarnessAdapter implements HarnessAdapter {
         // `codex exec` reads its key only from CODEX_API_KEY.
         ...(req.authEnv.OPENAI_API_KEY ? { CODEX_API_KEY: req.authEnv.OPENAI_API_KEY } : {}),
         ...req.authEnv,
-        ...(this.baseUrl ? { OPENAI_BASE_URL: this.baseUrl } : {}),
         CODEX_HOME: runtimeDir,
       },
     };
