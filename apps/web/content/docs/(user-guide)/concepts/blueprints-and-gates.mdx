@@ -11,9 +11,9 @@ SpecFoundry persists every task as an explicit database finite-state machine in 
 
 Every Blueprint task persists:
 
-- `snapshotId` — The immutable `CompiledFactory` IR captured when the task started.
+- `snapshotId` — The factory [version the task started with](/docs/concepts/cloud-agent-runs#which-factory-version-a-run-uses). Its stages, retries, replies and child runs all use it.
 - `status` — `queued`, `running`, `waiting_on_gate`, `completed`, `failed`, or `cancelled`.
-- `scopeStack` — An array of `ScopeFrame` records tracking nested scopes, the active stage, the current scope worker, and resumable harness session checkpoints (`activeSessionId`, `activeCheckpointKey`).
+- `scopeStack` — An array of `ScopeFrame` records tracking nested scopes, the active stage or the ones running at the same time, the current scope worker, and resumable harness session checkpoints (`activeSessionId`, `activeCheckpointKey`).
 
 Because Blueprint stages run on top of `CloudAgentRunEngine`, every stage inherits git repo hydration, cross-stage diff snapshots, `/api/v1/runs/:id/diff` and `/files` inspection, budget guardrails, and cancellation.
 
@@ -21,9 +21,33 @@ Because Blueprint stages run on top of `CloudAgentRunEngine`, every stage inheri
 
 Each server runs a limited number of agents at once, `4` by default. Stages, runs outside a Blueprint and replies all stand in one line, and whoever asks first goes first.
 
-A stage that waits for its turn is `queued`, and the app shows **Waiting to start**. It has no sandbox yet. You can stop it, which fails the task as stopping a running stage does.
+A stage that waits for its turn is `queued`, and the app shows **Waiting to start**. It has no sandbox yet. You can [stop the task](#stopping-a-task) meanwhile.
 
 The limit is [`worker.concurrency`](/docs/concepts/cloud-agent-runs#one-limit-per-server). A task needs a place only while an agent works, so one that waits for an approval doesn't hold up the others.
+
+## Stages That Run at the Same Time
+
+A Blueprint can [list stages that start together](/docs/foundry-config/blueprints#stages-that-run-at-the-same-time). Each gets its own sandbox, with the files as they were before the first of them. It doesn't see what the others are doing. If one is a group, the stages inside it build on each other as usual.
+
+Each agent needs [a place](#waiting-for-a-place), so with fewer free places some of them wait. The result is the same either way.
+
+**The merge.** Once all of them have finished, SpecFoundry merges their work in the order of the list:
+
+- Changes to different files, or to different parts of a text file, are combined without an agent.
+- If they conflict, an agent resolves that first. It's the worker of the group they are in, or the Blueprint's own `worker` at the top level. It gets each stage's summary and a list of the conflicts, which are the same as [between child runs](/docs/cloud-runs/multi-agent-orchestration#when-changes-conflict).
+- If conflicts are still there after that, the task goes on, and both the merge's chat and the pull request name the files.
+
+The next stage starts from the merged files, and its `inputs` hold the summary of every stage. There's still one pull request, at the end of the task.
+
+<Callout>
+The merge needs git 2.38 or newer in the sandbox image, unless the changes fit exactly. The bundled image has it. Changes that an agent makes inside a submodule can't be merged, and the merge's summary names them.
+</Callout>
+
+**Approvals.** Each stage asks for its own. Only that stage waits, while the others carry on. Several approvals can be open at once, and you can answer them in any order. The task is `waiting_on_gate` once nothing else is left to do. If you send one stage back, only that one runs again.
+
+**If one fails.** The others carry on until they have finished, and their work is kept. Then the task fails, or waits if an approval is still open. [A retry](#retrying-a-task) only repeats the stage that failed.
+
+**Going back to an earlier version.** Earlier versions run the listed stages one after another. If a task is in the middle of such a list, let it get past the merge or stop it first, because an earlier version could lose the work of some of its stages.
 
 ## Server Restarts
 
@@ -34,7 +58,9 @@ A task carries on after its server stops, whether it crashed or you redeployed i
 | Between stages | The task goes on to the next stage. Finished stages never run again. |
 | While a stage was waiting for a place | The stage waits again. This doesn't count as an attempt. |
 | While a stage's agent was working | The stage starts again once, in a new sandbox, from the files it began with. Anything that attempt changed is lost, and the agent is told that this is a second attempt. |
-| During the second attempt too | The task fails, and the reason shows in the app. |
+| During the second attempt too | The task fails, and the reason shows in the app. You can [retry it](#retrying-a-task). |
+| While several stages were working | Each one that was cut off starts again like that. Those that had finished don't. |
+| While their work was being merged | It's merged again, with the same result. If an agent was resolving conflicts, it starts again once. |
 | While waiting for an approval | The task keeps waiting. An answer already saved is used. |
 | After the last stage, before the pull request was opened | The pull request is opened. No stage runs again. |
 | While the branch was being pushed or the pull request opened | After a normal stop, the server finishes this first. After a crash, the task fails and names the branch to check, because there may already be a pull request. |
@@ -48,11 +74,85 @@ After a restart, all unfinished tasks continue, and their stages wait for a plac
 
 With several servers on one PostgreSQL database, a server only takes over a task when no other server is working on it. That server then runs the rest of the task's stages.
 
+## Stopping a Task
+
+Select the square button in the task's chat, or run:
+
+```bash
+specfoundry stop <task-id>
+```
+
+That uses your [remote](/docs/reference/cli#remotes-specfoundry-remote). To name the server instead:
+
+```bash
+specfoundry task cancel <task-id> --server https://foundry.example.com --token <key>
+```
+
+This ends the whole task. Its agents stop, and so do their child runs and the children of those. Anything that was waiting for a place never starts.
+
+You can stop a task at any point, including between stages and while it waits for an approval, which then can't be answered any more. The one exception is while its pull request is being opened, which ends the task by itself moments later.
+
+The work from finished stages is kept, and [retrying the task](#retrying-a-task) carries on from there.
+
+Stopping only a stage's run, with `specfoundry agent cancel` or `POST /api/v1/runs/{id}/cancel`, fails its task. Child runs of that stage keep going.
+
+## Retrying a Task
+
+A task that failed or was stopped can go on where it ended. Select **Try again** or **Continue** in its chat, or run:
+
+```bash
+specfoundry task retry <task-id> --server https://foundry.example.com --token <key>
+```
+
+Stages that finished don't run again, and approvals you gave still count. A task that waits for an approval can be retried too, if [another of its stages](#stages-that-run-at-the-same-time) failed:
+
+| The task ended | What a retry does |
+| --- | --- |
+| While a stage was working | Starts that stage again in a new sandbox, from the files the stage before it left. The agent is told that this isn't the first attempt |
+| While several stages were working | Starts those again that hadn't finished |
+| Because work couldn't be merged | Merges it again. If an agent failed to resolve the conflicts, another one tries |
+| At an approval | Asks for the same approval again, or for each one that was open |
+| Because its pull request couldn't be opened | Only opens the pull request. No agent runs |
+| At the [stage limit](/docs/foundry-config/blueprints#stage-limit) | Goes on with the next stage, and starts counting again |
+| At its [token or cost limit](#a-limit-for-the-whole-task) | Goes on with the next stage, if you raise the limit |
+
+The failed attempt's file changes are dropped, but not what it did elsewhere, such as a deployment. Its child runs that are still going are stopped.
+
+A task keeps the Blueprint it started with, so a retry doesn't pick up changes to `factory.yaml`. Start a new task for those.
+
+If a stage's run is still stopping, wait until it has ended. You can retry a task as often as you like, but only one retry goes ahead at a time.
+
+## A Limit for the Whole Task
+
+`maxTaskTokens` and `maxTaskCostUsd` limit what one task may use. They count every stage, failed attempts, and all child runs with their own children:
+
+```yaml title="runtime.yaml"
+budgets:
+  maxTaskTokens: 2000000
+  maxTaskCostUsd: 20
+```
+
+Once a task reaches its limit, no stage or child run starts. Those already working finish, so a task can use more than its limit. To stop a single run at its limit, [set one for each run](/docs/foundry-config/studio-and-analytics#run-budget-guardrails).
+
+The task then fails and says so, unless only approvals and the pull request are left, which cost nothing. **Try again** in the chat allows as much again. From the CLI, set the new total:
+
+```bash
+specfoundry task retry <task-id> --max-task-tokens 4000000 --server https://foundry.example.com --token <key>
+```
+
+Set a limit for one task with the same flags on `specfoundry run`, or with `budget` in `POST /api/tasks`. It goes before the one in `runtime.yaml`, and `0` means no limit.
+
+The server counts tokens and cost from the providers' replies. A run shows a warning if [the agent calls its model itself](/docs/foundry-config/workers-and-harnesses#when-the-agent-calls-its-model-itself), so that its own report is what counts, or if [a model's price isn't known](/docs/foundry-config/studio-and-analytics#run-budget-guardrails), so that a limit in dollars doesn't count it.
+
+If a repo's own factory runs the task, [stricter limits](/docs/self-hosting/runtime-yaml#limits-for-repos) apply. They also stop agents that are working, and trying again can't raise them.
+
+To see what a task has used, open **Details** in its chat and look under **Whole task**.
+
 ## Nested Scopes and Same-Worker Resume
 
 Stages in `factory.yaml` can be **leaf stages** (single worker prompt) or **scope stages** (containing their own `start` edges and child `stages`).
 
-When consecutive stages within the same scope use the **same worker**, SpecFoundry restores the worker's harness session checkpoint and resumes the existing CLI session (`--resume`), preserving conversation context and prompt-cache warmth across stages.
+When consecutive stages within the same scope use the **same worker**, SpecFoundry restores the worker's harness session checkpoint and resumes the existing CLI session (`--resume`), preserving conversation context and prompt-cache warmth across stages. Stages that run at the same time each start a new session, and so does the stage after them.
 
 ## Conditional Routing
 
@@ -72,7 +172,7 @@ The same conditions work in a `start` with several choices, for the Blueprint an
 
 SpecFoundry evaluates conditional edges using:
 
-- **`LlmBlueprintEvaluator`** — Automatically active when `llm.provider` is `anthropic` or `openai` (or when `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` is set and harness is not `mock`), with automatic fallback to deterministic matching.
+- **`LlmBlueprintEvaluator`** — Automatically active when `llm.provider` is `anthropic` or `openai` (or when `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` is set and harness is not `mock`), with automatic fallback to deterministic matching if the model fails or takes longer than a minute, or if a repo's own factory is at [its limits](/docs/self-hosting/security-and-networking#what-its-runs-may-use).
 - **`DeterministicBlueprintEvaluator`** — Active in `mock` mode or when `llm.provider: heuristic` is configured; matches explicit keywords and structured outputs without external LLM calls. The condition with the largest share of its words in the text wins, and the first one on a tie.
 
 If no condition fits, the task takes the edge without a `when`, or else the first edge.
@@ -103,7 +203,9 @@ Select **Approve** on the home page or in the chat to answer `approved`.
 
 To ask for changes, open the chat and say what to change in the message box. This answers `revise` with your message as the note, and the stage runs again with it.
 
-For any other answer, use the CLI or REST API.
+From a terminal, use [`specfoundry approve` or `specfoundry revise "<what to change>"`](/docs/reference/cli#answering-replying-and-stopping). If several approvals are open, add `--stage <name>`.
+
+For any other answer, use `specfoundry gate respond` or the REST API.
 
 ### Where an Answer Leads
 
@@ -146,7 +248,7 @@ When the pull request opens has changed too: see [Pull Requests in Earlier Versi
 
 If a task was started with `autoCreatePr`, SpecFoundry opens one pull request, after the last stage has finished and every approval is given.
 
-It holds the work of all the stages. A task that fails or is stopped doesn't push anything.
+It holds the work of all the stages. A task that fails or is stopped doesn't push anything, unless you [retry it](#retrying-a-task) and it finishes.
 
 This happens in a new sandbox, after the last agent has gone. While it lasts, the app says **Opening the pull request**. No stage can link to the pull request, because it doesn't exist until they are all done.
 

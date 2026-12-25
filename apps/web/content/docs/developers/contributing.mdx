@@ -1,6 +1,6 @@
 ---
 title: Contributing
-description: Local development setup (Bun + Node.js 22), running the full verification gate, and pull request hygiene.
+description: Local development setup (Bun + Node.js 22), running the full verification gate, pull request hygiene, and licensing.
 ---
 
 ## Prerequisites
@@ -11,8 +11,10 @@ description: Local development setup (Bun + Node.js 22), running the full verifi
 
 ## Local Development Workflow
 
+SpecFoundry doesn't have a public repository yet. Replace `<repository-url>` with the address of the repository you were given access to.
+
 ```bash
-git clone https://github.com/specfoundry/specfoundry.git
+git clone <repository-url> specfoundry
 cd specfoundry
 bun install
 ```
@@ -39,14 +41,21 @@ Run `bun run verify` before opening or updating any pull request:
 bun run verify
 ```
 
-`bun run verify` executes six sequential checks:
+`bun run verify` executes eleven sequential checks:
 
-1. `bun run typecheck` — Workspace TypeScript check (`tsc --noEmit`) plus `next typegen && tsc --noEmit` inside `apps/web`, including its tests (`tsconfig.test.json`).
+1. `bun run typecheck` — Workspace TypeScript check (`tsc --noEmit`) plus `next typegen && tsc --noEmit` inside `apps/web`, including its tests (`tsconfig.test.json`), and checks of `demo/` and `apps/site`.
 2. `bun test` — Full unit, integration, and protocol conformance test suite across all packages.
 3. `bun run build:web` — Builds the Next.js 16 static export into `apps/web/out` (including Fumadocs MDX compilation, static search index, and `/llms.txt` / `/llms-full.txt`).
-4. `bun run docs:check` — Validates every `meta.json` (no orphan MDX pages, no missing entries) and checks all internal links and anchors via `next-validate-link`.
-5. `bun run validate:sample` — Validates `examples/sample-factory` against Open Factory Spec `v0.2.0`.
-6. `bun run run:sample:mock` — Runs an end-to-end smoke test of a worker execution using the `mock` harness and `local` sandbox.
+4. `bun run build:cli` — Builds [the command as one file](#the-command-as-one-file) into `dist/`, and fails if a package in it has no license file.
+5. `bun run build:demo` — Builds the [browser demo](#browser-demo) into `apps/web/out-demo`.
+6. `bun run build:site` — Builds the [public website](#public-website) into `apps/site/out`, from the web app and the demo.
+7. `bun run docs:check` — Validates every `meta.json` (no orphan MDX pages, no missing entries) and checks all internal links and anchors via `next-validate-link`.
+8. `bun run docs:changed` — Fails when your branch changes code but no docs page. See [Docs With Every Change](#docs-with-every-change).
+9. `bun run imports:check` — Checks that imports in `apps/web/src/` only go from `app` to `features` to shared code, with no imports between features and no barrel files.
+10. `bun run validate:sample` — Validates `examples/sample-factory` against Open Factory Spec `v0.2.0`.
+11. `bun run run:sample:mock` — Runs an end-to-end smoke test of a worker execution using the `mock` harness and `local` sandbox.
+
+Tests never sign their Git commits, even if your own Git config does: `test/setup.ts` turns signing off for `bun test` and for the servers the browser tests start. A test server that reads request bodies should answer `HEAD` first, because some cloud editors send one to every new port.
 
 When modifying Next.js config or docs routing, also verify the standalone SSR build before rebuilding the default static export:
 
@@ -54,6 +63,80 @@ When modifying Next.js config or docs routing, also verify the standalone SSR bu
 NEXT_OUTPUT=standalone bun run build:web
 bun run build:web
 ```
+
+### Checks on Every Pull Request
+
+[Origin CI](https://docs.grok.com/build/agents-window/origin/ci) runs these on every pull request, and again when it merges into `main`. The jobs are in `origin.ci.ts` at the root of the repository:
+
+| Check | What it runs |
+| --- | --- |
+| `types` | `bun run typecheck` |
+| `unit` | `bun test --parallel=3` |
+| `build` | `bun run build:web`, `bun run build:cli`, `bun run build:demo` and `bun run build:site` |
+| `docs` | `bun run docs:check` |
+| `docs-changed` | `bun run docs:changed`, on pull requests only |
+| `imports` | `bun run imports:check` |
+| `sample` | `bun run validate:sample` and `bun run run:sample:mock` |
+| `browser` | `bun run test:web`, on the web app, demo and website from `build` |
+| `services` | The tests that need Docker or PostgreSQL, when sandbox, database, server or CLI code changes |
+| `github-sync` | `scripts/github-sync.sh`, on `main` only. See [Copy of main on GitHub](#copy-of-main-on-github) |
+
+To read a job's log, run `origin pr checks <number> --log <check>`.
+
+### Copy of main on GitHub
+
+After each merge, once the tests finish, the `github-sync` job copies `main` to a private GitHub repository. It copies one way and only `main`. Origin stays the source, so don't push to the copy or merge pull requests there. When merges land close together, one run copies them all.
+
+The job never forces a push. It fails without changing anything if `main` on GitHub has commits of its own, or if the GitHub repository is public. A failed copy doesn't fail the other checks. Until it's set up, it passes and says that it skipped.
+
+To set it up:
+
+1. On GitHub, create an empty private repository, without a README, license or `.gitignore`. Put its name in `GITHUB_COPY` in `origin.ci.ts`.
+2. Make a key that is only for this, without a passphrase:
+
+```bash
+ssh-keygen -t ed25519 -N "" -C "origin sync" -f github-sync-key
+```
+
+3. In the GitHub repository, open **Settings > Deploy keys > Add deploy key**. Paste `github-sync-key.pub` and select **Allow write access**.
+4. In this repository's settings on Origin, add a CI secret named `GITHUB_SYNC_KEY` with all of `github-sync-key`, including its `BEGIN` and `END` lines. **Release it only to pushes to the default branch.** Otherwise Origin also gives it to pull requests, where changed code could read it.
+5. Delete both key files, set `hasKey` to `true` in `origin.ci.ts`, and merge that. The merge makes the first copy.
+
+Set `hasKey` only after the secret exists. Origin fails a job whose secret is missing before the job starts.
+
+The job can reach only `github.com`, because Origin refuses a job that has a secret and open network access. When Origin refuses the job, it has no log, and its page on Origin says why.
+
+To check it, compare the two commits. They match after the job finishes:
+
+```bash
+git ls-remote origin main
+git ls-remote git@github.com:<owner>/<name>.git main
+```
+
+### Docker and PostgreSQL Tests
+
+`bun test` skips these unless you say where to run them. With Docker running and an empty PostgreSQL database:
+
+```bash
+bun run sandbox:build
+export SPECFOUNDRY_TEST_DOCKER_IMAGE=specfoundry-agents:2
+export SPECFOUNDRY_TEST_POSTGRES_URL=postgres://postgres@127.0.0.1:5432/postgres
+bun test
+```
+
+This tests with the default sandbox image. You can set another one that has `sh`, `git`, `curl` and Node.js, no entrypoint, and a tag in its name, but keep the default image too: each sandbox's network runs on it. The network tests need internet access. The tests create their own databases, so the user in the URL needs permission to do that. They use a scripted agent, so they need no model or keys.
+
+### Docs With Every Change
+
+`bun run docs:changed` compares your branch, including work you haven't committed, with `origin/main`. If code changed but nothing under `apps/web/content/docs/` did, it fails and lists the pages that describe that code. The list comes from the table in `AGENTS.md`. Tests don't count as code.
+
+If users and developers won't notice your change, say why in any commit message on the branch:
+
+```bash
+git commit --allow-empty -m "No docs needed: only renames an internal function"
+```
+
+The check passes when any page changed, so make sure yourself that it's the right one. To compare with another commit, run `bun run docs:changed <commit>`.
 
 ### Browser Smoke Tests
 
@@ -64,10 +147,63 @@ Run it after changing anything under `apps/web/src/`. It is separate from `bun r
 ```bash
 bunx playwright install chromium
 bun run build:web
+bun run build:demo
+bun run build:site
 bun run test:web
 ```
 
 To use a browser you already have, set `PLAYWRIGHT_CHROMIUM_PATH` to its executable.
+
+### Browser Demo
+
+`demo/` makes a public demo of the web app that needs no server, agent or key. It plays back a recording of real API answers in the visitor's browser, and keeps what they do in their own tab. Normal builds and Docker images don't contain it.
+
+```bash
+bun run build:demo   # Build it into apps/web/out-demo
+bun run serve:demo   # Open it on http://127.0.0.1:4320/demo
+```
+
+The build is plain files. Any static host can serve them under `/demo`, if it finds `chat.html` for `/demo/chat`. The demo can't send anything to another site: its pages carry a Content Security Policy, and `apps/web/e2e/demo.e2e.ts` fails on any request except for its own files.
+
+To embed it in a page on any site, use a frame:
+
+```html
+<iframe src="https://example.com/demo" title="Demo" loading="lazy" style="width: 100%; height: 720px; border: 0"></iframe>
+```
+
+To open on the plan that waits for approval, use `/demo/chat?id=task-approval-1`. The host must allow framing, so don't send `X-Frame-Options`. If you add a `sandbox` attribute, it needs `allow-scripts`, `allow-same-origin` and `allow-top-navigation-by-user-activation`.
+
+Record it again after changing the shop in `demo/shop/`, the requests in `demo/record.ts`, or an API answer the app reads:
+
+```bash
+bun run demo:record
+```
+
+This runs a real server on the shop with a scripted agent, and replaces `demo/recording.json`. The prompts and the agent's name in the demo come from that file, so nothing else needs editing.
+
+To record a real agent, add `--agent claude-code` or `--agent codex`. That uses your own key and costs money, and the recording fails if the agent doesn't ask for the approvals the demo needs. Read the result before you commit it, because it will be public.
+
+### Public Website
+
+`apps/site` is the public home page, which isn't part of the app. Its build puts the home page at `/`, the [browser demo](#browser-demo) at `/demo` and these docs at `/docs`, all as plain files. Self-hosted servers and Docker images don't contain it, and only the home page downloads Three.js.
+
+```bash
+bun run build:web
+bun run build:demo
+bun run build:site   # Build it into apps/site/out
+bun run serve:site   # Open it on http://127.0.0.1:4330
+```
+
+- **Names and links** are in `apps/site/config.ts`. Until `repositoryUrl` is set, the page has no link to the code, and its install commands say `<repository-url>`.
+- **The night scene** replays the runs in `demo/recording.json`, so it changes when you record the demo again. `apps/site/src/player.ts` decides what a power cut does. Change it when the server treats an [interrupted stage](/docs/concepts/blueprints-and-gates#server-restarts) differently.
+- **Still pictures** show before the 3D loads, and instead of it when a visitor prefers less motion or has no WebGL. After changing the scene, take them again with `serve:site` running, then rebuild:
+
+```bash
+bun apps/site/stills.ts
+bun run build:site
+```
+
+The host must find `chat.html` for `/demo/chat` and `docs/quickstart.html` for `/docs/quickstart`.
 
 ### Sandbox Image
 
@@ -76,6 +212,16 @@ To use a browser you already have, set `PLAYWRIGHT_CHROMIUM_PATH` to its executa
 1. Raise the tag in `DEFAULT_SANDBOX_IMAGE` (`packages/protocol/src/ports.ts`). Runner images are cached by it, so old ones would otherwise be reused.
 2. Use the same tag in `docker-compose.yml`, `package.json`, and the sample runner. `sandbox-image.test.ts` checks that they match.
 3. Update the version table in the docs, and start each agent once in a Docker sandbox. New CLI versions sometimes drop flags.
+
+### The Command as One File
+
+`bun run build:cli` builds [the command as one file](/docs/reference/cli#installing-the-command) with the web app inside it. `apps/cli/test/one-file.test.ts` builds one too, and runs it from another folder.
+
+Nothing from this repository is on disk next to that file. If the command needs a schema, a migration or a template, `import` it instead of reading it from a path.
+
+The build also collects the licenses of the npm packages in the command and the web app, from what the two builds used. `apps/cli/licenses/` has Bun's own.
+
+After raising the version of Bun, save its new `LICENSE.md` there under the new version. `build:cli --all` stops until you do.
 
 ### Other Checks
 
@@ -89,5 +235,15 @@ cd apps/web && npx @fumadocs/cli@latest agent
 
 - Add or update unit tests (and protocol conformance tests when changing any adapter).
 - Keep `apps/web/src/features/*` strictly isolated (no cross-feature imports, no barrel files).
-- Update the matching Fumadocs MDX pages under `apps/web/content/docs/` in the **same PR** whenever you change CLI commands/flags, REST endpoints, `runtime.yaml` keys, environment variables, Open Factory Spec support, or adapters.
+- Update the matching Fumadocs MDX pages under `apps/web/content/docs/` in the **same PR** whenever you change CLI commands/flags, REST endpoints, `runtime.yaml` keys, environment variables, Open Factory Spec support, or adapters. `bun run docs:changed` reminds you.
 - Register every new MDX file in its folder's `meta.json` and confirm `bun run verify` is green.
+- Sign off every commit with `git commit -s`. `CONTRIBUTING.md` in the repository root explains what that certifies.
+- If you copy code or files from another project, check that its license allows it and add its notice to `THIRD_PARTY_NOTICES.md`.
+
+## License
+
+SpecFoundry is licensed under the Apache License 2.0 (`LICENSE`). `THIRD_PARTY_NOTICES.md` lists the work it includes from other projects, such as the Open Factory Spec schemas (MIT).
+
+The Control Plane image holds both files in `/app`.
+
+Give every new `package.json` the field `"license": "Apache-2.0"`.

@@ -1,0 +1,65 @@
+# Runs agents' sandboxes in a Docker of their own, instead of the host's:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.dind.yml up --build
+#
+# Needs Docker Compose 2.24.4 or later.
+
+services:
+  # Listens only on a socket that the Control Plane shares. A network port would be open to sandboxes too.
+  dind:
+    image: docker:28-dind
+    # Docker can't run inside a container without this, so a break-out from this container reaches the host.
+    privileged: true
+    restart: unless-stopped
+    command: ["dockerd", "--host=unix:///run/dind/docker.sock"]
+    environment:
+      DOCKER_HOST: unix:///run/dind/docker.sock
+    volumes:
+      - specfoundry_dind_data:/var/lib/docker
+      - dind_socket:/run/dind
+    healthcheck:
+      test: ["CMD", "docker", "info"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    networks:
+      - specfoundry
+
+  # This Docker keeps its own images, so the default sandbox image is built inside it.
+  sandbox-image-dind:
+    image: docker:28-cli
+    depends_on:
+      dind:
+        condition: service_healthy
+    environment:
+      DOCKER_HOST: unix:///run/dind/docker.sock
+    command: ["docker", "build", "-t", "specfoundry-agents:2", "/sandbox"]
+    volumes:
+      - ./deploy/sandbox:/sandbox:ro
+      - dind_socket:/run/dind
+    restart: "no"
+    network_mode: none
+
+  # Builds the same image on the host, where nothing uses it now.
+  sandbox-image:
+    profiles: ["host-docker"]
+
+  control-plane:
+    depends_on: !override
+      postgres:
+        condition: service_healthy
+      sandbox-image-dind:
+        condition: service_completed_successfully
+    environment:
+      DOCKER_HOST: unix:///run/dind/docker.sock
+      SPECFOUNDRY_DOCKER_PROXY_HOST: control-plane
+      SPECFOUNDRY_DOCKER_INTERNAL_NETWORK: "true"
+    # Leaves out the host's Docker socket.
+    volumes: !override
+      - specfoundry_data:/data
+      - ${DEEPFACTORY_FACTORY_HOST_DIR:-${SPECFOUNDRY_FACTORY_HOST_DIR:-./examples/sample-factory}}:/factory:ro
+      - dind_socket:/run/dind
+
+volumes:
+  specfoundry_dind_data:
+  dind_socket:

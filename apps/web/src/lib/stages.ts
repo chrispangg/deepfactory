@@ -1,4 +1,4 @@
-import type { BlueprintGraphEdge, BlueprintGraphPayload, StageRun } from "@/types/api";
+import type { BlueprintGraphEdge, BlueprintGraphPayload, StageRun } from "../types/api";
 
 export type StageState =
   | "done"

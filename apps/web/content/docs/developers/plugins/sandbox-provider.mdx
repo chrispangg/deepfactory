@@ -40,7 +40,7 @@ export class ExampleSandboxProvider implements SandboxProvider {
   }
 
   async allocate(req: SandboxAllocateRequest): Promise<SandboxHandle> {
-    // Provision remote VM/container with req.target.targetRef, req.env, and req.networkPolicy
+    // Provision remote VM/container with req.target.targetRef, req.env, req.networkPolicy and req.serverUrls
     return {
       sandboxId: `sbx-${req.runId}`,
       providerId: this.id,
@@ -88,3 +88,7 @@ export class ExampleSandboxProvider implements SandboxProvider {
 10. **Keep files and processes with one user** — If commands run as a non-root user, files from `putFiles` must belong to that user, including restored sessions. Stop commands as that user too: in an ordinary container, root can't read another user's `/proc/<pid>/environ`.
 11. **Never follow links on the host** — The agent can leave a link to any path in its sandbox. Read files as a stream or archive, as `DockerSandboxProvider` does, instead of unpacking them on the Control Plane's disk.
 12. **Report what you changed in `warnings`** — If a sandbox differs from what its runner asked for, such as less memory, return `warnings: [{ code, message }]` on the handle from `allocate`. The run shows each message once.
+13. **Open only `serverUrls` on the server** — `allocate` gets the Control Plane's addresses that this run may call, such as its multi-agent endpoint. If the sandbox needs other addresses for them, return those as `serverUrls` on the handle, in the same order. Keep everything else on the server and its host closed, even when `networkPolicy` allows the host. In `serverUrls`, a path that ends in `/` opens everything below it, and any other path only itself.
+14. **Don't add secrets to the sandbox** — They arrive in `req.env` of `execStream`, for that command only.
+15. **Hold the sandbox to `limits`** — `allocate` gets the most CPU, memory and disk the run may use. Without `isServerFactory`, the factory's author may be hostile: lower the runner's `instanceShape` to `limits`, and don't let `networkPolicy.allowedHosts` open private addresses. Call `onDiskLimit(message)` once when the sandbox has written more than `limits.diskGb`, and keep its files.
+16. **Stop everything in `stopProcesses`** — When a run reaches a limit, the engine calls this optional method before it saves the work. End every process, including ones the agent left in the background, and keep the files readable.

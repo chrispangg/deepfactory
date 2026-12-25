@@ -2,6 +2,13 @@ import { Check, Copy, Loader2 } from "lucide-react";
 import Link from "next/link";
 import { type FormEvent, type ReactNode, useState } from "react";
 import { Button } from "@/components/ui/button";
+import {
+  describeOwnAgent,
+  getAgentModel,
+  getAgentName,
+  isPracticeAgent,
+  summarizeAgents,
+} from "@/lib/agents";
 import { blueprintRoute, chatRoute } from "@/lib/control-plane-routes";
 import { useLiveClock } from "@/lib/use-live-clock";
 import type { RunDetailResponse, RunRecord, RunStatus } from "@/types/api";
@@ -44,6 +51,11 @@ function repoLabel(run: RunRecord): string | undefined {
 
 function formatCost(costUsd: number): string {
   return `$${costUsd.toFixed(costUsd < 0.01 ? 4 : 2)}`;
+}
+
+function ofLimit(used: number, limit: number | undefined, format: (value: number) => string) {
+  if (limit) return `${format(used)} of ${format(limit)}`;
+  return used > 0 && format(used);
 }
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
@@ -134,7 +146,9 @@ export function DetailsPanel({
     source.kind === "task" ? source.steps.get(run.id) : source.detail;
   const messages = step?.messages ?? [];
   const scores = step?.scores ?? [];
+  const missingScores = step?.missingScores ?? [];
   const children = step?.children ?? [];
+  const childAgents = summarizeAgents(children);
   const mailbox = step?.mailbox ?? [];
   const events =
     source.kind === "task"
@@ -185,7 +199,7 @@ export function DetailsPanel({
         <dl>
           <Row label="Status">{STATUS_LABELS[run.status]}</Row>
           <Row label="Error">
-            {run.status === "failed" && [run.errorCode, run.errorMessage].filter(Boolean).join(": ")}
+            {run.status === "failed" && (run.errorMessage || run.errorCode)}
           </Row>
           <Row label="Time">{Number.isFinite(duration) ? formatDuration(duration) : undefined}</Row>
           <Row label="Tokens">
@@ -194,9 +208,17 @@ export function DetailsPanel({
           </Row>
           <Row label="Cost">{usage?.costUsd !== undefined && formatCost(usage.costUsd)}</Row>
           <Row label="Agent">
-            {run.harnessType}
-            {run.model && `, ${run.model}`}
-            {run.reasoningLevel && ` (${run.reasoningLevel})`}
+            {getAgentName(run.harnessType)}
+            {isPracticeAgent(run.harnessType) && ", which uses no model and changes nothing"}
+          </Row>
+          <Row label="Model">
+            {!isPracticeAgent(run.harnessType) &&
+              [
+                getAgentModel(run) ?? "Not known, because the agent didn't say",
+                run.reasoningLevel && `${run.reasoningLevel} reasoning`,
+              ]
+                .filter(Boolean)
+                .join(", ")}
           </Row>
           <Row label="Worker">{run.workerName}</Row>
           <Row label="Runner">
@@ -267,7 +289,22 @@ export function DetailsPanel({
         )}
       </div>
 
-      {scores.length > 0 && (
+      {source.kind === "task" && source.detail.usage && (
+        <Section title="Whole task">
+          <dl>
+            <Row label="Tokens">
+              {ofLimit(source.detail.usage.tokens, source.detail.limit?.maxTaskTokens, (tokens) =>
+                tokens.toLocaleString(),
+              )}
+            </Row>
+            <Row label="Cost">
+              {ofLimit(source.detail.usage.costUsd, source.detail.limit?.maxTaskCostUsd, formatCost)}
+            </Row>
+          </dl>
+        </Section>
+      )}
+
+      {scores.length + missingScores.length > 0 && (
         <Section title="Scores">
           <ul className="space-y-3">
             {scores.map((score) => (
@@ -282,6 +319,16 @@ export function DetailsPanel({
                 <p className="text-xs text-zinc-500">
                   {[score.label, score.modelUsed].filter(Boolean).join(", ")}
                 </p>
+              </li>
+            ))}
+            {missingScores.map((missing) => (
+              <li key={missing.scorerName}>
+                <p className="flex justify-between gap-3 text-zinc-200">
+                  {missing.scorerName}
+                  <span className="shrink-0 text-amber-300">No score</span>
+                </p>
+                <p className="text-zinc-400">{missing.reason}</p>
+                {missing.model && <p className="text-xs text-zinc-500">{missing.model}</p>}
               </li>
             ))}
           </ul>
@@ -317,16 +364,27 @@ export function DetailsPanel({
       {(children.length > 0 || canWrite) && (
         <Section title="Sub-agents">
           {children.length > 0 && (
-            <ul className="space-y-2">
-              {children.map((child) => (
-                <li key={child.id} className="flex justify-between gap-3">
-                  <Link href={chatRoute(child.id)} className={`min-w-0 truncate ${LINK_CLASS}`}>
-                    {child.title || child.id}
-                  </Link>
-                  <span className="shrink-0 text-zinc-400">{STATUS_LABELS[child.status]}</span>
-                </li>
-              ))}
-            </ul>
+            <>
+              {childAgents?.differsBy !== "agent" && (
+                <p className="text-zinc-400">{childAgents?.label}</p>
+              )}
+              <ul className="space-y-2">
+                {children.map((child) => {
+                  const agent = describeOwnAgent(child, childAgents);
+                  return (
+                    <li key={child.id} className="flex justify-between gap-3">
+                      <span className="min-w-0">
+                        <Link href={chatRoute(child.id)} className={`block truncate ${LINK_CLASS}`}>
+                          {child.title || child.id}
+                        </Link>
+                        {agent && <span className="block text-xs text-zinc-400">{agent}</span>}
+                      </span>
+                      <span className="shrink-0 text-zinc-400">{STATUS_LABELS[child.status]}</span>
+                    </li>
+                  );
+                })}
+              </ul>
+            </>
           )}
           {canWrite && (
             <form onSubmit={handleStartSubAgent} className="flex gap-2">

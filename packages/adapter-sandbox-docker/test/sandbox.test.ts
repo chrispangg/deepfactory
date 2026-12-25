@@ -19,6 +19,10 @@ import {
   type ProcessExecutor,
 } from "../src/index.ts";
 
+const AS_CLIENT = (proxy: EgressProxy) => ({
+  "proxy-authorization": `Basic ${btoa(decodeURIComponent(new URL(proxy.getUrl()).username + ":" + new URL(proxy.getUrl()).password))}`,
+});
+
 const tempDirs: string[] = [];
 function makeTempDir(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -61,7 +65,7 @@ describe("EgressProxy & networkPolicy", () => {
     expect(isHostAllowed("evil.example", policy)).toBe(false);
   });
 
-  test("blocks HTTP and HTTPS CONNECT requests when networkPolicy is {} and permits allowedHosts", async () => {
+  test("blocks HTTP and HTTPS CONNECT requests when networkPolicy is {} and permits serverUrls", async () => {
     // Spin up a local echo upstream HTTP server
     const upstream = createServer((_req, res) => {
       res.writeHead(200, { "content-type": "text/plain" });
@@ -71,7 +75,7 @@ describe("EgressProxy & networkPolicy", () => {
     const upstreamPort = (upstream.address() as { port: number }).port;
 
     const denyAllProxy = new EgressProxy({});
-    const allowLocalProxy = new EgressProxy({ allowedHosts: ["127.0.0.1"] });
+    const allowLocalProxy = new EgressProxy({}, { serverUrls: [`http://127.0.0.1:${upstreamPort}/ping`] });
     await denyAllProxy.start();
     await allowLocalProxy.start();
 
@@ -82,6 +86,7 @@ describe("EgressProxy & networkPolicy", () => {
           {
             host: "127.0.0.1",
             port: denyAllProxy.port,
+            headers: AS_CLIENT(denyAllProxy),
             method: "GET",
             path: `http://127.0.0.1:${upstreamPort}/ping`,
           },
@@ -99,7 +104,10 @@ describe("EgressProxy & networkPolicy", () => {
       // 2. HTTPS CONNECT through deny-all proxy -> 403
       const connectBlocked = await new Promise<string>((resolve, reject) => {
         const sock = netConnect(denyAllProxy.port, "127.0.0.1", () => {
-          sock.write(`CONNECT 127.0.0.1:${upstreamPort} HTTP/1.1\r\nHost: 127.0.0.1:${upstreamPort}\r\n\r\n`);
+          const auth = AS_CLIENT(denyAllProxy)["proxy-authorization"];
+          sock.write(
+            `CONNECT 127.0.0.1:${upstreamPort} HTTP/1.1\r\nHost: 127.0.0.1:${upstreamPort}\r\nProxy-Authorization: ${auth}\r\n\r\n`,
+          );
         });
         let data = "";
         sock.on("data", (chunk) => {
@@ -116,6 +124,7 @@ describe("EgressProxy & networkPolicy", () => {
           {
             host: "127.0.0.1",
             port: allowLocalProxy.port,
+            headers: AS_CLIENT(allowLocalProxy),
             method: "GET",
             path: `http://127.0.0.1:${upstreamPort}/ping`,
           },
@@ -211,9 +220,6 @@ describe("LocalSandboxProvider", () => {
     });
 
     try {
-      const proxyUrl = String(handle.metadata?.proxyUrl ?? "");
-      expect(proxyUrl.startsWith("http://127.0.0.1:")).toBe(true);
-
       let out = "";
       for await (const chunk of provider.execStream(handle, {
         cmd: [
@@ -329,9 +335,7 @@ describe("DockerSandboxProvider", () => {
     expect(runCall).toContain("4");
     expect(runCall).toContain("--memory");
     expect(runCall).toContain("8g");
-    expect(runCall.some((arg) => arg.startsWith("HTTP_PROXY=http://host.docker.internal:"))).toBe(
-      true,
-    );
+    expect(runCall.join(" ")).toMatch(/ HTTP_PROXY=http:\/\/run:[\w-]{32}@specfoundry-proxy:8080 /);
   });
 
   test("fails closed on non-Linux runners", async () => {
@@ -341,7 +345,7 @@ describe("DockerSandboxProvider", () => {
     ).rejects.toThrow("only supports Linux runners");
   });
 
-  test("supports sibling-container EgressProxy networking and relative workspace file paths (Docker Compose / Dokploy)", async () => {
+  test("puts only a forwarder on the sandbox's network when the server is a container, and handles relative workspace file paths (Docker Compose / Dokploy)", async () => {
     const calls: string[][] = [];
     const containerFs = new Map<string, string>();
 
@@ -350,6 +354,11 @@ describe("DockerSandboxProvider", () => {
         calls.push(cmd);
         if (cmd[1] === "image" && cmd[2] === "inspect") {
           return { exitCode: 0, stdout: "cached", stderr: "" };
+        }
+        if (cmd[1] === "container" && cmd[2] === "inspect") {
+          const Networks = { specfoundry_default: { IPAddress: "172.20.0.3" } };
+          const info = [{ Image: "sha256:server", NetworkSettings: { Networks } }];
+          return { exitCode: 0, stdout: JSON.stringify(info), stderr: "" };
         }
         if (cmd[1] === "run") {
           const cid = `sibling-cid-${containerFs.size + 1}`;
@@ -399,25 +408,38 @@ describe("DockerSandboxProvider", () => {
 
     await provider.release(handle);
 
-    const connectCall = calls.find(
-      (c) => c[0] === "docker" && c[1] === "network" && c[2] === "connect",
-    );
-    expect(connectCall).toBeDefined();
-    expect(connectCall).toContain("--alias");
-    expect(connectCall).toContain("specfoundry-proxy");
-    expect(connectCall).toContain("specfoundry-cp-container");
+    const [forwarder, sandbox] = calls.filter((c) => c[1] === "run");
+    expect(forwarder).toContain("specfoundry_default");
+    expect(forwarder).toContain("TARGET_HOST=172.20.0.3");
+    expect(forwarder).toContain("sha256:server");
+    expect(sandbox!.join(" ")).toMatch(/ HTTP_PROXY=http:\/\/run:[\w-]{32}@specfoundry-proxy:8080 /);
 
-    const runCall = calls.find((c) => c[0] === "docker" && c[1] === "run")!;
-    expect(runCall.some((a) => a.startsWith("HTTP_PROXY=http://specfoundry-proxy:"))).toBe(true);
-
-    const disconnectCall = calls.find(
-      (c) => c[0] === "docker" && c[1] === "network" && c[2] === "disconnect",
-    );
-    expect(disconnectCall).toBeDefined();
-    expect(disconnectCall).toContain("specfoundry-cp-container");
+    const network = sandbox![sandbox!.indexOf("--network") + 1]!;
+    const connected = calls.filter((c) => c[1] === "network" && c[2] === "connect");
+    expect(connected.map((c) => c.slice(-2))).toEqual([[network, "sibling-cid-1"]]);
+    expect(calls.at(-1)).toEqual(["docker", "network", "rm", network]);
   });
 
-  test("supports DinD/remote Docker daemon mode with useInternalNetwork: false", async () => {
+  test("a Docker of its own gets the server's address, because it can't look up the server's name", async () => {
+    const calls: string[][] = [];
+    const executor: ProcessExecutor = {
+      async run(cmd): Promise<CommandResult> {
+        calls.push(cmd);
+        return { exitCode: 0, stdout: cmd[1] === "run" ? "cid\n" : "", stderr: "" };
+      },
+      async *stream(): AsyncIterable<ExecStreamChunk> {
+        yield { stream: "exit", code: 0 };
+      },
+    };
+    const provider = new DockerSandboxProvider({ executor, containerProxyHost: "localhost" });
+    const target = await provider.resolveRunner({ ...SAMPLE_RUNNER, setupCommands: [] });
+    await provider.release(await provider.allocate({ runId: "run-1", target, env: {} }));
+
+    const forwarder = calls.find((c) => c[1] === "run")!;
+    expect(forwarder.find((arg) => arg.startsWith("TARGET_HOST="))).toMatch(/^TARGET_HOST=(127\.0\.0\.1|::1)$/);
+  });
+
+  test("supports a remote Docker daemon with useInternalNetwork: false", async () => {
     const calls: string[][] = [];
     const fakeExecutor: ProcessExecutor = {
       async run(cmd): Promise<CommandResult> {
@@ -448,7 +470,7 @@ describe("DockerSandboxProvider", () => {
 
     expect(calls.some((c) => c[1] === "network" && c[2] === "create")).toBe(false);
     const runCall = calls.find((c) => c[1] === "run")!;
-    expect(runCall.some((a) => a.startsWith("HTTP_PROXY=http://control-plane:"))).toBe(true);
+    expect(runCall.join(" ")).toMatch(/ HTTP_PROXY=http:\/\/run:[\w-]{32}@control-plane:\d+ /);
   });
 
   test("ensureRunnerImageCached hits cache for identical runnerHash and rebuilds when setupCommands change", async () => {

@@ -38,7 +38,7 @@ services:
       postgres:
         condition: service_healthy
     ports:
-      - "${SPECFOUNDRY_PORT:-4310}:4310"
+      - "${DEEPFACTORY_PORT:-${SPECFOUNDRY_PORT:-4310}}:4310"
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:-specfoundry}:${POSTGRES_PASSWORD:-specfoundry}@postgres:5432/${POSTGRES_DB:-specfoundry}
       SPECFOUNDRY_HOST: 0.0.0.0
@@ -48,19 +48,29 @@ services:
       SPECFOUNDRY_ARTIFACTS_DIR: /data/artifacts
       SPECFOUNDRY_SECRETS_FILE: /data/.env.secrets
       # Set to "auto" to use each worker's configured harness (claude-code / codex), or "mock" for smoke tests
-      SPECFOUNDRY_HARNESS: ${SPECFOUNDRY_HARNESS:-auto}
+      SPECFOUNDRY_HARNESS: ${DEEPFACTORY_HARNESS:-${SPECFOUNDRY_HARNESS:-auto}}
       # How many stages a Blueprint task may run without an approval
-      SPECFOUNDRY_BLUEPRINT_MAX_STEPS: ${SPECFOUNDRY_BLUEPRINT_MAX_STEPS:-100}
+      SPECFOUNDRY_BLUEPRINT_MAX_STEPS: ${DEEPFACTORY_BLUEPRINT_MAX_STEPS:-${SPECFOUNDRY_BLUEPRINT_MAX_STEPS:-100}}
+      # How many hours one run may work. Empty means 2.
+      SPECFOUNDRY_MAX_RUN_HOURS: ${DEEPFACTORY_MAX_RUN_HOURS:-${SPECFOUNDRY_MAX_RUN_HOURS:-}}
+      # What a repo's own factory may use. Empty means 10 million tokens or US$20 a task, and US$50 a day.
+      MAX_REPO_TASK_TOKENS: ${MAX_REPO_TASK_TOKENS:-}
+      MAX_REPO_TASK_COST_USD: ${MAX_REPO_TASK_COST_USD:-}
+      MAX_REPO_DAY_COST_USD: ${MAX_REPO_DAY_COST_USD:-}
       # Azure Container Apps Dynamic Sessions & Entra Service Principal credentials
       ACA_SESSION_POOL_ENDPOINT: ${ACA_SESSION_POOL_ENDPOINT:?Set ACA_SESSION_POOL_ENDPOINT}
       AZURE_ACR_REGISTRY: ${AZURE_ACR_REGISTRY:-}
       AZURE_TENANT_ID: ${AZURE_TENANT_ID:?Set AZURE_TENANT_ID}
       AZURE_CLIENT_ID: ${AZURE_CLIENT_ID:?Set AZURE_CLIENT_ID}
       AZURE_CLIENT_SECRET: ${AZURE_CLIENT_SECRET:?Set AZURE_CLIENT_SECRET}
-      # Without API keys, anyone who can reach the port can use the server. These three are passed on
+      # Without API keys, a new install makes an admin key and prints it in the log. These are passed on
       # only when .env sets them, because an empty value would hide one from runtime.yaml or the secrets file.
-      SPECFOUNDRY_API_KEYS:
-      SPECFOUNDRY_SESSION_SECRET:
+      DEEPFACTORY_API_KEYS:
+      SPECFOUNDRY_API_KEYS: # old name
+      DEEPFACTORY_AUTH_ENABLED:
+      SPECFOUNDRY_AUTH_ENABLED: # old name
+      DEEPFACTORY_SESSION_SECRET:
+      SPECFOUNDRY_SESSION_SECRET: # old name
       GITHUB_TOKEN:
       # Coding harness credentials
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
@@ -70,12 +80,13 @@ services:
       NPM_READ_TOKEN: ${NPM_READ_TOKEN:-}
       GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:-}
       SENTRY_WEBHOOK_SECRET: ${SENTRY_WEBHOOK_SECRET:-}
+      SPECFOUNDRY_GITHUB_COMMENT_ROLES: ${DEEPFACTORY_GITHUB_COMMENT_ROLES:-${SPECFOUNDRY_GITHUB_COMMENT_ROLES:-}}
       # Optional gate notifications
       TEAMS_GATE_WEBHOOK_URL: ${TEAMS_GATE_WEBHOOK_URL:-}
       CONTROL_PLANE_URL: ${CONTROL_PLANE_URL:-http://localhost:4310}
     volumes:
       - specfoundry_data:/data
-      - ${SPECFOUNDRY_FACTORY_HOST_DIR:-../../examples/sample-factory}:/factory:ro
+      - ${DEEPFACTORY_FACTORY_HOST_DIR:-${SPECFOUNDRY_FACTORY_HOST_DIR:-../../examples/sample-factory}}:/factory:ro
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:4310/api/health"]
       interval: 15s

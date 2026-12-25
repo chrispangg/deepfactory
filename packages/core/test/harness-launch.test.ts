@@ -5,7 +5,9 @@ import type { ResolvedWorker } from "@specfoundry/spec";
 import {
   GeminiCliHarnessAdapter,
   OpenCodeHarnessAdapter,
+  PiHarnessAdapter,
   resolveEnvironmentAuth,
+  resolveRunAgent,
   resolveWorkerModel,
 } from "../src/index.ts";
 
@@ -39,10 +41,12 @@ describe("provider keys", () => {
       OPENAI_API_KEY: "openai",
     });
     expect(resolveEnvironmentAuth(new GeminiCliHarnessAdapter(), undefined, ENV)).toEqual({});
-    expect(resolveEnvironmentAuth(new OpenCodeHarnessAdapter(), undefined, ENV)).toEqual({
-      ANTHROPIC_API_KEY: "anthropic",
-      OPENAI_API_KEY: "openai",
-    });
+    for (const harness of [new OpenCodeHarnessAdapter(), new PiHarnessAdapter()]) {
+      expect(resolveEnvironmentAuth(harness, undefined, ENV)).toEqual({
+        ANTHROPIC_API_KEY: "anthropic",
+        OPENAI_API_KEY: "openai",
+      });
+    }
   });
 
   test("a worker that logs in with a secret doesn't also get the environment's key", () => {
@@ -53,9 +57,28 @@ describe("provider keys", () => {
 test("a worker's model only goes to the CLI it was chosen for", () => {
   const own = { model: "claude-opus-4-6", reasoningLevel: "high" };
   expect(resolveWorkerModel(worker(), "claude-code")).toEqual(own);
-  expect(resolveWorkerModel(worker(), "mock")).toEqual(own);
+  // It uses none.
+  expect(resolveWorkerModel(worker(), "mock")).toEqual({});
   expect(resolveWorkerModel(worker(), "codex")).toEqual({});
   expect(resolveWorkerModel(undefined, "codex")).toEqual({});
+});
+
+describe("the agent of a new run", () => {
+  const own = { harnessType: "claude-code", model: "claude-opus-4-6", reasoningLevel: "high" };
+
+  test("is the one asked for, then the server's override, then the worker's", () => {
+    expect(resolveRunAgent({}, worker())).toEqual(own);
+    expect(resolveRunAgent({}, worker(), "codex")).toEqual({ harnessType: "codex" });
+    expect(resolveRunAgent({ harness: "claude-code" }, worker(), "codex")).toEqual(own);
+    expect(resolveRunAgent({}, undefined)).toEqual({ harnessType: "claude-code" });
+  });
+
+  test("uses the model asked for", () => {
+    expect(resolveRunAgent({ harness: "codex", model: " gpt-5-codex " }, worker())).toEqual({
+      harnessType: "codex",
+      model: "gpt-5-codex",
+    });
+  });
 });
 
 describe("permission flags", () => {
@@ -66,6 +89,12 @@ describe("permission flags", () => {
     const gemini = new GeminiCliHarnessAdapter();
     expect(gemini.buildCommand(inContainer).env.GEMINI_CLI_TRUST_WORKSPACE).toBe("true");
     expect(gemini.buildCommand(request).env.GEMINI_CLI_TRUST_WORKSPACE).toBeUndefined();
+  });
+
+  test("Pi loads the repository's own extensions only in a container", () => {
+    const pi = new PiHarnessAdapter();
+    expect(pi.buildCommand(inContainer).cmd).toContain("--approve");
+    expect(pi.buildCommand(request).cmd).toContain("--no-approve");
   });
 
   test("OpenCode gets the Gemini key under the name it reads", () => {

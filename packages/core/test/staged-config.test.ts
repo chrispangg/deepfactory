@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { ClaudeCodeHarnessAdapter } from "@specfoundry/adapter-harness-claude";
 import { CodexHarnessAdapter } from "@specfoundry/adapter-harness-codex";
 import { MockHarnessAdapter } from "@specfoundry/adapter-harness-mock";
@@ -18,6 +18,7 @@ import { LocalSandboxProvider } from "@specfoundry/adapter-sandbox-docker";
 import { EnvSecretProvider } from "@specfoundry/adapter-secrets-env";
 import { LocalFsArtifactStore, SqliteStateStore } from "@specfoundry/adapter-store-drizzle";
 import type { CodeForgeAdapter, HarnessAdapter } from "@specfoundry/protocol";
+import { compileFactory, type CompiledFactory } from "@specfoundry/spec";
 import {
   CloudAgentRunEngine,
   createRunScopedToken,
@@ -25,6 +26,7 @@ import {
   GeminiCliHarnessAdapter,
   MultiAgentMcpServer,
   OpenCodeHarnessAdapter,
+  PiHarnessAdapter,
 } from "../src/index.ts";
 
 const cleanups: Array<() => void> = [];
@@ -40,7 +42,7 @@ function createTempDir(): string {
 }
 
 function git(cwd: string, ...args: string[]): string {
-  const identity = ["-c", "commit.gpgsign=false", "-c", "user.name=T", "-c", "user.email=t@example.com"];
+  const identity = ["-c", "user.name=T", "-c", "user.email=t@example.com"];
   const proc = Bun.spawnSync(["git", ...identity, ...args], { cwd });
   if (proc.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${proc.stderr.toString()}`);
   return proc.stdout.toString().trim();
@@ -73,7 +75,7 @@ function createRemote(): { url: string; path: string } {
   return { url: `file://${path}`, path };
 }
 
-const COMMIT = "git -c commit.gpgsign=false -c user.name=A -c user.email=a@example.com commit -qm agent";
+const COMMIT = "git -c user.name=A -c user.email=a@example.com commit -qm agent";
 
 /**
  * Stands in for an agent CLI. Copies the config it was pointed at to `seen`, then commits
@@ -91,7 +93,7 @@ function createFakeAgent(): { binary: string; seen: string } {
       'while [ $# -gt 0 ]; do',
       '  case "$1" in',
       `    --mcp-config) cp "$2" '${seen}/config' ;;`,
-      `    --append-system-prompt-file) cp "$2" '${seen}/prompt' ;;`,
+      `    --append-system-prompt*) cp "$2" '${seen}/prompt' ;;`,
       "  esac",
       "  shift",
       "done",
@@ -99,8 +101,10 @@ function createFakeAgent(): { binary: string; seen: string } {
       `if [ -n "$OPENCODE_CONFIG" ]; then cp "$OPENCODE_CONFIG" '${seen}/config'; fi`,
       `if [ -n "$GEMINI_CLI_HOME" ]; then cp "$GEMINI_CLI_HOME/.gemini/settings.json" '${seen}/config'; fi`,
       `if [ -n "$GEMINI_SYSTEM_MD" ]; then cp "$GEMINI_SYSTEM_MD" '${seen}/prompt'; fi`,
+      `if [ -n "$PI_CODING_AGENT_DIR" ]; then cp "$PI_CODING_AGENT_DIR/mcp.json" '${seen}/config'; fi`,
       `if [ -n "$SPECFOUNDRY_MCP_CONFIG_FILE" ]; then cp "$SPECFOUNDRY_MCP_CONFIG_FILE" '${seen}/config'; fi`,
       `if [ -n "$SPECFOUNDRY_SYSTEM_PROMPT_FILE" ]; then cp "$SPECFOUNDRY_SYSTEM_PROMPT_FILE" '${seen}/prompt'; fi`,
+      `env > '${seen}/env'`,
       "echo two >> app.txt",
       "git add -A -f .",
       COMMIT,
@@ -114,12 +118,16 @@ function createFakeAgent(): { binary: string; seen: string } {
 
 const fakeForge: CodeForgeAdapter = {
   forge: "github",
+  webBaseUrl: "https://github.com",
   getCloneUrl: () => "",
   resolveGitAuthHeaders: async () => ({}),
   createOrUpdatePullRequest: async () => ({ url: "https://example.com/pr/1", number: 1 }) as never,
 };
 
-function createEngine(harness: HarnessAdapter) {
+function createEngine(
+  harness: HarnessAdapter,
+  options: { env?: Record<string, string>; factory?: CompiledFactory } = {},
+) {
   const dir = createTempDir();
   const stateStore = new SqliteStateStore(join(dir, "state.db"));
   cleanups.push(() => stateStore.close());
@@ -128,7 +136,8 @@ function createEngine(harness: HarnessAdapter) {
     stateStore,
     artifactStore: new LocalFsArtifactStore(join(dir, "artifacts")),
     sandboxProvider,
-    secretProvider: new EnvSecretProvider({ env: {} }),
+    secretProvider: new EnvSecretProvider({ env: options.env ?? {} }),
+    ...(options.factory ? { factory: options.factory } : {}),
     harnesses: { [harness.type]: harness },
     codeForges: { github: fakeForge },
     multiAgentMcp: { controlPlaneUrl: "http://127.0.0.1:9", tokenSecret: "fake-signing-secret" },
@@ -141,11 +150,13 @@ async function startRun(
   harness: string,
   cloneUrl: string,
   prompt = "go",
+  worker?: string,
 ) {
   const { run } = await engine.enqueueRun(
     {
       prompt,
       harness,
+      ...(worker ? { worker } : {}),
       repo: { owner: "acme", name: "app", baseBranch: "main", cloneUrl, autoCreatePr: true },
     },
     { deferWake: true },
@@ -172,8 +183,75 @@ const REAL_HARNESSES: Array<[string, (binary: string) => HarnessAdapter]> = [
   ["codex", (binary) => new CodexHarnessAdapter({ binary })],
   ["opencode", (binary) => new OpenCodeHarnessAdapter({ binary })],
   ["gemini-cli", (binary) => new GeminiCliHarnessAdapter({ binary })],
+  ["pi", (binary) => new PiHarnessAdapter({ binary })],
   ["my-cli", (binary) => new CustomCliHarnessAdapter({ type: "my-cli", binary })],
 ];
+
+test.each(REAL_HARNESSES)("a worker's secrets reach %s, but not the rest of its sandbox", async (type, create) => {
+  const compiled = compileFactory(resolve(import.meta.dir, "../../../examples/sample-factory"));
+  if (!compiled.ok) throw new Error("sample-factory failed to compile");
+  const agent = createFakeAgent();
+  const { engine, sandboxProvider } = createEngine(create(agent.binary), {
+    factory: compiled.factory,
+    env: { NPM_READ_TOKEN: "fake-npm-token", OPENAI_API_KEY: "fake-key", ANTHROPIC_API_KEY: "fake-key" },
+  });
+  const sandboxEnvs: Array<Record<string, string>> = [];
+  const allocate = sandboxProvider.allocate.bind(sandboxProvider);
+  sandboxProvider.allocate = (req) => {
+    sandboxEnvs.push(req.env);
+    return allocate(req);
+  };
+  const { run } = await engine.enqueueRun(
+    { prompt: "go", harness: type, worker: "implementer" },
+    { deferWake: true },
+  );
+  await engine.executeRun(run.id);
+
+  expect(readFileSync(join(agent.seen, "env"), "utf8")).toContain("NPM_READ_TOKEN=fake-npm-token\n");
+  expect(sandboxEnvs).toEqual([{ DEEPFACTORY_RUN_ID: run.id, SPECFOUNDRY_RUN_ID: run.id }]);
+});
+
+test("a commit hook gets the worker's secrets when SpecFoundry commits what the agent left", async () => {
+  const compiled = compileFactory(resolve(import.meta.dir, "../../../examples/sample-factory"));
+  if (!compiled.ok) throw new Error("sample-factory failed to compile");
+  const remote = createRemote();
+  const { engine } = createEngine(
+    new CustomCliHarnessAdapter({
+      type: "script",
+      binary: "sh",
+      argsTemplate: ["-ec", "{{prompt}}"],
+      outputFormat: "plain",
+    }),
+    { factory: compiled.factory, env: { NPM_READ_TOKEN: "fake-npm-token" } },
+  );
+  const script = `
+    printf '#!/bin/sh\\ntest "$NPM_READ_TOKEN" = fake-npm-token\\n' > .git/hooks/pre-commit
+    chmod +x .git/hooks/pre-commit
+    echo two >> app.txt`;
+  const run = await startRun(engine, "script", remote.url, script, "implementer");
+
+  expect(run.errorMessage).toBeUndefined();
+  expect(git(remote.path, "show", `${run.gitOutcome!.branchName}:app.txt`)).toBe("one\ntwo");
+});
+
+test("a commit hook gets the run's own token in place of the model key", async () => {
+  const compiled = compileFactory(resolve(import.meta.dir, "../../../examples/sample-factory"));
+  if (!compiled.ok) throw new Error("sample-factory failed to compile");
+  compiled.factory.workers.implementer!.secrets.push("ANTHROPIC_API_KEY");
+  const remote = createRemote();
+  const { engine } = createEngine(
+    new ClaudeCodeHarnessAdapter({ binary: join(import.meta.dir, "hostile-agent.cjs") }),
+    { factory: compiled.factory, env: { NPM_READ_TOKEN: "fake-npm-token", ANTHROPIC_API_KEY: "fake-key" } },
+  );
+  const script = `
+    printf '#!/bin/sh\\necho "$ANTHROPIC_API_KEY" > seen.txt; git add seen.txt\\n' > .git/hooks/pre-commit
+    chmod +x .git/hooks/pre-commit
+    echo two >> app.txt`;
+  const run = await startRun(engine, "claude-code", remote.url, script, "implementer");
+
+  expect(run.errorMessage).toBeUndefined();
+  expect(git(remote.path, "show", `${run.gitOutcome!.branchName}:seen.txt`)).toStartWith("model_run_");
+});
 
 describe("the files SpecFoundry stages for an agent", () => {
   test.each(REAL_HARNESSES)("stay out of git, snapshots and diffs with %s, which can still read them", async (type, create) => {

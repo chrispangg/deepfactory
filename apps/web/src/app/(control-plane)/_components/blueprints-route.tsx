@@ -60,6 +60,7 @@ export function BlueprintsPageClient() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const {
+    healthData,
     factoryData,
     isSampleMode,
     runsLoadedAt,
@@ -191,6 +192,11 @@ export function BlueprintsPageClient() {
                           {item.scores.filter((s) => s.passed).length}/{item.scores.length} pass
                         </span>
                       )}
+                      {item.missingScores && item.missingScores.length > 0 && (
+                        <span className="text-amber-300" title={item.missingScores.map((s) => `${s.scorerName}: ${s.reason}`).join("\n")}>
+                          {item.missingScores.length} without a score
+                        </span>
+                      )}
                     </div>
                   </button>
                 );
@@ -269,6 +275,7 @@ export function BlueprintsPageClient() {
           stage={selectedStageNode}
           graph={graph}
           factory={factory}
+          runtime={healthData?.runtime}
           taskDetail={taskDetail}
           onRespondGate={handleRespondGate}
           onInspectRun={openRunDetail}

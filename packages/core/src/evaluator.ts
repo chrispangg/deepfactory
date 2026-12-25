@@ -1,13 +1,18 @@
+import type { TaskRecord } from "@specfoundry/protocol";
 import type { BlueprintEdge, BlueprintGate, ResolvedBlueprintStage } from "@specfoundry/spec";
 import { getEdgesAbout, isApproval } from "./gate-answers.ts";
 
 export interface GateEvalContext {
+  /** Whose limits a model request counts against. */
+  task?: Pick<TaskRecord, "id" | "factorySource" | "budget">;
   taskPrompt: string;
   stage: ResolvedBlueprintStage;
   stageOutputsSummary: string;
 }
 
 export interface TransitionEvalContext {
+  /** Whose limits a model request counts against. */
+  task?: Pick<TaskRecord, "id" | "factorySource" | "budget">;
   taskPrompt: string;
   /** What the work is leaving. For a start, `name` is "start", or "<group>/start" for a group. */
   stage: Pick<ResolvedBlueprintStage, "name">;

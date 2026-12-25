@@ -15,9 +15,11 @@ import type {
   RunMessageRecord,
   RunRecord,
   RunRepoSpec,
+  MissingScoreRecord,
   ScoreRecord,
   ScoresResponse,
   SpendAnalyticsResponse,
+  TaskBudget,
   TaskDetailResponse,
   TaskListItem,
   TaskRecord,
@@ -29,6 +31,8 @@ export interface AuthMeResponse {
   user: string | null;
   role: "admin" | "operator" | "viewer" | null;
   authEnabled: boolean;
+  /** Other machines can use the server without signing in, and nobody chose that. */
+  signInNotSetUp?: boolean;
 }
 
 export class ApiError extends Error {
@@ -144,6 +148,17 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
+  /** Stops every run of the task, with their child runs. */
+  cancelTask: (taskId: string) =>
+    requestJson<{ task: TaskRecord }>(`/api/tasks/${encodeURIComponent(taskId)}/cancel`, {
+      method: "POST",
+    }),
+  /** Goes on where the task failed or was stopped, without repeating the stages before that. */
+  retryTask: (taskId: string, budget?: TaskBudget) =>
+    requestJson<{ task: TaskRecord }>(`/api/tasks/${encodeURIComponent(taskId)}/retry`, {
+      method: "POST",
+      body: JSON.stringify(budget ? { budget } : {}),
+    }),
   listOpenGates: () => requestJson<{ gates: EnrichedGate[] }>("/api/gates"),
   respondToGate: (
     gateId: string,
@@ -154,6 +169,7 @@ export const api = {
       task: TaskRecord;
       openGate?: GateRecord;
       scores: ScoreRecord[];
+      missingScores: MissingScoreRecord[];
     }>(`/api/gates/${encodeURIComponent(gateId)}/respond`, {
       method: "POST",
       body: JSON.stringify(body),
@@ -211,7 +227,7 @@ export const api = {
       method: "POST",
     }),
   scoreRun: (runId: string, scorerSlug?: string) =>
-    requestJson<{ scores: ScoreRecord[] }>(`/api/v1/runs/${encodeURIComponent(runId)}/score`, {
+    requestJson<{ scores: ScoreRecord[]; missingScores: MissingScoreRecord[] }>(`/api/v1/runs/${encodeURIComponent(runId)}/score`, {
       method: "POST",
       body: JSON.stringify(scorerSlug ? { scorerSlug } : {}),
     }),

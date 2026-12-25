@@ -9,11 +9,14 @@ import type {
   SecretProvider,
   StateStore,
 } from "@specfoundry/protocol";
+import { BOT_LOGINS, COMMENT_ACK_MARKERS, MENTION_PATTERN } from "@specfoundry/protocol";
 import type { CloudAgentRunEngine } from "./cloud-agent-runner.ts";
 
 export const SPECFOUNDRY_COMMENT_ACK_MARKER = "<!-- specfoundry:ack -->";
 
-const BOT_LOGIN_SET = new Set(["specfoundry", "specfoundry-bot", "specfoundry[bot]"]);
+const BOT_LOGIN_SET = new Set(BOT_LOGINS);
+const LINE_START_MENTION = new RegExp(`(?:^|\\r?\\n)[ \\t]*${MENTION_PATTERN}(?=$|[\\s,:;-])[ \\t,:;-]*([\\s\\S]*)`, "i");
+const INLINE_MENTION = new RegExp(`(?:^|\\s)${MENTION_PATTERN}(?=$|[\\s,:;-])[ \\t,:;-]+([\\s\\S]*)`, "i");
 const DEFAULT_SLACK_MAX_SKEW_SEC = 5 * 60;
 
 function getHeader(headers: Record<string, string | undefined>, name: string): string | undefined {
@@ -40,7 +43,7 @@ function parseOwnerRepo(fullName: string | undefined): { owner: string; name: st
 }
 
 function isBotComment(author: string, userType: string | undefined, body: string): boolean {
-  if (body.includes(SPECFOUNDRY_COMMENT_ACK_MARKER)) return true;
+  if (COMMENT_ACK_MARKERS.some((marker) => body.includes(marker))) return true;
   if (userType && userType.toLowerCase() === "bot") return true;
   const lower = author.trim().toLowerCase();
   if (!lower) return false;
@@ -54,17 +57,13 @@ function isBotComment(author: string, userType: string | undefined, body: string
  */
 function extractMentionInstruction(body: string): string | null {
   // Prefer a directive at the start of a line; otherwise match an inline mention at a word boundary
-  const lineStartMatch = body.match(
-    /(?:^|\r?\n)[ \t]*(?:\/specfoundry|@specfoundry)(?=$|[\s,:;-])[ \t,:;-]*([\s\S]*)/i,
-  );
+  const lineStartMatch = body.match(LINE_START_MENTION);
   if (lineStartMatch) {
     const instruction = lineStartMatch[1]?.trim() ?? "";
     return instruction.length > 0 ? instruction : null;
   }
 
-  const inlineMatch = body.match(
-    /(?:^|\s)(?:\/specfoundry|@specfoundry)(?=$|[\s,:;-])[ \t,:;-]+([\s\S]*)/i,
-  );
+  const inlineMatch = body.match(INLINE_MENTION);
   if (inlineMatch) {
     const instruction = inlineMatch[1]?.trim() ?? "";
     return instruction.length > 0 ? instruction : null;
@@ -236,6 +235,47 @@ export function parseAgentMentionCommand(
     ...(comment?.html_url ? { commentUrl: comment.html_url } : {}),
     rawBody,
   };
+}
+
+/** What GitHub can say about someone who comments (`author_association`). */
+const GITHUB_ROLES = [
+  "OWNER",
+  "MEMBER",
+  "COLLABORATOR",
+  "CONTRIBUTOR",
+  "FIRST_TIME_CONTRIBUTOR",
+  "FIRST_TIMER",
+  "MANNEQUIN",
+  "NONE",
+];
+const DEFAULT_COMMENT_ROLES = "OWNER,MEMBER,COLLABORATOR";
+
+/** Reads `SPECFOUNDRY_GITHUB_COMMENT_ROLES`: whose GitHub comments may start agents. */
+export function parseGitHubCommentRoles(setting: string | undefined): string[] {
+  const roles = (setting?.trim() || DEFAULT_COMMENT_ROLES)
+    .split(",")
+    .map((role) => role.trim().toUpperCase())
+    .filter(Boolean);
+  for (const role of roles) {
+    if (!GITHUB_ROLES.includes(role)) {
+      throw new Error(
+        `SPECFOUNDRY_GITHUB_COMMENT_ROLES has '${role}', which isn't one of ${GITHUB_ROLES.join(", ")}.`,
+      );
+    }
+  }
+  return roles;
+}
+
+/** Why a comment or review mustn't start anything, or undefined if it may or the event is neither. */
+export function explainIgnoredComment(
+  payload: Record<string, unknown>,
+  allowedRoles: string[],
+): string | undefined {
+  const written = (payload.comment ?? payload.review) as { author_association?: unknown } | undefined;
+  if (!written) return undefined;
+  const role = String(written.author_association);
+  if (allowedRoles.includes(role)) return undefined;
+  return `GitHub says the author's role is ${role}. Comments start agents only from: ${allowedRoles.join(", ")}.`;
 }
 
 export interface HandleGitHubPrCommentOptions {

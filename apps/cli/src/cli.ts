@@ -1,8 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { ClaudeCodeHarnessAdapter } from "@specfoundry/adapter-harness-claude";
-import { CodexHarnessAdapter } from "@specfoundry/adapter-harness-codex";
-import { MockHarnessAdapter } from "@specfoundry/adapter-harness-mock";
 import {
   DockerSandboxProvider,
   LocalSandboxProvider,
@@ -16,18 +13,31 @@ import {
   CloudAgentRunEngine,
   ControlPlaneEventBus,
   loadRuntimeProfile,
+  ModelConnector,
+  ModelGateway,
+  parseTaskBudget,
   resolveEnvironmentAuth,
   resolveWorkerModel,
   RunWorkerPool,
+  readAdminKey,
+  resolveControlPlaneAuthConfig,
+  setUpSignIn,
+  type SignIn,
   startControlPlaneServer,
+  type ModelAccess,
+  type RunTaskOutcome,
 } from "@specfoundry/core";
-import { DEFAULT_SANDBOX_IMAGE } from "@specfoundry/protocol";
+import { DEFAULT_SANDBOX_IMAGE, sandboxImageNames } from "@specfoundry/protocol";
 import type {
   HarnessAdapter,
+  MissingScoreRecord,
   NormalizedEvent,
   RunRepoSpec,
   RunStatus,
   SandboxProvider,
+  ScoreRecord,
+  TaskBudget,
+  TaskRecord,
 } from "@specfoundry/protocol";
 import {
   compileFactory,
@@ -35,10 +45,19 @@ import {
   type CompiledFactory,
   type Diagnostic,
   type ExecutionModel,
-  type ResolvedBlueprintStage,
+  type ResolvedBlueprint,
   type ResolvedRunner,
 } from "@specfoundry/spec";
-import { bootstrapRuntime } from "./runtime.ts";
+import packageJson from "../package.json";
+import { checkRepoFactory } from "./check-repo.ts";
+import { CliError } from "./cli-error.ts";
+import { findUnusedEnvFiles, loadEnvFile, useBothSettingNames } from "./env-file.ts";
+import { findWebApp, readLicenses } from "./included-files.ts";
+import { COMMAND, ENV_PREFIX } from "./names.ts";
+import { resolveServer, runRemoteCommand } from "./remotes.ts";
+import { bootstrapRuntime, createHarnessesFromConfig } from "./runtime.ts";
+import { requestServer } from "./server-request.ts";
+import { runWorkCommand, WORK_COMMANDS } from "./work.ts";
 
 export interface CliIo {
   stdout: (text: string) => void;
@@ -51,6 +70,7 @@ const defaultIo: CliIo = {
 };
 
 const VALUE_FLAGS = new Set([
+  "env-file",
   "worker",
   "harness",
   "sandbox",
@@ -61,6 +81,7 @@ const VALUE_FLAGS = new Set([
   "task",
   "answer",
   "note",
+  "stage",
   "by",
   "start-stage",
   "port",
@@ -70,6 +91,7 @@ const VALUE_FLAGS = new Set([
   "registry",
   "runtime",
   "repo",
+  "forge",
   "branch",
   "working-branch",
   "model",
@@ -77,10 +99,13 @@ const VALUE_FLAGS = new Set([
   "title",
   "server",
   "token",
+  "remote",
   "status",
   "limit",
   "scorer",
   "to",
+  "max-task-tokens",
+  "max-task-cost-usd",
 ]);
 
 function formatExecution(exec: ExecutionModel): string {
@@ -135,17 +160,17 @@ function formatNormalizedEvent(event: NormalizedEvent): string {
 }
 
 function formatBlueprintStages(
-  stages: Record<string, ResolvedBlueprintStage>,
+  { stages, parallel = [] }: Pick<ResolvedBlueprint, "stages" | "parallel">,
   indent = "  ",
 ): string[] {
-  const lines: string[] = [];
+  const lines = parallel.map((names) => `${indent}At the same time: ${names.join(", ")}`);
   for (const stage of Object.values(stages)) {
     const gates =
       stage.gates.length > 0 ? ` [gates: ${stage.gates.map((g) => g.name).join(", ")}]` : "";
     const edges = stage.to.map((e) => (e.when ? `${e.stage} (conditional)` : e.stage)).join(", ");
     lines.push(`${indent}- ${stage.name} (${stage.kind}, worker=${stage.worker})${gates} -> ${edges}`);
     if (stage.kind === "scope") {
-      lines.push(...formatBlueprintStages(stage.stages, `${indent}  `));
+      lines.push(...formatBlueprintStages(stage, `${indent}  `));
     }
   }
   return lines;
@@ -156,7 +181,10 @@ function parseFlags(args: string[]): { positional: string[]; flags: Record<strin
   const flags: Record<string, string | boolean> = {};
   for (let i = 0; i < args.length; i++) {
     const token = args[i]!;
-    if (token === "--json" || token === "--help" || token === "-h" || token === "--no-resume") {
+    const [, name, value] = /^--([^=]+)=(.*)$/s.exec(token) ?? [];
+    if (name && VALUE_FLAGS.has(name)) {
+      flags[name] = value!;
+    } else if (token === "--json" || token === "--help" || token === "-h" || token === "--no-resume") {
       flags[token.replace(/^-+/, "")] = true;
     } else if (token.startsWith("--") && VALUE_FLAGS.has(token.slice(2)) && i + 1 < args.length) {
       flags[token.slice(2)] = args[++i]!;
@@ -196,47 +224,163 @@ function resolveSecretsPath(
     : join(factoryDir, ".env.secrets");
 }
 
+type Runtime = Awaited<ReturnType<typeof bootstrapRuntime>>;
+
+/** For commands that work on a task themselves, without a server. */
+function createOrchestrator(rt: Runtime, onEvent: (event: NormalizedEvent) => void): BlueprintOrchestrator {
+  const adapters = {
+    stateStore: rt.stateStore,
+    artifactStore: rt.artifactStore,
+    sandboxProvider: rt.sandboxProvider,
+    secretProvider: rt.secretProvider,
+    harnesses: rt.harnesses,
+    codeForges: rt.codeForges,
+    forceHarnessType: rt.forceHarnessType,
+  };
+  return new BlueprintOrchestrator({
+    ...adapters,
+    runEngine: new CloudAgentRunEngine({
+      limits: rt.profile.limits,
+      ...adapters,
+      budgets: rt.profile.budgets,
+      modelPrices: rt.profile.modelPrices,
+      onRunEvent: (_runId, event) => onEvent(event),
+    }),
+    maxSteps: rt.maxBlueprintSteps,
+    evaluator: rt.evaluator,
+    scorerEngine: rt.scorerEngine,
+    notifiers: rt.notifiers,
+    onEvent: (_taskId, event) => onEvent(event),
+  });
+}
+
+/** Throws if a limit isn't a number. */
+function parseBudgetFlags(flags: Record<string, string | boolean>): TaskBudget | undefined {
+  const read = (flag: string) => {
+    const raw = flags[flag];
+    if (raw === undefined) return undefined;
+    if (typeof raw !== "string" || !raw.trim()) throw new Error(`--${flag} needs a number.`);
+    return Number(raw.replaceAll(",", ""));
+  };
+  return parseTaskBudget({
+    maxTaskTokens: read("max-task-tokens"),
+    maxTaskCostUsd: read("max-task-cost-usd"),
+  });
+}
+
+type ScoreLine = Pick<ScoreRecord, "scorerName" | "label" | "score" | "passed" | "rationale">;
+
+function formatRunScores(scores: ScoreLine[] = [], missingScores: MissingScoreRecord[] = []): string {
+  const lines = [
+    ...scores.map((s) => `[${s.passed ? "PASS" : "FAIL"}] ${s.scorerName}: ${s.label} (${s.score}) — ${s.rationale}`),
+    ...missingScores.map((s) => `[NO SCORE] ${s.scorerName}: ${s.reason}`),
+  ];
+  return lines.map((line) => `${line}\n`).join("");
+}
+
+function formatOutcome({ task, openGates, scores, missingScores }: RunTaskOutcome): string {
+  const gates = openGates.flatMap((gate) => [
+    `Task ${task.id} paused on gate ${gate.id} (${gate.gateName})`,
+    `  Prompt: ${gate.prompt}`,
+    `  Expected: ${gate.expectedOutputs}`,
+    `  Resume: ${COMMAND} gate respond ${gate.id} --answer <value> [--note "..."]`,
+  ]);
+  if (task.status === "waiting_on_gate" && gates.length > 0) return ["", ...gates, ""].join("\n");
+  return [
+    "",
+    `Task ${task.id} status=${task.status}`,
+    // Its other parallel stages are still at work.
+    ...gates,
+    ...(task.errorMessage ? [`  ${task.errorMessage}`] : []),
+    ...scores.map(
+      (s) => `  [score:${s.passed ? "PASS" : "FAIL"}] ${s.scorerName}: ${s.label} (${s.score}) — ${s.rationale}`,
+    ),
+    ...missingScores.map((s) => `  [score:NONE] ${s.scorerName}: ${s.reason}`),
+    "",
+  ].join("\n");
+}
+
+function describeSignIn({ auth, newKey, usesSavedKey, notSetUp }: SignIn): string {
+  if (newKey) {
+    return [
+      "on, with a new admin key:",
+      "",
+      `    ${newKey}`,
+      "",
+      `  Use it to sign in. \`${COMMAND} admin-key\` shows it again. To choose your own keys, set SPECFOUNDRY_API_KEYS.`,
+      "",
+    ].join("\n");
+  }
+  if (usesSavedKey) return `on. \`${COMMAND} admin-key\` shows the admin key`;
+  if (notSetUp) {
+    return [
+      "off",
+      "",
+      "  WARNING: Sign-in is off, and other machines can connect to this server. Anyone who can reach it",
+      "  can read every run, start runs with your keys, and open pull requests.",
+      "  To turn it on, set SPECFOUNDRY_API_KEYS, or set SPECFOUNDRY_AUTH_ENABLED=true to have a key made.",
+      "  If something else already protects this server, set SPECFOUNDRY_AUTH_ENABLED=false to hide this.",
+      "",
+    ].join("\n");
+  }
+  return auth.enabled ? "on" : "off";
+}
+
 function printHelp(io: CliIo): void {
   io.stdout(
     [
-      "specfoundry — Open Factory Spec (v0.2.0) runtime CLI",
+      `${COMMAND} — Open Factory Spec (v0.2.0) runtime CLI`,
       "",
-      "Usage:",
-      "  specfoundry validate [dir] [--json]                    Validate a Factory tree against v0.2.0 schemas & SPEC.md",
-      "  specfoundry inspect  [dir] [--worker <name>] [--json]  Print resolved effective Factory IR",
-      "  specfoundry run      <prompt> [dir] [--worker <name>] [--start-stage <name>] [--runtime <runtime.yaml>] [--harness auto|claude-code|codex|mock] [--sandbox docker|local|azure-aca-sessions] [--db <path>] [--artifacts <dir>] [--json]",
-      "  specfoundry agent    <run|list|logs|diff|followup|cancel|score|spawn|mailbox> ...  Launch & manage Cloud Agent Runs",
-      "  specfoundry benchmark <list|run> [suite] [dir] [--harness ...] [--sandbox ...] [--json]  Run Open Factory Benchmark Suites",
-      "  specfoundry gate list [dir] [--runtime <runtime.yaml>] [--db <path>] [--json]     List open human gates",
-      "  specfoundry gate respond <gate-id> --answer <val> [--note <text>] [--by <user>] [--no-resume] [--runtime <runtime.yaml>] [--harness ...] [--sandbox ...] [--dir <dir>] [--db <path>] [--artifacts <dir>] [--json]",
-      "  specfoundry runs     [dir] [--task <id>] [--runtime <runtime.yaml>] [--db <path>] [--json]  Inspect persisted tasks and stage runs",
-      "  specfoundry scores   [dir] [--task <id>] [--runtime <runtime.yaml>] [--db <path>] [--json]  Inspect persisted scorer evaluations",
-      "  specfoundry trigger  <automation> [dir] [--payload <json>] [--runtime <runtime.yaml>] [--harness auto|mock|claude-code|codex] [--sandbox local|docker|azure-aca-sessions] [--json]",
-      "  specfoundry runners  build [dir] [--registry <acr.azurecr.io>] [--push] [--dry-run] [--json]",
-      "  specfoundry serve    [dir] [--runtime <runtime.yaml>] [--port 4310] [--host 0.0.0.0|127.0.0.1] [--harness auto|mock|claude-code|codex] [--sandbox local|docker|azure-aca-sessions] [--web-dir <dir>]",
-      "  specfoundry doctor   [dir] [--runtime <runtime.yaml>]  Check local prerequisites and runtime profile",
+      "Send work to a server:",
+      `  ${COMMAND} remote   [add|use|login|remove] ...      Connect to servers`,
+      `  ${COMMAND} send     "<what to do>" [--branch <name>] [--no-pr] [--pushed-only] [--detach] [--wait]  Send work on this repo, and watch it`,
+      `  ${COMMAND} follow   [id] [--wait]                   Watch work that was already sent`,
+      `  ${COMMAND} approve  [id] [--stage <name>] [--note "<text>"]  Approve what's waiting for you`,
+      `  ${COMMAND} revise   "<what to change>" [id] [--stage <name>]  Ask for changes instead`,
+      `  ${COMMAND} reply    "<message>" [id] [--stage <name>]  Tell the agent something while it works`,
+      `  ${COMMAND} stop     [id]                            Stop the work`,
+      `  ${COMMAND} list     [--all] [--limit <n>]           List this repo's work`,
+      `  ${COMMAND} open     [id]                            Open the chat in a browser`,
+      "  All of them take --remote <name> and --json.",
+      "",
+      "Work on this machine:",
+      `  ${COMMAND} validate [dir] [--json]                    Validate a Factory tree against v0.2.0 schemas & SPEC.md`,
+      `  ${COMMAND} validate [server-dir] --repo <owner/name> [--branch <name>] [--forge github|gitlab|azure-devops] [--runtime <runtime.yaml>] [--json]  Check a repo's own factory against the limits, without running it`,
+      `  ${COMMAND} inspect  [dir] [--worker <name>] [--json]  Print resolved effective Factory IR`,
+      `  ${COMMAND} run      <prompt> [dir] [--worker <name>] [--start-stage <name>] [--runtime <runtime.yaml>] [--harness auto|claude-code|codex|opencode|gemini-cli|pi|mock] [--sandbox docker|local|azure-aca-sessions] [--max-task-tokens <n>] [--max-task-cost-usd <n>] [--db <path>] [--artifacts <dir>] [--json]`,
+      `  ${COMMAND} agent    <run|list|logs|diff|followup|cancel|score|spawn|mailbox> ...  Launch & manage Cloud Agent Runs`,
+      `  ${COMMAND} benchmark <list|run> [suite] [dir] [--harness ...] [--sandbox ...] [--json]  Run Open Factory Benchmark Suites`,
+      `  ${COMMAND} task cancel <task-id> [--server <url>] [--token <key>] [--dir <dir>] [--json]  Stop a task and all its runs`,
+      `  ${COMMAND} task retry  <task-id> [--max-task-tokens <n>] [--max-task-cost-usd <n>] [--no-resume] [--server <url>] [--token <key>] [--dir <dir>] [--json]  Retry a failed or stopped task from where it ended`,
+      `  ${COMMAND} gate list [dir] [--runtime <runtime.yaml>] [--db <path>] [--json]     List open human gates`,
+      `  ${COMMAND} gate respond <gate-id> --answer <val> [--note <text>] [--by <user>] [--no-resume] [--runtime <runtime.yaml>] [--harness ...] [--sandbox ...] [--dir <dir>] [--db <path>] [--artifacts <dir>] [--json]`,
+      `  ${COMMAND} runs     [dir] [--task <id>] [--runtime <runtime.yaml>] [--db <path>] [--json]  Inspect persisted tasks and stage runs`,
+      `  ${COMMAND} scores   [dir] [--task <id>] [--runtime <runtime.yaml>] [--db <path>] [--json]  Inspect persisted scorer evaluations`,
+      `  ${COMMAND} trigger  <automation> [dir] [--payload <json>] [--runtime <runtime.yaml>] [--harness auto|mock|claude-code|codex|opencode|gemini-cli|pi] [--sandbox local|docker|azure-aca-sessions] [--json]`,
+      `  ${COMMAND} runners  build [dir] [--registry <acr.azurecr.io>] [--push] [--dry-run] [--json]`,
+      `  ${COMMAND} serve    [dir] [--runtime <runtime.yaml>] [--port 4310] [--host 0.0.0.0|127.0.0.1] [--harness auto|mock|claude-code|codex|opencode|gemini-cli|pi] [--sandbox local|docker|azure-aca-sessions] [--web-dir <dir>]`,
+      `  ${COMMAND} admin-key [dir] [--runtime <runtime.yaml>] [--db <path>]  Show the admin key the server made on its first start`,
+      `  ${COMMAND} doctor   [dir] [--runtime <runtime.yaml>]  Check local prerequisites and runtime profile`,
+      `  ${COMMAND} --version                               Print the version`,
+      `  ${COMMAND} --licenses                              Print the licenses of this command and what's inside it`,
+      "",
+      "Any command takes --env-file <file> to read variables from a file. A .env file isn't read by itself.",
       "",
     ].join("\n"),
   );
 }
 
 function createHarnessAdapter(type: string): HarnessAdapter {
-  switch (type) {
-    case "claude-code":
-      return new ClaudeCodeHarnessAdapter();
-    case "codex":
-      return new CodexHarnessAdapter();
-    case "mock":
-      return new MockHarnessAdapter();
-    default:
-      throw new Error(`Unsupported harness '${type}'. Supported: claude-code, codex, mock.`);
-  }
+  const harnesses = createHarnessesFromConfig();
+  const harness = harnesses[type];
+  if (!harness) throw new Error(`Unsupported harness '${type}'. Supported: ${Object.keys(harnesses).join(", ")}.`);
+  return harness;
 }
 
 function createSandboxProvider(kind: string): SandboxProvider {
   switch (kind) {
     case "docker":
-      return new DockerSandboxProvider();
+      return new DockerSandboxProvider({ controlPlaneContainer: "auto" });
     case "local":
       return new LocalSandboxProvider();
     default:
@@ -304,7 +448,7 @@ function formatFactorySummary(factory: CompiledFactory): string {
         .map((e) => e.stage)
         .join(", ")}):`,
     );
-    lines.push(...formatBlueprintStages(factory.blueprint.stages));
+    lines.push(...formatBlueprintStages(factory.blueprint));
   }
 
   if (Object.keys(factory.automations).length > 0) {
@@ -343,8 +487,64 @@ function formatFactorySummary(factory: CompiledFactory): string {
   return lines.join("\n") + "\n";
 }
 
+/** The commands that work on a server when they're told which. */
+const SERVER_COMMANDS = new Set(["agent", "task"]);
+/** The ones that only show or change what's on this machine, where someone may expect a server's. */
+const LOCAL_RECORD_COMMANDS = new Set(["runs", "gate", "scores", "admin-key"]);
+const LOCAL_WORK_COMMANDS = new Set([...LOCAL_RECORD_COMMANDS, "run", "trigger", "benchmark", "doctor", "serve"]);
+
+/** Reads --env-file, and refuses what the command would otherwise ignore. Returns an error to show, if any. */
+function prepareCommand(command: string, flags: Record<string, string | boolean>, io: CliIo): string | undefined {
+  for (const flag of ["server", "token", "remote", "env-file"]) {
+    if (flags[flag] === true || flags[flag] === "") return `--${flag} needs a value.`;
+  }
+  const usesServer = SERVER_COMMANDS.has(command) || WORK_COMMANDS.has(command);
+  if (command === "remote" && flags.token) {
+    return "A key on the command line stays in your shell's history. Leave it out to be asked for it, or use --key-stdin.";
+  }
+  const serverFlag = ["server", "token", "remote"].find((flag) => flags[flag]);
+  if (!usesServer && serverFlag) {
+    return `'${COMMAND} ${command}' only works on this machine, so it can't use --${serverFlag}.`;
+  }
+
+  if (typeof flags["env-file"] === "string") {
+    loadEnvFile(flags["env-file"]);
+    useBothSettingNames(command);
+  } else if (LOCAL_WORK_COMMANDS.has(command) || (SERVER_COMMANDS.has(command) && !resolveServer(flags).serverUrl)) {
+    const { files, signIn } = findUnusedEnvFiles();
+    if (command === "serve" && signIn) {
+      return `A .env file in this folder sets ${signIn}, but it's no longer read by itself, so this server would start without it. Add --env-file <file>, or set ${signIn} another way.`;
+    }
+    if (files.length > 0) {
+      io.stderr(`Note: ${files.join(" and ")} in this folder ${files.length > 1 ? "aren't" : "isn't"} used. To use one, add --env-file <file>.\n`);
+    }
+  }
+
+  if (LOCAL_RECORD_COMMANDS.has(command) && process.env[`${ENV_PREFIX}SERVER_URL`]?.trim()) {
+    io.stderr(`Note: '${command}' uses what's on this machine, not ${ENV_PREFIX}SERVER_URL.\n`);
+  }
+  return undefined;
+}
+
 export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<number> {
+  try {
+    return await runCommand(argv, io);
+  } catch (err) {
+    io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
+    return err instanceof CliError ? err.exitCode : 1;
+  }
+}
+
+async function runCommand(argv: string[], io: CliIo): Promise<number> {
   const [command, ...rest] = argv;
+  if (command === "--version") {
+    io.stdout(`${COMMAND} ${packageJson.version}\n`);
+    return 0;
+  }
+  if (command === "--licenses") {
+    io.stdout(readLicenses());
+    return 0;
+  }
   if (!command || command === "--help" || command === "-h" || command === "help") {
     printHelp(io);
     return 0;
@@ -356,20 +556,19 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
     return 0;
   }
 
+  const problem = prepareCommand(command, flags, io);
+  if (problem) {
+    io.stderr(`${problem}\n`);
+    return WORK_COMMANDS.has(command) ? 2 : 1;
+  }
+
+  if (command === "remote") return runRemoteCommand(io, positional, flags);
+  if (WORK_COMMANDS.has(command)) return runWorkCommand(io, command, positional, flags);
+
   // === agent <run|list|logs|diff|followup|cancel> ===
   if (command === "agent") {
     const subcommand = positional[0];
-    const serverUrl =
-      (typeof flags.server === "string" ? flags.server : process.env.SPECFOUNDRY_SERVER_URL)
-        ?.trim()
-        .replace(/\/+$/, "");
-    const serverToken =
-      (typeof flags.token === "string" ? flags.token : process.env.SPECFOUNDRY_API_TOKEN)?.trim() ||
-      undefined;
-    const serverHeaders = (json = false): Record<string, string> => ({
-      ...(json ? { "content-type": "application/json" } : {}),
-      ...(serverToken ? { authorization: `Bearer ${serverToken}` } : {}),
-    });
+    const { serverUrl, serverHeaders } = resolveServer(flags);
 
     const parseRepoFlag = (raw: string): RunRepoSpec => {
       const baseBranch = typeof flags.branch === "string" ? flags.branch : undefined;
@@ -412,7 +611,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       const prompt = positional[1];
       if (!prompt) {
         io.stderr(
-          'Usage: specfoundry agent run "<prompt>" [dir] [--repo owner/name|url|path] [--branch main] [--pr] [--harness claude-code|codex|mock] [--sandbox local|docker] [--server <url>] [--detach] [--json]\n',
+          `Usage: ${COMMAND} agent run "<prompt>" [dir] [--repo owner/name|url|path] [--branch main] [--pr] [--harness claude-code|codex|opencode|gemini-cli|pi|mock] [--sandbox local|docker] [--server <url>] [--detach] [--json]\n`,
         );
         return 1;
       }
@@ -432,7 +631,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       if (serverUrl) {
         try {
           const syncQuery = flags.detach ? "" : "?sync=true";
-          const res = await fetch(`${serverUrl}/api/v1/runs${syncQuery}`, {
+          const res = await requestServer(`${serverUrl}/api/v1/runs${syncQuery}`, {
             method: "POST",
             headers: serverHeaders(true),
             body: JSON.stringify(payload),
@@ -474,6 +673,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
 
       try {
         const engine = new CloudAgentRunEngine({
+          limits: rt.profile.limits,
           factory,
           stateStore: rt.stateStore,
           artifactStore: rt.artifactStore,
@@ -481,6 +681,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
           secretProvider: rt.secretProvider,
           harnesses: rt.harnesses,
           codeForges: rt.codeForges,
+          modelPrices: rt.profile.modelPrices,
           forceHarnessType: rt.forceHarnessType,
           onRunEvent: (_runId, event) => {
             if (!flags.json) io.stdout(`${formatNormalizedEvent(event)}\n`);
@@ -530,7 +731,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       if (serverUrl) {
         const qs = new URLSearchParams({ standalone: "true", limit: String(limit) });
         if (statusFilter?.length) qs.set("status", statusFilter.join(","));
-        const res = await fetch(`${serverUrl}/api/v1/runs?${qs.toString()}`, {
+        const res = await requestServer(`${serverUrl}/api/v1/runs?${qs.toString()}`, {
           headers: serverHeaders(false),
         });
         const data = (await res.json()) as { runs?: Array<{ id: string; status: string; harnessType: string; title?: string; createdAt?: string }>; error?: string };
@@ -587,11 +788,11 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
     if (subcommand === "logs") {
       const runId = positional[1];
       if (!runId) {
-        io.stderr("Usage: specfoundry agent logs <run-id> [dir] [--server <url>] [--json]\n");
+        io.stderr(`Usage: ${COMMAND} agent logs <run-id> [dir] [--server <url>] [--json]\n`);
         return 1;
       }
       if (serverUrl) {
-        const res = await fetch(`${serverUrl}/api/v1/runs/${encodeURIComponent(runId)}/events`, {
+        const res = await requestServer(`${serverUrl}/api/v1/runs/${encodeURIComponent(runId)}/events`, {
           headers: serverHeaders(false),
         });
         const data = (await res.json()) as { events?: Array<{ seq: number; event: NormalizedEvent }>; error?: string };
@@ -645,11 +846,11 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
     if (subcommand === "diff") {
       const runId = positional[1];
       if (!runId) {
-        io.stderr("Usage: specfoundry agent diff <run-id> [dir] [--server <url>] [--json]\n");
+        io.stderr(`Usage: ${COMMAND} agent diff <run-id> [dir] [--server <url>] [--json]\n`);
         return 1;
       }
       if (serverUrl) {
-        const res = await fetch(`${serverUrl}/api/v1/runs/${encodeURIComponent(runId)}/diff`, {
+        const res = await requestServer(`${serverUrl}/api/v1/runs/${encodeURIComponent(runId)}/diff`, {
           headers: serverHeaders(false),
         });
         const data = (await res.json()) as { unifiedDiff?: string; untrackedFiles?: string[]; error?: string };
@@ -683,6 +884,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       }
       try {
         const engine = new CloudAgentRunEngine({
+          limits: rt.profile.limits,
           stateStore: rt.stateStore,
           artifactStore: rt.artifactStore,
           sandboxProvider: rt.sandboxProvider,
@@ -713,13 +915,13 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       const runId = positional[1];
       const content = positional[2];
       if (!runId || !content) {
-        io.stderr('Usage: specfoundry agent followup <run-id> "<message>" [dir] [--server <url>] [--detach] [--json]\n');
+        io.stderr(`Usage: ${COMMAND} agent followup <run-id> "<message>" [dir] [--server <url>] [--detach] [--json]\n`);
         return 1;
       }
 
       if (serverUrl) {
         const syncQuery = flags.detach ? "" : "?sync=true";
-        const res = await fetch(`${serverUrl}/api/v1/runs/${encodeURIComponent(runId)}/followups${syncQuery}`, {
+        const res = await requestServer(`${serverUrl}/api/v1/runs/${encodeURIComponent(runId)}/followups${syncQuery}`, {
           method: "POST",
           headers: serverHeaders(true),
           body: JSON.stringify({ content, author: typeof flags.by === "string" ? flags.by : undefined }),
@@ -753,6 +955,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       }
       try {
         const engine = new CloudAgentRunEngine({
+          limits: rt.profile.limits,
           factory,
           stateStore: rt.stateStore,
           artifactStore: rt.artifactStore,
@@ -760,6 +963,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
           secretProvider: rt.secretProvider,
           harnesses: rt.harnesses,
           codeForges: rt.codeForges,
+          modelPrices: rt.profile.modelPrices,
           forceHarnessType: rt.forceHarnessType,
           onRunEvent: (_runId, event) => {
             if (!flags.json) io.stdout(`${formatNormalizedEvent(event)}\n`);
@@ -793,11 +997,11 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
     if (subcommand === "cancel") {
       const runId = positional[1];
       if (!runId) {
-        io.stderr("Usage: specfoundry agent cancel <run-id> [dir] [--server <url>] [--json]\n");
+        io.stderr(`Usage: ${COMMAND} agent cancel <run-id> [dir] [--server <url>] [--json]\n`);
         return 1;
       }
       if (serverUrl) {
-        const res = await fetch(`${serverUrl}/api/v1/runs/${encodeURIComponent(runId)}/cancel`, {
+        const res = await requestServer(`${serverUrl}/api/v1/runs/${encodeURIComponent(runId)}/cancel`, {
           method: "POST",
           headers: serverHeaders(false),
         });
@@ -826,6 +1030,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       }
       try {
         const engine = new CloudAgentRunEngine({
+          limits: rt.profile.limits,
           stateStore: rt.stateStore,
           artifactStore: rt.artifactStore,
           sandboxProvider: rt.sandboxProvider,
@@ -848,18 +1053,19 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
     if (subcommand === "score") {
       const runId = positional[1];
       if (!runId) {
-        io.stderr("Usage: specfoundry agent score <run-id> [dir] [--scorer <slug>] [--server <url>] [--json]\n");
+        io.stderr(`Usage: ${COMMAND} agent score <run-id> [dir] [--scorer <slug>] [--server <url>] [--json]\n`);
         return 1;
       }
       const scorerSlug = typeof flags.scorer === "string" ? flags.scorer : undefined;
       if (serverUrl) {
-        const res = await fetch(`${serverUrl}/api/v1/runs/${encodeURIComponent(runId)}/score`, {
+        const res = await requestServer(`${serverUrl}/api/v1/runs/${encodeURIComponent(runId)}/score`, {
           method: "POST",
           headers: serverHeaders(true),
           body: JSON.stringify(scorerSlug ? { scorerSlug } : {}),
         });
         const data = (await res.json()) as {
-          scores?: Array<{ scorerName: string; label: string; score: number; passed: boolean; rationale: string }>;
+          scores?: ScoreLine[];
+          missingScores?: MissingScoreRecord[];
           error?: string;
         };
         if (!res.ok) {
@@ -869,9 +1075,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
         if (flags.json) {
           io.stdout(JSON.stringify(data, null, 2) + "\n");
         } else {
-          for (const s of data.scores ?? []) {
-            io.stdout(`[${s.passed ? "PASS" : "FAIL"}] ${s.scorerName}: ${s.label} (${s.score}) — ${s.rationale}\n`);
-          }
+          io.stdout(formatRunScores(data.scores, data.missingScores));
         }
         return 0;
       }
@@ -895,17 +1099,15 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
         return 1;
       }
       try {
-        const scores = await rt.scorerEngine.scoreRun(compiled.factory, runId, {
+        const { scores, missingScores } = await rt.scorerEngine.scoreRun(compiled.factory, runId, {
           ...(scorerSlug ? { scorerSlug } : {}),
         });
         if (flags.json) {
-          io.stdout(JSON.stringify({ scores }, null, 2) + "\n");
-        } else if (scores.length === 0) {
+          io.stdout(JSON.stringify({ scores, missingScores }, null, 2) + "\n");
+        } else if (scores.length + missingScores.length === 0) {
           io.stdout("No scorers configured in factory.\n");
         } else {
-          for (const s of scores) {
-            io.stdout(`[${s.passed ? "PASS" : "FAIL"}] ${s.scorerName}: ${s.label} (${s.score}) — ${s.rationale}\n`);
-          }
+          io.stdout(formatRunScores(scores, missingScores));
         }
         return 0;
       } catch (err) {
@@ -921,7 +1123,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       const prompt = positional[2];
       if (!parentRunId || !prompt) {
         io.stderr(
-          'Usage: specfoundry agent spawn <parent-run-id> "<prompt>" [dir] [--worker <name>] [--harness <h>] [--detach] [--server <url>] [--json]\n',
+          `Usage: ${COMMAND} agent spawn <parent-run-id> "<prompt>" [dir] [--worker <name>] [--harness <h>] [--detach] [--server <url>] [--json]\n`,
         );
         return 1;
       }
@@ -934,7 +1136,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       };
       if (serverUrl) {
         const syncQuery = flags.detach ? "" : "?sync=true";
-        const res = await fetch(
+        const res = await requestServer(
           `${serverUrl}/api/v1/runs/${encodeURIComponent(parentRunId)}/children${syncQuery}`,
           {
             method: "POST",
@@ -968,6 +1170,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       }
       try {
         const engine = new CloudAgentRunEngine({
+          limits: rt.profile.limits,
           factory,
           stateStore: rt.stateStore,
           artifactStore: rt.artifactStore,
@@ -975,6 +1178,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
           secretProvider: rt.secretProvider,
           harnesses: rt.harnesses,
           codeForges: rt.codeForges,
+          modelPrices: rt.profile.modelPrices,
           forceHarnessType: rt.forceHarnessType,
         });
         const spawned = await engine.spawnChildRun(parentRunId, payload, { deferWake: !flags.detach });
@@ -998,7 +1202,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
     if (subcommand === "mailbox") {
       const runId = positional[1];
       if (!runId) {
-        io.stderr('Usage: specfoundry agent mailbox <run-id> [dir] [--to <target-run-id> "<message>"] [--server <url>] [--json]\n');
+        io.stderr(`Usage: ${COMMAND} agent mailbox <run-id> [dir] [--to <target-run-id> "<message>"] [--server <url>] [--json]\n`);
         return 1;
       }
       const toRunId = typeof flags.to === "string" ? flags.to : undefined;
@@ -1010,7 +1214,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
             io.stderr("Provide a message body when using --to <target-run-id>.\n");
             return 1;
           }
-          const res = await fetch(
+          const res = await requestServer(
             `${serverUrl}/api/v1/runs/${encodeURIComponent(runId)}/mailbox`,
             {
               method: "POST",
@@ -1027,7 +1231,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
           else io.stdout(`Sent mailbox message ${data.message?.id ?? ""}: ${runId} -> ${toRunId}\n`);
           return 0;
         }
-        const res = await fetch(`${serverUrl}/api/v1/runs/${encodeURIComponent(runId)}/mailbox`, {
+        const res = await requestServer(`${serverUrl}/api/v1/runs/${encodeURIComponent(runId)}/mailbox`, {
           headers: serverHeaders(false),
         });
         const data = (await res.json()) as {
@@ -1094,7 +1298,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       }
     }
 
-    io.stderr("Usage: specfoundry agent <run|list|logs|diff|followup|cancel|score|spawn|mailbox> ...\n");
+    io.stderr(`Usage: ${COMMAND} agent <run|list|logs|diff|followup|cancel|score|spawn|mailbox> ...\n`);
     return 1;
   }
 
@@ -1126,7 +1330,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
     if (subcommand === "run") {
       const suiteSlug = positional[1];
       if (!suiteSlug) {
-        io.stderr("Usage: specfoundry benchmark run <suite-slug> [dir] [--harness mock|...] [--sandbox local|docker] [--json]\n");
+        io.stderr(`Usage: ${COMMAND} benchmark run <suite-slug> [dir] [--harness mock|...] [--sandbox local|docker] [--json]\n`);
         return 1;
       }
       const factoryDir = resolve(typeof flags.dir === "string" ? flags.dir : (positional[2] ?? "."));
@@ -1149,6 +1353,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       }
       try {
         const runEngine = new CloudAgentRunEngine({
+          limits: rt.profile.limits,
           factory: compiled.factory,
           stateStore: rt.stateStore,
           artifactStore: rt.artifactStore,
@@ -1156,6 +1361,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
           secretProvider: rt.secretProvider,
           harnesses: rt.harnesses,
           codeForges: rt.codeForges,
+          modelPrices: rt.profile.modelPrices,
           forceHarnessType: rt.forceHarnessType,
         });
         const benchEngine = new BenchmarkEngine({
@@ -1172,9 +1378,16 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
             `Benchmark ${result.benchmarkRun.id} (${result.benchmarkRun.suiteName}) [${result.benchmarkRun.status}]\n`,
           );
           for (const s of result.summaryByConfig) {
+            const rate = s.passRate === null ? "no scores" : `${Math.round(s.passRate * 100)}%`;
+            const average = s.avgScore === null ? "" : `, avgScore=${s.avgScore.toFixed(2)}`;
+            const unscored = s.unscored > 0 ? `, ${s.unscored} without a score` : "";
             io.stdout(
-              `  - ${s.configName}: ${s.passed}/${s.total} passed (${Math.round(s.passRate * 100)}%, avgScore=${s.avgScore.toFixed(2)}, avgMs=${s.avgDurationMs}ms)\n`,
+              `  - ${s.configName}: ${s.passed}/${s.total - s.unscored} passed (${rate}${average}, avgMs=${s.avgDurationMs}ms${unscored})\n`,
             );
+            for (const trial of result.trials) {
+              if (trial.configName !== s.configName || trial.score !== null) continue;
+              io.stdout(`      [NO SCORE] ${trial.taskSlug}: ${trial.rationale}\n`);
+            }
           }
         }
         return 0;
@@ -1186,7 +1399,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       }
     }
 
-    io.stderr("Usage: specfoundry benchmark <list|run> ...\n");
+    io.stderr(`Usage: ${COMMAND} benchmark <list|run> ...\n`);
     return 1;
   }
 
@@ -1194,7 +1407,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
   if (command === "run") {
     const prompt = positional[0];
     if (!prompt) {
-      io.stderr("Missing required <prompt> argument. Example: specfoundry run \"Fix bug\" examples/sample-factory\n");
+      io.stderr(`Missing required <prompt> argument. Example: ${COMMAND} run "Fix bug" examples/sample-factory\n`);
       return 1;
     }
 
@@ -1281,42 +1494,74 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
 
       const taskId = `task-${Date.now()}`;
       const runId = `run-${Date.now()}`;
+      const printEvent = (event: NormalizedEvent) =>
+        io.stdout(flags.json ? `${JSON.stringify(event)}\n` : `${formatNormalizedEvent(event)}\n`);
+
       const target = await sandbox.resolveRunner(runnerSpec);
+      const models = harness.findModelRoutes
+        ? new ModelGateway().open(async ({ usage }) => printEvent({ kind: "usage", usage }))
+        : undefined;
       const handle = await sandbox.allocate({
         taskId,
         runId,
         target,
-        env: resolvedSecrets,
+        // The agent gets the secrets with its command. Anything in the sandbox could read them here.
+        env: {},
         networkPolicy: worker.networkPolicy,
+        isServerFactory: true,
+        serverUrls: models ? [models.url] : [],
       });
 
-      const printEvent = (event: NormalizedEvent) =>
-        io.stdout(flags.json ? `${JSON.stringify(event)}\n` : `${formatNormalizedEvent(event)}\n`);
-
       try {
-        for (const warning of handle.warnings ?? []) {
+        const { model, reasoningLevel } = resolveWorkerModel(worker, harness.type);
+        const authEnv = { ...resolveEnvironmentAuth(harness, worker), ...resolvedSecrets };
+        const access: ModelAccess = models
+          ? await new ModelConnector().connect({
+              session: models,
+              sessionUrl: handle.serverUrls?.at(-1) ?? (handle.rootDir ? models.url : undefined),
+              harness,
+              sandbox,
+              handle,
+              targetRef: target.targetRef,
+              authEnv,
+              model,
+            })
+          : { authEnv };
+        for (const warning of [...(handle.warnings ?? []), ...(access.warning ? [access.warning] : [])]) {
           printEvent({ kind: "error", ...warning, fatal: false });
         }
         const stagedFiles = harness.buildStagedFiles({
           systemPrompt: worker.prompt,
           skills: worker.skills,
           mcpServers: worker.mcpServers,
+          modelEndpoints: access.endpoints,
           ...(handle.rootDir ? { rootDir: handle.rootDir } : {}),
         });
         await sandbox.putFiles(handle, stagedFiles);
 
-        const { model, reasoningLevel } = resolveWorkerModel(worker, harness.type);
         const cmdSpec = harness.buildCommand({
           prompt,
           model,
           reasoningLevel,
-          authEnv: { ...resolveEnvironmentAuth(harness, worker), ...resolvedSecrets },
+          authEnv: access.authEnv,
+          modelEndpoints: access.endpoints,
           containerIsolation: sandbox.capabilities.containerIsolation === true,
           ...(handle.rootDir ? { rootDir: handle.rootDir } : {}),
         });
 
         let lineBuf = "";
         let exitCode = 0;
+        let agentFailed = false;
+        const printLine = (line: string) => {
+          const event = harness.parseOutputLine(line);
+          // An agent whose models the server calls could say anything about its usage.
+          if (!event || (event.kind === "usage" && access.endpoints)) return;
+          if (event.kind === "run_completed") {
+            agentFailed = event.status === "failed";
+            if (access.endpoints) delete event.usage;
+          }
+          printEvent(event);
+        };
 
         for await (const chunk of sandbox.execStream(handle, {
           cmd: cmdSpec.cmd,
@@ -1326,11 +1571,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
             lineBuf += chunk.data;
             const lines = lineBuf.split("\n");
             lineBuf = lines.pop() ?? "";
-            for (const line of lines) {
-              const event = harness.parseOutputLine(line);
-              if (!event) continue;
-              printEvent(event);
-            }
+            for (const line of lines) printLine(line);
           } else if (chunk.stream === "stderr" && chunk.data.trim()) {
             io.stderr(chunk.data);
           } else if (chunk.stream === "exit") {
@@ -1338,14 +1579,12 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
           }
         }
 
-        if (lineBuf.trim()) {
-          const event = harness.parseOutputLine(lineBuf);
-          if (event) printEvent(event);
-        }
+        if (lineBuf.trim()) printLine(lineBuf);
 
-        return exitCode;
+        return exitCode || (agentFailed ? 1 : 0);
       } finally {
         await sandbox.release(handle);
+        await models?.close();
       }
     }
 
@@ -1366,29 +1605,18 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
     const streamedEvents: NormalizedEvent[] = [];
 
     try {
-      const orchestrator = new BlueprintOrchestrator({
-        stateStore: rt.stateStore,
-        artifactStore: rt.artifactStore,
-        sandboxProvider: rt.sandboxProvider,
-        secretProvider: rt.secretProvider,
-        harnesses: rt.harnesses,
-        forceHarnessType: rt.forceHarnessType,
-        maxSteps: rt.maxBlueprintSteps,
-        evaluator: rt.evaluator,
-        scorerEngine: rt.scorerEngine,
-        notifiers: rt.notifiers,
-        onEvent: (_taskId, event) => {
-          streamedEvents.push(event);
-          if (!flags.json) {
-            io.stdout(`${formatNormalizedEvent(event)}\n`);
-          }
-        },
+      const orchestrator = createOrchestrator(rt, (event) => {
+        streamedEvents.push(event);
+        if (!flags.json) {
+          io.stdout(`${formatNormalizedEvent(event)}\n`);
+        }
       });
 
       const task = await orchestrator.startTask(factory, {
         prompt,
         triggerSource: "cli",
         startStage: typeof flags["start-stage"] === "string" ? flags["start-stage"] : undefined,
+        budget: parseBudgetFlags(flags),
       });
 
       const outcome = await orchestrator.runUntilBlocked(task.id);
@@ -1399,31 +1627,17 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
             {
               task: outcome.task,
               openGate: outcome.openGate ?? null,
+              openGates: outcome.openGates,
               scores: outcome.scores,
+              missingScores: outcome.missingScores,
               events: streamedEvents,
             },
             null,
             2,
           ) + "\n",
         );
-      } else if (outcome.openGate) {
-        io.stdout(
-          [
-            "",
-            `Task ${outcome.task.id} paused on gate ${outcome.openGate.id} (${outcome.openGate.gateName})`,
-            `  Prompt: ${outcome.openGate.prompt}`,
-            `  Expected: ${outcome.openGate.expectedOutputs}`,
-            `  Resume: specfoundry gate respond ${outcome.openGate.id} --answer <value> [--note "..."]`,
-          ].join("\n") + "\n",
-        );
       } else {
-        io.stdout(`\nTask ${outcome.task.id} finished with status=${outcome.task.status}\n`);
-        if (outcome.task.errorMessage) io.stdout(`  ${outcome.task.errorMessage}\n`);
-        for (const s of outcome.scores) {
-          io.stdout(
-            `  [score:${s.passed ? "PASS" : "FAIL"}] ${s.scorerName}: ${s.label} (${s.score}) — ${s.rationale}\n`,
-          );
-        }
+        io.stdout(formatOutcome(outcome));
       }
 
       return outcome.task.status === "failed" ? 1 : 0;
@@ -1432,6 +1646,59 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       return 1;
     } finally {
       await rt.close();
+    }
+  }
+
+  // === task cancel | task retry ===
+  if (command === "task") {
+    const [subcommand, taskId] = positional;
+    if ((subcommand !== "cancel" && subcommand !== "retry") || !taskId) {
+      io.stderr(
+        `Usage: ${COMMAND} task <cancel|retry> <task-id> [--max-task-tokens <n>] [--max-task-cost-usd <n>] [--no-resume] [--server <url>] [--token <key>] [--dir <dir>] [--json]\n`,
+      );
+      return 1;
+    }
+
+    const { serverUrl, serverHeaders } = resolveServer(flags);
+    let rt: Runtime | undefined;
+    try {
+      const budget = parseBudgetFlags(flags);
+      if (serverUrl) {
+        const res = await requestServer(`${serverUrl}/api/tasks/${encodeURIComponent(taskId)}/${subcommand}`, {
+          method: "POST",
+          headers: serverHeaders(true),
+          body: JSON.stringify(subcommand === "retry" && budget ? { budget } : {}),
+        });
+        const data = (await res.json()) as { task?: TaskRecord; error?: string };
+        if (!data.task) throw new Error(data.error ?? `HTTP ${res.status}`);
+        io.stdout(flags.json ? `${JSON.stringify(data, null, 2)}\n` : `Task ${taskId} status=${data.task.status}\n`);
+        return 0;
+      }
+
+      rt = await bootstrapRuntime({
+        factoryDir: resolve(typeof flags.dir === "string" ? flags.dir : (positional[2] ?? ".")),
+        runtimePath: resolveRuntimeFlag(flags),
+        defaultSandbox: subcommand === "retry" ? "docker" : "local",
+        overrides: buildRuntimeOverrides(flags),
+      });
+      const orchestrator = createOrchestrator(rt, (event) => {
+        if (!flags.json) io.stdout(`${formatNormalizedEvent(event)}\n`);
+      });
+      const task =
+        subcommand === "cancel"
+          ? await orchestrator.stopTask(taskId)
+          : await orchestrator.retryTask(taskId, { budget });
+      const outcome: RunTaskOutcome =
+        subcommand === "cancel" || flags["no-resume"]
+          ? { task, openGates: [], scores: [], missingScores: [] }
+          : await orchestrator.runUntilBlocked(taskId);
+      io.stdout(flags.json ? `${JSON.stringify(outcome, null, 2)}\n` : formatOutcome(outcome));
+      return outcome.task.status === "failed" ? 1 : 0;
+    } catch (err) {
+      io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
+      return 1;
+    } finally {
+      await rt?.close();
     }
   }
 
@@ -1477,7 +1744,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       const answer = typeof flags.answer === "string" ? flags.answer : undefined;
       if (!gateId || !answer) {
         io.stderr(
-          "Usage: specfoundry gate respond <gate-id> --answer <val> [--note <text>] [--by <user>] [--dir <dir>]\n",
+          `Usage: ${COMMAND} gate respond <gate-id> --answer <val> [--note <text>] [--by <user>] [--dir <dir>]\n`,
         );
         return 1;
       }
@@ -1497,21 +1764,10 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       }
 
       try {
-        const orchestrator = new BlueprintOrchestrator({
-          stateStore: rt.stateStore,
-          artifactStore: rt.artifactStore,
-          sandboxProvider: rt.sandboxProvider,
-          secretProvider: rt.secretProvider,
-          harnesses: rt.harnesses,
-          forceHarnessType: rt.forceHarnessType,
-          maxSteps: rt.maxBlueprintSteps,
-          evaluator: rt.evaluator,
-          notifiers: rt.notifiers,
-          onEvent: (_taskId, event) => {
-            if (!flags.json) {
-              io.stdout(`${formatNormalizedEvent(event)}\n`);
-            }
-          },
+        const orchestrator = createOrchestrator(rt, (event) => {
+          if (!flags.json) {
+            io.stdout(`${formatNormalizedEvent(event)}\n`);
+          }
         });
 
         const answeredGate = await orchestrator.respondToGate(gateId, {
@@ -1521,7 +1777,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
         });
 
         const outcome = flags["no-resume"]
-          ? { task: (await rt.stateStore.getTask(answeredGate.taskId))!, openGate: undefined, scores: [] }
+          ? { task: (await rt.stateStore.getTask(answeredGate.taskId))!, openGates: [], scores: [], missingScores: [] }
           : await orchestrator.runUntilBlocked(answeredGate.taskId);
 
         if (flags.json) {
@@ -1531,24 +1787,16 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
                 gate: answeredGate,
                 task: outcome.task,
                 openGate: outcome.openGate ?? null,
+                openGates: outcome.openGates,
                 scores: outcome.scores,
+                missingScores: outcome.missingScores,
               },
               null,
               2,
             ) + "\n",
           );
-        } else if (outcome.openGate) {
-          io.stdout(
-            `\nTask ${outcome.task.id} paused on gate ${outcome.openGate.id} (${outcome.openGate.gateName}): ${outcome.openGate.prompt}\n`,
-          );
         } else {
-          io.stdout(`\nTask ${outcome.task.id} status=${outcome.task.status}\n`);
-          if (outcome.task.errorMessage) io.stdout(`  ${outcome.task.errorMessage}\n`);
-          for (const s of outcome.scores) {
-            io.stdout(
-              `  [score:${s.passed ? "PASS" : "FAIL"}] ${s.scorerName}: ${s.label} (${s.score}) — ${s.rationale}\n`,
-            );
-          }
+          io.stdout(formatOutcome(outcome));
         }
         return outcome.task.status === "failed" ? 1 : 0;
       } catch (err) {
@@ -1559,11 +1807,41 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       }
     }
 
-    io.stderr("Usage: specfoundry gate <list|respond> ...\n");
+    io.stderr(`Usage: ${COMMAND} gate <list|respond> ...\n`);
     return 1;
   }
 
   // === runs ===
+  if (command === "admin-key") {
+    let rt: Awaited<ReturnType<typeof bootstrapRuntime>>;
+    try {
+      rt = await bootstrapRuntime({
+        factoryDir: resolve(positional[0] ?? "."),
+        runtimePath: resolveRuntimeFlag(flags),
+        defaultSandbox: "local",
+        overrides: buildRuntimeOverrides(flags),
+      });
+    } catch (err) {
+      io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
+      return 1;
+    }
+    try {
+      if (resolveControlPlaneAuthConfig(rt.profile.auth).apiKeys.length > 0) {
+        io.stderr("The server uses the keys you set, not one it made.\n");
+        return 1;
+      }
+      const key = await readAdminKey(rt.stateStore);
+      if (!key) {
+        io.stderr("The server hasn't made an admin key. Set SPECFOUNDRY_AUTH_ENABLED=true and restart it to get one.\n");
+        return 1;
+      }
+      io.stdout(`${key}\n`);
+      return 0;
+    } finally {
+      await rt.close();
+    }
+  }
+
   if (command === "runs") {
     const factoryDir = resolve(typeof flags.dir === "string" ? flags.dir : (positional[0] ?? "."));
     let rt: Awaited<ReturnType<typeof bootstrapRuntime>>;
@@ -1624,7 +1902,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
   if (command === "runners") {
     const sub = positional[0];
     if (sub !== "build") {
-      io.stderr("Usage: specfoundry runners build [dir] [--registry <acr.azurecr.io>] [--push] [--dry-run] [--json]\n");
+      io.stderr(`Usage: ${COMMAND} runners build [dir] [--registry <acr.azurecr.io>] [--push] [--dry-run] [--json]\n`);
       return 1;
     }
 
@@ -1676,15 +1954,20 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
     if (!dryRun) {
       for (const plan of plans) {
         if (plan.skipped || !plan.tag || !plan.dockerfile) continue;
-        if (
-          plan.baseImage === DEFAULT_SANDBOX_IMAGE &&
-          Bun.spawnSync(["docker", "image", "inspect", plan.baseImage]).exitCode !== 0
-        ) {
-          io.stderr(`${MISSING_DEFAULT_IMAGE}\n`);
-          return 1;
+        let dockerfile = plan.dockerfile;
+        const imageNames = sandboxImageNames(plan.baseImage);
+        if (imageNames.includes(DEFAULT_SANDBOX_IMAGE)) {
+          const built = imageNames.find(
+            (name) => Bun.spawnSync(["docker", "image", "inspect", name]).exitCode === 0,
+          );
+          if (!built) {
+            io.stderr(`${MISSING_DEFAULT_IMAGE}\n`);
+            return 1;
+          }
+          dockerfile = dockerfile.replace(`FROM ${plan.baseImage}`, `FROM ${built}`);
         }
         const buildProc = Bun.spawnSync(["docker", "build", "-t", plan.tag, "-"], {
-          stdin: new TextEncoder().encode(plan.dockerfile),
+          stdin: new TextEncoder().encode(dockerfile),
           stdout: "pipe",
           stderr: "pipe",
         });
@@ -1729,7 +2012,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
   if (command === "trigger") {
     const automationName = positional[0];
     if (!automationName) {
-      io.stderr("Usage: specfoundry trigger <automation-name> [dir] [--payload <json>]\n");
+      io.stderr(`Usage: ${COMMAND} trigger <automation-name> [dir] [--payload <json>]\n`);
       return 1;
     }
     const factoryDir = resolve(typeof flags.dir === "string" ? flags.dir : (positional[1] ?? "."));
@@ -1764,23 +2047,11 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
     }
 
     try {
-      const orchestrator = new BlueprintOrchestrator({
-        stateStore: rt.stateStore,
-        artifactStore: rt.artifactStore,
-        sandboxProvider: rt.sandboxProvider,
-        secretProvider: rt.secretProvider,
-        harnesses: rt.harnesses,
-        forceHarnessType: rt.forceHarnessType,
-        maxSteps: rt.maxBlueprintSteps,
-        evaluator: rt.evaluator,
-        scorerEngine: rt.scorerEngine,
-        notifiers: rt.notifiers,
-        onEvent: (_taskId, event) => {
-          if (!flags.json) io.stdout(`${formatNormalizedEvent(event)}\n`);
-        },
+      const orchestrator = createOrchestrator(rt, (event) => {
+        if (!flags.json) io.stdout(`${formatNormalizedEvent(event)}\n`);
       });
       const dispatcher = new AutomationDispatcher({
-        factory: compiled.factory,
+        getFactory: () => compiled.factory,
         orchestrator,
         runSync: true,
       });
@@ -1822,16 +2093,8 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       return 1;
     }
 
-    const nextExportWebDir = resolve(import.meta.dir, "../../web/out");
-    const legacyWebDir = resolve(import.meta.dir, "../../web/dist");
-    const staticDir =
-      typeof flags["web-dir"] === "string"
-        ? resolve(flags["web-dir"])
-        : existsSync(nextExportWebDir)
-          ? nextExportWebDir
-          : existsSync(legacyWebDir)
-            ? legacyWebDir
-            : undefined;
+    const isWebAppInFile = Bun.isStandaloneExecutable && typeof flags["web-dir"] !== "string";
+    const staticDir = typeof flags["web-dir"] === "string" ? resolve(flags["web-dir"]) : findWebApp();
 
     let rt: Awaited<ReturnType<typeof bootstrapRuntime>>;
     try {
@@ -1848,6 +2111,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
 
     const eventBus = new ControlPlaneEventBus();
     const runEngine = new CloudAgentRunEngine({
+      limits: rt.profile.limits,
       factory: compiled.factory,
       stateStore: rt.stateStore,
       artifactStore: rt.artifactStore,
@@ -1859,6 +2123,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       concurrency: rt.workerConfig.concurrency,
       leaseTtlMs: rt.workerConfig.leaseTtlMs,
       budgets: rt.profile.budgets,
+      modelPrices: rt.profile.modelPrices,
       onRunEvent: (runId, event, meta) => {
         eventBus.publish({
           type: "event",
@@ -1892,6 +2157,12 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       leaseTtlMs: rt.workerConfig.leaseTtlMs,
       onEvent: (taskId, event, meta) => {
         eventBus.publish({ type: "event", taskId, runId: meta.runId, payload: { event, ...meta } });
+        if (event.kind !== "gate_opened") return;
+        // Other parallel stages may keep the task busy for a long time before it waits.
+        void rt.stateStore
+          .getGate(event.gateId)
+          .then((gate) => gate && eventBus.publish({ type: "gate_opened", taskId, payload: gate }))
+          .catch(() => {});
       },
     });
 
@@ -1911,6 +2182,12 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
 
     const enableWorker = rt.workerConfig.mode !== "api";
 
+    const signIn = await setUpSignIn({
+      config: rt.profile.auth,
+      host: rt.host,
+      stateStore: rt.stateStore,
+    });
+
     const server = startControlPlaneServer({
       factory: compiled.factory,
       stateStore: rt.stateStore,
@@ -1923,7 +2200,8 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       enableWorker,
       mcpTokenSecret: rt.profile.server?.mcpTokenSecret ?? process.env.SPECFOUNDRY_MCP_SECRET,
       mcpControlPlaneUrl: rt.profile.server?.internalUrl ?? process.env.SPECFOUNDRY_INTERNAL_URL,
-      auth: rt.profile.auth,
+      auth: signIn.auth,
+      signInNotSetUp: signIn.notSetUp,
       secretProvider: rt.secretProvider,
       eventBus,
       staticDir,
@@ -1943,7 +2221,8 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
         `  Artifacts: ${rt.artifactStore.id} | Secrets: ${rt.secretProvider.id}`,
         `  Sandbox:   ${rt.sandboxProvider.id} | Harness: ${rt.forceHarnessType ?? "auto (per-worker spec)"}`,
         `  Worker:    mode=${rt.workerConfig.mode} concurrency=${rt.workerConfig.concurrency}`,
-        ...(staticDir ? [`  Web UI:    ${staticDir}`] : ["  Web UI:    API-only (run apps/web dev or build apps/web)"]),
+        `  Sign-in:   ${describeSignIn(signIn)}`,
+        ...(staticDir ? [`  Web UI:    ${isWebAppInFile ? "included" : staticDir}`] : ["  Web UI:    API-only (run apps/web dev or build apps/web)"]),
         "",
       ].join("\n"),
     );
@@ -1984,13 +2263,21 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
           : (await rt.stateStore.listTasks(25)).map((t) => t.id);
 
       const allScores = [];
+      const missingLines = [];
       for (const tid of taskIds) {
         allScores.push(...(await rt.stateStore.listScoresForTask(tid)));
+        for (const s of await rt.stateStore.listMissingScores({ taskId: tid })) {
+          missingLines.push(
+            `[NO SCORE] task=${tid} | scorer=${s.scorerName} | stage=${s.stageName ?? "task"} — ${s.reason}\n`,
+          );
+        }
       }
 
       if (flags.json) {
         io.stdout(JSON.stringify(allScores, null, 2) + "\n");
-      } else if (allScores.length === 0) {
+        // The JSON is a list of scores, which these are not.
+        io.stderr(missingLines.join(""));
+      } else if (allScores.length + missingLines.length === 0) {
         io.stdout("No persisted scores found.\n");
       } else {
         for (const s of allScores) {
@@ -1998,6 +2285,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
             `[${s.passed ? "PASS" : "FAIL"}] task=${s.taskId} | scorer=${s.scorerName} | stage=${s.stageName ?? "task"} | label=${s.label} (${s.score}) — ${s.rationale}\n`,
           );
         }
+        io.stdout(missingLines.join(""));
       }
       return 0;
     } finally {
@@ -2006,6 +2294,17 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
   }
 
   const targetDir = resolve(positional[0] ?? ".");
+
+  if (command === "validate" && flags.repo !== undefined) {
+    return checkRepoFactory(io, {
+      serverDir: targetDir,
+      repo: String(flags.repo),
+      forge: typeof flags.forge === "string" ? flags.forge : "github",
+      ...(typeof flags.branch === "string" ? { branch: flags.branch } : {}),
+      ...(typeof flags.runtime === "string" ? { runtimePath: flags.runtime } : {}),
+      isJson: Boolean(flags.json),
+    });
+  }
 
   if (command === "validate") {
     const result = compileFactory(targetDir);
@@ -2164,6 +2463,6 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
     return 0;
   }
 
-  io.stderr(`Unknown command '${command}'. Run 'specfoundry --help' for usage.\n`);
+  io.stderr(`Unknown command '${command}'. Run '${COMMAND} --help' for usage.\n`);
   return 1;
 }

@@ -1,9 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { runCli } from "../src/cli.ts";
 import { bootstrapRuntime, createHarnessesFromConfig, resolveEffectiveRuntimeProfile } from "../src/runtime.ts";
+
+import { REPLY_TEXT, startFakeProvider } from "../../../packages/core/test/fake-provider.ts";
 
 const SAMPLE_FACTORY = resolve(import.meta.dir, "../../../examples/sample-factory");
 
@@ -21,6 +23,37 @@ function captureCli(argv: string[]) {
 }
 
 describe("apps/cli", () => {
+  test("a scorer that names a model gives no score without an API key, and the CLI says so", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "specfoundry-cli-no-score-"));
+    const keys = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "SPECFOUNDRY_LLM_PROVIDER"].map((name) => [name, process.env[name]] as const);
+    for (const [name] of keys) delete process.env[name];
+    const cli = (...args: string[]) => captureCli([...args, "--db", join(dir, "state.db"), "--artifacts", join(dir, "artifacts")]);
+    const reason = "The model didn't answer: the server has no API key for a model provider.";
+    try {
+      const mock = ["--harness", "mock", "--sandbox", "local", "--json"];
+      const started = await cli("run", "Add database schema migration for preferences", SAMPLE_FACTORY, ...mock);
+      const { openGate } = JSON.parse(started.stdout) as { openGate: { id: string } };
+      const finished = await cli("gate", "respond", openGate.id, "--answer", "approved", ...mock);
+      const { task, scores } = JSON.parse(finished.stdout) as { task: { id: string }; scores: Array<{ runId: string; modelUsed: string }> };
+      // Practice runs ask no model, and their scores say so.
+      expect(scores).toMatchObject([{ modelUsed: "heuristic" }]);
+
+      const scored = await cli("agent", "score", scores[0]!.runId, SAMPLE_FACTORY);
+      expect(scored).toMatchObject({ code: 0, stdout: `[NO SCORE] Implementation Code Quality: ${reason}\n` });
+      const asJson = await cli("agent", "score", scores[0]!.runId, SAMPLE_FACTORY, "--json");
+      expect(JSON.parse(asJson.stdout)).toMatchObject({ scores: [], missingScores: [{ reason, model: "claude-haiku-4-5" }] });
+
+      const line = `[NO SCORE] task=${task.id} | scorer=Implementation Code Quality | stage=implement — ${reason}\n`;
+      expect((await cli("scores", SAMPLE_FACTORY)).stdout).toEndWith(line);
+      const listed = await cli("scores", SAMPLE_FACTORY, "--json");
+      expect(listed.stderr).toBe(line);
+      expect(JSON.parse(listed.stdout)).toHaveLength(1);
+    } finally {
+      for (const [name, value] of keys) if (value !== undefined) process.env[name] = value;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("validate succeeds on examples/sample-factory (human and JSON output)", async () => {
     const human = await captureCli(["validate", SAMPLE_FACTORY]);
     expect(human.code).toBe(0);
@@ -67,6 +100,72 @@ describe("apps/cli", () => {
     };
     expect(worker.name).toBe("implementer");
     expect(worker.skills.map((s) => s.name)).toEqual(["git-hygiene", "test-evidence"]);
+  });
+
+  test("run --worker fails when the agent says it failed, even if its command exits 0", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "specfoundry-cli-pi-"));
+    const before = { PATH: process.env.PATH, NPM_READ_TOKEN: process.env.NPM_READ_TOKEN };
+    Object.assign(process.env, { PATH: `${dir}:${before.PATH}`, NPM_READ_TOKEN: "fake-npm-token" });
+    try {
+      const messages = [{ role: "assistant", content: [], stopReason: "error", errorMessage: "No credit left" }];
+      const events = [{ type: "session", id: "s1" }, { type: "agent_end", messages }];
+      const lines = events.map((event) => `echo '${JSON.stringify(event)}'`);
+      writeFileSync(join(dir, "pi"), ["#!/bin/sh", ...lines, ""].join("\n"));
+      chmodSync(join(dir, "pi"), 0o755);
+      const flags = ["--worker", "implementer", "--harness", "pi", "--sandbox", "local"];
+      const { code, stdout } = await captureCli(["run", "hi", SAMPLE_FACTORY, ...flags]);
+      expect(stdout).toContain("[done:failed] No credit left");
+      expect(code).toBe(1);
+    } finally {
+      for (const [name, value] of Object.entries(before)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("run --worker calls the model from the server, and shows what that used", async () => {
+    const key = "fake-provider-key";
+    const provider = startFakeProvider(key);
+    const dir = mkdtempSync(join(tmpdir(), "specfoundry-cli-model-"));
+    const env = {
+      ANTHROPIC_API_KEY: key,
+      ANTHROPIC_BASE_URL: provider.url,
+      NPM_READ_TOKEN: "fake-npm-token",
+      PATH: `${dir}:${process.env.PATH}`,
+    };
+    const before = Object.keys(env).map((name) => [name, process.env[name]] as const);
+    Object.assign(process.env, env);
+    try {
+      symlinkSync(resolve(import.meta.dir, "../../../packages/core/test/hostile-agent.cjs"), join(dir, "claude"));
+      const { code, stdout } = await captureCli([
+        "run",
+        'ask hi; echo "$ANTHROPIC_API_KEY $NPM_READ_TOKEN"',
+        SAMPLE_FACTORY,
+        "--worker",
+        "implementer",
+        "--sandbox",
+        "local",
+        "--json",
+      ]);
+      expect(code).toBe(0);
+      const events = stdout.trim().split("\n").map((line) => JSON.parse(line));
+      expect(events.filter(({ kind }) => kind === "usage")).toMatchObject([
+        { usage: { inputTokens: 1000, outputTokens: 50 } },
+      ]);
+      const { text } = events.find(({ kind }) => kind === "assistant_text");
+      expect(text).toContain(REPLY_TEXT);
+      expect(text).toMatch(/model_run_\S+ fake-npm-token/);
+      expect(provider.requests.map((request) => request.key)).toEqual([key]);
+    } finally {
+      for (const [name, value] of before) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+      await provider.stop();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("run --worker executes a single worker in local sandbox with mock harness", async () => {
@@ -283,7 +382,7 @@ describe("apps/cli", () => {
     expect(parsed.plans[0]!.name).toBe("linux-standard");
     expect(parsed.plans[0]!.tag).toContain("acme.azurecr.io/specfoundry-runner-linux-standard:");
     expect(parsed.plans[0]!.push).toBe(true);
-    expect(parsed.plans[0]!.dockerfile).toContain("FROM specfoundry-agents:1");
+    expect(parsed.plans[0]!.dockerfile).toContain("FROM specfoundry-agents:2");
 
     const docRes = await captureCli([
       "doctor",
@@ -355,6 +454,7 @@ describe("apps/cli", () => {
           "codex",
           "opencode",
           "gemini-cli",
+          "pi",
           "mock",
           "acme-local",
         ]);
@@ -404,6 +504,12 @@ describe("apps/cli", () => {
       });
       expect(hybridProfile.state.provider).toBe("postgres");
       expect(hybridProfile.sandbox.provider).toBe("azure-aca-sessions");
+
+      const readLimits = (env: Record<string, string>) =>
+        resolveEffectiveRuntimeProfile({ factoryDir: SAMPLE_FACTORY, runtimePath: runtimeYamlPath, env }).limits;
+      expect(readLimits({ SPECFOUNDRY_MAX_RUN_HOURS: "", SPECFOUNDRY_MAX_RUN_DISK_GB: "20" })).toEqual({ diskGb: 20 });
+      expect(readLimits({ SPECFOUNDRY_MAX_RUN_HOURS: "0.5" })).toEqual({ hours: 0.5 });
+      expect(() => readLimits({ SPECFOUNDRY_MAX_RUN_HOURS: "2h" })).toThrow("must be a number above 0");
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
@@ -526,6 +632,8 @@ describe("apps/cli", () => {
         "score",
         created.run.id,
         SAMPLE_FACTORY,
+        "--harness",
+        "mock",
         "--db",
         dbPath,
         "--json",

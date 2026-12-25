@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en" data-power="on">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="{{policy}}">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{name}} // Host your own software factory</title>
+<meta name="description" content="Agents plan, build and check on your own server, and stop when it’s your call. Open source.">
+<meta name="theme-color" content="#0a0a0a">
+<link rel="canonical" href="{{url}}/">
+<meta property="og:type" content="website">
+<meta property="og:url" content="{{url}}/">
+<meta property="og:title" content="Host your own software factory">
+<meta property="og:description" content="Agents plan, build and check on your own server, and stop when it’s your call. Open source.">
+<meta property="og:image" content="{{url}}/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="/fonts/jersey-15.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/plex-mono-400.woff2" as="font" type="font/woff2" crossorigin>
+<style>{{style}}</style>
+</head>
+<body>
+<header class="hero">
+  <nav class="top" aria-label="Main">
+    <b>{{name}} <a href="{{familyUrl}}">// {{family}}</a></b>
+    <a href="#demo">Demo</a>
+    <a href="/docs">Docs</a>
+    <!--repository--><a href="{{repositoryUrl}}">GitHub</a><!--/repository-->
+  </nav>
+  <div class="pitch">
+    <h1>Host your own software factory.</h1>
+    <p>It’s <span id="clock">late</span>. {{name}} is at work on your server. It only needs you when you said it should.</p>
+    <div class="actions"><a class="main" href="#install">Host your own</a><a href="#demo">Try the real app</a></div>
+  </div>
+  <div id="world" tabindex="0" role="application" aria-label="The factory at night. Walk with the arrow keys, and press E to use things. The buttons do the same.">
+    <picture class="still"><source media="(max-width: 760px)" srcset="/still-phone.webp"><img src="/still.webp" alt=""></picture>
+    <picture class="still dark"><source media="(max-width: 760px)" srcset="/still-phone-dark.webp"><img src="/still-dark.webp" alt="" loading="lazy"></picture>
+    <canvas aria-hidden="true"></canvas>
+    <p id="saved" class="tag" aria-hidden="true" hidden></p>
+    <p id="you" class="tag" aria-hidden="true" hidden></p>
+    <button id="power" type="button">Cut the power</button>
+  </div>
+  <div class="desk">
+    <p id="status"></p>
+    <p id="announcer" role="status"></p>
+    <div id="ask" class="answers" role="group" aria-label="Is this plan safe to build?" hidden><button id="approve" class="needs-you" type="button">Approve the plan</button><button id="revise" type="button">Ask for a change</button></div>
+    <button id="retry" class="needs-you" type="button" hidden>Try again</button>
+    <div id="inbox" role="group" aria-label="Pick a request" hidden><div id="choices"></div><button id="close" type="button">Never mind</button></div>
+    <div class="keys"><button id="more" type="button">Send in a request</button><span class="how by-key"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> to walk</span><span class="how by-touch">Tap the floor to walk</span></div>
+  </div>
+</header>
+
+<main>
+  <section class="rounds">
+    <h2>What it adds to your agents</h2>
+    <ol>
+      <li><h3>Work that moves itself</h3><p>From plan to build to check to pull request. You set the stages. A failed check goes back without you.</p></li>
+      <li><h3>A gate with your name on it</h3><p>Say which changes need a person. The rest carry on. Nothing runs while a task waits for you.</p></li>
+      <li><h3>The lights can go out</h3><p>Finished stages are saved. After a restart, the one that was cut short starts again, once.</p></li>
+      <li><h3>Your building, your rules</h3><p>Your server and your keys. You set a token limit for each task, and how many agents run at once. The factory is files in Git.</p></li>
+    </ol>
+  </section>
+
+  <section id="demo">
+    <div class="intro"><h2>Now the real one</h2><p>The app itself, in your browser. The same plan is waiting for you.</p></div>
+    <div id="demo-frame" data-src="/demo/chat?id=task-approval-1"><button type="button">Open the demo</button></div>
+  </section>
+
+  <section class="install" id="install">
+    <div>
+      <h2>Get the keys</h2>
+      <p>You need Docker. The first start builds a 2.8 GB image and prints an admin key. Sign in with it at <code>localhost:4310</code>.</p>
+      <p>It starts with a practice agent, so you can look around before you add an AI key. Then bring Claude Code, Codex, Gemini CLI, OpenCode or Pi. Your code still goes to the AI provider and Git host you choose.</p>
+      <p>Read <a href="/docs/self-hosting/security-and-networking">Security</a> before you put it online.</p>
+    </div>
+    <div class="commands"><pre id="commands" tabindex="0">git clone {{clone}} {{folder}}
+cd {{folder}}
+cp .env.example .env
+docker compose up --build</pre><button type="button" data-copy="commands">Copy</button></div>
+  </section>
+</main>
+
+<footer>
+  <p>Built on the <a href="https://github.com/warpdotdev/open-factory-spec">Open Factory Spec</a>. Not affiliated with LangChain or Warp. By the maker of <a href="{{familyUrl}}">Deep Agent SDK</a>. The night shift replays real runs of the app on a practice shop, with a scripted agent. The pull request and the power cut are acted out.</p>
+  <a href="/LICENSE.txt">Apache-2.0</a><a href="/THIRD_PARTY_NOTICES.txt">Notices</a><a href="/docs">Docs</a><!--repository--><a href="{{repositoryUrl}}">GitHub</a><!--/repository-->
+</footer>
+<script type="module" src="{{entry}}"></script>
+</body>
+</html>

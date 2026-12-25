@@ -2,10 +2,16 @@ import {
   type HarnessAdapter,
   type HarnessCommandRequest,
   type HarnessCommandSpec,
+  type HarnessModelRequest,
   type HarnessStageContext,
+  type ModelRoute,
+  ModelRouteError,
   type NormalizedEvent,
   resolveInSandbox,
+  type UsageMetrics,
 } from "@specfoundry/protocol";
+
+const ANTHROPIC_API = "https://api.anthropic.com";
 
 export interface ClaudeCodeAdapterOptions {
   /** Base directory inside the sandbox for staged runtime files (outside git repos). */
@@ -14,6 +20,17 @@ export interface ClaudeCodeAdapterOptions {
   binary?: string;
   /** Skip interactive permission prompts inside isolated sandboxes (default true). */
   dangerouslySkipPermissions?: boolean;
+}
+
+/** Claude Code reports cached input apart from the rest. Here `inputTokens` is all of it, as for other agents. */
+function readUsage(usage: Record<string, unknown>, costUsd: unknown): UsageMetrics {
+  const cached = Number(usage.cache_read_input_tokens ?? 0);
+  return {
+    inputTokens: Number(usage.input_tokens ?? 0) + Number(usage.cache_creation_input_tokens ?? 0) + cached,
+    outputTokens: Number(usage.output_tokens ?? 0),
+    ...(cached > 0 ? { cachedInputTokens: cached } : {}),
+    ...(typeof costUsd === "number" ? { costUsd } : {}),
+  };
 }
 
 export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
@@ -33,6 +50,21 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
     this.runtimeDir = (options.runtimeDir ?? "/run/factory/claude").replace(/\/+$/, "");
     this.binary = options.binary ?? "claude";
     this.skipPermissions = options.dangerouslySkipPermissions ?? true;
+  }
+
+  async findModelRoutes({ env }: HarnessModelRequest): Promise<ModelRoute[]> {
+    if (env.CLAUDE_CODE_OAUTH_TOKEN) {
+      throw new ModelRouteError("Claude Code signs in with a Claude subscription");
+    }
+    for (const name of ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"]) {
+      if (env[name] && !/^(0|false)$/i.test(env[name])) {
+        throw new ModelRouteError(`Claude Code signs in to a cloud provider (${name})`);
+      }
+    }
+    // Claude Code prefers the first when both are set.
+    const keyName = ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"].find((name) => env[name]);
+    if (!keyName) throw new ModelRouteError("Claude Code has no API key, so it signs in by itself");
+    return [{ id: "anthropic", api: "anthropic", upstream: env.ANTHROPIC_BASE_URL || ANTHROPIC_API, keyName }];
   }
 
   buildStagedFiles(ctx: HarnessStageContext): Record<string, string> {
@@ -111,6 +143,12 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
       // Claude Code refuses to skip permissions as root without this. The default sandbox image
       // has its own user, but many people's own images run as root.
       env.IS_SANDBOX = "1";
+    }
+    const [endpoint] = req.modelEndpoints ?? [];
+    if (endpoint) {
+      env.ANTHROPIC_BASE_URL = endpoint.url;
+      // Claude Code otherwise loads every MCP tool up front when it doesn't recognize the address.
+      if (endpoint.upstream === ANTHROPIC_API) env.ENABLE_TOOL_SEARCH ??= "true";
     }
     if (req.reasoningLevel) {
       env.CLAUDE_CODE_EFFORT_LEVEL = req.reasoningLevel;
@@ -192,24 +230,13 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
     if (obj.type === "result") {
       const isError = obj.is_error === true || obj.subtype === "error";
       const summary = typeof obj.result === "string" ? obj.result : undefined;
-      if (obj.usage && typeof obj.usage === "object" && !isError && !summary) {
-        const u = obj.usage as Record<string, unknown>;
-        return {
-          kind: "usage",
-          usage: {
-            inputTokens: Number(u.input_tokens ?? 0),
-            outputTokens: Number(u.output_tokens ?? 0),
-            ...(typeof u.cache_read_input_tokens === "number"
-              ? { cachedInputTokens: u.cache_read_input_tokens }
-              : {}),
-            ...(typeof obj.total_cost_usd === "number" ? { costUsd: obj.total_cost_usd } : {}),
-          },
-        };
-      }
       return {
         kind: "run_completed",
         status: isError ? "failed" : "succeeded",
         ...(summary ? { summary } : {}),
+        ...(obj.usage && typeof obj.usage === "object"
+          ? { usage: readUsage(obj.usage as Record<string, unknown>, obj.total_cost_usd) }
+          : {}),
       };
     }
 

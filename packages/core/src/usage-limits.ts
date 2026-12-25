@@ -1,0 +1,184 @@
+import {
+  getRepoKey,
+  type FactorySource,
+  type ModelRoute,
+  type RunRecord,
+  type StateStore,
+  type TaskBudget,
+  type TaskRecord,
+} from "@specfoundry/protocol";
+import { estimateHighestUse, ModelReplyReader, type ModelPrices } from "./model-usage.ts";
+import { DEFAULT_REPO_BUDGET, describeReachedDayLimit, getSpendingDay, limitRepoTask, type RepoBudget } from "./repo-budget.ts";
+import { describeReachedLimit, resolveTaskLimit, sumTaskUsage, type TaskUsage } from "./task-limit.ts";
+
+type LimitedTask = Pick<TaskRecord, "id" | "factorySource" | "budget">;
+
+/** The task or run that the server asks a model for. A task can be named before it's saved. */
+export type RequestedFor = { task: LimitedTask } | { run: RunRecord };
+
+export interface ServerModelRequest {
+  api: ModelRoute["api"];
+  model: string;
+  body: string;
+  /** The most the answer may hold. */
+  maxTokens: number;
+}
+
+/** Counts what a request used. Its highest estimate stays counted if this is never called. */
+export type CountReply = (reply: { body: string } | "not charged") => Promise<void>;
+
+export interface UsageLimitsOptions {
+  stateStore: StateStore;
+  budgets?: TaskBudget & { repos?: Partial<RepoBudget> };
+  modelPrices?: ModelPrices;
+}
+
+export function describeUnknownPrice(model: string): string {
+  return `SpecFoundry doesn't know what '${model}' costs, so a repo's own factory can't use it. The server's owner can add it to 'modelPrices' in runtime.yaml.`;
+}
+
+const NOTHING: TaskUsage = { tokens: 0, costUsd: 0 };
+
+function addUsage(a: TaskUsage, b: TaskUsage): TaskUsage {
+  return { tokens: a.tokens + b.tokens, costUsd: a.costUsd + b.costUsd };
+}
+
+function subtractUsage(a: TaskUsage, b: TaskUsage): TaskUsage {
+  return { tokens: a.tokens - b.tokens, costUsd: a.costUsd - b.costUsd };
+}
+
+/** What tasks, and the factories of repos, have used and may use. */
+export class UsageLimits {
+  private readonly stateStore: StateStore;
+  private readonly budgets?: TaskBudget;
+  private readonly repoBudget: RepoBudget;
+  private readonly modelPrices?: ModelPrices;
+
+  constructor({ stateStore, budgets, modelPrices }: UsageLimitsOptions) {
+    this.stateStore = stateStore;
+    this.budgets = budgets;
+    this.repoBudget = { ...DEFAULT_REPO_BUDGET, ...budgets?.repos };
+    this.modelPrices = modelPrices;
+  }
+
+  /** What a task has used, and the limit that applies to it. */
+  async getTaskUsage(task: LimitedTask): Promise<{ usage: TaskUsage; limit: TaskBudget }> {
+    return { usage: await this.getUsage({ task }), limit: this.resolveTaskLimit(task) };
+  }
+
+  resolveTaskLimit(task?: Pick<LimitedTask, "budget" | "factorySource">): TaskBudget {
+    const limit = resolveTaskLimit(this.budgets, task?.budget);
+    return task?.factorySource ? limitRepoTask(limit, this.repoBudget) : limit;
+  }
+
+  /** Says that a repo's factory has spent all it may today, or returns undefined. */
+  async findReachedDayLimit(source: FactorySource | undefined): Promise<string | undefined> {
+    if (!source) return undefined;
+    const spent = await this.stateStore.addRepoSpending(getRepoKey(source), getSpendingDay(), 0);
+    return describeReachedDayLimit(`${source.owner}/${source.name}`, spent, this.repoBudget);
+  }
+
+  /** Says why the task that a run belongs to, at any depth, or its repo may use no more. */
+  async findReachedLimit(run: RunRecord): Promise<string | undefined> {
+    const top = await this.findTop({ run });
+    if ("run" in top && !top.run.factorySource) return undefined;
+    const work = "task" in top ? top.task : top.run;
+    return (
+      describeReachedLimit(await this.getUsage(top), this.resolveTaskLimit(work)) ??
+      (await this.findReachedDayLimit(work.factorySource))
+    );
+  }
+
+  /**
+   * Counts a request that the server makes for a repo's own factory, before it's sent: the most it can
+   * use is set aside, so that several at once can't pass a limit together. Says why it can't be sent
+   * if that could pass a limit, or if nobody knows the price. Other factories' requests don't count.
+   */
+  async openRequest(
+    requestedFor: RequestedFor,
+    { api, model, body, maxTokens }: ServerModelRequest,
+  ): Promise<{ refusal: string } | { count: CountReply } | undefined> {
+    const top = await this.findTop(requestedFor);
+    const { id, factorySource } = "task" in top ? top.task : top.run;
+    if (!factorySource) return undefined;
+
+    const highest = estimateHighestUse(model, body, maxTokens, this.modelPrices);
+    if (!highest) return { refusal: describeUnknownPrice(model) };
+
+    const repo = getRepoKey(factorySource);
+    const day = getSpendingDay();
+    const add = async (use: TaskUsage) => {
+      const [task, spentUsd] = await Promise.all([
+        this.stateStore.addServerModelUsage(id, use),
+        this.stateStore.addRepoSpending(repo, day, use.costUsd),
+      ]);
+      return { task, spentUsd };
+    };
+    const limit = this.resolveTaskLimit("task" in top ? top.task : top.run);
+    const runs = await this.getRunUsage(top);
+    const usage = addUsage(runs, await this.stateStore.addServerModelUsage(id, NOTHING));
+    const spentUsd = await this.stateStore.addRepoSpending(repo, day, 0);
+    const name = `${factorySource.owner}/${factorySource.name}`;
+    const findRefusal = (task: TaskUsage, dayUsd: number): string | undefined => {
+      if (task.tokens > limit.maxTaskTokens! || task.costUsd > limit.maxTaskCostUsd!) {
+        return describeReachedLimit(usage, limit) ?? "The request could take its task over the limit.";
+      }
+      if (dayUsd <= this.repoBudget.maxDayCostUsd) return undefined;
+      return (
+        describeReachedDayLimit(name, spentUsd, this.repoBudget) ??
+        `The request could take the factory of ${name} over its limit for the day.`
+      );
+    };
+    // Nothing is set aside for a request that's too large, because that could stop the repo's runs.
+    const tooLarge = findRefusal(addUsage(usage, highest), spentUsd + highest.costUsd);
+    if (tooLarge) return { refusal: tooLarge };
+
+    const reserved = await add(highest);
+    const refusal = findRefusal(addUsage(runs, reserved.task), reserved.spentUsd);
+    if (refusal) {
+      await add(subtractUsage(NOTHING, highest));
+      return { refusal };
+    }
+
+    return {
+      count: async (reply) => {
+        const used = { ...NOTHING };
+        if (reply !== "not charged") {
+          const reader = new ModelReplyReader(api, { model, estimatedTokens: highest.inputTokens }, this.modelPrices);
+          reader.readBody(reply.body);
+          const call = reader.finish();
+          if (call) {
+            used.tokens = call.usage.inputTokens + call.usage.outputTokens;
+            used.costUsd = call.usage.costUsd ?? highest.costUsd;
+          }
+        }
+        await add(subtractUsage(used, highest));
+      },
+    };
+  }
+
+  private async getUsage(top: RequestedFor): Promise<TaskUsage> {
+    const runs = await this.getRunUsage(top);
+    const { id, factorySource } = "task" in top ? top.task : top.run;
+    return factorySource ? addUsage(runs, await this.stateStore.addServerModelUsage(id, NOTHING)) : runs;
+  }
+
+  /** What the agents used, without the server's own requests. */
+  private async getRunUsage(top: RequestedFor): Promise<TaskUsage> {
+    if ("task" in top) return sumTaskUsage(await this.stateStore.listRunTree(top.task.id));
+    return sumTaskUsage([top.run, ...(await this.stateStore.listRuns({ parentRunId: top.run.id, limit: 1000 }))]);
+  }
+
+  /** The task that a run belongs to, at any depth, or else its first run. */
+  private async findTop(requestedFor: RequestedFor): Promise<RequestedFor> {
+    if ("task" in requestedFor) return requestedFor;
+    let top = requestedFor.run;
+    while (!top.taskId && top.parentRunId) {
+      const parent = await this.stateStore.getRun(top.parentRunId);
+      if (!parent) break;
+      top = parent;
+    }
+    const task = top.taskId ? await this.stateStore.getTask(top.taskId) : null;
+    return task ? { task } : { run: top };
+  }
+}

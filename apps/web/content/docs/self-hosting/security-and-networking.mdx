@@ -3,7 +3,7 @@ title: Security & Networking
 description: Harden self-hosted SpecFoundry deployments with Control Plane Auth & RBAC, Secret Redaction, Budget Guardrails, EgressProxy, and TLS reverse proxies.
 ---
 
-Before exposing a SpecFoundry Control Plane outside `127.0.0.1`, enable Control Plane authentication, set a shared session secret, and verify your sandbox isolation model.
+Before exposing a SpecFoundry Control Plane outside `127.0.0.1`, check that sign-in is on, set a shared session secret, and verify your sandbox isolation model.
 
 ## Control Plane Authentication & RBAC
 
@@ -19,13 +19,37 @@ SPECFOUNDRY_API_KEYS=alice:admin:sf_key_admin_...,ci-runner:operator:sf_key_ops_
 SPECFOUNDRY_SESSION_SECRET=<64-hex-random-secret>
 ```
 
+That's the `.env` file next to `docker-compose.yml`. Without Compose, name it: `specfoundry serve --env-file .env`.
+
 When at least one key is present (or `SPECFOUNDRY_AUTH_ENABLED=true` / `auth.enabled: true`), every `/api/*` and `/api/v1/*` endpoint (except `/api/health`, `/api/auth/*`, and the public `/api/search` docs index) requires authentication.
+
+### When No Keys Are Set
+
+What happens depends on who can reach the server:
+
+| Server | Sign-in |
+| --- | --- |
+| Listens only on this machine, such as `127.0.0.1` | Off |
+| New, and other machines can reach it | On. The first start makes an admin key and prints it in the log |
+| In use without keys before the upgrade, and other machines can reach it | Off, so that nobody is locked out. The log and the web app warn you until you choose |
+
+A Docker container always counts as reachable. If you put a tunnel or reverse proxy in front of a server that listens only on `127.0.0.1`, set `SPECFOUNDRY_API_KEYS`, because SpecFoundry can't tell that others can reach it.
+
+The key is kept in the database, so restarts and replicas use the same one. To see it again:
+
+```bash
+docker compose exec control-plane specfoundry admin-key
+```
+
+Setting `SPECFOUNDRY_API_KEYS` replaces that key. If you remove your keys later, sign-in stays on with the server's own key.
+
+To choose for yourself, set `SPECFOUNDRY_AUTH_ENABLED` or `auth.enabled`. With `true`, a server without keys makes one. With `false`, sign-in is off and there's no warning. Use `false` only when something else already keeps strangers away.
 
 ### Checking That Auth Is On
 
 Open `https://<your-domain>/api/health` in a private browser window. It works without signing in, and should show `"authEnabled":true`.
 
-If it shows `false`, anyone who can reach the server can read every run, start runs that use your provider keys, and open pull requests with your git token. Set `SPECFOUNDRY_API_KEYS`, then deploy again. The repository's Compose files pass it on from `.env` or Dokploy's **Environment** tab. If you use your own Compose file, [list it there too](/docs/self-hosting/dokploy-and-coolify#raw-compose-files), or the value does nothing. If the server was public while auth was off, replace those keys.
+If it shows `false`, anyone who can reach the server can read every run, start runs that use your provider keys, and open pull requests with your git token. Set `SPECFOUNDRY_API_KEYS` or `SPECFOUNDRY_AUTH_ENABLED=true`, then deploy again. The repository's Compose files pass both on from `.env` or Dokploy's **Environment** tab. If you use your own Compose file, [list them there too](/docs/self-hosting/dokploy-and-coolify#raw-compose-files), or they do nothing. If the server was public while auth was off, replace those keys.
 
 ### Supported Credential Methods
 
@@ -44,15 +68,69 @@ All key and cookie signature comparisons use constant-time `timingSafeEqual`.
 | `operator` | Full read and write access (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`) |
 | `viewer` | Read-only `GET` access; mutating requests return `403 Forbidden` |
 
+`specfoundry send` gives the server an address without a login, a branch and a commit. The server uses its own git token to read them, and only contacts [the git hosts it's set up for](/docs/reference/rest-api#checking-a-repo).
+
+Give each person their own key. Approvals and messages are saved under the name on the key, and [a request can't choose another name](/docs/reference/rest-api#whose-name-is-saved).
+
 ### Built-In CSRF Protection
 
 Even when auth is disabled locally, `server.ts` rejects cross-site browser mutations (`POST`, `PUT`, `PATCH`, `DELETE`) whenever the `Sec-Fetch-Site` header is present and not `same-origin` or `none`.
 
 ## Secret Redaction & Budget Guardrails
 
-- **Automatic Secret Redaction (`SecretRedactor`)** — Every secret resolved for a run (6+ characters) is compiled into a redaction matcher covering both literal values and base64 / base64url encodings. Matches are replaced with `[REDACTED]` across `assistant_text`, `tool_use`, `tool_result`, `error`, `run_completed`, and `run_status` events **before** database persistence or SSE broadcast, and in the agent's session files before they're saved in a snapshot.
-- **Ephemeral Git Auth** — `CodeForgeAdapter` tokens are passed via `-c http.extraHeader=Authorization: ...` and never persisted into `.git/config`.
-- **Run Budget Caps** — Configure `budgets.maxRunCostUsd` and `budgets.maxRunTokens` in `runtime.yaml` (or per run) to abort runaway turns automatically.
+- **Automatic Secret Redaction (`SecretRedactor`)** — Every secret resolved for a run (6+ characters) is compiled into a redaction matcher covering both literal values and base64 / base64url encodings. Matches are replaced with `[REDACTED]` across `assistant_text`, `tool_use`, `tool_result`, `error`, `run_completed`, and `run_status` events **before** database persistence or SSE broadcast, and in the agent's session files before they're saved in a snapshot. Colours, other terminal codes, and control or zero-width characters inside a secret don't hide it, and output without a secret keeps them.
+- **What redaction doesn't find** — Values that aren't among the run's own secrets, a secret that an agent sends in two separate messages, and secrets the agent writes into the code it changes.
+- **Git Tokens** — Each forge's token is sent [only to that forge's own host](/docs/cloud-runs/pull-request-delivery#where-the-token-goes), whatever clone URL a run asks for. It's used in the sandbox only to clone, before the agent starts. [The server does the push](/docs/cloud-runs/pull-request-delivery#where-the-push-happens).
+- **Model Keys** — [Provider keys](/docs/foundry-config/workers-and-harnesses#provider-keys) stay on the server, which calls the models for the agents. An agent only gets a token for its own run. It works from that run's sandbox, for model requests the server can count, until the run ends or the server restarts.
+- **Run Budget Caps** — Configure `budgets.maxRunCostUsd` and `budgets.maxRunTokens` in `runtime.yaml` (or per run) to abort runaway turns automatically. The server counts tokens itself, so an agent can't hide what it uses.
+- **Task Limits** — Configure `budgets.maxTaskCostUsd` and `budgets.maxTaskTokens` to limit [a whole Blueprint task](/docs/concepts/blueprints-and-gates#a-limit-for-the-whole-task), with its child runs.
+
+## Limits on a Repo's Own Factory
+
+The factory folder you give the server is trusted. A factory from a repo's `factory/` folder isn't, because anyone who can push there can change it. SpecFoundry can [read and check one](/docs/foundry-config/validation-and-inspection#check-a-repos-own-factory) today. Runs don't use it yet.
+
+| A repo's factory asks for | What happens |
+| --- | --- |
+| A secret | Refused, unless the secret was given to that repo. There's no way to give one yet |
+| Hooks, links, submodules, or files outside `factory/` | Refused |
+| A Docker image | Only `specfoundry-agents:2`, and images that the server's own factory uses |
+| Setup commands for the image | Refused |
+| A network host | Only the repo's git host, the common package sites, and hosts that the server's own factory lists. A factory that doesn't mention the network gets that same list |
+| An MCP server | Allowed. If it has a URL, the host must be on the list |
+| A larger sandbox | Lowered to 2 CPUs and 4 GB, with a note |
+| Other repositories | Left out, with a note. Only the repo itself is used |
+| Automations, webhooks, benchmarks, integrations or cloud providers | Left out, with a note |
+| Settings that start with `x-` | Ignored, with a note |
+| Many or large files | Refused over 200 files, 1 MB, 100 stages or 10 scorers, or if reading it takes over 10 seconds |
+
+Names that could act as a path, a command option or a built-in JavaScript name are refused too.
+
+The server reads the folder with git, without running anything in it. It sends the git token only to the address of the git host, and doesn't follow redirects. If a repo was renamed, use its new name.
+
+### What Its Runs May Use
+
+Runs that follow a repo's own factory have these limits, which the factory can't change:
+
+| Limit | A repo's own factory | The server's factory |
+| --- | --- | --- |
+| CPU and memory | Never more than [`limits`](/docs/self-hosting/runtime-yaml#limits) | Its runners can ask for more |
+| Disk and time | `limits` | `limits` |
+| Places on each server | Half of [`worker.concurrency`](/docs/concepts/cloud-agent-runs#one-limit-per-server) for all runs of the repo together, and at least one | All of them |
+| Child runs | 10 for each task or request. Child runs can't start their own | No limit |
+| Model use | 10 million tokens or US$20 for each task, and US$50 a day for the repo. [Change them](/docs/self-hosting/runtime-yaml#limits-for-repos) for your server | Only the limits you set |
+| Agents | Only those [whose model the server calls](/docs/foundry-config/workers-and-harnesses#provider-keys) | All of them |
+| Hosts on private networks | Only those in `SPECFOUNDRY_SANDBOX_PRIVATE_HOSTS` or `sandbox.privateHosts` | Also those in a worker's `allowedHosts` |
+
+The server counts each model reply as it ends. At a limit it stops the repo's runs at their next reply and saves their work, so they can go over by the replies under way, at most five for each run. A new day starts at midnight UTC. A repo's run fails with a reason if its agent would call the model itself, such as with a subscription login, or if the [model's price isn't known](/docs/foundry-config/studio-and-analytics#run-budget-guardrails). Provider features that cost extra, such as faster service, image generation and hosted code execution, are left out of its requests.
+
+The requests the server makes itself, for [scores](/docs/foundry-config/scorers-and-benchmarks) and for the choices between stages and approvals, count too. Before the server sends one, it sets aside the most the request can cost, with an answer of 16,000 tokens, and corrects that when the answer comes. If no answer comes, that amount stays counted. The server doesn't send a request that could go over a limit, or whose model has no known price:
+
+- A scorer that names a model gives [no score, and says why](/docs/foundry-config/scorers-and-benchmarks#when-the-model-doesnt-answer).
+- A choice between stages or approvals goes by the [words of its conditions](/docs/concepts/blueprints-and-gates) instead.
+
+**Is your GitLab on a private network?** Add its host to `SPECFOUNDRY_SANDBOX_PRIVATE_HOSTS` before its repos run their own factory. Otherwise their sandboxes can't reach it. The same goes for private package registries. Every repo's factory can then reach these hosts, so list only what all of them may use.
+
+The limits on the sandbox need Docker sandboxes with `useInternalNetwork: true`. With `false`, nothing keeps a sandbox from private networks. The `local` provider limits only time, places, child runs and model use. So does `azure-aca-sessions`, where the session pool sets the size and the network.
 
 ## What Child Runs Can Reach
 
@@ -82,15 +160,62 @@ Diffs and snapshots saved by earlier versions can still show these files to anyo
 
 ## `EgressProxy` & `networkPolicy`
 
-When running with `DockerSandboxProvider`, SpecFoundry enforces `factory.yaml` / worker `networkPolicy` strictly:
+With `DockerSandboxProvider`, a sandbox reaches the network only through its run's own proxy:
 
-- Each run with a `networkPolicy` gets an ephemeral HTTP/HTTPS `CONNECT` `EgressProxy` listening on the Control Plane host.
-- When `useInternalNetwork: true` (default), the sandbox container connects **only** to a per-run `--internal` Docker bridge network with no default route to the internet. Outbound traffic must flow through `EgressProxy`, which allows only `allowedHosts` and always blocks `deniedHosts`.
-- Inside Docker Compose / Dokploy, set `controlPlaneContainer: auto` (default) so `DockerSandboxProvider` connects the Control Plane container to the run's `--internal` network automatically.
+- **Internet** — The proxy applies the worker's `networkPolicy`. With `allowedHosts`, only those hosts are open. `deniedHosts` are always blocked. Without a `networkPolicy`, every public host is open.
+- **Control Plane** — Sandboxes can call the multi-agent endpoint and their models with their run's tokens. The rest of the API, the web interface and other ports on the server stay closed to them, even if `allowedHosts` names the server.
+- **Docker host, other containers and private networks** — Closed, including PostgreSQL and cloud metadata services. To let agents use a host on your private network, such as a package registry, add it to the worker's `allowedHosts` or to [`sandbox.privateHosts`](/docs/self-hosting/runtime-yaml#sandbox-sandboxprovider).
+
+A public address of the server counts as the internet, so [turn on sign-in](/docs/self-hosting/security-and-networking#enabling-auth) if it has one.
+
+Keep `useInternalNetwork: true` (default). With `false`, sandboxes share Docker's normal network and can reach the Docker host and everything it can. See [How It Works](/docs/foundry-config/runners-and-sandboxes#egressproxy-networking).
+
+### Secrets in a Sandbox
+
+A worker's secrets, except for model keys, go to the agent's process and what it starts, and to the repository's commit hooks when SpecFoundry commits what the agent left. They aren't in the environment of the sandbox itself.
+
+### If Containers Can't Reach Each Other
+
+Some hosts have a firewall that blocks traffic between containers. What you see depends on how you run SpecFoundry:
+
+- **With Docker Compose:** the Control Plane can't reach PostgreSQL. Its container turns `unhealthy`, and its log stays empty.
+- **With the Control Plane directly on the host:** it starts, but sandboxes have no network. A clone fails after about two minutes with `Failed to connect to github.com:443 over proxy specfoundry-proxy`.
+
+To confirm it, let one container call another on the host:
+
+```bash
+docker network create firewall-check
+docker run -d --name firewall-check --network firewall-check specfoundry-agents:2 \
+  node -e 'require("http").createServer((_, res) => res.end("ok\n")).listen(8080)'
+docker run --rm --network firewall-check specfoundry-agents:2 \
+  curl -sS -m 5 --retry 3 --retry-connrefused http://firewall-check:8080
+docker rm -f firewall-check
+docker network rm firewall-check
+```
+
+`ok` means containers reach each other, so the cause is something else. `Connection timed out` means the host blocks them.
+
+A common cause is a rule left in the older `iptables-legacy`, while Docker writes its own rules to the newer `iptables`. `sudo iptables-legacy -S FORWARD` then shows `-P FORWARD DROP`. To fix it, stop the firewall from filtering traffic within a Docker network, now and after a restart:
+
+```bash
+echo br_netfilter | sudo tee /etc/modules-load.d/specfoundry.conf
+echo 'net.bridge.bridge-nf-call-iptables = 0' | sudo tee /etc/sysctl.d/99-specfoundry.conf
+sudo modprobe br_netfilter
+sudo sysctl -p /etc/sysctl.d/99-specfoundry.conf
+```
+
+Sandboxes stay closed off, because each one is alone on its network with its forwarder. Kubernetes needs this setting on, so if it runs on the same host, change the firewall rule instead.
 
 ## What Limits an Agent
 
 Agents run without permission prompts, so the sandbox is what contains them. In the [default image](/docs/foundry-config/runners-and-sandboxes#default-sandbox-image), agents run as a non-root user.
+
+A Docker sandbox also has:
+
+- **Few privileges** — Even root in it keeps only what installing packages, owning files and switching users need. Programs can't gain more, so `sudo` doesn't work.
+- **A process limit** — At most 4096 processes and threads, so that a runaway command can't use up the server's.
+- **CPU and memory limits** — From [the runner's size](/docs/foundry-config/runners-and-sandboxes#sandbox-size).
+- **Time and disk limits** — [2 hours and 10 GB](/docs/foundry-config/runners-and-sandboxes#time-and-disk), unless you change them. The disk limit isn't exact.
 
 Two agents behave differently in a Docker sandbox:
 
@@ -99,15 +224,15 @@ Two agents behave differently in a Docker sandbox:
 
 In the `local` sandbox there is no container. Codex keeps its own sandbox there, but the other agents can change any file your user can. Use `local` only with prompts and repositories you trust. See [Permissions and Sandboxing](/docs/foundry-config/workers-and-harnesses#permissions-and-sandboxing).
 
-Agents can read the [provider keys](/docs/foundry-config/workers-and-harnesses#provider-keys) they use. Give them keys with a spending limit, and use a `networkPolicy` to limit where they could send them.
+Agents can't read the provider keys they use, except in the cases where [the agent calls its model itself](/docs/foundry-config/workers-and-harnesses#when-the-agent-calls-its-model-itself), and in the `local` sandbox. For those, use keys with a spending limit, and a `networkPolicy` to limit where an agent could send them.
 
-## Docker Socket vs DinD vs Azure ACA
+## Docker Socket, Docker-in-Docker or Azure ACA
 
 | Isolation Model | Threat Profile | Recommendation |
 | --- | --- | --- |
-| **Host `/var/run/docker.sock`** | Control Plane has root-equivalent Docker access on the host; sandboxes are unprivileged sibling containers on `--internal` networks | Best for trusted single-tenant VPS deployments (default `docker-compose.yml`) |
-| **Isolated DinD (`--profile dind`)** | Keeps host Docker socket out of Control Plane; isolates sandbox daemon inside `dind` container | Good middle ground when sharing a host VPS with other workloads |
-| **Azure ACA Dynamic Sessions** | Zero Docker socket anywhere; each agent runs in a dedicated Hyper-V microVM | Strongest multi-tenant / enterprise sandbox isolation (`deploy/dokploy/docker-compose.azure-aca.yml`) |
+| **Host `/var/run/docker.sock`** | Control Plane has root-equivalent Docker access on the host; sandboxes are sibling containers without the socket, each on a network of its own | Best for trusted single-tenant VPS deployments (default `docker-compose.yml`) |
+| **[Docker-in-Docker](/docs/self-hosting/docker-compose#docker-in-docker)** | Control Plane has no host socket, but the second Docker is a privileged container, so a break-out into it still reaches the host | Keeps agents' containers and images apart from the host's. Not a stronger wall than the default |
+| **Azure ACA Dynamic Sessions** | Zero Docker socket anywhere; each agent runs in a dedicated Hyper-V microVM. A worker's `networkPolicy` has no effect there | Strongest multi-tenant / enterprise sandbox isolation (`deploy/dokploy/docker-compose.azure-aca.yml`) |
 
 ## Reverse Proxy & TLS Checklist
 

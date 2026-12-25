@@ -75,7 +75,7 @@ scorerDefaults:
 | `integrations` | No | Declared external integrations (for example `microsoft-teams`, `linear`). |
 | `workerDefaults` | No | Default `harness`, `model`, `runner`, `secrets`, `mcpServers`, `hooks`, and `networkPolicy` inherited by every worker under `workers/`. |
 | `scorerDefaults` | No | Default `model`, `runner`, `secrets`, and `mcpServers` inherited by scorers under `scorers/`. |
-| `blueprint` | No | Multi-stage Blueprint DAG (`worker`, `start`, `stages`). See [Blueprints](/docs/foundry-config/blueprints). |
+| `blueprint` | No | Multi-stage Blueprint DAG (`worker`, `start`, `stages`, `x-deepfactory`). See [Blueprints](/docs/foundry-config/blueprints). |
 
 ## Network Policy Semantics
 
@@ -83,7 +83,7 @@ SpecFoundry evaluates `networkPolicy` per Open Factory Spec `v0.2.0` §5.1:
 
 - **Omitted or `null`** — Permits all outbound traffic.
 - **`{}` (empty object)** — Denies all non-platform egress.
-- **`allowedHosts`** — Denies every host not listed (case-insensitive hostname matching).
+- **`allowedHosts`** — Denies every host not listed (case-insensitive hostname matching). A host on a private network also opens this way, except for [a repo's own factory](/docs/self-hosting/security-and-networking#what-its-runs-may-use).
 - **`deniedHosts`** — Always overrides `allowedHosts`. If only `deniedHosts` is set, all non-denied hosts are allowed.
 
 <Callout type="info" title="Extension keys">

@@ -8,7 +8,7 @@ All Control Plane endpoints are served on port `4310` by default (`packages/core
 ## Authentication & CSRF Rules
 
 - **Public endpoints** — `GET /api/health`, `GET /api/auth/me`, `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/search`, and static UI/docs routes.
-- **Protected `/api/*` & `/api/v1/*`** — When Control Plane auth is enabled (`auth.enabled: true` or `SPECFOUNDRY_API_KEYS` set), requests must supply `Authorization: Bearer <key>`, `X-API-Key: <key>`, a valid `sf_session` cookie, or `?token=<key>` on SSE `/stream` endpoints.
+- **Protected `/api/*` & `/api/v1/*`** — When [sign-in is on](/docs/self-hosting/security-and-networking#when-no-keys-are-set), requests must supply `Authorization: Bearer <key>`, `X-API-Key: <key>`, a valid `sf_session` cookie, or `?token=<key>` on SSE `/stream` endpoints.
 - **RBAC** — `viewer` tokens are limited to read-only `GET` requests (`403` on `POST`/`PUT`/`PATCH`/`DELETE`). `operator` and `admin` tokens can perform mutations.
 - **CSRF protection** — Mutating browser requests with a cross-site `Sec-Fetch-Site` header (anything other than `same-origin` or `none`) are rejected with `403`.
 
@@ -17,9 +17,36 @@ All Control Plane endpoints are served on port `4310` by default (`packages/core
 | Method | Path | Description |
 | --- | --- | --- |
 | `GET` | `/api/health` | Verifies `StateStore` connectivity; returns `factoryName`, `schemaVersion`, `authEnabled`, entity `counts`, and active `runtime` providers (`503` if DB unreachable) |
-| `GET` | `/api/auth/me` | Returns `{ authenticated, user, role, authEnabled }` for the current cookie or header credentials |
+| `GET` | `/api/auth/me` | Returns `{ authenticated, user, role, authEnabled }` for the current cookie or header credentials. Also `signInNotSetUp: true` when other machines can use the server without signing in and nobody chose that |
+| `GET` | `/api/version` | Returns [`{ version, features }`](#checking-what-a-server-supports). Needs a key when auth is on |
 | `POST` | `/api/auth/login` | Exchanges `{ apiKey }` (also accepts `key` or `token`) for a signed `HttpOnly` `sf_session` cookie (`SameSite=Lax`) |
 | `POST` | `/api/auth/logout` | Clears the `sf_session` cookie |
+
+### Checking What a Server Supports
+
+Look for a name in `features` instead of comparing versions. A server from before this endpoint returns `404`.
+
+| Feature | What you can use |
+| --- | --- |
+| `answer-in-background` | `?sync=false` when you answer a gate |
+| `repo-check` | [`POST /api/v1/repos/check`](#checking-a-repo) |
+| `repo-commit` | [`repo.commit`](/docs/cloud-runs/launching-runs#where-the-work-starts), and an error when a branch is missing |
+| `repo-filter` | [`?repo=`](#listing-one-repos-work) on tasks and runs |
+
+### Checking a Repo
+
+`POST /api/v1/repos/check` says whether the server can get a repo, before you send work on it. Send `{ address, branch }`, where the address is an `https` or SSH one. It needs a key that can start work.
+
+| `kind` | Meaning |
+| --- | --- |
+| `ok` | The branch is there. `repo` has the `codeForge`, `owner` and `name` to send. `hasToken` is `false` when the server has no token for this git host, so it can't open a pull request |
+| `no-branch` | The server can read the repo, but there's no such branch |
+| `unreadable` | The server can't read the repo. `reason` says why |
+| `unknown-host` | The server isn't set up for this git host, and didn't contact it |
+
+### Whose Name Is Saved
+
+When auth is on, `answeredBy` and `author` are always the user that the key or cookie belongs to, and the ones in the body are ignored. When auth is off, the server saves what the body says.
 
 ## Factory, Blueprints, Gates & Scores
 
@@ -27,14 +54,38 @@ All Control Plane endpoints are served on port `4310` by default (`packages/core
 | --- | --- | --- |
 | `GET` | `/api/factory` | Returns live `CompiledFactory` IR and React Flow `blueprintGraph` (`nodes`, `edges`). `scopePath` lists the groups a node is in, outermost first, and a group's last stage links to whatever follows the group |
 | `GET` | `/api/events/stream` | Global SSE stream (`connected`, `task_updated`, `run_updated`, `message_updated`, `event`, `gate_opened`, `gate_answered`, `scores_updated`). Optional `?taskId=` and `?runId=` filters |
-| `GET` | `/api/tasks` | Lists Blueprint tasks (`?limit=50`), each with its `task`, [`stages`](#task-stages), open gate, and scores |
-| `POST` | `/api/tasks` | Starts a Blueprint task `{ prompt, startStage?, triggerSource?, repo? }`. Runs synchronously by default; pass `?sync=false` to run in background |
-| `GET` | `/api/tasks/:id` | Returns `{ task, stages, runs, gates, events, scores }` for one task |
+| `GET` | `/api/tasks` | Lists Blueprint tasks (`?limit=50`, [`?repo=`](#listing-one-repos-work)), each with its `task`, [`stages`](#task-stages), [`agents`](#agents-and-models), `openGates`, `scores` and [`missingScores`](#missing-scores). `openGate` is the one that has been open longest |
+| `POST` | `/api/tasks` | Starts a Blueprint task `{ prompt, startStage?, triggerSource?, repo?, budget? }`. Runs synchronously by default; pass `?sync=false` to run in background |
+| `GET` | `/api/tasks/:id` | Returns `{ task, stages, runs, gates, events, scores, missingScores, usage, limit, reachedLimit? }` for one task |
+| `POST` | `/api/tasks/:id/cancel` | [Stops the task](/docs/concepts/blueprints-and-gates#stopping-a-task) and all its runs (`202`). Does nothing if it was already stopped |
+| `POST` | `/api/tasks/:id/retry` | [Retries a failed or stopped task](/docs/concepts/blueprints-and-gates#retrying-a-task) from where it ended, or one that waits for an approval while another stage has failed (`202`, or `?sync=true` to wait). Optional body `{ budget? }` |
 | `GET` | `/api/gates` | Lists open human gates (pass `?all=true` to include answered/expired gates) |
-| `POST` | `/api/gates/:id/respond` | Answers a gate `{ answer, note?, answeredBy? }` and resumes the Blueprint task. The reply's `openGate` is the [next gate](/docs/concepts/blueprints-and-gates#where-an-answer-leads), if one opened. A gate's `stageName` is a group when the gate is on a group |
+| `POST` | `/api/gates/:id/respond` | Answers a gate `{ answer, note?, answeredBy? }` and resumes the Blueprint task. The reply's `openGates` has the [next gate](/docs/concepts/blueprints-and-gates#where-an-answer-leads), if one opened, and any others that are still open. `openGate` is the oldest of them. Pass `?sync=false` to get `{ gate }` at once (`202`) while the task carries on. If the gate isn't open any more, returns `409` with the `gate`, which says who answered it. A gate's `stageName` is a group when the gate is on a group |
 | `GET` | `/api/automations` | Lists configured automations and webhooks |
 | `POST` | `/api/automations/:name/trigger` | Manually dispatches a named automation with optional JSON body payload |
-| `GET` | `/api/scores` | Lists persisted scorer evaluations and summary (`total`, `passed`, `failed`, `passRate`, `avgScore`). Optional `?taskId=` filter |
+| `GET` | `/api/scores` | Lists persisted scorer evaluations and summary (`total`, `passed`, `failed`, `passRate`, `avgScore`, `unscored`), and [`missingScores`](#missing-scores). Optional `?taskId=` filter |
+
+### Listing One Repo's Work
+
+`?repo=` on `/api/tasks` and `/api/v1/runs` takes either of these:
+
+- `owner/name`, which matches that name on any git host.
+- A clone address, which matches that host only. The https and SSH addresses of a repo count as the same.
+
+`limit` applies to the matches. The server looks through its newest 1,000 tasks or runs.
+
+### Stopping, Retrying and Limits
+
+`cancel` and `retry` return `{ task }`. When the task can't be stopped or retried right now, they return `409` with an `error` for people and a `code`:
+
+| `code` | Meaning |
+| --- | --- |
+| `TASK_CONFLICT` | The task has already ended, is still working, or its pull request is being opened |
+| `TASK_LIMIT_REACHED` | The task has used up its limit. Retry it with a higher `budget`. For a repo's own factory, a higher one has no effect, and this can also mean its repo's limit for the day |
+
+`budget` is `{ maxTaskTokens?, maxTaskCostUsd? }`, the most the whole task may use in total. It goes before the limit in `runtime.yaml`, and `0` means no limit. It can't raise [the limits for repos](/docs/self-hosting/runtime-yaml#limits-for-repos).
+
+In `GET /api/tasks/:id`, `usage` is `{ tokens, costUsd }` for all the task's runs and their child runs. For a repo's own factory, it includes [the server's own requests](/docs/self-hosting/security-and-networking#what-its-runs-may-use). `limit` is the limit that applies, and `reachedLimit` is a sentence that is only there once the task has reached it.
 
 ### Task Stages
 
@@ -51,13 +102,31 @@ All Control Plane endpoints are served on port `4310` by default (`packages/core
 
 When a task fails for a reason that isn't a failed run, `task.errorMessage` says why, such as [reaching the stage limit](/docs/foundry-config/blueprints#stage-limit) or [a pull request that couldn't be opened](/docs/cloud-runs/pull-request-delivery#when-a-blueprints-pull-request-cant-be-opened).
 
+### Agents and Models
+
+Each run records which agent did the work. In `GET /api/tasks`, `agents` lists the different ones among the task's runs, oldest first, without child runs.
+
+| Field | Description |
+| --- | --- |
+| `harnessType` | The [agent's `type`](/docs/foundry-config/workers-and-harnesses#built-in-coding-harnesses), such as `claude-code`. It never changes after the run is created |
+| `model` | The model the run asked for. Missing when the agent chooses for itself |
+| `reportedModel` | The model the agent said it used. Missing until it says so. Some agents never do, and runs from before this field don't have it |
+
+### Missing Scores
+
+`missingScores` lists scorers whose [model gave no answer](/docs/foundry-config/scorers-and-benchmarks#when-the-model-doesnt-answer), each with its `scorerName`, `model`, `reason` and `createdAt`, plus the `taskId`, `runId` and `stageName` it was about. They aren't in `scores`, and `passRate` and `avgScore` leave them out. In `GET /api/scores`, each entry is `{ missing, taskPrompt }`, and `summary.unscored` counts them.
+
+Scoring the run again replaces the entry, with a score or a newer reason.
+
 ## Cloud Agent Runs (`/api/v1/runs`)
+
+`GET /api/v1/runs` also takes [`?repo=`](#listing-one-repos-work), to list one repo's runs.
 
 | Method | Path | Description |
 | --- | --- | --- |
 | `GET` | `/api/v1/runs` | Lists runs. Query params: `status` (CSV), `harness`, `parentRunId`, `standalone=true`, `limit` (default `50`) |
-| `POST` | `/api/v1/runs` | Enqueues a new run (`202`, or `?sync=true` for `201`). Body: `{ prompt, title?, worker?, harness?, model?, reasoningLevel?, runner?, repo?, triggerSource?, externalRef?, parentRunId?, author?, budget? }` |
-| `GET` | `/api/v1/runs/:id` | Returns `{ run, messages, eventsCount, scores, children, mailbox }` |
+| `POST` | `/api/v1/runs` | Enqueues a new run (`202`, or `?sync=true` for `201`). Body: `{ prompt, title?, worker?, harness?, model?, reasoningLevel?, runner?, repo?, triggerSource?, externalRef?, parentRunId?, author?, budget? }`. A `worker` that isn't in the factory is refused (`400`) |
+| `GET` | `/api/v1/runs/:id` | Returns `{ run, messages, eventsCount, scores, missingScores, children, mailbox }`. `run.factorySnapshotId` names [the factory version the run uses](/docs/concepts/cloud-agent-runs#which-factory-version-a-run-uses), except for a Blueprint's stages, which use their task's `snapshotId` |
 | `GET` | `/api/v1/runs/:id/events` | Lists normalized events for a run. Optional `?afterSeq=<n>` |
 | `GET` | `/api/v1/runs/:id/stream` | Per-run SSE stream; replays backlog honoring `?afterSeq=` or `Last-Event-ID`, then streams live frames |
 | `GET` | `/api/v1/runs/:id/diff` | Returns `{ runId, snapshotKey, stats, unifiedDiff, untrackedFiles }`, compared with the commit the run's branch started from |
@@ -65,10 +134,10 @@ When a task fails for a reason that isn't a failed run, `task.errorMessage` says
 | `POST` | `/api/v1/runs/:id/followups` | Submits a follow-up turn `{ content, author? }` (`202`, or `?sync=true` for `200`). Returns `409` if paused on a gate |
 | `POST` | `/api/v1/runs/:id/cancel` | Requests cooperative cancellation (`202`) |
 | `POST` | `/api/v1/runs/:id/interrupt` | Interrupts an actively running turn (`202`, or `409` if not running) |
-| `GET` | `/api/v1/runs/:id/scores` | Lists scorer evaluations recorded for this run |
-| `POST` | `/api/v1/runs/:id/score` | Scores a run on demand (`201`). Optional body `{ scorerSlug? }` |
+| `GET` | `/api/v1/runs/:id/scores` | Returns `{ scores, missingScores }`, the scorer evaluations recorded for this run |
+| `POST` | `/api/v1/runs/:id/score` | Scores a run on demand (`201`), and returns the new `{ scores, missingScores }`. Optional body `{ scorerSlug? }` |
 | `GET` | `/api/v1/runs/:id/children` | Lists direct child runs (`parentRunId = :id`) |
-| `POST` | `/api/v1/runs/:id/children` | Spawns a child run (`202`, or `?sync=true` for `201`); enforces `spawnableBy` (`403` on violation). The child starts with [the parent's files](/docs/cloud-runs/multi-agent-orchestration#how-files-move-between-runs), or from a clean clone when the body has `repo`. The response has `start` when files were left out |
+| `POST` | `/api/v1/runs/:id/children` | Spawns a child run (`202`, or `?sync=true` for `201`); enforces `spawnableBy` (`403` on violation) and refuses unknown workers (`400`). Without `worker`, the child gets its parent's. The child starts with [the parent's files](/docs/cloud-runs/multi-agent-orchestration#how-files-move-between-runs), or from a clean clone when the body has `repo`. The response has `start` when files were left out |
 | `GET` | `/api/v1/runs/:id/mailbox` | Lists durable inter-agent mailbox messages involving `:id` |
 | `POST` | `/api/v1/runs/:id/mailbox` | Posts a mailbox message `{ toRunId, body, kind? }` (`201`) |
 
@@ -77,11 +146,11 @@ When a task fails for a reason that isn't a failed run, `task.errorMessage` says
 | Method | Path | Description |
 | --- | --- | --- |
 | `GET` | `/api/v1/benchmarks` | Lists configured benchmark suites and the 25 most recent benchmark runs with `summaryByConfig` |
-| `GET` | `/api/v1/benchmarks/runs/:id` | Returns `{ benchmarkRun, trials, summaryByConfig }` for a benchmark run |
+| `GET` | `/api/v1/benchmarks/runs/:id` | Returns `{ benchmarkRun, trials, summaryByConfig }` for a benchmark run. A trial [without a score](#missing-scores) has `score` and `passed` set to `null`, and `rationale` says why |
 | `POST` | `/api/v1/benchmarks/:slug/run` | Runs a benchmark suite (`201`). Optional body `{ configFilter?, taskFilter? }` |
 | `GET` | `/api/v1/analytics/spend` | Aggregates up to 500 recent runs into `{ totals, byWorker, byModel, byDay }` |
 | `GET` | `/api/v1/factory/files` | Lists all editable Open Factory Spec files under the factory root, or reads a single file with `?path=<relPath>` |
-| `PUT` | `/api/v1/factory/files` | Validates `{ path, content, validateOnly? }` against the full `v0.2.0` compiler in an isolated temp overlay; saves and hot-reloads when `validateOnly` is false |
+| `PUT` | `/api/v1/factory/files` | Validates `{ path, content, validateOnly? }` against the full `v0.2.0` compiler in an isolated temp overlay; saves when `validateOnly` is false. [Whatever starts next](/docs/foundry-config/studio-and-analytics#when-a-change-takes-effect) uses the change, without a restart |
 | `GET` | `/api/v1/webhooks/deliveries` | Lists configured custom webhooks and recent recorded webhook deliveries (`?limit=50`, max `500`) |
 
 ## Multi-Agent MCP & External Webhooks
@@ -89,7 +158,7 @@ When a task fails for a reason that isn't a failed run, `task.errorMessage` says
 | Method | Path | Authentication | Description |
 | --- | --- | --- | --- |
 | `POST` | `/api/v1/mcp/multi-agent` | Run-scoped HMAC `Bearer sf_run_...` | Streamable HTTP JSON-RPC 2.0 MCP server exposing `spawn_child_run`, `list_child_runs`, `get_child_run`, `get_child_changes`, `apply_child_changes`, `wait_for_children`, `send_mailbox_message`, and `read_mailbox`. Returns `401` once the token's run has ended |
-| `POST` | `/webhooks/github` | `X-Hub-Signature-256` (`GITHUB_WEBHOOK_SECRET`) | Dispatches GitHub automations and handles `/specfoundry` / `@specfoundry` PR comment triggers |
+| `POST` | `/webhooks/github` | `X-Hub-Signature-256` (`GITHUB_WEBHOOK_SECRET`) | Dispatches GitHub automations and handles `/specfoundry` / `@specfoundry` PR comment triggers. A comment from someone who [may not start agents](/docs/foundry-config/automations-and-webhooks#whose-github-comments-count) returns `200` with the reason in `ignored` |
 | `POST` | `/webhooks/slack` | `X-Slack-Signature` + timestamp (`SLACK_SIGNING_SECRET`) | Handles `url_verification`, slash commands, and `app_mention` thread runs |
 | `POST` | `/webhooks/teams` | `Authorization: HMAC <base64>` (`TEAMS_WEBHOOK_SECRET`) | Handles Teams outgoing webhook mentions and returns an Adaptive Card |
 | `POST` | `/webhooks/:name` | Configured `authMode` (`token`, `url-token`, `signature`) | Custom webhook defined in `webhooks/<name>.yaml` with durable delivery-ID deduplication |

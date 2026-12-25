@@ -1,10 +1,11 @@
 {
   "name": "@specfoundry/cli",
   "version": "0.1.0",
+  "license": "Apache-2.0",
   "type": "module",
   "bin": {
-    "specfoundry": "./src/index.ts",
-    "factory": "./src/index.ts"
+    "deepfactory": "./src/index.ts",
+    "specfoundry": "./src/index.ts"
   },
   "dependencies": {
     "@specfoundry/adapter-azure": "workspace:*",
@@ -16,6 +17,7 @@
     "@specfoundry/adapter-store-drizzle": "workspace:*",
     "@specfoundry/core": "workspace:*",
     "@specfoundry/protocol": "workspace:*",
-    "@specfoundry/spec": "workspace:*"
+    "@specfoundry/spec": "workspace:*",
+    "@specfoundry/web": "workspace:*"
   }
 }

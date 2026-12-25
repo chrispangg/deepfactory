@@ -16,19 +16,21 @@ Each run progresses through durable statuses persisted in `StateStore`:
 | `paused_on_gate` | Blueprint stage paused awaiting human approval |
 | `cancelling` | Cancellation requested; `AbortSignal` dispatched to active sandbox process |
 | `succeeded` | Completed cleanly, workspace snapshot captured, optional PR opened |
-| `failed` | Missing secret, non-zero exit, fatal harness error, sandbox failure, workspace that couldn't be restored, or exceeded budget cap |
+| `failed` | Missing secret, non-zero exit, a failure the agent reports, sandbox failure, workspace that couldn't be restored, or exceeded budget cap |
 | `cancelled` | Stopped cleanly by user request or interrupt |
 
 ## Execution Pipeline
 
 When `RunWorkerPool` claims a queued run, `CloudAgentRunEngine` executes six deterministic steps:
 
-1. **Secret resolution & redaction** — Resolves required secrets via `SecretProvider` and initializes `SecretRedactor` so literal and base64-encoded secret values are scrubbed from all events before persistence or SSE broadcast. If a secret is missing, the run ends as `failed` with an error that names it.
+1. **Secret resolution & redaction** — Resolves required secrets via `SecretProvider` and initializes `SecretRedactor` so literal and base64-encoded secret values are scrubbed from all events before persistence or SSE broadcast, even when colour codes split them. If a secret is missing, the run ends as `failed` with an error that names it.
 2. **Sandbox allocation** — Resolves the target runner (using cached derived images in Docker or session pools in Azure ACA) and enforces `networkPolicy` via `EgressProxy`.
-3. **Workspace hydration & snapshot restore** — Clones the target repository with ephemeral `-c http.extraHeader=...` credentials (never persisted to `.git/config`) onto a working branch (`specfoundry/<runId>` by default). On follow-up turns, restores the previous `WorkspaceSnapshotBundle` v2 (session files and the agent's changes). If the changes can't be restored, the run ends as `failed` instead of starting without them. If only the conversation can't be restored, the agent starts a new one and the run says so. See [How Saved Changes Are Restored](/docs/cloud-runs/followups-and-cancellation#how-saved-changes-are-restored) and [How The Conversation Is Restored](/docs/cloud-runs/followups-and-cancellation#how-the-conversation-is-restored).
-4. **Harness staging & streaming** — Stages the worker's system prompt, sorted skills, MCP servers (including the automatic `specfoundry-agents` multi-agent MCP bridge), and hooks outside the git tree, then streams `NormalizedEvent`s over SSE while enforcing token and USD budget caps.
+3. **Workspace hydration & snapshot restore** — Clones the target repository with the forge's token, which goes [only to the forge's own host](/docs/cloud-runs/pull-request-delivery#where-the-token-goes) and is never saved in `.git/config`, onto a working branch (`specfoundry/<runId>` by default). On follow-up turns, restores the previous `WorkspaceSnapshotBundle` v2 (session files and the agent's changes). If the changes can't be restored, the run ends as `failed` instead of starting without them. If only the conversation can't be restored, the agent starts a new one and the run says so. See [How Saved Changes Are Restored](/docs/cloud-runs/followups-and-cancellation#how-saved-changes-are-restored) and [How The Conversation Is Restored](/docs/cloud-runs/followups-and-cancellation#how-the-conversation-is-restored).
+4. **Harness staging & streaming** — Stages the worker's system prompt, sorted skills, MCP servers (including the automatic `specfoundry-agents` multi-agent MCP bridge), and hooks outside the git tree, then streams `NormalizedEvent`s over SSE while enforcing token and USD budget caps. If the agent says which model it uses, the run keeps it as [`reportedModel`](/docs/reference/rest-api#agents-and-models).
 5. **Snapshot capture** — After every turn, including one that fails, captures `WorkspaceSnapshotBundle` v2 (the agent's changes, up to 25 MiB of new files, and harness session state with the run's secrets removed) into `ArtifactStore` at `snapshots/<runId>/<messageId>.json`. The diff is taken against the commit the working branch started from, so it holds only the run's own changes even after the base branch moves on.
-6. **Optional PR delivery & cleanup** — If `repo.autoCreatePr` is enabled and changes exist, commits dirty files, pushes the working branch with ephemeral auth, and opens or updates a PR through the configured `CodeForgeAdapter`, then releases the sandbox. A Blueprint's runs skip this, because [the task opens one pull request](/docs/concepts/blueprints-and-gates#the-pull-request) at the end.
+6. **Optional PR delivery & cleanup** — If `repo.autoCreatePr` is enabled and changes exist, commits dirty files, pushes the working branch [from the server](/docs/cloud-runs/pull-request-delivery#where-the-push-happens), and opens or updates a PR through the configured `CodeForgeAdapter`, then releases the sandbox. A Blueprint's runs skip this, because [the task opens one pull request](/docs/concepts/blueprints-and-gates#the-pull-request) at the end.
+
+Before the agent starts, the engine finds out which model provider it uses, so that [the server can call it](/docs/foundry-config/workers-and-harnesses#provider-keys) and the key stays there.
 
 ## Async Worker Pool & Leases
 
@@ -60,6 +62,21 @@ This also applies to a run you started with the CLI and interrupted with `Ctrl` 
 
 A second attempt can't undo what the first one did outside its files, such as a deployment or a branch the agent pushed itself.
 
+### Which Factory Version a Run Uses
+
+A run keeps the factory it started with: its workers, instructions, skills and settings. Replies, a second attempt after a restart, and child runs all use that same version, even if you change the factory in between.
+
+A Blueprint's stages, their replies and their child runs use the version their task started with, and so does a retry.
+
+New runs and tasks use the server's current factory. A save in [Factory Studio](/docs/foundry-config/studio-and-analytics#when-a-change-takes-effect) replaces it at once. Files changed in another way are read when the server starts.
+
+`factorySnapshotId` on a run, or `snapshotId` on its task, names the saved version. It isn't there for a run from before versions were saved. Such a run gets the current factory with its next reply or attempt, and keeps that one.
+
+These aren't part of the version:
+
+- **Secret values** — Only the names of secrets are saved. Each turn gets their current values. Anything you write into a factory file itself is saved, so refer to secrets by name there.
+- **Hook files** — They're read from the factory folder each time an agent starts, so a change reaches earlier runs too.
+
 ### One Limit per Server
 
 `worker.concurrency` (default `4`) is how many agents a server runs at once. These share it:
@@ -70,7 +87,9 @@ A second attempt can't undo what the first one did outside its files, such as a 
 
 Work that starts again after a restart waits for a place like anything else.
 
-These start at once and don't count towards the limit:
+Runs that follow [a repo's own factory](/docs/self-hosting/security-and-networking#what-its-runs-may-use) get at most half of the places for each repository, and at least one. The others wait, while other work passes them. With several servers, each counts its own places.
+
+These start at once and don't count towards the limit, unless they follow a repo's own factory:
 
 - Runs and replies that a request waits for, with `?sync=true` or the CLI without `--detach`
 - Webhook automations that start a run, and benchmarks

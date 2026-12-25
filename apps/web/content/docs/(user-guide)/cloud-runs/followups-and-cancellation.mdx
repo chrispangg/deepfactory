@@ -15,6 +15,8 @@ After each turn, including one that fails, a `WorkspaceSnapshotBundle` v2 is per
 
 Submitting a follow-up allocates a fresh sandbox, re-hydrates the repository, puts the saved changes back as uncommitted changes, restores the harness session files, and resumes the CLI session (`resumeSessionId`).
 
+A follow-up uses [the factory version the run started with](/docs/concepts/cloud-agent-runs#which-factory-version-a-run-uses). To use a changed worker or skill, start a new run.
+
 ### How Saved Changes Are Restored
 
 The saved changes are merged into the working branch, so the follow-up also gets commits pushed to it since the last turn.
@@ -35,7 +37,7 @@ It has the code changes made so far, but not the earlier messages, so repeat any
 
 - The last turn ran on a version of SpecFoundry that didn't save the conversation.
 - The session files are missing, damaged, or larger than 100 MiB in total.
-- The sandbox can't return a folder of session files. This affects `claude-code`, `codex`, and `gemini-cli` on `azure-aca-sessions`.
+- The sandbox can't return a folder of session files. This affects `claude-code`, `codex`, `gemini-cli`, and `pi` on `azure-aca-sessions`.
 
 ### In the Chat
 
@@ -48,7 +50,9 @@ Type in the message box and press `Ctrl` or `⌘` + `Enter`. What happens depend
 | Finished, failed or stopped | Continues the run. After a failure, **Try again** asks the agent to diagnose and fix the error |
 | A Blueprint that has ended | Starts a new run, as described below |
 
-The square button stops the run.
+The square button stops the run. For a Blueprint, it stops [the whole task](/docs/concepts/blueprints-and-gates#stopping-a-task).
+
+If a Blueprint failed or was stopped, **Try again** or **Continue** [goes on where it ended](/docs/concepts/blueprints-and-gates#retrying-a-task).
 
 A Blueprint that has ended can't take replies, so your message starts a new run and its chat opens:
 
@@ -65,6 +69,10 @@ The follow-up works from the files that stage saved. It doesn't change the task'
 
 ### From the CLI or REST
 
+In a repo that's [connected to a server](/docs/reference/cli#sending-work-specfoundry-send), `specfoundry reply "<message>"` reaches the agent that's working, by the same rules as the chat. The one difference is that it never starts a new run.
+
+To send a follow-up to any run by its ID:
+
 ```bash tab="CLI"
 specfoundry agent followup <run-id> "Add regression tests for 429 responses" examples/sample-factory
 ```
@@ -80,11 +88,11 @@ specfoundry agent followup <run-id> "Add regression tests for 429 responses" \
 curl -X POST http://localhost:4310/api/v1/runs/<run-id>/followups \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer $SPECFOUNDRY_API_TOKEN" \
-  -d '{ "content": "Add regression tests for 429 responses", "author": "chris" }'
+  -d '{ "content": "Add regression tests for 429 responses" }'
 ```
 
 <Callout type="warn" title="Runs paused on a human gate">
-Follow-ups are rejected with `409 Conflict` while a Blueprint run is `paused_on_gate`. Answer the open gate in the chat, from **Needs you** on the home page, or via `specfoundry gate respond` instead.
+Follow-ups are rejected with `409 Conflict` while a Blueprint run is `paused_on_gate`. Answer the open gate in the chat, from **Needs you** on the home page, or with `specfoundry approve` or `specfoundry revise` instead.
 </Callout>
 
 ## Cancellation vs Interrupt
@@ -94,7 +102,10 @@ SpecFoundry propagates cooperative `AbortSignal` cancellation down into `Sandbox
 | Action | Endpoint | CLI | Behavior |
 | --- | --- | --- | --- |
 | **Cancel** | `POST /api/v1/runs/:id/cancel` | `specfoundry agent cancel <run-id>` | Marks the run `cancelling` (or immediately `cancelled` if still `queued`), aborts the active sandbox turn, records `cancelRequestedAt`, and transitions the run to `cancelled` |
+| **Cancel a task** | `POST /api/tasks/:id/cancel` | `specfoundry stop <task-id>` or `specfoundry task cancel <task-id>` | Stops [a Blueprint task](/docs/concepts/blueprints-and-gates#stopping-a-task), with all its runs and their child runs |
 | **Interrupt** | `POST /api/v1/runs/:id/interrupt` | REST, or **Send now** in the chat | Interrupts an actively running turn (`409` if not currently `running`) so you can immediately steer the agent with a follow-up message |
+
+Cancelling a run outside a Blueprint doesn't stop its child runs. Cancel those on their own.
 
 If the run's server has crashed, the run stays `cancelling` until its lease runs out (60 seconds by default). A running server then removes the sandbox and ends the run as `cancelled`.
 

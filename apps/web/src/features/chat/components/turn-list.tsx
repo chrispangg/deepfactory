@@ -4,7 +4,13 @@ import { describeVisit } from "@/lib/stages";
 import { useLiveClock } from "@/lib/use-live-clock";
 import { formatDuration } from "@/lib/format-duration";
 import { cn } from "@/lib/utils";
-import { type Activity, splitTurn, type Turn, type TurnLead } from "../utils/build-chat";
+import {
+  type Activity,
+  splitTurn,
+  type Turn,
+  type TurnLead,
+  type TurnStage,
+} from "../utils/build-chat";
 import {
   describeRunningStep,
   describeSteps,
@@ -180,6 +186,21 @@ export function stageHeadingId(runId: string): string {
   return `stage-${runId}`;
 }
 
+export function StageHeading({ stage }: { stage: TurnStage }) {
+  return (
+    <div className="flex items-center gap-3 pt-1 text-xs text-zinc-400 after:h-px after:min-w-4 after:flex-1 after:bg-zinc-800">
+      <h3
+        id={stageHeadingId(stage.runId)}
+        tabIndex={-1}
+        className="scroll-mt-5 rounded outline-none focus-visible:ring-2 focus-visible:ring-zinc-500"
+      >
+        {[stage.label, describeVisit(stage.visit)].filter(Boolean).join(", ")}
+      </h3>
+      {stage.agent && <p className="min-w-0 break-words text-zinc-500">{stage.agent}</p>}
+    </div>
+  );
+}
+
 export const TurnList = memo(function TurnList({
   turns,
   isOpen,
@@ -195,15 +216,7 @@ export const TurnList = memo(function TurnList({
     return (
       <div key={turn.id} className="space-y-4">
         {turn.lead && <Lead lead={turn.lead} />}
-        {turn.stage && (
-          <h3
-            id={stageHeadingId(turn.stage.runId)}
-            tabIndex={-1}
-            className="flex scroll-mt-4 items-center gap-3 rounded pt-1 text-xs text-zinc-400 outline-none after:h-px after:min-w-4 after:flex-1 after:bg-zinc-800 focus-visible:ring-2 focus-visible:ring-zinc-500"
-          >
-            {[turn.stage.label, describeVisit(turn.stage.visit)].filter(Boolean).join(", ")}
-          </h3>
-        )}
+        {turn.stage && <StageHeading stage={turn.stage} />}
         {work.length > 0 && (
           <Fold label={`Worked for ${formatDuration(duration)}`}>
             <div className="mt-3 ml-[7px] space-y-4 border-l border-zinc-800 pl-3.5">

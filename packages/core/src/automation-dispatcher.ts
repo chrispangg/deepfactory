@@ -118,7 +118,8 @@ export interface DispatchedAutomationResult {
 }
 
 export interface AutomationDispatcherOptions {
-  factory: CompiledFactory;
+  /** The server's current factory, which can change while it runs. */
+  getFactory: () => CompiledFactory;
   orchestrator: BlueprintOrchestrator;
   /** Optional CloudAgentRunEngine for automations configured with `extensions["x-mode"] === "run"`. */
   runEngine?: CloudAgentRunEngine;
@@ -238,7 +239,7 @@ function deriveAutomationExternalRef(event: NormalizedTriggerEvent): string | un
 }
 
 export class AutomationDispatcher {
-  private readonly factory: CompiledFactory;
+  private readonly getFactory: () => CompiledFactory;
   private readonly orchestrator: BlueprintOrchestrator;
   private readonly runEngine?: CloudAgentRunEngine;
   private readonly runSync: boolean;
@@ -246,7 +247,7 @@ export class AutomationDispatcher {
   private readonly onRunUpdated?: (run: RunRecord) => void;
 
   constructor(options: AutomationDispatcherOptions) {
-    this.factory = options.factory;
+    this.getFactory = options.getFactory;
     this.orchestrator = options.orchestrator;
     this.runEngine = options.runEngine;
     this.runSync = options.runSync ?? true;
@@ -256,7 +257,7 @@ export class AutomationDispatcher {
 
   findMatchingAutomations(event: NormalizedTriggerEvent): ResolvedAutomation[] {
     const matched: ResolvedAutomation[] = [];
-    for (const automation of Object.values(this.factory.automations)) {
+    for (const automation of Object.values(this.getFactory().automations)) {
       if (!automation.enabled) continue;
       // If this is a schedule event stamped with a specific automation name, only fire that automation
       if (
@@ -292,11 +293,12 @@ export class AutomationDispatcher {
     automationName: string,
     payload: Record<string, unknown> = {},
   ): Promise<DispatchedAutomationResult> {
-    const automation = this.factory.automations[automationName];
+    const { automations } = this.getFactory();
+    const automation = automations[automationName];
     if (!automation) {
       throw new Error(
         `Unknown automation '${automationName}'. Available: ${
-          Object.keys(this.factory.automations).join(", ") || "none"
+          Object.keys(automations).join(", ") || "none"
         }`,
       );
     }
@@ -357,7 +359,7 @@ export class AutomationDispatcher {
       return { automationName: automation.name, mode: "run", run: finalRun };
     }
 
-    const task = await this.orchestrator.startTask(this.factory, {
+    const task = await this.orchestrator.startTask(this.getFactory(), {
       prompt,
       triggerSource: `automation:${automation.name}:${event.provider}:${event.event}`,
       triggerPayload: event.payload,

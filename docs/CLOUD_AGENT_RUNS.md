@@ -70,6 +70,7 @@ Rather than maintaining two parallel execution tables (`runs` for Blueprints and
 | `title` | `string \| null` | Short human-readable summary (derived from initial prompt or caller-provided). |
 | `triggerSource` | `string` | `web` \| `cli` \| `api` \| `blueprint` \| `automation:<name>` \| `webhook:<name>` \| `parent:<runId>`. |
 | `factoryName` | `string \| null` | Optional factory context when run uses a factory worker/runner definition. |
+| `factorySnapshotId` | `string \| null` | The factory version the run started with, also used for its replies and child runs. Blueprint stages use their task's `snapshotId`. |
 | `workerName` | `string` | Worker profile name (or `"adhoc"` for standalone runs without a worker file). |
 | `stageName` | `string \| null` | Set only for Blueprint stage runs. |
 | `scopePath` | `string[]` | Blueprint scope path (`[]` for standalone runs). |
@@ -180,7 +181,8 @@ sequenceDiagram
   Worker->>Sandbox: Capture git diff, untracked files, headSha, harness session state
   Worker->>Artifacts: put(snapshots/<runId>/<msgId>.json)
   opt autoCreatePr && commits/changes present (a Blueprint task does this once, after its last run)
-    Worker->>Sandbox: git push origin specfoundry/<runId>
+    Sandbox->>Worker: new commits, as a git bundle
+    Worker->>Worker: git push specfoundry/<runId> from a temporary repository
     Worker->>API: CodeForgeAdapter.ensurePullRequest()
   end
   Worker->>Sandbox: release(handle)
@@ -226,7 +228,7 @@ export interface WorkspaceSnapshotBundle {
 - Snapshot capture enforces a configurable byte ceiling (`maxSnapshotBytes`, default `25 MiB`), skipping build artifacts/ignored directories (`git ls-files --others --exclude-standard`) and leaving out untracked files past the limit. The next turn emits a `SNAPSHOT_FILES_MISSING` error event that lists them.
 - Restore merges the saved workspace into the working branch. On a conflict it goes back to the commit the turn started on. If the changes can't be restored, the turn fails before the agent starts and the snapshot is kept.
 - Session files have their own 100 MiB limit. If the conversation is missing or can't be resumed, the turn runs in a new session and emits a `SESSION_NOT_RESTORED` error event.
-- Secret values resolved via `SecretProvider` are **never** written into `.git/config`, snapshot bundles, or persisted events. Git authentication uses ephemeral `GIT_ASKPASS` or per-command `-c http.extraHeader=...` inside the sandbox only during `fetch`/`clone`/`push`.
+- Secret values resolved via `SecretProvider` are **never** written into `.git/config`, snapshot bundles, or persisted events. Git gets the token per command, for the forge's own host only (`packages/core/src/git-auth.ts`).
 
 ### 3.3 Repo Hydration Across Sandbox Providers
 

@@ -17,8 +17,11 @@ export interface BenchmarkConfigSummary {
   total: number;
   passed: number;
   failed: number;
-  passRate: number;
-  avgScore: number;
+  /** Trials the model gave no grade. They count only in `total`, the time and the tokens. */
+  unscored: number;
+  /** Null, like `avgScore`, if no trial has a score. */
+  passRate: number | null;
+  avgScore: number | null;
   avgDurationMs: number;
   totalInputTokens: number;
   totalOutputTokens: number;
@@ -44,7 +47,8 @@ export function summarizeBenchmarkTrials(
   for (const [configName, list] of byConfig.entries()) {
     const total = list.length;
     const passed = list.filter((t) => t.passed).length;
-    const avgScore = total > 0 ? list.reduce((s, t) => s + t.score, 0) / total : 0;
+    const grades = list.flatMap((t) => (t.score === null ? [] : [t.score]));
+    const avgScore = grades.length > 0 ? grades.reduce((sum, grade) => sum + grade, 0) / grades.length : null;
     const avgDurationMs =
       total > 0 ? Math.round(list.reduce((s, t) => s + t.durationMs, 0) / total) : 0;
     const totalInputTokens = list.reduce((s, t) => s + (t.usage?.inputTokens ?? 0), 0);
@@ -54,8 +58,9 @@ export function summarizeBenchmarkTrials(
       configName,
       total,
       passed,
-      failed: total - passed,
-      passRate: total > 0 ? passed / total : 0,
+      failed: grades.length - passed,
+      unscored: total - grades.length,
+      passRate: grades.length > 0 ? passed / grades.length : null,
       avgScore,
       avgDurationMs,
       totalInputTokens,
@@ -197,6 +202,7 @@ export class BenchmarkEngine {
               ...(reasoningFromConfig ? { reasoningLevel: reasoningFromConfig } : {}),
               triggerSource: `benchmark:${suite.slug}:${config.name}`,
               externalRef: `${benchmarkRunId}:${config.name}:${task.slug}`,
+              factory,
             },
             { deferWake: true },
           );
@@ -233,9 +239,11 @@ export class BenchmarkEngine {
                   }`,
                 };
 
-          const matched =
-            correctnessScorer.labels.find((l) => l.value === verdict.label) ??
-            correctnessScorer.labels[correctnessScorer.labels.length - 1]!;
+          const label =
+            "noScore" in verdict
+              ? null
+              : (correctnessScorer.labels.find((l) => l.value === verdict.label) ??
+                correctnessScorer.labels[correctnessScorer.labels.length - 1]!);
 
           const trial: BenchmarkTrialRecord = {
             id: `trial-${randomUUID().slice(0, 8)}`,
@@ -245,9 +253,9 @@ export class BenchmarkEngine {
             taskSlug: task.slug,
             runId: finishedRun.id,
             status: finishedRun.status === "succeeded" ? "succeeded" : "failed",
-            score: matched.score,
-            passed: matched.score >= correctnessScorer.passingScore,
-            rationale: verdict.rationale,
+            score: label && label.score,
+            passed: label && label.score >= correctnessScorer.passingScore,
+            rationale: "noScore" in verdict ? verdict.noScore : verdict.rationale,
             durationMs,
             ...(finishedRun.usage ? { usage: finishedRun.usage } : {}),
             createdAt: new Date().toISOString(),

@@ -47,19 +47,27 @@ RUN apt-get update \
 COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=docker-cli /usr/local/libexec/docker/cli-plugins/docker-buildx /usr/local/libexec/docker/cli-plugins/docker-buildx
 
+COPY LICENSE THIRD_PARTY_NOTICES.md ./
 COPY --from=deps /app/package.json /app/bun.lock /app/tsconfig.json ./
 COPY --from=deps /app/node_modules ./node_modules
 COPY packages ./packages
 COPY apps/cli ./apps/cli
+# The CLI prints chats with the web app's own code.
+COPY apps/web/package.json ./apps/web/package.json
+COPY apps/web/src ./apps/web/src
 COPY --from=web-builder /app/apps/web/out ./apps/web/out
 COPY examples ./examples
 COPY deploy/docker/entrypoint.sh /app/deploy/docker/entrypoint.sh
 
 RUN chmod +x /app/deploy/docker/entrypoint.sh \
-  && printf '#!/usr/bin/env bash\nexec bun run /app/apps/cli/src/index.ts "$@"\n' > /usr/local/bin/specfoundry \
-  && chmod +x /usr/local/bin/specfoundry \
+  && chmod +x /app/apps/cli/src/index.ts \
+  && ln -s /app/apps/cli/src/index.ts /usr/local/bin/specfoundry \
   && mkdir -p /data/artifacts /data/repo-cache
 
+RUN ln -s specfoundry /usr/local/bin/deepfactory
+
+# Settings work under both names, and the new one wins. These defaults stay under the old one, so that
+# they never beat a value from someone's own Compose file.
 ENV NODE_ENV=production \
     SPECFOUNDRY_HOST=0.0.0.0 \
     SPECFOUNDRY_PORT=4310 \
@@ -69,6 +77,6 @@ ENV NODE_ENV=production \
 EXPOSE 4310
 
 HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=5 \
-  CMD curl -fsS "http://127.0.0.1:${SPECFOUNDRY_PORT:-4310}/api/health" || exit 1
+  CMD curl -fsS "http://127.0.0.1:${DEEPFACTORY_PORT:-${SPECFOUNDRY_PORT:-4310}}/api/health" || exit 1
 
 ENTRYPOINT ["/app/deploy/docker/entrypoint.sh"]

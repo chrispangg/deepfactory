@@ -8,7 +8,9 @@ import {
   GitPullRequest,
   Info,
   Maximize2,
+  MessageSquare,
   Minimize2,
+  SquareTerminal,
   Workflow,
   X,
 } from "lucide-react";
@@ -16,6 +18,7 @@ import Link from "next/link";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { StageOutline } from "@/components/stage-outline";
 import { Button } from "@/components/ui/button";
+import { browserStorage } from "@/lib/browser-storage";
 import { chatRoute, HOME_ROUTE } from "@/lib/control-plane-routes";
 import { formatAge, type RequestState } from "@/lib/requests";
 import { getLeafSteps, type StageStep, withAnswerSent } from "@/lib/stages";
@@ -28,10 +31,12 @@ import { useFollowOutput } from "../hooks/use-follow-output";
 import { type Chat, repoName } from "../utils/build-chat";
 import type { ChatSource } from "../utils/chat-source";
 import { describeContinue } from "../utils/continue-run";
+import { getRaisedLimit } from "../utils/retry-task";
 import { Composer } from "./composer";
 import { DetailsPanel } from "./details-panel";
 import { Markdown } from "./markdown";
 import { StageStrip } from "./stage-strip";
+import { TerminalList } from "./terminal-list";
 import { LiveLine, stageHeadingId, TurnList, UserBubble } from "./turn-list";
 
 const STATE_LABELS: Record<RequestState, string> = {
@@ -45,6 +50,8 @@ const STATE_LABELS: Record<RequestState, string> = {
   stopped: "Stopped",
   done: "Finished",
 };
+
+const TERMINAL_KEY = "specfoundry:chat-terminal";
 
 const APPROVE_CLASS = "bg-emerald-500 px-3 text-[13px] text-zinc-950 hover:bg-emerald-400";
 
@@ -76,6 +83,8 @@ interface ChatViewProps {
   /** The step to show first under Details, when the address names one. */
   linkedRunId?: string;
   isSampleMode: boolean;
+  /** The agent a new run from here would use. */
+  nextAgent?: string;
   /** False for viewers, who can read a chat but not act on it. */
   canWrite: boolean;
   /** An answer on its way to the server. */
@@ -112,6 +121,7 @@ export function ChatView({
   source,
   linkedRunId,
   isSampleMode,
+  nextAgent,
   canWrite,
   pendingAnswer,
   changes,
@@ -129,6 +139,7 @@ export function ChatView({
   const [isExpanded, setIsExpanded] = useState(false);
   const [detailsRunId, setDetailsRunId] = useState(linkedRunId);
   const [isRetrying, setIsRetrying] = useState(false);
+  const [isTerminal, setIsTerminal] = useState(() => browserStorage.get(TERMINAL_KEY) === "on");
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const panelRef = useRef<HTMLElement>(null);
@@ -145,8 +156,15 @@ export function ChatView({
     scrollRef,
     chat,
     pendingAnswer,
+    isTerminal,
   );
 
+  const toggleTerminal = () => {
+    // The same place is at a different height in the other view, so both start at the latest output.
+    jumpToLatest();
+    setIsTerminal(!isTerminal);
+    browserStorage.set(TERMINAL_KEY, isTerminal ? "off" : "on");
+  };
   const togglePanel = (next: Panel) => {
     if (panel === null) openerRef.current = document.activeElement as HTMLElement | null;
     setPanel((current) => (current === next ? null : next));
@@ -232,11 +250,20 @@ export function ChatView({
   const approve = () => {
     if (gate) void onAnswer(gate, { answer: "approved" });
   };
+  const raisedLimit = source.kind === "task" ? getRaisedLimit(source.detail) : undefined;
   const retry = async () => {
     setIsRetrying(true);
-    await actions.send(chat.id, retryMessage(chat));
+    await (chat.taskId
+      ? actions.retryTask(chat.taskId, raisedLimit?.budget)
+      : actions.send(chat.id, retryMessage(chat)));
     setIsRetrying(false);
   };
+  const retryButton = (label: string) =>
+    canWrite && (
+      <Button className="px-3 text-[13px]" disabled={isRetrying} onClick={() => void retry()}>
+        {raisedLimit ? `${label} with ${raisedLimit.label}` : label}
+      </Button>
+    );
 
   const changesToggle = (label: string, className?: string, variant?: "outline") => (
     <Button
@@ -259,6 +286,13 @@ export function ChatView({
       ) : null;
     }
     const shared = { chatId: chat.id, inputRef };
+    const canStopRun = activeRun !== undefined && activeRun.status !== "cancelling";
+    const onStop =
+      chat.taskId && chat.canStopTask
+        ? () => void actions.stopTask(chat.taskId!)
+        : canStopRun
+          ? () => void actions.stop(activeRun.id)
+          : undefined;
     if (pendingAnswer || (state === "approval" && !gate)) {
       return (
         <Composer
@@ -288,18 +322,18 @@ export function ChatView({
             </div>
           }
           onSend={(note) => onAnswer(gate, { answer: "revise", note })}
+          onStop={onStop}
         />
       );
     }
     if (isActive) {
-      const canStop = activeRun && activeRun.status !== "cancelling";
       return (
         <Composer
           {...shared}
-          placeholder={canStop ? "Send a follow-up" : stateLabel}
-          disabled={!canStop}
-          onSend={(text) => (canStop ? actions.send(activeRun.id, text) : Promise.resolve(false))}
-          onStop={canStop ? () => void actions.stop(activeRun.id) : undefined}
+          placeholder={canStopRun ? "Send a follow-up" : stateLabel}
+          disabled={!canStopRun}
+          onSend={(text) => (canStopRun ? actions.send(activeRun.id, text) : Promise.resolve(false))}
+          onStop={onStop}
         />
       );
     }
@@ -307,8 +341,12 @@ export function ChatView({
       return (
         <Composer
           {...shared}
-          placeholder="Start a new run to continue"
-          hint={describeContinue(chat)}
+          placeholder={
+            state === "failed" || state === "stopped"
+              ? "Or start a new run"
+              : "Start a new run to continue"
+          }
+          hint={describeContinue(chat, nextAgent)}
           onSend={onContinue}
         />
       );
@@ -348,7 +386,7 @@ export function ChatView({
       <section
         aria-label="Chat"
         className={cn(
-          "flex min-w-0 flex-1 flex-col",
+          "@container flex min-w-0 flex-1 flex-col",
           panel && "max-lg:invisible",
           panel && isWide && "lg:hidden",
         )}
@@ -360,11 +398,33 @@ export function ChatView({
               <ArrowLeft />
             </Link>
           </Button>
-          <h1 className="min-w-0 truncate font-medium text-zinc-100 lg:pl-1" title={request.title}>
-            {request.title}
-          </h1>
-          {repo && <span className="hidden shrink-0 text-[13px] text-zinc-400 sm:inline">{repo}</span>}
+          <div className="flex min-w-0 flex-col lg:pl-1 @3xl:flex-row @3xl:items-baseline @3xl:gap-3">
+            <h1
+              className="min-w-0 truncate leading-5 font-medium text-zinc-100"
+              title={request.title}
+            >
+              {request.title}
+            </h1>
+            <p className="flex min-w-0 gap-3 text-xs leading-4 text-zinc-400 @3xl:shrink-0 @3xl:text-[13px]">
+              {repo && <span className="hidden shrink-0 sm:inline">{repo}</span>}
+              {request.agents && (
+                <span className="truncate" title={request.agents}>
+                  <span className="sr-only">Agent: </span>
+                  {request.agents}
+                </span>
+              )}
+            </p>
+          </div>
           <div className="ml-auto flex shrink-0 items-center gap-1">
+            <Button
+              variant="ghost"
+              className="text-[13px] text-zinc-400"
+              title={isTerminal ? "Show as a chat" : "Show as terminal output"}
+              onClick={toggleTerminal}
+            >
+              {isTerminal ? <MessageSquare /> : <SquareTerminal />}
+              <span className="max-sm:sr-only">{isTerminal ? "Chat" : "Terminal"}</span>
+            </Button>
             <Button
               variant="ghost"
               className={cn("text-[13px]", changes.files > 0 ? "text-zinc-200" : "text-zinc-400")}
@@ -431,7 +491,11 @@ export function ChatView({
                   </Link>
                 </p>
               )}
-              <TurnList turns={chat.turns} isOpen={state !== "pr" && state !== "done"} />
+              {isTerminal ? (
+                <TerminalList turns={chat.turns} />
+              ) : (
+                <TurnList turns={chat.turns} isOpen={state !== "pr" && state !== "done"} />
+              )}
 
               {pendingAnswer?.note && <UserBubble text={pendingAnswer.note} pending />}
               {liveLabel && (
@@ -473,7 +537,12 @@ export function ChatView({
                   running it may have stopped.
                 </p>
               )}
-              {state === "stopped" && <p className="text-[13px] text-zinc-400">Stopped</p>}
+              {state === "stopped" && (
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-3 text-[13px] text-zinc-400">
+                  Stopped
+                  {chat.taskId && retryButton("Continue")}
+                </div>
+              )}
               {state === "failed" && (
                 <section
                   aria-label="Failure"
@@ -489,15 +558,7 @@ export function ChatView({
                     </p>
                   )}
                   <div className="flex flex-wrap gap-2 empty:hidden">
-                    {canWrite && !chat.taskId && (
-                      <Button
-                        className="px-3 text-[13px]"
-                        disabled={isRetrying}
-                        onClick={() => void retry()}
-                      >
-                        Try again
-                      </Button>
-                    )}
+                    {retryButton("Try again")}
                     {changes.files > 0 &&
                       changesToggle(`See changes in ${fileCount}`, undefined, "outline")}
                   </div>
@@ -586,7 +647,11 @@ export function ChatView({
             ) : panel === "stages" ? (
               <section aria-label="Stages" className="flex h-full flex-col">
                 <div className="flex h-12 shrink-0 items-center justify-between border-b border-zinc-800 pr-2 pl-4">
-                  <h2 className="mr-auto text-sm font-medium text-zinc-100">Stages</h2>
+                  <h2 className="text-sm font-medium text-zinc-100">Stages</h2>
+                  {/* On a phone this covers the header that already says it. */}
+                  <p className="mr-auto min-w-0 truncate px-3 text-xs text-zinc-400 lg:invisible">
+                    {request.agents}
+                  </p>
                   {renderGraph && isWideScreen && (
                     <Button
                       variant="ghost"
@@ -630,6 +695,7 @@ export function ChatView({
                   {stages && (
                     <span className="shrink-0 text-[13px] text-zinc-400">
                       {getLeafSteps(stages).length} stages in this Blueprint
+                      {request.agents && `, ${request.agents}`}
                     </span>
                   )}
                 </div>

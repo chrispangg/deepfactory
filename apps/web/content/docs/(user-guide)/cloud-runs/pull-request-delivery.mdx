@@ -38,11 +38,13 @@ specfoundry agent run "Add idempotency key header support" \
 When a run finishes with `autoCreatePr: true`:
 
 1. Any dirty files (excluding internal `.specfoundry-*` files) are staged and committed as `SpecFoundry Agent <agent@specfoundry.local>` with the run title as the commit message. The name of a Blueprint stage is left out, here and in the PR title.
-2. If `HEAD` differs from the base branch, SpecFoundry pushes `HEAD:refs/heads/<workingBranch>` using ephemeral `-c http.extraHeader=Authorization: ...` headers — credentials are **never written into `.git/config`**.
+2. If `HEAD` differs from the base branch, SpecFoundry copies the new commits out of the sandbox, and [the server pushes them](#where-the-push-happens) to `<workingBranch>` at the address it cloned from.
 3. The configured `CodeForgeAdapter` checks for an existing open PR/MR for that branch:
    - If one exists, it updates the PR title and description in place (idempotent across follow-up turns).
-   - Otherwise, it opens a new PR/MR targeting `baseBranch`.
+   - Otherwise, it opens a new PR/MR targeting `baseBranch`, or [the branch the work started from](/docs/cloud-runs/launching-runs#where-the-work-starts) if you didn't choose one.
 4. The resulting `prUrl`, `prNumber`, `branchName`, `headSha`, and diff stats are persisted on `run.gitOutcome` and the chat links to the pull request beside **Review changes**.
+
+If a merge left conflicts that nobody resolved, the description names the files under **Unresolved conflicts**. Look at those before you merge the pull request.
 
 `gitOutcome.pushStarted` is `false` while the agent works and `true` from just before the push. If the server crashes after that and before `gitOutcome.pushed` is saved, the run fails instead of [starting again](/docs/concepts/cloud-agent-runs#server-restarts), so it can't open a second pull request.
 
@@ -51,30 +53,28 @@ When a run finishes with `autoCreatePr: true`:
 A Blueprint opens [one pull request for the whole task](/docs/concepts/blueprints-and-gates#the-pull-request), after its last stage. It works as above, with these differences:
 
 - The work is one commit on the branch, even if the agents made commits of their own.
-- The description names the task and has the last stage's summary. It also lists files that were too large to save, because the pull request doesn't have them.
+- The description names the task and has the last stage's summary, or each stage's if the task ends with [stages that ran at the same time](/docs/concepts/blueprints-and-gates#stages-that-run-at-the-same-time). It also lists files that were too large to save, because the pull request doesn't have them.
 - `gitOutcome` is on the task's last run.
 
 ### When a Blueprint's Pull Request Can't Be Opened
 
 The task fails with the reason, such as a token that may not open pull requests or a branch that someone else pushed to. The work of every stage is saved with the task's last run.
 
-Fix the cause, then send that run a follow-up. The error names the run. If sign-in is on, the command needs one of the server's [API keys](/docs/self-hosting/security-and-networking) with the `operator` or `admin` role:
+Fix the cause, then select **Try again** in the task's chat. That only opens the pull request, and no agent runs. If the branch already has an open one, it's updated instead.
+
+You can also [retry the task](/docs/concepts/blueprints-and-gates#retrying-a-task) with a command. If sign-in is on, it needs one of the server's [API keys](/docs/self-hosting/security-and-networking) with the `operator` or `admin` role:
 
 ```bash tab="From your computer"
-specfoundry agent followup <run-id> "Open the pull request" \
+specfoundry task retry <task-id> \
   --server https://foundry.example.com \
   --token <key>
 ```
 
 ```bash tab="In the server's container"
-bun run /app/apps/cli/src/index.ts agent followup <run-id> "Open the pull request" \
+specfoundry task retry <task-id> \
   --server http://127.0.0.1:4310 \
   --token <key>
 ```
-
-Don't ask for it in the chat. A message there starts a new run, which doesn't have the saved work.
-
-The agent runs once more with the saved work, and the pull request opens when it finishes. The task itself stays failed. Add `--detach` if you don't want to wait for it.
 
 ## Supported Code Forges
 
@@ -87,5 +87,33 @@ SpecFoundry wires three first-party `CodeForgeAdapter`s out of the box in `apps/
 | `azure-devops` | `AZURE_DEVOPS_PAT` | `AZURE_DEVOPS_BASE_URL` (default `https://dev.azure.com`), `AZURE_DEVOPS_PROJECT` | Accepts `owner` as `<org>/<project>` (or `<org>` when `AZURE_DEVOPS_PROJECT` is set) |
 
 <Callout type="info" title="Private repository cloning">
-Even when `autoCreatePr` is `false`, `CodeForgeAdapter.resolveGitAuthHeaders` automatically authenticates `git clone` for private repositories whenever the corresponding forge token is present in `SecretProvider`.
+SpecFoundry also uses the token to clone, even when `autoCreatePr` is `false`.
 </Callout>
+
+## Where the Push Happens
+
+The server pushes from a new, temporary repository of its own. The token is never in the sandbox once an agent has started, and the push doesn't use the sandbox's git settings, hooks or programs. SpecFoundry deletes the repository after the push or, if the server is killed during it, the next time it starts.
+
+- **Before the agent starts,** the token is used once inside the sandbox, to clone. It isn't saved there.
+- **The server needs `git`.** The Docker image has it. If you run SpecFoundry without Docker, install it.
+- **`pre-push` hooks don't run.** Put those checks in CI. Commit hooks, such as `pre-commit`, still run in the sandbox.
+- **Git LFS files aren't uploaded.** If an agent adds or changes one, nothing is pushed and the run fails with a message that names the files. Other work in a repository that uses Git LFS is pushed as usual.
+- **A repository on another host** gets no token, so its push still happens in the sandbox.
+
+## Where the Token Goes
+
+Each token is sent only to its own forge's address, with the same scheme, host and port:
+
+| Token | Address |
+| --- | --- |
+| `GITHUB_TOKEN` | `https://github.com`, and `https://api.github.com` for pull requests |
+| `GITLAB_TOKEN` | `GITLAB_BASE_URL` |
+| `AZURE_DEVOPS_PAT` | `AZURE_DEVOPS_BASE_URL` |
+
+A clone URL on any other host is cloned and pushed to without a token, so only public repositories work there. If the clone fails, the run's error says the token wasn't sent. Redirects, submodules and Git LFS servers on other hosts don't get it either.
+
+For a private repository, check these:
+
+- Use `https://github.com/...`, not `http://` or `www.github.com`.
+- Set `GITLAB_BASE_URL` to the address your GitLab server ends up at, usually `https://`.
+- For older Azure DevOps addresses such as `https://acme.visualstudio.com`, use `https://dev.azure.com/acme/...` instead.

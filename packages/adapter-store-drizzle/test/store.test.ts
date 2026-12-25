@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { assertArtifactStoreConformance, type TaskStatus } from "@specfoundry/protocol";
@@ -194,10 +194,11 @@ describe("packages/adapter-store-drizzle", () => {
 
       await createTask("leased", "running", at(-60_000));
       expect(await store.leaseTask("leased", "owner", TTL)).toBe(true);
-      expect(await store.leaseTask("leased", "owner", TTL)).toBe(true);
+      expect(await store.renewTaskLease("leased", "owner", TTL)).toBe(true);
+      expect(await store.renewTaskLease("leased", "someone-else", TTL)).toBe(false);
       expect(await store.leaseTask("leased", "someone-else", TTL)).toBe(false);
       expect(await claim()).toBeUndefined();
-      await store.leaseTask("leased", "owner", 0);
+      await store.renewTaskLease("leased", "owner", 0);
       expect(await claim()).toBe("leased");
       expect(await store.leaseTask("leased", "owner", TTL)).toBe(false);
 
@@ -226,10 +227,28 @@ describe("packages/adapter-store-drizzle", () => {
         createdAt: at(-60_000),
       });
       expect(await claim()).toBeUndefined();
-      await store.answerGate("gate-1", { responseAnswer: "approved", answeredAt: at(0) });
+      expect(await store.answerGate("gate-1", { responseAnswer: "approved", answeredAt: at(0) })).toBe(true);
+      expect(await store.answerGate("gate-1", { responseAnswer: "revise", answeredAt: at(0) })).toBe(false);
+      expect(await store.getGate("gate-1")).toMatchObject({ responseAnswer: "approved" });
+      expect((await store.getTask("waiting"))?.status).toBe("running");
       expect(await claim()).toBeUndefined();
-      await store.answerGate("gate-1", { responseAnswer: "approved", answeredAt: at(-TTL - 1) });
-      expect(await claim()).toBe("waiting");
+
+      // Earlier versions save the answer first, and that the task goes on after it.
+      for (const [id, answeredAt] of [["just-answered", at(0)], ["answered", at(-TTL - 1)]] as const) {
+        await createTask(id, "waiting_on_gate", at(-60_000));
+        await store.createGate({
+          ...gate,
+          id: `gate-${id}`,
+          taskId: id,
+          expectedOutputs: "",
+          status: "answered",
+          responseAnswer: "approved",
+          createdAt: at(-60_000),
+          answeredAt,
+        });
+      }
+      expect(await claim()).toBe("answered");
+      expect(await claim()).toBeUndefined();
 
       await createTask("finished", "completed", at(-60_000));
       expect(await store.leaseTask("finished", "owner", TTL)).toBe(false);
@@ -322,7 +341,10 @@ describe("packages/adapter-store-drizzle", () => {
     ]);
 
     const count = await migratePgStateStore(fakePg);
-    expect(count).toBeGreaterThanOrEqual(10);
+    const folder = join(import.meta.dir, "../drizzle");
+    const files = readdirSync(folder).sort();
+    expect(files.length).toBeGreaterThanOrEqual(11);
+    expect(count).toBe(files.flatMap((file) => splitSqlStatements(readFileSync(join(folder, file), "utf8"))).length);
     expect(executed.some((s) => s.includes("CREATE TABLE IF NOT EXISTS factory_snapshots"))).toBe(true);
     expect(executed.some((s) => s.includes("CREATE TABLE IF NOT EXISTS tasks"))).toBe(true);
     expect(executed.some((s) => s.includes("CREATE TABLE IF NOT EXISTS webhook_deliveries"))).toBe(true);

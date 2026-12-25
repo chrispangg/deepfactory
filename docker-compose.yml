@@ -4,11 +4,7 @@
 #   cp .env.example .env
 #   docker compose up --build
 #
-# Optional isolated Docker-in-Docker sandbox daemon (instead of host docker.sock):
-#   SPECFOUNDRY_DOCKER_INTERNAL_NETWORK=false \
-#   SPECFOUNDRY_DOCKER_PROXY_HOST=control-plane \
-#   DOCKER_HOST=tcp://dind:2375 \
-#   docker compose --profile dind up --build
+# To give sandboxes a Docker of their own instead of the host's, see docker-compose.dind.yml
 #
 # Hybrid Mode (Control Plane in Dokploy/VPS + Azure Container Apps Dynamic Sessions sandboxes):
 #   See deploy/dokploy/docker-compose.azure-aca.yml
@@ -32,10 +28,10 @@ services:
     networks:
       - specfoundry
 
-  # Builds the default sandbox image (Claude Code, Codex, Gemini CLI and OpenCode) and exits.
+  # Builds the default sandbox image (Claude Code, Codex, Gemini CLI, OpenCode and Pi) and exits.
   # Agent sandboxes start from this image, so the exited container is expected.
   sandbox-image:
-    image: specfoundry-agents:1
+    image: specfoundry-agents:2
     build:
       context: ./deploy/sandbox
     command: ["true"]
@@ -52,35 +48,45 @@ services:
         condition: service_healthy
       sandbox-image:
         condition: service_completed_successfully
-      sandbox-image-dind:
-        condition: service_completed_successfully
-        required: false
     ports:
-      - "${SPECFOUNDRY_PORT:-4310}:4310"
+      - "${DEEPFACTORY_PORT:-${SPECFOUNDRY_PORT:-4310}}:4310"
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:-specfoundry}:${POSTGRES_PASSWORD:-specfoundry}@postgres:5432/${POSTGRES_DB:-specfoundry}
       SPECFOUNDRY_HOST: 0.0.0.0
       SPECFOUNDRY_PORT: 4310
       SPECFOUNDRY_FACTORY_DIR: /factory
-      SPECFOUNDRY_RUNTIME: ${SPECFOUNDRY_RUNTIME:-/app/examples/runtime.docker-compose.yaml}
+      SPECFOUNDRY_RUNTIME: ${DEEPFACTORY_RUNTIME:-${SPECFOUNDRY_RUNTIME:-/app/examples/runtime.docker-compose.yaml}}
       SPECFOUNDRY_ARTIFACTS_DIR: /data/artifacts
       SPECFOUNDRY_REPO_CACHE_DIR: /data/repo-cache
       SPECFOUNDRY_SECRETS_FILE: /data/.env.secrets
       # Override sandbox provider if desired: docker | local | azure-aca-sessions
-      SPECFOUNDRY_SANDBOX: ${SPECFOUNDRY_SANDBOX:-}
+      SPECFOUNDRY_SANDBOX: ${DEEPFACTORY_SANDBOX:-${SPECFOUNDRY_SANDBOX:-}}
       # Default to "mock" for zero-key first boot; set to "auto" to use each worker's spec harness (claude-code / codex)
-      SPECFOUNDRY_HARNESS: ${SPECFOUNDRY_HARNESS:-mock}
+      SPECFOUNDRY_HARNESS: ${DEEPFACTORY_HARNESS:-${SPECFOUNDRY_HARNESS:-mock}}
       # How many stages a Blueprint task may run without an approval
-      SPECFOUNDRY_BLUEPRINT_MAX_STEPS: ${SPECFOUNDRY_BLUEPRINT_MAX_STEPS:-100}
+      SPECFOUNDRY_BLUEPRINT_MAX_STEPS: ${DEEPFACTORY_BLUEPRINT_MAX_STEPS:-${SPECFOUNDRY_BLUEPRINT_MAX_STEPS:-100}}
+      # How long one run may work and how much disk it may fill. Empty means 2 hours and 10 GB.
+      SPECFOUNDRY_MAX_RUN_HOURS: ${DEEPFACTORY_MAX_RUN_HOURS:-${SPECFOUNDRY_MAX_RUN_HOURS:-}}
+      SPECFOUNDRY_MAX_RUN_DISK_GB: ${DEEPFACTORY_MAX_RUN_DISK_GB:-${SPECFOUNDRY_MAX_RUN_DISK_GB:-}}
+      # What a repo's own factory may use. Empty means 10 million tokens or US$20 a task, and US$50 a day.
+      MAX_REPO_TASK_TOKENS: ${MAX_REPO_TASK_TOKENS:-}
+      MAX_REPO_TASK_COST_USD: ${MAX_REPO_TASK_COST_USD:-}
+      MAX_REPO_DAY_COST_USD: ${MAX_REPO_DAY_COST_USD:-}
       # Container-aware sibling Docker sandbox networking (Dokploy / host Docker Engine)
-      SPECFOUNDRY_CONTROL_PLANE_CONTAINER: ${SPECFOUNDRY_CONTROL_PLANE_CONTAINER:-auto}
-      SPECFOUNDRY_DOCKER_PROXY_HOST: ${SPECFOUNDRY_DOCKER_PROXY_HOST:-host.docker.internal}
-      SPECFOUNDRY_DOCKER_INTERNAL_NETWORK: ${SPECFOUNDRY_DOCKER_INTERNAL_NETWORK:-true}
+      SPECFOUNDRY_CONTROL_PLANE_CONTAINER: ${DEEPFACTORY_CONTROL_PLANE_CONTAINER:-${SPECFOUNDRY_CONTROL_PLANE_CONTAINER:-auto}}
+      SPECFOUNDRY_DOCKER_PROXY_HOST: ${DEEPFACTORY_DOCKER_PROXY_HOST:-${SPECFOUNDRY_DOCKER_PROXY_HOST:-host.docker.internal}}
+      SPECFOUNDRY_DOCKER_INTERNAL_NETWORK: ${DEEPFACTORY_DOCKER_INTERNAL_NETWORK:-${SPECFOUNDRY_DOCKER_INTERNAL_NETWORK:-true}}
+      # Hosts on your private network that agents may reach, separated by commas
+      SPECFOUNDRY_SANDBOX_PRIVATE_HOSTS: ${DEEPFACTORY_SANDBOX_PRIVATE_HOSTS:-${SPECFOUNDRY_SANDBOX_PRIVATE_HOSTS:-}}
       DOCKER_HOST: ${DOCKER_HOST:-}
-      # Without API keys, anyone who can reach the port can use the server. These three are passed on
+      # Without API keys, a new install makes an admin key and prints it in the log. These are passed on
       # only when .env sets them, because an empty value would hide one from runtime.yaml or the secrets file.
-      SPECFOUNDRY_API_KEYS:
-      SPECFOUNDRY_SESSION_SECRET:
+      DEEPFACTORY_API_KEYS:
+      SPECFOUNDRY_API_KEYS: # old name
+      DEEPFACTORY_AUTH_ENABLED:
+      SPECFOUNDRY_AUTH_ENABLED: # old name
+      DEEPFACTORY_SESSION_SECRET:
+      SPECFOUNDRY_SESSION_SECRET: # old name
       GITHUB_TOKEN:
       # Coding harness credentials (used by every harness except mock)
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
@@ -90,6 +96,7 @@ services:
       NPM_READ_TOKEN: ${NPM_READ_TOKEN:-}
       GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:-}
       SENTRY_WEBHOOK_SECRET: ${SENTRY_WEBHOOK_SECRET:-}
+      SPECFOUNDRY_GITHUB_COMMENT_ROLES: ${DEEPFACTORY_GITHUB_COMMENT_ROLES:-${SPECFOUNDRY_GITHUB_COMMENT_ROLES:-}}
       # Optional gate notifications
       TEAMS_GATE_WEBHOOK_URL: ${TEAMS_GATE_WEBHOOK_URL:-}
       CONTROL_PLANE_URL: ${CONTROL_PLANE_URL:-http://localhost:4310}
@@ -101,7 +108,7 @@ services:
       AZURE_CLIENT_SECRET: ${AZURE_CLIENT_SECRET:-}
     volumes:
       - specfoundry_data:/data
-      - ${SPECFOUNDRY_FACTORY_HOST_DIR:-./examples/sample-factory}:/factory:ro
+      - ${DEEPFACTORY_FACTORY_HOST_DIR:-${SPECFOUNDRY_FACTORY_HOST_DIR:-./examples/sample-factory}}:/factory:ro
       - ${DOCKER_SOCKET_PATH:-/var/run/docker.sock}:/var/run/docker.sock
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:4310/api/health"]
@@ -112,45 +119,9 @@ services:
     networks:
       - specfoundry
 
-  # Optional isolated Docker-in-Docker daemon for teams that prefer not to share the host Docker socket.
-  # Enable with: docker compose --profile dind up --build
-  dind:
-    image: docker:28-dind
-    profiles: ["dind"]
-    privileged: true
-    restart: unless-stopped
-    environment:
-      DOCKER_TLS_CERTDIR: ""
-    volumes:
-      - specfoundry_dind_data:/var/lib/docker
-    healthcheck:
-      test: ["CMD", "docker", "info"]
-      interval: 2s
-      timeout: 5s
-      retries: 30
-    networks:
-      - specfoundry
-
-  # The dind daemon keeps its own images, so the default sandbox image is built inside it too.
-  sandbox-image-dind:
-    image: docker:28-cli
-    profiles: ["dind"]
-    depends_on:
-      dind:
-        condition: service_healthy
-    environment:
-      DOCKER_HOST: tcp://dind:2375
-    command: ["docker", "build", "-t", "specfoundry-agents:1", "/sandbox"]
-    volumes:
-      - ./deploy/sandbox:/sandbox:ro
-    restart: "no"
-    networks:
-      - specfoundry
-
 volumes:
   specfoundry_pgdata:
   specfoundry_data:
-  specfoundry_dind_data:
 
 networks:
   specfoundry:

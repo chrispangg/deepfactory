@@ -108,7 +108,7 @@ export const MULTI_AGENT_MCP_TOOLS: MultiAgentMcpToolDef[] = [
         },
         worker: {
           type: "string",
-          description: "Optional factory worker profile name to assign to the child run.",
+          description: "Name of a worker in the factory. Defaults to your own worker.",
         },
         harness: {
           type: "string",
@@ -170,7 +170,7 @@ export const MULTI_AGENT_MCP_TOOLS: MultiAgentMcpToolDef[] = [
   {
     name: "apply_child_changes",
     description:
-      "Merge a finished child run's changes into your workspace, as uncommitted changes. If any file conflicts with your changes or another child's, nothing is applied and the conflicts are listed.",
+      "Merge a finished child run's changes into your workspace, as uncommitted changes. If any file conflicts with your changes or another child's, nothing is applied, and each conflict is listed with what's wrong. If one side renamed a file the other edited, the edits go to the renamed file, which is listed under moved.",
     inputSchema: {
       type: "object",
       required: ["runId"],
@@ -178,7 +178,8 @@ export const MULTI_AGENT_MCP_TOOLS: MultiAgentMcpToolDef[] = [
         runId: { type: "string", description: "The ID of your child run." },
         allowConflicts: {
           type: "boolean",
-          description: "Apply anyway, leaving conflict markers in the files for you to resolve.",
+          description:
+            "Apply anyway, and resolve the conflicts yourself. Overlapping edits get conflict markers. Where two versions can't share a file, such as an image, the second one is next to it, at the conflict's otherVersion. Deleted files that the other side changed are kept.",
         },
         allowUnfinished: {
           type: "boolean",
@@ -448,6 +449,18 @@ export class MultiAgentMcpServer {
     return jsonRpcError(rpc.id, -32601, `Method '${method}' not found.`);
   }
 
+  private waitForChild(callerRunId: string, childRunId: string): Promise<RunRecord | null> {
+    const deadline = Date.now() + this.maxWaitMs;
+    return this.runEngine.whileWaiting(callerRunId, async () => {
+      while (Date.now() < deadline) {
+        const child = await this.stateStore.getRun(childRunId);
+        if (child && isTerminalStatus(child.status)) return child;
+        await Bun.sleep(this.pollIntervalMs);
+      }
+      return null;
+    });
+  }
+
   private async invokeTool(
     callerRun: RunRecord,
     toolName: string,
@@ -458,7 +471,9 @@ export class MultiAgentMcpServer {
       if (!prompt) throw new Error("Tool argument 'prompt' is required.");
 
       const wait = args.wait === true;
-      // Claimed up front when waiting, or a worker could start the same run a second time.
+      // A run of a repo's factory leaves its child to the workers, which keep to the repo's share.
+      const runsHere = wait && !callerRun.factorySource;
+      // Claimed up front then, or a worker could start the same run a second time.
       const leaseOwner = `mcp-parent:${callerRun.id}`;
       const spawned = await this.runEngine.spawnChildRun(
         callerRun.id,
@@ -469,7 +484,7 @@ export class MultiAgentMcpServer {
           ...(typeof args.harness === "string" ? { harness: args.harness } : {}),
           ...(typeof args.model === "string" ? { model: args.model } : {}),
         },
-        wait ? { deferWake: true, claimImmediately: { leaseOwner } } : {},
+        runsHere ? { deferWake: true, claimImmediately: { leaseOwner } } : {},
       );
       const details = {
         mailboxMessageId: spawned.mailbox.id,
@@ -477,7 +492,9 @@ export class MultiAgentMcpServer {
       };
 
       if (wait) {
-        const execution = this.runEngine.executeRun(spawned.run.id, leaseOwner);
+        const execution = runsHere
+          ? this.runEngine.executeRun(spawned.run.id, leaseOwner)
+          : this.waitForChild(callerRun.id, spawned.run.id);
         const timeout = Promise.withResolvers<null>();
         const timer = setTimeout(() => timeout.resolve(null), this.maxWaitMs);
         const finalRun = await Promise.race([execution, timeout.promise]).finally(() =>
@@ -623,18 +640,29 @@ export class MultiAgentMcpServer {
 
 export function buildMultiAgentSystemPromptHint(
   runId: string,
-  opts: { isChild?: boolean } = {},
+  opts: {
+    isChild?: boolean;
+    /** How many child runs the task may start, if that's limited. */
+    maxChildRuns?: number;
+  } = {},
 ): string {
   return [
     "",
     "# Multi-Agent Orchestration (SpecFoundry)",
     `You are running as Cloud Agent Run \`${runId}\` with the \`${MULTI_AGENT_MCP_SERVER_NAME}\` MCP server connected.`,
-    "When a task benefits from parallel or specialized delegation, you can call:",
-    "- `spawn_child_run` to launch a child sub-agent run (set `wait: true` to block for its result, or `wait: false` to run in parallel)",
-    "- `wait_for_children` / `list_child_runs` / `get_child_run` to track child progress and outcomes",
-    "- `get_child_changes` to review what a finished child changed, then `apply_child_changes` to merge it into your workspace",
-    "- `read_mailbox` / `send_mailbox_message` to exchange durable messages with child runs or your parent run",
-    "A child starts with a copy of your files as they are when you spawn it, except files git ignores. Give parallel children different files to change. A child's work is lost from the final result unless you apply it.",
+    ...(opts.maxChildRuns === 0
+      ? [
+          "You can't start child runs yourself. Use `read_mailbox` / `send_mailbox_message` to exchange durable messages with your parent run.",
+        ]
+      : [
+          "When a task benefits from parallel or specialized delegation, you can call:",
+          "- `spawn_child_run` to launch a child sub-agent run (set `wait: true` to block for its result, or `wait: false` to run in parallel)",
+          "- `wait_for_children` / `list_child_runs` / `get_child_run` to track child progress and outcomes",
+          "- `get_child_changes` to review what a finished child changed, then `apply_child_changes` to merge it into your workspace",
+          "- `read_mailbox` / `send_mailbox_message` to exchange durable messages with child runs or your parent run",
+          "A child starts with a copy of your files as they are when you spawn it, except files git ignores. Give parallel children different files to change. A child's work is lost from the final result unless you apply it.",
+          ...(opts.maxChildRuns ? [`You can start at most ${opts.maxChildRuns} child runs for this task.`] : []),
+        ]),
     ...(opts.isChild
       ? [
           "You are a child run yourself. Your workspace is a copy of your parent's files. Leave your changes in it: your parent reviews and applies them after you finish. Don't push or open a pull request.",

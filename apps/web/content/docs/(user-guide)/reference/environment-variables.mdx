@@ -7,6 +7,8 @@ Environment variables configure both the default runtime bootstrap (when no `run
 
 With Docker Compose, Dokploy or Coolify, the server only gets variables that the Compose file lists under `environment:` in the `control-plane` service. Setting any other one in `.env` or an **Environment** tab does nothing until you [add it there](/docs/self-hosting/dokploy-and-coolify#raw-compose-files).
 
+The `specfoundry` command [doesn't read a `.env` file by itself](/docs/reference/cli#inside-a-repository-you-dont-trust). Docker Compose reads its own `.env` as before. Without Compose, add `--env-file .env`.
+
 ## Server, Factory & Runtime Selection
 
 | Variable | Default | Description |
@@ -25,10 +27,10 @@ With Docker Compose, Dokploy or Coolify, the server only gets variables that the
 | Variable | Default | Description |
 | --- | --- | --- |
 | `SPECFOUNDRY_API_KEYS` | — | Comma-separated API keys: `<key>` (defaults to `admin`) or `<user>:<role>:<key>` where role is `admin`, `operator`, or `viewer` |
-| `SPECFOUNDRY_AUTH_ENABLED` | Auto (`true` if keys exist) | Explicitly force authentication on (`true`) or off (`false`) |
+| `SPECFOUNDRY_AUTH_ENABLED` | [Depends on the server](/docs/self-hosting/security-and-networking#when-no-keys-are-set) | Turns sign-in on (`true`) or off (`false`). When it's on without any keys, the server makes an admin key |
 | `SPECFOUNDRY_SESSION_SECRET` | Derived from keys or random | HMAC secret for signing `sf_session` HttpOnly cookies |
-| `SPECFOUNDRY_SERVER_URL` | — | Default `--server` URL for remote `specfoundry agent` CLI commands |
-| `SPECFOUNDRY_API_TOKEN` | — | Default `--token` Bearer key for remote `specfoundry agent` CLI commands |
+| `SPECFOUNDRY_SERVER_URL` | — | Default `--server` URL for `specfoundry agent`, `task` and [the commands that send and follow work](/docs/reference/cli#sending-work-specfoundry-send). Wins over the default remote |
+| `SPECFOUNDRY_API_TOKEN` | — | Default `--token` Bearer key for the same commands |
 
 ## State, Artifacts & Secrets
 
@@ -44,12 +46,17 @@ With Docker Compose, Dokploy or Coolify, the server only gets variables that the
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `SPECFOUNDRY_HARNESS` | `auto` (`mock` in Compose) | Override harness for all workers (`auto`, `mock`, `claude-code`, `codex`, `opencode`, `gemini-cli`, or custom type) |
-| `SPECFOUNDRY_LLM_PROVIDER` | Auto-detected | Evaluator & scorer judge provider (`anthropic`, `openai`, `heuristic`) |
+| `SPECFOUNDRY_HARNESS` | `auto` (`mock` in Compose) | Override harness for all workers (`auto`, `mock`, `claude-code`, `codex`, `opencode`, `gemini-cli`, `pi`, or custom type) |
+| `SPECFOUNDRY_LLM_PROVIDER` | Auto-detected | Evaluator & scorer judge provider (`anthropic`, `openai`, `heuristic`). With `heuristic`, or in `mock` mode, no model is asked |
 | `SPECFOUNDRY_WORKER_MODE` | `all` | Run mode: `all` (API + worker pool), `api` (enqueue only), or `worker` (poll & execute only). Servers in `api` mode don't continue runs or Blueprint tasks after a restart |
 | `SPECFOUNDRY_WORKER_CONCURRENCY` | `4` | How many agents one server runs at once. Queued runs, child runs and Blueprint stages [share it](/docs/concepts/cloud-agent-runs#one-limit-per-server) |
 | `SPECFOUNDRY_WORKER_LEASE_TTL_SEC` | `60` | Run and Blueprint task lease duration in seconds. After a crash, a server waits this long before it continues a run or Blueprint task |
 | `SPECFOUNDRY_WORKER_POLL_MS` | `500` | Worker pool polling interval in milliseconds |
+| `SPECFOUNDRY_MAX_RUN_HOURS` | `2` | How many hours one run may work before it's [stopped with its work saved](/docs/foundry-config/runners-and-sandboxes#time-and-disk) |
+| `SPECFOUNDRY_MAX_RUN_DISK_GB` | `10` | How many GB one run may write in a Docker sandbox before it's stopped the same way |
+| `MAX_REPO_TASK_TOKENS` | `10000000` | Tokens one task of [a repo's own factory](/docs/self-hosting/security-and-networking#what-its-runs-may-use) may use |
+| `MAX_REPO_TASK_COST_USD` | `20` | US dollars one such task may cost |
+| `MAX_REPO_DAY_COST_USD` | `50` | US dollars all tasks of one repo may cost together in a day (UTC) |
 | `SPECFOUNDRY_BLUEPRINT_MAX_STEPS` | `100` | Stages a Blueprint task can run without an approval before it [stops](/docs/foundry-config/blueprints#stage-limit) |
 | `ANTHROPIC_API_KEY` | — | Anthropic API key for `claude-code` and Anthropic LLM evaluator/judge |
 | `ANTHROPIC_BASE_URL` | — | Anthropic-compatible gateway base URL for `claude-code` (e.g. `https://openrouter.ai/api`). Claude Code appends `/v1/messages` |
@@ -59,7 +66,7 @@ With Docker Compose, Dokploy or Coolify, the server only gets variables that the
 | `GEMINI_API_KEY` | — | Gemini API key for `gemini-cli` |
 | `NPM_READ_TOKEN` | `placeholder` in `.env.example` | Secret the sample factory's workers require. Their runs fail while it is empty |
 
-`opencode` uses whichever of the three provider keys are set. See [Provider Keys](/docs/foundry-config/workers-and-harnesses#provider-keys).
+The three provider keys stay on the server, which calls the models for the agents. `opencode` and `pi` use whichever of them are set. See [Provider Keys](/docs/foundry-config/workers-and-harnesses#provider-keys).
 
 ## Sandboxes & Docker Networking
 
@@ -67,20 +74,22 @@ With Docker Compose, Dokploy or Coolify, the server only gets variables that the
 | --- | --- | --- |
 | `SPECFOUNDRY_SANDBOX` | `docker` (or profile value) | Sandbox provider override: `docker`, `local`, or `azure-aca-sessions` |
 | `SPECFOUNDRY_REPO_CACHE_DIR` | `/data/repo-cache` (Compose) | Bare Git mirror cache directory |
-| `SPECFOUNDRY_CONTROL_PLANE_CONTAINER` | `auto` | Control Plane container ID/name (or `auto`) for sibling Docker `EgressProxy` attachment |
-| `SPECFOUNDRY_DOCKER_PROXY_HOST` | `host.docker.internal` | Hostname sandboxes use to reach `EgressProxy` |
-| `SPECFOUNDRY_DOCKER_INTERNAL_NETWORK` | `true` | Attach sandboxes with `networkPolicy` to an `--internal` Docker network (`false` for DinD) |
+| `SPECFOUNDRY_CONTROL_PLANE_CONTAINER` | `auto` | Control Plane container ID or name, or `auto` to detect it. Sandboxes reach their proxy through its networks |
+| `SPECFOUNDRY_DOCKER_PROXY_HOST` | `host.docker.internal` | Address of the Control Plane for containers, when it runs outside Docker or uses another Docker daemon |
+| `SPECFOUNDRY_DOCKER_INTERNAL_NETWORK` | `true` | Give each sandbox a network that leads only to its own proxy. With `false`, sandboxes can reach the Docker host |
+| `SPECFOUNDRY_SANDBOX_PRIVATE_HOSTS` | — | Hosts on your private network that Docker sandboxes may reach, separated by commas. The only way to open one to [a repo's own factory](/docs/self-hosting/security-and-networking#what-its-runs-may-use) |
 | `DOCKER_SOCKET_PATH` | `/var/run/docker.sock` | Host Docker socket path mounted in `docker-compose.yml` |
-| `DOCKER_HOST` | — | Remote Docker daemon endpoint (e.g. `tcp://dind:2375` when using `--profile dind`) |
+| `DOCKER_HOST` | — | Another Docker daemon to run sandboxes on. A network address without TLS lets anyone who can reach it take over that machine |
 
 ## Code Forges, Webhooks & Cloud Providers
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `GITHUB_TOKEN` / `GH_TOKEN` | — | GitHub PAT for private clones, PR creation, and PR comment replies |
-| `GITLAB_TOKEN` / `GITLAB_BASE_URL` | `https://gitlab.com` | GitLab access token and optional self-hosted instance URL |
-| `AZURE_DEVOPS_PAT` / `AZURE_DEVOPS_BASE_URL` / `AZURE_DEVOPS_PROJECT` | `https://dev.azure.com` | Azure DevOps PAT, base URL, and optional default project |
+| `GITHUB_TOKEN` / `GH_TOKEN` | — | GitHub PAT for private clones, PR creation, and PR comment replies. Sent [only to GitHub](/docs/cloud-runs/pull-request-delivery#where-the-token-goes) |
+| `GITLAB_TOKEN` / `GITLAB_BASE_URL` | `https://gitlab.com` | GitLab access token and optional self-hosted instance URL. The token is sent only to that address |
+| `AZURE_DEVOPS_PAT` / `AZURE_DEVOPS_BASE_URL` / `AZURE_DEVOPS_PROJECT` | `https://dev.azure.com` | Azure DevOps PAT, base URL, and optional default project. The PAT is sent only to that address |
 | `GITHUB_WEBHOOK_SECRET` | — | HMAC-SHA256 secret for `POST /webhooks/github` |
+| `SPECFOUNDRY_GITHUB_COMMENT_ROLES` | `OWNER,MEMBER,COLLABORATOR` | [Whose GitHub comments](/docs/foundry-config/automations-and-webhooks#whose-github-comments-count) may start agents |
 | `SLACK_SIGNING_SECRET` | — | Signing secret for `POST /webhooks/slack` |
 | `TEAMS_WEBHOOK_SECRET` | — | HMAC secret for `POST /webhooks/teams` |
 | `TEAMS_GATE_WEBHOOK_URL` | — | Incoming webhook URL for `TeamsGateNotifier` gate alerts |
@@ -98,4 +107,17 @@ With Docker Compose, Dokploy or Coolify, the server only gets variables that the
 | `NEXT_OUTPUT` | `export` | Set `NEXT_OUTPUT=standalone` to build a standalone Next.js server instead of static `apps/web/out` |
 | `SPECFOUNDRY_API_URL` | `http://127.0.0.1:4310` | Backend API proxy target during `next dev` or `standalone` mode |
 | `NEXT_PUBLIC_SITE_URL` | `http://localhost:4310` | Canonical site URL for Next.js metadata |
-| `NEXT_PUBLIC_GITHUB_URL` | `https://github.com/specfoundry/specfoundry` | Repository link rendered in the Fumadocs navbar |
+| `NEXT_PUBLIC_GITHUB_URL` | — | Repository link in the docs navigation. Without it, there is no link. Set it when you build the web app |
+
+## Both Names Work
+
+{/* old name: start */}
+SpecFoundry is being renamed to DeepFactory. Nothing you have set up needs to change yet:
+
+- Every `SPECFOUNDRY_` variable also works as `DEEPFACTORY_`, in `.env`, Compose, `runtime.yaml` and custom agents. If both are set, the `DEEPFACTORY_` one wins. An empty value counts as not set.
+- `deepfactory` runs the same command as `specfoundry`.
+- `/deepfactory` and `@deepfactory` work in GitHub comments, next to `/specfoundry` and `@specfoundry`.
+- `specfoundry-agents:2` and `deepfactory-agents:2` mean the same sandbox image. A run uses the one your Docker host has. Your own images can set `deepfactory.user` or `specfoundry.user`.
+
+If you use your own Compose file and want the new names, list them under `environment:` too.
+{/* old name: end */}

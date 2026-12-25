@@ -11,9 +11,11 @@ import type {
   RunRecord,
   RunRepoSpec,
   RunStatus,
+  MissingScoreRecord,
   ScoreRecord,
   SecretProvider,
   StateStore,
+  TaskBudget,
   TaskRecord,
 } from "@specfoundry/protocol";
 import type { BlueprintEdge, CompiledFactory, ResolvedBlueprintStage } from "@specfoundry/spec";
@@ -29,23 +31,41 @@ import {
   type ControlPlaneAuthConfig,
   type RunBudgetConfig,
 } from "./auth-guardrails.ts";
+import packageJson from "../package.json";
 import { AutomationDispatcher } from "./automation-dispatcher.ts";
 import { summarizeBenchmarkTrials, type BenchmarkEngine } from "./benchmark-engine.ts";
-import type { CloudAgentRunEngine, RunWorkerPool } from "./cloud-agent-runner.ts";
+import { type CloudAgentRunEngine, type RunWorkerPool, UnknownWorkerError } from "./cloud-agent-runner.ts";
 import { CronScheduler } from "./cron.ts";
 import {
+  explainIgnoredComment,
   handleGitHubPrCommentTrigger,
   parseAgentMentionCommand,
+  parseGitHubCommentRoles,
   verifyAndHandleSlackWebhook,
   verifyAndHandleTeamsWebhook,
 } from "./interactive-triggers.ts";
 import { MULTI_AGENT_MCP_PATH, MultiAgentMcpServer } from "./multi-agent-mcp.ts";
-import type { BlueprintOrchestrator, RunTaskOutcome } from "./orchestrator.ts";
+import { TaskConflictError, type BlueprintOrchestrator, type RunTaskOutcome } from "./orchestrator.ts";
+import { RepoFactoryReader, RepoFactoryReadError } from "./repo-factory-reader.ts";
+import { createRepoFilter, findRepo } from "./repo-spec.ts";
 import { TaskRecoveryLoop } from "./task-recovery.ts";
 import { handlePlatformApiRequest } from "./platform-api.ts";
 import { ScorerEngine } from "./scorer-engine.ts";
-import { summarizeTaskStages, type TaskStage } from "./task-stages.ts";
+import { removeLeftoverPushes } from "./server-push.ts";
+import { parseTaskBudget } from "./task-limit.ts";
+import { listTaskAgents, summarizeTaskStages, type TaskAgent, type TaskStage } from "./task-stages.ts";
 import { verifyAndNormalizeGitHubWebhook, verifyCustomWebhook } from "./webhook-ingress.ts";
+
+/**
+ * What a client can count on, so it doesn't have to compare versions. Add a name when the API gains
+ * something that a client must not assume, and never change what a name means.
+ */
+const API_FEATURES = ["answer-in-background", "repo-check", "repo-commit", "repo-filter"];
+
+const CODE_HOSTS = ["github", "gitlab", "azure-devops", "origin", "bitbucket"] as const;
+
+/** How many of the newest tasks or runs a `repo` filter looks through. */
+const REPO_FILTER_DEPTH = 1000;
 
 export interface BlueprintGraphNode {
   id: string;
@@ -247,7 +267,9 @@ export interface ControlPlaneRuntimeInfo {
 }
 
 export interface ControlPlaneDeps {
+  /** The factory to start with. A save in Factory Studio replaces it for everything that starts later. */
   factory: CompiledFactory;
+  onFactoryReloaded?: (factory: CompiledFactory) => void;
   stateStore: StateStore;
   /** Optional ArtifactStore powering /api/v1/runs/:id/files when runEngine is omitted. */
   artifactStore?: ArtifactStore;
@@ -269,6 +291,8 @@ export interface ControlPlaneDeps {
   mcpTokenSecret?: string;
   /** Control plane base URL reachable from inside sandboxes for /api/v1/mcp/multi-agent. */
   mcpControlPlaneUrl?: string;
+  /** Whose GitHub comments may start agents. Falls back to SPECFOUNDRY_GITHUB_COMMENT_ROLES. */
+  githubCommentRoles?: string;
   /** Optional CodeForge adapters (e.g. GitHub PR comment replies). */
   codeForges?: Record<string, CodeForgeAdapter>;
   secretProvider?: SecretProvider;
@@ -281,6 +305,8 @@ export interface ControlPlaneDeps {
   runtimeInfo?: ControlPlaneRuntimeInfo;
   /** Optional Control Plane authentication & RBAC config (falls back to SPECFOUNDRY_API_KEYS). */
   auth?: ControlPlaneAuthConfig;
+  /** Makes the app warn that anyone who can reach the server can use it. */
+  signInNotSetUp?: boolean;
 }
 
 const STATE_CHANGING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
@@ -415,25 +441,38 @@ export interface TaskListItem {
   activeStage?: string;
   /** One entry for each Blueprint stage the task has run. */
   stages: TaskStage[];
+  /** Each agent and model that worked on the task, in the order they started. */
+  agents: TaskAgent[];
+  /** The approval that has been open the longest. */
   openGate?: GateRecord;
+  /** Every open approval, oldest first. */
+  openGates: GateRecord[];
   scores: ScoreRecord[];
+  missingScores: MissingScoreRecord[];
 }
 
 function publishOutcome(eventBus: ControlPlaneEventBus, outcome: RunTaskOutcome): void {
   const taskId = outcome.task.id;
   eventBus.publish({ type: "task_updated", taskId, payload: outcome.task });
-  if (outcome.openGate) {
-    eventBus.publish({ type: "gate_opened", taskId, payload: outcome.openGate });
+  for (const gate of outcome.openGates) {
+    eventBus.publish({ type: "gate_opened", taskId, payload: gate });
   }
-  if (outcome.scores.length > 0) {
+  if (outcome.scores.length + outcome.missingScores.length > 0) {
     eventBus.publish({ type: "scores_updated", taskId, payload: outcome.scores });
   }
+}
+
+/** Slack and Teams show the person this text. They'd hide an error status behind one of their own. */
+function answerUnknownWorker(err: unknown) {
+  if (!(err instanceof UnknownWorkerError)) throw err;
+  return { ok: true as const, status: 200, body: { type: "message", text: err.message } };
 }
 
 export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request) => Promise<Response> {
   const eventBus = deps.eventBus ?? new ControlPlaneEventBus();
   let currentFactory = deps.factory;
   let blueprintGraph = buildBlueprintGraph(currentFactory);
+  const repoReader = new RepoFactoryReader();
   const authConfig = resolveControlPlaneAuthConfig(deps.auth);
 
   const broadcastOutcome = (outcome: RunTaskOutcome) => publishOutcome(eventBus, outcome);
@@ -444,8 +483,23 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
     return outcome;
   };
 
+  const executeTaskInBackground = (taskId: string) => {
+    void executeTaskAndBroadcast(taskId).catch((err) => {
+      eventBus.publish({
+        type: "event",
+        taskId,
+        payload: {
+          kind: "error",
+          code: "ORCHESTRATOR_ERROR",
+          message: err instanceof Error ? err.message : String(err),
+          fatal: true,
+        } satisfies NormalizedEvent,
+      });
+    });
+  };
+
   const dispatcher = new AutomationDispatcher({
-    factory: deps.factory,
+    getFactory: () => currentFactory,
     orchestrator: deps.orchestrator,
     runEngine: deps.runEngine,
     runSync: true,
@@ -463,6 +517,10 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
     const rawBody = new Uint8Array(await req.arrayBuffer());
     return { method: req.method, path: pathname, headers, rawBody };
   };
+
+  const githubCommentRoles = parseGitHubCommentRoles(
+    deps.githubCommentRoles ?? process.env.SPECFOUNDRY_GITHUB_COMMENT_ROLES,
+  );
 
   const mcpTokenSecret =
     deps.mcpTokenSecret ??
@@ -500,7 +558,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       }
       const incoming = await toIncomingRequest(req, pathname);
       const verified = await verifyAndNormalizeGitHubWebhook({
-        factoryName: deps.factory.name,
+        factoryName: currentFactory.name,
         req: incoming,
         secretProvider: deps.secretProvider,
         stateStore: deps.stateStore,
@@ -514,6 +572,17 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           duplicate: true,
           deliveryId: verified.event.deliveryId,
           event: verified.event.event,
+          dispatched: [],
+        });
+      }
+      const ignored = explainIgnoredComment(verified.event.payload, githubCommentRoles);
+      if (ignored) {
+        return jsonResponse({
+          accepted: true,
+          duplicate: false,
+          deliveryId: verified.event.deliveryId,
+          event: verified.event.event,
+          ignored,
           dispatched: [],
         });
       }
@@ -560,13 +629,13 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       }
       const incoming = await toIncomingRequest(req, pathname);
       const result = await verifyAndHandleSlackWebhook({
-        factoryName: deps.factory.name,
+        factoryName: currentFactory.name,
         req: incoming,
         secretProvider: deps.secretProvider,
         stateStore: deps.stateStore,
         runEngine: deps.runEngine,
         sync: url.searchParams.get("sync") === "true",
-      });
+      }).catch(answerUnknownWorker);
       if (!result.ok) {
         return jsonResponse({ error: result.error }, result.status);
       }
@@ -585,13 +654,13 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       }
       const incoming = await toIncomingRequest(req, pathname);
       const result = await verifyAndHandleTeamsWebhook({
-        factoryName: deps.factory.name,
+        factoryName: currentFactory.name,
         req: incoming,
         secretProvider: deps.secretProvider,
         stateStore: deps.stateStore,
         runEngine: deps.runEngine,
         sync: url.searchParams.get("sync") === "true",
-      });
+      }).catch(answerUnknownWorker);
       if (!result.ok) {
         return jsonResponse({ error: result.error }, result.status);
       }
@@ -601,7 +670,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
     const customWebhookMatch = pathname.match(/^\/webhooks\/([^/]+)$/);
     if (customWebhookMatch && req.method === "POST") {
       const webhookName = decodeURIComponent(customWebhookMatch[1]!);
-      const webhook = deps.factory.webhooks[webhookName];
+      const webhook = currentFactory.webhooks[webhookName];
       if (!webhook) {
         return jsonResponse({ error: `Unknown webhook '${webhookName}'.` }, 404);
       }
@@ -610,7 +679,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       }
       const incoming = await toIncomingRequest(req, pathname);
       const verified = await verifyCustomWebhook({
-        factoryName: deps.factory.name,
+        factoryName: currentFactory.name,
         webhook,
         req: incoming,
         queryParams: url.searchParams,
@@ -669,16 +738,16 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
 
       return jsonResponse({
         ok: true,
-        factoryName: deps.factory.name,
-        schemaVersion: deps.factory.schemaVersion,
+        factoryName: currentFactory.name,
+        schemaVersion: currentFactory.schemaVersion,
         authEnabled: authConfig.enabled,
         counts: {
-          workers: Object.keys(deps.factory.workers).length,
-          runners: Object.keys(deps.factory.runners).length,
-          stages: deps.factory.blueprint
-            ? Object.keys(deps.factory.blueprint.stageIndex).length
+          workers: Object.keys(currentFactory.workers).length,
+          runners: Object.keys(currentFactory.runners).length,
+          stages: currentFactory.blueprint
+            ? Object.keys(currentFactory.blueprint.stageIndex).length
             : 0,
-          scorers: Object.keys(deps.factory.scorers).length,
+          scorers: Object.keys(currentFactory.scorers).length,
         },
         ...(deps.runtimeInfo ? { runtime: deps.runtimeInfo } : {}),
       });
@@ -692,6 +761,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           user: null,
           role: null,
           authEnabled: false,
+          ...(deps.signInNotSetUp ? { signInNotSetUp: true } : {}),
         });
       }
       const current = authenticateCredentials(req, authConfig);
@@ -797,6 +867,52 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       }
       principal = authResult.principal;
     }
+    /** With sign-in on, the name always comes from the key, so nobody can write as someone else. */
+    const getAuthor = (claimed: string | undefined) => principal?.user ?? (claimed?.trim() || undefined);
+
+    const repoParam = url.searchParams.get("repo")?.trim();
+    const isWantedRepo = repoParam
+      ? createRepoFilter(repoParam, ({ codeForge = "github", owner, name }) => {
+          const forge = deps.codeForges?.[codeForge] ?? deps.runEngine?.getCodeForge(codeForge);
+          return owner && name ? forge?.getCloneUrl(owner, name) : undefined;
+        })
+      : undefined;
+
+    if (pathname === "/api/version" && req.method === "GET") {
+      return jsonResponse({ version: packageJson.version, features: API_FEATURES });
+    }
+
+    // A POST, because an address can hold more than a log should, and viewers don't start anything.
+    if (pathname === "/api/v1/repos/check" && req.method === "POST") {
+      let body: { address?: unknown; branch?: unknown };
+      try {
+        body = (await req.json()) as typeof body;
+      } catch {
+        return jsonResponse({ error: "Invalid JSON body." }, 400);
+      }
+      const { address, branch } = body;
+      if (typeof address !== "string" || typeof branch !== "string" || !address.trim() || !branch.trim()) {
+        return jsonResponse({ error: "Fields 'address' and 'branch' are required." }, 400);
+      }
+      const forges = CODE_HOSTS.flatMap(
+        (host) => deps.codeForges?.[host] ?? deps.runEngine?.getCodeForge(host) ?? [],
+      );
+      const repo = findRepo(address, forges);
+      if (!repo) return jsonResponse({ kind: "unknown-host" });
+      const forge = forges.find((candidate) => candidate.forge === repo.codeForge)!;
+      try {
+        const { owner, name } = repo;
+        const hasBranch = await repoReader.hasBranch({ forge, owner, name, branch: branch.trim() });
+        if (!hasBranch) return jsonResponse({ kind: "no-branch", repo });
+        const headers = await forge.resolveGitAuthHeaders({ factoryName: currentFactory.name, purpose: "worker" });
+        return jsonResponse({ kind: "ok", repo, hasToken: Object.keys(headers).length > 0 });
+      } catch (err) {
+        if (err instanceof RepoFactoryReadError) {
+          return jsonResponse({ kind: "unreadable", repo, reason: err.message });
+        }
+        throw err;
+      }
+    }
 
     if (pathname === "/api/factory" && req.method === "GET") {
       return jsonResponse({
@@ -824,7 +940,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
 
           send({
             type: "connected",
-            payload: { factoryName: deps.factory.name },
+            payload: { factoryName: currentFactory.name },
             ts: new Date().toISOString(),
           });
 
@@ -854,25 +970,33 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
     }
 
     if (pathname === "/api/tasks" && req.method === "GET") {
-      const limit = Number(url.searchParams.get("limit") ?? 50);
-      const tasks = await deps.stateStore.listTasks(Number.isFinite(limit) ? limit : 50);
+      const limitParam = Number(url.searchParams.get("limit") ?? 50);
+      const limit = Number.isFinite(limitParam) ? limitParam : 50;
+      const tasks = isWantedRepo
+        ? (await deps.stateStore.listTasks(REPO_FILTER_DEPTH))
+            .filter((task) => isWantedRepo(task.triggerPayload?._repo as RunRepoSpec | undefined))
+            .slice(0, limit)
+        : await deps.stateStore.listTasks(limit);
       const items: TaskListItem[] = await Promise.all(
         tasks.map(async (task) => {
-          const [runs, gates, scores] = await Promise.all([
+          const [runs, gates, scores, missingScores] = await Promise.all([
             deps.stateStore.listRunsForTask(task.id),
             deps.stateStore.listGatesForTask(task.id),
             deps.stateStore.listScoresForTask(task.id),
+            deps.stateStore.listMissingScores({ taskId: task.id }),
           ]);
           const topFrame = task.scopeStack[task.scopeStack.length - 1];
+          const openGates = gates.filter((g) => g.status === "open");
           return {
             task,
             runsCount: runs.length,
             ...(topFrame ? { activeStage: topFrame.currentStage } : {}),
             stages: summarizeTaskStages(runs),
-            ...(gates.find((g) => g.status === "open")
-              ? { openGate: gates.find((g) => g.status === "open") }
-              : {}),
+            agents: listTaskAgents(runs),
+            ...(openGates[0] ? { openGate: openGates[0] } : {}),
+            openGates,
             scores,
+            missingScores,
           };
         }),
       );
@@ -880,7 +1004,13 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
     }
 
     if (pathname === "/api/tasks" && req.method === "POST") {
-      let body: { prompt?: string; startStage?: string; triggerSource?: string; repo?: RunRepoSpec };
+      let body: {
+        prompt?: string;
+        startStage?: string;
+        triggerSource?: string;
+        repo?: RunRepoSpec;
+        budget?: unknown;
+      };
       try {
         body = (await req.json()) as typeof body;
       } catch {
@@ -893,11 +1023,13 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       }
 
       try {
-        const task = await deps.orchestrator.startTask(deps.factory, {
+        const budget = parseTaskBudget(body.budget);
+        const task = await deps.orchestrator.startTask(currentFactory, {
           prompt,
           triggerSource: body.triggerSource ?? "web",
           ...(body.startStage ? { startStage: body.startStage } : {}),
           ...(body.repo ? { repo: body.repo } : {}),
+          ...(budget ? { budget } : {}),
         });
         eventBus.publish({ type: "task_updated", taskId: task.id, payload: task });
 
@@ -907,19 +1039,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           return jsonResponse(outcome, 201);
         }
 
-        void executeTaskAndBroadcast(task.id).catch((err) => {
-          eventBus.publish({
-            type: "event",
-            taskId: task.id,
-            payload: {
-              kind: "error",
-              code: "ORCHESTRATOR_ERROR",
-              message: err instanceof Error ? err.message : String(err),
-              fatal: true,
-            } satisfies NormalizedEvent,
-          });
-        });
-
+        executeTaskInBackground(task.id);
         return jsonResponse({ task }, 201);
       } catch (err) {
         return jsonResponse(
@@ -935,13 +1055,50 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       const task = await deps.stateStore.getTask(taskId);
       if (!task) return jsonResponse({ error: `Task '${taskId}' not found.` }, 404);
 
-      const [runs, gates, events, scores] = await Promise.all([
+      const [runs, gates, events, scores, missingScores, usage] = await Promise.all([
         deps.stateStore.listRunsForTask(taskId),
         deps.stateStore.listGatesForTask(taskId),
         deps.stateStore.listEvents({ taskId }),
         deps.stateStore.listScoresForTask(taskId),
+        deps.stateStore.listMissingScores({ taskId }),
+        deps.orchestrator.getTaskUsage(task),
       ]);
-      return jsonResponse({ task, runs, stages: summarizeTaskStages(runs), gates, events, scores });
+      const stages = summarizeTaskStages(runs);
+      return jsonResponse({ task, runs, stages, gates, events, scores, missingScores, ...usage });
+    }
+
+    const taskActionMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/(cancel|retry)$/);
+    if (taskActionMatch && req.method === "POST") {
+      const taskId = decodeURIComponent(taskActionMatch[1]!);
+      if (!(await deps.stateStore.getTask(taskId))) {
+        return jsonResponse({ error: `Task '${taskId}' not found.` }, 404);
+      }
+      let budget: TaskBudget | undefined;
+      try {
+        const text = await req.text();
+        budget = text.trim() ? parseTaskBudget((JSON.parse(text) as { budget?: unknown }).budget) : undefined;
+      } catch (err) {
+        const error = err instanceof SyntaxError ? "Invalid JSON body." : (err as Error).message;
+        return jsonResponse({ error }, 400);
+      }
+
+      try {
+        if (taskActionMatch[2] === "cancel") {
+          const task = await deps.orchestrator.stopTask(taskId);
+          eventBus.publish({ type: "task_updated", taskId, payload: task });
+          return jsonResponse({ task }, 202);
+        }
+        const task = await deps.orchestrator.retryTask(taskId, { budget });
+        eventBus.publish({ type: "task_updated", taskId, payload: task });
+        if (url.searchParams.get("sync") === "true") {
+          return jsonResponse(await executeTaskAndBroadcast(taskId));
+        }
+        executeTaskInBackground(taskId);
+        return jsonResponse({ task }, 202);
+      } catch (err) {
+        if (!(err instanceof TaskConflictError)) throw err;
+        return jsonResponse({ error: err.message, code: err.code }, 409);
+      }
     }
 
     if (pathname === "/api/gates" && req.method === "GET") {
@@ -998,7 +1155,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         const answeredGate = await deps.orchestrator.respondToGate(gateId, {
           answer,
           ...(body.note?.trim() ? { note: body.note.trim() } : {}),
-          answeredBy: body.answeredBy?.trim() || principal?.user || "web-reviewer",
+          answeredBy: getAuthor(body.answeredBy) ?? "web-reviewer",
         });
 
         eventBus.publish({
@@ -1007,12 +1164,20 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           payload: answeredGate,
         });
 
+        if (url.searchParams.get("sync") === "false") {
+          executeTaskInBackground(answeredGate.taskId);
+          return jsonResponse({ gate: answeredGate }, 202);
+        }
         const outcome = await executeTaskAndBroadcast(answeredGate.taskId);
         return jsonResponse({
           gate: answeredGate,
           ...outcome,
         });
       } catch (err) {
+        if (err instanceof TaskConflictError) {
+          const gate = await deps.stateStore.getGate(gateId);
+          return jsonResponse({ error: err.message, code: err.code, gate }, 409);
+        }
         const msg = err instanceof Error ? err.message : String(err);
         const status = msg.includes("not found") ? 404 : 400;
         return jsonResponse({ error: msg }, status);
@@ -1021,8 +1186,8 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
 
     if (pathname === "/api/automations" && req.method === "GET") {
       return jsonResponse({
-        automations: Object.values(deps.factory.automations),
-        webhooks: Object.values(deps.factory.webhooks),
+        automations: Object.values(currentFactory.automations),
+        webhooks: Object.values(currentFactory.webhooks),
       });
     }
 
@@ -1052,10 +1217,14 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         : await deps.stateStore.listTasks(100);
 
       const rows: Array<{ score: ScoreRecord; taskPrompt: string }> = [];
+      const missingRows: Array<{ missing: MissingScoreRecord; taskPrompt: string }> = [];
       for (const task of tasks) {
         const scores = await deps.stateStore.listScoresForTask(task.id);
         for (const score of scores) {
           rows.push({ score, taskPrompt: task.prompt });
+        }
+        for (const missing of await deps.stateStore.listMissingScores({ taskId: task.id })) {
+          missingRows.push({ missing, taskPrompt: task.prompt });
         }
       }
 
@@ -1066,12 +1235,14 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
 
       return jsonResponse({
         scores: rows,
+        missingScores: missingRows,
         summary: {
           total,
           passed,
           failed: total - passed,
           passRate: total > 0 ? passed / total : null,
           avgScore,
+          unscored: missingRows.length,
         },
       });
     }
@@ -1083,6 +1254,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       const parentRunIdParam = url.searchParams.get("parentRunId");
       const standaloneParam = url.searchParams.get("standalone");
       const limitParam = Number(url.searchParams.get("limit") ?? 50);
+      const limit = Number.isFinite(limitParam) ? limitParam : 50;
 
       const runs = await deps.stateStore.listRuns({
         ...(statusParam
@@ -1091,10 +1263,12 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         ...(harnessParam ? { harnessType: harnessParam } : {}),
         ...(parentRunIdParam ? { parentRunId: parentRunIdParam } : {}),
         ...(standaloneParam === "true" ? { standaloneOnly: true } : {}),
-        limit: Number.isFinite(limitParam) ? limitParam : 50,
+        limit: isWantedRepo ? REPO_FILTER_DEPTH : limit,
       });
 
-      return jsonResponse({ runs });
+      return jsonResponse({
+        runs: isWantedRepo ? runs.filter((run) => isWantedRepo(run.repoSpec)).slice(0, limit) : runs,
+      });
     }
 
     if (pathname === "/api/v1/runs" && req.method === "POST") {
@@ -1144,7 +1318,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             triggerSource: body.triggerSource ?? "api",
             externalRef: body.externalRef,
             parentRunId: body.parentRunId,
-            author: body.author?.trim() || principal?.user,
+            author: getAuthor(body.author),
             ...(body.budget ? { budget: body.budget } : {}),
           },
           { deferWake: sync },
@@ -1171,14 +1345,15 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       const run = await deps.stateStore.getRun(runId);
       if (!run) return jsonResponse({ error: `Run '${runId}' not found.` }, 404);
 
-      const [messages, events, scores, children, mailbox] = await Promise.all([
+      const [messages, events, scores, missingScores, children, mailbox] = await Promise.all([
         deps.stateStore.listRunMessages(runId),
         deps.stateStore.listEvents({ runId }),
         deps.stateStore.listScoresForRun(runId),
+        deps.stateStore.listMissingScores({ runId }),
         deps.stateStore.listRuns({ parentRunId: runId, limit: 50 }),
         deps.stateStore.listMailboxMessages(runId),
       ]);
-      return jsonResponse({ run, messages, eventsCount: events.length, scores, children, mailbox });
+      return jsonResponse({ run, messages, eventsCount: events.length, scores, missingScores, children, mailbox });
     }
 
     const runEventsMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/events$/);
@@ -1318,7 +1493,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       try {
         const result = await deps.runEngine.submitFollowUp(
           runId,
-          { content: body.content, author: body.author?.trim() || principal?.user },
+          { content: body.content, author: getAuthor(body.author) },
           { deferWake: sync },
         );
         if (sync) {
@@ -1382,7 +1557,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       const run = await deps.stateStore.getRun(runId);
       if (!run) return jsonResponse({ error: `Run '${runId}' not found.` }, 404);
       const scores = await deps.stateStore.listScoresForRun(runId);
-      return jsonResponse({ scores });
+      return jsonResponse({ scores, missingScores: await deps.stateStore.listMissingScores({ runId }) });
     }
 
     const runScorePostMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/score$/);
@@ -1398,13 +1573,13 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
 
       const scorerEngine = deps.scorerEngine ?? new ScorerEngine({ stateStore: deps.stateStore });
       try {
-        const scores = await scorerEngine.scoreRun(deps.factory, runId, {
+        const result = await scorerEngine.scoreRun(currentFactory, runId, {
           ...(body.scorerSlug ? { scorerSlug: body.scorerSlug } : {}),
         });
-        if (scores.length > 0) {
-          eventBus.publish({ type: "scores_updated", runId, payload: scores });
+        if (result.scores.length + result.missingScores.length > 0) {
+          eventBus.publish({ type: "scores_updated", runId, payload: result.scores });
         }
-        return jsonResponse({ scores }, 201);
+        return jsonResponse(result, 201);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         return jsonResponse({ error: msg }, msg.includes("not found") ? 404 : 400);
@@ -1515,7 +1690,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
 
     // === Slice 10: Benchmark Suites API (/api/v1/benchmarks) ===
     if (pathname === "/api/v1/benchmarks" && req.method === "GET") {
-      const suites = Object.values(deps.factory.benchmarks);
+      const suites = Object.values(currentFactory.benchmarks);
       const benchRuns = await deps.stateStore.listBenchmarkRuns(25);
       const enrichedRuns = await Promise.all(
         benchRuns.map(async (run) => {
@@ -1560,7 +1735,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         return jsonResponse({ error: "Invalid JSON body." }, 400);
       }
       try {
-        const result = await deps.benchmarkEngine.runSuite(deps.factory, suiteSlug, body);
+        const result = await deps.benchmarkEngine.runSuite(currentFactory, suiteSlug, body);
         return jsonResponse(result, 201);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -1574,6 +1749,8 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       onFactoryReloaded: (updated) => {
         currentFactory = updated;
         blueprintGraph = buildBlueprintGraph(updated);
+        deps.runEngine?.setFactory(updated);
+        deps.onFactoryReloaded?.(updated);
       },
       stateStore: deps.stateStore,
       artifactStore: deps.artifactStore,
@@ -1615,12 +1792,21 @@ export function startControlPlaneServer(options: StartServerOptions) {
     options.runEngine?.getMultiAgentMcpConfig()?.tokenSecret ??
     process.env.SPECFOUNDRY_MCP_SECRET ??
     randomBytes(32).toString("hex");
-  const handler = createControlPlaneHandler({ ...options, eventBus, mcpTokenSecret });
+  let currentFactory = options.factory;
+  const handler = createControlPlaneHandler({
+    ...options,
+    eventBus,
+    mcpTokenSecret,
+    onFactoryReloaded: (factory) => {
+      currentFactory = factory;
+      options.onFactoryReloaded?.(factory);
+    },
+  });
 
   let cronScheduler: CronScheduler | null = null;
   if (options.enableCron !== false) {
     const dispatcher = new AutomationDispatcher({
-      factory: options.factory,
+      getFactory: () => currentFactory,
       orchestrator: options.orchestrator,
       runEngine: options.runEngine,
       runSync: true,
@@ -1630,7 +1816,7 @@ export function startControlPlaneServer(options: StartServerOptions) {
       },
     });
     cronScheduler = new CronScheduler({
-      factory: options.factory,
+      getFactory: () => currentFactory,
       stateStore: options.stateStore,
       onTrigger: async (event) => {
         await dispatcher.dispatch(event);
@@ -1660,6 +1846,8 @@ export function startControlPlaneServer(options: StartServerOptions) {
       enabled: true,
     });
   }
+
+  void removeLeftoverPushes().catch(() => {});
 
   const workerPool = options.workerPool;
   if (workerPool && options.enableWorker !== false) {

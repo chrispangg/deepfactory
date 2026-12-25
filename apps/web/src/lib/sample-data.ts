@@ -43,7 +43,7 @@ export const SAMPLE_HEALTH: HealthResponse = {
     artifacts: "azure-blob",
     secrets: "env",
     sandbox: "docker",
-    harnesses: ["claude-code", "codex", "opencode", "gemini-cli", "mock"],
+    harnesses: ["claude-code", "codex", "opencode", "gemini-cli", "pi", "mock"],
   },
 };
 
@@ -1759,6 +1759,7 @@ export const SAMPLE_TASKS: TaskListItem[] = [
       { name: "triage", scopePath: [], visits: 1, runId: "run_01j9spec_001", status: "succeeded", startedAt: "2026-12-22T21:30:05.000Z" },
       { name: "spec", scopePath: [], visits: 1, runId: "run_01j9spec_002", status: "paused_on_gate", startedAt: "2026-12-22T21:35:05.000Z" },
     ],
+    agents: [{ harnessType: "claude-code", model: "claude-sonnet-4-6" }],
     openGate: GATE_OPEN_SCHEMA,
     scores: ALL_SAMPLE_SCORES.filter((s) => s.score.taskId === "task_01j9spec_checkout").map(
       (s) => s.score,
@@ -1783,6 +1784,7 @@ export const SAMPLE_TASKS: TaskListItem[] = [
       { name: "spec", scopePath: [], visits: 1, runId: "run_01j9egress_spec", status: "succeeded", startedAt: "2026-12-22T20:04:10.000Z" },
       { name: "implement", scopePath: [], visits: 1, runId: "run_01j9cloud_002", status: "running", startedAt: "2026-12-22T21:12:08.000Z" },
     ],
+    agents: [{ harnessType: "claude-code", model: "claude-sonnet-4-6" }],
     scores: [],
   },
   {
@@ -1803,6 +1805,10 @@ export const SAMPLE_TASKS: TaskListItem[] = [
       { name: "spec", scopePath: [], visits: 1, runId: "run_01j9oauth_spec", status: "succeeded", startedAt: "2026-12-22T17:01:10.000Z" },
       { name: "implement", scopePath: [], visits: 1, runId: "run_01j9cloud_001", status: "succeeded", startedAt: "2026-12-22T17:20:05.000Z" },
       { name: "handoff", scopePath: [], visits: 1, runId: "run_01j9oauth_handoff", status: "succeeded", startedAt: "2026-12-22T18:03:25.000Z" },
+    ],
+    agents: [
+      { harnessType: "claude-code", model: "claude-sonnet-4-6" },
+      { harnessType: "codex", model: "gpt-5-codex" },
     ],
     scores: ALL_SAMPLE_SCORES.filter((s) => s.score.taskId === "task_01j9done_oauth").map(
       (s) => s.score,
@@ -1922,7 +1928,7 @@ export const SAMPLE_BENCHMARKS: BenchmarksResponse = {
       slug: "payments-api-reliability",
       name: "Payments API Reliability Suite",
       description:
-        "Evaluates coding harnesses on webhook idempotency, retry backoff, and Postgres migration safety.",
+        "Evaluates coding agents on webhook idempotency, retry backoff, and Postgres migration safety.",
       configurations: [
         { name: "claude-sonnet-4-6" },
         { name: "codex-gpt-5" },

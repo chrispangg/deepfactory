@@ -88,6 +88,10 @@ test("scores and benchmarks load only on their own pages", async ({ page }) => {
 });
 
 test("a failed scores request can be retried", async ({ page, consoleErrors }) => {
+  // Tasks from other tests reload the scores through this stream, which can clear the error first.
+  await page.route("**/api/events/stream", (route) =>
+    route.fulfill({ contentType: "text/event-stream", body: "retry: 600000\n\n" }),
+  );
   await page.route("**/api/scores", (route) => route.fulfill({ status: 500, json: {} }), {
     times: 1,
   });
@@ -112,6 +116,23 @@ test("a Blueprint can be started by hand, and old task links open its chat", asy
   await page.goto(`/blueprints?task=${taskId}`);
   await page.waitForURL(`**/chat?id=${taskId}`);
   await expect(page.getByRole("heading", { name: "Add a health check endpoint" })).toBeVisible();
+});
+
+test("warns when anyone who can reach the server can use it", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.getByRole("button", { name: "Start run" })).toBeVisible();
+  await expect(page.getByText("Sign-in is off.")).toBeHidden();
+
+  await page.route("**/api/auth/me", (route) =>
+    route.fulfill({
+      json: { authenticated: false, user: null, role: null, authEnabled: false, signInNotSetUp: true },
+    }),
+  );
+  await page.reload();
+  await expect(page.getByText("Sign-in is off.")).toBeVisible();
+  await expectNoSidewaysScroll(page);
+  await page.getByRole("link", { name: "Turn it on" }).click();
+  await expect(page.getByRole("heading", { name: "When No Keys Are Set" })).toBeInViewport();
 });
 
 test.describe("with sign-in on", () => {

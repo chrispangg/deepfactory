@@ -42,8 +42,6 @@ function git(cwd: string, ...args: string[]): string {
     [
       "git",
       "-c",
-      "commit.gpgsign=false",
-      "-c",
       "user.name=Teammate",
       "-c",
       "user.email=teammate@example.com",
@@ -209,8 +207,8 @@ test("a sandbox's warnings show once, and don't lower the run's score", async ()
     .filter((event) => event.kind === "error" && event.code === warning.code);
   expect(errors).toEqual([{ kind: "error", ...warning, fatal: false }]);
 
-  const [score] = await new ScorerEngine({ stateStore }).scoreRun(factory, run.id);
-  expect(score).toMatchObject({ passed: true });
+  const { scores } = await new ScorerEngine({ stateStore }).scoreRun(factory, run.id);
+  expect(scores).toMatchObject([{ passed: true }]);
 });
 
 describe("the reply after a failed one", () => {
@@ -333,7 +331,7 @@ describe("the reply after a failed one", () => {
     await reply(
       [
         "sed -i 's/^two, first turn$/two, committed/' app.txt",
-        "git -c user.name=A -c user.email=a@example.com -c commit.gpgsign=false commit -qam wip",
+        "git -c user.name=A -c user.email=a@example.com commit -qam wip",
         "sed -i 's/^seven$/seven, uncommitted/' app.txt",
         "exit 1",
       ].join("\n"),
@@ -424,7 +422,7 @@ describe("the reply after a failed one", () => {
     const { run } = await engine.enqueueRun({
       prompt: [
         "git init --quiet; echo one > tracked.txt; git add tracked.txt",
-        "git -c user.name=A -c user.email=a@example.com -c commit.gpgsign=false commit -qm first",
+        "git -c user.name=A -c user.email=a@example.com commit -qm first",
         "echo two >> tracked.txt; echo new > new.txt; exit 1",
       ].join("\n"),
       harness: "shell-script",

@@ -1,7 +1,12 @@
 import { readFileSync } from "node:fs";
 import { parse } from "yaml";
+import type { SandboxLimits, TaskBudget } from "@specfoundry/protocol";
 import type { ControlPlaneAuthConfig, RunBudgetConfig } from "./auth-guardrails.ts";
 import type { CustomHarnessConfig } from "./custom-harnesses.ts";
+import type { ModelPrices } from "./model-usage.ts";
+import { parseRepoBudget, type RepoBudget } from "./repo-budget.ts";
+import { parseRunLimits } from "./run-limits.ts";
+import { parseTaskBudget } from "./task-limit.ts";
 
 export type RuntimeStateConfig =
   | { provider: "sqlite"; path?: string }
@@ -25,8 +30,10 @@ export type RuntimeSandboxConfig =
       containerProxyHost?: string;
       /** Container ID/name or "auto" for sibling-container EgressProxy networking in Docker Compose / Dokploy. */
       controlPlaneContainer?: string;
-      /** Whether to attach sandboxes with networkPolicy to an --internal Docker network (default true). */
+      /** Whether each sandbox gets a Docker network that leads only to its own proxy (default true). */
       useInternalNetwork?: boolean;
+      /** Hosts on a private network that every sandbox may reach. A list, or text with commas. */
+      privateHosts?: string[];
     }
   | { provider: "local"; baseTempDir?: string }
   | {
@@ -46,7 +53,7 @@ export interface RuntimeNotifierConfig {
 }
 
 export interface RuntimeHarnessesConfig {
-  /** Optional harness override (e.g. "mock", "claude-code", "codex", "opencode", "gemini-cli", or "auto" to use each worker's spec harness). */
+  /** Optional harness override (e.g. "mock", "claude-code", "codex", "opencode", "gemini-cli", "pi", or "auto" to use each worker's spec harness). */
   defaultOverride?: string;
   adapters?: Record<
     string,
@@ -97,7 +104,15 @@ export interface RuntimeProfileConfig {
   llm?: RuntimeLlmConfig;
   notifiers?: RuntimeNotifierConfig[];
   auth?: ControlPlaneAuthConfig;
-  budgets?: RunBudgetConfig;
+  budgets?: RunBudgetConfig &
+    TaskBudget & {
+      /** What a repo's own factory may spend (default US$20 or 10 million tokens a task, and US$50 a day). */
+      repos?: Partial<RepoBudget>;
+    };
+  /** What one run may use (default 2 vCPUs, 4 GB of memory, 10 GB of disk and 2 hours). */
+  limits?: Partial<SandboxLimits>;
+  /** Prices by model name, in US dollars for a million tokens, for models SpecFoundry doesn't know. */
+  modelPrices?: ModelPrices;
   server?: {
     host?: string;
     port?: number;
@@ -147,6 +162,11 @@ function coerceBoolean(val: unknown): boolean | undefined {
   return undefined;
 }
 
+export function parseHostList(value: unknown): string[] {
+  const items = Array.isArray(value) ? value : typeof value === "string" ? value.split(",") : [];
+  return items.map((item) => String(item).trim()).filter(Boolean);
+}
+
 function coerceNumber(val: unknown): number | undefined {
   if (typeof val === "number" && Number.isFinite(val)) return val;
   if (typeof val === "string" && val.trim().length > 0) {
@@ -180,6 +200,7 @@ function normalizeInterpolatedProfile(raw: Record<string, unknown>): RuntimeProf
     if (useInternal !== undefined) {
       profile.sandbox.useInternalNetwork = useInternal;
     }
+    profile.sandbox.privateHosts = parseHostList(profile.sandbox.privateHosts);
   }
 
   if (Array.isArray(profile.notifiers)) {
@@ -239,10 +260,22 @@ function normalizeInterpolatedProfile(raw: Record<string, unknown>): RuntimeProf
   }
 
   if (profile.budgets && typeof profile.budgets === "object") {
-    const maxCost = coerceNumber((profile.budgets as { maxRunCostUsd?: unknown }).maxRunCostUsd);
-    if (maxCost !== undefined) profile.budgets.maxRunCostUsd = maxCost;
-    const maxTokens = coerceNumber((profile.budgets as { maxRunTokens?: unknown }).maxRunTokens);
-    if (maxTokens !== undefined) profile.budgets.maxRunTokens = maxTokens;
+    for (const key of ["maxRunCostUsd", "maxRunTokens", "maxTaskCostUsd", "maxTaskTokens"] as const) {
+      const raw: unknown = profile.budgets[key];
+      const limit = coerceNumber(raw);
+      if (limit !== undefined) profile.budgets[key] = limit;
+      else if (raw === "") delete profile.budgets[key];
+    }
+    parseTaskBudget(profile.budgets, "budgets");
+    if ("repos" in profile.budgets) profile.budgets.repos = parseRepoBudget(profile.budgets.repos);
+  }
+  profile.limits = parseRunLimits(profile.limits);
+
+  for (const [model, price] of Object.entries(profile.modelPrices ?? {})) {
+    const { input, output, cacheRead = 0, cacheWrite = 0 } = price ?? {};
+    if (![input, output, cacheRead, cacheWrite].every((value) => typeof value === "number" && value >= 0)) {
+      throw new Error(`runtime.yaml 'modelPrices.${model}' must have 'input' and 'output' prices, as numbers from 0 up.`);
+    }
   }
   return profile;
 }

@@ -16,7 +16,7 @@ import type { ExecStreamChunk, NormalizedEvent, UsageMetrics } from "./events.ts
  * Image sandboxes use when a runner doesn't name one. Built locally from `deploy/sandbox/Dockerfile`,
  * never pulled. Raise the tag whenever that Dockerfile changes: derived runner images are cached by it.
  */
-export const DEFAULT_SANDBOX_IMAGE = "specfoundry-agents:1";
+export const DEFAULT_SANDBOX_IMAGE = "specfoundry-agents:2";
 
 export interface SandboxCapabilities {
   supportedOs: Array<"linux" | "macos" | "windows">;
@@ -50,6 +50,11 @@ export interface SandboxHandle {
    * `workspaceDir`. Absent when the sandbox has a filesystem of its own.
    */
   rootDir?: string;
+  /**
+   * The request's `serverUrls`, in the same order, as addresses that work inside the sandbox.
+   * Absent when the original ones do.
+   */
+  serverUrls?: string[];
   /** Shown in the run, for example when the sandbox is smaller than its runner asked for. */
   warnings?: SandboxWarning[];
   metadata?: Record<string, unknown>;
@@ -65,12 +70,34 @@ export function resolveInSandbox(rootDir: string | undefined, path: string): str
   return rootDir && path.startsWith("/") ? `${rootDir}${path}` : path;
 }
 
+/** The most one run may use. */
+export interface SandboxLimits {
+  vcpus: number;
+  memoryGb: number;
+  diskGb: number;
+  hours: number;
+}
+
 export interface SandboxAllocateRequest {
   taskId?: string;
   runId: string;
   target: ResolvedRuntimeTarget;
+  /**
+   * Set for the server's own factory, whose author is trusted. Without it, the author may be hostile:
+   * the runner can't ask for more than `limits`, and `allowedHosts` doesn't open private addresses.
+   */
+  isServerFactory?: boolean;
+  /** The engine ends the run after `hours`. The rest is up to the provider, as far as it can. */
+  limits?: SandboxLimits;
+  /** Called once if the sandbox uses too much disk. It still has its files, so they can be saved. */
+  onDiskLimit?: (message: string) => void;
   env: Record<string, string>;
   networkPolicy?: NetworkPolicy | null;
+  /**
+   * What the sandbox may call on the server, whatever its `networkPolicy` says. It may call nothing
+   * else there. A URL that ends in "/" opens everything below it, any other only its own path.
+   */
+  serverUrls?: string[];
 }
 
 export interface SandboxExecRequest {
@@ -97,6 +124,8 @@ export interface SandboxProvider {
    */
   getFiles(handle: SandboxHandle, paths: string[]): Promise<Record<string, Uint8Array>>;
   execStream(handle: SandboxHandle, req: SandboxExecRequest): AsyncIterable<ExecStreamChunk>;
+  /** Ends everything that runs in the sandbox, whatever started it, and keeps the files. */
+  stopProcesses?(handle: SandboxHandle): Promise<void>;
   release(handle: SandboxHandle): Promise<void>;
   /** Removes what a stopped server left of a run's sandbox, if sandboxes can outlive the server. */
   releaseLeftover?(runId: string): Promise<void>;
@@ -105,6 +134,34 @@ export interface SandboxProvider {
 // ---------------------------------------------------------------------------
 // 2. HarnessAdapter (claude-code, codex, cursor-cli, mock)
 // ---------------------------------------------------------------------------
+
+/** A model provider that an agent's CLI calls with a key. */
+export interface ModelRoute {
+  /** Names the provider, for example "openrouter". Letters, digits, "-" and "_" only. */
+  id: string;
+  /** Which provider's API it speaks. */
+  api: "openai" | "anthropic" | "gemini";
+  /** The base URL, up to where the CLI adds a path such as `/responses` or `/v1/messages`. */
+  upstream: string;
+  /** The environment variable that holds the key. */
+  keyName: string;
+}
+
+export interface ModelEndpoint extends ModelRoute {
+  /** What the CLI must call instead of `upstream`. Its key there is already in `authEnv`. */
+  url: string;
+}
+
+export interface HarnessModelRequest {
+  /** The CLI's environment, which includes what the sandbox image sets. */
+  env: Record<string, string>;
+  model?: string;
+  /** Runs a command in the sandbox and returns its output, stopping it once that contains `until`. */
+  run(cmd: string[], options?: { env?: Record<string, string>; until?: string }): Promise<string>;
+}
+
+/** Why an agent has to call its model itself, as the end of a sentence that starts with "because". */
+export class ModelRouteError extends Error {}
 
 export interface HarnessStageContext {
   systemPrompt: string;
@@ -116,6 +173,8 @@ export interface HarnessStageContext {
   factoryRoot?: string;
   /** `SandboxHandle.rootDir`. Pass absolute paths through `resolveInSandbox`, including those written into files. */
   rootDir?: string;
+  /** See `HarnessCommandRequest.modelEndpoints`. */
+  modelEndpoints?: ModelEndpoint[];
 }
 
 export interface HarnessCommandRequest {
@@ -128,6 +187,11 @@ export interface HarnessCommandRequest {
   rootDir?: string;
   /** `SandboxCapabilities.containerIsolation` of the sandbox this command will run in. */
   containerIsolation?: boolean;
+  /**
+   * Set when the server calls the model for the agent. Point the CLI at each `url`: the real keys
+   * aren't in the sandbox.
+   */
+  modelEndpoints?: ModelEndpoint[];
 }
 
 export interface HarnessSessionRequest {
@@ -150,6 +214,16 @@ export interface HarnessAdapter {
   readonly sessionStatePaths: string[];
   /** Provider keys this CLI can use, passed through for workers with `auth.source: environment`. */
   readonly environmentAuthKeys?: string[];
+  /**
+   * Finds the model providers this CLI will call, so that the server can call them for it, keep
+   * their keys out of the sandbox and count what they report. Throws a `ModelRouteError` if the
+   * server can't. Without this method, the CLI gets the keys and its own counts are used.
+   *
+   * It runs before anything from a repository is in the sandbox.
+   */
+  findModelRoutes?(req: HarnessModelRequest): Promise<ModelRoute[]>;
+  /** Set for a stand-in that never calls a model, so that nothing has to count what it costs. */
+  readonly callsNoModel?: boolean;
 
   buildStagedFiles(ctx: HarnessStageContext): Record<string, string>;
   buildCommand(req: HarnessCommandRequest): HarnessCommandSpec;
@@ -228,6 +302,40 @@ export interface ScopeFrame {
    * Tasks saved by versions before this field don't have it.
    */
   previousRunId?: string | null;
+  /** The last attempt at `currentStage` that someone retried. A later run belongs to the new attempt. */
+  retriedRunId?: string;
+  /** Set while `currentStage` and others next to it run at the same time. Only the last frame has it. */
+  parallel?: ParallelStages;
+}
+
+/** Stages that run at the same time, from their start until their work is merged. */
+export interface ParallelStages {
+  /** The task's latest run when they started, or null if it had none. */
+  startRunId: string | null;
+  /** The files that every branch starts from. Without it, they start from a clone. */
+  startSnapshotKey?: string;
+  /** In the order the Blueprint lists them, which is also the order they're merged in. */
+  branches: ParallelBranch[];
+  /** The run that merges the branches, once all of them have finished. */
+  mergeRunId?: string;
+}
+
+/** One of the stages that run at the same time. If it's a group, the stages inside it take turns. */
+export interface ParallelBranch {
+  stage: string;
+  /** Where the branch is. Empty once it has finished. */
+  scopeStack: ScopeFrame[];
+  /** The branch's latest run, or null before its first. */
+  lastRunId: string | null;
+  /** Where the Blueprint goes after `stage`, once the branch has finished. */
+  nextStage?: string;
+}
+
+/** What a whole task may use, with all its child runs. Without a value, that isn't limited. */
+export interface TaskBudget {
+  /** Input and output tokens. */
+  maxTaskTokens?: number;
+  maxTaskCostUsd?: number;
 }
 
 export interface FactorySnapshotRecord {
@@ -238,9 +346,29 @@ export interface FactorySnapshotRecord {
   createdAt: string;
 }
 
+/**
+ * The repo that brought its own factory, and where in it that was read. The author may be hostile.
+ * Limits and secrets go by this repo, because two repos with the same files share a saved version.
+ */
+export interface FactorySource {
+  codeForge: CodeForgeAdapter["forge"];
+  owner: string;
+  name: string;
+  /** The repo's default branch. The code can come from another one. */
+  branch: string;
+  commit: string;
+}
+
+/** The same for every spelling of a repo's name that leads to the same repo. */
+export function getRepoKey({ codeForge, owner, name }: FactorySource): string {
+  return `${codeForge}/${owner}/${name}`.toLowerCase();
+}
+
 export interface TaskRecord {
   id: string;
   snapshotId: string;
+  /** Missing when the task uses the server's own factory. */
+  factorySource?: FactorySource;
   triggerSource: string;
   triggerPayload?: Record<string, unknown>;
   prompt: string;
@@ -248,7 +376,11 @@ export interface TaskRecord {
   scopeStack: ScopeFrame[];
   /** Why the task failed, when none of its runs can say. */
   errorMessage?: string;
-  /** Goes up by one with every step that `StateStore.commitTaskStep` saves. */
+  /** What this task may use, where that differs from the server's limits. */
+  budget?: TaskBudget;
+  /** When someone last retried it. Stages from before that don't count towards the stage limit. */
+  retriedAt?: string;
+  /** Goes up by one with every step that `StateStore.commitTaskStep` saves, and with a stop or retry. */
   version: number;
   createdAt: string;
   updatedAt: string;
@@ -270,6 +402,8 @@ export interface RunRepoSpec {
   /** Explicit git clone URL or local repo path (overrides forge/owner/name when set). */
   cloneUrl?: string;
   baseBranch?: string;
+  /** The full id of the commit to start from. Needs `baseBranch`, whose latest is the default. */
+  commit?: string;
   workingBranch?: string;
   /** Opt-in branch push & PR creation when the run produces changes (default false). */
   autoCreatePr?: boolean;
@@ -304,9 +438,19 @@ export interface RunRecord {
   triggerSource?: string;
   externalRef?: string;
   factoryName?: string;
+  /**
+   * The saved factory this run started with. Blueprint stages don't have it, because they use the
+   * one of their task. Runs from earlier versions get it when they next start.
+   */
+  factorySnapshotId?: string;
+  /** Missing when the run uses the server's own factory. */
+  factorySource?: FactorySource;
   workerName: string;
   harnessType: string;
+  /** The model asked for. Missing when the agent was left to use its own default. */
   model?: string;
+  /** The model the agent said it used. Not every agent says. */
+  reportedModel?: string;
   reasoningLevel?: string;
   runnerName?: string;
   harnessSessionId?: string;
@@ -364,6 +508,7 @@ export interface GateRecord {
   gateName: string;
   prompt: string;
   expectedOutputs: string;
+  /** "expired" when the task was stopped before anyone answered. */
   status: "open" | "answered" | "expired";
   responseAnswer?: string;
   responseNote?: string;
@@ -394,6 +539,19 @@ export interface ScoreRecord {
   passed: boolean;
   rationale: string;
   modelUsed?: string;
+  createdAt: string;
+}
+
+/** A scorer whose model gave no answer that can be used. There's no score then, good or bad. */
+export interface MissingScoreRecord {
+  taskId?: string;
+  /** Left out when the scorer looks at the whole task. */
+  runId?: string;
+  stageName?: string;
+  scorerName: string;
+  model?: string;
+  /** Shown to people, so it never holds a key or anything the model provider sent. */
+  reason: string;
   createdAt: string;
 }
 
@@ -429,8 +587,10 @@ export interface BenchmarkTrialRecord {
   taskSlug: string;
   runId?: string;
   status: "succeeded" | "failed";
-  score: number;
-  passed: boolean;
+  /** Null, like `passed`, if the model that should have graded the trial gave no answer. */
+  score: number | null;
+  passed: boolean | null;
+  /** Why it got this score, or none. */
   rationale: string;
   durationMs: number;
   usage?: UsageMetrics;
@@ -457,8 +617,25 @@ export interface TaskStep {
   gate?: GateRecord;
 }
 
+/** Puts a failed or stopped task back to work. */
+export interface TaskRetry {
+  taskId: string;
+  /** The task's version when this was decided. */
+  version: number;
+  scopeStack: ScopeFrame[];
+  budget?: TaskBudget;
+  retriedAt: string;
+  /** Approvals to open again that the task was stopped at. */
+  reopen?: Array<{ gateId: string; runId: string }>;
+  /** Whether there's nothing to do until someone answers an approval. */
+  waits?: boolean;
+  /** Pushes the run's work again. With `requeue`, the run does that itself. */
+  push?: { runId: string; gitOutcome: RunGitOutcome; requeue: boolean };
+}
+
 export interface StateStore {
   readonly id: string;
+  /** Changes nothing if there is a snapshot with this id. */
   saveSnapshot(snapshot: FactorySnapshotRecord): Promise<void>;
   getSnapshot(id: string): Promise<FactorySnapshotRecord | null>;
 
@@ -473,31 +650,53 @@ export interface StateStore {
    */
   claimNextRunnableTask(leaseOwner: string, leaseTtlMs: number): Promise<TaskRecord | null>;
   /**
-   * Takes or renews the lease on an unfinished task. Returns false, and changes nothing, if someone
-   * else holds it. A `leaseTtlMs` of 0 lets anyone claim the task at once.
+   * Takes the lease on an unfinished task, which makes it "running". Returns false, and changes
+   * nothing, if someone holds it.
    */
   leaseTask(id: string, leaseOwner: string, leaseTtlMs: number): Promise<boolean>;
   /**
+   * Returns false, and changes nothing, once the task has ended, waits, or isn't `leaseOwner`'s any
+   * more. A `leaseTtlMs` of 0 lets anyone claim the task at once.
+   */
+  renewTaskLease(id: string, leaseOwner: string, leaseTtlMs: number): Promise<boolean>;
+  /**
    * Saves a step in one transaction. Returns false, and changes nothing, if the lease went to
-   * someone else or the task isn't at `version` any more.
+   * someone else or the task isn't at `version` any more. A task with several approvals only starts
+   * to wait if none of them has been answered by now. Otherwise it stays "running", with its lease.
    */
   commitTaskStep(step: TaskStep): Promise<boolean>;
+  /**
+   * Stops an unfinished task in one transaction: the task ends as "cancelled", its open approvals
+   * expire, and all its runs and their child runs are asked to stop, or end if they were queued.
+   * Returns the runs this changed, or null if it changed nothing, because the task had ended or
+   * its latest run has `gitOutcome.pushStarted` without `pushed`.
+   */
+  stopTask(id: string, stoppedAt: string): Promise<RunRecord[] | null>;
+  /**
+   * Saves a retry in one transaction, after which anyone can lease the task at once. Returns false,
+   * and changes nothing, if the task isn't at `version`, has an unfinished run, or neither has ended
+   * nor waits for an approval.
+   */
+  retryTask(retry: TaskRetry): Promise<boolean>;
 
   createRun(run: RunRecord): Promise<void>;
   getRun(id: string): Promise<RunRecord | null>;
   listRuns(filter?: RunListFilter): Promise<RunRecord[]>;
   updateRun(id: string, patch: Partial<RunRecord>): Promise<void>;
   listRunsForTask(taskId: string): Promise<RunRecord[]>;
+  /** The task's runs, their child runs, and so on down, in no particular order. */
+  listRunTree(taskId: string): Promise<RunRecord[]>;
   /**
    * Leases the oldest queued run that is free to start. A Blueprint task starts its own stages, so
    * a run of one is only free once the task has ended, when it holds a reply. A child run isn't
    * free while its parent may have lost its server. Pass `parentRunIds` to look only at the child
-   * runs of those runs.
+   * runs of those runs, and `exceptRepos` to pass over runs whose factory came from these repos, as
+   * named by `getRepoKey`.
    */
   claimNextRunnableRun(
     leaseOwner: string,
     leaseTtlMs: number,
-    filter?: { parentRunIds?: string[] },
+    filter?: { parentRunIds?: string[]; exceptRepos?: string[] },
   ): Promise<RunRecord | null>;
   /** Leases this run. Returns false if it isn't queued any more. */
   claimRun(id: string, leaseOwner: string, leaseTtlMs: number): Promise<boolean>;
@@ -531,17 +730,36 @@ export interface StateStore {
   getGate(id: string): Promise<GateRecord | null>;
   listOpenGates(): Promise<GateRecord[]>;
   listGatesForTask(taskId: string): Promise<GateRecord[]>;
+  /** Answers an open approval and lets its task go on. Returns false if it isn't open any more. */
   answerGate(
     id: string,
     answer: { responseAnswer: string; responseNote?: string; answeredBy?: string; answeredAt: string },
-  ): Promise<void>;
+  ): Promise<boolean>;
+
+  /**
+   * Adds to what the factory of a repo spent on a day, such as "2026-12-31", and returns that day's
+   * total. `repo` is named by `getRepoKey`. Add 0 to only read it.
+   */
+  addRepoSpending(repo: string, day: string, costUsd: number): Promise<number>;
+  /**
+   * Adds to what the server's own model requests used for a task, or for a run without one, and
+   * returns the total. Add nothing to only read it, and less than nothing to correct it.
+   */
+  addServerModelUsage(
+    workId: string,
+    usage: { tokens: number; costUsd: number },
+  ): Promise<{ tokens: number; costUsd: number }>;
 
   appendEvent(event: Omit<EventRecord, "id" | "seq">): Promise<EventRecord>;
   listEvents(filter: { taskId?: string; runId?: string; stageName?: string; afterSeq?: number }): Promise<EventRecord[]>;
 
+  /** Also forgets that the scorer had no score for the same run, or for the task if there's no run. */
   saveScore(score: ScoreRecord): Promise<void>;
   listScoresForTask(taskId: string): Promise<ScoreRecord[]>;
   listScoresForRun(runId: string): Promise<ScoreRecord[]>;
+  /** Replaces what an earlier try of the scorer left for the same run or task. */
+  saveMissingScore(missing: MissingScoreRecord): Promise<void>;
+  listMissingScores(filter: { taskId: string } | { runId: string }): Promise<MissingScoreRecord[]>;
 
   postMailboxMessage(msg: Omit<RunMailboxMessage, "id">): Promise<RunMailboxMessage>;
   listMailboxMessages(runId: string): Promise<RunMailboxMessage[]>;
@@ -559,6 +777,11 @@ export interface StateStore {
    * Returns true if newly recorded (caller should process), false if already seen (duplicate).
    */
   recordWebhookDelivery(webhookName: string, deliveryId: string): Promise<boolean>;
+
+  /** Something the server decided for itself on an earlier start, or null. */
+  getSetting(name: string): Promise<string | null>;
+  /** Saves the value unless there is one already, and returns the one that's saved. */
+  saveSettingOnce(name: string, value: string): Promise<string>;
 
   /** Lists recent recorded webhook deliveries (most recent first). */
   listWebhookDeliveries?(limit?: number): Promise<WebhookDeliveryRecord[]>;
@@ -622,6 +845,11 @@ export interface PullRequestResult {
 
 export interface CodeForgeAdapter {
   readonly forge: "github" | "gitlab" | "azure-devops" | "origin" | "bitbucket";
+  /**
+   * The forge's address, such as `https://github.com`. Git only gets the headers below for
+   * repositories with this scheme, host and port.
+   */
+  readonly webBaseUrl: string;
   getCloneUrl(owner: string, repo: string): string;
   resolveGitAuthHeaders(scope: SecretScope): Promise<Record<string, string>>;
   createOrUpdatePullRequest(

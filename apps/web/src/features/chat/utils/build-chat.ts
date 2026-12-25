@@ -1,10 +1,11 @@
+import { describeOwnAgent, summarizeAgents } from "../../../lib/agents";
 import {
   buildRunRequest,
   buildTaskDetailRequest,
   type RequestItem,
   summarizeSubAgents,
-} from "@/lib/requests";
-import { getStageLabel } from "@/lib/stages";
+} from "../../../lib/requests";
+import { getStageLabel } from "../../../lib/stages";
 import type {
   BlueprintGraphPayload,
   EventRecord,
@@ -12,8 +13,8 @@ import type {
   RunMessageRecord,
   RunRecord,
   RunRepoSpec,
-} from "@/types/api";
-import type { ChatSource } from "./chat-source";
+} from "../../../types/api";
+import { type ChatSource, eventKey } from "./chat-source";
 import type { ToolStep } from "./describe-steps";
 
 export type Activity =
@@ -25,13 +26,15 @@ export type Activity =
 
 export type TurnLead =
   | { kind: "message"; text: string; author?: string; unsent?: boolean }
-  | { kind: "answer"; question: string; answer: string; note?: string; by?: string };
+  | { kind: "answer"; gateId: string; question: string; answer: string; note?: string; by?: string };
 
 export interface TurnStage {
   runId: string;
   /** Its groups and its own name, such as "Build › Backend › Database migration". */
   label: string;
   visit: number;
+  /** What sets its agent or model apart from the other stages'. */
+  agent?: string;
 }
 
 /** What someone said, and everything the agent did about it. */
@@ -57,7 +60,12 @@ export interface Chat {
   runs: RunRecord[];
   /** The run to stop, interrupt or message. */
   activeRun?: RunRecord;
+  /** Stopping ends the whole task, also while no agent works. */
+  canStopTask: boolean;
+  /** The approval that has been open the longest. */
   gate?: GateRecord;
+  /** Every approval that was ever asked for, oldest first. Several can be open at once. */
+  gates: GateRecord[];
   turns: Turn[];
   /** Messages the agent hasn't picked up yet. */
   queued: RunMessageRecord[];
@@ -78,7 +86,7 @@ type Entry = { at: string; runId?: string } & (
 );
 
 /** What the server records when sign-in is off, which names nobody. */
-const UNNAMED_REVIEWER = "web-reviewer";
+export const UNNAMED_REVIEWER = "web-reviewer";
 
 const text = (value: unknown) => (typeof value === "string" ? value.trim() : "");
 
@@ -86,8 +94,9 @@ function toEntries(records: EventRecord[], gates: GateRecord[]): Entry[] {
   const entries: Entry[] = [];
   const spoke = new Set<string>();
 
-  records.forEach(({ event, runId, seq, ts: at }, index) => {
-    const id = `${runId ?? "task"}:${seq}:${index}`;
+  records.forEach((record) => {
+    const { event, runId, ts: at } = record;
+    const id = eventKey(record);
     switch (event.kind) {
       case "assistant_text":
         if (!text(event.text)) return;
@@ -149,6 +158,7 @@ function toEntries(records: EventRecord[], gates: GateRecord[]): Entry[] {
           id,
           lead: {
             kind: "answer",
+            gateId: gate?.id ?? text(event.gateId),
             question: gate?.prompt ?? "",
             answer: text(event.answer),
             note: text(event.note) || undefined,
@@ -182,13 +192,16 @@ function toMessageEntry(message: RunMessageRecord): Entry {
 function toTurnStages(runs: RunRecord[], graph?: BlueprintGraphPayload): Map<string, TurnStage> {
   const finishedVisits = new Map<string, number>();
   const stages = new Map<string, TurnStage>();
-  for (const { id, stageName, scopePath, status } of runs) {
+  const agents = summarizeAgents(runs);
+  for (const run of runs) {
+    const { id, stageName, scopePath, status } = run;
     if (!stageName) continue;
     const earlier = finishedVisits.get(stageName) ?? 0;
     stages.set(id, {
       runId: id,
       label: [...scopePath, stageName].map((name) => getStageLabel(graph, name)).join(" › "),
       visit: earlier + 1,
+      agent: describeOwnAgent(run, agents),
     });
     if (status !== "failed" && status !== "cancelled") finishedVisits.set(stageName, earlier + 1);
   }
@@ -336,7 +349,14 @@ export function buildChat(source: ChatSource, graph?: BlueprintGraphPayload): Ch
       : text(source.detail.run.inputs?.prompt) || text(source.detail.messages[0]?.content),
     runs,
     activeRun,
+    // The server refuses while the pull request is being opened. In an ended task, a follow-up can
+    // still have a run at work, which stops on its own.
+    canStopTask:
+      isTask &&
+      ["queued", "running", "waiting_on_gate"].includes(source.detail.task.status) &&
+      !request.isOpeningPr,
     gate,
+    gates,
     turns: toTurns(entries, request.state === "working", toTurnStages(runs, graph)),
     queued,
     repoSpec: newestFirst.find((r) => r.repoSpec)?.repoSpec,
@@ -351,7 +371,7 @@ export function splitTurn(turn: Turn): { work: Activity[]; closing: Activity[] }
   const warnings = turn.activity.filter((item) => item.kind === "warning");
   const activity = turn.activity.filter((item) => item.kind !== "warning");
   if (activity.every((item) => item.kind === "text")) {
-    return { work: [], closing: [...warnings, ...activity] };
+    return { work: [], closing: turn.activity };
   }
   const end = activity.at(-1)?.kind === "text" ? activity.length - 1 : activity.length;
   return { work: activity.slice(0, end), closing: [...warnings, ...activity.slice(end)] };

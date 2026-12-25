@@ -41,7 +41,22 @@ Evaluate the completed `implement` stage run as a strict maintainer:
 
 - Target a scorer at `stages: [...]`, `workers: [...]`, or omit both to score the entire Blueprint `task`.
 - `model` and `runner` inherit from `scorerDefaults` in `factory.yaml`.
-- When `llm.provider` is `anthropic` or `openai` (or API keys are configured outside `mock` mode), `ScorerEngine` uses **`LlmScorerJudge`** with automatic fallback to **`HeuristicScorerJudge`**.
+- When `llm.provider` is `anthropic` or `openai` (or API keys are configured outside `mock` mode), a model grades the transcript (**`LlmScorerJudge`**). It uses the scorer's `model`, or `llm.model` if the scorer has none.
+- A simple check (**`HeuristicScorerJudge`**) grades instead in `mock` mode, with `llm.provider: heuristic`, and for a scorer without a `model` whose model gave no answer. It asks no model: a transcript passes unless it has an error in it. Its scores have `heuristic` as their model.
+
+### When the Model Doesn't Answer
+
+A scorer with a `model`, its own or from `scorerDefaults`, never gets a made-up score. If its model gives no answer that can be used, there is **no score**, and SpecFoundry shows why instead. That happens when:
+
+- the server has no API key for a model provider, or the provider refuses it
+- the provider reports an error, can't be reached, or doesn't have the model
+- the model takes longer than five minutes, or uses 16,000 tokens, with what it thinks first, before it finishes
+- the answer can't be read, or has none of the scorer's `labels`
+- a repo's own factory is at [its limits](/docs/self-hosting/security-and-networking#what-its-runs-may-use) or the request could go over them, or the model's price isn't known
+
+The reason is on the **Scores** page, under **Details** in the [chat](/docs/cloud-runs/live-streaming-and-diffs#the-chat-page), in [`missingScores`](/docs/reference/rest-api#missing-scores) of the REST API, and in the CLI. It never includes a key or the provider's own reply.
+
+A missing score counts neither as a pass nor as a fail, and averages and pass rates leave it out. The task still finishes. Once the cause is fixed, [score the run again](#scoring-on-demand), and the new score replaces the reason.
 
 ### Scoring On Demand
 
@@ -53,6 +68,12 @@ specfoundry agent score <run-id> examples/sample-factory --scorer implementation
 
 ```text title="Output"
 [PASS] Implementation Code Quality: approve (1) — Focused diff with passing test output.
+```
+
+If the model doesn't answer, the line says why:
+
+```text title="Output"
+[NO SCORE] Implementation Code Quality: The model didn't answer: the provider refused the server's API key (error 401).
 ```
 
 Inspect historical scores in the **Scores** page under **Settings → Admin** (`/settings/admin/scores`) or via `specfoundry scores examples/sample-factory`.
@@ -109,5 +130,7 @@ List and execute suites from the **Benchmarks** page under **Settings → Admin*
 specfoundry benchmark list examples/sample-factory
 specfoundry benchmark run retry-suite examples/sample-factory --harness mock --sandbox local
 ```
+
+If the suite's `correctnessScorer` has a `model` and that model [doesn't answer](#when-the-model-doesnt-answer), the trial shows **NO SCORE** and the reason. The configuration's pass rate and average count only the trials with a score.
 
 You can also filter a matrix run over REST by passing `{ "configFilter": ["claude-sonnet"], "taskFilter": ["backoff-jitter"] }` in the request body.

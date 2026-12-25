@@ -1,6 +1,6 @@
 ---
 title: Docker Compose
-description: Run PostgreSQL, the Control Plane, Web UI, and sibling Docker or Docker-in-Docker sandboxes with a single Compose stack.
+description: Run PostgreSQL, the Control Plane, Web UI, and Docker sandboxes with a single Compose stack.
 ---
 
 The root `docker-compose.yml` runs PostgreSQL 16 and the SpecFoundry Control Plane on port `4310` using `examples/runtime.docker-compose.yaml`.
@@ -18,13 +18,15 @@ docker compose up --build -d
 | --- | --- |
 | `postgres` | `postgres:16-alpine` with persistent `specfoundry_pgdata` volume and `pg_isready` healthcheck. Migrations run automatically on Control Plane boot. |
 | `control-plane` | Exposes `${SPECFOUNDRY_PORT:-4310}:4310`, mounts `specfoundry_data:/data` (`/data/artifacts`, `/data/repo-cache`, `/data/.env.secrets`), mounts `${SPECFOUNDRY_FACTORY_HOST_DIR:-./examples/sample-factory}:/factory:ro`, and mounts `${DOCKER_SOCKET_PATH:-/var/run/docker.sock}:/var/run/docker.sock`. |
-| `sandbox-image` | Builds the [default sandbox image](/docs/foundry-config/runners-and-sandboxes#default-sandbox-image) (`specfoundry-agents:1`, about 2.5 GB), then exits. `control-plane` starts after it. |
+| `sandbox-image` | Builds the [default sandbox image](/docs/foundry-config/runners-and-sandboxes#default-sandbox-image) (`specfoundry-agents:2`, about 2.8 GB), then exits. `control-plane` starts after it. |
 
 ### Upgrading
 
 Run `docker compose up --build -d` after every update, so the sandbox image is rebuilt along with the Control Plane. To rebuild only the sandbox image, run `docker compose build sandbox-image`.
 
-If your runners still name `node:22-bookworm`, real agents can't start, because that image has no agent CLIs. Change `dockerImage` to `specfoundry-agents:1`, or to your own image.
+If your runners still name `node:22-bookworm`, real agents can't start, because that image has no agent CLIs. Change `dockerImage` to `specfoundry-agents:2`, or to your own image.
+
+If you never set `SPECFOUNDRY_API_KEYS`, sign-in stays off after the upgrade, and the web app now warns you. See [how to turn it on](/docs/self-hosting/security-and-networking#when-no-keys-are-set).
 
 If your Blueprint has groups, several gates on a stage, a gate on its last stage, or conditions on a start, read [what changed](/docs/concepts/blueprints-and-gates#blueprints-written-for-earlier-versions) first.
 
@@ -40,7 +42,7 @@ SPECFOUNDRY_API_KEYS=admin:admin:sf_key_replace_me
 GITHUB_TOKEN=ghp_...
 ```
 
-`SPECFOUNDRY_API_KEYS`, `SPECFOUNDRY_SESSION_SECRET` and `GITHUB_TOKEN` reach the server only when they're set. Without API keys, sign-in is off. To check it, see [Checking That Auth Is On](/docs/self-hosting/security-and-networking#checking-that-auth-is-on).
+`SPECFOUNDRY_API_KEYS`, `SPECFOUNDRY_SESSION_SECRET` and `GITHUB_TOKEN` reach the server only when they're set. Without API keys, a new install [makes an admin key](/docs/self-hosting/security-and-networking#when-no-keys-are-set) and prints it in the log. To check that sign-in is on, see [Checking That Auth Is On](/docs/self-hosting/security-and-networking#checking-that-auth-is-on).
 
 A variable in `.env` does nothing unless the Compose file lists it under the service's `environment:`. To pass on one it doesn't list, such as `GITLAB_TOKEN`, add it in `docker-compose.override.yml`:
 
@@ -53,20 +55,27 @@ services:
 
 If `/factory/factory.yaml` is missing at container startup, `deploy/docker/entrypoint.sh` falls back automatically to `/app/examples/sample-factory`.
 
-## Isolated Docker-in-Docker (`dind`) Profile
+## Docker-in-Docker
 
-To avoid mounting the host's `/var/run/docker.sock` into the Control Plane container, enable the built-in `dind` Compose profile (`docker:28-dind` with its own `specfoundry_dind_data` volume):
+`docker-compose.dind.yml` runs the sandboxes in a Docker of their own, so the Control Plane doesn't get the host's `/var/run/docker.sock`. It needs Docker Compose 2.24.4 or later:
 
 ```bash
-DOCKER_HOST=tcp://dind:2375 \
-SPECFOUNDRY_DOCKER_INTERNAL_NETWORK=false \
-SPECFOUNDRY_DOCKER_PROXY_HOST=control-plane \
-docker compose --profile dind up --build -d
+docker compose -f docker-compose.yml -f docker-compose.dind.yml up --build -d
 ```
 
-In `dind` mode, sandbox containers run inside the isolated `dind` daemon and route outbound HTTP/HTTPS requests to the Control Plane's `EgressProxy` via the `control-plane` Compose service hostname.
+The agents' containers and images stay apart from the host's. The second Docker has no network port. Only the Control Plane has its socket, and sandboxes get the [same closed networks](/docs/self-hosting/security-and-networking) as in the default setup.
 
-The `dind` daemon keeps its own images, so the `sandbox-image-dind` service builds the sandbox image inside it. To rebuild it, run `docker compose --profile dind run --rm sandbox-image-dind`.
+It isn't a stronger wall around agents. The second Docker has to run as a privileged container, so whoever breaks out into it can take over the host.
+
+It keeps its own images, so `sandbox-image-dind` builds the sandbox image inside it. To rebuild it:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.dind.yml run --rm sandbox-image-dind
+```
+
+### Moving From the `dind` Profile
+
+Earlier versions used `--profile dind`, which let sandboxes control the second Docker. Stop that stack before you upgrade. Then remove `DOCKER_HOST`, `SPECFOUNDRY_DOCKER_PROXY_HOST` and `SPECFOUNDRY_DOCKER_INTERNAL_NETWORK` from `.env`, and start it with the command above.
 
 ## Running CLI Commands Inside the Container
 
@@ -77,6 +86,23 @@ docker compose exec control-plane specfoundry validate /factory
 docker compose exec control-plane specfoundry doctor /factory --runtime /app/examples/runtime.docker-compose.yaml
 docker compose exec control-plane specfoundry agent list /factory
 ```
+
+To run a command without starting the server, put it after the image's name:
+
+```bash
+docker run --rm <image> agent list --server https://factory.example.com --token <key>
+```
+
+[`send` and the commands that go with it](/docs/reference/cli#sending-work-specfoundry-send) need your repo too. Run them as yourself, because Git refuses a repo that another user owns:
+
+```bash
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/repo" -w /repo \
+  -e SPECFOUNDRY_SERVER_URL -e SPECFOUNDRY_API_TOKEN <image> list
+```
+
+With a private repo, `send` needs your Git login too, and the container doesn't have it. Without one, it stops with `could not read Username`.
+
+Mount a home folder that has a Git login for HTTPS, such as a `.git-credentials` file and the `.gitconfig` that uses it, and set `HOME` to it: `-v "<folder>:/home/me" -e HOME=/home/me`. A login that your system's keychain keeps isn't in such a folder.
 
 ## Scaling API & Worker Replicas
 

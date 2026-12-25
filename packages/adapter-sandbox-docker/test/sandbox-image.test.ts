@@ -70,9 +70,13 @@ describe("default sandbox image", () => {
   test("has the same tag everywhere it is built or used", () => {
     const read = (path: string) => readFileSync(resolve(ROOT, path), "utf8");
     for (const [path, count] of [
-      ["docker-compose.yml", 2],
+      ["docker-compose.yml", 1],
+      ["docker-compose.dind.yml", 1],
       ["package.json", 1],
       ["examples/sample-factory/runners/linux-standard.yaml", 1],
+      ["origin.ci.ts", 1],
+      ["apps/web/content/docs/developers/contributing.mdx", 1],
+      ["apps/web/content/docs/self-hosting/security-and-networking.mdx", 3],
     ] as const) {
       const tags = [...(read(path).match(/specfoundry-agents:[\w.-]+/g) ?? [])];
       expect({ path, tags }).toEqual({ path, tags: Array(count).fill(DEFAULT_SANDBOX_IMAGE) });
@@ -165,7 +169,7 @@ test("removes the containers and networks a stopped server left for a run", asyn
   await provider.releaseLeftover("run-1");
   expect(commands).toEqual([
     ["docker", "ps", "-aq", "--filter", "label=specfoundry.run=run-1"],
-    ["docker", "rm", "-f", "left-1", "left-2"],
+    ["docker", "rm", "-f", "-v", "left-1", "left-2"],
     ["docker", "network", "ls", "--format", "{{.Name}}", "--filter", "name=specfoundry-net-run-1-"],
     ["docker", "ps", "-aq", "--filter", "network=net-1"],
     ["docker", "network", "disconnect", "-f", "net-1", "server"],

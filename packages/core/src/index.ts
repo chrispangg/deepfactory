@@ -50,6 +50,8 @@ export {
   extractJsonObject,
   LlmBlueprintEvaluator,
   LlmScorerJudge,
+  MAX_ANSWER_TOKENS,
+  ModelAnswerError,
   OpenAIChatClient,
   type AnthropicClientOptions,
   type LlmBlueprintEvaluatorOptions,
@@ -100,6 +102,7 @@ export {
   type PgNotifyTransport,
   type RunCancelHandler,
 } from "./pg-event-bus.ts";
+export { createForgeFetch } from "./git-auth.ts";
 export {
   captureWorkspaceSnapshot,
   execInSandbox,
@@ -153,10 +156,20 @@ export {
 } from "./evaluator.ts";
 export {
   BlueprintOrchestrator,
+  TaskConflictError,
   type OrchestratorOptions,
   type RunTaskOutcome,
   type StartTaskRequest,
 } from "./orchestrator.ts";
+export {
+  describeReachedLimit,
+  parseTaskBudget,
+  TASK_LIMIT_REACHED,
+  type TaskUsage,
+} from "./task-limit.ts";
+export { UsageLimits, type RequestedFor, type UsageLimitsOptions } from "./usage-limits.ts";
+export { DEFAULT_REPO_BUDGET, getSpendingDay, parseRepoBudget, type RepoBudget } from "./repo-budget.ts";
+export { DEFAULT_RUN_LIMITS, MAX_CHILD_RUNS, parseRunLimits } from "./run-limits.ts";
 export { TaskRecoveryLoop, type TaskRecoveryLoopOptions } from "./task-recovery.ts";
 export {
   CustomCliHarnessAdapter,
@@ -166,7 +179,11 @@ export {
   type GeminiCliAdapterOptions,
   type OpenCodeAdapterOptions,
 } from "./custom-harnesses.ts";
-export { resolveEnvironmentAuth, resolveWorkerModel } from "./harness-launch.ts";
+export { type PiAdapterOptions, PiHarnessAdapter } from "./pi-harness.ts";
+export { resolveEnvironmentAuth, resolveRunAgent, resolveWorkerModel } from "./harness-launch.ts";
+export { MODEL_CALLED_BY_AGENT, ModelConnector, type ModelAccess } from "./model-access.ts";
+export { ModelGateway, type ModelSession } from "./model-gateway.ts";
+export type { ModelCall, ModelPrice, ModelPrices } from "./model-usage.ts";
 export {
   buildHookStagedFiles,
   HookStagingError,
@@ -175,6 +192,21 @@ export {
   type HookPolicySummary,
   type HookStagingErrorCode,
 } from "./hooks-staging.ts";
+export { readAdminKey, setUpSignIn, type SignIn } from "./sign-in.ts";
+export {
+  buildRepoFactoryLimits,
+  confineRepoFactory,
+  type ConfinedFactoryResult,
+  type RepoFactoryLimits,
+} from "./repo-factory-limits.ts";
+export {
+  COMPILE_REPO_FACTORY,
+  REPO_FACTORY_FOLDER,
+  RepoFactoryReader,
+  RepoFactoryReadError,
+  type RepoFactoryRequest,
+  type RepoFactoryResult,
+} from "./repo-factory-reader.ts";
 export {
   loadRuntimeProfile,
   parseRuntimeYaml,
@@ -189,6 +221,7 @@ export {
   type RuntimeStateConfig,
   type RuntimeBlueprintConfig,
   type RuntimeWorkerConfig,
+  parseHostList,
 } from "./runtime-config.ts";
 export {
   HeuristicScorerJudge,
@@ -197,6 +230,8 @@ export {
   type ScorerGradeContext,
   type ScorerGradeResult,
   type ScorerJudge,
+  type ScorerVerdict,
+  type ScoringResult,
 } from "./scorer-engine.ts";
 export {
   aggregateSpendAnalytics,
@@ -237,4 +272,4 @@ export {
   type StartServerOptions,
   type TaskListItem,
 } from "./server.ts";
-export { summarizeTaskStages, type TaskStage } from "./task-stages.ts";
+export { listTaskAgents, summarizeTaskStages, type TaskAgent, type TaskStage } from "./task-stages.ts";

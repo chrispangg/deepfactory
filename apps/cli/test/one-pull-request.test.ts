@@ -196,11 +196,11 @@ describe.each(DATABASES)("a Blueprint's pull request (%s)", (database) => {
   }
 
   hostTest("leaves no sandbox behind when a crash cuts off the push", TWO_STAGES, async (host) => {
-    const { taskId, runId } = await crashDuringPush(host);
+    const { taskId } = await crashDuringPush(host);
     const second = await host.serve();
     const task = await second.waitForEnd(taskId);
     expect(host.sandboxes()).toEqual([]);
-    expect(task.errorMessage).toContain(`specfoundry agent followup ${runId}`);
+    expect(task.errorMessage).toContain(`specfoundry task retry ${taskId}`);
     expect(task.errorMessage).toContain("--token");
   });
 
@@ -258,7 +258,7 @@ describe.each(DATABASES)("a Blueprint's pull request (%s)", (database) => {
     expect(task.errorMessage).toContain("The forge is down");
     const run = (await server.listRuns(taskId)).at(-1)!;
     expect(run.status).toBe("succeeded");
-    expect(task.errorMessage).toContain(run.id);
+    expect(task.errorMessage).toContain(`specfoundry task retry ${taskId}`);
 
     host.forge.isBroken = false;
     await server.reply(run.id, "Open the pull request.");

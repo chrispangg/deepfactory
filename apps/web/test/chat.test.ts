@@ -1,15 +1,18 @@
 import { describe, expect, test } from "bun:test";
 import { formatDuration } from "../src/lib/format-duration";
 import { buildChat, splitTurn } from "../src/features/chat/utils/build-chat";
-import { type ChatSource, loadSampleChat, withLiveEvents } from "../src/features/chat/utils/chat-source";
+import { type ChatSource, withLiveEvents } from "../src/features/chat/utils/chat-source";
+import { loadSampleChat } from "../src/features/chat/utils/sample-chat";
 import { buildContinuePayload, describeContinue } from "../src/features/chat/utils/continue-run";
+import { getRaisedLimit } from "../src/features/chat/utils/retry-task";
 import {
   describeRunningStep,
   describeSteps,
+  summarizeInput,
   type ToolStep,
 } from "../src/features/chat/utils/describe-steps";
 import { SAMPLE_CLOUD_RUNS, SAMPLE_FACTORY, SAMPLE_TASKS } from "../src/lib/sample-data";
-import type { EventRecord, GateRecord, RunMessageRecord, RunRecord, TaskRecord } from "../src/types/api";
+import type { EventRecord, GateRecord, RunMessageRecord, RunRecord, TaskBudget, TaskRecord } from "../src/types/api";
 
 const at = (second: number) => new Date(Date.UTC(2026, 11, 22, 10, 0, second)).toISOString();
 
@@ -293,9 +296,52 @@ describe("a Blueprint task", () => {
     ]);
   });
 
+  test("names each stage's agent only when they differ", () => {
+    const stages = (...agents: Array<Partial<RunRecord>>) =>
+      buildChat(
+        blueprint(
+          "completed",
+          agents.map((agent, index) => ({
+            run: run(`r${index}`, { taskId: "t1", stageName: `s${index}`, startedAt: at(index), ...agent }),
+            messages: [message(`r${index}`, 1, index)],
+          })),
+          agents.map((_, index) => event(`r${index}`, 1, index, say("Done"))),
+        ),
+      );
+    const claude = { harnessType: "claude-code", model: "claude-opus-4-6" };
+    const codex = { harnessType: "codex", reportedModel: "gpt-5-codex" };
+
+    const same = stages(claude, claude);
+    expect(same.request.agents).toBe("Claude Code, claude-opus-4-6");
+    expect(same.turns.map((turn) => turn.stage?.agent)).toEqual([undefined, undefined]);
+
+    const mixed = stages(claude, codex);
+    expect(mixed.request.agents).toBe("Claude Code and Codex");
+    expect(mixed.turns.map((turn) => turn.stage?.agent)).toEqual([
+      "Claude Code, claude-opus-4-6",
+      "Codex, gpt-5-codex",
+    ]);
+  });
+
   test("a stopped step reads as stopped, though the server saves the task as failed", () => {
     const source = blueprint("failed", [{ run: run("r1", { taskId: "t1", status: "cancelled" }) }]);
     expect(buildChat(source).request.state).toBe("stopped");
+  });
+
+  test("can be stopped as a whole until its pull request is being opened", () => {
+    const canStop = (status: TaskRecord["status"], scopeStack: TaskRecord["scopeStack"]) => {
+      const source = blueprint(status, [{ run: run("r1", { taskId: "t1" }) }]);
+      if (source.kind === "task") source.detail.task.scopeStack = scopeStack;
+      return buildChat(source).canStopTask;
+    };
+    const working = [{ scopePath: [], currentStage: "code", scopeWorker: "builder" }];
+    expect(canStop("queued", working)).toBe(true);
+    expect(canStop("running", working)).toBe(true);
+    expect(canStop("waiting_on_gate", working)).toBe(true);
+    expect(canStop("running", [])).toBe(false);
+    expect(canStop("failed", working)).toBe(false);
+    expect(canStop("cancelled", working)).toBe(false);
+    expect(buildChat(standalone(run("r1", { status: "running" }), [])).canStopTask).toBe(false);
   });
 
   test("reads changes from the newest step that changed the repository", () => {
@@ -365,6 +411,24 @@ describe("splitTurn", () => {
     expect(split([warn, event("r1", 2, 2, say("Done"))])).toEqual([[], ["warning", "text"]]);
   });
 
+  test("leaves a restart notice between the two attempts when both only talked", () => {
+    const { work, closing } = splitTurn(
+      buildChat(
+        standalone(run("r1"), [], [
+          event("r1", 1, 1, say("First attempt")),
+          event("r1", 2, 2, { kind: "error", message: "The server stopped", fatal: false }),
+          event("r1", 3, 3, say("Second attempt")),
+        ]),
+      ).turns[0]!,
+    );
+    expect(work).toEqual([]);
+    expect(closing.map((a) => a.kind !== "tools" && a.text)).toEqual([
+      "First attempt",
+      "The server stopped",
+      "Second attempt",
+    ]);
+  });
+
   test("never folds a turn that was only talk", () => {
     expect(split([event("r1", 1, 1, say("One")), event("r1", 2, 2, say("Two"))])).toEqual([
       [],
@@ -418,7 +482,9 @@ describe("continuing a finished Blueprint", () => {
       triggerSource: "web",
       repo: repoSpec,
     });
-    expect(describeContinue(chat)).toContain("updates PR #7");
+    expect(describeContinue(chat)).toContain("updates PR #7. The agent sees");
+    expect(describeContinue(chat, "the practice agent")).toContain("The practice agent sees");
+    expect(describeContinue(chat, "Codex")).toContain("Codex sees");
   });
 
   test("without a PR, starts from the repository's base branch", () => {
@@ -429,6 +495,38 @@ describe("continuing a finished Blueprint", () => {
       triggerSource: "web",
       repo,
     });
+  });
+});
+
+describe("raising a task's limit", () => {
+  const raise = (
+    usage: { tokens: number; costUsd: number },
+    limit: TaskBudget,
+    scopeStack: TaskRecord["scopeStack"] = [{ scopePath: [], currentStage: "code", scopeWorker: "builder" }],
+  ) => {
+    const source = blueprint("failed", []);
+    if (source.kind !== "task") throw new Error("Expected a task");
+    return getRaisedLimit({ task: { ...source.detail.task, scopeStack }, usage, limit });
+  };
+
+  test("allows as much again, on top of what was used", () => {
+    expect(raise({ tokens: 1_200, costUsd: 0 }, { maxTaskTokens: 1_000 })).toEqual({
+      budget: { maxTaskTokens: 2_200 },
+      label: "1,000 more tokens",
+    });
+    expect(raise({ tokens: 9, costUsd: 5.5 }, { maxTaskTokens: 10, maxTaskCostUsd: 5 })).toEqual({
+      budget: { maxTaskCostUsd: 10.5 },
+      label: "$5.00 more",
+    });
+    expect(raise({ tokens: 10, costUsd: 5 }, { maxTaskTokens: 10, maxTaskCostUsd: 5 })?.label).toBe(
+      "10 more tokens and $5.00 more",
+    );
+  });
+
+  test("leaves the limit alone when it isn't in the way", () => {
+    expect(raise({ tokens: 999, costUsd: 0 }, { maxTaskTokens: 1_000 })).toBeUndefined();
+    expect(raise({ tokens: 999, costUsd: 9 }, {})).toBeUndefined();
+    expect(raise({ tokens: 1_200, costUsd: 0 }, { maxTaskTokens: 1_000 }, [])).toBeUndefined();
   });
 });
 
@@ -452,6 +550,21 @@ describe("describing steps", () => {
       ]),
     ).toBe("Read 2 files, ran a search, ran `bun test`");
     expect(describeSteps([step("workspace_check", {})])).toBe("Used `workspace_check`");
+  });
+
+  test.each([
+    [`/bin/bash -lc "bun test"`, "bun test"],
+    [`/bin/bash -lc 'echo "$HOME"'`, 'echo "$HOME"'],
+    [`/bin/zsh -lc "echo \\"it's \\$5\\" && ls"`, `echo "it's $5" && ls`],
+    [`bash -lc 'echo it'"'"'s'`, "echo it's"],
+    ["/bin/bash -lc ls", "ls"],
+    [["/bin/bash", "-lc", "bun test && ls"], "bun test && ls"],
+    [`bash -c "bun test" && rm -r dist`, `bash -c "bun test" && rm -r dist`],
+    [`bash -c "echo \\"$1\\"" name`, `bash -c "echo \\"$1\\"" name`],
+    [`bash -c "unfinished`, `bash -c "unfinished`],
+    ["bash script.sh -lc x", "bash script.sh -lc x"],
+  ])("shows the command inside %p", (command, shown) => {
+    expect(summarizeInput({ command })).toBe(shown);
   });
 
   test("says what is running", () => {

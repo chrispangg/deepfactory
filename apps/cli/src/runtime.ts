@@ -28,9 +28,14 @@ import {
   LlmBlueprintEvaluator,
   LlmScorerJudge,
   loadRuntimeProfile,
+  parseHostList,
+  parseRepoBudget,
+  parseRunLimits,
+  PiHarnessAdapter,
   OpenAIChatClient,
   OpenCodeHarnessAdapter,
   ScorerEngine,
+  UsageLimits,
   type BlueprintEvaluator,
   type ControlPlaneRuntimeInfo,
   type LlmCompletionClient,
@@ -109,6 +114,7 @@ export function createHarnessesFromConfig(
   const codexCfg = profile?.harnesses?.adapters?.codex;
   const openCodeCfg = profile?.harnesses?.adapters?.opencode;
   const geminiCfg = profile?.harnesses?.adapters?.["gemini-cli"];
+  const piCfg = profile?.harnesses?.adapters?.pi;
   const mockCfg = profile?.harnesses?.adapters?.mock;
   const codexBaseUrl = codexCfg?.baseUrl ?? process.env.OPENAI_BASE_URL;
 
@@ -131,6 +137,10 @@ export function createHarnessesFromConfig(
     "gemini-cli": new GeminiCliHarnessAdapter({
       ...(geminiCfg?.binary ? { binary: geminiCfg.binary } : {}),
       ...(geminiCfg?.runtimeDir ? { runtimeDir: geminiCfg.runtimeDir } : {}),
+    }),
+    pi: new PiHarnessAdapter({
+      ...(piCfg?.binary ? { binary: piCfg.binary } : {}),
+      ...(piCfg?.runtimeDir ? { runtimeDir: piCfg.runtimeDir } : {}),
     }),
     mock: new MockHarnessAdapter({
       ...(mockCfg?.runtimeDir ? { runtimeDir: mockCfg.runtimeDir } : {}),
@@ -172,6 +182,9 @@ export function resolveEffectiveRuntimeProfile(
           : {}),
         ...(env.SPECFOUNDRY_DOCKER_INTERNAL_NETWORK
           ? { useInternalNetwork: env.SPECFOUNDRY_DOCKER_INTERNAL_NETWORK !== "false" }
+          : {}),
+        ...(env.SPECFOUNDRY_SANDBOX_PRIVATE_HOSTS
+          ? { privateHosts: parseHostList(env.SPECFOUNDRY_SANDBOX_PRIVATE_HOSTS) }
           : {}),
       };
     } else if (sandboxKind === "local") {
@@ -227,6 +240,23 @@ export function resolveEffectiveRuntimeProfile(
     };
   }
 
+  profile.limits = {
+    ...profile.limits,
+    ...parseRunLimits({ hours: env.SPECFOUNDRY_MAX_RUN_HOURS, diskGb: env.SPECFOUNDRY_MAX_RUN_DISK_GB }),
+  };
+
+  profile.budgets = {
+    ...profile.budgets,
+    repos: {
+      ...profile.budgets?.repos,
+      ...parseRepoBudget({
+        maxTaskTokens: env.MAX_REPO_TASK_TOKENS,
+        maxTaskCostUsd: env.MAX_REPO_TASK_COST_USD,
+        maxDayCostUsd: env.MAX_REPO_DAY_COST_USD,
+      }),
+    },
+  };
+
   // Apply explicit CLI overrides cleanly on top of runtime.yaml
   const ov = options.overrides;
   if (ov?.dbPath) {
@@ -269,6 +299,47 @@ export function resolveEffectiveRuntimeProfile(
   }
 
   return profile;
+}
+
+export function createSecretProvider(
+  profile: RuntimeProfileConfig,
+  factoryDir: string,
+  env: Record<string, string | undefined>,
+  getAzureTokenProvider = () => new ManagedIdentityTokenProvider({ env }),
+): SecretProvider {
+  if (profile.secrets.provider === "env") {
+    const dotenvPath = profile.secrets.dotenvPath
+      ? resolveMaybeRelative(factoryDir, profile.secrets.dotenvPath)
+      : join(factoryDir, ".env.secrets");
+    return new EnvSecretProvider({ env, dotenvPath });
+  }
+  if (profile.secrets.provider === "azure-key-vault") {
+    return new AzureKeyVaultSecretProvider({
+      vaultUrl: profile.secrets.vaultUrl,
+      tokenProvider: getAzureTokenProvider(),
+    });
+  }
+  throw new Error(
+    `Unsupported secrets provider '${(profile.secrets as { provider: string }).provider}'.`,
+  );
+}
+
+export function createCodeForges(
+  secretProvider: SecretProvider,
+  env: Record<string, string | undefined>,
+): Record<string, CodeForgeAdapter> {
+  return {
+    github: new GitHubCodeForgeAdapter({ secretProvider }),
+    gitlab: new GitLabCodeForgeAdapter({
+      secretProvider,
+      ...(env.GITLAB_BASE_URL ? { baseUrl: env.GITLAB_BASE_URL } : {}),
+    }),
+    "azure-devops": new AzureDevOpsCodeForgeAdapter({
+      secretProvider,
+      ...(env.AZURE_DEVOPS_BASE_URL ? { baseUrl: env.AZURE_DEVOPS_BASE_URL } : {}),
+      ...(env.AZURE_DEVOPS_PROJECT ? { project: env.AZURE_DEVOPS_PROJECT } : {}),
+    }),
+  };
 }
 
 export async function bootstrapRuntime(
@@ -354,21 +425,11 @@ export async function bootstrapRuntime(
 
   // 3. SecretProvider
   let secretProvider: SecretProvider;
-  if (profile.secrets.provider === "env") {
-    const dotenvPath = profile.secrets.dotenvPath
-      ? resolveMaybeRelative(options.factoryDir, profile.secrets.dotenvPath)
-      : join(options.factoryDir, ".env.secrets");
-    secretProvider = new EnvSecretProvider({ env, dotenvPath });
-  } else if (profile.secrets.provider === "azure-key-vault") {
-    secretProvider = new AzureKeyVaultSecretProvider({
-      vaultUrl: profile.secrets.vaultUrl,
-      tokenProvider: getAzureTokenProvider(),
-    });
-  } else {
+  try {
+    secretProvider = createSecretProvider(profile, options.factoryDir, env, getAzureTokenProvider);
+  } catch (error) {
     await closeStateStore();
-    throw new Error(
-      `Unsupported secrets provider '${(profile.secrets as { provider: string }).provider}'.`,
-    );
+    throw error;
   }
 
   // 4. SandboxProvider
@@ -387,6 +448,7 @@ export async function bootstrapRuntime(
       ...(profile.sandbox.useInternalNetwork !== undefined
         ? { useInternalNetwork: profile.sandbox.useInternalNetwork }
         : {}),
+      ...(profile.sandbox.privateHosts ? { privateHosts: profile.sandbox.privateHosts } : {}),
     });
   } else if (profile.sandbox.provider === "local") {
     sandboxProvider = new LocalSandboxProvider({
@@ -445,25 +507,16 @@ export async function bootstrapRuntime(
     profile.server?.port ??
     (env.SPECFOUNDRY_PORT ? Number(env.SPECFOUNDRY_PORT) : 4310);
 
-  const codeForges: Record<string, CodeForgeAdapter> = {
-    github: new GitHubCodeForgeAdapter({ secretProvider }),
-    gitlab: new GitLabCodeForgeAdapter({
-      secretProvider,
-      ...(env.GITLAB_BASE_URL ? { baseUrl: env.GITLAB_BASE_URL } : {}),
-    }),
-    "azure-devops": new AzureDevOpsCodeForgeAdapter({
-      secretProvider,
-      ...(env.AZURE_DEVOPS_BASE_URL ? { baseUrl: env.AZURE_DEVOPS_BASE_URL } : {}),
-      ...(env.AZURE_DEVOPS_PROJECT ? { project: env.AZURE_DEVOPS_PROJECT } : {}),
-    }),
-  };
+  const codeForges = createCodeForges(secretProvider, env);
 
   // Wire LLM-backed BlueprintEvaluator & ScorerJudge when configured (or auto-detected outside mock mode)
   let llmClient: LlmCompletionClient | undefined;
+  const usageLimits = new UsageLimits({ stateStore, budgets: profile.budgets, modelPrices: profile.modelPrices });
   const llmCfg = profile.llm;
   const explicitProvider = llmCfg?.provider ?? env.SPECFOUNDRY_LLM_PROVIDER;
   if (explicitProvider === "anthropic") {
     llmClient = new AnthropicMessagesClient({
+      usageLimits,
       secretProvider,
       apiKeySecret: llmCfg?.apiKeySecret,
       defaultModel: llmCfg?.model,
@@ -471,6 +524,7 @@ export async function bootstrapRuntime(
     });
   } else if (explicitProvider === "openai") {
     llmClient = new OpenAIChatClient({
+      usageLimits,
       secretProvider,
       apiKeySecret: llmCfg?.apiKeySecret,
       defaultModel: llmCfg?.model,
@@ -479,11 +533,13 @@ export async function bootstrapRuntime(
   } else if (!explicitProvider && forceHarnessType !== "mock") {
     if (env.ANTHROPIC_API_KEY?.trim()) {
       llmClient = new AnthropicMessagesClient({
+        usageLimits,
         secretProvider,
         defaultModel: llmCfg?.model,
       });
     } else if (env.OPENAI_API_KEY?.trim()) {
       llmClient = new OpenAIChatClient({
+        usageLimits,
         secretProvider,
         defaultModel: llmCfg?.model,
       });
@@ -500,13 +556,11 @@ export async function bootstrapRuntime(
 
   const scorerEngine = new ScorerEngine({
     stateStore,
-    judge: llmClient
-      ? new LlmScorerJudge({
-          client: llmClient,
-          defaultModel: llmCfg?.model,
-          fallbackToHeuristic: true,
-        })
-      : new HeuristicScorerJudge(),
+    // Without a key, a scorer that names its model has to say that it couldn't ask it.
+    judge:
+      !llmClient && (explicitProvider || forceHarnessType === "mock")
+        ? new HeuristicScorerJudge()
+        : new LlmScorerJudge({ client: llmClient, defaultModel: llmCfg?.model }),
   });
 
   const workerModeRaw = (env.SPECFOUNDRY_WORKER_MODE ?? profile.worker?.mode ?? "all").trim();

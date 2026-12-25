@@ -1,4 +1,4 @@
-import { isSafeHttpUrl } from "./utils";
+import { summarizeAgents } from "./agents";
 import {
   buildStageSteps,
   getCurrentSteps,
@@ -13,7 +13,7 @@ import type {
   RunRecord,
   TaskDetailResponse,
   TaskListItem,
-} from "@/types/api";
+} from "../types/api";
 
 /** How many runs the pages load. The server sends the most recently updated ones. */
 export const RUN_LIST_LIMIT = 100;
@@ -53,6 +53,8 @@ export interface RequestItem {
   stages?: StageStep[];
   /** The stages it is at, or was at when it failed or stopped. Empty once it has finished. */
   currentStages: StageStep[];
+  /** Every agent that worked on it, and the model if there was only one. */
+  agents?: string;
   /** What its current run handed to other agents. */
   subAgents?: SubAgentProgress;
   /** Every stage has finished, and the server is opening the pull request. */
@@ -76,6 +78,16 @@ export interface RequestGroups {
 }
 
 const TITLE_LENGTH = 100;
+
+function isSafeHttpUrl(url: string | null | undefined): url is string {
+  if (!url) return false;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
 
 function toTitle(text: string): string {
   const firstLine = text.trim().split(/\r?\n/)[0] ?? "";
@@ -151,6 +163,7 @@ function buildItem(
     gate?: GateRecord;
     stages?: StageStep[];
     currentStages?: StageStep[];
+    agents?: string;
     subAgents?: SubAgentProgress;
     isOpeningPr?: boolean;
     taskError?: string;
@@ -172,6 +185,7 @@ function buildItem(
     gate,
     stages: input.stages,
     currentStages: input.currentStages ?? [],
+    agents: input.agents,
     subAgents: input.subAgents,
     isOpeningPr: input.isOpeningPr,
     errorMessage: state === "failed" ? (input.taskError ?? failedRun?.errorMessage) : undefined,
@@ -240,6 +254,8 @@ export function buildTaskRequest(
     title: toTitle(
       task?.prompt ?? enrichedGate?.taskPrompt ?? newest?.title?.replace(/^\[[^\]]+\]\s*/, "") ?? "",
     ) || taskId,
+    // The runs loaded here can be only the latest few, and the server counts them all.
+    agents: summarizeAgents(item?.agents ?? [])?.label,
     subAgents: latest && getSubAgents?.(latest),
     taskError: task?.errorMessage,
   };
@@ -285,7 +301,7 @@ export function buildTaskRequest(
     });
   }
 
-  // The server saves a stopped task as failed; only its last step says it was cancelled.
+  // Stopping only a task's run fails the task, and its last step says it was cancelled.
   const lastStatus =
     newest?.status ?? item?.stages?.find(({ name }) => name === item.activeStage)?.status;
   const stopped =
@@ -313,6 +329,7 @@ export function buildTaskDetailRequest(
     runsCount: runs.length,
     activeStage: task.scopeStack.at(-1)?.currentStage,
     stages,
+    agents: runs,
     openGate: gates.find((gate) => gate.status === "open"),
     scores: [],
   };
@@ -328,6 +345,7 @@ export function buildRunRequest(
     id: run.id,
     runs: [run],
     title: toTitle(run.title || prompt) || run.id,
+    agents: summarizeAgents([run])?.label,
     subAgents: getSubAgents?.(run),
   };
   if (run.status === "paused_on_gate") {

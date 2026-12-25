@@ -33,6 +33,10 @@ Factory Studio discovers every editable Open Factory Spec file under your factor
 | Skills | `skills/**/SKILL.md`, `workers/<name>/skills/**/SKILL.md` | Markdown |
 | Benchmarks | `benchmarks/<suite>/suite.yaml`, `benchmarks/<suite>/tasks/*.yaml` | YAML |
 
+Pick a file to open it at its first line. Long lines wrap, and `Ctrl+S` (`Cmd+S` on a Mac) saves. In windows narrower than 1024 px, the file list sits above the editor and the page scrolls.
+
+Unsaved edits stay when you switch files, but not when you leave or reload the page.
+
 ### Isolated Overlay Validation & Hot Reload
 
 When you click **Validate** or **Save** in Factory Studio (or call `PUT /api/v1/factory/files`):
@@ -40,7 +44,13 @@ When you click **Validate** or **Save** in Factory Studio (or call `PUT /api/v1/
 1. SpecFoundry validates the path against the factory root boundary — path traversal (`..`), absolute paths, and symlinks are rejected with `403`.
 2. It copies the factory tree into an isolated temporary directory, applies your draft, and runs the full `@specfoundry/spec` `v0.2.0` compiler (`compileFactory`).
 3. If any schema or semantic error occurs, the API returns `400` with line-accurate `diagnostics[]` and **does not touch the file on disk**.
-4. When `validateOnly: false` (Save) passes validation, SpecFoundry writes the file and immediately hot-reloads the live `CompiledFactory` and Blueprint graph in the Control Plane server.
+4. When `validateOnly: false` (Save) passes validation, SpecFoundry writes the file, and the server uses the changed factory from then on.
+
+### When a Change Takes Effect
+
+A save needs no restart. It applies to every run, task, automation, webhook, schedule and benchmark that starts after it. Runs and tasks that had already started, and replies to them, [keep the version they started with](/docs/concepts/cloud-agent-runs#which-factory-version-a-run-uses).
+
+With several servers, a save only reaches the one that received it. Restart the others to load the change.
 
 <Callout type="info" title="Read-only GitOps mounts">
 In Docker Compose deployments that mount the factory directory read-only (`:ro`), Factory Studio can browse files and run `validateOnly: true` checks, while writes fail safely at the filesystem layer. Remove `:ro` only if you want direct in-browser editing on a mutable factory volume.
@@ -54,7 +64,7 @@ The **Analytics** view aggregates up to the latest 500 runs from `GET /api/v1/an
 
 - **Totals** — Total runs, succeeded, failed, cancelled, input tokens, output tokens, cached input tokens, and cumulative USD cost.
 - **By Worker** — Run count, pass/fail breakdown, token totals, and USD spend sorted by highest cost.
-- **By Model & Harness** — Spend grouped by `(model, harnessType)` so you can compare Claude Code, Codex, OpenCode, and Gemini CLI costs side by side.
+- **By Model & Agent** — Spend grouped by `(model, harnessType)` so you can compare Claude Code, Codex, OpenCode, Gemini CLI, and Pi costs side by side. It uses the model the agent said it used, when it said so.
 - **Daily Trend (`byDay`)** — Chronological daily run count, total tokens, and USD spend.
 - **Webhook Inspector** — Lists every configured custom webhook (auth mode, signature scheme, secret name, endpoint path, enabled status) alongside the latest recorded delivery IDs and timestamps.
 
@@ -81,3 +91,9 @@ You can also override caps per run in `POST /api/v1/runs`:
 ```
 
 When cumulative `inputTokens + outputTokens` exceeds `maxRunTokens`, or `costUsd` exceeds `maxRunCostUsd`, `CloudAgentRunEngine` aborts the sandbox and records the budget error cleanly on the run.
+
+The server counts each model reply as it ends, so a run stops partway through a turn. Only an agent that [calls its model itself](/docs/foundry-config/workers-and-harnesses#when-the-agent-calls-its-model-itself) is counted by its own report, which often comes at the end of a turn.
+
+Costs are estimates. OpenRouter says what each request cost. For other providers, SpecFoundry uses a built-in list of public prices, and adds about 1 cent for each web search the provider does itself. If it doesn't know a model's price, the run shows `MODEL_PRICE_UNKNOWN` when a limit in dollars applies. Add the price under [`modelPrices`](/docs/self-hosting/runtime-yaml#modelprices).
+
+These caps apply to each run by itself. To limit a Blueprint task with all its stages and child runs, set [a limit for the whole task](/docs/concepts/blueprints-and-gates#a-limit-for-the-whole-task).

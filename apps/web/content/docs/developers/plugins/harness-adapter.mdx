@@ -89,7 +89,12 @@ export class ExampleHarnessAdapter implements HarnessAdapter {
     try {
       const obj = JSON.parse(trimmed) as Record<string, unknown>;
       if (obj.type === "init" && typeof obj.session_id === "string") {
-        return { kind: "session_init", sessionId: obj.session_id, harnessType: this.type };
+        return {
+          kind: "session_init",
+          sessionId: obj.session_id,
+          harnessType: this.type,
+          ...(typeof obj.model === "string" ? { model: obj.model } : {}),
+        };
       }
       if (obj.type === "text" && typeof obj.text === "string") {
         return { kind: "assistant_text", text: obj.text };
@@ -121,12 +126,33 @@ A follow-up often runs in a new sandbox, so the conversation has to travel in th
 - **Export the session if it isn't in its own files.** `buildSessionExport` returns a command that runs after every turn and writes the session to a path in `sessionStatePaths`. `buildSessionImport` returns one that loads it in a new sandbox. `OpenCodeHarnessAdapter` does this because its data folder also holds logins.
 - **Recognize a failed resume.** Return `true` from `isResumeFailure` when the CLI's output says it couldn't resume the session. The turn then runs again in a new session with a `SESSION_NOT_RESTORED` event, instead of failing with the CLI's own error. It's only asked when the CLI failed before the agent did anything.
 
+## Model Requests Through the Server
+
+Implement `findModelRoutes` to keep provider keys out of the sandbox and let the server count tokens. Without it, the agent gets the real key.
+
+```ts
+async findModelRoutes({ env }: HarnessModelRequest): Promise<ModelRoute[]> {
+  if (!env.EXAMPLE_API_KEY) throw new ModelRouteError("Example CLI has no EXAMPLE_API_KEY, so it signs in by itself");
+  return [{ id: "example", api: "openai", upstream: "https://api.example.com/v1", keyName: "EXAMPLE_API_KEY" }];
+}
+```
+
+- **Return each provider the CLI may call.** `api` is the format it speaks: `openai` (Responses or Chat Completions), `anthropic` or `gemini`. `upstream` is where the requests really go. `keyName` is the variable in `authEnv` that holds the key.
+- **Look in the image if you need to.** `env` includes the sandbox's own environment, and `run` runs a command there. The repository isn't in the sandbox yet.
+- **Throw a `ModelRouteError` if the CLI signs in another way.** The run goes on with the real key, and its warning shows your message after "because".
+- **Point the CLI at the server.** `buildCommand` and `buildStagedFiles` get `modelEndpoints`, the same routes with a `url` for use in the sandbox. `authEnv` then holds the run's token instead of the key. Both are called without `modelEndpoints` when the agent calls its model itself.
+
+Before the first run in an image, the engine starts the CLI with a short prompt and checks that a model request arrives.
+
 ## Critical Invariants
 
+- **Report the model** — Add `model` to `session_init` when the CLI says which one it uses. It is saved as the run's `reportedModel`, and the app shows it before the model that was asked for.
+- **Give it a name** — Add the product's name to `AGENT_NAMES` in `apps/web/src/lib/agents.ts`. Without one, the app shows the `type`.
 - **Deterministic staging** — Sort `ctx.skills` by `name` and `Object.keys(ctx.mcpServers)` alphabetically. `assertHarnessAdapterConformance` verifies identical inputs produce identical JSON output so provider prompt caches stay hot.
 - **Stage outside the workspace** — Stage prompts, MCP configs, and skills under `/run/factory/<harness>`. They hold the run's access token, and an agent may commit anything in its workspace. A run fails before the agent starts if a staged file is inside it.
 - **Resolve absolute paths with `resolveInSandbox`** — The `local` sandbox has no filesystem of its own, so `rootDir` names the directory that stands in for `/`. Use it in every method that builds a path, and for paths written inside files.
 - **Non-interactive execution** — Include whatever flag disables interactive confirmation prompts (for example `--dangerously-skip-permissions` in Claude Code or `--yolo` in Gemini CLI) because sandboxes have no TTY.
+- **Report failures** — A run fails when the CLI exits with anything but `0`, and its error shows the end of the CLI's stderr. If the CLI can fail and still exit with `0`, as Pi does, return a `run_completed` event with `status: "failed"` and the reason in `summary`. The last `run_completed` of a turn counts.
 - **Keep the CLI's own sandbox outside containers** — Only pass a flag that switches it off when `req.containerIsolation` is `true`. Otherwise the agent runs directly on someone's machine.
 - **Declare provider keys** — List the environment variables the CLI reads its key from in `environmentAuthKeys`. If it needs another name, copy the value from `req.authEnv` in `buildCommand`.
 - **Wire in `createHarnessesFromConfig`** — Register your adapter in `apps/cli/src/runtime.ts` so `--harness <type>`, `runtime.yaml`, and `worker.md` all resolve it automatically.

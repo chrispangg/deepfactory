@@ -1,6 +1,6 @@
 ---
 title: runtime.yaml Reference
-description: Complete schema reference for runtime.yaml profiles covering state, artifacts, secrets, sandbox, harnesses, worker pool, LLM, notifiers, auth, budgets, and server.
+description: Complete schema reference for runtime.yaml profiles covering state, artifacts, secrets, sandbox, harnesses, worker pool, LLM, notifiers, auth, budgets, limits, and server.
 ---
 
 A `runtime.yaml` file binds your portable Open Factory Spec directory to concrete infrastructure providers (`packages/core/src/runtime-config.ts`). Pass it via `--runtime <path>` or `SPECFOUNDRY_RUNTIME`.
@@ -71,10 +71,12 @@ sandbox:
   repoCacheDir: ${SPECFOUNDRY_REPO_CACHE_DIR:-/data/repo-cache}
   imagePrefix: specfoundry-runner
   workspaceDir: /workspace
-  proxyListenHost: 0.0.0.0
   containerProxyHost: ${SPECFOUNDRY_DOCKER_PROXY_HOST:-host.docker.internal}
   controlPlaneContainer: ${SPECFOUNDRY_CONTROL_PLANE_CONTAINER:-auto}
   useInternalNetwork: ${SPECFOUNDRY_DOCKER_INTERNAL_NETWORK:-true}
+  # Hosts on your private network that every sandbox may reach
+  privateHosts:
+    - npm.corp.example
 ```
 
 ```yaml tab="Local"
@@ -94,6 +96,8 @@ sandbox:
   clientId: ${AZURE_CLIENT_ID:-}
   clientSecret: ${AZURE_CLIENT_SECRET:-}
 ```
+
+With `docker`, sandboxes [can't reach private networks](/docs/foundry-config/runners-and-sandboxes#what-agents-can-reach) unless a worker's `allowedHosts` or `privateHosts` names the host. `privateHosts` also takes text with commas, as in `${SPECFOUNDRY_SANDBOX_PRIVATE_HOSTS:-}`. A worker with `allowedHosts` still needs the host in that list too. For [a repo's own factory](/docs/self-hosting/security-and-networking#what-its-runs-may-use), only `privateHosts` opens private hosts.
 
 ## Optional Sections
 
@@ -166,7 +170,21 @@ llm:
   baseUrl: https://api.anthropic.com
 ```
 
-When `llm` is omitted and harness is not `mock`, SpecFoundry auto-detects `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`.
+Without `llm.model`, the server asks `claude-haiku-4-5` with an Anthropic key, or `gpt-6-luna` with an OpenAI key.
+
+For [OpenRouter](https://openrouter.ai), use its API like this, with the key in the server's environment or `.env.secrets`:
+
+```yaml title="runtime.yaml"
+llm:
+  provider: openai
+  model: deepseek/deepseek-v4.1-flash
+  apiKeySecret: OPENROUTER_API_KEY
+  baseUrl: https://openrouter.ai/api
+```
+
+Every request goes to this one provider. If a scorer names its own `model`, write the name as this provider does, such as `anthropic/claude-haiku-4.5` for OpenRouter.
+
+When `llm` is omitted and harness is not `mock`, SpecFoundry auto-detects `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` in the server's environment. Without either, a scorer that names a `model` gives [no score](/docs/foundry-config/scorers-and-benchmarks#when-the-model-doesnt-answer). Set `provider: heuristic` to grade everything with the simple check, without a model.
 
 ### `notifiers`
 
@@ -200,15 +218,82 @@ auth:
       key: ${CI_API_KEY}
 ```
 
+Without `enabled` or any keys, SpecFoundry [decides when it starts](/docs/self-hosting/security-and-networking#when-no-keys-are-set).
+
 ### `budgets`
 
-Enforce default per-run token and USD cost caps:
+Limit what agents may use, in tokens or US dollars:
 
 ```yaml title="runtime.yaml"
 budgets:
   maxRunCostUsd: 5.0
   maxRunTokens: 500000
+  maxTaskCostUsd: 20.0
+  maxTaskTokens: 2000000
 ```
+
+| Key | What it limits | At the limit |
+| --- | --- | --- |
+| `maxRunCostUsd`, `maxRunTokens` | Each run by itself | [The run is stopped](/docs/foundry-config/studio-and-analytics#run-budget-guardrails) |
+| `maxTaskCostUsd`, `maxTaskTokens` | A whole Blueprint task, with its child runs | [Nothing new starts, and running agents finish](/docs/concepts/blueprints-and-gates#a-limit-for-the-whole-task) |
+
+Leave a key out for no limit. The server doesn't start if a task limit isn't a number.
+
+#### Limits for Repos
+
+A repo's own factory always has limits, which `budgets.repos` changes for all repos:
+
+```yaml title="runtime.yaml"
+budgets:
+  repos:
+    maxTaskTokens: 10000000 # these are the defaults
+    maxTaskCostUsd: 20
+    maxDayCostUsd: 50
+```
+
+| Key | What it limits |
+| --- | --- |
+| `maxTaskTokens`, `maxTaskCostUsd` | Each task with its child runs, scores and choices between stages. A lower limit above or in the request goes first, a higher one doesn't |
+| `maxDayCostUsd` | All tasks of one repo together, from midnight to midnight UTC |
+
+[Running agents are stopped](/docs/self-hosting/security-and-networking#what-its-runs-may-use) at these limits, with their work saved. `MAX_REPO_TASK_TOKENS`, `MAX_REPO_TASK_COST_USD` and `MAX_REPO_DAY_COST_USD` win over this file. The server doesn't start if one isn't a number above 0, or if a key is misspelt.
+
+### `modelPrices`
+
+SpecFoundry has a list of public model prices. Add models that aren't on it, or prices that differ for you, in US dollars for a million tokens:
+
+```yaml title="runtime.yaml"
+modelPrices:
+  my-company/coder-large:
+    input: 0.5
+    output: 2
+    cacheRead: 0.05
+    cacheWrite: 0.6
+```
+
+Use the model's name as the agent sends it to the provider. `cacheRead` and `cacheWrite` are for input that the provider had cached or adds to its cache. Without them, it costs as much as other input. OpenRouter reports the real cost of each request, so its models need no price here.
+
+### `limits`
+
+Limit what one run may use of the server:
+
+```yaml title="runtime.yaml"
+limits:
+  vcpus: 2 # these are the defaults
+  memoryGb: 4
+  diskGb: 10
+  hours: 2
+```
+
+| Key | What it limits | At the limit |
+| --- | --- | --- |
+| `vcpus`, `memoryGb` | [The sandbox's size](/docs/foundry-config/runners-and-sandboxes#sandbox-size). Your factory's runners can ask for more, a repo's own factory can't | The agent works more slowly, or a process that needs more memory is ended |
+| `diskGb` | Files the run writes | [The run is stopped](/docs/foundry-config/runners-and-sandboxes#time-and-disk), and its work is saved |
+| `hours` | How long the run works | The same |
+
+Size and disk need the `docker` provider. `hours` works with all of them. `SPECFOUNDRY_MAX_RUN_HOURS` and `SPECFOUNDRY_MAX_RUN_DISK_GB` win over this file.
+
+The server doesn't start if a limit isn't a number above 0, or if a key is misspelt.
 
 ### `server`
 

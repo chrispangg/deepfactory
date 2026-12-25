@@ -21,7 +21,7 @@ describe("parseUnifiedDiff on real git output", () => {
 
   function git(...args: string[]): string {
     const proc = Bun.spawnSync(
-      ["git", "-c", "commit.gpgsign=false", "-c", "user.name=T", "-c", "user.email=t@example.com", ...args],
+      ["git", "-c", "user.name=T", "-c", "user.email=t@example.com", ...args],
       { cwd: repo },
     );
     if (proc.exitCode !== 0) throw new Error(proc.stderr.toString());

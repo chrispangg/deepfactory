@@ -29,10 +29,11 @@
     }
   },
   "include": [
+    "test/**/*.ts",
     "packages/*/src/**/*.ts",
     "packages/*/test/**/*.ts",
     "apps/*/src/**/*.ts",
     "apps/*/test/**/*.ts"
   ],
-  "exclude": ["node_modules", "dist", "apps/web"]
+  "exclude": ["node_modules", "dist", "apps/web", "apps/site"]
 }

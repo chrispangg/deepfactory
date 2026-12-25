@@ -1,215 +1,13 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { LocalSandboxProvider } from "@specfoundry/adapter-sandbox-docker";
-import { EnvSecretProvider } from "@specfoundry/adapter-secrets-env";
-import { LocalFsArtifactStore, SqliteStateStore } from "@specfoundry/adapter-store-drizzle";
-import type {
-  CodeForgeAdapter,
-  HarnessAdapter,
-  HarnessCommandRequest,
-  HarnessCommandSpec,
-  HarnessStageContext,
-  NormalizedEvent,
-} from "@specfoundry/protocol";
-import { compileFactory } from "@specfoundry/spec";
-import {
-  BlueprintOrchestrator,
-  CloudAgentRunEngine,
-  MULTI_AGENT_MCP_SERVER_NAME,
-  RunWorkerPool,
-  startControlPlaneServer,
-} from "../src/index.ts";
+import { asPrompt, cleanUp, setUp } from "./child-run-host.ts";
 
-const SECRET = "npm-secret-value-1234";
-const cleanups: Array<() => unknown> = [];
-
-afterEach(async () => {
-  while (cleanups.length > 0) await cleanups.pop()!();
-});
-
-function runGit(cwd: string, ...args: string[]): string {
-  const proc = Bun.spawnSync(["git", "-c", "commit.gpgsign=false", ...args], { cwd });
-  if (proc.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${proc.stderr.toString()}`);
-  return proc.stdout.toString().trim();
-}
-
-/**
- * An agent whose prompt is the JavaScript it runs in its workspace. `call` uses a tool of the
- * server the way a real agent CLI does, over HTTP with the token staged for this run.
- */
-const AGENT = `
-  const fs = require("node:fs");
-  const { execFileSync } = require("node:child_process");
-  const bridge = JSON.parse(fs.readFileSync(process.env.BRIDGE, "utf8"));
-  const git = (...args) => execFileSync("git", args, { encoding: "utf8" });
-  const read = (path) => (fs.existsSync(path) ? fs.readFileSync(path, "utf8") : null);
-  const say = (value) => console.log(JSON.stringify({ kind: "assistant_text", text: JSON.stringify(value) }));
-  const call = async (name, args = {}) => {
-    const res = await fetch(bridge.url, {
-      method: "POST",
-      headers: { "content-type": "application/json", ...bridge.headers },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
-    });
-    const { result } = await res.json();
-    return result.isError ? { error: result.content[0].text } : JSON.parse(result.content[0].text);
-  };
-  const spawn = async (work, args = {}) => {
-    const res = await call("spawn_child_run", { prompt: "(" + work + ")()", ...args });
-    return res.error ? res : { id: res.run.id, ...res };
-  };
-  const AsyncFunction = (async () => {}).constructor;
-  await new AsyncFunction("fs", "git", "read", "say", "call", "spawn", process.env.PROMPT)(fs, git, read, say, call, spawn);
-`;
-
-class ScriptedHarness implements HarnessAdapter {
-  readonly type = "scripted";
-  readonly sessionStatePaths: string[] = [];
-
-  buildStagedFiles(ctx: HarnessStageContext): Record<string, string> {
-    return {
-      "/run/factory/scripted/bridge.json": JSON.stringify(
-        ctx.mcpServers[MULTI_AGENT_MCP_SERVER_NAME],
-      ),
-    };
-  }
-  buildCommand(req: HarnessCommandRequest): HarnessCommandSpec {
-    return {
-      cmd: [process.execPath, "-e", AGENT],
-      env: { PROMPT: req.prompt, BRIDGE: `${req.rootDir}/run/factory/scripted/bridge.json` },
-    };
-  }
-  parseOutputLine(line: string): NormalizedEvent | null {
-    return line.startsWith("{") ? (JSON.parse(line) as NormalizedEvent) : null;
-  }
-}
-
-/** Turns a function into a prompt. It runs in the agent, so it can't use anything from this file. */
-type Work = (...args: any[]) => unknown;
-const asPrompt = (work: Work) => `return (${work})()`;
-
-declare const fs: typeof import("node:fs");
-declare const git: (...args: string[]) => string;
-declare const read: (path: string) => string | null;
-declare const say: (value: unknown) => void;
-declare const call: (name: string, args?: Record<string, unknown>) => Promise<any>;
-declare const spawn: (work: Work, args?: Record<string, unknown>) => Promise<any>;
-
-function setUp(opts: { concurrency?: number } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), "specfoundry-handoff-"));
-  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
-
-  const remote = join(dir, "remote.git");
-  const seed = join(dir, "seed");
-  mkdirSync(remote);
-  mkdirSync(seed);
-  runGit(remote, "init", "--bare", "--initial-branch=main");
-  runGit(seed, "init", "--initial-branch=main");
-  runGit(seed, "config", "user.name", "Fixture");
-  runGit(seed, "config", "user.email", "fixture@example.com");
-  writeFileSync(join(seed, "README.md"), "one\ntwo\nthree\n");
-  writeFileSync(join(seed, ".gitignore"), ".env\n");
-  runGit(seed, "add", ".");
-  runGit(seed, "commit", "-m", "Initial commit");
-  runGit(seed, "push", remote, "main");
-
-  const compiled = compileFactory(resolve(import.meta.dir, "../../../examples/sample-factory"));
-  if (!compiled.ok) throw new Error("The sample factory doesn't compile");
-  for (const worker of Object.values(compiled.factory.workers)) {
-    worker.secrets = ["NPM_READ_TOKEN"];
-    worker.networkPolicy = null;
-  }
-
-  const pullRequests: string[] = [];
-  const codeForge = {
-    type: "fake",
-    resolveGitAuthHeaders: async () => ({}),
-    createOrUpdatePullRequest: async ({ headBranch }: { headBranch: string }) => {
-      pullRequests.push(headBranch);
-      return { number: 1, url: "https://example.com/pull/1", created: true };
-    },
-  } as unknown as CodeForgeAdapter;
-
-  const stateStore = new SqliteStateStore(join(dir, "state.db"));
-  cleanups.push(() => stateStore.close());
-  const shared = {
-    stateStore,
-    artifactStore: new LocalFsArtifactStore(join(dir, "artifacts")),
-    sandboxProvider: new LocalSandboxProvider({ baseTempDir: join(dir, "sandboxes") }),
-    secretProvider: new EnvSecretProvider({ env: { NPM_READ_TOKEN: SECRET } }),
-    harnesses: { scripted: new ScriptedHarness() },
-  };
-  const engine = new CloudAgentRunEngine({
-    ...shared,
-    factory: compiled.factory,
-    forceHarnessType: "scripted",
-    codeForges: { github: codeForge },
-    concurrency: opts.concurrency ?? 4,
-  });
-  const server = startControlPlaneServer({
-    factory: compiled.factory,
-    stateStore,
-    orchestrator: new BlueprintOrchestrator({ ...shared, runEngine: engine }),
-    runEngine: engine,
-    workerPool: new RunWorkerPool({
-      engine,
-      stateStore,
-      pollIntervalMs: 20,
-    }),
-    enableCron: false,
-    host: "127.0.0.1",
-    port: 0,
-  });
-  cleanups.push(() => server.stop(true));
-
-  const settle = async (runId: string) => {
-    while (true) {
-      const run = (await stateStore.getRun(runId))!;
-      if (["succeeded", "failed", "cancelled"].includes(run.status)) {
-        const events = await stateStore.listEvents({ runId });
-        const said = events.flatMap(({ event }) =>
-          event.kind === "assistant_text" ? [JSON.parse(event.text)] : [],
-        );
-        return { run, said };
-      }
-      await Bun.sleep(20);
-    }
-  };
-
-  return {
-    engine,
-    stateStore,
-    pullRequests,
-    settle,
-    branches: () => runGit(remote, "branch", "--format=%(refname:short)").split("\n").sort(),
-    fileOn: (branch: string, path: string) => runGit(remote, "show", `${branch}:${path}`),
-    async start(work: Work, repo: { autoCreatePr?: boolean } = {}) {
-      const { run } = await engine.enqueueRun({
-        prompt: asPrompt(work),
-        worker: "foreman",
-        repo: {
-          cloneUrl: remote,
-          owner: "acme",
-          name: "app",
-          baseBranch: "main",
-          autoCreatePr: false,
-          ...repo,
-        },
-      });
-      return run.id;
-    },
-    async run(work: Work, repo?: { autoCreatePr?: boolean }) {
-      return settle(await this.start(work, repo));
-    },
-  };
-}
+afterEach(cleanUp);
 
 describe("a foreman and its child runs", () => {
   // One slot is the setting where a waiting parent used to keep its children from ever starting.
   for (const concurrency of [1, 4]) {
     test(`end in one pull request with both children's work (${concurrency} worker slots)`, async () => {
-      const factory = setUp({ concurrency });
+      const factory = await setUp({ concurrency });
       const { run, said } = await factory.run(
         async () => {
           fs.mkdirSync("docs");
@@ -268,7 +66,7 @@ describe("a foreman and its child runs", () => {
   }
 
   test("get the only place before another foreman that waits for its turn", async () => {
-    const factory = setUp({ concurrency: 1 });
+    const factory = await setUp({ concurrency: 1 });
     const work = async () => {
       const child = await spawn(() => say("child"));
       const { completed } = await call("wait_for_children", { timeoutSec: 30 });
@@ -283,8 +81,34 @@ describe("a foreman and its child runs", () => {
     expect(started!.ts >= first!.run.finishedAt!).toBe(true);
   }, 60_000);
 
+  for (const concurrency of [1, 2]) {
+    test(`of a repo's factory wait for each other in its one place of ${concurrency}, and stop at one level`, async () => {
+      const factory = await setUp({ concurrency });
+      const { said } = await factory.run(
+        async () => {
+          const child = await spawn(
+            async () => {
+              fs.writeFileSync("child.ts", "done");
+              say(await spawn(() => {}));
+            },
+            { wait: true },
+          );
+          say({ id: child.id, status: child.run.status, applied: await call("apply_child_changes", { runId: child.id }) });
+        },
+        {},
+        { codeForge: "github", owner: "acme", name: "app", branch: "main", commit: "abc" },
+      );
+      expect(said[0]).toMatchObject({ status: "succeeded", applied: { applied: true } });
+      const child = await factory.settle(said[0].id);
+      expect(child.run.factorySource?.owner).toBe("acme");
+      expect(child.said).toEqual([
+        { error: "A child run can't start child runs of its own when its factory comes from a repo." },
+      ]);
+    }, 60_000);
+  }
+
   test("can hand over every kind of change", async () => {
-    const { said } = await setUp().run(async () => {
+    const { said } = await (await setUp()).run(async () => {
       fs.writeFileSync("blob.bin", Buffer.from([0, 1, 2, 255]));
       fs.writeFileSync("na\u00efve \"name\".txt", "parent\n");
       const child = await spawn(
@@ -314,10 +138,10 @@ describe("a foreman and its child runs", () => {
   }, 60_000);
 
   test("sees commits that were never pushed, and leaves the parent's staged files staged", async () => {
-    const { said } = await setUp().run(async () => {
+    const { said } = await (await setUp()).run(async () => {
       fs.writeFileSync("committed.txt", "committed\n");
       git("add", ".");
-      git("-c", "user.name=a", "-c", "user.email=a@b.c", "-c", "commit.gpgsign=false", "commit", "-qm", "local");
+      git("-c", "user.name=a", "-c", "user.email=a@b.c", "commit", "-qm", "local");
       fs.writeFileSync("staged.txt", "staged\n");
       git("add", ".");
       const child = await spawn(
@@ -336,7 +160,7 @@ describe("a foreman and its child runs", () => {
 });
 
 test("an edit in the same second as the checkout, with the same size, isn't missed", async () => {
-  const { said } = await setUp().run(async () => {
+  const { said } = await (await setUp()).run(async () => {
     git("config", "core.trustctime", "false");
     const { atime, mtime } = fs.statSync("README.md");
     fs.writeFileSync("README.md", "ONE\ntwo\nthree\n");
@@ -352,7 +176,7 @@ test("an edit in the same second as the checkout, with the same size, isn't miss
 
 describe("what isn't handed over", () => {
   test("ignored files and files with one of the run's secrets, in either direction", async () => {
-    const { run, said } = await setUp().run(async () => {
+    const { run, said } = await (await setUp()).run(async () => {
       const secret = ["npm-secret", "value-1234"].join("-");
       fs.writeFileSync(".env", "IGNORED=1\n");
       fs.writeFileSync("notes.txt", `token ${secret}\n`);
@@ -379,7 +203,7 @@ describe("what isn't handed over", () => {
   }, 60_000);
 
   test("more than 25 MiB of changes", async () => {
-    const { said } = await setUp().run(async () => {
+    const { said } = await (await setUp()).run(async () => {
       const crypto = process.getBuiltinModule("node:crypto");
       const line = () => `${crypto.randomBytes(48).toString("hex")}\n`;
       const big = (mib: number) => Array.from({ length: (mib * 1024 * 1024) / 97 }, line).join("");
@@ -396,7 +220,7 @@ describe("what isn't handed over", () => {
   }, 60_000);
 
   test("anything from a run that isn't the caller's own child", async () => {
-    const factory = setUp();
+    const factory = await setUp();
     const other = await factory.run(() => {
       fs.writeFileSync("private.txt", "private\n");
     });
@@ -430,7 +254,7 @@ describe("what isn't handed over", () => {
 
 describe("when a child's changes can't simply be applied", () => {
   test("a conflict changes nothing until the parent accepts conflict markers", async () => {
-    const { said } = await setUp().run(async () => {
+    const { said } = await (await setUp()).run(async () => {
       const work = [
         () => {
           fs.writeFileSync("README.md", "one\nfrom the first\nthree\n");
@@ -449,9 +273,10 @@ describe("when a child's changes can't simply be applied", () => {
       say({ refused, untouched, forced, readme: read("README.md"), extra: read("extra.txt") });
     });
     const [report] = said;
-    expect(report.refused).toMatchObject({ applied: false, conflicts: ["README.md"] });
+    const conflicts = [{ path: "README.md", problem: "Both changed it, and the changes overlap." }];
+    expect(report.refused).toMatchObject({ applied: false, conflicts });
     expect(report.untouched).toEqual(["one\nfrom the first\nthree\n", null]);
-    expect(report.forced).toMatchObject({ applied: true, conflicts: ["README.md"] });
+    expect(report.forced).toMatchObject({ applied: true, conflicts });
     expect(report.readme).toContain("<<<<<<<");
     expect(report.readme).toContain("from the first");
     expect(report.readme).toContain("from the second");
@@ -459,7 +284,7 @@ describe("when a child's changes can't simply be applied", () => {
   }, 60_000);
 
   test("a failed child's work is kept, and applied only on request", async () => {
-    const { said } = await setUp().run(async () => {
+    const { said } = await (await setUp()).run(async () => {
       const child = await spawn(
         () => {
           fs.writeFileSync("half.txt", "half\n");
@@ -487,7 +312,7 @@ describe("when a child's changes can't simply be applied", () => {
   }, 60_000);
 
   test("a cancelled child's work is kept too, and a running child has nothing to apply yet", async () => {
-    const factory = setUp();
+    const factory = await setUp();
     const parentId = await factory.start(async () => {
       const child = await spawn(async () => {
         fs.writeFileSync("half.txt", "half\n");
@@ -516,7 +341,7 @@ describe("when a child's changes can't simply be applied", () => {
 
 describe("later messages", () => {
   test("a child that gets a reply keeps the parent's files, and reports only its own changes", async () => {
-    const factory = setUp();
+    const factory = await setUp();
     const { run: parent } = await factory.run(async () => {
       fs.writeFileSync("spec.md", "spec\n");
       await spawn(() => fs.writeFileSync("a.txt", "a\n"), { wait: true });
@@ -544,7 +369,7 @@ describe("later messages", () => {
   }, 60_000);
 
   test("a grandchild starts from its parent's files, whether that run is live or finished", async () => {
-    const factory = setUp();
+    const factory = await setUp();
     const { run: parent } = await factory.run(async () => {
       fs.writeFileSync("spec.md", "spec\n");
       await spawn(
@@ -576,7 +401,7 @@ describe("later messages", () => {
   }, 60_000);
 
   test("a long diff comes in pages, and one file can be read on its own", async () => {
-    const factory = setUp();
+    const factory = await setUp();
     const { run: parent } = await factory.run(async () => {
       await spawn(
         () => {

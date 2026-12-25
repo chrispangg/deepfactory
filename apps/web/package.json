@@ -1,14 +1,22 @@
 {
   "name": "@specfoundry/web",
   "version": "0.1.0",
+  "license": "Apache-2.0",
   "private": true,
   "type": "module",
+  "exports": {
+    "./chat/*": "./src/features/chat/utils/*.ts",
+    "./requests": "./src/lib/requests.ts",
+    "./stages": "./src/lib/stages.ts",
+    "./api": "./src/types/api.ts"
+  },
   "scripts": {
     "dev": "next dev -H 127.0.0.1 -p 4311",
     "build": "next build",
     "start": "next start -H 127.0.0.1 -p 4311",
     "typecheck": "next typegen && tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.test.json",
     "docs:check": "node scripts/check-docs.mjs",
+    "imports:check": "node scripts/check-imports.mjs",
     "test:e2e": "playwright test"
   },
   "dependencies": {

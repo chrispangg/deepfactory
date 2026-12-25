@@ -1,18 +1,29 @@
 import { randomUUID } from "node:crypto";
-import type { EventRecord, ScoreRecord, StateStore } from "@specfoundry/protocol";
+import type { EventRecord, MissingScoreRecord, ScoreRecord, StateStore } from "@specfoundry/protocol";
 import type { CompiledFactory, ResolvedScorer } from "@specfoundry/spec";
+import type { RequestedFor } from "./usage-limits.ts";
 
 export interface ScorerGradeContext {
+  /** Whose limits a model request counts against. */
+  requestedFor?: RequestedFor;
   scorer: ResolvedScorer;
   taskPrompt: string;
   transcript: string;
   scopeLabel: string;
 }
 
-export interface ScorerGradeResult {
+export interface ScorerVerdict {
   label: string;
   rationale: string;
   modelUsed?: string;
+}
+
+/** `noScore` says why there's no verdict. It's shown to people, so it holds no key and no reply of a provider. */
+export type ScorerGradeResult = ScorerVerdict | { noScore: string };
+
+export interface ScoringResult {
+  scores: ScoreRecord[];
+  missingScores: MissingScoreRecord[];
 }
 
 export interface ScorerJudge {
@@ -25,7 +36,7 @@ export interface ScorerJudge {
  * and no fatal errors, or the lowest-scoring failing label when errors occurred.
  */
 export class HeuristicScorerJudge implements ScorerJudge {
-  async grade(ctx: ScorerGradeContext): Promise<ScorerGradeResult> {
+  async grade(ctx: ScorerGradeContext): Promise<ScorerVerdict> {
     const sorted = [...ctx.scorer.labels].sort((a, b) => b.score - a.score);
     const hasFatalError = ctx.transcript.includes("[error:") || ctx.transcript.includes("status=failed");
 
@@ -34,7 +45,7 @@ export class HeuristicScorerJudge implements ScorerJudge {
       return {
         label: failLabel.value,
         rationale: `Detected error indicators in ${ctx.scopeLabel} transcript.`,
-        modelUsed: ctx.scorer.model ?? "heuristic",
+        modelUsed: "heuristic",
       };
     }
 
@@ -42,7 +53,7 @@ export class HeuristicScorerJudge implements ScorerJudge {
     return {
       label: passLabel.value,
       rationale: `Transcript for ${ctx.scopeLabel} completed cleanly with verification evidence.`,
-      modelUsed: ctx.scorer.model ?? "heuristic",
+      modelUsed: "heuristic",
     };
   }
 }
@@ -101,7 +112,7 @@ export class ScorerEngine {
     factory: CompiledFactory,
     runId: string,
     options?: { scorerSlug?: string },
-  ): Promise<ScoreRecord[]> {
+  ): Promise<ScoringResult> {
     const run = await this.stateStore.getRun(runId);
     if (!run) throw new Error(`Run '${runId}' not found.`);
 
@@ -116,7 +127,8 @@ export class ScorerEngine {
     if (options?.scorerSlug && scorers.length === 0) {
       throw new Error(`Unknown scorer '${options.scorerSlug}' in factory '${factory.name}'.`);
     }
-    if (scorers.length === 0) return [];
+    const result: ScoringResult = { scores: [], missingScores: [] };
+    if (scorers.length === 0) return result;
 
     const events = await this.stateStore.listEvents({ runId });
     const prompt =
@@ -124,25 +136,24 @@ export class ScorerEngine {
         ? run.inputs.prompt
         : run.title ?? `Run ${run.id}`;
 
-    const results: ScoreRecord[] = [];
     for (const scorer of scorers) {
-      const score = await this.evaluateAndPersist(scorer, prompt, events, {
+      await this.evaluateAndPersist(result, scorer, prompt, events, {
+        requestedFor: { run },
         ...(run.taskId ? { taskId: run.taskId } : {}),
         runId: run.id,
         ...(run.stageName ? { stageName: run.stageName } : {}),
         scopeLabel: `run ${run.id} (${run.workerName})`,
       });
-      results.push(score);
     }
-    return results;
+    return result;
   }
 
-  async scoreCompletedTask(factory: CompiledFactory, taskId: string): Promise<ScoreRecord[]> {
+  async scoreCompletedTask(factory: CompiledFactory, taskId: string): Promise<ScoringResult> {
     const task = await this.stateStore.getTask(taskId);
-    if (!task) return [];
+    const result: ScoringResult = { scores: [], missingScores: [] };
+    if (!task) return result;
 
     const runs = await this.stateStore.listRunsForTask(taskId);
-    const createdScores: ScoreRecord[] = [];
 
     for (const scorer of Object.values(factory.scorers)) {
       if (scorer.samplingRate <= 0) continue;
@@ -152,24 +163,24 @@ export class ScorerEngine {
 
       if (scorer.target.kind === "task") {
         const events = await this.stateStore.listEvents({ taskId });
-        const score = await this.evaluateAndPersist(scorer, task.prompt, events, {
+        await this.evaluateAndPersist(result, scorer, task.prompt, events, {
+          requestedFor: { task },
           taskId,
           scopeLabel: `task ${taskId}`,
         });
-        createdScores.push(score);
       } else if (scorer.target.kind === "stages") {
         const matchingRuns = runs.filter(
           (r) => r.stageName && scorer.target.kind === "stages" && scorer.target.stages.includes(r.stageName),
         );
         for (const run of matchingRuns) {
           const events = await this.stateStore.listEvents({ taskId, runId: run.id });
-          const score = await this.evaluateAndPersist(scorer, task.prompt, events, {
+          await this.evaluateAndPersist(result, scorer, task.prompt, events, {
+            requestedFor: { task },
             taskId,
             runId: run.id,
             stageName: run.stageName,
             scopeLabel: `stage '${run.stageName}' (run ${run.id})`,
           });
-          createdScores.push(score);
         }
       } else if (scorer.target.kind === "workers") {
         const matchingRuns = runs.filter(
@@ -177,33 +188,53 @@ export class ScorerEngine {
         );
         for (const run of matchingRuns) {
           const events = await this.stateStore.listEvents({ taskId, runId: run.id });
-          const score = await this.evaluateAndPersist(scorer, task.prompt, events, {
+          await this.evaluateAndPersist(result, scorer, task.prompt, events, {
+            requestedFor: { task },
             taskId,
             runId: run.id,
             stageName: run.stageName,
             scopeLabel: `worker '${run.workerName}' (run ${run.id})`,
           });
-          createdScores.push(score);
         }
       }
     }
 
-    return createdScores;
+    return result;
   }
 
   private async evaluateAndPersist(
+    result: ScoringResult,
     scorer: ResolvedScorer,
     taskPrompt: string,
     events: EventRecord[],
-    meta: { taskId?: string; runId?: string; stageName?: string; scopeLabel: string },
-  ): Promise<ScoreRecord> {
+    meta: { requestedFor: RequestedFor; taskId?: string; runId?: string; stageName?: string; scopeLabel: string },
+  ): Promise<void> {
     const transcript = renderTranscript(events);
     const verdict = await this.judge.grade({
+      requestedFor: meta.requestedFor,
       scorer,
       taskPrompt,
       transcript,
       scopeLabel: meta.scopeLabel,
     });
+
+    const target = {
+      ...(meta.taskId ? { taskId: meta.taskId } : {}),
+      ...(meta.runId ? { runId: meta.runId } : {}),
+      ...(meta.stageName ? { stageName: meta.stageName } : {}),
+      scorerName: scorer.name,
+    };
+    if ("noScore" in verdict) {
+      const missing: MissingScoreRecord = {
+        ...target,
+        ...(scorer.model ? { model: scorer.model } : {}),
+        reason: verdict.noScore,
+        createdAt: new Date().toISOString(),
+      };
+      await this.stateStore.saveMissingScore(missing);
+      result.missingScores.push(missing);
+      return;
+    }
 
     const matchedLabel = scorer.labels.find((l) => l.value === verdict.label);
     if (!matchedLabel) {
@@ -216,10 +247,7 @@ export class ScorerEngine {
 
     const record: ScoreRecord = {
       id: randomUUID(),
-      ...(meta.taskId ? { taskId: meta.taskId } : {}),
-      ...(meta.runId ? { runId: meta.runId } : {}),
-      ...(meta.stageName ? { stageName: meta.stageName } : {}),
-      scorerName: scorer.name,
+      ...target,
       label: matchedLabel.value,
       score: matchedLabel.score,
       passed: matchedLabel.score >= scorer.passingScore,
@@ -231,6 +259,6 @@ export class ScorerEngine {
     };
 
     await this.stateStore.saveScore(record);
-    return record;
+    result.scores.push(record);
   }
 }

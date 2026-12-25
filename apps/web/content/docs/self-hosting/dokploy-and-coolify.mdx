@@ -13,7 +13,7 @@ SpecFoundry's single-port (`4310`) Compose stack drops directly into **Dokploy**
 
 In Dokploy, create a new **Compose** service inside your project:
 
-- **Source**: Git repository (`https://github.com/specfoundry/specfoundry.git` or your fork).
+- **Source**: The Git repository you were given access to, or your own copy of it. SpecFoundry doesn't have a public repository yet.
 - **Compose Path**:
   - `docker-compose.yml` for all-in-one VPS Docker sandboxes.
   - `deploy/dokploy/docker-compose.azure-aca.yml` for hybrid Azure ACA Dynamic Sessions (no Docker socket mount).
@@ -33,7 +33,7 @@ POSTGRES_DB=specfoundry
 
 CONTROL_PLANE_URL=https://foundry.example.com
 
-# Enable native Control Plane auth + RBAC before exposing publicly
+# Without these, a new install makes one admin key and prints it in the log
 SPECFOUNDRY_API_KEYS=admin:admin:<32-char-secret>,ops:operator:<32-char-secret>,ro:viewer:<32-char-secret>
 SPECFOUNDRY_SESSION_SECRET=<64-hex-random-secret>
 
@@ -68,13 +68,13 @@ Because Dokploy's Traefik proxy streams responses without buffering `text/event-
 <Step>
 ### Deploy and verify
 
-Click **Deploy**. The first deploy also builds the 2.5 GB [sandbox image](/docs/foundry-config/runners-and-sandboxes#default-sandbox-image). Its `sandbox-image` container then exits, which is expected. Once `control-plane` reports healthy, verify:
+Click **Deploy**. The first deploy also builds the 2.8 GB [sandbox image](/docs/foundry-config/runners-and-sandboxes#default-sandbox-image). Its `sandbox-image` container then exits, which is expected. Once `control-plane` reports healthy, verify:
 
 ```bash
 curl -s https://foundry.example.com/api/health
 ```
 
-The answer should include `"authEnabled":true`, and `https://foundry.example.com` should ask you to sign in. If it says `false`, `SPECFOUNDRY_API_KEYS` didn't reach the server, and anyone can use it. Check that the Compose file passes it on.
+The answer should include `"authEnabled":true`, and `https://foundry.example.com` should ask you to sign in. If it says `false`, sign-in is off and anyone can use the server. Set `SPECFOUNDRY_API_KEYS`, and check that the Compose file passes it on. If it's `true` but your own key doesn't work, the key didn't reach the server, which [made one itself](/docs/self-hosting/security-and-networking#when-no-keys-are-set).
 </Step>
 </Steps>
 
@@ -87,6 +87,7 @@ services:
   control-plane:
     environment:
       SPECFOUNDRY_API_KEYS:
+      SPECFOUNDRY_AUTH_ENABLED:
       SPECFOUNDRY_SESSION_SECRET:
       GITHUB_TOKEN:
 ```
@@ -119,19 +120,32 @@ In Coolify, create a **Docker Compose** resource pointing to the SpecFoundry rep
 <Step>
 ### Verify sibling Docker networking
 
-When using `docker-compose.yml` on Linux VPS hosts, verify `SPECFOUNDRY_CONTROL_PLANE_CONTAINER=auto` and `SPECFOUNDRY_DOCKER_INTERNAL_NETWORK=true` remain set so `DockerSandboxProvider` automatically attaches the Control Plane container to each run's `--internal` egress network.
+When using `docker-compose.yml` on Linux VPS hosts, verify `SPECFOUNDRY_CONTROL_PLANE_CONTAINER=auto` and `SPECFOUNDRY_DOCKER_INTERNAL_NETWORK=true` remain set so that sandboxes can reach their proxy, and nothing else on the server.
 </Step>
 </Steps>
 
 ## Upgrades & Rollbacks
 
 - **Schema safety** — `PgStateStore` runs idempotent DDL migrations automatically on startup (`autoMigrate: true`), so upgrading the container image upgrades PostgreSQL cleanly without manual migration commands.
+- **Sign-in** — If you never set `SPECFOUNDRY_API_KEYS`, sign-in stays off after the upgrade, and the log and web app now warn you. [Turn it on](/docs/self-hosting/security-and-networking#when-no-keys-are-set) if the server is public.
 - **Running tasks** — You can redeploy while a Blueprint is running. The stage in progress [starts again once](/docs/concepts/blueprints-and-gates#server-restarts), so a second redeploy during the same stage fails the task. Tasks an older version left on "running" also continue, about a minute after the upgrade. Stop the ones you no longer want before you upgrade.
+- **Worker names** — A run or child run that names a worker your factory doesn't have is now refused. It used to start without that worker's settings. A child run without a name now gets [its parent's worker](/docs/cloud-runs/multi-agent-orchestration#permission-boundaries-spawnableby), not the foreman.
 - **Approvals and conditions** — Blueprints with several gates on a stage, gates on a group, or conditions on a start or a group [now follow all of them](/docs/concepts/blueprints-and-gates#blueprints-written-for-earlier-versions), so tasks may ask for approvals they didn't before.
 - **Pull requests** — A Blueprint opens its pull request [after the last stage](/docs/concepts/blueprints-and-gates#pull-requests-in-earlier-versions), not when a group finishes. Blueprints whose last stage has a gate now open one too.
+- **GitHub comments** — Comments start agents only from the repository's [owner, members and collaborators](/docs/foundry-config/automations-and-webhooks#whose-github-comments-count). Set `SPECFOUNDRY_GITHUB_COMMENT_ROLES` to let others in.
+- **Git tokens** — `GITHUB_TOKEN` and the other git tokens now go [only to their own host](/docs/cloud-runs/pull-request-delivery#where-the-token-goes). Runs that clone private repositories from another address, such as `www.github.com`, need the main one instead.
+- **Pushes** — The server now pushes an agent's work itself, not the sandbox. `pre-push` hooks no longer run, and [Git LFS files aren't uploaded](/docs/cloud-runs/pull-request-delivery#where-the-push-happens).
 - **Worker limit** — `SPECFOUNDRY_WORKER_CONCURRENCY` (default `4`) now also limits Blueprint stages, which used to start at once. With more tasks than that, some show **Waiting to start**. Raise it if your server has room.
 - **Replies that never started** — Earlier versions never started a follow-up sent to a Blueprint stage's run with `--detach`. These start after the upgrade, so stop the ones you no longer want first. A reply to a stopped run that is still **Waiting to start** doesn't. Stop that run again, then send the reply again.
 - **Runs left on "running"** — Earlier versions never continued [runs outside a Blueprint](/docs/concepts/cloud-agent-runs#server-restarts) after a crash or a redeploy. Most start again after the upgrade, so stop the ones you don't want before you upgrade. Any that stay on "running" end when you stop them.
+- **Stopping a Blueprint** — The stop button in a Blueprint's chat now [stops the whole task](/docs/concepts/blueprints-and-gates#stopping-a-task) and its child runs. Before, it stopped one stage, and child runs went on.
+- **Failed tasks** — Tasks that failed before the upgrade can be [retried](/docs/concepts/blueprints-and-gates#retrying-a-task) too. If you go back to an earlier version, limits for whole tasks no longer apply. Retried tasks carry on, unless the server stopped before the retried stage was saved. Those fail again.
+- **Sandbox network** — Every Docker sandbox now [reaches the internet only through its proxy](/docs/foundry-config/runners-and-sandboxes#what-agents-can-reach), also without a `networkPolicy`. If your agents use a host on your private network that isn't in `allowedHosts`, add it to `SPECFOUNDRY_SANDBOX_PRIVATE_HOSTS`. In a Compose file of your own, list that variable under `control-plane`. Docker Engine 20.10 or later is required.
+- **Model keys** — Provider keys now [stay on the server](/docs/foundry-config/workers-and-harnesses#provider-keys), without any change to your settings. If a run shows `MODEL_CALLED_BY_AGENT`, its agent still works as before, and the warning says why. If tests or scripts in your repository call a model with the agent's key, give them a different key as one of the worker's `secrets`, because the agent's is now a token for that run.
+- **Token counts and limits** — The server now counts every model reply. Claude Code's tokens weren't counted before, so its runs may now reach limits they used to pass. A run also stops at its own limit partway through a turn, not at the end.
+- **Sandbox privileges** — Docker sandboxes now have [fewer privileges and a process limit](/docs/foundry-config/runners-and-sandboxes#privileges-and-processes). If your own sandbox image relies on `sudo`, move those commands to the runner's `setupCommands`.
+- **Time and disk limits** — Every run now stops after 2 hours or 10 GB of files, [with its work saved](/docs/foundry-config/runners-and-sandboxes#time-and-disk). If your runs need more, set `SPECFOUNDRY_MAX_RUN_HOURS` or `SPECFOUNDRY_MAX_RUN_DISK_GB` before you upgrade. In a Compose file of your own, list them under `control-plane`. Runners without an `instanceShape` now get 2 CPUs and 4 GB instead of the whole server.
 - **Sandbox image** — Redeploy with a build, so the agents' [sandbox image](/docs/foundry-config/runners-and-sandboxes#default-sandbox-image) is updated too.
-- **Factory updates** — Keep your factory directory in Git on the VPS (`git pull`) and restart `control-plane` (or mount writable and validate/save live in **Factory Studio** at `/settings/admin/studio`).
+- **Factory versions** — Runs now [keep the factory they started with](/docs/concepts/cloud-agent-runs#which-factory-version-a-run-uses). Runs from before the upgrade keep the one that is current at their next reply. If you go back to an earlier version, runs still work, but replies use the server's current factory again.
+- **Factory updates** — Keep your factory directory in Git on the VPS (`git pull`) and restart `control-plane` (or mount it writable and save in [Factory Studio](/docs/foundry-config/studio-and-analytics#when-a-change-takes-effect), which needs no restart).
 - **Backups** — Back up the `specfoundry_pgdata` PostgreSQL volume and `specfoundry_data` (`/data/artifacts` for workspace snapshots and gate checkpoints).

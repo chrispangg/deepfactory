@@ -22,6 +22,9 @@ export const tasks = sqliteTable(
     scopeStackJson: text("scope_stack_json").notNull(),
     errorMessage: text("error_message"),
     version: integer("version").notNull().default(0),
+    budgetJson: text("budget_json"),
+    factorySourceJson: text("factory_source_json"),
+    retriedAt: text("retried_at"),
     leaseOwner: text("lease_owner"),
     leaseExpiresAt: text("lease_expires_at"),
     createdAt: text("created_at").notNull(),
@@ -42,9 +45,12 @@ export const runs = sqliteTable(
     triggerSource: text("trigger_source").notNull().default("blueprint"),
     externalRef: text("external_ref"),
     factoryName: text("factory_name"),
+    factorySnapshotId: text("factory_snapshot_id"),
+    factorySourceJson: text("factory_source_json"),
     workerName: text("worker_name").notNull(),
     harnessType: text("harness_type").notNull(),
     model: text("model"),
+    reportedModel: text("reported_model"),
     reasoningLevel: text("reasoning_level"),
     runnerName: text("runner_name"),
     harnessSessionId: text("harness_session_id"),
@@ -155,6 +161,22 @@ export const scores = sqliteTable(
   (t) => [index("idx_scores_task").on(t.taskId), index("idx_scores_run").on(t.runId)],
 );
 
+export const missingScores = sqliteTable(
+  "missing_scores",
+  {
+    /** The run, or the task if the scorer looks at the whole task. */
+    targetId: text("target_id").notNull(),
+    scorerName: text("scorer_name").notNull(),
+    taskId: text("task_id").references(() => tasks.id),
+    runId: text("run_id"),
+    stageName: text("stage_name"),
+    model: text("model"),
+    reason: text("reason").notNull(),
+    createdAt: text("created_at").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.targetId, t.scorerName] }), index("idx_missing_scores_task").on(t.taskId)],
+);
+
 export const runMailbox = sqliteTable(
   "run_mailbox",
   {
@@ -197,6 +219,8 @@ export const benchmarkTrials = sqliteTable(
     status: text("status").notNull(),
     score: real("score").notNull(),
     passed: integer("passed").notNull(),
+    /** 0 if the model gave no answer. `score` and `passed` mean nothing then. */
+    isScored: integer("is_scored").notNull().default(1),
     rationale: text("rationale").notNull(),
     durationMs: integer("duration_ms").notNull(),
     usageJson: text("usage_json"),
@@ -204,6 +228,11 @@ export const benchmarkTrials = sqliteTable(
   },
   (t) => [index("idx_benchmark_trials_run").on(t.benchmarkRunId)],
 );
+
+export const settings = sqliteTable("settings", {
+  name: text("name").primaryKey(),
+  value: text("value").notNull(),
+});
 
 export const webhookDeliveries = sqliteTable(
   "webhook_deliveries",

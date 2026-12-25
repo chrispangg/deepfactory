@@ -3,6 +3,8 @@ import { posix } from "node:path";
 import type {
   ArtifactStore,
   CodeForgeAdapter,
+  FactorySnapshotRecord,
+  FactorySource,
   HarnessAdapter,
   HarnessCommandSpec,
   NormalizedEvent,
@@ -13,17 +15,20 @@ import type {
   RunRecord,
   RunRepoSpec,
   SandboxHandle,
+  SandboxLimits,
   SandboxProvider,
   SecretProvider,
+  SecretScope,
   StateStore,
+  TaskBudget,
+  TaskRecord,
   UsageMetrics,
 } from "@specfoundry/protocol";
-import { DEFAULT_SANDBOX_IMAGE, resolveInSandbox } from "@specfoundry/protocol";
+import { DEFAULT_SANDBOX_IMAGE, getRepoKey, resolveInSandbox, withBothSettingNames } from "@specfoundry/protocol";
 import {
   computeRunnerHash,
   type CompiledFactory,
   type McpServerEntry,
-  type NetworkPolicy,
   type ResolvedRunner,
   type ResolvedWorker,
 } from "@specfoundry/spec";
@@ -37,17 +42,27 @@ import {
   applyChildChanges,
   assertHandoffFits,
   describeChanges,
+  mergeChanges,
   readHandoff,
-  startFromParent,
+  startFromSnapshots,
   type ApplyResult,
   type ChildChanges,
 } from "./child-handoff.ts";
-import { resolveEnvironmentAuth, resolveWorkerModel } from "./harness-launch.ts";
+import { saveFactoryVersion } from "./factory-version.ts";
+import { resolveEnvironmentAuth, resolveRunAgent } from "./harness-launch.ts";
 import {
   buildHookStagedFiles,
   resolveDefaultHarnessRuntimeDir,
 } from "./hooks-staging.ts";
 import { addSecondAttemptNote, planCutOffRun, SERVER_STOPPED } from "./interrupted-run.ts";
+import { LimitedSandbox, type ReachedLimit } from "./limited-sandbox.ts";
+import { DEFAULT_RUN_LIMITS, MAX_CHILD_RUNS } from "./run-limits.ts";
+import { ModelConnector, type ModelAccess } from "./model-access.ts";
+import { ModelGateway, type ModelSession } from "./model-gateway.ts";
+import type { ModelCall, ModelPrices } from "./model-usage.ts";
+import { joinNames, type StageConflict } from "./parallel-stages.ts";
+import { getSpendingDay, type RepoBudget } from "./repo-budget.ts";
+import { assertRepoStart } from "./repo-spec.ts";
 import { RunSlots, type RunSlot } from "./run-slots.ts";
 import {
   buildMultiAgentSystemPromptHint,
@@ -55,6 +70,8 @@ import {
   MULTI_AGENT_MCP_PATH,
   MULTI_AGENT_MCP_SERVER_NAME,
 } from "./multi-agent-mcp.ts";
+import { TASK_LIMIT_REACHED } from "./task-limit.ts";
+import { describeUnknownPrice, UsageLimits } from "./usage-limits.ts";
 import {
   captureWorkspaceSnapshot,
   execInSandbox,
@@ -66,6 +83,7 @@ import {
   type RepoCacheAdapter,
   type WorkspaceSnapshotBundle,
 } from "./workspace-snapshot.ts";
+import { describeLeftoverConflicts } from "./workspace-merge.ts";
 
 export interface MultiAgentMcpConfig {
   /** Base URL reachable from inside sandboxes (e.g. http://127.0.0.1:3000 or http://host.docker.internal:3000). */
@@ -97,10 +115,30 @@ export interface CreateCloudRunRequest {
   restoreSnapshotKey?: string;
   /** Snapshots that make up the parent's files, which a child run starts from. */
   startSnapshotKeys?: string[];
-  /** Optional factory snapshot override for Blueprint runs. */
+  /** The runs whose work this one merges, for stages that ran at the same time. */
+  mergedRunIds?: string[];
+  /** The factory to use. Defaults to the one of `parentRunId`, or else the server's current one. */
   factory?: CompiledFactory;
+  /** The repo `factory` came from, unless it's the server's own. A child run takes its parent's. */
+  factorySource?: FactorySource;
   /** Optional per-run token / USD cost budget override. */
   budget?: RunBudgetConfig;
+}
+
+/** What the server did itself, without an agent. */
+export interface FinishedWork {
+  summary: string;
+  gitOutcome?: RunGitOutcome;
+}
+
+/** The work of stages that ran at the same time, in one snapshot. */
+export interface MergedStages {
+  snapshotKey: string;
+  gitOutcome?: RunGitOutcome;
+  /** Both versions of these are in the snapshot. */
+  conflicts: StageConflict[];
+  /** Changed files that couldn't be merged. */
+  leftOut: string[];
 }
 
 export interface RunDiffPayload {
@@ -116,6 +154,7 @@ export interface RunDiffPayload {
 }
 
 export interface CloudAgentRunEngineOptions {
+  /** The server's current factory, for new runs. Replace it with `setFactory`. */
   factory?: CompiledFactory;
   stateStore: StateStore;
   artifactStore: ArtifactStore;
@@ -129,15 +168,20 @@ export interface CloudAgentRunEngineOptions {
   forceHarnessType?: string;
   /** Lease duration in ms for worker heartbeats (default 60_000). */
   leaseTtlMs?: number;
+  /** What one run may use. Defaults to `DEFAULT_RUN_LIMITS`. */
+  limits?: Partial<SandboxLimits>;
   /**
    * How many queued runs and Blueprint stages work at once on this server. Runs started directly
-   * with `executeRun` don't count. Without it, there is no limit.
+   * with `executeRun` don't count, unless their factory comes from a repo. Without it, there is no
+   * limit.
    */
   concurrency?: number;
   /** Optional in-sandbox Multi-Agent MCP bridge configuration. */
   multiAgentMcp?: MultiAgentMcpConfig;
   /** Optional default per-run token / USD cost budget guardrails. */
-  budgets?: RunBudgetConfig;
+  budgets?: RunBudgetConfig & TaskBudget & { repos?: Partial<RepoBudget> };
+  /** Prices for models that SpecFoundry doesn't know, or to use instead of the ones it does. */
+  modelPrices?: ModelPrices;
   onRunEvent?: (
     runId: string,
     event: NormalizedEvent,
@@ -173,6 +217,31 @@ function getPullRequestTitle({ id, title, stageName, inputs }: RunRecord): strin
   return stageName ? title.replace(`[${stageName}] `, "") : title;
 }
 
+/** Says in the chat that a merge left conflicts, and what someone can do about them. */
+function describeLeftoverForChat(leftover: string, run: RunRecord): string {
+  const advice = run.taskId
+    ? "Unless a later stage resolves them, they stay in the task's work and its pull request. If you start a new run to resolve them, name these files."
+    : "They're part of this run's changes, and of its pull request if it opens one. Reply to have the agent resolve them.";
+  return `${leftover} ${advice}`;
+}
+
+/** What a pull request's description says besides the summary. */
+function describePullRequestProblems(problems: { leftover?: string; missingFiles?: string[] }): string[] {
+  const { leftover, missingFiles = [] } = problems;
+  return [
+    ...(leftover ? [`### Unresolved conflicts\n\n${leftover}`] : []),
+    ...(missingFiles.length > 0 ? [`### Missing files\n\n${describeMissingFiles(missingFiles)}`] : []),
+  ];
+}
+
+function findLeftoverConflicts({ git }: WorkspaceSnapshotBundle): string | undefined {
+  if (!git?.restorePatch) return undefined;
+  return describeLeftoverConflicts({
+    patch: Buffer.from(git.restorePatch, "base64"),
+    otherPaths: git.unsavedFiles ?? [],
+  });
+}
+
 function describeMissingFiles(paths: string[]): string {
   const named = paths.slice(0, 5).join(", ");
   const rest = paths.length > 5 ? ` and ${paths.length - 5} more` : "";
@@ -181,6 +250,9 @@ function describeMissingFiles(paths: string[]): string {
 
 const SESSION_NOT_RESTORED_MESSAGE =
   "The earlier conversation couldn't be restored, so the agent started a new one. It has the code changes made so far, but it can't see the earlier messages. Repeat anything from them that it still needs.";
+
+const LOST_WORK_NOTE =
+  " The changes from this turn couldn't be saved, so the next reply starts without them.";
 
 /** Events that show the agent got to work, unlike the ones a CLI can send before it gives up. */
 const AGENT_ACTIVITY: ReadonlySet<NormalizedEvent["kind"]> = new Set([
@@ -226,7 +298,7 @@ function assertStagedOutsideWorkspace(
   });
   if (inside === undefined) return;
   throw new Error(
-    `Harness '${harnessType}' puts '${inside}' inside the workspace, where the agent could commit it. Set its runtimeDir to an absolute path outside '${workspaceDir}'.`,
+    `Agent '${harnessType}' puts '${inside}' inside the workspace, where the agent could commit it. Set its runtimeDir to an absolute path outside '${workspaceDir}'.`,
   );
 }
 
@@ -291,8 +363,27 @@ function isLeaseLive(run: RunRecord): boolean {
 /** Another server took over the run, or this one gave it up to stop. What it did after that must not count. */
 class RunReleasedError extends Error {}
 
+export class UnknownWorkerError extends Error {}
+
+/** Finds the named worker, or the foreman without a name. A run must never start as no worker at all. */
+function findWorker(factory: CompiledFactory | undefined, name?: string): ResolvedWorker | undefined {
+  if (!factory) return undefined;
+  if (!name) return factory.workers[factory.foreman];
+  if (!Object.hasOwn(factory.workers, name)) {
+    const names = Object.keys(factory.workers).join(", ");
+    throw new UnknownWorkerError(`Worker '${name}' isn't in this factory. Choose one of: ${names}.`);
+  }
+  return factory.workers[name];
+}
+
+/** A run's worker can have left the factory since it was queued. The factory's own policy applies then. */
+function findNetworkPolicy(factory: CompiledFactory | undefined, workerName: string) {
+  const isKnown = factory && Object.hasOwn(factory.workers, workerName);
+  return (isKnown ? factory.workers[workerName] : factory)?.networkPolicy;
+}
+
 export class CloudAgentRunEngine {
-  private readonly factory?: CompiledFactory;
+  private factory?: CompiledFactory;
   private readonly stateStore: StateStore;
   private readonly artifactStore: ArtifactStore;
   private readonly sandboxProvider: SandboxProvider;
@@ -302,11 +393,15 @@ export class CloudAgentRunEngine {
   private readonly repoCache?: RepoCacheAdapter;
   private readonly forceHarnessType?: string;
   private readonly leaseTtlMs: number;
-  private readonly budgets?: RunBudgetConfig;
+  private readonly limits: SandboxLimits;
+  private readonly budgets?: RunBudgetConfig & TaskBudget;
+  readonly usageLimits: UsageLimits;
   private multiAgentMcp?: MultiAgentMcpConfig;
   private readonly onRunEvent?: CloudAgentRunEngineOptions["onRunEvent"];
   private readonly onRunUpdated?: CloudAgentRunEngineOptions["onRunUpdated"];
   private readonly onMessageUpdated?: CloudAgentRunEngineOptions["onMessageUpdated"];
+  private readonly modelGateway: ModelGateway;
+  private readonly modelConnector = new ModelConnector();
   private readonly activeControllers = new Map<string, ActiveExecutionControl>();
   private readonly activeRedactors = new Map<string, SecretRedactor>();
   private readonly activeWorkspaces = new Map<string, ActiveWorkspace>();
@@ -316,8 +411,10 @@ export class CloudAgentRunEngine {
   private readonly pushes = new Set<Promise<void>>();
   private isStopping = false;
   private hasReleasedRuns = false;
-  /** Stops a Blueprint stage from waiting for its turn. */
-  private readonly stagesInLine = new Map<string, AbortController>();
+  /** Child runs of repos' factories are counted and saved one at a time. */
+  private lastChildStart: Promise<unknown> = Promise.resolve();
+  /** Stops a run from waiting for its turn. */
+  private readonly runsInLine = new Map<string, AbortController>();
   readonly slots: RunSlots;
   private wakeCallback?: () => void;
 
@@ -332,12 +429,20 @@ export class CloudAgentRunEngine {
     this.repoCache = options.repoCache;
     this.forceHarnessType = options.forceHarnessType;
     this.leaseTtlMs = options.leaseTtlMs ?? 60_000;
+    this.limits = { ...DEFAULT_RUN_LIMITS, ...options.limits };
     this.slots = new RunSlots(options.concurrency);
     this.budgets = options.budgets;
+    this.usageLimits = new UsageLimits(options);
+    this.modelGateway = new ModelGateway(options.modelPrices);
     this.multiAgentMcp = options.multiAgentMcp;
     this.onRunEvent = options.onRunEvent;
     this.onRunUpdated = options.onRunUpdated;
     this.onMessageUpdated = options.onMessageUpdated;
+  }
+
+  /** Changes the factory for new runs. The others keep the one they started with. */
+  setFactory(factory: CompiledFactory): void {
+    this.factory = factory;
   }
 
   setMultiAgentMcpConfig(config: MultiAgentMcpConfig | undefined): void {
@@ -363,43 +468,45 @@ export class CloudAgentRunEngine {
       claimImmediately?: { leaseOwner: string };
       /** Saves the new run and its first message, for a caller that saves more along with them. */
       save?: (run: RunRecord, message: RunMessageRecord) => Promise<void>;
+      /** Saves the run as finished. No agent starts. */
+      finished?: FinishedWork;
     },
   ): Promise<{
     run: RunRecord;
     message: RunMessageRecord;
   }> {
+    const finished = opts?.finished;
     const prompt = req.prompt.trim();
     if (!prompt) {
       throw new Error("Field 'prompt' is required.");
     }
 
-    const effectiveFactory = req.factory ?? this.factory;
-    const worker: ResolvedWorker | undefined =
-      req.worker && effectiveFactory?.workers[req.worker]
-        ? effectiveFactory.workers[req.worker]
-        : effectiveFactory
-          ? effectiveFactory.workers[effectiveFactory.foreman]
-          : undefined;
+    const parent = req.parentRunId ? await this.stateStore.getRun(req.parentRunId) : null;
+    const factorySource = req.factorySource ?? parent?.factorySource;
+    const parentVersion = parent && !req.factory ? await this.findFactoryVersion(parent) : undefined;
+    const effectiveFactory = req.factory ?? parentVersion?.compiledIr ?? this.factory;
+    const worker = findWorker(effectiveFactory, req.worker?.trim());
 
-    const harnessType =
-      req.harness?.trim() ||
-      this.forceHarnessType ||
-      (worker?.execution.kind === "harness" ? worker.execution.harness.type : undefined) ||
-      "claude-code";
-
+    const { harnessType, model, reasoningLevel } = resolveRunAgent(
+      req,
+      worker,
+      this.forceHarnessType,
+    );
     if (!this.harnesses[harnessType]) {
       throw new Error(
-        `Unsupported harness '${harnessType}'. Available: ${Object.keys(this.harnesses).join(", ")}`,
+        `Unsupported agent '${harnessType}'. Available: ${Object.keys(this.harnesses).join(", ")}`,
       );
     }
 
-    const inherited = resolveWorkerModel(worker, harnessType);
-    const model = req.model?.trim() || inherited.model;
-    const reasoningLevel = req.reasoningLevel?.trim() || inherited.reasoningLevel;
-
+    assertRepoStart(req.repo);
     const runnerName = req.runner?.trim() || worker?.runner || undefined;
     const runId = `run-${randomUUID().slice(0, 8)}`;
     const now = new Date().toISOString();
+
+    let factorySnapshotId = parentVersion?.id;
+    if (!factorySnapshotId && effectiveFactory && !req.taskId) {
+      factorySnapshotId = await saveFactoryVersion(this.stateStore, effectiveFactory);
+    }
 
     const repoSpec: RunRepoSpec | undefined = req.repo
       ? {
@@ -423,6 +530,8 @@ export class CloudAgentRunEngine {
       triggerSource: req.triggerSource ?? (req.taskId ? "blueprint" : "api"),
       ...(req.externalRef ? { externalRef: req.externalRef } : {}),
       ...(effectiveFactory ? { factoryName: effectiveFactory.name } : {}),
+      ...(factorySnapshotId ? { factorySnapshotId } : {}),
+      ...(factorySource ? { factorySource } : {}),
       workerName: req.worker?.trim() || worker?.name || "adhoc",
       harnessType,
       ...(model ? { model } : {}),
@@ -431,7 +540,10 @@ export class CloudAgentRunEngine {
       ...(req.resumeSessionId ? { harnessSessionId: req.resumeSessionId } : {}),
       ...(req.restoreSnapshotKey ? { workspaceSnapshotKey: req.restoreSnapshotKey } : {}),
       ...(repoSpec ? { repoSpec } : {}),
-      status: opts?.claimImmediately ? "running" : "queued",
+      status: finished ? "succeeded" : opts?.claimImmediately ? "running" : "queued",
+      ...(finished
+        ? { outputs: { summary: finished.summary }, gitOutcome: finished.gitOutcome, finishedAt: now }
+        : {}),
       ...(opts?.claimImmediately
         ? {
             leaseOwner: opts.claimImmediately.leaseOwner,
@@ -443,6 +555,8 @@ export class CloudAgentRunEngine {
         ...(req.resumeSessionId ? { resumed: true } : {}),
         ...(req.budget ? { budget: req.budget } : {}),
         ...(req.startSnapshotKeys ? { startSnapshotKeys: req.startSnapshotKeys } : {}),
+        ...(req.mergedRunIds ? { mergedRunIds: req.mergedRunIds } : {}),
+        ...(finished ? { hasNoAgent: true } : {}),
       },
       createdAt: now,
       startedAt: now,
@@ -454,17 +568,21 @@ export class CloudAgentRunEngine {
       role: "user" as const,
       ...(req.author ? { author: req.author } : {}),
       content: prompt,
-      status: "queued" as const,
+      ...(finished
+        ? { status: "completed" as const, snapshotKey: req.restoreSnapshotKey, startedAt: now, finishedAt: now }
+        : { status: "queued" as const }),
       createdAt: now,
     };
-    let message: RunMessageRecord;
-    if (opts?.save) {
-      message = { id: `msg-${randomUUID().slice(0, 8)}`, seq: 1, ...firstMessage };
-      await opts.save(run, message);
-    } else {
+    const save = async (): Promise<RunMessageRecord> => {
+      if (opts?.save) {
+        const message = { id: `msg-${randomUUID().slice(0, 8)}`, seq: 1, ...firstMessage };
+        await opts.save(run, message);
+        return message;
+      }
       await this.stateStore.createRun(run);
-      message = await this.stateStore.appendRunMessage(firstMessage);
-    }
+      return this.stateStore.appendRunMessage(firstMessage);
+    };
+    const message = await (parent?.factorySource ? this.saveChildInTurn(parent, save) : save());
 
     const emitMeta = { taskId: run.taskId, stageName: run.stageName };
     await this.emit(
@@ -477,7 +595,10 @@ export class CloudAgentRunEngine {
       },
       emitMeta,
     );
-    if (!opts?.claimImmediately) {
+    if (finished) {
+      await this.emit(runId, { kind: "assistant_text", text: finished.summary }, emitMeta);
+      await this.emit(runId, { kind: "run_status", status: "succeeded" }, emitMeta);
+    } else if (!opts?.claimImmediately) {
       await this.emit(runId, { kind: "run_status", status: "queued" }, emitMeta);
     }
 
@@ -567,20 +688,30 @@ export class CloudAgentRunEngine {
       }
     }
 
-    const ctrl = this.activeControllers.get(runId);
+    await this.haltRun(updated);
+    return updated;
+  }
+
+  /** Tells the app about a run that was changed elsewhere. */
+  announceRun(run: RunRecord): void {
+    this.onRunUpdated?.(run);
+  }
+
+  /** Stops the work of a run that is saved as stopped, if this server does it, and tells the app. */
+  async haltRun(run: RunRecord): Promise<void> {
+    const ctrl = this.activeControllers.get(run.id);
     if (ctrl) {
       ctrl.runAbort.abort();
       ctrl.turnAbort.abort();
     }
-    this.stagesInLine.get(runId)?.abort();
+    this.runsInLine.get(run.id)?.abort();
 
-    await this.emit(runId, {
-      kind: "run_status",
-      status: updated.status,
-      reason: "Cancellation requested by user.",
-    });
-    this.onRunUpdated?.(updated);
-    return updated;
+    await this.emit(
+      run.id,
+      { kind: "run_status", status: run.status, reason: "Cancellation requested by user." },
+      { taskId: run.taskId, stageName: run.stageName },
+    );
+    this.onRunUpdated?.(run);
   }
 
   async interruptRun(runId: string): Promise<RunRecord> {
@@ -639,8 +770,8 @@ export class CloudAgentRunEngine {
     if (plan.action === "end") {
       const { cancelRequestedAt } = (await this.stateStore.getRun(run.id))!;
       await (cancelRequestedAt
-        ? this.finishInterruptedRun(run.id, "cancelled")
-        : this.finishInterruptedRun(run.id, plan.status, plan.error));
+        ? this.finishRun(run.id, "cancelled")
+        : this.finishRun(run.id, plan.status, plan.error));
       return;
     }
 
@@ -650,7 +781,7 @@ export class CloudAgentRunEngine {
     }
     if (!(await this.stateStore.restartRun(run.id, owner, plan.restarts?.id))) {
       const fresh = await this.stateStore.getRun(run.id);
-      if (fresh?.leaseOwner === owner) await this.finishInterruptedRun(run.id, "cancelled");
+      if (fresh?.leaseOwner === owner) await this.finishRun(run.id, "cancelled");
       return;
     }
     const emitMeta = { taskId: run.taskId, stageName: run.stageName };
@@ -697,7 +828,8 @@ export class CloudAgentRunEngine {
     if (turnStart) await this.stopChildRuns(runId, turnStart);
   }
 
-  private async stopChildRuns(parentRunId: string, since = ""): Promise<void> {
+  /** Stops the unfinished child runs of a run, and theirs, that were created from `since` on. */
+  async stopChildRuns(parentRunId: string, since = ""): Promise<void> {
     for (const child of await this.stateStore.listRuns({ parentRunId, limit: 1000 })) {
       if (child.createdAt! < since) continue;
       if (child.status === "queued" || child.status === "running") await this.cancelRun(child.id);
@@ -712,10 +844,10 @@ export class CloudAgentRunEngine {
     error?: { code: string; message: string },
   ): Promise<RunRecord> {
     await this.clearCutOffTurn(runId, await this.stateStore.listRunMessages(runId));
-    return this.finishInterruptedRun(runId, status, error);
+    return this.finishRun(runId, status, error);
   }
 
-  private async finishInterruptedRun(
+  private async finishRun(
     runId: string,
     status: "succeeded" | "failed" | "cancelled",
     error?: { code: string; message: string },
@@ -778,8 +910,12 @@ export class CloudAgentRunEngine {
       factory?: CompiledFactory;
       repo: RunRepoSpec;
       taskId: string;
+      /** What the pull request's description says about the work. */
+      summary: string;
       /** Throw from this to leave everything as it is. */
       onBeforePush: () => Promise<void>;
+      /** Called once the run has `pushStarted`. Throw from this if the push must not go on after all. */
+      onPushStarted: () => Promise<void>;
     },
   ): Promise<void> {
     const run = (await this.stateStore.getRun(runId))!;
@@ -787,10 +923,123 @@ export class CloudAgentRunEngine {
     if (!snapshotKey) return;
     // Nothing else tells the app that the task is past its last stage.
     this.onRunUpdated?.(run);
-    const factory = options.factory ?? this.factory;
-    const { networkPolicy } = factory?.workers[run.workerName] ?? {};
     const repoSpec = { ...options.repo, autoCreatePr: true };
-    const codeForge = this.codeForges[repoSpec.codeForge ?? "github"];
+    await this.inTaskSandbox({ ...options, run, repo: repoSpec, snapshotKey }, async (workspace) => {
+      const { missingFiles, checkLimits, ...target } = workspace;
+      await removeLegacyStagedFiles(this.sandboxProvider, target.handle);
+      const saved = await this.artifactStore.get(snapshotKey);
+      const leftover = saved
+        ? findLeftoverConflicts(JSON.parse(new TextDecoder().decode(saved)) as WorkspaceSnapshotBundle)
+        : undefined;
+
+      const savedOutcome = { filesChanged: 0, insertions: 0, deletions: 0, ...run.gitOutcome };
+      const gitOutcome = await pushBranchAndOpenPr({
+        ...target,
+        sandbox: this.sandboxProvider,
+        runId,
+        title: getPullRequestTitle(run),
+        intro: `Automated changes from SpecFoundry task \`${options.taskId}\`.`,
+        summary: options.summary,
+        notes: describePullRequestProblems({ leftover, missingFiles }),
+        repoSpec,
+        gitOutcome: savedOutcome,
+        onBeforePush: async () => {
+          checkLimits();
+          await options.onBeforePush();
+          await this.stateStore.updateRun(runId, {
+            repoSpec,
+            gitOutcome: { ...savedOutcome, pushStarted: true },
+          });
+          await options.onPushStarted();
+        },
+      });
+      if (!gitOutcome.pushed) return;
+      await this.stateStore.updateRun(runId, { gitOutcome });
+      this.onRunUpdated?.((await this.stateStore.getRun(runId))!);
+    });
+  }
+
+  /**
+   * Merges the work of stages that ran at the same time, in the order given, and saves the result.
+   * No agent takes part. The same work always gives the same result, so this can start over.
+   */
+  async mergeStages(options: {
+    factory: CompiledFactory;
+    repo: RunRepoSpec;
+    taskId: string;
+    /** The files they all started from. */
+    startSnapshotKey?: string;
+    /** Each stage with its last run. */
+    branches: Array<{ stage: string; run: RunRecord }>;
+  }): Promise<MergedStages> {
+    const { branches, startSnapshotKey } = options;
+    const run = branches.at(-1)!.run;
+    return this.inTaskSandbox({ ...options, run, snapshotKey: startSnapshotKey }, async (workspace) => {
+      const { handle, repoMeta, checkLimits } = workspace;
+      const shared = { artifacts: this.artifactStore, sandbox: this.sandboxProvider, handle };
+      const conflicts: MergedStages["conflicts"] = [];
+      const leftOut = [...workspace.missingFiles];
+      const merged: string[] = [];
+      for (const { stage, run } of branches) {
+        const key = run.workspaceSnapshotKey;
+        const changes = key && (await readHandoff(this.artifactStore, key, { isSameTask: true }));
+        if (!changes) continue;
+        leftOut.push(...changes.leftOut);
+        const result = await mergeChanges({
+          ...shared,
+          changes,
+          startSnapshotKeys: startSnapshotKey ? [startSnapshotKey] : [],
+          label: run.id,
+          who: { ours: merged.length > 0 ? joinNames(merged) : "the stages before", theirs: `'${stage}'` },
+          allowConflicts: true,
+          isSameTask: true,
+        });
+        checkLimits();
+        if (result.problem) {
+          const hint = result.problem === "old-git" ? " Merging takes git 2.38 or newer in the sandbox." : "";
+          throw new Error(`the changes from '${stage}' don't fit: ${result.detail}.${hint}`);
+        }
+        conflicts.push(...result.conflicts.map((conflict) => ({ ...conflict, stage })));
+        merged.push(`'${stage}'`);
+      }
+      const { snapshotKey, gitOutcome } = await captureWorkspaceSnapshot({
+        ...shared,
+        runId: run.id,
+        messageId: "merged",
+        harnessType: run.harnessType,
+        sessionStatePaths: [],
+        repoMeta,
+        // Each stage's files were small enough to save, so what they add up to is kept as well.
+        maxSnapshotBytes: Infinity,
+      });
+      checkLimits();
+      return { snapshotKey, gitOutcome, conflicts, leftOut: [...new Set(leftOut)] };
+    });
+  }
+
+  /** Puts a task's files in a sandbox of their own, without an agent, for as long as `use` takes. */
+  private async inTaskSandbox<T>(
+    options: {
+      factory?: CompiledFactory;
+      repo: RunRepoSpec;
+      taskId: string;
+      /** Its worker decides which runner the sandbox gets. No agent may be working on it. */
+      run: RunRecord;
+      snapshotKey?: string;
+    },
+    use: (workspace: {
+      handle: SandboxHandle;
+      repoMeta: HydrateRepoResult;
+      codeForge?: CodeForgeAdapter;
+      secretScope: SecretScope;
+      missingFiles: string[];
+      /** Throws once the sandbox has reached a limit. What its commands did since then may be incomplete. */
+      checkLimits: () => void;
+    }) => Promise<T>,
+  ): Promise<T> {
+    const { repo, run, taskId, snapshotKey } = options;
+    const factory = options.factory ?? this.factory;
+    const codeForge = this.codeForges[repo.codeForge ?? "github"];
     const secretScope = {
       factoryName: factory?.name ?? "specfoundry",
       workerName: run.workerName,
@@ -799,68 +1048,52 @@ export class CloudAgentRunEngine {
     const sandbox = this.sandboxProvider;
 
     // A server that stopped halfway through this may have left its sandbox behind.
-    await this.releaseLeftoverSandbox(runId);
+    await this.releaseLeftoverSandbox(run.id);
     const target = await sandbox.resolveRunner(resolveRunner(factory, run.runnerName));
-    const handle = await sandbox.allocate({
-      taskId: options.taskId,
-      runId,
-      target,
-      env: {},
-      networkPolicy,
-    });
+    let reachedLimit: ReachedLimit | undefined;
+    const limited = await LimitedSandbox.allocate(
+      sandbox,
+      {
+        taskId,
+        runId: run.id,
+        target,
+        isServerFactory: !run.factorySource,
+        env: {},
+        networkPolicy: findNetworkPolicy(factory, run.workerName),
+      },
+      {
+        limits: this.limits,
+        onLimit: (limit) => {
+          reachedLimit = limit;
+        },
+      },
+    );
+    const { handle } = limited;
+    const checkLimits = () => {
+      if (reachedLimit) throw new Error(reachedLimit.message);
+    };
     try {
       const repoMeta = await hydrateWorkspaceRepo({
         sandbox,
         handle,
-        runId,
-        repoSpec,
+        runId: run.id,
+        repoSpec: repo,
         codeForge,
         repoCache: this.repoCache,
         secretScope,
       });
-      const { missingFiles } = await restoreWorkspaceSnapshot({
-        artifacts: this.artifactStore,
-        sandbox,
-        handle,
-        snapshotKey,
-        filesOnly: true,
-      });
-      await removeLegacyStagedFiles(sandbox, handle);
-
-      const head = await execInSandbox(sandbox, handle, ["git", "rev-parse", "HEAD"], {
-        cwd: handle.workspaceDir,
-      });
-      const summary = typeof run.outputs?.summary === "string" ? run.outputs.summary : "";
-      const savedOutcome = { filesChanged: 0, insertions: 0, deletions: 0, ...run.gitOutcome };
-      const gitOutcome = await pushBranchAndOpenPr({
-        sandbox,
-        handle,
-        runId,
-        title: getPullRequestTitle(run),
-        body: [
-          `Automated changes from SpecFoundry task \`${options.taskId}\`.`,
-          ...(summary ? [`### Summary\n\n${summary}`] : []),
-          ...(missingFiles.length > 0 ? [`### Missing files\n\n${describeMissingFiles(missingFiles)}`] : []),
-        ].join("\n\n"),
-        summary,
-        repoSpec,
-        repoMeta,
-        gitOutcome: { ...savedOutcome, headSha: head.stdout.trim() },
-        codeForge,
-        secretScope,
-        onBeforePush: async () => {
-          await options.onBeforePush();
-          await this.stateStore.updateRun(runId, {
-            repoSpec,
-            gitOutcome: { ...savedOutcome, pushStarted: true },
-          });
-        },
-      });
-      if (!gitOutcome.pushed) return;
-      await this.stateStore.updateRun(runId, { gitOutcome });
-      this.onRunUpdated?.((await this.stateStore.getRun(runId))!);
+      const { missingFiles } = snapshotKey
+        ? await restoreWorkspaceSnapshot({
+            artifacts: this.artifactStore,
+            sandbox,
+            handle,
+            snapshotKey,
+            filesOnly: true,
+          })
+        : { missingFiles: [] };
+      return await use({ handle, repoMeta, codeForge, secretScope, missingFiles, checkLimits });
     } finally {
-      await sandbox.release(handle).catch(() => {});
+      await limited.release();
     }
   }
 
@@ -871,7 +1104,8 @@ export class CloudAgentRunEngine {
   /**
    * Starts a run for another run. The child gets a copy of the parent's files as they are now, and
    * leaves its changes for the parent to apply: it has a branch of its own and opens no pull
-   * request. Pass `repo` for an independent run from a clean clone instead.
+   * request. Pass `repo` for an independent run from a clean clone instead. Without `worker`, the
+   * child gets its parent's.
    */
   async spawnChildRun(
     parentRunId: string,
@@ -889,16 +1123,23 @@ export class CloudAgentRunEngine {
     }
 
     // Enforce Open Factory Spec spawnableBy guardrails when targeting a factory worker
-    if (req.worker && this.factory?.workers[req.worker]) {
-      const targetWorker = this.factory.workers[req.worker]!;
-      if (
-        targetWorker.spawnableBy.length > 0 &&
-        !targetWorker.spawnableBy.includes(parent.workerName)
-      ) {
-        throw new Error(
-          `Worker '${parent.workerName}' is not permitted to spawn worker '${req.worker}' (spawnableBy: [${targetWorker.spawnableBy.join(", ")}]).`,
-        );
-      }
+    const factory = (await this.findFactoryVersion(parent))?.compiledIr ?? this.factory;
+    const workerName = req.worker?.trim();
+    const targetWorker = findWorker(factory, workerName || parent.workerName);
+    if (
+      workerName &&
+      targetWorker?.spawnableBy.length &&
+      !targetWorker.spawnableBy.includes(parent.workerName)
+    ) {
+      throw new Error(
+        `Worker '${parent.workerName}' is not permitted to spawn worker '${workerName}' (spawnableBy: [${targetWorker.spawnableBy.join(", ")}]).`,
+      );
+    }
+
+    await this.assertMayStartChild(parent);
+    const reachedLimit = await this.usageLimits.findReachedLimit(parent);
+    if (reachedLimit) {
+      throw new Error(`${reachedLimit} No child runs can start any more. Finish with what you have.`);
     }
 
     const { snapshotKeys, ...start }: ChildStart & { snapshotKeys?: string[] } =
@@ -907,6 +1148,7 @@ export class CloudAgentRunEngine {
     const created = await this.enqueueRun(
       {
         ...req,
+        worker: workerName || parent.workerName,
         parentRunId,
         triggerSource: `parent:${parentRunId}`,
         ...(req.repo || parent.repoSpec
@@ -923,6 +1165,11 @@ export class CloudAgentRunEngine {
       },
       opts,
     );
+    // A stop finds the child runs that exist when it's saved, so it may have missed this one.
+    if ((await this.stateStore.getRun(parentRunId))?.cancelRequestedAt) {
+      await this.cancelRun(created.run.id);
+      throw new Error("This run was stopped, so it can't start child runs.");
+    }
 
     const mailbox = await this.stateStore.postMailboxMessage({
       fromRunId: parentRunId,
@@ -937,6 +1184,38 @@ export class CloudAgentRunEngine {
       mailbox,
       ...(start.leftOut.length > 0 || start.warning ? { start } : {}),
     };
+  }
+
+  private saveChildInTurn<T>(parent: RunRecord, save: () => Promise<T>): Promise<T> {
+    const saved = this.lastChildStart.then(async () => {
+      await this.assertMayStartChild(parent);
+      return save();
+    });
+    this.lastChildStart = saved.catch(() => {});
+    return saved;
+  }
+
+  /** Keeps a factory from a repo from filling the server with runs. */
+  private async assertMayStartChild(parent: RunRecord): Promise<void> {
+    if (!parent.factorySource) return;
+    if (parent.parentRunId) {
+      throw new Error("A child run can't start child runs of its own when its factory comes from a repo.");
+    }
+    const task = parent.taskId ? await this.stateStore.getTask(parent.taskId) : null;
+    const runs = task
+      ? await this.stateStore.listRunTree(task.id)
+      : await this.stateStore.listRuns({ parentRunId: parent.id, limit: 1000 });
+    // A retry or a reply is new work that a person asked for.
+    const reply = (await this.stateStore.listRunMessages(parent.id))
+      .filter((message) => message.startedAt && message.seq > 1)
+      .at(-1);
+    const since = [task?.retriedAt ?? "", reply?.startedAt ?? ""].sort().at(-1)!;
+    const children = runs.filter((run) => run.parentRunId && run.createdAt! >= since);
+    if (children.length >= MAX_CHILD_RUNS) {
+      throw new Error(
+        `This task has started ${MAX_CHILD_RUNS} child runs, the most it may start when its factory comes from a repo. Finish with what you have.`,
+      );
+    }
   }
 
   /** Finds or makes the snapshot a new child starts from. */
@@ -1031,6 +1310,7 @@ export class CloudAgentRunEngine {
         artifacts: this.artifactStore,
         sandbox: this.sandboxProvider,
         handle: workspace.handle,
+        childRunId,
         changes: changes ?? { files: [], leftOut: [] },
         startSnapshotKeys: readStartSnapshotKeys(child),
         allowConflicts: opts.allowConflicts,
@@ -1138,19 +1418,16 @@ export class CloudAgentRunEngine {
 
   /**
    * Runs a queued Blueprint stage once this server has a place for it. `beforeStart` runs when its
-   * turn comes, and can throw to leave the stage queued.
+   * turn comes, and can throw to leave the stage queued. It gets in line before this returns, so that
+   * stages keep the order they were started in.
    */
   async executeStage(
-    runId: string,
+    run: RunRecord,
     leaseOwner: string,
     opts: { factoryOverride: CompiledFactory; beforeStart: () => Promise<void> },
   ): Promise<RunRecord> {
-    const inLine = new AbortController();
-    this.stagesInLine.set(runId, inLine);
-    const slot = await this.slots.take(inLine.signal).finally(() => this.stagesInLine.delete(runId));
-    if (!slot) return (await this.stateStore.getRun(runId))!;
-    slot.runId = runId;
-    try {
+    const runId = run.id;
+    return this.withSlot(run, async () => {
       await opts.beforeStart();
       // Someone may have stopped it through another server.
       if (!(await this.stateStore.claimRun(runId, leaseOwner, this.leaseTtlMs))) {
@@ -1158,10 +1435,42 @@ export class CloudAgentRunEngine {
       }
       // Until now this was when the stage got in line, and the wait isn't part of its working time.
       await this.stateStore.updateRun(runId, { startedAt: new Date().toISOString() });
-      return await this.executeRun(runId, leaseOwner, { factoryOverride: opts.factoryOverride });
+      return this.executeRun(runId, leaseOwner, { factoryOverride: opts.factoryOverride, hasSlot: true });
+    });
+  }
+
+  /** Waits for a place for the run. If it's stopped before then, `work` doesn't start. */
+  private async withSlot(run: RunRecord, work: () => Promise<RunRecord>): Promise<RunRecord> {
+    const inLine = new AbortController();
+    this.runsInLine.set(run.id, inLine);
+    const repo = run.factorySource && getRepoKey(run.factorySource);
+    const slot = await this.slots.take(inLine.signal, repo).finally(() => this.runsInLine.delete(run.id));
+    if (!slot) return (await this.stateStore.getRun(run.id))!;
+    slot.runId = run.id;
+    try {
+      return await work();
     } finally {
       slot.release();
     }
+  }
+
+  /** The factory a run started with, or null for a run from before that was saved. */
+  private async findFactoryVersion(run: RunRecord): Promise<FactorySnapshotRecord | null> {
+    const task =
+      !run.factorySnapshotId && run.taskId ? await this.stateStore.getTask(run.taskId) : null;
+    const id = run.factorySnapshotId ?? task?.snapshotId;
+    return id ? this.stateStore.getSnapshot(id) : null;
+  }
+
+  /** The factory a run started with. A run without a saved one keeps the current one from here on. */
+  private async keepFactoryVersion(run: RunRecord): Promise<CompiledFactory | undefined> {
+    const saved = await this.findFactoryVersion(run);
+    const factory = saved?.compiledIr ?? this.factory;
+    if (!saved && factory) {
+      const factorySnapshotId = await saveFactoryVersion(this.stateStore, factory);
+      await this.stateStore.updateRun(run.id, { factorySnapshotId });
+    }
+    return factory;
   }
 
   /**
@@ -1172,13 +1481,23 @@ export class CloudAgentRunEngine {
   async executeRun(
     runId: string,
     leaseOwner = `local-worker:${randomUUID().slice(0, 8)}`,
-    opts?: { factoryOverride?: CompiledFactory },
+    opts?: {
+      factoryOverride?: CompiledFactory;
+      /** Set when the caller holds a place for the run. */
+      hasSlot?: boolean;
+    },
   ): Promise<RunRecord> {
+    if (!opts?.hasSlot) {
+      const run = await this.stateStore.getRun(runId);
+      if (run?.factorySource) {
+        return this.withSlot(run, () => this.executeRun(runId, leaseOwner, { ...opts, hasSlot: true }));
+      }
+    }
     if (!(await this.holdRun(runId, leaseOwner))) return (await this.stateStore.getRun(runId))!;
     const initialRun = (await this.stateStore.getRun(runId))!;
 
     const emitMeta = { taskId: initialRun.taskId, stageName: initialRun.stageName };
-    const effectiveFactory = opts?.factoryOverride ?? this.factory;
+    const effectiveFactory = opts?.factoryOverride ?? (await this.keepFactoryVersion(initialRun));
     const worker = effectiveFactory?.workers[initialRun.workerName];
     const harness = this.harnesses[initialRun.harnessType];
     if (!harness) {
@@ -1186,12 +1505,23 @@ export class CloudAgentRunEngine {
       await this.stateStore.updateRun(runId, {
         status: "failed",
         errorCode: "UNSUPPORTED_HARNESS",
-        errorMessage: `No HarnessAdapter registered for '${initialRun.harnessType}'.`,
+        errorMessage: `Agent '${initialRun.harnessType}' isn't set up on this server.`,
         finishedAt: failedAt,
       });
       const failed = (await this.stateStore.getRun(runId))!;
       this.onRunUpdated?.(failed);
       return failed;
+    }
+
+    if (initialRun.parentRunId || initialRun.factorySource) {
+      const [first] = await this.stateStore.listRunMessages(runId);
+      const isReply = first !== undefined && first.status !== "queued";
+      const mayGoOn = isReply && !initialRun.factorySource;
+      const reachedLimit = mayGoOn ? undefined : await this.usageLimits.findReachedLimit(initialRun);
+      if (reachedLimit) {
+        const message = `${reachedLimit} This ${initialRun.parentRunId ? "child run" : "run"} didn't start.`;
+        return this.finishRun(runId, "failed", { code: TASK_LIMIT_REACHED, message });
+      }
     }
 
     const runAbort = new AbortController();
@@ -1242,48 +1572,106 @@ export class CloudAgentRunEngine {
       purpose: "worker" as const,
     };
 
-    let handle: Awaited<ReturnType<SandboxProvider["allocate"]>> | null = null;
+    let sandbox: LimitedSandbox | undefined;
+    let handle: SandboxHandle | null = null;
     let sessionId = initialRun.harnessSessionId;
     let latestSnapshotKey = initialRun.workspaceSnapshotKey;
     let latestGitOutcome: RunGitOutcome | undefined = initialRun.repoSpec?.autoCreatePr
       ? { filesChanged: 0, insertions: 0, deletions: 0, ...initialRun.gitOutcome, pushStarted: false }
       : initialRun.gitOutcome;
     let cumulativeUsage: UsageMetrics | undefined = initialRun.usage;
+    let reportedModel = initialRun.reportedModel;
     let lastSummary =
       typeof initialRun.outputs?.summary === "string" ? initialRun.outputs.summary : "";
     let finalStatus: RunRecord["status"] = "succeeded";
     let errorCode: string | undefined;
     let errorMessage: string | undefined;
-    let budgetExceededReason: string | undefined;
+    let reachedLimit: ReachedLimit | undefined;
+    let isFinished = false;
+    const effectiveBudget = resolveEffectiveBudget(this.budgets, extractRunBudget(initialRun.inputs));
     let redactor = new SecretRedactor();
     let repoMeta: HydrateRepoResult | undefined;
     let workspace: ActiveWorkspace | undefined;
+    /** Conflicts that a merge left in the workspace, as of the last turn. */
+    let leftover: string | undefined;
+    let modelSession: ModelSession | undefined;
     let activeTurn: { message: RunMessageRecord; saved: boolean } | undefined;
+
+    const stopAtLimit = async (limit: ReachedLimit) => {
+      if (reachedLimit || takenOver) return;
+      reachedLimit = limit;
+      try {
+        await this.emit(runId, { kind: "error", ...limit, fatal: true }, emitMeta);
+      } finally {
+        modelSession?.setRoutes([]);
+        runAbort.abort();
+        control.turnAbort.abort();
+      }
+    };
+    const failAtLimit = ({ code, message }: ReachedLimit) => {
+      finalStatus = "failed";
+      errorCode = code;
+      errorMessage = message;
+    };
+    /** Adds what a model reply, or an agent's turn, used, and stops the run at its limit. */
+    const countUsage = async (usage: UsageMetrics) => {
+      await this.emit(runId, { kind: "usage", usage }, emitMeta);
+      cumulativeUsage = mergeUsage(cumulativeUsage, usage);
+      const budgetCheck = checkRunBudget(cumulativeUsage, effectiveBudget);
+      if (budgetCheck.exceeded && !isFinished) {
+        await stopAtLimit({ code: "BUDGET_EXCEEDED", message: budgetCheck.reason });
+      }
+    };
+    /** The same for what a repo's factory may spend. The run's own usage is saved before this. */
+    const checkRepoSpending = async (model: string, costUsd: number | undefined) => {
+      if (costUsd === undefined) {
+        return stopAtLimit({ code: "MODEL_PRICE_UNKNOWN", message: describeUnknownPrice(model) });
+      }
+      const reached = await this.usageLimits.findReachedLimit(initialRun);
+      if (reached) await stopAtLimit({ code: TASK_LIMIT_REACHED, message: `${reached} This run was stopped.` });
+    };
+    const unpricedModels = new Set<string>();
+    const warnAboutPrice = async (model: string) => {
+      if (unpricedModels.has(model)) return;
+      unpricedModels.add(model);
+      const task = initialRun.taskId ? await this.stateStore.getTask(initialRun.taskId) : null;
+      const { maxTaskCostUsd } = this.usageLimits.resolveTaskLimit(task ?? undefined);
+      if (!effectiveBudget?.maxRunCostUsd && !maxTaskCostUsd) return;
+      const message = `SpecFoundry doesn't know what '${model}' costs, so limits in dollars don't count it. Add it to 'modelPrices' in runtime.yaml.`;
+      await this.emit(runId, { kind: "error", code: "MODEL_PRICE_UNKNOWN", message, fatal: false }, emitMeta);
+    };
 
     // Never fails the turn. If the session is lost, the next reply that needs it says so.
     const runSessionCommand = async (
-      sandbox: NonNullable<typeof handle>,
+      target: SandboxHandle,
       { cmd, env }: HarnessCommandSpec,
     ) => {
-      await execInSandbox(this.sandboxProvider, sandbox, cmd, {
-        cwd: sandbox.workspaceDir,
+      await execInSandbox(this.sandboxProvider, target, cmd, {
+        cwd: target.workspaceDir,
         env,
       }).catch(() => {});
     };
 
+    const reportMissingFiles = async (missingFiles: string[]) => {
+      if (missingFiles.length === 0) return;
+      const message = describeMissingFiles(missingFiles);
+      await this.emit(runId, { kind: "error", code: "SNAPSHOT_FILES_MISSING", message, fatal: false }, emitMeta);
+    };
+
     const saveTurn = async (
-      sandbox: NonNullable<typeof handle>,
+      target: SandboxHandle,
       turn: NonNullable<typeof activeTurn>,
     ) => {
+      await sandbox?.stopped;
       if (sessionId && harness.buildSessionExport) {
-        const { rootDir } = sandbox;
-        await runSessionCommand(sandbox, harness.buildSessionExport({ sessionId, rootDir }));
+        const { rootDir } = target;
+        await runSessionCommand(target, harness.buildSessionExport({ sessionId, rootDir }));
       }
       const capture = () =>
         captureWorkspaceSnapshot({
           artifacts: this.artifactStore,
           sandbox: this.sandboxProvider,
-          handle: sandbox,
+          handle: target,
           runId,
           messageId: turn.message.id,
           harnessType: harness.type,
@@ -1298,6 +1686,7 @@ export class CloudAgentRunEngine {
       if (captured.gitOutcome) {
         latestGitOutcome = { ...latestGitOutcome, ...captured.gitOutcome };
       }
+      return captured.bundle;
     };
 
     // Everything that can throw belongs in here. The worker pool drops errors from this method, so
@@ -1333,55 +1722,79 @@ export class CloudAgentRunEngine {
       const mcpEnabled =
         Boolean(this.multiAgentMcp?.controlPlaneUrl && this.multiAgentMcp?.tokenSecret) &&
         this.multiAgentMcp?.enabled !== false;
-      const mcpUrl = mcpEnabled
+      let mcpUrl = mcpEnabled
         ? `${this.multiAgentMcp!.controlPlaneUrl.replace(/\/+$/, "")}${MULTI_AGENT_MCP_PATH}`
         : undefined;
       const mcpRunToken =
         mcpEnabled && mcpUrl
           ? createRunScopedToken(runId, this.multiAgentMcp!.tokenSecret)
           : undefined;
+      if (harness.findModelRoutes) {
+        const { factorySource } = initialRun;
+        const countCall = async ({ model, usage }: ModelCall) => {
+          if (factorySource && usage.costUsd) {
+            await this.stateStore.addRepoSpending(getRepoKey(factorySource), getSpendingDay(), usage.costUsd);
+          }
+          if (takenOver) return;
+          await countUsage(usage);
+          await this.stateStore.updateRun(runId, { usage: cumulativeUsage });
+          if (factorySource && !isFinished) await checkRepoSpending(model, usage.costUsd);
+          else if (usage.costUsd === undefined) await warnAboutPrice(model);
+        };
+        modelSession = this.modelGateway.open(countCall, { isStrict: factorySource !== undefined });
+      }
       redactor = new SecretRedactor({
         ...authEnv,
+        ...(modelSession ? { __MODEL_TOKEN__: modelSession.token } : {}),
         ...(mcpRunToken ? { __SF_MCP_TOKEN__: mcpRunToken } : {}),
       });
       this.activeRedactors.set(runId, redactor);
-      const effectiveBudget = resolveEffectiveBudget(
-        this.budgets,
-        extractRunBudget(initialRun.inputs),
-      );
-      const sandboxEnv: Record<string, string> = {
-        ...resolvedSecrets,
-        SPECFOUNDRY_RUN_ID: runId,
-        ...(mcpUrl ? { SPECFOUNDRY_MCP_URL: mcpUrl } : {}),
-      };
-
-      // If worker has an explicit egress allowlist, permit the Control Plane host for the MCP bridge
-      let effectiveNetworkPolicy: NetworkPolicy | null | undefined = worker?.networkPolicy;
-      if (mcpUrl && effectiveNetworkPolicy?.allowedHosts) {
-        try {
-          const host = new URL(mcpUrl).hostname;
-          if (host && !effectiveNetworkPolicy.allowedHosts.includes(host)) {
-            effectiveNetworkPolicy = {
-              ...effectiveNetworkPolicy,
-              allowedHosts: [...effectiveNetworkPolicy.allowedHosts, host],
-            };
-          }
-        } catch {
-          // Ignore invalid URL formatting
-        }
-      }
+      const serverUrls: string[] = mcpUrl ? [mcpUrl] : [];
 
       const runner = resolveRunner(effectiveFactory, initialRun.runnerName);
       const target = await this.sandboxProvider.resolveRunner(runner);
+      if (modelSession) serverUrls.push(modelSession.url);
       await this.stateStore.updateRun(runId, { sandboxTarget: target.targetRef });
 
-      handle = await this.sandboxProvider.allocate({
-        taskId: initialRun.taskId,
-        runId,
-        target,
-        env: sandboxEnv,
-        networkPolicy: effectiveNetworkPolicy,
-      });
+      sandbox = await LimitedSandbox.allocate(
+        this.sandboxProvider,
+        {
+          taskId: initialRun.taskId,
+          runId,
+          target,
+          isServerFactory: !initialRun.factorySource,
+          // Secrets go to the agent's own process, because the sandbox's environment can be read by
+          // anything in it for as long as it exists.
+          env: withBothSettingNames({ SPECFOUNDRY_RUN_ID: runId }),
+          networkPolicy: findNetworkPolicy(effectiveFactory, initialRun.workerName),
+          serverUrls,
+        },
+        { limits: this.limits, onLimit: (limit) => void stopAtLimit(limit).catch(() => {}) },
+      );
+      handle = sandbox.handle;
+      if (mcpUrl) mcpUrl = handle.serverUrls?.[0] ?? mcpUrl;
+
+      let modelAccess: ModelAccess = { authEnv };
+      if (modelSession) {
+        modelAccess = await this.modelConnector.connect({
+          session: modelSession,
+          sessionUrl: handle.serverUrls?.at(-1) ?? (handle.rootDir ? modelSession.url : undefined),
+          harness,
+          sandbox: this.sandboxProvider,
+          handle,
+          targetRef: target.targetRef,
+          authEnv,
+          model: initialRun.model,
+          signal: runAbort.signal,
+        });
+      }
+
+      if (initialRun.factorySource && !modelAccess.endpoints && !harness.callsNoModel) {
+        const reason = modelAccess.reason ?? `the server doesn't support '${harness.type}'`;
+        throw new Error(
+          `A repo's own factory only runs with agents whose model the server calls, so that it can limit what they spend. This agent would call its model itself, because ${reason}.`,
+        );
+      }
 
       // Phase A: Hydrate repository if configured
       if (initialRun.repoSpec) {
@@ -1402,14 +1815,19 @@ export class CloudAgentRunEngine {
         });
         const snapshotKeys = readStartSnapshotKeys(initialRun);
         if (snapshotKeys.length > 0) {
-          repoMeta = await startFromParent({
+          const isSameTask = !initialRun.parentRunId;
+          const start = await startFromSnapshots({
             artifacts: this.artifactStore,
             sandbox: this.sandboxProvider,
             handle,
             snapshotKeys,
             repoMeta,
+            isSameTask,
             signal: runAbort.signal,
           });
+          repoMeta = start.repoMeta;
+          // A parent hears about these when it starts its child.
+          if (isSameTask && !latestSnapshotKey) await reportMissingFiles(start.leftOut);
         }
       }
 
@@ -1424,18 +1842,7 @@ export class CloudAgentRunEngine {
           signal: runAbort.signal,
         });
         hasSavedSession = hasSession;
-        if (missingFiles.length > 0) {
-          await this.emit(
-            runId,
-            {
-              kind: "error",
-              code: "SNAPSHOT_FILES_MISSING",
-              message: describeMissingFiles(missingFiles),
-              fatal: false,
-            },
-            emitMeta,
-          );
-        }
+        await reportMissingFiles(missingFiles);
       }
 
       // Stage harness system prompt, skills, MCP servers (including specfoundry-agents bridge), and worker hooks
@@ -1452,26 +1859,31 @@ export class CloudAgentRunEngine {
           headers: { Authorization: `Bearer ${mcpRunToken}` },
         };
         stagedSystemPrompt = `${stagedSystemPrompt.trim()}${buildMultiAgentSystemPromptHint(runId, {
-          isChild: readStartSnapshotKeys(initialRun).length > 0,
+          isChild: initialRun.parentRunId !== undefined && readStartSnapshotKeys(initialRun).length > 0,
+          ...(initialRun.factorySource ? { maxChildRuns: initialRun.parentRunId ? 0 : MAX_CHILD_RUNS } : {}),
         })}`;
       }
 
       const workerHooks = worker?.hooks ?? [];
+      // Hook files aren't saved with the factory, and its folder can have moved since.
+      const factoryRoot =
+        this.factory?.name === effectiveFactory?.name ? this.factory?.rootDir : effectiveFactory?.rootDir;
       const stagedFiles = {
         ...harness.buildStagedFiles({
           systemPrompt: stagedSystemPrompt,
           skills: worker?.skills ?? [],
           mcpServers: stagedMcpServers,
           ...(workerHooks.length > 0 ? { hooks: workerHooks } : {}),
-          ...(effectiveFactory?.rootDir ? { factoryRoot: effectiveFactory.rootDir } : {}),
+          ...(factoryRoot ? { factoryRoot } : {}),
           ...(handle.rootDir ? { rootDir: handle.rootDir } : {}),
+          modelEndpoints: modelAccess.endpoints,
         }),
         ...(workerHooks.length > 0
           ? buildHookStagedFiles(
               workerHooks,
               harness.type,
               resolveInSandbox(handle.rootDir, resolveDefaultHarnessRuntimeDir(harness.type)),
-              effectiveFactory?.rootDir,
+              factoryRoot,
             )
           : {}),
       };
@@ -1504,10 +1916,8 @@ export class CloudAgentRunEngine {
 
       // Phase B: Execute all queued turns inside this live sandbox
       while (true) {
-        if (budgetExceededReason) {
-          finalStatus = "failed";
-          errorCode = "BUDGET_EXCEEDED";
-          errorMessage = budgetExceededReason;
+        if (reachedLimit) {
+          failAtLimit(reachedLimit);
           break;
         }
         if (runAbort.signal.aborted) {
@@ -1550,14 +1960,15 @@ export class CloudAgentRunEngine {
         activeTurn = turn;
         this.onMessageUpdated?.(turn.message);
 
-        if (isFirstTurn && handle.warnings?.length) {
+        const warnings = [...(handle.warnings ?? []), ...(modelAccess.warning ? [modelAccess.warning] : [])];
+        if (isFirstTurn && warnings.length > 0) {
           // Every reply starts a new sandbox, so without this check a long chat would repeat them.
           const shown = new Set(
             (await this.stateStore.listEvents({ runId })).map(({ event }) =>
               event.kind === "error" ? event.message : undefined,
             ),
           );
-          for (const { code, message } of handle.warnings) {
+          for (const { code, message } of warnings) {
             if (shown.has(message)) continue;
             await this.emit(runId, { kind: "error", code, message, fatal: false }, emitMeta);
           }
@@ -1583,50 +1994,46 @@ export class CloudAgentRunEngine {
           model: initialRun.model,
           reasoningLevel: initialRun.reasoningLevel,
           resumeSessionId: sessionId,
-          authEnv,
+          authEnv: modelAccess.authEnv,
+          modelEndpoints: modelAccess.endpoints,
           containerIsolation: this.sandboxProvider.capabilities.containerIsolation === true,
           ...(handle.rootDir ? { rootDir: handle.rootDir } : {}),
         });
 
         let lineBuf = "";
         let exitCode = 0;
+        let stderrTail = "";
+        // The last one counts: some agents recover after they report a failure.
+        let agentResult: Extract<NormalizedEvent, { kind: "run_completed" }> | undefined;
+
+        const saveReportedModel = async (reported: string | undefined) => {
+          const model = reported && redactor.redactString(reported).trim();
+          if (!model || model === reportedModel) return;
+          reportedModel = model;
+          await this.stateStore.updateRun(runId, { reportedModel });
+          const updated = await this.stateStore.getRun(runId);
+          if (updated) this.onRunUpdated?.(updated);
+        };
 
         let announcedSessionId: string | undefined;
         const processParsedEvent = async (event: NormalizedEvent): Promise<boolean> => {
           if (takenOver) return false;
           if (event.kind === "session_init") {
+            await saveReportedModel(event.model);
             if (event.sessionId === announcedSessionId) return true;
             announcedSessionId = event.sessionId;
           }
-          await this.emit(runId, event, emitMeta);
+          // An agent whose models the server calls could say anything about its usage.
+          const { usage, ...shownEvent } = "usage" in event ? event : { ...event, usage: undefined };
+          if (event.kind !== "usage") await this.emit(runId, shownEvent as NormalizedEvent, emitMeta);
           if (event.kind === "session_init") sessionId = event.sessionId;
           if (event.kind === "assistant_text") lastSummary = redactor.redactString(event.text);
-          if (event.kind === "run_completed" && event.summary) {
-            lastSummary = redactor.redactString(event.summary);
+          if (event.kind === "run_completed") {
+            agentResult = event;
+            if (event.summary) lastSummary = redactor.redactString(event.summary);
           }
-          if (event.kind === "usage") {
-            cumulativeUsage = mergeUsage(cumulativeUsage, event.usage);
-            const budgetCheck = checkRunBudget(cumulativeUsage, effectiveBudget);
-            if (budgetCheck.exceeded && !budgetExceededReason) {
-              budgetExceededReason = budgetCheck.reason;
-              errorCode = "BUDGET_EXCEEDED";
-              errorMessage = budgetCheck.reason;
-              await this.emit(
-                runId,
-                {
-                  kind: "error",
-                  code: "BUDGET_EXCEEDED",
-                  message: budgetCheck.reason,
-                  fatal: true,
-                },
-                emitMeta,
-              );
-              runAbort.abort();
-              control.turnAbort.abort();
-              return false;
-            }
-          }
-          return true;
+          if (usage && !modelAccess.endpoints) await countUsage(usage);
+          return !reachedLimit;
         };
 
         // Until the agent gets to work, hold its events back: if the session can't be
@@ -1648,12 +2055,13 @@ export class CloudAgentRunEngine {
 
         for await (const chunk of this.sandboxProvider.execStream(handle, {
           cmd: cmdSpec.cmd,
-          env: cmdSpec.env,
+          env: { ...cmdSpec.env, ...(mcpUrl ? withBothSettingNames({ SPECFOUNDRY_MCP_URL: mcpUrl }) : {}) },
           signal: combinedAbort,
         })) {
           if (!agentStarted && chunk.stream !== "exit") {
             earlyOutput = (earlyOutput + chunk.data).slice(-20_000);
           }
+          if (chunk.stream === "stderr") stderrTail = (stderrTail + chunk.data).slice(-20_000);
           if (chunk.stream === "stdout") {
             lineBuf += chunk.data;
             const lines = lineBuf.split("\n");
@@ -1664,13 +2072,13 @@ export class CloudAgentRunEngine {
               const ok = await receiveEvent(event);
               if (!ok) break;
             }
-            if (budgetExceededReason) break;
+            if (reachedLimit) break;
           } else if (chunk.stream === "exit") {
             exitCode = chunk.code;
           }
         }
 
-        if (!budgetExceededReason && lineBuf.trim()) {
+        if (!reachedLimit && lineBuf.trim()) {
           const event = harness.parseOutputLine(lineBuf);
           if (event) {
             await receiveEvent(event);
@@ -1691,23 +2099,34 @@ export class CloudAgentRunEngine {
           }
         }
         await flushHeldEvents();
+        // Pi, for one, exits with 0 even when its model request failed.
+        const agentFailed = exitCode !== 0 || agentResult?.status === "failed";
+        await modelSession?.settle();
         await checkLease();
 
         // Capture workspace snapshot after every turn for seamless continuation & diff inspection
-        await saveTurn(handle, turn);
+        leftover = findLeftoverConflicts(await saveTurn(handle, turn));
+        if (leftover) {
+          const message = describeLeftoverForChat(leftover, initialRun);
+          await this.emit(
+            runId,
+            { kind: "error", code: "CONFLICTS_NOT_RESOLVED", message, fatal: false },
+            emitMeta,
+          );
+        }
 
         const msgEndIso = new Date().toISOString();
         const turnInterrupted = control.turnAbort.signal.aborted && !runAbort.signal.aborted;
-        const turnCancelled = runAbort.signal.aborted && !budgetExceededReason;
-        const turnStatus: RunMessageRecord["status"] = budgetExceededReason
+        const turnCancelled = runAbort.signal.aborted && !reachedLimit;
+        const turnStatus: RunMessageRecord["status"] = reachedLimit
           ? "failed"
           : turnCancelled
             ? "cancelled"
             : turnInterrupted
               ? "cancelled"
-              : exitCode === 0
-                ? "completed"
-                : "failed";
+              : agentFailed
+                ? "failed"
+                : "completed";
 
         await this.stateStore.updateRunMessage(nextMsg.id, {
           status: turnStatus,
@@ -1730,10 +2149,8 @@ export class CloudAgentRunEngine {
         });
         activeTurn = undefined;
 
-        if (budgetExceededReason) {
-          finalStatus = "failed";
-          errorCode = "BUDGET_EXCEEDED";
-          errorMessage = budgetExceededReason;
+        if (reachedLimit) {
+          failAtLimit(reachedLimit);
           break;
         }
         if (turnCancelled) {
@@ -1744,13 +2161,18 @@ export class CloudAgentRunEngine {
           // Interrupt ends current turn cleanly and loops to check for next follow-up
           continue;
         }
-        if (exitCode !== 0) {
+        if (agentFailed) {
           finalStatus = "failed";
-          errorCode = "HARNESS_EXIT_NONZERO";
+          errorCode = exitCode === 0 ? "HARNESS_REPORTED_FAILURE" : "HARNESS_EXIT_NONZERO";
+          const reported = agentResult?.status === "failed" ? agentResult.summary : undefined;
+          // Redact before cutting, which could leave a part of a secret that isn't recognized.
+          const details = reported ?? redactor.redactString(stderrTail).trim().slice(-1_000);
           errorMessage =
-            exitCode === 127
-              ? `Harness '${harness.type}' exited with code 127, which usually means '${cmdSpec.cmd[0]}' is not installed in sandbox '${target.targetRef}'. Use an image that has it, such as '${DEFAULT_SANDBOX_IMAGE}'.`
-              : `Harness '${harness.type}' exited with code ${exitCode}.`;
+            exitCode === 0
+              ? `Agent '${harness.type}' failed: ${details || "it didn't say why."}`
+              : exitCode === 127
+                ? `Agent '${harness.type}' exited with code 127, which usually means '${cmdSpec.cmd[0]}' is not installed in sandbox '${target.targetRef}'. Use an image that has it, such as '${DEFAULT_SANDBOX_IMAGE}'.`
+                : `Agent '${harness.type}' exited with code ${exitCode}${details ? `: ${details}` : "."}`;
           break;
         }
       }
@@ -1775,12 +2197,15 @@ export class CloudAgentRunEngine {
             runId,
             title: getPullRequestTitle(initialRun),
             summary: lastSummary,
+            notes: describePullRequestProblems({ leftover }),
             repoSpec: initialRun.repoSpec,
             repoMeta,
             gitOutcome,
             codeForge: this.codeForges[forgeName],
             secretScope,
+            commitEnv: modelAccess.authEnv,
             onBeforePush: async () => {
+              if (reachedLimit) throw new Error(reachedLimit.message);
               await checkLease();
               if (this.isStopping) {
                 takenOver = true;
@@ -1790,8 +2215,12 @@ export class CloudAgentRunEngine {
               await this.stateStore.updateRun(runId, {
                 gitOutcome: { ...gitOutcome, pushStarted: true, pushed: false },
               });
-              // A server that takes over from here on sees that this push started.
+              // Whoever takes over or stops the run from here on sees that this push started.
               await checkLease();
+              if ((await this.stateStore.getRun(runId))?.cancelRequestedAt) {
+                runAbort.abort();
+                throw new Error("The run was stopped before its push.");
+              }
             },
           });
           if (pushed !== gitOutcome) latestGitOutcome = { ...pushed, pushStarted: true };
@@ -1812,20 +2241,16 @@ export class CloudAgentRunEngine {
         });
       }
 
-      if (budgetExceededReason) {
-        finalStatus = "failed";
-        errorCode = "BUDGET_EXCEEDED";
-        errorMessage = budgetExceededReason;
+      if (reachedLimit) {
+        failAtLimit(reachedLimit);
+        if (lostWork) errorMessage += LOST_WORK_NOTE;
       } else if (takenOver || runAbort.signal.aborted) {
         finalStatus = "cancelled";
       } else {
         finalStatus = "failed";
         errorCode = "RUN_EXECUTION_ERROR";
         errorMessage = redactor.redactString(err instanceof Error ? err.message : String(err));
-        if (lostWork) {
-          errorMessage +=
-            " The changes from this turn couldn't be saved, so the next reply starts without them.";
-        }
+        if (lostWork) errorMessage += LOST_WORK_NOTE;
         await this.emit(
           runId,
           {
@@ -1842,9 +2267,9 @@ export class CloudAgentRunEngine {
       this.activeControllers.delete(runId);
       this.activeWorkspaces.delete(runId);
       await workspace?.lastTask;
-      if (handle) {
-        await this.sandboxProvider.release(handle).catch(() => {});
-      }
+      await sandbox?.release();
+      isFinished = true;
+      await modelSession?.close();
     }
 
     if (!takenOver) await checkLease().catch(() => {});
@@ -2054,14 +2479,15 @@ export class RunWorkerPool {
   private async startRun(slot: RunSlot, filter?: { parentRunIds: string[] }): Promise<boolean> {
     let claimed: RunRecord | null = null;
     try {
-      claimed = await this.stateStore.claimNextRunnableRun(this.workerId, this.leaseTtlMs, filter);
+      claimed = await this.engine.slots.fill(slot, (exceptRepos) =>
+        this.stateStore.claimNextRunnableRun(this.workerId, this.leaseTtlMs, { ...filter, exceptRepos }),
+      );
     } finally {
       if (!claimed) slot.release();
     }
     if (!claimed) return false;
-    slot.runId = claimed.id;
     void this.engine
-      .executeRun(claimed.id, this.workerId)
+      .executeRun(claimed.id, this.workerId, { hasSlot: true })
       .catch(() => {
         // Errors are recorded on the RunRecord inside executeRun
       })

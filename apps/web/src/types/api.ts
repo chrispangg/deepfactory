@@ -96,6 +96,12 @@ export interface ScopeFrame {
   activeSessionId?: string;
 }
 
+/** Limits on a whole task. 0 means no limit. */
+export interface TaskBudget {
+  maxTaskTokens?: number;
+  maxTaskCostUsd?: number;
+}
+
 export interface TaskRecord {
   id: string;
   snapshotId: string;
@@ -103,6 +109,10 @@ export interface TaskRecord {
   prompt: string;
   status: "queued" | "running" | "waiting_on_gate" | "completed" | "failed" | "cancelled";
   scopeStack: ScopeFrame[];
+  /** This task's own limit, which goes before the server's. */
+  budget?: TaskBudget;
+  /** When someone last asked for it to be tried again. */
+  retriedAt?: string;
   /** Why the task failed, when none of its runs can say. */
   errorMessage?: string;
   createdAt: string;
@@ -143,7 +153,18 @@ export type RunStatus =
   | "cancelling"
   | "cancelled";
 
-export interface RunRecord {
+/** The agent of one run, as the server recorded it when the run started. */
+export interface RunAgent {
+  harnessType: string;
+  /** The model asked for. Missing when the agent was left to use its own default. */
+  model?: string;
+  /** The model the agent said it used. Not every agent says. */
+  reportedModel?: string;
+  /** `hasNoAgent` is set when the server did the work itself, as when it merges stages. */
+  inputs?: Record<string, unknown>;
+}
+
+export interface RunRecord extends RunAgent {
   id: string;
   taskId?: string;
   parentRunId?: string;
@@ -154,9 +175,7 @@ export interface RunRecord {
   externalRef?: string;
   factoryName?: string;
   workerName: string;
-  harnessType: string;
   harnessSessionId?: string;
-  model?: string;
   reasoningLevel?: string;
   runnerName?: string;
   sandboxTarget?: string;
@@ -164,7 +183,6 @@ export interface RunRecord {
   workspaceSnapshotKey?: string;
   gitOutcome?: RunGitOutcome;
   status: RunStatus;
-  inputs?: Record<string, unknown>;
   outputs?: Record<string, unknown>;
   usage?: {
     inputTokens: number;
@@ -212,6 +230,7 @@ export interface RunDetailResponse {
   messages: RunMessageRecord[];
   eventsCount: number;
   scores?: ScoreRecord[];
+  missingScores?: MissingScoreRecord[];
   children?: RunRecord[];
   mailbox?: RunMailboxMessage[];
 }
@@ -242,8 +261,9 @@ export interface BenchmarkTrialRecord {
   taskSlug: string;
   runId?: string;
   status: "succeeded" | "failed";
-  score: number;
-  passed: boolean;
+  /** Null, like `passed`, if the model gave no answer. `rationale` says why. */
+  score: number | null;
+  passed: boolean | null;
   rationale: string;
   durationMs: number;
   usage?: { inputTokens: number; outputTokens: number };
@@ -255,8 +275,10 @@ export interface BenchmarkConfigSummary {
   total: number;
   passed: number;
   failed: number;
-  passRate: number;
-  avgScore: number;
+  /** Trials the model gave no grade. `passRate` and `avgScore` leave them out. */
+  unscored?: number;
+  passRate: number | null;
+  avgScore: number | null;
   avgDurationMs: number;
   totalInputTokens: number;
   totalOutputTokens: number;
@@ -325,6 +347,17 @@ export interface ScoreRecord {
   createdAt: string;
 }
 
+/** A scorer whose model gave no answer that can be used. */
+export interface MissingScoreRecord {
+  taskId?: string;
+  runId?: string;
+  stageName?: string;
+  scorerName: string;
+  model?: string;
+  reason: string;
+  createdAt: string;
+}
+
 /** One run of a Blueprint stage. */
 /** Where a task stands on one stage. `runId` to `leaseExpiresAt` describe the stage's latest run. */
 export interface StageRun {
@@ -346,8 +379,11 @@ export interface TaskListItem {
   activeStage?: string;
   /** One entry per stage the task has run, in the order it first reached them. */
   stages?: StageRun[];
+  /** Each agent and model that worked on it, in the order they started. */
+  agents?: RunAgent[];
   openGate?: GateRecord;
   scores: ScoreRecord[];
+  missingScores?: MissingScoreRecord[];
 }
 
 export interface TaskDetailResponse {
@@ -357,6 +393,12 @@ export interface TaskDetailResponse {
   gates: GateRecord[];
   events: EventRecord[];
   scores: ScoreRecord[];
+  missingScores?: MissingScoreRecord[];
+  /** What all its runs used, with their child runs. Missing for sample data. */
+  usage?: { tokens: number; costUsd: number };
+  limit?: TaskBudget;
+  /** Set when the limit keeps another stage from starting. */
+  reachedLimit?: string;
 }
 
 export interface EnrichedGate {
@@ -368,6 +410,7 @@ export interface EnrichedGate {
 
 export interface ScoresResponse {
   scores: Array<{ score: ScoreRecord; taskPrompt: string }>;
+  missingScores?: Array<{ missing: MissingScoreRecord; taskPrompt: string }>;
   summary: {
     total: number;
     passed: number;

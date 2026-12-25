@@ -2,7 +2,17 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { defineConfig, devices } from "@playwright/test";
-import { APPROVALS_URL, AUTH_URL, OPEN_URL, OPERATOR_KEY, SCRIPTED_URL, VIEWER_KEY } from "./e2e/servers";
+import "../../test/setup";
+import {
+  APPROVALS_URL,
+  AUTH_URL,
+  DEMO_URL,
+  OPEN_URL,
+  OPERATOR_KEY,
+  SCRIPTED_URL,
+  SITE_URL,
+  VIEWER_KEY,
+} from "./e2e/servers";
 
 const repoRoot = resolve(import.meta.dirname, "../..");
 
@@ -42,15 +52,20 @@ function serve(
       // The sample factory's workers declare these, and only the mock agent runs without them.
       NPM_READ_TOKEN: "e2e",
       SENTRY_WEBHOOK_SECRET: "e2e",
+      // No test may ask a real model to grade its runs.
+      ANTHROPIC_API_KEY: "",
+      OPENAI_API_KEY: "",
     },
     url: `${url}/api/health`,
     reuseExistingServer: false,
   };
 }
 
-const launchOptions = process.env.PLAYWRIGHT_CHROMIUM_PATH
-  ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_PATH }
-  : {};
+const launchOptions = {
+  ...(process.env.PLAYWRIGHT_CHROMIUM_PATH && { executablePath: process.env.PLAYWRIGHT_CHROMIUM_PATH }),
+  // The home page's 3D scene also has to draw on machines without a graphics card.
+  args: ["--enable-unsafe-swiftshader"],
+};
 
 export default defineConfig({
   testDir: "./e2e",
@@ -70,5 +85,19 @@ export default defineConfig({
     serve(AUTH_URL, { apiKeys: `vera:viewer:${VIEWER_KEY},omar:operator:${OPERATOR_KEY}` }),
     serve(SCRIPTED_URL, { agent: "scripted" }),
     serve(APPROVALS_URL, { agent: "scripted", factory: "apps/web/e2e/approvals-factory" }),
+    {
+      command: "bun demo/serve.ts",
+      cwd: repoRoot,
+      env: { PORT: new URL(DEMO_URL).port },
+      url: `${DEMO_URL}/demo`,
+      reuseExistingServer: false,
+    },
+    {
+      command: "bun apps/site/serve.ts",
+      cwd: repoRoot,
+      env: { PORT: new URL(SITE_URL).port },
+      url: SITE_URL,
+      reuseExistingServer: false,
+    },
   ],
 });

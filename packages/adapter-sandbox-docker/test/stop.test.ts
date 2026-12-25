@@ -78,7 +78,10 @@ test.skipIf(process.platform !== "linux")(
     const dir = mkdtempSync(join(tmpdir(), "specfoundry-stop-"));
     const out = join(dir, "ticks");
     try {
-      const sandbox = new DockerSandboxProvider({ executor: new ExecHereExecutor() });
+      const sandbox = new DockerSandboxProvider({
+        executor: new ExecHereExecutor(),
+        useInternalNetwork: false,
+      });
       await expectStopped(sandbox, out, () => readFileSync(out, "utf8"));
     } finally {
       rmSync(dir, { recursive: true, force: true });

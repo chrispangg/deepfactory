@@ -87,12 +87,14 @@ test.describe("sample data", () => {
     await expectNoSidewaysScroll(page);
   });
 
-  test("the panel opens and closes from the keyboard", async ({ page }) => {
+  test("the panel opens and closes from the keyboard", async ({ page, isMobile }) => {
     await page.goto("/chat?id=task_01j9done_oauth");
     const review = page.getByRole("button", { name: "Review changes" });
     await review.focus();
     await page.keyboard.press("Enter");
     await expect(changesPanel(page)).toBeFocused();
+    // The panel covers the button, so closing it has to show the button before focusing it.
+    if (isMobile) await expect(page.getByText("Hide changes")).toBeHidden();
     await page.keyboard.press("Escape");
     await expect(changesPanel(page)).toBeHidden();
     await expect(review).toBeFocused();
@@ -245,6 +247,23 @@ test.describe("live", () => {
     await expect(messageBox(page)).toBeInViewport();
     await expect(page.getByRole("button", { name: "Jump to latest" })).toBeHidden();
     await expectNoSidewaysScroll(page);
+  });
+
+  test("new output leaves a reader who just scrolled up where they are", async ({ page, request }) => {
+    // Scroll events come a frame late. Holding them back lets the new output always come first.
+    await page.addInitScript(() => {
+      window.addEventListener("scroll", (event) => event.stopImmediatePropagation(), true);
+    });
+    const steps = Array.from({ length: 80 }, (_, i) => `${i + 1}. Check cart ${i + 1}`).join("\n");
+    const id = await startRun(request, `Check each cart\n${steps}`);
+    await page.goto(`/chat?id=${id}`);
+    await expect(status(page)).toHaveText("Finished");
+
+    await messages(page).evaluate((el) => el.scrollTo(0, 0));
+    await request.post(`/api/v1/runs/${id}/followups`, { data: { content: "Check gift cards too" } });
+    await expect(messages(page).getByText("Finished: Check gift cards too")).toBeVisible();
+    expect(await messages(page).evaluate((el) => el.scrollTop)).toBe(0);
+    await expect(page.getByRole("button", { name: "Jump to latest" })).toBeVisible();
   });
 
   test("asking for changes from the message box reruns the step", async ({ page, request }) => {
@@ -405,6 +424,85 @@ test.describe("live", () => {
     await expect(page.getByText("this chat may be out of date")).toBeHidden();
     expect(consoleErrors.filter((text) => !text.includes("ERR_FAILED"))).toEqual([]);
     consoleErrors.length = 0;
+  });
+});
+
+test.describe("as a terminal", () => {
+  test.use({ baseURL: SCRIPTED_URL });
+
+  const showTerminal = (page: Page) => page.getByRole("button", { name: "Terminal" }).click();
+
+  test("a working run can be followed, messaged and stopped, and stays in step with the chat", async ({
+    page,
+    request,
+  }) => {
+    const id = await startRun(request, "Keep working on the cart");
+    await page.goto(`/chat?id=${id}`);
+    await messageBox(page).fill("Keep working, but skip refunds");
+    await showTerminal(page);
+    await expect(messages(page).getByText("> Keep working on the cart")).toBeVisible();
+    await expect(messages(page).getByText("Read src/cart.ts")).toBeVisible();
+    await expect(messages(page).getByText(/Running bun test cart/)).toBeVisible();
+
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await page.getByRole("button", { name: "Send now" }).click();
+    await expect(messages(page).getByText("> Keep working, but skip refunds")).toBeVisible();
+    await expect(messages(page).getByText("$ bun test cart")).toBeVisible();
+    await page.getByRole("button", { name: "Stop", exact: true }).click();
+    await expect(status(page)).toHaveText("Stopped");
+    await expectNoSidewaysScroll(page);
+
+    await page.reload();
+    await expect(messages(page).getByText("$ bun test cart").last()).toBeVisible();
+    await page.getByRole("button", { name: "Chat", exact: true }).click();
+    await expect(messages(page).getByText("$ bun test cart")).toHaveCount(0);
+    await expect(messages(page).getByText("Keep working, but skip refunds")).toBeVisible();
+  });
+
+  test("a long log starts at its end, in colour, and can't change the page", async ({
+    page,
+    request,
+  }) => {
+    const id = await startRun(request, "Print a long log");
+    await page.goto(`/chat?id=${id}`);
+    await showTerminal(page);
+    await expect(messages(page).getByText("$ bun test --all")).toBeVisible();
+    await expect(messages(page).getByText("cart 3000")).toBeVisible();
+    await expect(messages(page).getByText(/^pass$/).last()).toHaveClass("text-emerald-400");
+    await expect(messages(page).getByText("<img src=x onerror=alert(1)>")).toBeVisible();
+    await expect(messages(page).locator("img")).toHaveCount(0);
+    await expect(messages(page)).not.toContainText("New title");
+    await expect(messages(page)).toContainText("100% done");
+    await expect(messages(page)).not.toContainText("10%100%");
+
+    await expect(messages(page)).not.toContainText(/cart 1\s/);
+    await page.getByRole("button", { name: "Show earlier output" }).click();
+    await expect(messages(page)).toContainText(/cart 1\s/);
+    await expect(page.getByRole("button", { name: "Show earlier output" })).toBeHidden();
+    await expectNoSidewaysScroll(page);
+  });
+
+  test("a Blueprint shows its stages, takes an approval, and All stages still goes to one", async ({
+    page,
+    request,
+    isMobile,
+  }) => {
+    const { task } = await startTask(request, "Add a database schema migration for loyalty");
+    await page.goto(`/chat?id=${task.id}`);
+    await showTerminal(page);
+    await expect(messages(page).getByRole("heading", { name: "Spec", exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Approve" }).click();
+    await expect(status(page)).toHaveText("Finished");
+    await expect(messages(page).getByText("> Approved")).toBeVisible();
+
+    await page.getByRole("button", { name: "All stages" }).click();
+    await page
+      .getByRole("list", { name: "All stages" })
+      .getByRole("button", { name: /^Triage/ })
+      .click();
+    await expect(messages(page).getByRole("heading", { name: "Triage", exact: true })).toBeFocused();
+    if (!isMobile) await page.keyboard.press("Escape");
+    await expectNoSidewaysScroll(page);
   });
 });
 

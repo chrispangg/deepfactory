@@ -36,6 +36,9 @@ export const pgTasks = pgTable(
     scopeStack: jsonb("scope_stack").notNull(),
     errorMessage: text("error_message"),
     version: integer("version").notNull().default(0),
+    budget: jsonb("budget"),
+    factorySource: jsonb("factory_source"),
+    retriedAt: timestamp("retried_at", { withTimezone: true }),
     leaseOwner: text("lease_owner"),
     leaseExpiresAt: timestamp("lease_expires_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -56,9 +59,12 @@ export const pgRuns = pgTable(
     triggerSource: text("trigger_source").notNull().default("blueprint"),
     externalRef: text("external_ref"),
     factoryName: text("factory_name"),
+    factorySnapshotId: text("factory_snapshot_id"),
+    factorySource: jsonb("factory_source"),
     workerName: text("worker_name").notNull(),
     harnessType: text("harness_type").notNull(),
     model: text("model"),
+    reportedModel: text("reported_model"),
     reasoningLevel: text("reasoning_level"),
     runnerName: text("runner_name"),
     harnessSessionId: text("harness_session_id"),
@@ -169,6 +175,22 @@ export const pgScores = pgTable(
   (t) => [index("pg_idx_scores_task").on(t.taskId), index("pg_idx_scores_run").on(t.runId)],
 );
 
+export const pgMissingScores = pgTable(
+  "missing_scores",
+  {
+    /** The run, or the task if the scorer looks at the whole task. */
+    targetId: text("target_id").notNull(),
+    scorerName: text("scorer_name").notNull(),
+    taskId: text("task_id").references(() => pgTasks.id),
+    runId: text("run_id"),
+    stageName: text("stage_name"),
+    model: text("model"),
+    reason: text("reason").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.targetId, t.scorerName] }), index("pg_idx_missing_scores_task").on(t.taskId)],
+);
+
 export const pgRunMailbox = pgTable(
   "run_mailbox",
   {
@@ -211,6 +233,8 @@ export const pgBenchmarkTrials = pgTable(
     status: text("status").notNull(),
     score: doublePrecision("score").notNull(),
     passed: boolean("passed").notNull(),
+    /** False if the model gave no answer. `score` and `passed` mean nothing then. */
+    isScored: boolean("is_scored").notNull().default(true),
     rationale: text("rationale").notNull(),
     durationMs: integer("duration_ms").notNull(),
     usage: jsonb("usage"),
@@ -218,6 +242,11 @@ export const pgBenchmarkTrials = pgTable(
   },
   (t) => [index("pg_idx_benchmark_trials_run").on(t.benchmarkRunId)],
 );
+
+export const pgSettings = pgTable("settings", {
+  name: text("name").primaryKey(),
+  value: text("value").notNull(),
+});
 
 export const pgWebhookDeliveries = pgTable(
   "webhook_deliveries",

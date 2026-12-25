@@ -481,11 +481,14 @@ Every harness normalizes stdout into one unified event union stored in `events` 
 ### 8.2 Relational Schema (Drizzle — SQLite & PostgreSQL)
 
 1. **`factory_snapshots`**: `id`, `factory_name`, `git_sha`, `compiled_ir_json`, `created_at`
-   - Pins every task to the exact compiled factory definition at launch time.
-2. **`tasks`**: `id`, `snapshot_id`, `trigger_source`, `trigger_payload_json`, `prompt`, `status` (`queued | running | waiting_on_gate | completed | failed | cancelled`), `scope_stack_json`, `version`, `lease_owner`, `lease_expires_at`, `created_at`, `updated_at`
-   - `version` counts the saved steps. `commitTaskStep` saves the next position with its run or gate only if `version` and `lease_owner` still match.
+   - Pins every task and run to the exact compiled factory definition at launch time. The `id` is a hash of the content, so each version is stored once.
+2. **`tasks`**: `id`, `snapshot_id`, `trigger_source`, `trigger_payload_json`, `prompt`, `status` (`queued | running | waiting_on_gate | completed | failed | cancelled`), `scope_stack_json`, `version`, `lease_owner`, `lease_expires_at`, `budget_json`, `retried_at`, `created_at`, `updated_at`
+   - `version` counts the saved steps. `commitTaskStep` saves the next position with its run or gate only if `version` and `lease_owner` still match. `stopTask` and `retryTask` raise it too, so a server that was busy with the task notices.
+   - `budget_json` is the task's own limit on tokens and cost, child runs included. `retried_at` starts the stage limit's count again.
    - `scope_stack_json`: ordered stack of `{ scopePath, currentStage, scopeWorker, activeSessionId, activeSandboxCheckpointKey }`. Handles flat blueprints and arbitrarily nested scopes cleanly.
-3. **`runs`**: `id`, `task_id`, `parent_run_id`, `scope_path`, `stage_name`, `worker_name`, `harness_type`, `harness_session_id`, `sandbox_target`, `status`, `inputs_json`, `outputs_json`, `usage_json`, `restarted_message_id`, `started_at`, `finished_at`
+   - While stages run at the same time, the top frame has `parallel`: the run and snapshot they started from, one branch per stage with its own stack and last run, and later the run of the merge. One server holds the task's lease and works on all of them. Their steps are saved one at a time, so `version` still counts them.
+3. **`runs`**: `id`, `task_id`, `parent_run_id`, `scope_path`, `stage_name`, `worker_name`, `harness_type`, `harness_session_id`, `sandbox_target`, `status`, `inputs_json`, `outputs_json`, `usage_json`, `restarted_message_id`, `factory_snapshot_id`, `started_at`, `finished_at`
+   - `factory_snapshot_id` is empty for a Blueprint's stages, which use their task's `snapshot_id`.
    - `restarted_message_id` is the message whose turn started again after a server stopped. It starts again only once.
 4. **`gates`**: `id`, `task_id`, `run_id`, `stage_name`, `gate_name`, `prompt`, `expected_outputs`, `status` (`open | answered | expired`), `response_answer`, `response_note`, `answered_by`, `checkpoint_key`, `created_at`, `answered_at`
 5. **`events`**: `id`, `task_id`, `run_id`, `stage_name`, `seq`, `kind`, `payload_json`, `ts`
