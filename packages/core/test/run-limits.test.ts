@@ -220,8 +220,8 @@ describe("a run", () => {
     const { engine, stateStore, adapters } = setUp({ concurrency: 1 });
     const model = Bun.serve({ port: 0, fetch: () => new Promise<Response>(() => {}) });
     cleanups.push(() => model.stop(true));
-    const client = new OpenAIChatClient({ apiKey: "key", baseUrl: model.url.href, timeoutMs: 100 });
-    const evaluator = new LlmBlueprintEvaluator({ client, fallbackToDeterministic });
+    const client = new OpenAIChatClient({ apiKey: "key", baseUrl: model.url.href });
+    const evaluator = new LlmBlueprintEvaluator({ client, fallbackToDeterministic, timeoutMs: 100 });
     const orchestrator = new BlueprintOrchestrator({ ...adapters, runEngine: engine, evaluator });
     const factory = buildParallelFactory([group, buildStage("page")]);
     const { id } = await orchestrator.startTask(factory, { prompt: "The database changes" });
