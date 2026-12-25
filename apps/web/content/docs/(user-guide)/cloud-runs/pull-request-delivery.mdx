@@ -41,7 +41,7 @@ When a run finishes with `autoCreatePr: true`:
 2. If `HEAD` differs from the base branch, SpecFoundry copies the new commits out of the sandbox, and [the server pushes them](#where-the-push-happens) to `<workingBranch>` at the address it cloned from.
 3. The configured `CodeForgeAdapter` checks for an existing open PR/MR for that branch:
    - If one exists, it updates the PR title and description in place (idempotent across follow-up turns).
-   - Otherwise, it opens a new PR/MR targeting `baseBranch`.
+   - Otherwise, it opens a new PR/MR targeting `baseBranch`, or [the branch the work started from](/docs/cloud-runs/launching-runs#where-the-work-starts) if you didn't choose one.
 4. The resulting `prUrl`, `prNumber`, `branchName`, `headSha`, and diff stats are persisted on `run.gitOutcome` and the chat links to the pull request beside **Review changes**.
 
 `gitOutcome.pushStarted` is `false` while the agent works and `true` from just before the push. If the server crashes after that and before `gitOutcome.pushed` is saved, the run fails instead of [starting again](/docs/concepts/cloud-agent-runs#server-restarts), so it can't open a second pull request.

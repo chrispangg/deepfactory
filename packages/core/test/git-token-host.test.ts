@@ -438,6 +438,14 @@ describe("pushing to the forge", () => {
     expect(filesOnBranch()).toEqual(expect.arrayContaining(["d.txt", "turn-false.txt", "turn-true.txt"]));
   });
 
+  test("work that starts from an earlier commit is pushed on top of it", async () => {
+    const commit = git(bare, "rev-parse", "main~2");
+    const start = { ...repoSpec, baseBranch: "main", commit };
+    expect((await push(start, await hydrate(start))).pushed).toBe(true);
+    expect(filesOnBranch()).toEqual(["README.md", "a.txt", "new.txt"]);
+    expect(git(bare, "merge-base", "main", branch)).toBe(commit);
+  });
+
   test("a branch that main has moved past can still be fast-forwarded", async () => {
     await push(repoSpec, await hydrate(repoSpec));
     git(teammate, "fetch", "-q");

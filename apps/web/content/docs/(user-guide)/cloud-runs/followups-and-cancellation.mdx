@@ -84,7 +84,7 @@ specfoundry agent followup <run-id> "Add regression tests for 429 responses" \
 curl -X POST http://localhost:4310/api/v1/runs/<run-id>/followups \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer $SPECFOUNDRY_API_TOKEN" \
-  -d '{ "content": "Add regression tests for 429 responses", "author": "chris" }'
+  -d '{ "content": "Add regression tests for 429 responses" }'
 ```
 
 <Callout type="warn" title="Runs paused on a human gate">
