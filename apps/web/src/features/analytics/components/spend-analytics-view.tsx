@@ -16,6 +16,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { getAgentName, isPracticeAgent } from "@/lib/agents";
 import { api } from "@/lib/api-client";
 import { SAMPLE_SPEND_ANALYTICS, SAMPLE_WEBHOOK_DELIVERIES } from "@/lib/sample-data";
 import { Badge } from "@/components/ui/badge";
@@ -45,6 +46,12 @@ function formatTimestamp(iso: string): string {
     minute: "2-digit",
     second: "2-digit",
   });
+}
+
+/** The server groups runs that recorded no model under "default". */
+function describeModel({ model, harnessType }: { model: string; harnessType: string }): string {
+  if (isPracticeAgent(harnessType)) return "No model";
+  return model === "default" ? "Model not known" : model;
 }
 
 interface SpendAnalyticsViewProps {
@@ -269,7 +276,7 @@ export function SpendAnalyticsView({ isSampleMode = false }: SpendAnalyticsViewP
         </Card>
       </div>
 
-      {/* Breakdowns: By Worker & By Model/Harness */}
+      {/* Breakdowns: By Worker & By Model/Agent */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         {/* By Worker */}
         <Card className="border-zinc-800 bg-zinc-950">
@@ -341,13 +348,13 @@ export function SpendAnalyticsView({ isSampleMode = false }: SpendAnalyticsViewP
           </CardContent>
         </Card>
 
-        {/* By Model / Harness */}
+        {/* By Model / Agent */}
         <Card className="border-zinc-800 bg-zinc-950">
           <CardHeader className="border-b border-zinc-800/80 pb-3">
             <CardTitle className="flex items-center justify-between text-xs font-semibold text-zinc-200">
               <span className="inline-flex items-center gap-1.5">
                 <Cpu className="h-3.5 w-3.5 text-sky-400" />
-                Breakdown by Model &amp; Harness
+                Breakdown by Model &amp; Agent
               </span>
               <span className="font-mono text-[10px] font-normal text-zinc-500">
                 {byModel.length} pair{byModel.length === 1 ? "" : "s"}
@@ -357,7 +364,7 @@ export function SpendAnalyticsView({ isSampleMode = false }: SpendAnalyticsViewP
           <CardContent className="p-4">
             {byModel.length === 0 ? (
               <p className="py-6 text-center text-xs text-zinc-500">
-                No model or harness usage recorded yet.
+                No model or agent usage recorded yet.
               </p>
             ) : (
               <div className="space-y-3.5">
@@ -375,13 +382,13 @@ export function SpendAnalyticsView({ isSampleMode = false }: SpendAnalyticsViewP
                       <div className="flex items-center justify-between gap-2 text-xs">
                         <div className="flex items-center gap-1.5 min-w-0">
                           <span className="truncate font-mono font-medium text-zinc-100">
-                            {m.model}
+                            {describeModel(m)}
                           </span>
                           <Badge
                             variant="outline"
                             className="shrink-0 border-zinc-700 bg-zinc-900 font-mono text-[10px] text-sky-300"
                           >
-                            {m.harnessType}
+                            {getAgentName(m.harnessType)}
                           </Badge>
                         </div>
                         <div className="flex shrink-0 items-center gap-2.5 font-mono text-[11px]">

@@ -48,14 +48,15 @@ blueprint:
     own-page: { worker: builder, prompt: Build the page., to: ship }
     ship: { worker: foreman, prompt: Ship it., to: end }
 `;
-/** A sandbox with a network policy gets its own Docker network. */
-const WITH_NETWORKS = `${FACTORY}networkPolicy: {}\n`;
+/** A run's sandbox, and the forwarder on its network. */
+const CONTAINERS_PER_RUN = 2;
 
 function docker(...args: string[]): string[] {
   const proc = Bun.spawnSync(["docker", ...args]);
   if (proc.exitCode !== 0) throw new Error(`docker ${args.join(" ")}: ${proc.stderr}`);
   return proc.stdout.toString().split("\n").filter(Boolean);
 }
+/** The newest first, which is the sandbox. */
 const listContainers = (runId: string) => docker("ps", "-aq", "--filter", `label=specfoundry.run=${runId}`);
 const listNetworks = (runId: string) => docker("network", "ls", "-q", "--filter", `name=specfoundry-net-${runId}-`);
 
@@ -104,7 +105,7 @@ describe.skipIf(!DOCKER_IMAGE)("a Blueprint task on real Docker", () => {
       expect([host.forge.pushes, host.forge.opened.length]).toEqual([1, 1]);
       const runs = await server.listRuns(taskId);
       expect(runs).toHaveLength(3);
-      for (const run of runs) expect(listContainers(run.id)).toEqual([]);
+      for (const run of runs) expect([...listContainers(run.id), ...listNetworks(run.id)]).toEqual([]);
     },
     TEST_TIMEOUT_MS,
   );
@@ -123,7 +124,9 @@ describe.skipIf(!DOCKER_IMAGE)("a Blueprint task on real Docker", () => {
         expect(host.pushedWork(taskId, `${stage}.txt`)).toEqual([stage]);
       }
       expect([host.forge.pushes, host.forge.opened.length]).toEqual([1, 1]);
-      for (const run of await server.listRuns(taskId)) expect(listContainers(run.id)).toEqual([]);
+      for (const run of await server.listRuns(taskId)) {
+        expect([...listContainers(run.id), ...listNetworks(run.id)]).toEqual([]);
+      }
     },
     TEST_TIMEOUT_MS,
   );
@@ -136,7 +139,7 @@ describe.skipIf(!DOCKER_IMAGE)("a Blueprint task on real Docker", () => {
       const taskId = await first.start();
       const interrupted = await waitForAgent(first, taskId);
       await first.crash();
-      expect(listContainers(interrupted.id)).toHaveLength(1);
+      expect(listContainers(interrupted.id)).toHaveLength(CONTAINERS_PER_RUN);
 
       const second = await host.serve();
       const retry = await waitForAgent(second, taskId, 2);
@@ -153,9 +156,9 @@ describe.skipIf(!DOCKER_IMAGE)("a Blueprint task on real Docker", () => {
   test(
     "loses the network of an interrupted agent when the next server starts",
     async () => {
-      const host = await createHost({ factory: WITH_NETWORKS, database: DATABASE, sandbox: "docker" });
+      const host = await createHost({ factory: FACTORY, database: DATABASE, sandbox: "docker" });
       const first = await host.serve();
-      const taskId = await first.start({ hasRepo: false });
+      const taskId = await first.start();
       const interrupted = await waitForAgent(first, taskId);
       await first.crash();
       expect(listNetworks(interrupted.id)).toHaveLength(1);
@@ -171,15 +174,15 @@ describe.skipIf(!DOCKER_IMAGE)("a Blueprint task on real Docker", () => {
   test(
     "loses its containers and networks when it's stopped, and other tasks keep theirs",
     async () => {
-      const host = await createHost({ factory: WITH_NETWORKS, database: DATABASE, sandbox: "docker" });
+      const host = await createHost({ factory: FACTORY, database: DATABASE, sandbox: "docker" });
       const server = await host.serve();
-      const taskId = await server.start({ hasRepo: false });
+      const taskId = await server.start();
       const parent = await waitForAgent(server, taskId);
       const childId = await server.startRun("wait", { parentId: parent.id });
       await waitForContainer(childId);
-      const other = await waitForAgent(server, await server.start({ hasRepo: false }));
+      const other = await waitForAgent(server, await server.start());
       for (const runId of [parent.id, childId, other.id]) {
-        expect(listContainers(runId)).toHaveLength(1);
+        expect(listContainers(runId)).toHaveLength(CONTAINERS_PER_RUN);
         expect(listNetworks(runId)).toHaveLength(1);
       }
 
@@ -190,7 +193,7 @@ describe.skipIf(!DOCKER_IMAGE)("a Blueprint task on real Docker", () => {
           [...listContainers(runId), ...listNetworks(runId)].length === 0,
         );
       }
-      expect(listContainers(other.id)).toHaveLength(1);
+      expect(listContainers(other.id)).toHaveLength(CONTAINERS_PER_RUN);
       expect(listNetworks(other.id)).toHaveLength(1);
     },
     TEST_TIMEOUT_MS,

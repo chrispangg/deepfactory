@@ -24,8 +24,11 @@ origin(({ event }) => ({
   on: { pull_request: true, push: { branches: ["main"] } },
   jobs: {
     types: bunJob("Types", ["bun run typecheck"]),
-    unit: bunJob("Unit tests", ["bun test"]),
-    build: bunJob("Web build", ["bun run build:web"], { outputs: ["apps/web/out/**"] }),
+    // Most tests wait for servers and timers, so three files at a time fit on the job's two CPUs.
+    unit: bunJob("Unit tests", ["bun test --parallel=3"]),
+    build: bunJob("Web build", ["bun run build:web", "bun run build:demo", "bun run build:site"], {
+      outputs: ["apps/web/out/**", "apps/web/out-demo/**", "apps/site/out/**"],
+    }),
     docs: bunJob("Docs check", ["bun run docs:check"]),
     imports: {
       name: "Web import check",
@@ -54,7 +57,7 @@ origin(({ event }) => ({
         "bun run test:web",
       ],
       {
-        // The web app that the build job made, so it isn't built twice.
+        // The web app, demo and website that the build job made, so they aren't built twice.
         inputs: ["**", { from: "build" }],
         // Playwright's CDN redirects the Chromium download to the second host.
         egress: { allow: [NPM, "cdn.playwright.dev", "storage.googleapis.com"] },
@@ -77,7 +80,8 @@ origin(({ event }) => ({
       ],
       // Lets this be a required check: a pull request that doesn't need it counts as passing.
       reportWhenUnselected: "skipped",
-      egress: { allow: [NPM, "cdn.alpinelinux.org"] },
+      // The last two are for the tests of what a sandbox reaches.
+      egress: { allow: [NPM, "cdn.alpinelinux.org", "github.com", "nodejs.org"] },
       env: {
         SPECFOUNDRY_TEST_DOCKER_IMAGE: "specfoundry-test:1",
         SPECFOUNDRY_TEST_POSTGRES_URL: "postgres://postgres@127.0.0.1:5432/postgres",
@@ -95,10 +99,15 @@ origin(({ event }) => ({
           'su postgres -c "initdb -D /tmp/postgres -A trust --no-sync"',
           'su postgres -c "pg_ctl -D /tmp/postgres -l /tmp/postgres/log -o \'-c fsync=off\' -w start"',
         ].join("\n"),
+        // This machine drops forwarded packets in the old iptables, where Docker's rules for its networks
+        // aren't. Without this, that includes packets from one container to another.
+        "sysctl -w net.bridge.bridge-nf-call-iptables=0",
         // Not pulled from Docker Hub, whose downloads come from hosts that change.
         [
-          "apk add --no-cache --initdb --root /tmp/image --keys-dir /etc/apk/keys --repositories-file /etc/apk/repositories alpine-baselayout busybox git",
+          "apk add --no-cache --initdb --root /tmp/image --keys-dir /etc/apk/keys --repositories-file /etc/apk/repositories alpine-baselayout busybox curl git nodejs",
           'tar -C /tmp/image -c . | docker import - "$SPECFOUNDRY_TEST_DOCKER_IMAGE"',
+          // Stands in for the default image, which each sandbox's network forwarder runs on.
+          'docker tag "$SPECFOUNDRY_TEST_DOCKER_IMAGE" specfoundry-agents:1',
         ].join("\n"),
         "bun test --parallel=3 packages/adapter-sandbox-docker packages/core/test/session-restore.test.ts apps/cli/test/docker.test.ts",
         // The unit tests check the same cases on SQLite.

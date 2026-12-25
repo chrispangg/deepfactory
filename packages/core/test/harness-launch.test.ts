@@ -6,6 +6,7 @@ import {
   GeminiCliHarnessAdapter,
   OpenCodeHarnessAdapter,
   resolveEnvironmentAuth,
+  resolveRunAgent,
   resolveWorkerModel,
 } from "../src/index.ts";
 
@@ -53,9 +54,28 @@ describe("provider keys", () => {
 test("a worker's model only goes to the CLI it was chosen for", () => {
   const own = { model: "claude-opus-4-6", reasoningLevel: "high" };
   expect(resolveWorkerModel(worker(), "claude-code")).toEqual(own);
-  expect(resolveWorkerModel(worker(), "mock")).toEqual(own);
+  // It uses none.
+  expect(resolveWorkerModel(worker(), "mock")).toEqual({});
   expect(resolveWorkerModel(worker(), "codex")).toEqual({});
   expect(resolveWorkerModel(undefined, "codex")).toEqual({});
+});
+
+describe("the agent of a new run", () => {
+  const own = { harnessType: "claude-code", model: "claude-opus-4-6", reasoningLevel: "high" };
+
+  test("is the one asked for, then the server's override, then the worker's", () => {
+    expect(resolveRunAgent({}, worker())).toEqual(own);
+    expect(resolveRunAgent({}, worker(), "codex")).toEqual({ harnessType: "codex" });
+    expect(resolveRunAgent({ harness: "claude-code" }, worker(), "codex")).toEqual(own);
+    expect(resolveRunAgent({}, undefined)).toEqual({ harnessType: "claude-code" });
+  });
+
+  test("uses the model asked for", () => {
+    expect(resolveRunAgent({ harness: "codex", model: " gpt-5-codex " }, worker())).toEqual({
+      harnessType: "codex",
+      model: "gpt-5-codex",
+    });
+  });
 });
 
 describe("permission flags", () => {

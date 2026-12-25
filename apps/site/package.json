@@ -1,0 +1,14 @@
+{
+  "name": "@specfoundry/site",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "@fontsource/ibm-plex-mono": "^5.3.2",
+    "@fontsource/jersey-15": "^5.3.1",
+    "@playwright/test": "^1.66.1",
+    "@types/three": "^0.188.0",
+    "three": "^0.188.0"
+  }
+}

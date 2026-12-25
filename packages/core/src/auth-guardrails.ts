@@ -120,9 +120,21 @@ function isResolvedConfig(
   return Boolean(config && "__resolved" in config && config.__resolved === true);
 }
 
+/** Whether the owner turned sign-in on or off, or left it to SpecFoundry. */
+export function readAuthChoice(
+  config: ControlPlaneAuthConfig | undefined,
+  env: Record<string, string | undefined> = process.env,
+): boolean | undefined {
+  // `runtime.yaml` can fill this in from a variable, which leaves text when it isn't "true" or "false".
+  const value = String(config?.enabled ?? env.SPECFOUNDRY_AUTH_ENABLED ?? "").trim().toLowerCase();
+  if (["true", "1", "yes", "on"].includes(value)) return true;
+  if (["false", "0", "no", "off"].includes(value)) return false;
+  return undefined;
+}
+
 /**
  * Resolves effective Control Plane auth settings from `runtime.yaml` and environment variables.
- * Remains open (`enabled: false`) when no keys are configured and `enabled` is not explicitly `true`.
+ * Without keys or a choice, sign-in is off here. `setUpSignIn` decides that case when the server starts.
  */
 export function resolveControlPlaneAuthConfig(
   config?: ControlPlaneAuthConfig | ResolvedControlPlaneAuthConfig,
@@ -147,15 +159,7 @@ export function resolveControlPlaneAuthConfig(
     }
   }
 
-  let enabled: boolean;
-  if (config?.enabled !== undefined) {
-    enabled = Boolean(config.enabled);
-  } else if (env.SPECFOUNDRY_AUTH_ENABLED !== undefined) {
-    const norm = env.SPECFOUNDRY_AUTH_ENABLED.trim().toLowerCase();
-    enabled = norm === "true" || norm === "1" || norm === "yes";
-  } else {
-    enabled = mergedKeys.length > 0;
-  }
+  const enabled = readAuthChoice(config, env) ?? mergedKeys.length > 0;
 
   const explicitSecret = config?.sessionSecret?.trim() || env.SPECFOUNDRY_SESSION_SECRET?.trim();
   const sessionSecret =
@@ -405,6 +409,88 @@ function escapeRegExp(literal: string): string {
   return literal.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+// Session files hold output as JSON, sometimes JSON inside JSON, so each code also has an escaped form.
+// The limit on backslashes covers five levels, and keeps a long run of them from being slow.
+const BACKSLASHES = String.raw`\\{1,16}`;
+const HEX = "[0-9a-fA-F]";
+const ESCAPED_ESC = String.raw`${BACKSLASHES}(?:u001[bB]|x1[bB]|033|e(?=\[))`;
+const ESC = String.raw`(?:\x1b|${ESCAPED_ESC})`;
+const COLOUR_OR_CURSOR = String.raw`(?:${ESC}\[|\x9b)[0-?]*[ -/]*[@-~]`;
+const CHARACTER_SET = String.raw`${ESC}[ -/]+[0-~]`;
+/** Window titles, links and device strings, whose text a terminal doesn't print. */
+const TITLE_START = String.raw`(?:\x1b[\]PX^_]|[\x90\x98\x9d-\x9f])[^\x07\x1b\x80-\x9f\n]*`;
+const TITLE_END = String.raw`(?:\x07|\x1b\\|\x9c)`;
+const ESCAPED_TITLE_START = String.raw`${ESCAPED_ESC}[\]PX^_][^\\\x07\x1b\x80-\x9f\n]*`;
+const ESCAPED_TITLE_END = String.raw`(?:${BACKSLASHES}u0007|${ESCAPED_ESC}${BACKSLASHES}(?!u${HEX}{4}))`;
+/** Control and zero-width characters, except tabs and line breaks, which separate text. */
+const INVISIBLE_CHARACTER = String.raw`(?![\t\n])[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]`;
+const INVISIBLE = new RegExp(INVISIBLE_CHARACTER, "gu");
+const CONTROL = String.raw`${INVISIBLE_CHARACTER}|${ESCAPED_ESC}|${BACKSLASHES}u(?!000[9aA])(?:00[01]${HEX}|007[fF]|00[89]${HEX}|00[aA][dD]|200[b-fB-F]|202[a-eA-E]|206${HEX}|[fF][eE]0${HEX}|[fF][eE][fF]{2})`;
+
+/**
+ * What to take out of text to see what a reader sees. Readers differ on broken or unusual codes, such as
+ * a lone escape character before a letter, so a secret counts if any of these reveals it.
+ */
+const HIDDEN_CODES = [
+  // A terminal: a title that never ends hides its line, and an escape takes the next character with it.
+  [
+    `${TITLE_START}${TITLE_END}?`,
+    `${ESCAPED_TITLE_START}${ESCAPED_TITLE_END}?`,
+    COLOUR_OR_CURSOR,
+    CHARACTER_SET,
+    `${ESC}[0-~]`,
+    CONTROL,
+  ],
+  // Something that removes only complete codes, and the bare control characters.
+  [
+    `${TITLE_START}${TITLE_END}`,
+    `${ESCAPED_TITLE_START}${ESCAPED_TITLE_END}`,
+    COLOUR_OR_CURSOR,
+    CHARACTER_SET,
+    CONTROL,
+  ],
+  // A web page, which only leaves out the characters themselves.
+  [CONTROL, `${BACKSLASHES}[bfr]`],
+].map((codes) => new RegExp(codes.join("|"), "gu"));
+
+const COLOUR = /\x1b\[[\d;:]*m/g;
+
+interface TextRange {
+  start: number;
+  end: number;
+}
+
+/** Finds matches in the text that's left without the hidden codes, as ranges of the original text. */
+function findBetweenCodes(text: string, codes: RegExp, pattern: RegExp): TextRange[] {
+  const parts: string[] = [];
+  /** Where each part starts, in the text that's left and in the original. */
+  const starts: { visible: number; original: number }[] = [];
+  let visible = 0;
+  let original = 0;
+  const keepUntil = (end: number) => {
+    if (end === original) return;
+    parts.push(text.slice(original, end));
+    starts.push({ visible, original });
+    visible += end - original;
+  };
+  for (const { index, 0: code } of text.matchAll(codes)) {
+    keepUntil(index);
+    original = index + code.length;
+  }
+  if (original === 0) return [];
+  keepUntil(text.length);
+
+  let part = 0;
+  const toOriginal = (position: number) => {
+    while (part + 1 < starts.length && starts[part + 1]!.visible <= position) part += 1;
+    return starts[part]!.original + position - starts[part]!.visible;
+  };
+  return Array.from(parts.join("").matchAll(pattern), ({ index, 0: match }) => ({
+    start: toOriginal(index),
+    end: toOriginal(index + match.length - 1) + 1,
+  }));
+}
+
 function collectSecretPatterns(secrets: Record<string, string>): string[] {
   const unique = new Set<string>();
   for (const raw of Object.values(secrets)) {
@@ -412,6 +498,8 @@ function collectSecretPatterns(secrets: Record<string, string>): string[] {
     if (raw.length < MIN_SECRET_LENGTH || raw.trim().length < MIN_SECRET_LENGTH) continue;
 
     unique.add(raw);
+    const visible = raw.replace(INVISIBLE, "");
+    if (visible.length >= MIN_SECRET_LENGTH) unique.add(visible);
 
     const b64 = Buffer.from(raw, "utf8").toString("base64");
     if (b64.length >= MIN_SECRET_LENGTH) {
@@ -445,6 +533,7 @@ function toSecretPattern(secret: string): string {
 /**
  * Redacts resolved secret values (both literal and base64-encoded forms) from strings,
  * nested objects, and NormalizedEvent payloads before persistence or SSE broadcast.
+ * Colours, other terminal codes and invisible characters inside a secret don't hide it.
  */
 export class SecretRedactor {
   private readonly pattern: RegExp | null;
@@ -460,8 +549,39 @@ export class SecretRedactor {
   }
 
   redactString(text: string): string {
-    if (!this.pattern || !text) return text;
-    return text.replace(this.pattern, REDACTED_PLACEHOLDER);
+    let redacted = "";
+    let position = 0;
+    for (const { start, end } of this.findSecrets(text)) {
+      // Colours that changed inside the secret still apply to the text after it.
+      const colours = text.slice(start, end).match(COLOUR) ?? [];
+      redacted += text.slice(position, start) + REDACTED_PLACEHOLDER + colours.join("");
+      position = end;
+    }
+    return position === 0 ? text : redacted + text.slice(position);
+  }
+
+  /** In order, without overlaps. */
+  private findSecrets(text: string): TextRange[] {
+    const { pattern } = this;
+    if (!pattern || !text) return [];
+    let found = Array.from(text.matchAll(pattern), ({ index, 0: match }) => ({
+      start: index,
+      end: index + match.length,
+    }));
+    if (text.search(HIDDEN_CODES.at(-1)!) !== -1) {
+      for (const codes of HIDDEN_CODES) {
+        found = found.concat(findBetweenCodes(text, codes, pattern));
+      }
+      found.sort((a, b) => a.start - b.start);
+    }
+
+    const merged: TextRange[] = [];
+    for (const range of found) {
+      const last = merged.at(-1);
+      if (last && range.start < last.end) last.end = Math.max(last.end, range.end);
+      else merged.push(range);
+    }
+    return merged;
   }
 
   /** Redacts a file. Returns null for one that isn't text and holds a secret, since editing it could break it. */
@@ -471,12 +591,12 @@ export class SecretRedactor {
       const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
       return new TextEncoder().encode(this.redactString(text));
     } catch {
-      return new TextDecoder().decode(bytes).search(this.pattern) === -1 ? bytes : null;
+      return this.hasSecretIn(bytes) ? null : bytes;
     }
   }
 
   hasSecretIn(bytes: Uint8Array): boolean {
-    return this.pattern !== null && new TextDecoder().decode(bytes).search(this.pattern) !== -1;
+    return this.pattern !== null && this.findSecrets(new TextDecoder().decode(bytes)).length > 0;
   }
 
   redactUnknown(value: unknown, seen = new WeakSet<object>()): unknown {

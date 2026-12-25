@@ -22,6 +22,10 @@ function toAction(name: string): Action {
   return ACTIONS.find(([, pattern]) => pattern.test(name))?.[0] ?? "other";
 }
 
+export function isCommand(toolName: string): boolean {
+  return toAction(toolName) === "run";
+}
+
 /** The part of a tool's input worth showing on one line. */
 export function summarizeInput(input: unknown): string {
   if (!input || typeof input !== "object") return "";

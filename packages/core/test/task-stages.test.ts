@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { RunRecord } from "@specfoundry/protocol";
 import type { CompiledFactory, ResolvedBlueprintStage } from "@specfoundry/spec";
-import { buildBlueprintGraph, summarizeTaskStages } from "../src/index.ts";
+import { buildBlueprintGraph, listTaskAgents, summarizeTaskStages } from "../src/index.ts";
 
 function runs(...visits: Array<string | [stage: string, status: RunRecord["status"]]>): RunRecord[] {
   return visits.map((visit, index) => {
@@ -122,4 +122,15 @@ test("the last stages of a group link to what follows the group", () => {
     expect.arrayContaining(["release", "__end__"]),
   );
   expect(new Set(edges.map((edge) => edge.id)).size).toBe(edges.length);
+});
+
+test("listTaskAgents names each agent and model once, oldest first", () => {
+  const [plan, code, review, handoff] = runs("plan", "code", "review", "handoff");
+  const codex = { harnessType: "codex", model: "gpt-5-codex" };
+  const claude = { harnessType: "claude-code", reportedModel: "claude-opus-4-6" };
+  expect(
+    listTaskAgents([{ ...plan!, ...claude }, { ...code!, ...codex }, { ...review!, ...claude }, handoff!]),
+  ).toEqual([claude, codex, { harnessType: "mock" }]);
+  expect(listTaskAgents([{ ...plan!, ...codex }, { ...handoff!, inputs: { hasNoAgent: true } }])).toEqual([codex]);
+  expect(listTaskAgents([])).toEqual([]);
 });

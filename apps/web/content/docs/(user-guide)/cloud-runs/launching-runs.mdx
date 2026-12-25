@@ -13,12 +13,14 @@ Describe the change in the prompt box on the home page (`/`), then select **Star
 | --- | --- | --- |
 | Repository | No repository | One of the factory's repositories, or **Other repository** for a GitHub `owner/name` or a clone URL |
 | Open a draft PR | Off | Opens a [draft pull request](/docs/cloud-runs/pull-request-delivery) when the run finishes. Needs a repository |
-| Options → Agent | Default | Overrides the `harness` |
-| Options → Model | Default | Overrides the `model` |
+| Options → Agent | The worker's agent | Any [agent the server can run](/docs/foundry-config/workers-and-harnesses#built-in-coding-harnesses), such as Claude Code or Codex. The practice agent is a dry run |
+| Options → Model | The worker's model | Another model for that agent |
 | Options → Worker | The factory's foreman | Picks a factory worker profile |
 | Options → Runner | Default | Overrides the `runner` |
 | Options → Start from branch | `main` | The base branch. Shown once you choose a repository |
 | Options → Open the PR as | Draft | Choose **Ready for review** to skip the draft. Available once you choose to open a PR |
+
+The line below the choices says which agent and model the run will use, or which one each stage of a Blueprint will use. It takes `SPECFOUNDRY_HARNESS` into account.
 
 Your browser remembers these choices for next time, but not the prompt. The number beside **Options** counts the ones that differ from the defaults. To set a title, a working branch or a budget, use the CLI or REST API.
 
@@ -31,6 +33,8 @@ Below the prompt box, each request has one row, however many Blueprint stages it
 - **Done** — Everything else.
 
 A Blueprint's row also shows its [stages](/docs/cloud-runs/live-streaming-and-diffs#blueprint-stages) and where it is now. A row with sub-agents shows how many have finished.
+
+Each row names the agent that did the work, and its model if there was only one. Sub-agents are named in the chat, under **Details**.
 
 What you have opened is remembered in your browser, not shared with your team. Anything that finished before your first visit starts in **Done**.
 
@@ -117,6 +121,6 @@ curl -X POST http://localhost:4310/api/v1/runs \
 
 When webhooks are connected, teams can launch and follow up on runs directly from where they work:
 
-- **GitHub Pull Requests** — Comment `/specfoundry <instruction>` or `@specfoundry <instruction>` on a PR or inline review thread (`POST /webhooks/github`).
+- **GitHub Pull Requests** — Comment `/specfoundry <instruction>` or `@specfoundry <instruction>` on a PR or inline review thread (`POST /webhooks/github`). It works for the repository's [owner, members and collaborators](/docs/foundry-config/automations-and-webhooks#whose-github-comments-count).
 - **Slack** — Run `/specfoundry <prompt> --repo owner/name --worker implementer` or mention the bot in a thread (`POST /webhooks/slack`).
 - **Microsoft Teams** — Mention the outgoing webhook bot with `<prompt> --repo owner/name` (`POST /webhooks/teams`).

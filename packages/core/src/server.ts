@@ -32,11 +32,13 @@ import {
 } from "./auth-guardrails.ts";
 import { AutomationDispatcher } from "./automation-dispatcher.ts";
 import { summarizeBenchmarkTrials, type BenchmarkEngine } from "./benchmark-engine.ts";
-import type { CloudAgentRunEngine, RunWorkerPool } from "./cloud-agent-runner.ts";
+import { type CloudAgentRunEngine, type RunWorkerPool, UnknownWorkerError } from "./cloud-agent-runner.ts";
 import { CronScheduler } from "./cron.ts";
 import {
+  explainIgnoredComment,
   handleGitHubPrCommentTrigger,
   parseAgentMentionCommand,
+  parseGitHubCommentRoles,
   verifyAndHandleSlackWebhook,
   verifyAndHandleTeamsWebhook,
 } from "./interactive-triggers.ts";
@@ -45,8 +47,9 @@ import { TaskConflictError, type BlueprintOrchestrator, type RunTaskOutcome } fr
 import { TaskRecoveryLoop } from "./task-recovery.ts";
 import { handlePlatformApiRequest } from "./platform-api.ts";
 import { ScorerEngine } from "./scorer-engine.ts";
+import { removeLeftoverPushes } from "./server-push.ts";
 import { parseTaskBudget } from "./task-limit.ts";
-import { summarizeTaskStages, type TaskStage } from "./task-stages.ts";
+import { listTaskAgents, summarizeTaskStages, type TaskAgent, type TaskStage } from "./task-stages.ts";
 import { verifyAndNormalizeGitHubWebhook, verifyCustomWebhook } from "./webhook-ingress.ts";
 
 export interface BlueprintGraphNode {
@@ -273,6 +276,8 @@ export interface ControlPlaneDeps {
   mcpTokenSecret?: string;
   /** Control plane base URL reachable from inside sandboxes for /api/v1/mcp/multi-agent. */
   mcpControlPlaneUrl?: string;
+  /** Whose GitHub comments may start agents. Falls back to SPECFOUNDRY_GITHUB_COMMENT_ROLES. */
+  githubCommentRoles?: string;
   /** Optional CodeForge adapters (e.g. GitHub PR comment replies). */
   codeForges?: Record<string, CodeForgeAdapter>;
   secretProvider?: SecretProvider;
@@ -285,6 +290,8 @@ export interface ControlPlaneDeps {
   runtimeInfo?: ControlPlaneRuntimeInfo;
   /** Optional Control Plane authentication & RBAC config (falls back to SPECFOUNDRY_API_KEYS). */
   auth?: ControlPlaneAuthConfig;
+  /** Makes the app warn that anyone who can reach the server can use it. */
+  signInNotSetUp?: boolean;
 }
 
 const STATE_CHANGING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
@@ -419,6 +426,8 @@ export interface TaskListItem {
   activeStage?: string;
   /** One entry for each Blueprint stage the task has run. */
   stages: TaskStage[];
+  /** Each agent and model that worked on the task, in the order they started. */
+  agents: TaskAgent[];
   /** The approval that has been open the longest. */
   openGate?: GateRecord;
   /** Every open approval, oldest first. */
@@ -435,6 +444,12 @@ function publishOutcome(eventBus: ControlPlaneEventBus, outcome: RunTaskOutcome)
   if (outcome.scores.length > 0) {
     eventBus.publish({ type: "scores_updated", taskId, payload: outcome.scores });
   }
+}
+
+/** Slack and Teams show the person this text. They'd hide an error status behind one of their own. */
+function answerUnknownWorker(err: unknown) {
+  if (!(err instanceof UnknownWorkerError)) throw err;
+  return { ok: true as const, status: 200, body: { type: "message", text: err.message } };
 }
 
 export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request) => Promise<Response> {
@@ -485,6 +500,10 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
     const rawBody = new Uint8Array(await req.arrayBuffer());
     return { method: req.method, path: pathname, headers, rawBody };
   };
+
+  const githubCommentRoles = parseGitHubCommentRoles(
+    deps.githubCommentRoles ?? process.env.SPECFOUNDRY_GITHUB_COMMENT_ROLES,
+  );
 
   const mcpTokenSecret =
     deps.mcpTokenSecret ??
@@ -539,6 +558,17 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           dispatched: [],
         });
       }
+      const ignored = explainIgnoredComment(verified.event.payload, githubCommentRoles);
+      if (ignored) {
+        return jsonResponse({
+          accepted: true,
+          duplicate: false,
+          deliveryId: verified.event.deliveryId,
+          event: verified.event.event,
+          ignored,
+          dispatched: [],
+        });
+      }
       const prCommand = deps.runEngine ? parseAgentMentionCommand(verified.event) : null;
       const prTrigger =
         prCommand && deps.runEngine
@@ -588,7 +618,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         stateStore: deps.stateStore,
         runEngine: deps.runEngine,
         sync: url.searchParams.get("sync") === "true",
-      });
+      }).catch(answerUnknownWorker);
       if (!result.ok) {
         return jsonResponse({ error: result.error }, result.status);
       }
@@ -613,7 +643,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         stateStore: deps.stateStore,
         runEngine: deps.runEngine,
         sync: url.searchParams.get("sync") === "true",
-      });
+      }).catch(answerUnknownWorker);
       if (!result.ok) {
         return jsonResponse({ error: result.error }, result.status);
       }
@@ -714,6 +744,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           user: null,
           role: null,
           authEnabled: false,
+          ...(deps.signInNotSetUp ? { signInNotSetUp: true } : {}),
         });
       }
       const current = authenticateCredentials(req, authConfig);
@@ -892,6 +923,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             runsCount: runs.length,
             ...(topFrame ? { activeStage: topFrame.currentStage } : {}),
             stages: summarizeTaskStages(runs),
+            agents: listTaskAgents(runs),
             ...(openGates[0] ? { openGate: openGates[0] } : {}),
             openGates,
             scores,
@@ -1724,6 +1756,8 @@ export function startControlPlaneServer(options: StartServerOptions) {
       enabled: true,
     });
   }
+
+  void removeLeftoverPushes().catch(() => {});
 
   const workerPool = options.workerPool;
   if (workerPool && options.enableWorker !== false) {

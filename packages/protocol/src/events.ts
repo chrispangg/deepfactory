@@ -68,6 +68,8 @@ export type NormalizedEvent =
       kind: "run_completed";
       status: "succeeded" | "failed" | "paused_on_gate" | "cancelled";
       summary?: string;
+      /** Set when the agent's CLI reports its usage along with its result. */
+      usage?: UsageMetrics;
       outputs?: Record<string, unknown>;
     }
   | {

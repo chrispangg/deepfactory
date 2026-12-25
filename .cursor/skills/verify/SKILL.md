@@ -17,6 +17,8 @@ Run the full verification loop from the repository root (`bun` `>= 1.4` and `nod
    - zero TypeScript errors across backend (`tsconfig.json`) and Web UI (`apps/web/tsconfig.json`, including `next typegen`)
    - zero failing `bun test` cases across all workspaces (`packages/spec`, `packages/protocol`, `packages/adapter-secrets-env`, `packages/adapter-harness-*`, `packages/adapter-sandbox-docker`, `packages/adapter-store-drizzle`, `packages/adapter-azure`, `packages/core`, `apps/cli`)
    - Next.js 16 static export succeeds (`bun run build:web` -> `apps/web/out`, compiling Control Plane routes, Fumadocs MDX, static `/api/search`, `/llms.txt`, and `/llms-full.txt`)
+   - `bun run build:demo` builds the browser demo into `apps/web/out-demo`
+   - `bun run build:site` builds the public website into `apps/site/out`
    - `bun run docs:check` passes with zero broken links/anchors and zero orphan MDX files unregistered in `meta.json`
    - `bun run docs:changed` finds a docs change next to the code change, or a commit that says why none is needed
    - `bun run imports:check` finds no import that breaks the rules for `apps/web/src/` in `AGENTS.md`
@@ -63,6 +65,7 @@ What each feature's tests cover, and what `verify` doesn't check, is in one file
 
 | File | Open it when you change |
 | --- | --- |
+| [agent-names.md](agent-names.md) | Which agent and model a run records, and how the app names them |
 | [azure.md](azure.md) | Azure adapters, `runtime.yaml` loading, `runners build`, `deploy/azure-aca/` |
 | [blueprint-approvals.md](blueprint-approvals.md) | Gates, conditions, send-backs |
 | [blueprint-graph.md](blueprint-graph.md) | The Blueprint graph and its layout |
@@ -76,17 +79,20 @@ What each feature's tests cover, and what `verify` doesn't check, is in one file
 | [ci.md](ci.md) | `origin.ci.ts`, the root `verify` script, the web import and docs change checks |
 | [cloud-agent-runs.md](cloud-agent-runs.md) | `/api/v1/runs`, `specfoundry agent`, snapshots, replies, failed runs |
 | [code-forges.md](code-forges.md) | GitHub, GitLab or Azure DevOps pull requests |
+| [demo.md](demo.md) | `demo/`, API answers the web app reads |
 | [factory-studio.md](factory-studio.md) | The factory file editor |
 | [factory-versions.md](factory-versions.md) | Which version of the factory a run, reply, retry or child run uses |
 | [guardrails.md](guardrails.md) | Sign-in, roles, secret redaction, a run's budget |
 | [harnesses.md](harnesses.md) | Claude Code, Codex, OpenCode, Gemini CLI, custom and mock agents |
 | [home.md](home.md) | `/`, the prompt box and request rows |
+| [model-keys.md](model-keys.md) | How agents reach their models, token counts, prices |
 | [repo-factories.md](repo-factories.md) | Reading a repo's `factory/` folder, its limits, `validate --repo` |
 | [run-queue.md](run-queue.md) | `worker.concurrency`, the order in which agents start |
 | [run-restart.md](run-restart.md) | What a run outside a Blueprint does after its server stops |
 | [sandboxes.md](sandboxes.md) | Docker and local sandboxes, egress, size limits, `deploy/sandbox/` |
 | [scoring-and-benchmarks.md](scoring-and-benchmarks.md) | Scorers, LLM judges, benchmarks |
 | [settings-and-admin.md](settings-and-admin.md) | `/settings`, the Admin pages, Analytics, redirects from old links |
+| [site.md](site.md) | `apps/site/`, the public home page |
 | [spec-and-cli.md](spec-and-cli.md) | `packages/spec`, `packages/protocol`, `validate`, `inspect`, `doctor` |
 | [stores-and-secrets.md](stores-and-secrets.md) | SQLite and PostgreSQL stores, migrations, artifacts, secrets |
 | [web-build-and-docs.md](web-build-and-docs.md) | The HTTP server, `next.config.mjs`, the docs site |

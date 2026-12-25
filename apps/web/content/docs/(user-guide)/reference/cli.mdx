@@ -3,7 +3,19 @@ title: CLI Reference
 description: Complete command and flag reference for the specfoundry CLI (apps/cli/src/cli.ts).
 ---
 
-Invoke the CLI via the installed `specfoundry` binary inside Docker images or `bun run apps/cli/src/index.ts <command>` during local development.
+Docker images include the `specfoundry` command. From a clone of the SpecFoundry repository, run `./apps/cli/src/index.ts <command>` instead.
+
+## Inside a Repository You Don't Trust
+
+The command doesn't read `.env`, `bunfig.toml` or `tsconfig.json` from the folder you're in. A repository you cloned could use them to send your key to another server, or to run its own code. Start the file itself, as above: `bun run <path>/apps/cli/src/index.ts` skips this protection.
+
+To read variables from a file, name it. This works with every command, and variables that are already set win:
+
+```bash
+specfoundry serve ./factory --env-file .env
+```
+
+The file is read as plain `NAME=value` lines, so `$NAME` inside a value isn't replaced. `serve` doesn't start if a `.env` file here turns sign-in on and you didn't name it, because the server would be open to anyone who can reach it.
 
 ## Global Runtime Override Flags
 
@@ -18,6 +30,7 @@ Most commands that execute runs or query `StateStore` accept these overrides (wh
 | `--secrets-file <path>` | Override `.env.secrets` file path |
 | `--harness <name>` | `auto`, `claude-code`, `codex`, `opencode`, `gemini-cli`, `mock`, or a custom harness type |
 | `--sandbox <kind>` | `docker`, `local`, or `azure-aca-sessions` |
+| `--env-file <path>` | Read variables from a file. A `.env` file [isn't read by itself](#inside-a-repository-you-dont-trust) |
 | `--json` | Emit machine-readable JSON output |
 
 ## Factory Validation & Inspection
@@ -70,6 +83,8 @@ specfoundry doctor examples/sample-factory --runtime examples/runtime.local.yaml
 ## Cloud Agent Runs (`specfoundry agent`)
 
 Every `agent` subcommand works locally against `StateStore` **or** remotely against a running Control Plane when `--server <url>` (or `SPECFOUNDRY_SERVER_URL`) is set. Pass `--token <key>` (or `SPECFOUNDRY_API_TOKEN`) when Control Plane auth is enabled.
+
+`specfoundry task` takes the same flags. Every other command works only on this machine and refuses `--server` and `--token`. If the server redirects to another address, the command stops and shows it, and sends nothing there.
 
 ### `specfoundry agent run <prompt> [dir]`
 
@@ -215,3 +230,9 @@ Start the Control Plane HTTP + SSE API, CronScheduler, RunWorkerPool, Multi-Agen
 | `--runtime <path>` | Path to `runtime.yaml` |
 | `--harness <name>` | Override default harness (`auto`, `mock`, `claude-code`, `codex`, `opencode`, `gemini-cli`) |
 | `--sandbox <kind>` | Override sandbox provider (`docker`, `local`, `azure-aca-sessions`) |
+
+If other machines can reach a new server and no API keys are set, the first start [makes an admin key](/docs/self-hosting/security-and-networking#when-no-keys-are-set) and prints it.
+
+### `specfoundry admin-key [dir]`
+
+Print the admin key the server made on its first start. Exits with code `1` if it hasn't made one, or if you set your own keys. It reads the database, so pass the same `--runtime` or `--db` as the server.

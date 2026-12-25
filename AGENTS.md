@@ -10,9 +10,11 @@ SpecFoundry is the **open-source, self-hosted Dokploy / Coolify of Warp.dev** �
   - Bun (`packages/core/src/server.ts`) serves `apps/web/out` alongside `/api/*`, `/api/v1/*`, `/webhooks/*`, and SSE streams (`/api/events/stream`, `/api/v1/runs/:id/stream`) from one container with zero proxy buffering.
   - `NEXT_OUTPUT=standalone` switches `apps/web/next.config.mjs` to standalone Next.js SSR for hosted deployments.
 - **Core workspace commands:**
-  - `bun run verify` — Full release gate (`typecheck` -> `bun test` -> `build:web` -> `docs:check` -> `validate:sample` -> `run:sample:mock`).
-  - `bun run typecheck` — Workspace `tsc --noEmit` plus `apps/web` `next typegen && tsc --noEmit`.
+  - `bun run verify` — Full release gate (`typecheck` -> `bun test` -> `build:web` -> `build:demo` -> `build:site` -> `docs:check` -> `docs:changed` -> `imports:check` -> `validate:sample` -> `run:sample:mock`).
+  - `bun run typecheck` — Workspace `tsc --noEmit` plus `demo`, `apps/site` and `apps/web` `next typegen && tsc --noEmit`.
   - `bun run build:web` — Build default static export (`apps/web/out`). Run `NEXT_OUTPUT=standalone bun run build:web && bun run build:web` after changing `apps/web/next.config.mjs`, docs routes, or API routes.
+  - `bun run build:demo` / `serve:demo` / `demo:record` — Build, open or re-record the public browser demo in `demo/`. No normal build or image contains it.
+  - `bun run build:site` / `serve:site` — Build or open the public website in `apps/site/`: the home page, with the demo at `/demo` and the docs at `/docs`. Needs `build:web` and `build:demo` first. No image contains it.
   - `bun run docs:check` — Validate all `apps/web/content/docs/**/meta.json` entries (no orphan MDX pages) and internal doc links/anchors (`next-validate-link`).
   - `bun run serve:sample` + `bun run --cwd apps/web dev` — Local backend (`127.0.0.1:4310`) + Next.js dev server (`127.0.0.1:4311`, rewrites `/api/*` and `/webhooks/*` to `SPECFOUNDRY_API_URL`).
   - `bun run imports:check` — Check the import rules for `apps/web/src/` below.
@@ -40,7 +42,7 @@ Cloud agents start with Bun, the packages, Playwright's Chromium, Docker with th
 - **Turn on the PostgreSQL and Docker tests** in each shell before `bun run verify` or `bun test`: `source ~/.specfoundry-services.env`. Without it they are skipped.
 - **Just after boot, wait for that file** before you start anything by hand. It usually appears within 10 seconds, or about 40 if Docker fails: `timeout 45 bash -c 'until [ -f ~/.specfoundry-services.env ]; do sleep 1; done'`.
 - **If it is still missing or sets only one variable,** run `specfoundry-services`. It starts what is down and says what failed. If Docker still doesn't start, say in your report that its tests were skipped.
-- **Before the browser tests** (`bun run test:web`), run `bun run build:web`, which takes about 14 seconds. A new machine has no built web app.
+- **Before the browser tests** (`bun run test:web`), run `bun run build:web && bun run build:demo`, which takes about 30 seconds. A new machine has neither.
 - **After changing `bun.lock` or `deploy/sandbox`,** or checking out a branch that does, run `bash .cursor/cloud-agent/install.sh && specfoundry-services`.
 
 ## Skills
@@ -76,10 +78,12 @@ Paths in the right column are under `apps/web/content/docs/`:
 | `packages/core/src/scorer-engine.ts`, `packages/core/src/llm-judge.ts`, `packages/core/src/benchmark-engine.ts` | `(user-guide)/foundry-config/scorers-and-benchmarks.mdx`, `(user-guide)/reference/rest-api.mdx` |
 | `packages/core/src/custom-harnesses.ts`, `packages/core/src/hooks-staging.ts`, `packages/adapter-harness-*` | `(user-guide)/foundry-config/workers-and-harnesses.mdx`, `developers/plugins/harness-adapter.mdx` |
 | `packages/adapter-sandbox-docker/` (`EgressProxy`, `RepoMirrorCache`, Docker/local sandboxes) | `(user-guide)/foundry-config/runners-and-sandboxes.mdx`, `self-hosting/security-and-networking.mdx`, `developers/plugins/sandbox-provider.mdx` |
+| `docker-compose.dind.yml` | `self-hosting/docker-compose.mdx`, `self-hosting/security-and-networking.mdx` |
 | `packages/protocol/` (7 ports, `NormalizedEvent`, conformance suites) | `developers/protocol-ports.mdx`, `developers/plugins/overview.mdx`, `developers/plugins/conformance-testing.mdx` |
 | `packages/adapter-store-drizzle/`, `packages/adapter-secrets-env/`, `packages/adapter-azure/` | `developers/plugins/state-artifact-secrets.mdx`, `developers/plugins/code-forge-and-notifiers.mdx`, `developers/plugins/sandbox-provider.mdx`, `self-hosting/azure-aca-hybrid.mdx` |
 | `apps/web/src/` (Control Plane views, Factory Studio, Spend Analytics, Auth Gate) | `(user-guide)/foundry-config/studio-and-analytics.mdx`, `developers/extending-control-plane.mdx`, `(user-guide)/index.mdx` |
 | `Dockerfile`, `docker-compose.yml`, `deploy/docker/entrypoint.sh`, `deploy/dokploy/docker-compose.azure-aca.yml`, `deploy/azure-aca/main.bicep` | `self-hosting/index.mdx`, `self-hosting/docker-compose.mdx`, `self-hosting/dokploy-and-coolify.mdx`, `self-hosting/azure-aca-hybrid.mdx`, `self-hosting/security-and-networking.mdx` |
+| `demo/`, `apps/site/` | `developers/contributing.mdx` |
 | `package.json`, `apps/web/package.json`, `apps/web/next.config.mjs`, `apps/web/scripts/check-*.mjs`, `origin.ci.ts` | `developers/contributing.mdx`, `developers/index.mdx`, `developers/extending-control-plane.mdx` |
 
 ### MDX Authoring Rules
@@ -95,6 +99,6 @@ Every PR/release must pass all checks before completion:
 
 1. **Docs structural lint:** run `npx @fumadocs/cli@latest agent` inside `apps/web` and resolve any warnings.
 2. **Docs link & tree check:** run `bun run docs:check` (zero broken links, zero broken anchors, zero orphan MDX files unregistered in `meta.json`).
-3. **Full verification gate:** run `bun run verify` (typecheck + `next typegen` + all tests + static export `apps/web/out` + `docs:check` + `docs:changed` + `imports:check` + sample validation + mock smoke run).
+3. **Full verification gate:** run `bun run verify` (typecheck + `next typegen` + all tests + static export `apps/web/out` + the browser demo + `docs:check` + `docs:changed` + `imports:check` + sample validation + mock smoke run).
 4. **Standalone check (when touching `apps/web/next.config.mjs`, docs routing, or API routes):** run `NEXT_OUTPUT=standalone bun run build:web` and then rebuild the default static export with `bun run build:web`.
 5. **Release alignment:** keep `README.md` (highlights, quickstart, package map), release/slice notes, and the matching feature file in `.cursor/skills/verify/` aligned with shipped behavior.

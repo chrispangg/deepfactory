@@ -1,6 +1,7 @@
 import { ChevronRight } from "lucide-react";
 import { useId, useState } from "react";
 import { StageIcon } from "@/components/stage-track";
+import { describeOwnAgent, summarizeAgents } from "@/lib/agents";
 import { formatDuration } from "@/lib/format-duration";
 import {
   describeGroupState,
@@ -21,6 +22,8 @@ const BUTTON_CLASS =
 interface OutlineContext {
   /** How long each stage's runs took, by stage name. */
   durations: ReadonlyMap<string, number>;
+  /** The agent of each stage's latest run, by run ID. Empty when they are all the same. */
+  agents: ReadonlyMap<string, string>;
   nowMs?: number;
   canSelect: (step: StageStep) => boolean;
   onSelect: (step: StageStep) => void;
@@ -55,7 +58,8 @@ function Note({ children }: { children: string }) {
 }
 
 function Stage({ step, context }: { step: StageStep; context: OutlineContext }) {
-  const { durations, nowMs, canSelect, onSelect } = context;
+  const { durations, agents, nowMs, canSelect, onSelect } = context;
+  const agent = step.runId && agents.get(step.runId);
   const isCurrent = getCurrentSteps([step]).length > 0;
   const worked =
     step.state === "working"
@@ -75,6 +79,7 @@ function Stage({ step, context }: { step: StageStep; context: OutlineContext }) 
         {isCurrent && step.sentBackBy && (
           <span className="block text-xs text-zinc-400">Sent back by {step.sentBackBy}</span>
         )}
+        {agent && <span className="block text-xs break-words text-zinc-400">{agent}</span>}
       </span>
       {note && <Note>{note}</Note>}
     </>
@@ -177,7 +182,14 @@ export function StageOutline({
     const ms = Date.parse(finishedAt) - Date.parse(startedAt);
     durations.set(stageName, (durations.get(stageName) ?? 0) + ms);
   }
-  const context = { durations, nowMs: isTimed ? nowMs : undefined, canSelect, onSelect };
+  const summary = summarizeAgents(runs);
+  const agents = new Map(
+    runs.flatMap((run) => {
+      const agent = describeOwnAgent(run, summary);
+      return agent ? [[run.id, agent] as const] : [];
+    }),
+  );
+  const context = { durations, agents, nowMs: isTimed ? nowMs : undefined, canSelect, onSelect };
   return (
     <ul aria-label="All stages" className="p-2 text-[13px]">
       <OutlineItems steps={steps} context={context} />

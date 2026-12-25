@@ -11,6 +11,7 @@ import {
 } from "@xyflow/react";
 import { useMemo, useRef } from "react";
 import { StageIcon } from "@/components/stage-track";
+import { getAgentModel, getAgentName, summarizeAgents } from "@/lib/agents";
 import {
   describeGroupState,
   describeStep,
@@ -20,14 +21,13 @@ import {
   type StageStep,
 } from "@/lib/stages";
 import { cn } from "@/lib/utils";
-import type { BlueprintGraphPayload } from "@/types/api";
+import type { BlueprintGraphPayload, RunRecord } from "@/types/api";
 import {
   GROUP_HEADER,
   type GraphLayout,
   layoutBlueprint,
   type PlacedLink,
   type PlacedStage,
-  type StageVisit,
   toPath,
 } from "../utils/graph-layout";
 
@@ -63,19 +63,36 @@ interface StageNodeData extends Record<string, unknown> {
   stage: PlacedStage;
   /** Missing when no task is shown. */
   step?: StageStep;
+  /** Such as "2nd time, Codex". */
+  note: string;
   /** Missing where choosing a stage goes somewhere else. */
   isSelected?: boolean;
   onSelect?: () => void;
 }
 
-function getNote(step: StageStep | undefined): string {
-  if (!step || step.children) return "";
-  return describeStep(step) || (step.visits > 1 ? `ran ${step.visits} times` : "");
+/** What sets a stage apart: how it went, and its agent or model when the others differ. */
+function getNotes(steps: StageStep[], runs: RunRecord[]): Map<string, string> {
+  const differsBy = summarizeAgents(runs)?.differsBy;
+  const runById = new Map(runs.map((run) => [run.id, run]));
+  return new Map(
+    steps.flatMap((step) => {
+      if (step.children) return [];
+      const run = step.runId ? runById.get(step.runId) : undefined;
+      const note = [
+        describeStep(step) || (step.visits > 1 ? `ran ${step.visits} times` : ""),
+        run && differsBy === "agent" ? getAgentName(run.harnessType) : "",
+        run && differsBy === "model" ? (getAgentModel(run) ?? "Model not known") : "",
+      ]
+        .filter(Boolean)
+        .join(", ");
+      return note ? [[step.name, note] as const] : [];
+    }),
+  );
 }
 
 function StageNode({ data }: NodeProps<Node<StageNodeData>>) {
-  const { stage, step, isSelected, onSelect } = data;
-  const note = getNote(step);
+  const { stage, step, note, isSelected, onSelect } = data;
+  const title = note ? `${stage.label}: ${note}` : stage.label;
   const groupState = step && describeGroupState(step);
   const border = step && CURRENT_BORDERS[step.state];
   const isDim = step?.state === "todo" || step?.state === "skipped";
@@ -109,7 +126,7 @@ function StageNode({ data }: NodeProps<Node<StageNodeData>>) {
       {onSelect ? (
         <button
           type="button"
-          title={stage.label}
+          title={title}
           aria-pressed={isSelected}
           onClick={onSelect}
           style={rowStyle}
@@ -121,7 +138,7 @@ function StageNode({ data }: NodeProps<Node<StageNodeData>>) {
           {content}
         </button>
       ) : (
-        <div title={stage.label} style={rowStyle} className={rowClass}>
+        <div title={title} style={rowStyle} className={rowClass}>
           {content}
         </div>
       )}
@@ -230,7 +247,7 @@ export function BlueprintGraph({
   /** Where the task is. Leave out to show only the Blueprint. */
   steps?: StageStep[];
   /** What the task ran, oldest first. */
-  visits?: StageVisit[];
+  visits?: RunRecord[];
   selectedStage?: string | null;
   canSelect?: (stage: PlacedStage) => boolean;
   onSelect: (stageName: string) => void;
@@ -240,10 +257,14 @@ export function BlueprintGraph({
     () => new Map(getAllSteps(steps ?? []).map((step) => [step.name, step])),
     [steps],
   );
-  const layout = useMemo(() => {
-    const noted = [...stepByName.values()].filter((step) => getNote(step)).map(({ name }) => name);
-    return layoutBlueprint({ graph, visits, notedStages: new Set(noted) });
-  }, [graph, visits, stepByName]);
+  const notes = useMemo(
+    () => getNotes([...stepByName.values()], visits ?? []),
+    [stepByName, visits],
+  );
+  const layout = useMemo(
+    () => layoutBlueprint({ graph, visits, notedStages: new Set(notes.keys()) }),
+    [graph, visits, notes],
+  );
 
   const nodes = layout.stages.map(
     (stage): Node<StageNodeData> => ({
@@ -256,6 +277,7 @@ export function BlueprintGraph({
       data: {
         stage,
         step: stepByName.get(stage.id),
+        note: notes.get(stage.id) ?? "",
         isSelected: selectedStage === undefined ? undefined : selectedStage === stage.id,
         onSelect: canSelect(stage) ? () => onSelect(stage.id) : undefined,
       },

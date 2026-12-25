@@ -64,6 +64,7 @@ describe("Slice 6: Runtime profiles & Azure ACA end-to-end portability", () => {
         DATABASE_URL: "postgres://specfoundry:specfoundry@postgres:5432/specfoundry",
         SPECFOUNDRY_PORT: "4410",
         SPECFOUNDRY_DOCKER_INTERNAL_NETWORK: "false",
+        SPECFOUNDRY_SANDBOX_PRIVATE_HOSTS: "npm.corp.example, 10.0.0.5",
         SPECFOUNDRY_HARNESS: "mock",
       },
     });
@@ -72,6 +73,7 @@ describe("Slice 6: Runtime profiles & Azure ACA end-to-end portability", () => {
     if (composeProfile.sandbox.provider === "docker") {
       expect(composeProfile.sandbox.controlPlaneContainer).toBe("auto");
       expect(composeProfile.sandbox.useInternalNetwork).toBe(false);
+      expect(composeProfile.sandbox.privateHosts).toEqual(["npm.corp.example", "10.0.0.5"]);
     }
     expect(composeProfile.server?.port).toBe(4410);
     expect(composeProfile.harnesses?.defaultOverride).toBe("mock");
@@ -99,7 +101,6 @@ describe("Slice 6: Runtime profiles & Azure ACA end-to-end portability", () => {
     };
     expect(rootCompose.services.postgres).toBeDefined();
     expect(rootCompose.services["control-plane"]).toBeDefined();
-    expect(rootCompose.services.dind?.profiles).toEqual(["dind"]);
     expect(rootCompose.services.postgres?.healthcheck).toBeDefined();
     expect(rootCompose.services["control-plane"]?.healthcheck).toBeDefined();
     expect(rootCompose.volumes.specfoundry_pgdata).toBeDefined();
@@ -121,6 +122,26 @@ describe("Slice 6: Runtime profiles & Azure ACA end-to-end portability", () => {
     );
   });
 
+  test("a Docker of its own listens only on a socket shared with the server, which doesn't get the host's", () => {
+    type Service = { command?: string[]; environment?: Record<string, string>; volumes?: string[]; ports?: unknown };
+    const { services } = parseYaml(readFileSync(resolve(EXAMPLES_DIR, "../docker-compose.dind.yml"), "utf8"), {
+      customTags: ["map", "seq"].map((collection) => ({
+        tag: "!override",
+        collection: collection as "map" | "seq",
+        resolve: (value: unknown) => value as never,
+      })),
+    }) as { services: Record<string, Service> };
+    const socket = "unix:///run/dind/docker.sock";
+    // Without "dockerd" in front, the image adds an unprotected network port of its own.
+    expect(services.dind!.command).toEqual(["dockerd", `--host=${socket}`]);
+    expect(services.dind!.ports).toBeUndefined();
+    expect(services["control-plane"]!.environment).toMatchObject({
+      DOCKER_HOST: socket,
+      SPECFOUNDRY_DOCKER_INTERNAL_NETWORK: "true",
+    });
+    expect(services["control-plane"]!.volumes!.filter((volume) => volume.includes("docker.sock"))).toEqual([]);
+  });
+
   test("every Compose file passes keys and the GitHub token on, but only when they're set", () => {
     for (const file of ["docker-compose.yml", "deploy/dokploy/docker-compose.azure-aca.yml"]) {
       const { services } = parseYaml(readFileSync(resolve(EXAMPLES_DIR, "..", file), "utf8")) as {
@@ -129,6 +150,7 @@ describe("Slice 6: Runtime profiles & Azure ACA end-to-end portability", () => {
       // Compose leaves out a variable with no value in the file when .env doesn't set it.
       expect(services["control-plane"]!.environment).toMatchObject({
         SPECFOUNDRY_API_KEYS: null,
+        SPECFOUNDRY_AUTH_ENABLED: null,
         SPECFOUNDRY_SESSION_SECRET: null,
         GITHUB_TOKEN: null,
       });

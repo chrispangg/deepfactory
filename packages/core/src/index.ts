@@ -174,7 +174,10 @@ export {
   type GeminiCliAdapterOptions,
   type OpenCodeAdapterOptions,
 } from "./custom-harnesses.ts";
-export { resolveEnvironmentAuth, resolveWorkerModel } from "./harness-launch.ts";
+export { resolveEnvironmentAuth, resolveRunAgent, resolveWorkerModel } from "./harness-launch.ts";
+export { MODEL_CALLED_BY_AGENT, ModelConnector, type ModelAccess } from "./model-access.ts";
+export { ModelGateway, type ModelSession } from "./model-gateway.ts";
+export type { ModelCall, ModelPrice, ModelPrices } from "./model-usage.ts";
 export {
   buildHookStagedFiles,
   HookStagingError,
@@ -183,6 +186,7 @@ export {
   type HookPolicySummary,
   type HookStagingErrorCode,
 } from "./hooks-staging.ts";
+export { readAdminKey, setUpSignIn, type SignIn } from "./sign-in.ts";
 export {
   buildRepoFactoryLimits,
   confineRepoFactory,
@@ -210,6 +214,7 @@ export {
   type RuntimeStateConfig,
   type RuntimeBlueprintConfig,
   type RuntimeWorkerConfig,
+  parseHostList,
 } from "./runtime-config.ts";
 export {
   HeuristicScorerJudge,
@@ -258,4 +263,4 @@ export {
   type StartServerOptions,
   type TaskListItem,
 } from "./server.ts";
-export { summarizeTaskStages, type TaskStage } from "./task-stages.ts";
+export { listTaskAgents, summarizeTaskStages, type TaskAgent, type TaskStage } from "./task-stages.ts";

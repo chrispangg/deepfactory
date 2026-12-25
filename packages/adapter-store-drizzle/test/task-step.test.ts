@@ -116,6 +116,17 @@ async function createTask(store: StateStore): Promise<void> {
 }
 
 describe.each(DATABASES)("state store (%s)", (database) => {
+  test("keeps the model an agent said it used apart from the one asked for", async () => {
+    const store = await openStore(database);
+    await store.createRun(createRun("known", { model: "asked", reportedModel: "used" }));
+    await store.createRun(createRun("silent"));
+    expect(await store.getRun("known")).toMatchObject({ model: "asked", reportedModel: "used" });
+    expect((await store.getRun("silent"))!.reportedModel).toBeUndefined();
+    await store.updateRun("silent", { reportedModel: "used" });
+    await store.updateRun("silent", { status: "succeeded" });
+    expect((await store.getRun("silent"))!.reportedModel).toBe("used");
+  });
+
   test("saves a task's position, run and message together, once", async () => {
     const store = await openStore(database);
     await createTask(store);
@@ -464,4 +475,22 @@ test("SqliteStateStore opens a database from before tasks had a version", async 
   expect((await upgraded.getTask("task"))?.version).toBe(0);
   const step = { taskId: "task", leaseOwner: "me", version: 0, task: { scopeStack: [] } };
   expect(await upgraded.commitTaskStep(step)).toBe(true);
+});
+
+test("SqliteStateStore opens a database from before runs kept the model an agent said it used", async () => {
+  const path = createSqliteFile();
+  const store = new SqliteStateStore(path);
+  await store.createRun(createRun("old", { harnessType: "codex", model: "gpt-5-codex" }));
+  store.close();
+  const db = new Database(path);
+  db.exec("ALTER TABLE runs DROP COLUMN reported_model");
+  db.close();
+
+  const upgraded = new SqliteStateStore(path);
+  cleanups.push(() => upgraded.close());
+  const old = (await upgraded.getRun("old"))!;
+  expect(old).toMatchObject({ harnessType: "codex", model: "gpt-5-codex" });
+  expect(old.reportedModel).toBeUndefined();
+  await upgraded.updateRun("old", { reportedModel: "gpt-5-codex-1" });
+  expect((await upgraded.getRun("old"))!.reportedModel).toBe("gpt-5-codex-1");
 });

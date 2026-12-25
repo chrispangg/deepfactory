@@ -3,6 +3,7 @@ import { parse } from "yaml";
 import type { TaskBudget } from "@specfoundry/protocol";
 import type { ControlPlaneAuthConfig, RunBudgetConfig } from "./auth-guardrails.ts";
 import type { CustomHarnessConfig } from "./custom-harnesses.ts";
+import type { ModelPrices } from "./model-usage.ts";
 import { parseTaskBudget } from "./task-limit.ts";
 
 export type RuntimeStateConfig =
@@ -27,8 +28,10 @@ export type RuntimeSandboxConfig =
       containerProxyHost?: string;
       /** Container ID/name or "auto" for sibling-container EgressProxy networking in Docker Compose / Dokploy. */
       controlPlaneContainer?: string;
-      /** Whether to attach sandboxes with networkPolicy to an --internal Docker network (default true). */
+      /** Whether each sandbox gets a Docker network that leads only to its own proxy (default true). */
       useInternalNetwork?: boolean;
+      /** Hosts on a private network that every sandbox may reach. A list, or text with commas. */
+      privateHosts?: string[];
     }
   | { provider: "local"; baseTempDir?: string }
   | {
@@ -88,6 +91,8 @@ export interface RuntimeProfileConfig {
   notifiers?: RuntimeNotifierConfig[];
   auth?: ControlPlaneAuthConfig;
   budgets?: RunBudgetConfig & TaskBudget;
+  /** Prices by model name, in US dollars for a million tokens, for models SpecFoundry doesn't know. */
+  modelPrices?: ModelPrices;
   server?: {
     host?: string;
     port?: number;
@@ -137,6 +142,11 @@ function coerceBoolean(val: unknown): boolean | undefined {
   return undefined;
 }
 
+export function parseHostList(value: unknown): string[] {
+  const items = Array.isArray(value) ? value : typeof value === "string" ? value.split(",") : [];
+  return items.map((item) => String(item).trim()).filter(Boolean);
+}
+
 function coerceNumber(val: unknown): number | undefined {
   if (typeof val === "number" && Number.isFinite(val)) return val;
   if (typeof val === "string" && val.trim().length > 0) {
@@ -170,6 +180,7 @@ function normalizeInterpolatedProfile(raw: Record<string, unknown>): RuntimeProf
     if (useInternal !== undefined) {
       profile.sandbox.useInternalNetwork = useInternal;
     }
+    profile.sandbox.privateHosts = parseHostList(profile.sandbox.privateHosts);
   }
 
   if (Array.isArray(profile.notifiers)) {
@@ -236,6 +247,13 @@ function normalizeInterpolatedProfile(raw: Record<string, unknown>): RuntimeProf
       else if (raw === "") delete profile.budgets[key];
     }
     parseTaskBudget(profile.budgets, "budgets");
+  }
+
+  for (const [model, price] of Object.entries(profile.modelPrices ?? {})) {
+    const { input, output, cacheRead = 0, cacheWrite = 0 } = price ?? {};
+    if (![input, output, cacheRead, cacheWrite].every((value) => typeof value === "number" && value >= 0)) {
+      throw new Error(`runtime.yaml 'modelPrices.${model}' must have 'input' and 'output' prices, as numbers from 0 up.`);
+    }
   }
   return profile;
 }

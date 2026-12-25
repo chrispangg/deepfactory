@@ -126,6 +126,7 @@ describe.each(DATABASES)("stages that run at the same time (%s)", (database) => 
         outputs: { summary: "Merged the work of 'backend', 'frontend' and 'guide'." },
       });
       expect(runs.at(-2)!.stageName).toBeUndefined();
+      expect(runs.at(-2)!.inputs!.hasNoAgent).toBe(true);
     });
   }
 
