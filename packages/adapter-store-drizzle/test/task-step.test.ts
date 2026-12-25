@@ -353,8 +353,8 @@ describe.each(DATABASES)("state store (%s)", (database) => {
       expect(await store.answerGate("gate", answer)).toBe(false);
 
       const { version = 0, scopeStack } = (await store.getTask("task"))!;
-      const resume = { kind: "gate", gateId: "gate", runId: "stage" } as const;
-      const retry = { taskId: "task", version, scopeStack, retriedAt: now, resume };
+      const reopen = [{ gateId: "gate", runId: "stage" }];
+      const retry = { taskId: "task", version, scopeStack, retriedAt: now, reopen, waits: true };
       expect(await store.retryTask({ ...retry, version: version - 1 })).toBe(false);
       expect(await store.retryTask(retry)).toBe(true);
       expect(await store.retryTask(retry)).toBe(false);
@@ -362,6 +362,30 @@ describe.each(DATABASES)("state store (%s)", (database) => {
       expect((await store.getGate("gate"))?.status).toBe("open");
       expect((await store.getRun("stage"))?.status).toBe("paused_on_gate");
       expect(await store.answerGate("gate", answer)).toBe(true);
+      expect((await store.getTask("task"))?.status).toBe("running");
+    });
+
+    test("starts to wait only while none of its approvals has been answered", async () => {
+      const store = await openStore(database);
+      await createTask(store);
+      const commit = (version: number, step: object) =>
+        store.commitTaskStep({ taskId: "task", leaseOwner: "me", version, task: {}, ...step });
+      for (const name of ["one", "two"]) {
+        await store.createRun(createRun(name, { taskId: "task", status: "succeeded" }));
+      }
+      await commit(0, { gate: { ...gate, id: "first", runId: "one" } });
+      expect(await store.answerGate("first", answer)).toBe(true);
+
+      // The second approval opens after the first was answered, and before anyone noticed.
+      const second = { ...gate, id: "second", runId: "two" };
+      expect(await commit(1, { task: { status: "waiting_on_gate", scopeStack: [frame("two")] }, gate: second })).toBe(true);
+      expect(await store.getTask("task")).toMatchObject({ status: "running", version: 2, scopeStack: [frame("two")] });
+      expect(await store.renewTaskLease("task", "me", 60_000)).toBe(true);
+
+      await store.updateRun("one", { status: "succeeded" });
+      expect(await commit(2, { task: { status: "waiting_on_gate" } })).toBe(true);
+      expect((await store.getTask("task"))?.status).toBe("waiting_on_gate");
+      expect(await store.answerGate("second", answer)).toBe(true);
       expect((await store.getTask("task"))?.status).toBe("running");
     });
 

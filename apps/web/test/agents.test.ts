@@ -60,6 +60,12 @@ describe("a group of runs", () => {
     expect(summarizeAgents([])).toBeUndefined();
   });
 
+  test("leaves out work that no agent did", () => {
+    const merge = { ...codex, inputs: { hasNoAgent: true } };
+    expect(describeAll([claude, merge])).toEqual(["Claude Code, claude-opus-4-6", undefined, undefined]);
+    expect(describeAll([claude, sonnet, merge]).at(-1)).toBeUndefined();
+  });
+
   test("doesn't set a stage apart only because it hasn't named its model yet", () => {
     const started = { ...claude, reportedModel: "claude-opus-4-6-20260205" };
     expect(summarizeAgents([started, claude])).toEqual({

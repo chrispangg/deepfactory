@@ -41,6 +41,8 @@ specfoundry validate examples/sample-factory --json
 }
 ```
 
+Keys under `x-deepfactory` that this version doesn't know give an `UNKNOWN_EXTENSION_KEY` warning, because they are ignored. `INVALID_EXTENSION` means that `x-deepfactory` isn't a mapping. `INVALID_PARALLEL_STAGES` means that a list of [stages that run at the same time](/docs/foundry-config/blueprints#stages-that-run-at-the-same-time) breaks a rule, and says which.
+
 ### Check a repo's own factory
 
 A repo can keep a factory in a folder called `factory/`. Runs don't use it yet, but you can already check one:
@@ -73,6 +75,8 @@ specfoundry inspect examples/sample-factory --worker implementer
 # Emit full CompiledFactory IR as JSON
 specfoundry inspect examples/sample-factory --json
 ```
+
+The summary lists the Blueprint's stages. Those that run at the same time come first in their level, such as `At the same time: backend, frontend`.
 
 ```text title="Output"
 Worker: implementer (role=implement)

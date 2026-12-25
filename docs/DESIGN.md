@@ -486,6 +486,7 @@ Every harness normalizes stdout into one unified event union stored in `events` 
    - `version` counts the saved steps. `commitTaskStep` saves the next position with its run or gate only if `version` and `lease_owner` still match. `stopTask` and `retryTask` raise it too, so a server that was busy with the task notices.
    - `budget_json` is the task's own limit on tokens and cost, child runs included. `retried_at` starts the stage limit's count again.
    - `scope_stack_json`: ordered stack of `{ scopePath, currentStage, scopeWorker, activeSessionId, activeSandboxCheckpointKey }`. Handles flat blueprints and arbitrarily nested scopes cleanly.
+   - While stages run at the same time, the top frame has `parallel`: the run and snapshot they started from, one branch per stage with its own stack and last run, and later the run of the merge. One server holds the task's lease and works on all of them. Their steps are saved one at a time, so `version` still counts them.
 3. **`runs`**: `id`, `task_id`, `parent_run_id`, `scope_path`, `stage_name`, `worker_name`, `harness_type`, `harness_session_id`, `sandbox_target`, `status`, `inputs_json`, `outputs_json`, `usage_json`, `restarted_message_id`, `factory_snapshot_id`, `started_at`, `finished_at`
    - `factory_snapshot_id` is empty for a Blueprint's stages, which use their task's `snapshot_id`.
    - `restarted_message_id` is the message whose turn started again after a server stopped. It starts again only once.

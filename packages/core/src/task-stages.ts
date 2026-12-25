@@ -57,7 +57,8 @@ export type TaskAgent = Pick<RunRecord, "harnessType" | "model" | "reportedModel
 /** The different agents and models in a task's runs, oldest first. */
 export function listTaskAgents(runs: RunRecord[]): TaskAgent[] {
   const agents = new Map<string, TaskAgent>();
-  for (const { harnessType, model, reportedModel } of runs) {
+  for (const { harnessType, model, reportedModel, inputs } of runs) {
+    if (inputs?.hasNoAgent) continue;
     const key = JSON.stringify([harnessType, model, reportedModel]);
     if (agents.has(key)) continue;
     agents.set(key, {
