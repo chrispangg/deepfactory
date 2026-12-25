@@ -68,6 +68,19 @@ test("opens with work that needs you, is running and is done", async ({ page }) 
   await expectNoSidewaysScroll(page);
 });
 
+test("names the agent that was recorded, as a server would", async ({ page }) => {
+  await openDemo(page);
+  const name = tapes.done.frames.at(-1)!.item.agents![0]!.harnessType;
+  for (const { prompt } of [tapes.done, tapes.working, tapes.approval]) {
+    await expect(row(page, prompt)).toContainText(`Agent: ${name}`);
+  }
+  await expect(page.getByRole("form", { name: "New run" })).toContainText(`Uses ${name}.`);
+  await openChat(page, tapes.done.prompt);
+  await expect(page.getByRole("region", { name: "Chat" })).toContainText(`Agent: ${name}`);
+  await page.goto("/demo/settings/admin/analytics");
+  await expect(page.getByText(name).first()).toBeVisible();
+});
+
 test("a run carries on while you watch", async ({ page }) => {
   await openDemo(page);
   await openChat(page, tapes.working.prompt);

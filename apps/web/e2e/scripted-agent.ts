@@ -2,7 +2,7 @@
  * A stand-in agent for browser tests. Unlike the mock agent it can stay busy, fail or use tokens:
  * "keep working" in the prompt makes it run a command until it is stopped or interrupted, "fail"
  * makes it fail, "use 600 tokens" makes it report those, and "print a long log" makes it run a command
- * with 3,000 lines of colours, screen commands and HTML.
+ * with 3,000 lines of colours, screen commands and HTML. It says it uses the model "scripted-1".
  *
  * With "at Ship", as in "fail at Ship", only the stage whose prompt starts with "Ship" does so, and
  * only until someone tries it again.
@@ -21,7 +21,7 @@ const isAskedTo = (what: string) => {
 };
 const tokens = /use (\d+) tokens/i.exec(prompt)?.[1];
 
-emit({ kind: "session_init", sessionId: "scripted-session" });
+emit({ kind: "session_init", sessionId: "scripted-session", model: "scripted-1" });
 emit({ kind: "tool_use", callId: "read", name: "Read", input: { path: "src/cart.ts" } });
 emit({ kind: "tool_result", callId: "read", output: "120 lines" });
 

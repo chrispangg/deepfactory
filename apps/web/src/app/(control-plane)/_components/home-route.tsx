@@ -17,6 +17,7 @@ export function HomePageClient() {
   const {
     isSampleMode,
     authState,
+    healthData,
     factoryData,
     tasks,
     cloudRuns,
@@ -70,6 +71,7 @@ export function HomePageClient() {
     <RequestsHome
       requests={requests}
       factoryData={factoryData}
+      runtime={healthData?.runtime}
       isSampleMode={isSampleMode}
       canWrite={authState?.role !== "viewer"}
       approvingGateIds={answering}

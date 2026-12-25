@@ -136,7 +136,9 @@ export function aggregateSpendAnalytics(runs: RunRecord[]): SpendAnalyticsPayloa
     workerEntry.outputTokens += outputTokens;
     workerEntry.costUsd += costUsd;
 
-    const modelName = run.model?.trim() || "default";
+    // The mock agent uses no model, though runs from earlier versions name one.
+    const model = run.harnessType === "mock" ? undefined : (run.reportedModel ?? run.model);
+    const modelName = model?.trim() || "default";
     const harnessType = run.harnessType || "unknown";
     const modelKey = `${modelName}\0${harnessType}`;
     let modelEntry = modelMap.get(modelKey);
