@@ -134,6 +134,8 @@ interface Position {
   branch?: ParallelBranch & { startRunId: string | null; startSnapshotKey?: string };
   /** Saves a step along with this position, or throws `TaskReleasedError`. */
   save: (step?: PositionStep) => Promise<void>;
+  /** Called once the position's stage is in line for its place on this server. */
+  onInLine?: () => void;
 }
 
 interface PositionStep {
@@ -164,6 +166,16 @@ interface LeasedTask {
   commit: (prepare: () => Pick<TaskStep, "task" | "run" | "gate">) => Promise<void>;
   /** Stages since the last approval. */
   steps: number;
+}
+
+/** Does one piece of work after another, in the order it's asked to. */
+function createQueue(): <T>(work: () => Promise<T>) => Promise<T> {
+  let last: Promise<unknown> = Promise.resolve();
+  return (work) => {
+    const result = last.then(work);
+    last = result.catch(() => {});
+    return result;
+  };
 }
 
 /**
@@ -767,14 +779,14 @@ export class BlueprintOrchestrator {
    */
   private async settleEarlierRun(
     leased: LeasedTask,
-    position: Pick<Position, "save">,
+    position: Pick<Position, "save" | "onInLine">,
     run: RunRecord,
     taskRuns: RunRecord[],
   ): Promise<StageRunResult> {
     const { factory } = leased;
     if (run.status === "paused_on_gate") return toStageRunResult(run);
     // The server stopped while the stage waited for its turn, so nothing was interrupted.
-    if (run.status === "queued") return this.executeStage(leased, run);
+    if (run.status === "queued") return this.executeStage(leased, position, run);
     const messages = await this.stateStore.listRunMessages(run.id);
     const plan = planInterruptedRun({
       run,
@@ -834,12 +846,8 @@ export class BlueprintOrchestrator {
       }
       version += 1;
     };
-    let lastCommit = Promise.resolve();
-    const commit: LeasedTask["commit"] = (prepare) => {
-      const result = lastCommit.then(() => commitNow(prepare));
-      lastCommit = result.catch(() => {});
-      return result;
-    };
+    const commitInOrder = createQueue();
+    const commit: LeasedTask["commit"] = (prepare) => commitInOrder(() => commitNow(prepare));
     const leased: LeasedTask = { factory, task, holdLease, holdLeaseToFinish, commit, steps: 0 };
     const position: Position = {
       scopeStack: structuredClone(task.scopeStack),
@@ -1117,8 +1125,9 @@ export class BlueprintOrchestrator {
     const working = new Map<ParallelBranch, Promise<void>>();
     let released: TaskReleasedError | undefined;
 
-    const work = async (branch: ParallelBranch) => {
+    const work = async (branch: ParallelBranch, onInLine: () => void) => {
       const place: Position = {
+        onInLine,
         scopeStack: structuredClone(branch.scopeStack),
         branch: { ...branch, startRunId: parallel.startRunId, startSnapshotKey: parallel.startSnapshotKey },
         save: (step) =>
@@ -1150,9 +1159,18 @@ export class BlueprintOrchestrator {
         });
       }
     };
+    // The next stage only starts once the one before is in line or has stopped. Otherwise a slow
+    // answer from the database could let it get in line first.
+    const startInOrder = createQueue();
     const start = (branch: ParallelBranch) => {
       stops.delete(branch);
-      working.set(branch, work(branch).finally(() => working.delete(branch)));
+      const ended = Promise.withResolvers<void>();
+      void startInOrder(async () => {
+        const inLine = Promise.withResolvers<void>();
+        ended.resolve(work(branch, inLine.resolve).finally(inLine.resolve));
+        await inLine.promise;
+      });
+      working.set(branch, ended.promise.finally(() => working.delete(branch)));
     };
 
     for (const branch of parallel.branches) if (branch.scopeStack.length > 0) start(branch);
@@ -1540,7 +1558,7 @@ export class BlueprintOrchestrator {
   /** Saves the stage's run, along with the position it's for, and then runs it. */
   private async startStage(
     leased: LeasedTask,
-    position: Pick<Position, "save">,
+    position: Pick<Position, "save" | "onInLine">,
     params: StageParams,
   ): Promise<StageRunResult> {
     const { stageName } = params;
@@ -1550,7 +1568,7 @@ export class BlueprintOrchestrator {
         `${reachedLimit} ${stageName ? `'${stageName}' didn't start` : "The agent didn't start"}, and the work so far is saved.${adviseOnLimit(leased.task, "retry the task")}`,
       );
     }
-    return this.executeStage(leased, await this.enqueueStage(leased, position, params));
+    return this.executeStage(leased, position, await this.enqueueStage(leased, position, params));
   }
 
   private async enqueueStage(
@@ -1588,14 +1606,15 @@ export class BlueprintOrchestrator {
   /** Runs a queued stage when it's its turn. */
   private async executeStage(
     { factory, task, holdLease }: LeasedTask,
+    { onInLine }: Pick<Position, "onInLine">,
     run: RunRecord,
   ): Promise<StageRunResult> {
-    return toStageRunResult(
-      await this.runEngine.executeStage(run, `blueprint:${task.id}`, {
-        factoryOverride: factory,
-        beforeStart: holdLease,
-      }),
-    );
+    const finished = this.runEngine.executeStage(run, `blueprint:${task.id}`, {
+      factoryOverride: factory,
+      beforeStart: holdLease,
+    });
+    onInLine?.();
+    return toStageRunResult(await finished);
   }
 
   private async emitEvent(
