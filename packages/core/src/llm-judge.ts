@@ -14,8 +14,10 @@ import {
   type ScorerJudge,
 } from "./scorer-engine.ts";
 
-/** How long a model may take to answer. Stages can be waiting for it, so a hung request has to fail. */
-const ANSWER_TIMEOUT_MS = 60_000;
+/** Other stages can be waiting to hear where a group begins. */
+const CHOICE_TIMEOUT_MS = 60_000;
+/** A reasoning model can take minutes over a long transcript, and nothing should wait forever. */
+const DEFAULT_TIMEOUT_MS = 5 * 60_000;
 
 export type LlmFetchLike = (input: string | URL, init?: RequestInit) => Promise<Response>;
 
@@ -24,6 +26,8 @@ export interface LlmCompletionRequest {
   user: string;
   model?: string;
   maxTokens?: number;
+  /** The request fails after this long. Five minutes if it's left out. */
+  timeoutMs?: number;
 }
 
 export interface LlmCompletionResponse {
@@ -55,7 +59,6 @@ export interface AnthropicClientOptions {
   defaultModel?: string;
   baseUrl?: string;
   fetchImpl?: LlmFetchLike;
-  timeoutMs?: number;
 }
 
 export class AnthropicMessagesClient implements LlmCompletionClient {
@@ -66,7 +69,6 @@ export class AnthropicMessagesClient implements LlmCompletionClient {
   private readonly defaultModel: string;
   private readonly baseUrl: string;
   private readonly fetchImpl: LlmFetchLike;
-  private readonly timeoutMs: number;
 
   constructor(options: AnthropicClientOptions = {}) {
     this.apiKey = options.apiKey;
@@ -75,7 +77,6 @@ export class AnthropicMessagesClient implements LlmCompletionClient {
     this.defaultModel = options.defaultModel ?? "claude-haiku-4-5";
     this.baseUrl = (options.baseUrl ?? "https://api.anthropic.com").replace(/\/+$/, "");
     this.fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init));
-    this.timeoutMs = options.timeoutMs ?? ANSWER_TIMEOUT_MS;
   }
 
   private async resolveApiKey(): Promise<string> {
@@ -96,7 +97,7 @@ export class AnthropicMessagesClient implements LlmCompletionClient {
     const model = req.model ?? this.defaultModel;
     const res = await this.fetchImpl(`${this.baseUrl}/v1/messages`, {
       method: "POST",
-      signal: AbortSignal.timeout(this.timeoutMs),
+      signal: AbortSignal.timeout(req.timeoutMs ?? DEFAULT_TIMEOUT_MS),
       headers: {
         "x-api-key": apiKey,
         "anthropic-version": "2023-06-01",
@@ -134,7 +135,6 @@ export interface OpenAIClientOptions {
   defaultModel?: string;
   baseUrl?: string;
   fetchImpl?: LlmFetchLike;
-  timeoutMs?: number;
 }
 
 export class OpenAIChatClient implements LlmCompletionClient {
@@ -145,7 +145,6 @@ export class OpenAIChatClient implements LlmCompletionClient {
   private readonly defaultModel: string;
   private readonly baseUrl: string;
   private readonly fetchImpl: LlmFetchLike;
-  private readonly timeoutMs: number;
 
   constructor(options: OpenAIClientOptions = {}) {
     this.apiKey = options.apiKey;
@@ -154,7 +153,6 @@ export class OpenAIChatClient implements LlmCompletionClient {
     this.defaultModel = options.defaultModel ?? "gpt-4o-mini";
     this.baseUrl = (options.baseUrl ?? "https://api.openai.com").replace(/\/+$/, "");
     this.fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init));
-    this.timeoutMs = options.timeoutMs ?? ANSWER_TIMEOUT_MS;
   }
 
   private async resolveApiKey(): Promise<string> {
@@ -175,7 +173,7 @@ export class OpenAIChatClient implements LlmCompletionClient {
     const model = req.model ?? this.defaultModel;
     const res = await this.fetchImpl(`${this.baseUrl}/v1/chat/completions`, {
       method: "POST",
-      signal: AbortSignal.timeout(this.timeoutMs),
+      signal: AbortSignal.timeout(req.timeoutMs ?? DEFAULT_TIMEOUT_MS),
       headers: {
         Authorization: `Bearer ${apiKey}`,
         "content-type": "application/json",
@@ -210,6 +208,8 @@ export interface LlmBlueprintEvaluatorOptions {
   model?: string;
   /** Fall back to DeterministicBlueprintEvaluator on API/parse failure (default true). */
   fallbackToDeterministic?: boolean;
+  /** How long the model may take for each choice (default one minute). */
+  timeoutMs?: number;
 }
 
 /**
@@ -221,12 +221,14 @@ export class LlmBlueprintEvaluator implements BlueprintEvaluator {
   private readonly client: LlmCompletionClient;
   private readonly model?: string;
   private readonly fallbackEnabled: boolean;
+  private readonly timeoutMs: number;
   private readonly fallback = new DeterministicBlueprintEvaluator();
 
   constructor(options: LlmBlueprintEvaluatorOptions) {
     this.client = options.client;
     this.model = options.model;
     this.fallbackEnabled = options.fallbackToDeterministic ?? true;
+    this.timeoutMs = options.timeoutMs ?? CHOICE_TIMEOUT_MS;
   }
 
   async evaluateGates(ctx: GateEvalContext): Promise<BlueprintGate | null> {
@@ -237,6 +239,7 @@ export class LlmBlueprintEvaluator implements BlueprintEvaluator {
       try {
         const res = await this.client.complete({
           model: this.model,
+          timeoutMs: this.timeoutMs,
           system:
             'You are a strict Blueprint gate evaluator. Decide whether a human approval gate should open. Respond ONLY with JSON: {"open": boolean, "reason": string}.',
           user: [
@@ -270,6 +273,7 @@ export class LlmBlueprintEvaluator implements BlueprintEvaluator {
     try {
       const res = await this.client.complete({
         model: this.model,
+        timeoutMs: this.timeoutMs,
         system:
           'You are a strict Blueprint transition evaluator. Choose the single best next stage from the declared outgoing edges based on the conditions, stage output, and human gate answers. Respond ONLY with JSON: {"nextStage": string, "reason": string}.',
         user: [
