@@ -43,7 +43,7 @@ The size is for one sandbox. Sandboxes that run at the same time share the host,
 
 A run may work for 2 hours and write 10 GB of files. Change both with [`limits`](/docs/self-hosting/runtime-yaml#limits) in `runtime.yaml`, or with `SPECFOUNDRY_MAX_RUN_HOURS` and `SPECFOUNDRY_MAX_RUN_DISK_GB`.
 
-At a limit, SpecFoundry stops everything in the sandbox, saves the work and marks the run as failed. The run says which limit it reached. A reply continues from the saved files, in a new sandbox with new limits.
+At a limit, SpecFoundry stops everything in the sandbox, ends the run's [access to models](/docs/foundry-config/workers-and-harnesses#provider-keys), saves the work and marks the run as failed. The run says which limit it reached. A reply continues from the saved files, in a new sandbox with new limits.
 
 - **Time** counts from when the sandbox starts, and includes waiting for child runs. It applies to every sandbox provider.
 - **Disk** counts what the run writes, not its image. It applies to the `docker` provider only.

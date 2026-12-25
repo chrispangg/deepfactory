@@ -3,7 +3,7 @@
 The server calls model providers for the agents, so that keys stay out of sandboxes, and counts what each reply used.
 
 - `packages/core/src/model-gateway.ts` and `model-usage.ts`: each API's requests and replies, a run's token, refused paths, provider errors, hang-ups, cut-off replies and prices: `packages/core/test/model-gateway.test.ts`.
-- `packages/core/src/model-access.ts` and the engine: an agent that lies about its usage, a run's and a task's limit, a subscription login, custom agents and restarts: `packages/core/test/model-key.test.ts`.
+- `packages/core/src/model-access.ts` and the engine: an agent that lies about its usage, a run's and a task's limit, a time limit, a subscription login, custom agents and restarts: `packages/core/test/model-key.test.ts`.
 - `packages/core/src/model-prices.json` is generated. To update it, run `bun packages/core/scripts/update-model-prices.ts`.
 
 `verify` skips the real agents, so after changing this, an agent's flags or the sandbox image, also run:
