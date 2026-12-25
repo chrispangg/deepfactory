@@ -18,6 +18,12 @@ if ! dpkg-query -W "${packages[@]}" >/dev/null 2>&1; then
   sudo DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends "${packages[@]}"
 fi
 
+# The machine already has iptables-legacy rules that drop forwarded traffic. Docker has to add its
+# own rules to the same set, or containers on networks other than the default one can't reach anything.
+for name in iptables ip6tables; do
+  sudo update-alternatives --set "$name" "/usr/sbin/$name-legacy"
+done
+
 step "Bun $BUN_VERSION"
 if [ "$(bun --version 2>/dev/null || true)" != "$BUN_VERSION" ]; then
   tmp=$(mktemp -d)
@@ -56,6 +62,23 @@ SQL
 
 step "Sandbox image"
 bun run sandbox:build
+
+step "Docker networks"
+# Each network a sandbox gets needs its own firewall rules, so Docker's default network can work when these don't.
+image=$(docker images -q specfoundry-agents | head -n 1)
+remove_check() { docker rm -f network-check; docker network rm network-check; } >/dev/null 2>&1
+remove_check || true
+docker network create network-check >/dev/null
+docker run -d --name network-check --network network-check "$image" \
+  node -e 'require("http").createServer((_, res) => res.end()).listen(8080)' >/dev/null
+network_works=true
+docker run --rm --network network-check "$image" curl -fsS --fail-early --connect-timeout 5 --retry 3 --retry-connrefused \
+  http://network-check:8080 https://registry.npmjs.org >/dev/null || network_works=
+remove_check
+if [ -z "$network_works" ]; then
+  echo "ERROR: containers on their own Docker network can't reach each other or the internet. Check the iptables rules." >&2
+  exit 1
+fi
 
 # A build saves only the disk, so stop what this script started to leave clean data files. The
 # variables go too, so that the file appears on a new agent only once its services are ready.

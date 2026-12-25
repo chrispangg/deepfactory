@@ -22,6 +22,7 @@ import {
   SESSION_COOKIE_NAME,
   type ControlPlaneAuthConfig,
 } from "../src/index.ts";
+import { findSecretFiles } from "../src/git-patch.ts";
 
 const SAMPLE_FACTORY = resolve(import.meta.dir, "../../../examples/sample-factory");
 const tempDirs: string[] = [];
@@ -122,16 +123,28 @@ class SecretLeakingHarness implements HarnessAdapter {
   readonly type = "leaky-harness";
   readonly sessionStatePaths: string[] = [];
 
+  /** `splitBy` goes in the middle of every secret it prints. */
+  constructor(private readonly splitBy = "") {}
+
   buildStagedFiles() {
     return {};
   }
 
   buildCommand(req: { authEnv: Record<string, string> }): HarnessCommandSpec {
     const script = `
-      const secret = process.env.NPM_READ_TOKEN || "";
-      if (!secret) throw new Error("Expected NPM_READ_TOKEN to be resolved and injected");
-      const b64 = Buffer.from(secret, "utf8").toString("base64");
-      const emit = (ev) => console.log(JSON.stringify(ev));
+      const token = process.env.NPM_READ_TOKEN || "";
+      if (!token) throw new Error("Expected NPM_READ_TOKEN to be resolved and injected");
+      const split = (text) => text.slice(0, 8) + ${JSON.stringify(this.splitBy)} + text.slice(8);
+      const secret = split(token);
+      const b64 = split(Buffer.from(token, "utf8").toString("base64"));
+      const emit = (ev) => {
+        // Two writes, so the server can get a line in pieces that end inside a secret.
+        const line = JSON.stringify(ev) + "\\n";
+        const middle = line.indexOf(secret) + 4;
+        require("node:fs").writeSync(1, line.slice(0, middle));
+        Bun.sleepSync(15);
+        require("node:fs").writeSync(1, line.slice(middle));
+      };
       emit({ kind: "session_init", harnessType: "leaky-harness", sessionId: "sess-leak-1" });
       emit({ kind: "assistant_text", text: "Using token " + secret + " (b64=" + b64 + ")" });
       emit({ kind: "tool_use", callId: "call-1", name: "http", input: { header: "Bearer " + secret, nested: [b64] } });
@@ -664,7 +677,119 @@ describe("Secret Redaction", () => {
     });
   });
 
-  test("CloudAgentRunEngine never persists raw or base64 secrets to StateStore or SSE callbacks", async () => {
+  const KEY = "sk-abcdefghijklmnop1234";
+
+  test.each([
+    ["a colour", "\x1b[31m"],
+    ["a colour written with colons", "\x1b[38:2::255:0:0m"],
+    ["a one-byte colour code", "\x9b31m"],
+    ["cursor and screen commands", "\x1b[2K\x1b[1;1H\x1b[?25l"],
+    ["a window title", "\x1b]0;build\x07"],
+    ["a link", "\x1b]8;;https://example.com\x1b\\"],
+    ["a title that never ends", "\x1b]0;title\x1b[0m"],
+    ["a device string", "\x1bPq#0\x1b\\"],
+    ["a character set, as tput prints it", "\x1b(B\x1b[m"],
+    ["a two-character escape", "\x1b7"],
+    ["a lone escape character", "\x1b"],
+    ["a lone escape character and a colour", "\x1b\x1b[1m"],
+    ["control characters", "\x00\x07\b\r\x7f\x85"],
+    ["zero-width characters", "\u200b\u200d\u2060\ufeff\u00ad\ufe0f"],
+    ["marks that change the direction of text", "\u202e\u2066"],
+  ])("redacts a secret split by %s", (_name, splitBy) => {
+    const redactor = new SecretRedactor({ KEY });
+    const plain = "[REDACTED]" + (splitBy.match(/\x1b\[[\d;:]*m/g) ?? []).join("");
+
+    for (const secret of [KEY, Buffer.from(KEY).toString("base64")]) {
+      for (const at of [1, 3, secret.length - 1]) {
+        const text = `a ${secret.slice(0, at)}${splitBy}${secret.slice(at)} b`;
+        expect(redactor.redactString(text)).toBe(`a ${plain} b`);
+        expect(redactor.hasSecretIn(Buffer.from(text))).toBe(true);
+      }
+      // The placeholder keeps the colours, so only look for what's left of the secret.
+      expect(redactor.redactString([...secret].join(splitBy))).toStartWith("[REDACTED]");
+      expect(redactor.redactString([...secret].join(splitBy)).replace(/\x1b\[[\d;:]*m/g, "")).toBe("[REDACTED]");
+    }
+
+    // Session files hold the same output as JSON, sometimes JSON inside JSON.
+    let json = `a ${KEY.slice(0, 5)}${splitBy}${KEY.slice(5)} b`;
+    for (let depth = 0; depth < 3; depth++) {
+      json = JSON.stringify(json).slice(1, -1);
+      expect(new TextDecoder().decode(redactor.redactBytes(Buffer.from(json))!)).toBe("a [REDACTED] b");
+    }
+  });
+
+  test("redacts a secret split by a mix of codes, and one inside a title", () => {
+    const redactor = new SecretRedactor({ KEY });
+    expect(redactor.redactString("\x1b[31msk-\x1b[mabcdefghijklmnop1234 done")).toBe(
+      "\x1b[31m[REDACTED]\x1b[m done",
+    );
+    expect(redactor.redactString("sk-\x1babcd\x1b[1mefgh\u200bijkl\x1b[0mmnop1234!")).toBe(
+      "[REDACTED]\x1b[1m\x1b[0m!",
+    );
+    expect(redactor.redactString(`\x1b]0;${KEY}\x07ok`)).toBe("\x1b]0;[REDACTED]\x07ok");
+    expect(redactor.redactString("\x1b]0;sk-abcdefgh\u200bijklmnop1234\x07ok")).toBe(
+      "\x1b]0;[REDACTED]\x07ok",
+    );
+  });
+
+  test("redacts split secrets that hold line breaks or invisible characters themselves", () => {
+    const pem = "-----BEGIN KEY-----\r\nMIIabc\r\n-----END KEY-----";
+    const marked = "\ufeffsk-with-a-byte-order-mark";
+    const redactor = new SecretRedactor({ PEM: pem, MARKED: marked });
+    for (const secret of [pem, marked]) {
+      expect(redactor.redactString(secret)).toBe("[REDACTED]");
+      expect(redactor.redactString(`${secret.slice(0, 9)}\x1b[1m${secret.slice(9)}`)).toEndWith("[REDACTED]\x1b[1m");
+    }
+  });
+
+  test("leaves colours, invisible characters and text alone when there's no secret", () => {
+    const redactor = new SecretRedactor({ KEY, PIN: "123456" });
+    for (const text of [
+      "\x1b[1;32m✓\x1b[0m 12 passed\r\n\x1b[2K\x1b]0;title\x07 👩‍💻 \u200bend\x1b(B\x1b[m",
+      "\x1b[31msk-\x1b[mabcdefghijklmnop123",
+      "column 12\t3456 and row 12\n3456",
+      String.raw`C:\users\x1b\033 "\u001b[31mred\u001b[0m"`,
+      "\x1b]unfinished \x1b[",
+    ]) {
+      expect(redactor.redactString(text)).toBe(text);
+      expect(redactor.redactBytes(Buffer.from(text))).toEqual(new Uint8Array(Buffer.from(text)));
+      expect(redactor.hasSecretIn(Buffer.from(text))).toBe(false);
+    }
+  });
+
+  test("finds a split secret in a changed file", async () => {
+    const patch = [
+      "diff --git a/log.txt b/log.txt",
+      "new file mode 100644",
+      "--- /dev/null",
+      "+++ b/log.txt",
+      "@@ -0,0 +1 @@",
+      `+${KEY.slice(0, 6)}\x1b[0m${KEY.slice(6)}`,
+      "",
+    ].join("\n");
+    expect(
+      await findSecretFiles({
+        patch: Buffer.from(patch),
+        redactor: new SecretRedactor({ KEY }),
+        readFiles: async () => ({}),
+      }),
+    ).toEqual(["log.txt"]);
+  });
+
+  test("stays fast on large output made to slow it down", () => {
+    const redactor = new SecretRedactor({ KEY });
+    for (const part of ["\x1b", "\x1b[", "\x1b]", "\x9d", "\x1b[31ms", "\\", "\\u001b]", "s\x1b]k", "\x1b[0"]) {
+      const text = part.repeat(Math.ceil(1_000_000 / part.length));
+      const started = performance.now();
+      expect(redactor.redactString(text) === text).toBe(true);
+      expect(performance.now() - started).toBeLessThan(2_000);
+    }
+  });
+
+  test.each([
+    ["whole", ""],
+    ["split by a colour", "\x1b[31m"],
+  ])("CloudAgentRunEngine never persists raw or base64 secrets to StateStore or SSE callbacks, %s", async (_name, splitBy) => {
     const rawSecret = "sk-ant-production-secret-token-424242";
     const secretB64 = Buffer.from(rawSecret, "utf8").toString("base64");
 
@@ -688,7 +813,7 @@ describe("Secret Redaction", () => {
       artifactStore,
       sandboxProvider,
       secretProvider,
-      harnesses: { "leaky-harness": new SecretLeakingHarness() },
+      harnesses: { "leaky-harness": new SecretLeakingHarness(splitBy) },
       onRunEvent: (_runId, event) => {
         streamedPayloads.push(event);
       },
@@ -709,19 +834,21 @@ describe("Secret Redaction", () => {
 
       // Persisted events in StateStore must NEVER contain raw or base64 secret
       const persistedEvents = await stateStore.listEvents({ runId: run.id });
-      const persistedJson = JSON.stringify(persistedEvents);
+      const toReadableJson = (value: unknown) =>
+        JSON.stringify(value).replaceAll(JSON.stringify(splitBy).slice(1, -1), "");
+      const persistedJson = toReadableJson(persistedEvents);
       expect(persistedJson).not.toContain(rawSecret);
       expect(persistedJson).not.toContain(secretB64);
       expect(persistedJson).toContain("[REDACTED]");
 
       // Streamed SSE payloads must NEVER contain raw or base64 secret
-      const streamedJson = JSON.stringify(streamedPayloads);
+      const streamedJson = toReadableJson(streamedPayloads);
       expect(streamedJson).not.toContain(rawSecret);
       expect(streamedJson).not.toContain(secretB64);
       expect(streamedJson).toContain("[REDACTED]");
 
       // Persisted RunRecord summary must also be redacted
-      const summary = String(finalRun.outputs?.summary ?? "");
+      const summary = toReadableJson(finalRun.outputs?.summary ?? "");
       expect(summary).not.toContain(rawSecret);
       expect(summary).not.toContain(secretB64);
       expect(summary).toContain("[REDACTED]");

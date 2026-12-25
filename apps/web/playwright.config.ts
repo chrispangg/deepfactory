@@ -10,6 +10,7 @@ import {
   OPEN_URL,
   OPERATOR_KEY,
   SCRIPTED_URL,
+  SITE_URL,
   VIEWER_KEY,
 } from "./e2e/servers";
 
@@ -57,9 +58,11 @@ function serve(
   };
 }
 
-const launchOptions = process.env.PLAYWRIGHT_CHROMIUM_PATH
-  ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_PATH }
-  : {};
+const launchOptions = {
+  ...(process.env.PLAYWRIGHT_CHROMIUM_PATH && { executablePath: process.env.PLAYWRIGHT_CHROMIUM_PATH }),
+  // The home page's 3D scene also has to draw on machines without a graphics card.
+  args: ["--enable-unsafe-swiftshader"],
+};
 
 export default defineConfig({
   testDir: "./e2e",
@@ -84,6 +87,13 @@ export default defineConfig({
       cwd: repoRoot,
       env: { PORT: new URL(DEMO_URL).port },
       url: `${DEMO_URL}/demo`,
+      reuseExistingServer: false,
+    },
+    {
+      command: "bun apps/site/serve.ts",
+      cwd: repoRoot,
+      env: { PORT: new URL(SITE_URL).port },
+      url: SITE_URL,
       reuseExistingServer: false,
     },
   ],

@@ -85,6 +85,7 @@ Historical design RFCs remain available in [`docs/DESIGN.md`](./docs/DESIGN.md) 
 - `apps/cli` (`@specfoundry/cli`) — `specfoundry` CLI and runtime provider composition root.
 - `apps/web` (`@specfoundry/web`) — Next.js 16 App Router Control Plane UI (Bulletproof React) + Fumadocs documentation (`/docs`), supporting default static export (`apps/web/out`) and `NEXT_OUTPUT=standalone`.
 - `demo/` — The public browser demo: the web app with a recording in place of a server (`bun run build:demo`). Normal builds and Docker images leave it out.
+- `apps/site` (`@specfoundry/site`) — The public website: a home page with the browser demo and the docs (`bun run build:site`). Docker images leave it out.
 - `examples/` & `deploy/` — `examples/sample-factory`, swappable `runtime.*.yaml` profiles, multi-stage `Dockerfile`, `docker-compose.yml`, `deploy/sandbox/Dockerfile` (default sandbox image), `deploy/dokploy/docker-compose.azure-aca.yml`, and `deploy/azure-aca/main.bicep`.
 
 ## Contributing

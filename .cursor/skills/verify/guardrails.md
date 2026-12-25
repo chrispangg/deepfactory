@@ -5,3 +5,4 @@
 - How tokens are counted is in [model-keys.md](model-keys.md).
 - CPU, memory, disk and time limits are in [sandboxes.md](sandboxes.md).
 - A whole task's limit is in [blueprint-stop-retry-limits.md](blueprint-stop-retry-limits.md).
+- Redaction also finds secrets split by terminal codes or invisible characters, raw or JSON-escaped, and leaves other output unchanged. The same test file covers it, with a speed check on large hostile output. It doesn't cover a secret split between two events, which still gets through.
