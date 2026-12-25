@@ -26,6 +26,7 @@ import type {
   TaskRecord,
 } from "@specfoundry/protocol";
 import { SQL } from "bun";
+import { Database } from "bun:sqlite";
 
 /** Starts, stops and kills real `specfoundry serve` processes. */
 const POSTGRES_URL = process.env.SPECFOUNDRY_TEST_POSTGRES_URL;
@@ -238,6 +239,29 @@ async function createPostgresDatabase(): Promise<string> {
   const url = new URL(POSTGRES_URL!);
   url.pathname = `/${name}`;
   return url.toString();
+}
+
+/** Whether a server is in the middle of a write to the database, which keeps others from writing. */
+async function hasOpenWrite(dbPath: string, databaseUrl?: string): Promise<boolean> {
+  if (databaseUrl) {
+    const sql = new SQL({ url: databaseUrl, max: 1 });
+    const open = await sql`
+      SELECT 1 FROM pg_stat_activity
+      WHERE datname = current_database() AND xact_start IS NOT NULL AND pid <> pg_backend_pid()`;
+    await sql.close();
+    return open.length > 0;
+  }
+  const db = new Database(dbPath);
+  try {
+    db.run("BEGIN IMMEDIATE");
+    db.run("ROLLBACK");
+    return false;
+  } catch (err) {
+    if ((err as { code?: string }).code?.startsWith("SQLITE_BUSY")) return true;
+    throw err;
+  } finally {
+    db.close();
+  }
 }
 
 interface HostOptions {
@@ -466,7 +490,16 @@ export async function createHost(options: HostOptions) {
           proc.kill("SIGTERM");
           return proc.exited;
         },
-        pause: () => proc.kill("SIGSTOP"),
+        /** Freezes the server between two writes. In the middle of one, it would keep its database lock. */
+        pause: () =>
+          waitFor("a moment without writes", async () => {
+            proc.kill("SIGSTOP");
+            const isFrozen = () => Bun.spawnSync(["ps", "-o", "stat=", "-p", String(proc.pid)]).stdout.toString().startsWith("T");
+            await waitFor("the server to freeze", isFrozen);
+            if (!(await hasOpenWrite(dbPath, databaseUrl))) return true;
+            proc.kill("SIGCONT");
+            return false;
+          }),
         resume: () => proc.kill("SIGCONT"),
         async start({
           prompt = "Do the thing",

@@ -245,7 +245,7 @@ describe.each(DATABASES)("a run whose server stopped (%s)", (database) => {
     const first = await host.serve();
     const runId = await first.startRun("work");
     await host.waitForStage("work");
-    first.pause();
+    await first.pause();
     const second = await host.serve();
     await host.waitForStage("work", 2);
     first.resume();
