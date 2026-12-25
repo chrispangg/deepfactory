@@ -117,6 +117,18 @@ curl -X POST http://localhost:4310/api/v1/runs \
 }
 ```
 
+### Where the Work Starts
+
+| In `repo` | The work starts from |
+| --- | --- |
+| Neither `baseBranch` nor `commit` | The latest commit on `main`, or on the repo's default branch if there is no `main` |
+| `baseBranch` | The latest commit on that branch |
+| `baseBranch` and `commit` | Exactly that commit, even if the branch has moved on. `commit` is the full commit id |
+
+The pull request goes to the same branch. If the branch or the commit isn't in the repository, the run fails and says so. Push it first, then start again.
+
+`"baseBranch": "main"` on its own counts as no choice, so a repo without a `main` branch uses its default branch.
+
 ## Interactive Triggers
 
 When webhooks are connected, teams can launch and follow up on runs directly from where they work:

@@ -47,6 +47,7 @@ import {
   readMergedRunIds,
   splitIntoBranches,
 } from "./parallel-stages.ts";
+import { assertRepoStart } from "./repo-spec.ts";
 import { ScorerEngine } from "./scorer-engine.ts";
 import { describeReachedLimit, TASK_LIMIT_REACHED, type TaskUsage } from "./task-limit.ts";
 
@@ -347,6 +348,7 @@ export class BlueprintOrchestrator {
   }
 
   async startTask(factory: CompiledFactory, req: StartTaskRequest): Promise<TaskRecord> {
+    assertRepoStart(req.repo);
     const now = new Date().toISOString();
     const snapshotId = await saveFactoryVersion(this.stateStore, factory, req.gitSha);
 
