@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { getRepoKey, type RepoIdentity } from "@specfoundry/protocol";
+import { getRepoKey, type RepoIdentity } from "@deepagentsdk/factory-protocol";
 
 const NAME_RE = /^[A-Za-z_][A-Za-z0-9_]{0,99}$/;
 

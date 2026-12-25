@@ -1,4 +1,4 @@
--- Initial PostgreSQL migration for SpecFoundry StateStore (6-table explicit Blueprint FSM)
+-- Initial PostgreSQL migration for DeepFactory StateStore (6-table explicit Blueprint FSM)
 
 CREATE TABLE IF NOT EXISTS factory_snapshots (
   id TEXT PRIMARY KEY,

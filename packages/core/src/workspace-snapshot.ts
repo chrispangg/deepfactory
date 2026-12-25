@@ -6,7 +6,7 @@ import type {
   SandboxHandle,
   SandboxProvider,
   SecretScope,
-} from "@specfoundry/protocol";
+} from "@deepagentsdk/factory-protocol";
 import { SecretRedactor } from "./auth-guardrails.ts";
 import { findMovedRepo, resolveGitAuth } from "./git-auth.ts";
 import { findSecretFiles } from "./git-patch.ts";
@@ -80,9 +80,9 @@ export async function execInSandbox(
 
 export const SNAPSHOT_IDENTITY = [
   "-c",
-  "user.name=SpecFoundry",
+  "user.name=DeepFactory",
   "-c",
-  "user.email=agent@specfoundry.local",
+  "user.email=agent@deepfactory.local",
 ];
 export const PATCH_FILE = ".specfoundry-snapshot.patch";
 const PATHS_FILE = ".specfoundry-snapshot.paths";
@@ -171,7 +171,7 @@ export interface HydrateRepoResult {
 
 /**
  * Clones the configured repository into `handle.workspaceDir` and checks out a dedicated
- * working branch (`specfoundry/<runId>` by default). Auth headers go only to the forge's own host,
+ * working branch (`deepfactory/<runId>` by default). Auth headers go only to the forge's own host,
  * and are never persisted into `.git/config`.
  *
  * When `repoCache` is provided and the sandbox runs locally (`sandbox.id === "local"`),
@@ -206,7 +206,7 @@ export async function hydrateWorkspaceRepo(params: {
   let baseBranch = repoSpec.baseBranch?.trim() || "main";
   const workingBranch =
     repoSpec.workingBranch?.trim() ||
-    `specfoundry/${runId.replace(/[^a-zA-Z0-9._-]/g, "-")}`;
+    `deepfactory/${runId.replace(/[^a-zA-Z0-9._-]/g, "-")}`;
 
   let auth = await resolveGitAuth(codeForge, cloneUrl, secretScope);
 
@@ -856,12 +856,12 @@ export async function pushBranchAndOpenPr(params: {
       [
         "git",
         "-c",
-        "user.name=SpecFoundry Agent",
+        "user.name=DeepFactory Agent",
         "-c",
-        "user.email=agent@specfoundry.local",
+        "user.email=agent@deepfactory.local",
         "commit",
         "-m",
-        title || `SpecFoundry cloud agent run ${runId}`,
+        title || `DeepFactory cloud agent run ${runId}`,
       ],
       { cwd: handle.workspaceDir, env: params.commitEnv },
     );
@@ -914,9 +914,9 @@ export async function pushBranchAndOpenPr(params: {
         repo: repoSpec.name,
         headBranch: repoMeta.workingBranch,
         baseBranch: repoMeta.baseBranch,
-        title: title || `SpecFoundry run ${runId}`,
+        title: title || `DeepFactory run ${runId}`,
         body: [
-          params.intro ?? `Automated changes from SpecFoundry Cloud Agent Run \`${runId}\`.`,
+          params.intro ?? `Automated changes from DeepFactory Cloud Agent Run \`${runId}\`.`,
           ...(summary ? [`### Summary\n\n${summary}`] : []),
           ...(params.notes ?? []),
         ].join("\n\n"),

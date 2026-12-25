@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { cleanUp, createHost, DATABASES, type Host, type Server, waitFor } from "./blueprint-host.ts";
 
-/** These tests check, on real `specfoundry serve` processes, when a Blueprint opens its pull request. */
+/** These tests check, on real `deepfactory serve` processes, when a Blueprint opens its pull request. */
 const TEST_TIMEOUT_MS = 40_000;
 
 afterEach(cleanUp);
@@ -180,7 +180,7 @@ describe.each(DATABASES)("a Blueprint's pull request (%s)", (database) => {
     const second = await host.serve();
     const task = await second.waitForEnd(taskId);
     expect(task.status).toBe("failed");
-    expect(task.errorMessage).toContain(`'specfoundry/${taskId}'`);
+    expect(task.errorMessage).toContain(`'deepfactory/${taskId}'`);
     expect(host.forge.opened).toHaveLength(1);
     expect(host.started()).toEqual(["code", "ship"]);
   });
@@ -200,7 +200,7 @@ describe.each(DATABASES)("a Blueprint's pull request (%s)", (database) => {
     const second = await host.serve();
     const task = await second.waitForEnd(taskId);
     expect(host.sandboxes()).toEqual([]);
-    expect(task.errorMessage).toContain(`specfoundry task retry ${taskId}`);
+    expect(task.errorMessage).toContain(`deepfactory task retry ${taskId}`);
     expect(task.errorMessage).toContain("--token");
   });
 
@@ -258,7 +258,7 @@ describe.each(DATABASES)("a Blueprint's pull request (%s)", (database) => {
     expect(task.errorMessage).toContain("The forge is down");
     const run = (await server.listRuns(taskId)).at(-1)!;
     expect(run.status).toBe("succeeded");
-    expect(task.errorMessage).toContain(`specfoundry task retry ${taskId}`);
+    expect(task.errorMessage).toContain(`deepfactory task retry ${taskId}`);
 
     host.forge.isBroken = false;
     await server.reply(run.id, "Open the pull request.");

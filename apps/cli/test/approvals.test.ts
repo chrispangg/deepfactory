@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { cleanUp, createHost, DATABASES, type Host } from "./blueprint-host.ts";
 
-/** These tests check, on real `specfoundry serve` processes, that a Blueprint's text is followed. */
+/** These tests check, on real `deepfactory serve` processes, that a Blueprint's text is followed. */
 const TEST_TIMEOUT_MS = 40_000;
 
 afterEach(cleanUp);

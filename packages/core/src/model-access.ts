@@ -7,7 +7,7 @@ import {
   type SandboxHandle,
   type SandboxProvider,
   type SandboxWarning,
-} from "@specfoundry/protocol";
+} from "@deepagentsdk/factory-protocol";
 import type { ModelSession } from "./model-gateway.ts";
 
 export const MODEL_CALLED_BY_AGENT = "MODEL_CALLED_BY_AGENT";

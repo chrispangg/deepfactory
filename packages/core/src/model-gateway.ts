@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import type { ModelRoute } from "@specfoundry/protocol";
+import type { ModelRoute } from "@deepagentsdk/factory-protocol";
 import { estimateTokens, ModelReplyReader, type ModelCall, type ModelPrices } from "./model-usage.ts";
 
 const TOKEN_PREFIX = "model_run_";

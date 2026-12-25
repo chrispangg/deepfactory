@@ -2,11 +2,11 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { MockHarnessAdapter } from "@specfoundry/adapter-harness-mock";
-import { LocalSandboxProvider } from "@specfoundry/adapter-sandbox-docker";
-import { EnvSecretProvider } from "@specfoundry/adapter-secrets-env";
-import { LocalFsArtifactStore, SqliteStateStore } from "@specfoundry/adapter-store-drizzle";
-import { type CompiledFactory, compileFactory, type NetworkPolicy } from "@specfoundry/spec";
+import { MockHarnessAdapter } from "@deepagentsdk/factory-adapter-harness-mock";
+import { LocalSandboxProvider } from "@deepagentsdk/factory-adapter-sandbox-docker";
+import { EnvSecretProvider } from "@deepagentsdk/factory-adapter-secrets-env";
+import { LocalFsArtifactStore, SqliteStateStore } from "@deepagentsdk/factory-adapter-store-drizzle";
+import { type CompiledFactory, compileFactory, type NetworkPolicy } from "@deepagentsdk/factory-spec";
 import { CloudAgentRunEngine } from "../src/index.ts";
 
 const FACTORY_POLICY = { allowedHosts: ["factory.example"] };
@@ -20,7 +20,7 @@ let engine: CloudAgentRunEngine;
 let policies: Array<NetworkPolicy | null | undefined>;
 
 beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), "specfoundry-child-worker-"));
+  dir = mkdtempSync(join(tmpdir(), "deepfactory-child-worker-"));
   stateStore = new SqliteStateStore(join(dir, "state.db"));
   policies = [];
   const sandboxProvider = new LocalSandboxProvider({ baseTempDir: join(dir, "sandboxes") });

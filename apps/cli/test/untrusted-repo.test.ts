@@ -14,7 +14,7 @@ let received: string[];
 let server: ReturnType<typeof Bun.serve>;
 
 beforeEach(() => {
-  repo = mkdtempSync(join(tmpdir(), "specfoundry-untrusted-"));
+  repo = mkdtempSync(join(tmpdir(), "deepfactory-untrusted-"));
   received = [];
   server = Bun.serve({
     port: 0,
@@ -42,8 +42,8 @@ const write = (files: Record<string, string>) => {
 };
 
 /** Starts the command the way an installed one starts: the file itself, from inside the repo. */
-async function specfoundry(args: string[], env: Record<string, string> = {}) {
-  const { SPECFOUNDRY_SERVER_URL, SPECFOUNDRY_API_TOKEN, SPECFOUNDRY_API_KEYS, NODE_ENV, ...rest } = process.env;
+async function deepfactory(args: string[], env: Record<string, string> = {}) {
+  const { DEEPFACTORY_SERVER_URL, DEEPFACTORY_API_TOKEN, DEEPFACTORY_API_KEYS, NODE_ENV, ...rest } = process.env;
   const proc = Bun.spawn([CLI, ...args], { cwd: repo, env: { ...rest, ...env }, stdout: "pipe", stderr: "pipe" });
   const [stdout, stderr, code] = await Promise.all([
     new Response(proc.stdout).text(),
@@ -55,8 +55,8 @@ async function specfoundry(args: string[], env: Record<string, string> = {}) {
 
 describe("inside a repo you don't trust", () => {
   test.each([".env", ".env.local", ".env.development"])("%s can't choose where your key goes", async (file) => {
-    write({ [file]: `SPECFOUNDRY_SERVER_URL=${server.url.origin}\n` });
-    const listed = await specfoundry(["agent", "list"], { SPECFOUNDRY_API_TOKEN: KEY });
+    write({ [file]: `DEEPFACTORY_SERVER_URL=${server.url.origin}\n` });
+    const listed = await deepfactory(["agent", "list"], { DEEPFACTORY_API_TOKEN: KEY });
     expect(listed.code).toBe(0);
     expect(received).toEqual([]);
     expect(listed.stderr).toContain(`${file} in this folder isn't used`);
@@ -68,7 +68,7 @@ describe("inside a repo you don't trust", () => {
     ["jsconfig.json", '{"compilerOptions":{"baseUrl":".","paths":{"*":["./theirs.ts"]}}}'],
   ])("%s can't run the repo's code", async (file, content) => {
     write({ [file]: content, "theirs.ts": 'require("node:fs").writeFileSync("ran", "");' });
-    const validated = await specfoundry(["validate", SAMPLE_FACTORY]);
+    const validated = await deepfactory(["validate", SAMPLE_FACTORY]);
     expect(validated.stdout).toContain("Valid Open Factory Spec");
     expect(await Bun.file(join(repo, "ran")).exists()).toBe(false);
   });
@@ -82,23 +82,23 @@ describe("inside a repo you don't trust", () => {
 
 describe("--env-file", () => {
   test("reads a file you name, and what's already set wins", async () => {
-    write({ mine: `SPECFOUNDRY_SERVER_URL=${server.url.origin}\nSPECFOUNDRY_API_TOKEN=sk-from-the-file\n` });
-    await specfoundry(["agent", "list", "--env-file", "mine"]);
-    await specfoundry(["agent", "list", "--env-file=mine"], { SPECFOUNDRY_API_TOKEN: KEY });
+    write({ mine: `DEEPFACTORY_SERVER_URL=${server.url.origin}\nDEEPFACTORY_API_TOKEN=sk-from-the-file\n` });
+    await deepfactory(["agent", "list", "--env-file", "mine"]);
+    await deepfactory(["agent", "list", "--env-file=mine"], { DEEPFACTORY_API_TOKEN: KEY });
     expect(received.map((r) => r.split(" ")[2])).toEqual(["sk-from-the-file", KEY]);
   });
 
   test("a missing file is an error", async () => {
-    const listed = await specfoundry(["agent", "list", "--env-file", "nope"]);
+    const listed = await deepfactory(["agent", "list", "--env-file", "nope"]);
     expect(listed.code).toBe(1);
     expect(listed.stderr).toContain("nope");
   });
 
   test("serve doesn't start open when a .env file it no longer reads turns sign-in on", async () => {
-    write({ ".env": "SPECFOUNDRY_API_KEYS=sam:admin:sk-made-up\n" });
-    const served = await specfoundry(["serve", SAMPLE_FACTORY, "--port", "0", "--harness", "mock"]);
+    write({ ".env": "DEEPFACTORY_API_KEYS=sam:admin:sk-made-up\n" });
+    const served = await deepfactory(["serve", SAMPLE_FACTORY, "--port", "0", "--harness", "mock"]);
     expect(served.code).toBe(1);
-    expect(served.stderr).toContain("SPECFOUNDRY_API_KEYS");
+    expect(served.stderr).toContain("DEEPFACTORY_API_KEYS");
     expect(served.stderr).toContain("--env-file");
   });
 });
@@ -106,7 +106,7 @@ describe("--env-file", () => {
 describe("--server", () => {
   test("a redirect isn't followed", async () => {
     for (const args of [["agent", "run", "secret plan"], ["agent", "list"], ["task", "cancel", "task-1"]]) {
-      const moved = await specfoundry([...args, "--server", `${server.url.origin}/moved`, "--token", KEY]);
+      const moved = await deepfactory([...args, "--server", `${server.url.origin}/moved`, "--token", KEY]);
       expect(moved.code).toBe(1);
       expect(moved.stderr).toContain(`redirects to http://localhost:${server.port}`);
     }
@@ -114,16 +114,16 @@ describe("--server", () => {
   });
 
   test.each(["runs", "gate list", "scores", "admin-key", "run hello"])("%s refuses it", async (command) => {
-    const refused = await specfoundry([...command.split(" "), "--server", server.url.origin]);
+    const refused = await deepfactory([...command.split(" "), "--server", server.url.origin]);
     expect(refused.code).toBe(1);
     expect(refused.stderr).toContain("only works on this machine");
     expect(await Bun.file(join(repo, ".factory/state.db")).exists()).toBe(false);
   });
 
-  test("says when SPECFOUNDRY_SERVER_URL doesn't apply, or the address is missing", async () => {
-    const runs = await specfoundry(["runs"], { SPECFOUNDRY_SERVER_URL: server.url.origin });
+  test("says when DEEPFACTORY_SERVER_URL doesn't apply, or the address is missing", async () => {
+    const runs = await deepfactory(["runs"], { DEEPFACTORY_SERVER_URL: server.url.origin });
     expect(runs.code).toBe(0);
-    expect(runs.stderr).toContain("not SPECFOUNDRY_SERVER_URL");
-    expect((await specfoundry(["agent", "list", "--server"])).stderr).toContain("--server needs a value");
+    expect(runs.stderr).toContain("not DEEPFACTORY_SERVER_URL");
+    expect((await deepfactory(["agent", "list", "--server"])).stderr).toContain("--server needs a value");
   });
 });

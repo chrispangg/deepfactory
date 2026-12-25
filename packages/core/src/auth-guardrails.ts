@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import type { NormalizedEvent, UsageMetrics } from "@specfoundry/protocol";
+import type { NormalizedEvent, UsageMetrics } from "@deepagentsdk/factory-protocol";
 
 // ---------------------------------------------------------------------------
 // 1. Control Plane Authentication & RBAC
@@ -78,7 +78,7 @@ function signSessionPayload(encodedPayload: string, secret: string): string {
 }
 
 /**
- * Parses comma-separated `SPECFOUNDRY_API_KEYS` entries.
+ * Parses comma-separated `DEEPFACTORY_API_KEYS` entries.
  * Supports either bare `<key>` (defaults to user `admin`, role `admin`)
  * or `<user>:<role>:<key>` where role is `admin` | `operator` | `viewer`.
  */
@@ -120,13 +120,13 @@ function isResolvedConfig(
   return Boolean(config && "__resolved" in config && config.__resolved === true);
 }
 
-/** Whether the owner turned sign-in on or off, or left it to SpecFoundry. */
+/** Whether the owner turned sign-in on or off, or left it to DeepFactory. */
 export function readAuthChoice(
   config: ControlPlaneAuthConfig | undefined,
   env: Record<string, string | undefined> = process.env,
 ): boolean | undefined {
   // `runtime.yaml` can fill this in from a variable, which leaves text when it isn't "true" or "false".
-  const value = String(config?.enabled ?? env.SPECFOUNDRY_AUTH_ENABLED ?? "").trim().toLowerCase();
+  const value = String(config?.enabled ?? env.DEEPFACTORY_AUTH_ENABLED ?? "").trim().toLowerCase();
   if (["true", "1", "yes", "on"].includes(value)) return true;
   if (["false", "0", "no", "off"].includes(value)) return false;
   return undefined;
@@ -151,7 +151,7 @@ export function resolveControlPlaneAuthConfig(
     normalizedConfigKeys.push({ key, user, role });
   }
 
-  const envKeys = parseApiKeysEnv(env.SPECFOUNDRY_API_KEYS);
+  const envKeys = parseApiKeysEnv(env.DEEPFACTORY_API_KEYS);
   const mergedKeys: ControlPlaneApiKeyEntry[] = [...normalizedConfigKeys];
   for (const envEntry of envKeys) {
     if (!mergedKeys.some((existing) => constantTimeEquals(existing.key, envEntry.key))) {
@@ -161,7 +161,7 @@ export function resolveControlPlaneAuthConfig(
 
   const enabled = readAuthChoice(config, env) ?? mergedKeys.length > 0;
 
-  const explicitSecret = config?.sessionSecret?.trim() || env.SPECFOUNDRY_SESSION_SECRET?.trim();
+  const explicitSecret = config?.sessionSecret?.trim() || env.DEEPFACTORY_SESSION_SECRET?.trim();
   const sessionSecret =
     explicitSecret ||
     (mergedKeys.length > 0

@@ -12,7 +12,7 @@ export interface RunOptions {
 }
 
 export function getEnv({ home, env }: Pick<RunOptions, "home" | "env">): Record<string, string | undefined> {
-  const { SPECFOUNDRY_SERVER_URL, SPECFOUNDRY_API_TOKEN, XDG_CONFIG_HOME, GIT_CONFIG_GLOBAL, ...rest } = process.env;
+  const { DEEPFACTORY_SERVER_URL, DEEPFACTORY_API_TOKEN, XDG_CONFIG_HOME, GIT_CONFIG_GLOBAL, ...rest } = process.env;
   return { ...rest, HOME: home, GIT_CONFIG_NOSYSTEM: "1", TERM: "xterm", ...env };
 }
 

@@ -3,7 +3,7 @@ title: Plugins & Adapters Overview
 description: How workspace adapters are packaged, wired into runtime-config.ts and apps/cli/src/runtime.ts, and tested with conformance suites.
 ---
 
-SpecFoundry supports two ways to add new providers:
+DeepFactory supports two ways to add new providers:
 
 1. **Declarative custom CLI harnesses** — Zero TypeScript required; define `harnesses.custom` entries directly in `runtime.yaml` (`CustomCliHarnessAdapter`).
 2. **Workspace adapter packages** — Full TypeScript implementations of any of the 7 ports in `packages/protocol/src/ports.ts`, packaged under `packages/adapter-*` and wired at the composition root.
@@ -14,11 +14,11 @@ First-party workspace adapters follow a uniform layout:
 
 ```text
 packages/adapter-<category>-<name>/
-├── package.json         # name: "@specfoundry/adapter-<category>-<name>"
+├── package.json         # name: "@deepagentsdk/factory-adapter-<category>-<name>"
 ├── src/
-│   └── index.ts         # Exports class implementing @specfoundry/protocol port
+│   └── index.ts         # Exports class implementing @deepagentsdk/factory-protocol port
 └── test/
-    └── <name>.test.ts   # Unit tests + @specfoundry/protocol conformance suite
+    └── <name>.test.ts   # Unit tests + @deepagentsdk/factory-protocol conformance suite
 ```
 
 Because root `package.json` includes `"workspaces": ["packages/*", "apps/*"]`, adding a directory under `packages/` registers it automatically in the Bun workspace.

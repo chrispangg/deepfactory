@@ -16,7 +16,7 @@ platform:
   os: linux
   arch: x86_64
   linux:
-    dockerImage: specfoundry-agents:2
+    dockerImage: deepfactory-agents:2
 setupCommands:
   - export PAGER=cat
   - corepack enable
@@ -24,18 +24,18 @@ x-azure-aca:
   poolName: linux-standard
 ```
 
-During compilation, `@specfoundry/spec` computes a deterministic SHA-256 `runnerHash` from `{ os, arch, dockerImage, setupCommands }`. That hash keys both local Docker image caches and remote Azure Container Registry tags.
+During compilation, `@deepagentsdk/factory-spec` computes a deterministic SHA-256 `runnerHash` from `{ os, arch, dockerImage, setupCommands }`. That hash keys both local Docker image caches and remote Azure Container Registry tags.
 
 Runners with `capabilities.computerUse: true` are rejected at compile time (`UNSUPPORTED_COMPUTER_USE`); see [Open Factory Spec Support](/docs/concepts/spec-support).
 
 ### Sandbox Size
 
-With the `docker` provider, `instanceShape` limits each sandbox's CPUs and memory. If a runner asks for more than the Docker host can give, SpecFoundry lowers the limit and shows a warning in the run:
+With the `docker` provider, `instanceShape` limits each sandbox's CPUs and memory. If a runner asks for more than the Docker host can give, DeepFactory lowers the limit and shows a warning in the run:
 
 - **CPUs** go down to the number the host has.
 - **Memory** goes down to the host's total minus 1 GB, or to half the total on hosts with less than 2 GB. The rest is kept for the Control Plane, PostgreSQL and the system.
 
-SpecFoundry reads these numbers from the Docker daemon that runs the sandboxes, so they're right for Docker-in-Docker and remote daemons too. To stop the warning, lower `instanceShape`.
+DeepFactory reads these numbers from the Docker daemon that runs the sandboxes, so they're right for Docker-in-Docker and remote daemons too. To stop the warning, lower `instanceShape`.
 
 Without an `instanceShape`, a sandbox gets 2 CPUs and 4 GB, or [what the server's `limits` say](/docs/self-hosting/runtime-yaml#limits). Your factory's runners may ask for more than that. [A repo's own factory](/docs/self-hosting/security-and-networking#what-its-runs-may-use) may not.
 
@@ -43,20 +43,20 @@ The size is for one sandbox. Sandboxes that run at the same time share the host,
 
 ### Time and Disk
 
-A run may work for 2 hours and write 10 GB of files. Change both with [`limits`](/docs/self-hosting/runtime-yaml#limits) in `runtime.yaml`, or with `SPECFOUNDRY_MAX_RUN_HOURS` and `SPECFOUNDRY_MAX_RUN_DISK_GB`.
+A run may work for 2 hours and write 10 GB of files. Change both with [`limits`](/docs/self-hosting/runtime-yaml#limits) in `runtime.yaml`, or with `DEEPFACTORY_MAX_RUN_HOURS` and `DEEPFACTORY_MAX_RUN_DISK_GB`.
 
-At a limit, SpecFoundry stops everything in the sandbox, ends the run's [access to models](/docs/foundry-config/workers-and-harnesses#provider-keys), saves the work and marks the run as failed. The run says which limit it reached. A reply continues from the saved files, in a new sandbox with new limits.
+At a limit, DeepFactory stops everything in the sandbox, ends the run's [access to models](/docs/foundry-config/workers-and-harnesses#provider-keys), saves the work and marks the run as failed. The run says which limit it reached. A reply continues from the saved files, in a new sandbox with new limits.
 
 - **Time** counts from when the sandbox starts, and includes waiting for child runs. It applies to every sandbox provider.
 - **Disk** counts what the run writes, not its image. It applies to the `docker` provider only.
 
-**The disk limit isn't exact.** Most Docker installs can't hold a container to a size, so SpecFoundry measures each sandbox every few seconds. An agent that writes quickly can go past the limit before it's stopped, so keep more free space than the limit. For an exact limit, Docker needs the `overlay2` storage driver on an XFS disk mounted with `pquota`. SpecFoundry then also has Docker enforce the limit, with 1 GB on top so that work can still be saved.
+**The disk limit isn't exact.** Most Docker installs can't hold a container to a size, so DeepFactory measures each sandbox every few seconds. An agent that writes quickly can go past the limit before it's stopped, so keep more free space than the limit. For an exact limit, Docker needs the `overlay2` storage driver on an XFS disk mounted with `pquota`. DeepFactory then also has Docker enforce the limit, with 1 GB on top so that work can still be saved.
 
-If Docker's disk has less than 2 GB left, SpecFoundry stops one run at a time: runs from a repo's own factory first, then the one that uses the most. This check needs [the sandbox's own network](#egressproxy-networking), so it's off with `useInternalNetwork: false`.
+If Docker's disk has less than 2 GB left, DeepFactory stops one run at a time: runs from a repo's own factory first, then the one that uses the most. This check needs [the sandbox's own network](#egressproxy-networking), so it's off with `useInternalNetwork: false`.
 
 ## Default Sandbox Image
 
-Runs use `specfoundry-agents:2` when their runner doesn't name an image. It's built on your machine from `deploy/sandbox/Dockerfile` and isn't published anywhere. It contains Node.js 22, Git, and these agent CLIs:
+Runs use `deepfactory-agents:2` when their runner doesn't name an image. It's built on your machine from `deploy/sandbox/Dockerfile` and isn't published anywhere. It contains Node.js 22, Git, and these agent CLIs:
 
 | CLI | Version |
 | --- | --- |
@@ -66,9 +66,9 @@ Runs use `specfoundry-agents:2` when their runner doesn't name an image. It's bu
 | OpenCode | 1.19.6 |
 | Pi | 1.11.0 |
 
-Pi needs `specfoundry-agents:2` or later. If your runners name an older tag, change it there.
+Pi needs `deepfactory-agents:2` or later. If your runners name an older tag, change it there.
 
-`docker compose up --build` builds it for you. If you run SpecFoundry without Compose, build it once from the repository root:
+`docker compose up --build` builds it for you. If you run DeepFactory without Compose, build it once from the repository root:
 
 ```bash
 bun run sandbox:build
@@ -81,7 +81,7 @@ If the image is missing, the run fails with an error that says how to build it.
 Set `dockerImage` to any image that has `sh`, `git`, and the CLIs your workers use. The simplest way is to start from the default image:
 
 ```dockerfile
-FROM specfoundry-agents:2
+FROM deepfactory-agents:2
 RUN apt-get update && apt-get install -y python3
 ```
 
@@ -93,16 +93,16 @@ In the default image, agents run as the non-root user `agent`. The image names t
 
 ```dockerfile
 RUN useradd --create-home dev
-LABEL specfoundry.user=dev
+LABEL deepfactory.user=dev
 ```
 
-With the label, SpecFoundry gives that user the workspace and its home folder, and runs every command as that user. Leave the image itself on root (no `USER` line), so `setupCommands` can still install packages.
+With the label, DeepFactory gives that user the workspace and its home folder, and runs every command as that user. Leave the image itself on root (no `USER` line), so `setupCommands` can still install packages.
 
 Without the label, commands run as the image's own user. That works for images that run as root. A non-root image needs the label, or it can't write to `/workspace`.
 
 ## Sandbox Providers
 
-Select the sandbox provider in `runtime.yaml` (`sandbox.provider`), via `SPECFOUNDRY_SANDBOX`, or with `--sandbox`:
+Select the sandbox provider in `runtime.yaml` (`sandbox.provider`), via `DEEPFACTORY_SANDBOX`, or with `--sandbox`:
 
 | Provider | Isolation | `networkPolicy` Enforcement | Best For |
 | --- | --- | --- | --- |
@@ -118,7 +118,7 @@ An agent in the `local` sandbox still runs as your user and can open host files 
 
 ## Derived Image Caching & Prebuilding
 
-When using `DockerSandboxProvider`, runners with `setupCommands` are built into derived images tagged `specfoundry-runner-<name>:<runnerHash>` and reused across runs until `dockerImage` or `setupCommands` changes.
+When using `DockerSandboxProvider`, runners with `setupCommands` are built into derived images tagged `deepfactory-runner-<name>:<runnerHash>` and reused across runs until `dockerImage` or `setupCommands` changes.
 
 Runners based on the default image need it built first, or `runners build` stops with the build instructions.
 
@@ -126,24 +126,24 @@ To prebuild and push runner images in CI before deploying to Docker or Azure Con
 
 ```bash
 # Preview generated Dockerfiles and tags without building
-specfoundry runners build examples/sample-factory \
+deepfactory runners build examples/sample-factory \
   --registry acme.azurecr.io \
   --push \
   --dry-run
 
 # Build and push to your container registry
-specfoundry runners build examples/sample-factory \
+deepfactory runners build examples/sample-factory \
   --registry acme.azurecr.io \
   --push
 ```
 
 ```text title="Output"
-[PLAN] linux-standard -> acme.azurecr.io/specfoundry-runner-linux-standard:<runnerHash> (push)
+[PLAN] linux-standard -> acme.azurecr.io/deepfactory-runner-linux-standard:<runnerHash> (push)
 ```
 
 ## Bare Git Mirror Acceleration
 
-For local sandboxes, `RepoMirrorCache` maintains bare Git mirrors on disk (`sandbox.repoCacheDir` / `SPECFOUNDRY_REPO_CACHE_DIR`) and hydrates workspaces via `git clone --reference-if-able <mirrorPath>`.
+For local sandboxes, `RepoMirrorCache` maintains bare Git mirrors on disk (`sandbox.repoCacheDir` / `DEEPFACTORY_REPO_CACHE_DIR`) and hydrates workspaces via `git clone --reference-if-able <mirrorPath>`.
 
 Containerized and remote sandboxes fall back automatically to direct `git clone` with ephemeral HTTP `Authorization` headers that are never written into `.git/config`.
 

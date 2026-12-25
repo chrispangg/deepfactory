@@ -1,9 +1,9 @@
 import { readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseEnv } from "node:util";
-import { fillBothSettingNames, withBothSettingNames } from "@specfoundry/protocol";
+import { fillBothSettingNames, withBothSettingNames } from "@deepagentsdk/factory-protocol";
 
-const SIGN_IN_NAMES = Object.keys(withBothSettingNames({ SPECFOUNDRY_API_KEYS: "", SPECFOUNDRY_AUTH_ENABLED: "" }));
+const SIGN_IN_NAMES = Object.keys(withBothSettingNames({ DEEPFACTORY_API_KEYS: "", DEEPFACTORY_AUTH_ENABLED: "" }));
 
 /** Makes settings work under both names. `serve` says which old ones are still in use. */
 export function useBothSettingNames(command: string | undefined): void {

@@ -92,8 +92,8 @@ origin(({ event, branch }) => ({
       // The last two are for the tests of what a sandbox reaches.
       egress: { allow: [NPM, "cdn.alpinelinux.org", "github.com", "nodejs.org"] },
       env: {
-        SPECFOUNDRY_TEST_DOCKER_IMAGE: "specfoundry-test:1",
-        SPECFOUNDRY_TEST_POSTGRES_URL: "postgres://postgres@127.0.0.1:5432/postgres",
+        DEEPFACTORY_TEST_DOCKER_IMAGE: "deepfactory-test:1",
+        DEEPFACTORY_TEST_POSTGRES_URL: "postgres://postgres@127.0.0.1:5432/postgres",
       },
       steps: [
         // `git-daemon` has the HTTP server that containers clone from.
@@ -114,9 +114,9 @@ origin(({ event, branch }) => ({
         // Not pulled from Docker Hub, whose downloads come from hosts that change.
         [
           "apk add --no-cache --initdb --root /tmp/image --keys-dir /etc/apk/keys --repositories-file /etc/apk/repositories alpine-baselayout busybox curl git nodejs",
-          'tar -C /tmp/image -c . | docker import - "$SPECFOUNDRY_TEST_DOCKER_IMAGE"',
+          'tar -C /tmp/image -c . | docker import - "$DEEPFACTORY_TEST_DOCKER_IMAGE"',
           // Stands in for the default image, which each sandbox's network forwarder runs on.
-          'docker tag "$SPECFOUNDRY_TEST_DOCKER_IMAGE" specfoundry-agents:2',
+          'docker tag "$DEEPFACTORY_TEST_DOCKER_IMAGE" deepfactory-agents:2',
         ].join("\n"),
         "bun test --parallel=3 packages/adapter-sandbox-docker packages/core/test/session-restore.test.ts apps/cli/test/docker.test.ts",
         // The unit tests check the same cases on SQLite.

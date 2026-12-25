@@ -3,7 +3,7 @@ title: Foundry & Runs
 description: Open-source, self-hosted software factory and Cloud Agent Run control plane built on Open Factory Spec v0.2.0.
 ---
 
-**SpecFoundry** is the open-source, self-hosted control plane for [Open Factory Spec (`v0.2.0`)](https://github.com/warpdotdev/open-factory-spec) — the Dokploy or Coolify of Warp.dev.
+**DeepFactory** is the open-source, self-hosted control plane for [Open Factory Spec (`v0.2.0`)](https://github.com/warpdotdev/open-factory-spec) — the Dokploy or Coolify of Warp.dev.
 
 Run the exact same GitOps factory definition (`factory.yaml`, `workers/`, `runners/`, `stages/`, `automations/`, `scorers/`, `benchmarks/`) locally with SQLite or in production on your own VPS, Docker Engine, Dokploy, Coolify, or Azure Container Apps Dynamic Sessions.
 
@@ -12,7 +12,7 @@ Run the exact same GitOps factory definition (`factory.yaml`, `workers/`, `runne
 - **Cloud Agent Runs** — Launch sandboxed coding agents (`claude-code`, `codex`, `opencode`, `gemini-cli`, `pi`, `mock`, or custom CLIs) with live SSE transcripts, changes grouped by file, multi-turn follow-ups, cooperative cancellation, and opt-in pull request delivery across GitHub, GitLab, and Azure DevOps.
 - **Blueprints & Human Gates** — Execute durable database-backed multi-stage DAGs with nested scopes, conditional routing evaluators, same-worker session continuity, and stateless human approval gates.
 - **Factories in Repos** — Keep a factory in a repo's `factory/` folder, and runs on that repo [use it within the server's limits](/docs/foundry-config/repo-factories).
-- **Automations & Interactive Triggers** — Dispatch runs from GitHub webhooks, `/specfoundry` PR comments, Slack slash commands and mentions, Microsoft Teams outgoing webhooks, custom signed webhooks, or 5-field UTC cron schedules.
+- **Automations & Interactive Triggers** — Dispatch runs from GitHub webhooks, `/deepfactory` PR comments, Slack slash commands and mentions, Microsoft Teams outgoing webhooks, custom signed webhooks, or 5-field UTC cron schedules.
 - **Scorers, Benchmarks & Analytics** — Evaluate completed runs with LLM judges, run multi-configuration benchmark suites, inspect token and USD spend by worker/model/day, inspect the server's factory and health, and manage per-repo secrets as an admin.
 - **Security & Budget Guardrails** — Built-in API key and session-cookie authentication with RBAC (`admin`, `operator`, `viewer`), automatic secret redaction before persistence or broadcast, provider keys that stay on the server, token/USD caps per run and per Blueprint task, and `EgressProxy` outbound allowlists.
 
@@ -48,7 +48,7 @@ The bundled Web Control Plane serves on port `4310` alongside the REST API, SSE 
   <Card
     title="Self-Hosting Guide"
     href="/docs/self-hosting"
-    description="Deploy SpecFoundry on Docker Compose, Dokploy, Coolify, or Azure ACA."
+    description="Deploy DeepFactory on Docker Compose, Dokploy, Coolify, or Azure ACA."
   />
   <Card
     title="Developers & Plugins"

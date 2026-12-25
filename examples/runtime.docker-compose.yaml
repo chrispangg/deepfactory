@@ -1,4 +1,4 @@
-# SpecFoundry Self-Hosted Container Profile (Docker Compose / Dokploy VPS)
+# DeepFactory Self-Hosted Container Profile (Docker Compose / Dokploy VPS)
 # Runs Control Plane + Web UI + PostgreSQL + Docker Engine sandboxes on a single host/VPS.
 
 state:
@@ -8,19 +8,19 @@ state:
 
 artifacts:
   provider: local-fs
-  root: ${SPECFOUNDRY_ARTIFACTS_DIR:-/data/artifacts}
+  root: ${DEEPFACTORY_ARTIFACTS_DIR:-/data/artifacts}
 
 secrets:
   provider: env
-  dotenvPath: ${SPECFOUNDRY_SECRETS_FILE:-/data/.env.secrets}
+  dotenvPath: ${DEEPFACTORY_SECRETS_FILE:-/data/.env.secrets}
 
 sandbox:
   provider: docker
-  repoCacheDir: ${SPECFOUNDRY_REPO_CACHE_DIR:-/data/repo-cache}
-  controlPlaneContainer: ${SPECFOUNDRY_CONTROL_PLANE_CONTAINER:-auto}
-  containerProxyHost: ${SPECFOUNDRY_DOCKER_PROXY_HOST:-host.docker.internal}
-  useInternalNetwork: ${SPECFOUNDRY_DOCKER_INTERNAL_NETWORK:-true}
-  privateHosts: ${SPECFOUNDRY_SANDBOX_PRIVATE_HOSTS:-}
+  repoCacheDir: ${DEEPFACTORY_REPO_CACHE_DIR:-/data/repo-cache}
+  controlPlaneContainer: ${DEEPFACTORY_CONTROL_PLANE_CONTAINER:-auto}
+  containerProxyHost: ${DEEPFACTORY_DOCKER_PROXY_HOST:-host.docker.internal}
+  useInternalNetwork: ${DEEPFACTORY_DOCKER_INTERNAL_NETWORK:-true}
+  privateHosts: ${DEEPFACTORY_SANDBOX_PRIVATE_HOSTS:-}
 
 # Limits for factories that repos bring themselves. The secrets each repo was given live on the data
 # volume, because the factory folder is read-only here.
@@ -28,9 +28,9 @@ repoFactories:
   secretsDir: /data/repo-secrets
 
 harnesses:
-  # Set SPECFOUNDRY_HARNESS=auto (or empty) to use each worker's configured harness (claude-code / codex).
-  # Set SPECFOUNDRY_HARNESS=mock for zero-API-key smoke testing.
-  defaultOverride: ${SPECFOUNDRY_HARNESS:-}
+  # Set DEEPFACTORY_HARNESS=auto (or empty) to use each worker's configured harness (claude-code / codex).
+  # Set DEEPFACTORY_HARNESS=mock for zero-API-key smoke testing.
+  defaultOverride: ${DEEPFACTORY_HARNESS:-}
 
 notifiers:
   - provider: teams
@@ -39,4 +39,4 @@ notifiers:
 
 server:
   host: 0.0.0.0
-  port: ${SPECFOUNDRY_PORT:-4310}
+  port: ${DEEPFACTORY_PORT:-4310}

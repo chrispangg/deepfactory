@@ -6,7 +6,7 @@ import {
   type StateStore,
   type TaskBudget,
   type TaskRecord,
-} from "@specfoundry/protocol";
+} from "@deepagentsdk/factory-protocol";
 import { estimateHighestUse, ModelReplyReader, type ModelPrices } from "./model-usage.ts";
 import { DEFAULT_REPO_BUDGET, describeReachedDayLimit, getSpendingDay, limitRepoTask, type RepoBudget } from "./repo-budget.ts";
 import { describeReachedLimit, resolveTaskLimit, sumTaskUsage, type TaskUsage } from "./task-limit.ts";
@@ -34,7 +34,7 @@ export interface UsageLimitsOptions {
 }
 
 export function describeUnknownPrice(model: string): string {
-  return `SpecFoundry doesn't know what '${model}' costs, so a repo's own factory can't use it. The server's owner can add it to 'modelPrices' in runtime.yaml.`;
+  return `DeepFactory doesn't know what '${model}' costs, so a repo's own factory can't use it. The server's owner can add it to 'modelPrices' in runtime.yaml.`;
 }
 
 const NOTHING: TaskUsage = { tokens: 0, costUsd: 0 };

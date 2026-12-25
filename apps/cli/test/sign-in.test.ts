@@ -8,13 +8,13 @@ import { cleanUp, cleanups, DATABASES } from "./blueprint-host.ts";
 
 const REPO = resolve(import.meta.dir, "../../..");
 const CLI = join(REPO, "apps/cli/src/index.ts");
-const POSTGRES_URL = process.env.SPECFOUNDRY_TEST_POSTGRES_URL;
+const POSTGRES_URL = process.env.DEEPFACTORY_TEST_POSTGRES_URL;
 
 afterEach(cleanUp);
 
 /** An install with a database of its own, whose server can be started more than once. */
 async function createInstall(database: (typeof DATABASES)[number]) {
-  const dir = mkdtempSync(join(tmpdir(), "specfoundry-sign-in-"));
+  const dir = mkdtempSync(join(tmpdir(), "deepfactory-sign-in-"));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
   let state: Record<string, unknown> = { provider: "sqlite", path: join(dir, "state.db") };
   if (database === "postgres") {
@@ -39,7 +39,7 @@ async function createInstall(database: (typeof DATABASES)[number]) {
   );
 
   const run = (args: string[], env: Record<string, string>) => {
-    const { SPECFOUNDRY_API_KEYS: _, SPECFOUNDRY_AUTH_ENABLED: __, ...inherited } = process.env;
+    const { DEEPFACTORY_API_KEYS: _, DEEPFACTORY_AUTH_ENABLED: __, ...inherited } = process.env;
     return Bun.spawn(["bun", CLI, ...args, "--runtime", runtime], {
       cwd: REPO,
       env: { ...inherited, ...env },
@@ -111,7 +111,7 @@ describe.each([...DATABASES])("sign-in when nobody set it up (%s)", (database) =
     expect(await install.readKey()).toBe(key!);
     await second.stop();
 
-    const configured = await install.start("0.0.0.0", { SPECFOUNDRY_API_KEYS: "my-own-key" });
+    const configured = await install.start("0.0.0.0", { DEEPFACTORY_API_KEYS: "my-own-key" });
     expect(await configured.getStatus(key)).toBe(401);
     expect(await configured.getStatus("my-own-key")).toBe(200);
   });
@@ -128,7 +128,7 @@ describe.each([...DATABASES])("sign-in when nobody set it up (%s)", (database) =
     await exposed.stop();
 
     await install.forgetKey();
-    const configured = await install.start("0.0.0.0", { SPECFOUNDRY_API_KEYS: "my-own-key" });
+    const configured = await install.start("0.0.0.0", { DEEPFACTORY_API_KEYS: "my-own-key" });
     await configured.stop();
     const withoutKeys = await install.start("0.0.0.0");
     expect(await withoutKeys.getStatus()).toBe(401);
@@ -148,14 +148,14 @@ describe.each([...DATABASES])("sign-in when nobody set it up (%s)", (database) =
     expect(await upgraded.getMe()).toMatchObject({ authEnabled: false, signInNotSetUp: true });
     await upgraded.stop();
 
-    const turnedOn = await install.start("0.0.0.0", { SPECFOUNDRY_AUTH_ENABLED: "true" });
+    const turnedOn = await install.start("0.0.0.0", { DEEPFACTORY_AUTH_ENABLED: "true" });
     expect(await turnedOn.getStatus()).toBe(401);
     expect(await turnedOn.getStatus(KEY.exec(turnedOn.log)![0])).toBe(200);
   });
 
   test("an owner can turn it off without a warning", async () => {
     const install = await createInstall(database);
-    const server = await install.start("0.0.0.0", { SPECFOUNDRY_AUTH_ENABLED: "false" });
+    const server = await install.start("0.0.0.0", { DEEPFACTORY_AUTH_ENABLED: "false" });
     expect(server.log).not.toContain("WARNING");
     expect(await server.getStatus()).toBe(200);
     expect(await server.getMe()).not.toHaveProperty("signInNotSetUp");
@@ -163,7 +163,7 @@ describe.each([...DATABASES])("sign-in when nobody set it up (%s)", (database) =
 
   test("an empty setting counts as not set", async () => {
     const install = await createInstall(database);
-    const server = await install.start("0.0.0.0", { SPECFOUNDRY_AUTH_ENABLED: "", SPECFOUNDRY_API_KEYS: "" });
+    const server = await install.start("0.0.0.0", { DEEPFACTORY_AUTH_ENABLED: "", DEEPFACTORY_API_KEYS: "" });
     expect(await server.getStatus()).toBe(401);
   });
 });

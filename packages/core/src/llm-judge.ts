@@ -1,5 +1,5 @@
-import type { SecretProvider } from "@specfoundry/protocol";
-import type { BlueprintGate } from "@specfoundry/spec";
+import type { SecretProvider } from "@deepagentsdk/factory-protocol";
+import type { BlueprintGate } from "@deepagentsdk/factory-spec";
 import {
   DeterministicBlueprintEvaluator,
   type BlueprintEvaluator,
@@ -154,7 +154,7 @@ interface ApiKeySource {
 async function resolveApiKey({ apiKey, secretProvider, apiKeySecret }: ApiKeySource): Promise<string> {
   if (apiKey) return apiKey;
   const secrets = await secretProvider
-    ?.resolve([apiKeySecret], { factoryName: "specfoundry", purpose: "scorer" })
+    ?.resolve([apiKeySecret], { factoryName: "deepfactory", purpose: "scorer" })
     .catch(() => undefined);
   const key = secrets?.[apiKeySecret]?.trim();
   if (key) return key;

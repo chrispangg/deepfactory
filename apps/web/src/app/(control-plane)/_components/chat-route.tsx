@@ -22,7 +22,7 @@ import { HOME_ROUTE } from "@/lib/control-plane-routes";
 import { buildRequests } from "@/lib/requests";
 import { SAMPLE_MODE_WRITE_NOTICE } from "@/lib/sample-data";
 
-const SIDEBAR_KEY = "specfoundry:chat-sidebar";
+const SIDEBAR_KEY = "deepfactory:chat-sidebar";
 
 function Message({ headerStart, children }: { headerStart: ReactNode; children: ReactNode }) {
   return (

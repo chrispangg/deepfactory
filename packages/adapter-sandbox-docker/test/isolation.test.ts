@@ -1,11 +1,11 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { networkInterfaces } from "node:os";
-import type { NetworkPolicy, ResolvedRunner } from "@specfoundry/spec";
-import type { SandboxHandle } from "@specfoundry/protocol";
+import type { NetworkPolicy, ResolvedRunner } from "@deepagentsdk/factory-spec";
+import type { SandboxHandle } from "@deepagentsdk/factory-protocol";
 import { BunProcessExecutor, DockerSandboxProvider, EgressProxy } from "../src/index.ts";
 
 /** Set it to an image that has `sh`, `curl`, `git` and Node.js to run these against a real Docker daemon. */
-const DOCKER_IMAGE = process.env.SPECFOUNDRY_TEST_DOCKER_IMAGE;
+const DOCKER_IMAGE = process.env.DEEPFACTORY_TEST_DOCKER_IMAGE;
 
 const MCP_PATH = "/api/v1/mcp/multi-agent";
 /** Stands in for the server: it listens on every address, as the one in Docker does. */
@@ -99,7 +99,7 @@ describe.skipIf(!DOCKER_IMAGE)("a real Docker sandbox", () => {
   ] as Array<[string, NetworkPolicy | null]>) {
     test(`with ${name} can't reach this machine, except for what the run may call`, () =>
       withSandbox(policy, async (sh, handle) => {
-        const hosts = ["127.0.0.1", "localhost", "[::1]", "host.docker.internal", "0.0.0.0", "specfoundry-proxy"];
+        const hosts = ["127.0.0.1", "localhost", "[::1]", "host.docker.internal", "0.0.0.0", "deepfactory-proxy"];
         hosts.push(...ownAddresses().map((a) => a.address));
         const urls = hosts.flatMap((host) => [
           `http://${host}:${server.port}/api/v1/runs`,

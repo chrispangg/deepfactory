@@ -1,4 +1,4 @@
-import { DEFAULT_SANDBOX_IMAGE, sandboxImageNames } from "@specfoundry/protocol";
+import { DEFAULT_SANDBOX_IMAGE, sandboxImageNames } from "@deepagentsdk/factory-protocol";
 import {
   computeRunnerHash,
   type BlueprintGate,
@@ -12,7 +12,7 @@ import {
   type ResolvedRunner,
   type ResolvedScorer,
   type ResolvedWorker,
-} from "@specfoundry/spec";
+} from "@deepagentsdk/factory-spec";
 import { DEFAULT_RUN_LIMITS } from "./run-limits.ts";
 
 /**

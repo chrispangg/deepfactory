@@ -3,12 +3,12 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { ClaudeCodeHarnessAdapter } from "@specfoundry/adapter-harness-claude";
-import { LocalSandboxProvider } from "@specfoundry/adapter-sandbox-docker";
-import { EnvSecretProvider } from "@specfoundry/adapter-secrets-env";
-import { LocalFsArtifactStore, SqliteStateStore } from "@specfoundry/adapter-store-drizzle";
-import { getRepoKey, type FactorySource, type TaskBudget } from "@specfoundry/protocol";
-import type { CompiledFactory, ResolvedBlueprintStage } from "@specfoundry/spec";
+import { ClaudeCodeHarnessAdapter } from "@deepagentsdk/factory-adapter-harness-claude";
+import { LocalSandboxProvider } from "@deepagentsdk/factory-adapter-sandbox-docker";
+import { EnvSecretProvider } from "@deepagentsdk/factory-adapter-secrets-env";
+import { LocalFsArtifactStore, SqliteStateStore } from "@deepagentsdk/factory-adapter-store-drizzle";
+import { getRepoKey, type FactorySource, type TaskBudget } from "@deepagentsdk/factory-protocol";
+import type { CompiledFactory, ResolvedBlueprintStage } from "@deepagentsdk/factory-spec";
 import {
   BlueprintOrchestrator,
   CloudAgentRunEngine,

@@ -2,7 +2,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { connect as netConnect, isIP, type Socket } from "node:net";
-import type { NetworkPolicy } from "@specfoundry/spec";
+import type { NetworkPolicy } from "@deepagentsdk/factory-spec";
 import { resolveAllowedAddresses } from "./private-addresses.ts";
 
 export interface EgressAuditEntry {
@@ -54,7 +54,7 @@ export function isHostAllowed(host: string, policy?: NetworkPolicy | null): bool
 /** Paths under this one and the password lead to `serverUrls`, by position: `.../0/...` is the first. */
 const SERVER_PATH = "/server/";
 const USER = "run";
-const CHALLENGE = 'Basic realm="SpecFoundry"';
+const CHALLENGE = 'Basic realm="DeepFactory"';
 const NEEDS_PASSWORD = "This proxy belongs to one run. Use the address in that run's HTTP_PROXY.\n";
 
 export interface EgressProxyOptions {
@@ -188,10 +188,10 @@ export class EgressProxy {
     });
     if (addresses.length > 0) return { addresses };
     const fix = this.trustsAllowedHosts
-      ? "add it to allowedHosts or SPECFOUNDRY_SANDBOX_PRIVATE_HOSTS"
-      : "the server's owner has to add it to SPECFOUNDRY_SANDBOX_PRIVATE_HOSTS";
+      ? "add it to allowedHosts or DEEPFACTORY_SANDBOX_PRIVATE_HOSTS"
+      : "the server's owner has to add it to DEEPFACTORY_SANDBOX_PRIVATE_HOSTS";
     return {
-      refusal: `Egress blocked: ${host} is on a private network, or is the SpecFoundry server itself. If agents need it, ${fix}.\n`,
+      refusal: `Egress blocked: ${host} is on a private network, or is the DeepFactory server itself. If agents need it, ${fix}.\n`,
     };
   }
 
@@ -222,7 +222,7 @@ export class EgressProxy {
       return;
     }
     if (isDirect) {
-      reply(403, "This part of the SpecFoundry server isn't open to sandboxes.\n");
+      reply(403, "This part of the DeepFactory server isn't open to sandboxes.\n");
       return;
     }
 

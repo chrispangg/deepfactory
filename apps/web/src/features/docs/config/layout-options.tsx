@@ -12,7 +12,7 @@ export function docsLayoutOptions(): BaseLayoutProps {
           <span className="flex h-6 w-6 items-center justify-center rounded-md border border-emerald-500/35 bg-emerald-500/15 text-emerald-400">
             <Workflow className="h-3.5 w-3.5" />
           </span>
-          <span>SpecFoundry Docs</span>
+          <span>DeepFactory Docs</span>
         </span>
       ),
       url: "/docs",

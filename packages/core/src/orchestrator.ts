@@ -22,7 +22,7 @@ import type {
   TaskRecord,
   TaskRetry,
   TaskStep,
-} from "@specfoundry/protocol";
+} from "@deepagentsdk/factory-protocol";
 import type {
   CompiledFactory,
   BlueprintEdge,
@@ -30,7 +30,7 @@ import type {
   ResolvedBlueprint,
   ResolvedBlueprintStage,
   ResolvedWorker,
-} from "@specfoundry/spec";
+} from "@deepagentsdk/factory-spec";
 import { CloudAgentRunEngine, type FinishedWork } from "./cloud-agent-runner.ts";
 import {
   DeterministicBlueprintEvaluator,
@@ -426,7 +426,7 @@ export class BlueprintOrchestrator {
               ? {
                   _repo: {
                     ...req.repo,
-                    workingBranch: req.repo.workingBranch ?? `specfoundry/${taskId}`,
+                    workingBranch: req.repo.workingBranch ?? `deepfactory/${taskId}`,
                   },
                 }
               : {}),
@@ -1301,7 +1301,7 @@ export class BlueprintOrchestrator {
       await holdLease();
       // A reply to the run then pushes its work and opens the pull request too.
       await this.stateStore.updateRun(runId, { repoSpec: repo });
-      const message = `${problem} To try again, retry the task in the app or run \`specfoundry task retry ${task.id} --server <url> --token <key>\`. That only opens the pull request, and no stage runs again. With sign-in on, the key has to be one of the server's API keys. Without it, leave out --token.`;
+      const message = `${problem} To try again, retry the task in the app or run \`deepfactory task retry ${task.id} --server <url> --token <key>\`. That only opens the pull request, and no stage runs again. With sign-in on, the key has to be one of the server's API keys. Without it, leave out --token.`;
       const event = { kind: "error", code: "PULL_REQUEST_NOT_OPENED", message, fatal: true } as const;
       await this.emitEvent(task.id, event, { runId, stageName: run.stageName });
       return message;

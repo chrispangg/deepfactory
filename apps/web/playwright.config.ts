@@ -21,7 +21,7 @@ function serve(
   url: string,
   { apiKeys = "", agent = "mock", factory = "examples/sample-factory" } = {},
 ) {
-  const state = mkdtempSync(join(tmpdir(), "specfoundry-e2e-"));
+  const state = mkdtempSync(join(tmpdir(), "deepfactory-e2e-"));
   const runtime = join(state, "runtime.yaml");
   writeFileSync(
     runtime,
@@ -50,7 +50,7 @@ function serve(
     ].join(" "),
     cwd: repoRoot,
     env: {
-      SPECFOUNDRY_API_KEYS: apiKeys,
+      DEEPFACTORY_API_KEYS: apiKeys,
       // The sample factory's workers declare these, and only the mock agent runs without them.
       NPM_READ_TOKEN: "e2e",
       SENTRY_WEBHOOK_SECRET: "e2e",

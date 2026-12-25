@@ -7,8 +7,8 @@ import { basename, dirname, join } from "node:path";
 import {
   assertSandboxProviderConformance,
   type ExecStreamChunk,
-} from "@specfoundry/protocol";
-import { computeRunnerHash, type ResolvedRunner } from "@specfoundry/spec";
+} from "@deepagentsdk/factory-protocol";
+import { computeRunnerHash, type ResolvedRunner } from "@deepagentsdk/factory-spec";
 import {
   DockerSandboxProvider,
   EgressProxy,
@@ -150,15 +150,15 @@ describe("EgressProxy & networkPolicy", () => {
 
 describe("RepoMirrorCache", () => {
   test("creates bare mirror and accelerates workspace clone with --reference", () => {
-    const root = makeTempDir("specfoundry-git-cache-");
+    const root = makeTempDir("deepfactory-git-cache-");
     const originRepo = join(root, "origin-repo");
     const cacheDir = join(root, "cache");
     const workspace = join(root, "workspace-checkout");
 
     mkdirSync(originRepo, { recursive: true });
     Bun.spawnSync(["git", "init", "-b", "main"], { cwd: originRepo });
-    Bun.spawnSync(["git", "config", "user.email", "test@specfoundry.dev"], { cwd: originRepo });
-    Bun.spawnSync(["git", "config", "user.name", "SpecFoundry Test"], { cwd: originRepo });
+    Bun.spawnSync(["git", "config", "user.email", "test@deepfactory.dev"], { cwd: originRepo });
+    Bun.spawnSync(["git", "config", "user.name", "DeepFactory Test"], { cwd: originRepo });
     writeFileSync(join(originRepo, "hello.txt"), "hello-mirror\n");
     Bun.spawnSync(["git", "add", "hello.txt"], { cwd: originRepo });
     Bun.spawnSync(["git", "commit", "-m", "init"], { cwd: originRepo });
@@ -272,7 +272,7 @@ describe("DockerSandboxProvider", () => {
         }
         if (cmd[1] === "run") {
           const cid = `fake-cid-${containerFs.size + 1}`;
-          containerFs.set(cid, makeTempDir("specfoundry-fake-docker-"));
+          containerFs.set(cid, makeTempDir("deepfactory-fake-docker-"));
           return { exitCode: 0, stdout: `${cid}\n`, stderr: "" };
         }
         if (cmd[1] === "cp") {
@@ -280,7 +280,7 @@ describe("DockerSandboxProvider", () => {
           if (cmd[2] === "-" && opts?.stdin) {
             const cid = cmd[3]!.split(":")[0]!;
             const root = containerFs.get(cid)!;
-            const tarPath = join(makeTempDir("specfoundry-untar-"), "in.tar");
+            const tarPath = join(makeTempDir("deepfactory-untar-"), "in.tar");
             writeFileSync(tarPath, opts.stdin);
             Bun.spawnSync(["tar", "-xf", tarPath, "-C", root]);
             return { exitCode: 0, stdout: "", stderr: "" };
@@ -313,7 +313,7 @@ describe("DockerSandboxProvider", () => {
     await provider.resolveRunner(SAMPLE_RUNNER);
     const buildCalls = calls.filter((c) => c[0] === "docker" && c[1] === "build");
     expect(buildCalls.length).toBe(1);
-    expect(buildCalls[0]).toContain(`specfoundry-runner:${SAMPLE_RUNNER.runnerHash}`);
+    expect(buildCalls[0]).toContain(`deepfactory-runner:${SAMPLE_RUNNER.runnerHash}`);
 
     // Allocating with networkPolicy creates an --internal network and wires HTTP_PROXY
     const target = await provider.resolveRunner(SAMPLE_RUNNER);
@@ -335,7 +335,7 @@ describe("DockerSandboxProvider", () => {
     expect(runCall).toContain("4");
     expect(runCall).toContain("--memory");
     expect(runCall).toContain("8g");
-    expect(runCall.join(" ")).toMatch(/ HTTP_PROXY=http:\/\/run:[\w-]{32}@specfoundry-proxy:8080 /);
+    expect(runCall.join(" ")).toMatch(/ HTTP_PROXY=http:\/\/run:[\w-]{32}@deepfactory-proxy:8080 /);
   });
 
   test("fails closed on non-Linux runners", async () => {
@@ -362,14 +362,14 @@ describe("DockerSandboxProvider", () => {
         }
         if (cmd[1] === "run") {
           const cid = `sibling-cid-${containerFs.size + 1}`;
-          containerFs.set(cid, makeTempDir("specfoundry-sibling-docker-"));
+          containerFs.set(cid, makeTempDir("deepfactory-sibling-docker-"));
           return { exitCode: 0, stdout: `${cid}\n`, stderr: "" };
         }
         if (cmd[1] === "cp") {
           if (cmd[2] === "-" && opts?.stdin) {
             const cid = cmd[3]!.split(":")[0]!;
             const root = containerFs.get(cid)!;
-            const tarPath = join(makeTempDir("specfoundry-untar-sibling-"), "in.tar");
+            const tarPath = join(makeTempDir("deepfactory-untar-sibling-"), "in.tar");
             writeFileSync(tarPath, opts.stdin);
             Bun.spawnSync(["tar", "-xf", tarPath, "-C", root]);
             return { exitCode: 0, stdout: "", stderr: "" };
@@ -386,7 +386,7 @@ describe("DockerSandboxProvider", () => {
 
     const provider = new DockerSandboxProvider({
       executor: fakeExecutor,
-      controlPlaneContainer: "specfoundry-cp-container",
+      controlPlaneContainer: "deepfactory-cp-container",
     });
 
     const target = await provider.resolveRunner(SAMPLE_RUNNER);
@@ -412,7 +412,7 @@ describe("DockerSandboxProvider", () => {
     expect(forwarder).toContain("specfoundry_default");
     expect(forwarder).toContain("TARGET_HOST=172.20.0.3");
     expect(forwarder).toContain("sha256:server");
-    expect(sandbox!.join(" ")).toMatch(/ HTTP_PROXY=http:\/\/run:[\w-]{32}@specfoundry-proxy:8080 /);
+    expect(sandbox!.join(" ")).toMatch(/ HTTP_PROXY=http:\/\/run:[\w-]{32}@deepfactory-proxy:8080 /);
 
     const network = sandbox![sandbox!.indexOf("--network") + 1]!;
     const connected = calls.filter((c) => c[1] === "network" && c[2] === "connect");
@@ -516,12 +516,12 @@ describe("DockerSandboxProvider", () => {
 
     // First call -> cache miss -> docker build
     const first = await provider.ensureRunnerImageCached(runnerV1);
-    expect(first).toEqual({ targetRef: `specfoundry-runner:${hashV1}`, cacheHit: false });
-    expect(builtTags).toEqual([`specfoundry-runner:${hashV1}`]);
+    expect(first).toEqual({ targetRef: `deepfactory-runner:${hashV1}`, cacheHit: false });
+    expect(builtTags).toEqual([`deepfactory-runner:${hashV1}`]);
 
     // Second call with identical setupCommands -> cache hit -> no rebuild
     const second = await provider.ensureRunnerImageCached(runnerV1);
-    expect(second).toEqual({ targetRef: `specfoundry-runner:${hashV1}`, cacheHit: true });
+    expect(second).toEqual({ targetRef: `deepfactory-runner:${hashV1}`, cacheHit: true });
     expect(builtTags).toHaveLength(1);
 
     // Changing setupCommands changes runnerHash -> cache miss -> rebuilds new tag
@@ -539,15 +539,15 @@ describe("DockerSandboxProvider", () => {
     };
 
     const third = await provider.ensureRunnerImageCached(runnerV2);
-    expect(third).toEqual({ targetRef: `specfoundry-runner:${hashV2}`, cacheHit: false });
+    expect(third).toEqual({ targetRef: `deepfactory-runner:${hashV2}`, cacheHit: false });
     expect(builtTags).toEqual([
-      `specfoundry-runner:${hashV1}`,
-      `specfoundry-runner:${hashV2}`,
+      `deepfactory-runner:${hashV1}`,
+      `deepfactory-runner:${hashV2}`,
     ]);
 
     // Subsequent call with V2 hits cache
     const fourth = await provider.ensureRunnerImageCached(runnerV2);
-    expect(fourth).toEqual({ targetRef: `specfoundry-runner:${hashV2}`, cacheHit: true });
+    expect(fourth).toEqual({ targetRef: `deepfactory-runner:${hashV2}`, cacheHit: true });
     expect(builtTags).toHaveLength(2);
   });
 });

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { Chat, Turn } from "@specfoundry/web/chat/build-chat";
+import type { Chat, Turn } from "@deepagentsdk/factory-web/chat/build-chat";
 import { createChatPrinter, toChatLines } from "../src/chat-lines.ts";
 
 const AT = "2026-01-01T00:00:00.000Z";

@@ -1,5 +1,5 @@
 import { describe, test } from "bun:test";
-import type { ResolvedRunner } from "@specfoundry/spec";
+import type { ResolvedRunner } from "@deepagentsdk/factory-spec";
 import {
   assertArtifactStoreConformance,
   assertHarnessAdapterConformance,

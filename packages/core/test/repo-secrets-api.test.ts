@@ -2,11 +2,11 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { MockHarnessAdapter } from "@specfoundry/adapter-harness-mock";
-import { LocalSandboxProvider } from "@specfoundry/adapter-sandbox-docker";
-import { EnvSecretProvider } from "@specfoundry/adapter-secrets-env";
-import { LocalFsArtifactStore, SqliteStateStore } from "@specfoundry/adapter-store-drizzle";
-import { compileFactory } from "@specfoundry/spec";
+import { MockHarnessAdapter } from "@deepagentsdk/factory-adapter-harness-mock";
+import { LocalSandboxProvider } from "@deepagentsdk/factory-adapter-sandbox-docker";
+import { EnvSecretProvider } from "@deepagentsdk/factory-adapter-secrets-env";
+import { LocalFsArtifactStore, SqliteStateStore } from "@deepagentsdk/factory-adapter-store-drizzle";
+import { compileFactory } from "@deepagentsdk/factory-spec";
 import {
   BlueprintOrchestrator,
   createControlPlaneHandler,
@@ -29,7 +29,7 @@ function createServer(opts?: {
   offReason?: string;
   renamed?: Record<string, { owner: string; name: string }>;
 }) {
-  const dir = mkdtempSync(join(tmpdir(), "specfoundry-repo-secrets-api-"));
+  const dir = mkdtempSync(join(tmpdir(), "deepfactory-repo-secrets-api-"));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
 
   const factoryDir = join(dir, "factory");
@@ -83,7 +83,7 @@ function createServer(opts?: {
 
 describe("RepoSecretStore.listAll", () => {
   test("lists repos and secret names without values, handles subgroup owners, and ignores temp files", () => {
-    const dir = mkdtempSync(join(tmpdir(), "specfoundry-repo-secrets-store-"));
+    const dir = mkdtempSync(join(tmpdir(), "deepfactory-repo-secrets-store-"));
     cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
     const folder = join(dir, "repo-secrets");
     const store = new RepoSecretStore(folder);

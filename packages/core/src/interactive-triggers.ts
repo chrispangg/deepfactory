@@ -8,11 +8,11 @@ import type {
   RunRepoSpec,
   SecretProvider,
   StateStore,
-} from "@specfoundry/protocol";
-import { BOT_LOGINS, COMMENT_ACK_MARKERS, MENTION_PATTERN } from "@specfoundry/protocol";
+} from "@deepagentsdk/factory-protocol";
+import { BOT_LOGINS, COMMENT_ACK_MARKERS, MENTION_PATTERN } from "@deepagentsdk/factory-protocol";
 import type { CloudAgentRunEngine } from "./cloud-agent-runner.ts";
 
-export const SPECFOUNDRY_COMMENT_ACK_MARKER = "<!-- specfoundry:ack -->";
+export const DEEPFACTORY_COMMENT_ACK_MARKER = "<!-- deepfactory:ack -->";
 
 const BOT_LOGIN_SET = new Set(BOT_LOGINS);
 const LINE_START_MENTION = new RegExp(`(?:^|\\r?\\n)[ \\t]*${MENTION_PATTERN}(?=$|[\\s,:;-])[ \\t,:;-]*([\\s\\S]*)`, "i");
@@ -52,8 +52,8 @@ function isBotComment(author: string, userType: string | undefined, body: string
 }
 
 /**
- * Extracts the instruction text after `/specfoundry` or `@specfoundry` while
- * avoiding false positives on email addresses (e.g. `ops@specfoundry.dev`).
+ * Extracts the instruction text after `/deepfactory` or `@deepfactory` while
+ * avoiding false positives on email addresses (e.g. `ops@deepfactory.dev`).
  */
 function extractMentionInstruction(body: string): string | null {
   // Prefer a directive at the start of a line; otherwise match an inline mention at a word boundary
@@ -94,7 +94,7 @@ export interface ParsedAgentMentionCommand {
 }
 
 /**
- * Detects `/specfoundry <instruction>` or `@specfoundry <instruction>` inside
+ * Detects `/deepfactory <instruction>` or `@deepfactory <instruction>` inside
  * GitHub `issue_comment` (PR comments) and `pull_request_review_comment` webhooks.
  * Ignores bot self-comments and non-PR issue comments to prevent infinite loops.
  */
@@ -250,7 +250,7 @@ const GITHUB_ROLES = [
 ];
 const DEFAULT_COMMENT_ROLES = "OWNER,MEMBER,COLLABORATOR";
 
-/** Reads `SPECFOUNDRY_GITHUB_COMMENT_ROLES`: whose GitHub comments may start agents. */
+/** Reads `DEEPFACTORY_GITHUB_COMMENT_ROLES`: whose GitHub comments may start agents. */
 export function parseGitHubCommentRoles(setting: string | undefined): string[] {
   const roles = (setting?.trim() || DEFAULT_COMMENT_ROLES)
     .split(",")
@@ -259,7 +259,7 @@ export function parseGitHubCommentRoles(setting: string | undefined): string[] {
   for (const role of roles) {
     if (!GITHUB_ROLES.includes(role)) {
       throw new Error(
-        `SPECFOUNDRY_GITHUB_COMMENT_ROLES has '${role}', which isn't one of ${GITHUB_ROLES.join(", ")}.`,
+        `DEEPFACTORY_GITHUB_COMMENT_ROLES has '${role}', which isn't one of ${GITHUB_ROLES.join(", ")}.`,
       );
     }
   }
@@ -379,7 +379,7 @@ export async function handleGitHubPrCommentTrigger(
           owner: command.owner,
           name: command.repo,
           baseBranch: command.baseBranch ?? "main",
-          workingBranch: command.headBranch ?? `specfoundry/pr-${command.prNumber}`,
+          workingBranch: command.headBranch ?? `deepfactory/pr-${command.prNumber}`,
           autoCreatePr: false,
         },
       },
@@ -399,14 +399,14 @@ export async function handleGitHubPrCommentTrigger(
   if (codeForge?.postPullRequestComment) {
     const ackLine =
       action === "followup"
-        ? `SpecFoundry queued a follow-up on Cloud Agent Run \`${run.id}\` for PR #${command.prNumber} (status: \`${run.status}\`).`
-        : `SpecFoundry started Cloud Agent Run \`${run.id}\` for PR #${command.prNumber} (status: \`${run.status}\`).`;
+        ? `DeepFactory queued a follow-up on Cloud Agent Run \`${run.id}\` for PR #${command.prNumber} (status: \`${run.status}\`).`
+        : `DeepFactory started Cloud Agent Run \`${run.id}\` for PR #${command.prNumber} (status: \`${run.status}\`).`;
     try {
       const reply = await codeForge.postPullRequestComment({
         owner: command.owner,
         repo: command.repo,
         prNumber: command.prNumber,
-        body: `${SPECFOUNDRY_COMMENT_ACK_MARKER}\n${ackLine}`,
+        body: `${DEEPFACTORY_COMMENT_ACK_MARKER}\n${ackLine}`,
       });
       replyPosted = true;
       replyUrl = reply.url;
@@ -589,7 +589,7 @@ function verifySlackSignature(params: {
 /**
  * Verifies Slack HMAC-SHA256 signature with 5-minute replay protection and handles:
  * - Events API `url_verification` challenge
- * - Slash Commands (`application/x-www-form-urlencoded`: `/specfoundry <prompt> [--repo owner/name] [--worker name]`)
+ * - Slash Commands (`application/x-www-form-urlencoded`: `/deepfactory <prompt> [--repo owner/name] [--worker name]`)
  * - Events API `app_mention` with thread correlation (`slack:<channel>:<thread_ts>`) for automatic follow-ups
  */
 export async function verifyAndHandleSlackWebhook(
@@ -701,7 +701,7 @@ export async function verifyAndHandleSlackWebhook(
       externalRef,
       body: {
         response_type: "in_channel",
-        text: `Started SpecFoundry Cloud Agent Run \`${finalRun.id}\` (status: \`${finalRun.status}\`).`,
+        text: `Started DeepFactory Cloud Agent Run \`${finalRun.id}\` (status: \`${finalRun.status}\`).`,
         ok: true,
         action: "created",
         runId: finalRun.id,
@@ -939,12 +939,12 @@ function buildTeamsRunResponseCard(params: {
   const { action, run, externalRef } = params;
   const heading =
     action === "followup"
-      ? "SpecFoundry Follow-Up Queued"
-      : "SpecFoundry Cloud Agent Run Started";
+      ? "DeepFactory Follow-Up Queued"
+      : "DeepFactory Cloud Agent Run Started";
   const text =
     action === "followup"
-      ? `Queued follow-up on SpecFoundry Cloud Agent Run \`${run.id}\` (status: \`${run.status}\`).`
-      : `Started SpecFoundry Cloud Agent Run \`${run.id}\` (status: \`${run.status}\`).`;
+      ? `Queued follow-up on DeepFactory Cloud Agent Run \`${run.id}\` (status: \`${run.status}\`).`
+      : `Started DeepFactory Cloud Agent Run \`${run.id}\` (status: \`${run.status}\`).`;
 
   return {
     type: "message",

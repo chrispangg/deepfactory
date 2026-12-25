@@ -6,7 +6,7 @@
  */
 
 /** Turned on by the rename. From then on, `serve` lists the settings that still use their old names. */
-const RENAMED: boolean = false;
+const RENAMED: boolean = true;
 
 const NEW_PREFIX = "DEEPFACTORY_";
 const OLD_PREFIX = "SPECFOUNDRY_";

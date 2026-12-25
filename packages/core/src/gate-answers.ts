@@ -1,5 +1,5 @@
-import type { GateRecord } from "@specfoundry/protocol";
-import type { BlueprintEdge, ResolvedBlueprintStage } from "@specfoundry/spec";
+import type { GateRecord } from "@deepagentsdk/factory-protocol";
+import type { BlueprintEdge, ResolvedBlueprintStage } from "@deepagentsdk/factory-spec";
 import type { TransitionDecision } from "./evaluator.ts";
 
 const APPROVALS = new Set(["approve", "approved", "yes", "ok", "okay", "lgtm"]);

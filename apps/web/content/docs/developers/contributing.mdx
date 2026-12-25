@@ -11,11 +11,11 @@ description: Local development setup (Bun + Node.js 22), running the full verifi
 
 ## Local Development Workflow
 
-SpecFoundry doesn't have a public repository yet. Replace `<repository-url>` with the address of the repository you were given access to.
+DeepFactory doesn't have a public repository yet. Replace `<repository-url>` with the address of the repository you were given access to.
 
 ```bash
-git clone <repository-url> specfoundry
-cd specfoundry
+git clone <repository-url> deepfactory
+cd deepfactory
 bun install
 ```
 
@@ -27,7 +27,7 @@ Start the backend Control Plane API on port `4310` in one terminal:
 bun run serve:sample
 ```
 
-Start the Next.js dev server on `http://127.0.0.1:4311` in a second terminal (`next.config.mjs` automatically rewrites `/api/:path*` and `/webhooks/:path*` to `SPECFOUNDRY_API_URL`, defaulting to `http://127.0.0.1:4310`):
+Start the Next.js dev server on `http://127.0.0.1:4311` in a second terminal (`next.config.mjs` automatically rewrites `/api/:path*` and `/webhooks/:path*` to `DEEPFACTORY_API_URL`, defaulting to `http://127.0.0.1:4310`):
 
 ```bash
 bun run --cwd apps/web dev
@@ -119,8 +119,8 @@ git ls-remote git@github.com:<owner>/<name>.git main
 
 ```bash
 bun run sandbox:build
-export SPECFOUNDRY_TEST_DOCKER_IMAGE=specfoundry-agents:2
-export SPECFOUNDRY_TEST_POSTGRES_URL=postgres://postgres@127.0.0.1:5432/postgres
+export DEEPFACTORY_TEST_DOCKER_IMAGE=deepfactory-agents:2
+export DEEPFACTORY_TEST_POSTGRES_URL=postgres://postgres@127.0.0.1:5432/postgres
 bun test
 ```
 
@@ -140,7 +140,7 @@ The check passes when any page changed, so make sure yourself that it's the righ
 
 ### Browser Smoke Tests
 
-`bun run test:web` opens the built web app in Chromium at desktop and phone width. It checks every Control Plane page, the old-link redirects, starting, approving and chatting with runs, sample-data mode, and sign-in, and fails on any console error. It starts its own `specfoundry serve` processes with temporary databases. Most use the `mock` harness, and one uses a stand-in agent (`apps/web/e2e/scripted-agent.ts`) that can keep working, fail or finish on request.
+`bun run test:web` opens the built web app in Chromium at desktop and phone width. It checks every Control Plane page, the old-link redirects, starting, approving and chatting with runs, sample-data mode, and sign-in, and fails on any console error. It starts its own `deepfactory serve` processes with temporary databases. Most use the `mock` harness, and one uses a stand-in agent (`apps/web/e2e/scripted-agent.ts`) that can keep working, fail or finish on request.
 
 Run it after changing anything under `apps/web/src/`. It is separate from `bun run verify` because it needs a browser:
 
@@ -242,7 +242,7 @@ cd apps/web && npx @fumadocs/cli@latest agent
 
 ## License
 
-SpecFoundry is licensed under the Apache License 2.0 (`LICENSE`). `THIRD_PARTY_NOTICES.md` lists the work it includes from other projects, such as the Open Factory Spec schemas (MIT).
+DeepFactory is licensed under the Apache License 2.0 (`LICENSE`). `THIRD_PARTY_NOTICES.md` lists the work it includes from other projects, such as the Open Factory Spec schemas (MIT).
 
 The Control Plane image holds both files in `/app`.
 

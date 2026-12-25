@@ -1,12 +1,12 @@
 ---
 title: Open Factory Spec Support
-description: Which Open Factory Spec v0.2.0 features SpecFoundry supports, which fail with compile errors, and what limits apply to a repository's own factory.
+description: Which Open Factory Spec v0.2.0 features DeepFactory supports, which fail with compile errors, and what limits apply to a repository's own factory.
 ---
 
-SpecFoundry is built on [Open Factory Spec `v0.2.0`](https://github.com/warpdotdev/open-factory-spec) and bundles the published `v0.2.0` JSON Schemas verbatim. Rather than silently ignoring unsupported fields, `@specfoundry/spec` fails closed with clear compile diagnostics.
+DeepFactory is built on [Open Factory Spec `v0.2.0`](https://github.com/warpdotdev/open-factory-spec) and bundles the published `v0.2.0` JSON Schemas verbatim. Rather than silently ignoring unsupported fields, `@deepagentsdk/factory-spec` fails closed with clear compile diagnostics.
 
 <Callout type="warn" title="Warp v1alpha1 examples">
-Warp's public `warp-factory-examples` repository uses `schemaVersion: v1alpha1`, which the published Open Factory Spec `v0.2.0` schema itself rejects. Convert manifests to `schemaVersion: "0.2.0"` before validating with SpecFoundry.
+Warp's public `warp-factory-examples` repository uses `schemaVersion: v1alpha1`, which the published Open Factory Spec `v0.2.0` schema itself rejects. Convert manifests to `schemaVersion: "0.2.0"` before validating with DeepFactory.
 </Callout>
 
 ## Supported Open Factory Spec `v0.2.0` Features
@@ -25,11 +25,11 @@ Warp's public `warp-factory-examples` repository uses `schemaVersion: v1alpha1`,
 
 ## Unsupported Parts (Compile Errors)
 
-Each Open Factory Spec `v0.2.0` feature that SpecFoundry does not execute fails compilation with a clear diagnostic instead of being ignored:
+Each Open Factory Spec `v0.2.0` feature that DeepFactory does not execute fails compilation with a clear diagnostic instead of being ignored:
 
 | Spec Feature | Diagnostic Code | Why & What to Use Instead |
 | --- | --- | --- |
-| More than one repository checked out per run (`repositories` with >1 non-deferred repo, or >1 `requiredRepos` / `startingRepoRefs`) | `UNSUPPORTED_MULTI_REPO` | SpecFoundry clones at most one repository per run. Mark extra attached repositories with `deferred: true` to choose one at task launch. |
+| More than one repository checked out per run (`repositories` with >1 non-deferred repo, or >1 `requiredRepos` / `startingRepoRefs`) | `UNSUPPORTED_MULTI_REPO` | DeepFactory clones at most one repository per run. Mark extra attached repositories with `deferred: true` to choose one at task launch. |
 | `integrations` in `factory.yaml` | `UNSUPPORTED_INTEGRATIONS` | Configure Slack, Microsoft Teams, or webhook notifications and triggers in [`runtime.yaml`](/docs/self-hosting/runtime-yaml) or `webhooks/`. |
 | `cloudProviders` (`gcp`, `aws`) in `factory.yaml` | `UNSUPPORTED_CLOUD_PROVIDERS` | Workload identity federation from `factory.yaml` is not wired into sandboxes. Pass narrow credentials via managed secrets or configure Azure identity in `runtime.yaml`. |
 | `capabilities.computerUse: true` on a runner | `UNSUPPORTED_COMPUTER_USE` | GUI / computer-use desktop tooling is not provisioned in Docker, local, or Azure ACA sandboxes. |
@@ -47,9 +47,9 @@ When a repository brings its own factory in `factory/`, the server enforces fixe
 
 See [A Factory in Your Repo](/docs/foundry-config/repo-factories) and [Limits on a Repo's Own Factory](/docs/self-hosting/security-and-networking#limits-on-a-repos-own-factory) for the exact numbers.
 
-## Where SpecFoundry Extends the Spec
+## Where DeepFactory Extends the Spec
 
-Where Open Factory Spec `v0.2.0` leaves choices to the runtime, SpecFoundry follows these conventions:
+Where Open Factory Spec `v0.2.0` leaves choices to the runtime, DeepFactory follows these conventions:
 
 - **Repo factories** live in `factory/` on the repository's default branch and are pinned to a commit SHA per run.
 - **Infrastructure** stays out of `factory.yaml` and lives in [`runtime.yaml`](/docs/self-hosting/runtime-yaml).

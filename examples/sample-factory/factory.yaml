@@ -1,6 +1,6 @@
 schemaVersion: "0.2.0"
 name: acme-engineering
-description: Reference Open Factory Spec v0.2.0 factory for SpecFoundry development and verification.
+description: Reference Open Factory Spec v0.2.0 factory for DeepFactory development and verification.
 
 codeForges:
   - github

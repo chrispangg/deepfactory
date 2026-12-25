@@ -1,8 +1,8 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import type { CodeForgeAdapter, FactorySourceFile } from "@specfoundry/protocol";
-import type { CompiledFactory } from "@specfoundry/spec";
+import type { CodeForgeAdapter, FactorySourceFile } from "@deepagentsdk/factory-protocol";
+import type { CompiledFactory } from "@deepagentsdk/factory-spec";
 import { collectFactorySourceFiles } from "./platform-api.ts";
 import { cleanText, confineRepoFactory, type RepoFactoryLimits } from "./repo-factory-limits.ts";
 
@@ -185,7 +185,7 @@ export class RepoFactoryReader {
     limits: RepoFactoryLimits;
   }): Promise<Loaded> {
     const { url, env, label, commit, limits } = request;
-    const scratch = mkdtempSync(join(tmpdir(), "specfoundry-repo-factory-"));
+    const scratch = mkdtempSync(join(tmpdir(), "deepfactory-repo-factory-"));
     try {
       const repo = join(scratch, "repo.git");
       mkdirSync(repo);

@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url";
 import { runCli } from "../src/cli.ts";
 
 const SAMPLE_FACTORY = resolve(import.meta.dir, "../../../examples/sample-factory");
-const root = mkdtempSync(join(tmpdir(), "specfoundry-check-repo-"));
+const root = mkdtempSync(join(tmpdir(), "deepfactory-check-repo-"));
 const repo = join(root, "acme", "shop.git");
 const savedBaseUrl = process.env.GITLAB_BASE_URL;
 

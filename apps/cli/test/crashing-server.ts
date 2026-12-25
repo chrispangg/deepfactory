@@ -2,7 +2,7 @@
  * Runs the real CLI, and kills its own process at one exact call to the state store.
  * `CRASH_AT` is `before|after <method> <regular expression for the call's arguments as JSON>`.
  */
-import { PgStateStore, SqliteStateStore } from "@specfoundry/adapter-store-drizzle";
+import { PgStateStore, SqliteStateStore } from "@deepagentsdk/factory-adapter-store-drizzle";
 import { runCli } from "../src/cli.ts";
 
 type Method = (...args: unknown[]) => Promise<unknown>;

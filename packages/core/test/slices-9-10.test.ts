@@ -2,11 +2,11 @@ import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { MockHarnessAdapter } from "@specfoundry/adapter-harness-mock";
-import { LocalSandboxProvider } from "@specfoundry/adapter-sandbox-docker";
-import { EnvSecretProvider } from "@specfoundry/adapter-secrets-env";
-import { LocalFsArtifactStore, SqliteStateStore } from "@specfoundry/adapter-store-drizzle";
-import { compileFactory, type CompiledFactory } from "@specfoundry/spec";
+import { MockHarnessAdapter } from "@deepagentsdk/factory-adapter-harness-mock";
+import { LocalSandboxProvider } from "@deepagentsdk/factory-adapter-sandbox-docker";
+import { EnvSecretProvider } from "@deepagentsdk/factory-adapter-secrets-env";
+import { LocalFsArtifactStore, SqliteStateStore } from "@deepagentsdk/factory-adapter-store-drizzle";
+import { compileFactory, type CompiledFactory } from "@deepagentsdk/factory-spec";
 import {
   AnthropicMessagesClient,
   BenchmarkEngine,
@@ -246,7 +246,7 @@ describe("Slice 9: Live LLM Blueprint Evaluator & Live LLM Scorer Judge", () => 
 
 describe("Slice 10: Multi-Agent Orchestration, On-Demand Scoring & Benchmark Engine", () => {
   test("spawns child runs, enforces spawnableBy, delivers mailbox results, scores standalone runs, and runs benchmark matrix via HTTP API", async () => {
-    const dir = createTempDir("specfoundry-s9-10-");
+    const dir = createTempDir("deepfactory-s9-10-");
     const factory = createFactoryWithBenchmarks();
     // Enforce spawnableBy on implementer so only foreman can spawn it
     factory.workers.implementer = {

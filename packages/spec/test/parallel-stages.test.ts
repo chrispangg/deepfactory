@@ -11,7 +11,7 @@ afterEach(() => {
 });
 
 function compile(blueprint: string, top = "") {
-  const dir = mkdtempSync(join(tmpdir(), "specfoundry-parallel-"));
+  const dir = mkdtempSync(join(tmpdir(), "deepfactory-parallel-"));
   tempDirs.push(dir);
   for (const [name, role] of [["foreman", "workerRole: foreman\n"], ["builder", ""]] as const) {
     mkdirSync(join(dir, "workers", name), { recursive: true });

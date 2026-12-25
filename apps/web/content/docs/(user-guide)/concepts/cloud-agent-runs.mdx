@@ -3,7 +3,7 @@ title: Cloud Agent Runs
 description: The foundational execution primitive for standalone agents, Blueprint stages, multi-turn follow-ups, and PR delivery.
 ---
 
-A **Cloud Agent Run** is SpecFoundry's unified execution primitive. Both standalone runs (launched from the home page, `specfoundry agent run`, REST, Slack, Teams, or GitHub PR comments) and Blueprint stage runs execute on the same `CloudAgentRunEngine`.
+A **Cloud Agent Run** is DeepFactory's unified execution primitive. Both standalone runs (launched from the home page, `deepfactory agent run`, REST, Slack, Teams, or GitHub PR comments) and Blueprint stage runs execute on the same `CloudAgentRunEngine`.
 
 ## Lifecycle
 
@@ -25,8 +25,8 @@ When `RunWorkerPool` claims a queued run, `CloudAgentRunEngine` executes six det
 
 1. **Secret resolution & redaction** — Resolves required secrets via `SecretProvider` and initializes `SecretRedactor` so literal and base64-encoded secret values are scrubbed from all events before persistence or SSE broadcast, even when colour codes split them. If a secret is missing, the run ends as `failed` with an error that names it.
 2. **Sandbox allocation** — Resolves the target runner (using cached derived images in Docker or session pools in Azure ACA) and enforces `networkPolicy` via `EgressProxy`.
-3. **Workspace hydration & snapshot restore** — Clones the target repository with the forge's token, which goes [only to the forge's own host](/docs/cloud-runs/pull-request-delivery#where-the-token-goes) and is never saved in `.git/config`, onto a working branch (`specfoundry/<runId>` by default). On follow-up turns, restores the previous `WorkspaceSnapshotBundle` v2 (session files and the agent's changes). If the changes can't be restored, the run ends as `failed` instead of starting without them. If only the conversation can't be restored, the agent starts a new one and the run says so. See [How Saved Changes Are Restored](/docs/cloud-runs/followups-and-cancellation#how-saved-changes-are-restored) and [How The Conversation Is Restored](/docs/cloud-runs/followups-and-cancellation#how-the-conversation-is-restored).
-4. **Harness staging & streaming** — Stages the worker's system prompt, sorted skills, MCP servers (including the automatic `specfoundry-agents` multi-agent MCP bridge), and hooks outside the git tree, then streams `NormalizedEvent`s over SSE while enforcing token and USD budget caps. If the agent says which model it uses, the run keeps it as [`reportedModel`](/docs/reference/rest-api#agents-and-models).
+3. **Workspace hydration & snapshot restore** — Clones the target repository with the forge's token, which goes [only to the forge's own host](/docs/cloud-runs/pull-request-delivery#where-the-token-goes) and is never saved in `.git/config`, onto a working branch (`deepfactory/<runId>` by default). On follow-up turns, restores the previous `WorkspaceSnapshotBundle` v2 (session files and the agent's changes). If the changes can't be restored, the run ends as `failed` instead of starting without them. If only the conversation can't be restored, the agent starts a new one and the run says so. See [How Saved Changes Are Restored](/docs/cloud-runs/followups-and-cancellation#how-saved-changes-are-restored) and [How The Conversation Is Restored](/docs/cloud-runs/followups-and-cancellation#how-the-conversation-is-restored).
+4. **Harness staging & streaming** — Stages the worker's system prompt, sorted skills, MCP servers (including the automatic `deepfactory-agents` multi-agent MCP bridge), and hooks outside the git tree, then streams `NormalizedEvent`s over SSE while enforcing token and USD budget caps. If the agent says which model it uses, the run keeps it as [`reportedModel`](/docs/reference/rest-api#agents-and-models).
 5. **Snapshot capture** — After every turn, including one that fails, captures `WorkspaceSnapshotBundle` v2 (the agent's changes, up to 25 MiB of new files, and harness session state with the run's secrets removed) into `ArtifactStore` at `snapshots/<runId>/<messageId>.json`. The diff is taken against the commit the working branch started from, so it holds only the run's own changes even after the base branch moves on.
 6. **Optional PR delivery & cleanup** — If `repo.autoCreatePr` is enabled and changes exist, commits dirty files, pushes the working branch [from the server](/docs/cloud-runs/pull-request-delivery#where-the-push-happens), and opens or updates a PR through the configured `CodeForgeAdapter`, then releases the sandbox. A Blueprint's runs skip this, because [the task opens one pull request](/docs/concepts/blueprints-and-gates#the-pull-request) at the end.
 
@@ -58,7 +58,7 @@ A Blueprint's stages follow [rules of their own](/docs/concepts/blueprints-and-g
 
 The run's old sandbox is removed first, and its access token stops working. [Child runs that the interrupted attempt started](/docs/cloud-runs/multi-agent-orchestration#when-a-server-restarts) are stopped if they hadn't finished.
 
-This also applies to a run you started with the CLI and interrupted with `Ctrl` + `C`, if a server uses the same database. Stop it with `specfoundry agent cancel` so that it doesn't start again.
+This also applies to a run you started with the CLI and interrupted with `Ctrl` + `C`, if a server uses the same database. Stop it with `deepfactory agent cancel` so that it doesn't start again.
 
 A second attempt can't undo what the first one did outside its files, such as a deployment or a branch the agent pushed itself.
 
@@ -99,7 +99,7 @@ These start at once and don't count towards the limit, unless they follow a repo
 - Child runs started with `wait: true`, which work in their parent's place
 - Opening a Blueprint's pull request, which is short and has no agent
 
-You can separate HTTP ingress from sandbox execution with `SPECFOUNDRY_WORKER_MODE=api` on web replicas and `SPECFOUNDRY_WORKER_MODE=worker` on worker nodes.
+You can separate HTTP ingress from sandbox execution with `DEEPFACTORY_WORKER_MODE=api` on web replicas and `DEEPFACTORY_WORKER_MODE=worker` on worker nodes.
 
 ## Next Steps
 

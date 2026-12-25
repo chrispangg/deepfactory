@@ -31,7 +31,7 @@ import {
 } from "../utils/run-options";
 import { RepoFactoryNote } from "./repo-factory-note";
 
-const STORAGE_KEY = "specfoundry:run-options";
+const STORAGE_KEY = "deepfactory:run-options";
 const FIELD_CLASS =
   "h-9 w-full rounded-md border border-zinc-800 bg-zinc-950 px-2.5 text-[13px] text-zinc-100 placeholder:text-zinc-500 focus-visible:border-zinc-500 focus-visible:outline-none disabled:opacity-50";
 

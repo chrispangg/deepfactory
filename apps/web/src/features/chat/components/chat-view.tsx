@@ -62,7 +62,7 @@ const STATE_LABELS: Record<RequestState, string> = {
   done: "Finished",
 };
 
-const TERMINAL_KEY = "specfoundry:chat-terminal";
+const TERMINAL_KEY = "deepfactory:chat-terminal";
 
 const APPROVE_CLASS = "bg-emerald-500 px-3 text-[13px] text-zinc-950 hover:bg-emerald-400";
 

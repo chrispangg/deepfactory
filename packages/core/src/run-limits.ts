@@ -1,4 +1,4 @@
-import type { SandboxLimits } from "@specfoundry/protocol";
+import type { SandboxLimits } from "@deepagentsdk/factory-protocol";
 
 /** What every run gets unless `runtime.yaml` says otherwise. */
 export const DEFAULT_RUN_LIMITS: SandboxLimits = { vcpus: 2, memoryGb: 4, diskGb: 10, hours: 2 };

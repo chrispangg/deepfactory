@@ -49,7 +49,7 @@ const loading = realFetch(new URL("recording.json", demoUrl))
     const recording = unpack(packed);
     // The app remembers these choices, and the demo's request needs a Blueprint and this repo.
     const options = { mode: "blueprint", repo: recording.repo, openPr: false };
-    setLocalStorage("specfoundry:run-options", JSON.stringify(options));
+    setLocalStorage("deepfactory:run-options", JSON.stringify(options));
     return recording;
   });
 

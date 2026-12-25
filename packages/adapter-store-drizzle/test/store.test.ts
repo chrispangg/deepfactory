@@ -3,8 +3,8 @@ import { Database } from "bun:sqlite";
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { assertArtifactStoreConformance, type TaskStatus } from "@specfoundry/protocol";
-import { compileFactory } from "@specfoundry/spec";
+import { assertArtifactStoreConformance, type TaskStatus } from "@deepagentsdk/factory-protocol";
+import { compileFactory } from "@deepagentsdk/factory-spec";
 import {
   LocalFsArtifactStore,
   migratePgStateStore,
@@ -25,7 +25,7 @@ afterEach(() => {
 
 describe("packages/adapter-store-drizzle", () => {
   test("LocalFsArtifactStore passes ArtifactStore conformance suite and blocks traversal", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "specfoundry-artifacts-"));
+    const dir = mkdtempSync(join(tmpdir(), "deepfactory-artifacts-"));
     tempDirs.push(dir);
     const store = new LocalFsArtifactStore(dir);
     await assertArtifactStoreConformance(store);
@@ -34,7 +34,7 @@ describe("packages/adapter-store-drizzle", () => {
   });
 
   test("SqliteStateStore persists snapshots, tasks, leases, runs, gates, events, and scores", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "specfoundry-sqlite-"));
+    const dir = mkdtempSync(join(tmpdir(), "deepfactory-sqlite-"));
     tempDirs.push(dir);
     const dbPath = join(dir, "state.db");
 
@@ -144,7 +144,7 @@ describe("packages/adapter-store-drizzle", () => {
   });
 
   test("SqliteStateStore opens a database from before tasks kept an error, then saves one", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "specfoundry-sqlite-old-"));
+    const dir = mkdtempSync(join(tmpdir(), "deepfactory-sqlite-old-"));
     tempDirs.push(dir);
     const dbPath = join(dir, "state.db");
     new SqliteStateStore(dbPath).close();
@@ -168,7 +168,7 @@ describe("packages/adapter-store-drizzle", () => {
   });
 
   test("SqliteStateStore only hands over tasks that nobody is working on", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "specfoundry-leases-"));
+    const dir = mkdtempSync(join(tmpdir(), "deepfactory-leases-"));
     tempDirs.push(dir);
     const store = new SqliteStateStore(join(dir, "state.db"));
     const compiled = compileFactory(SAMPLE_FACTORY);
@@ -360,7 +360,7 @@ describe("packages/adapter-store-drizzle", () => {
   });
 
   test("SqliteStateStore supports standalone Cloud Agent Runs, run_messages, run leases, cancellation, and standalone events", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "specfoundry-sqlite-runs-"));
+    const dir = mkdtempSync(join(tmpdir(), "deepfactory-sqlite-runs-"));
     tempDirs.push(dir);
     const store = new SqliteStateStore(join(dir, "state.db"));
     try {

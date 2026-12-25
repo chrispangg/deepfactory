@@ -1,5 +1,5 @@
 import { basename, extname, isAbsolute } from "node:path";
-import type { HookSource } from "@specfoundry/spec";
+import type { HookSource } from "@deepagentsdk/factory-spec";
 
 export const SUPPORTED_HOOK_FORMATS = new Set(["claude-code", "codex"]);
 
@@ -155,17 +155,17 @@ function inferHookEventFromFilename(relName: string): string {
 function buildPolicyWrapperScript(onAsk: "deny" | "fail_run", strict: boolean): string {
   return [
     "#!/bin/sh",
-    "# Generated deterministically by SpecFoundry hooks-staging",
-    `SPECFOUNDRY_HOOK_ON_ASK="${onAsk}"`,
-    `SPECFOUNDRY_HOOK_STRICT="${strict ? "true" : "false"}"`,
-    "export SPECFOUNDRY_HOOK_ON_ASK SPECFOUNDRY_HOOK_STRICT",
+    "# Generated deterministically by DeepFactory hooks-staging",
+    `DEEPFACTORY_HOOK_ON_ASK="${onAsk}"`,
+    `DEEPFACTORY_HOOK_STRICT="${strict ? "true" : "false"}"`,
+    "export DEEPFACTORY_HOOK_ON_ASK DEEPFACTORY_HOOK_STRICT",
     "",
     'if [ "$1" = "--enforce-on-ask" ]; then',
-    '  if [ "$SPECFOUNDRY_HOOK_ON_ASK" = "fail_run" ]; then',
-    '    echo "SpecFoundry hook policy violation: interactive approval requested under onAsk=fail_run." >&2',
+    '  if [ "$DEEPFACTORY_HOOK_ON_ASK" = "fail_run" ]; then',
+    '    echo "DeepFactory hook policy violation: interactive approval requested under onAsk=fail_run." >&2',
     "    exit 3",
     "  fi",
-    '  printf \'%s\\n\' \'{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"Denied by SpecFoundry non-interactive onAsk=deny policy"}}}\'',
+    '  printf \'%s\\n\' \'{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"Denied by DeepFactory non-interactive onAsk=deny policy"}}}\'',
     "  exit 0",
     "fi",
     "",
@@ -178,17 +178,17 @@ function buildPolicyWrapperScript(onAsk: "deny" | "fail_run", strict: boolean): 
     "",
     'case "$OUTPUT" in',
     '  *\'"permissionDecision":"ask"\'*|*\'"permissionDecision": "ask"\'*|*\'"decision":"ask"\'*|*\'"decision": "ask"\'*|*\'"action":"ask"\'*|*\'"action": "ask"\'*)',
-    '    if [ "$SPECFOUNDRY_HOOK_ON_ASK" = "fail_run" ]; then',
-    '      echo "SpecFoundry hook policy violation: hook returned ask under onAsk=fail_run." >&2',
+    '    if [ "$DEEPFACTORY_HOOK_ON_ASK" = "fail_run" ]; then',
+    '      echo "DeepFactory hook policy violation: hook returned ask under onAsk=fail_run." >&2',
     "      exit 3",
     "    fi",
-    '    printf \'%s\\n\' \'{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"Denied by SpecFoundry non-interactive onAsk=deny policy"}}\'',
+    '    printf \'%s\\n\' \'{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"Denied by DeepFactory non-interactive onAsk=deny policy"}}\'',
     "    exit 0",
     "    ;;",
     "esac",
     "",
     'if [ "$RC" -ne 0 ]; then',
-    '  if [ "$SPECFOUNDRY_HOOK_STRICT" = "true" ]; then',
+    '  if [ "$DEEPFACTORY_HOOK_STRICT" = "true" ]; then',
     '    echo "$OUTPUT" >&2',
     '    exit "$RC"',
     "  fi",
@@ -279,7 +279,7 @@ export async function buildHookStagedFiles(
       if (hook.strict) {
         throw new HookStagingError(
           "UNSUPPORTED_HOOK_FORMAT",
-          `Strict hook format '${hook.format}' is unsupported by SpecFoundry runtime (supported: claude-code, codex).`,
+          `Strict hook format '${hook.format}' is unsupported by DeepFactory runtime (supported: claude-code, codex).`,
         );
       }
       continue;
@@ -426,7 +426,7 @@ export async function buildHookStagedFiles(
     staged[`${normalizedRuntimeDir}/settings.json`] = `${JSON.stringify(
       {
         hooks: sortedHooks,
-        specfoundryPolicy: policySummary,
+        deepfactoryPolicy: policySummary,
       },
       null,
       2,

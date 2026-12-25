@@ -9,7 +9,7 @@ import {
   type Server,
 } from "./blueprint-host.ts";
 
-/** These tests start and kill real `specfoundry serve` processes with room for only a few agents. */
+/** These tests start and kill real `deepfactory serve` processes with room for only a few agents. */
 const TEST_TIMEOUT_MS = 40_000;
 
 afterEach(cleanUp);

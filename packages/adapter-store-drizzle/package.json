@@ -1,5 +1,5 @@
 {
-  "name": "@specfoundry/adapter-store-drizzle",
+  "name": "@deepagentsdk/factory-adapter-store-drizzle",
   "version": "0.1.0",
   "license": "Apache-2.0",
   "type": "module",
@@ -7,8 +7,8 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@specfoundry/protocol": "workspace:*",
-    "@specfoundry/spec": "workspace:*",
+    "@deepagentsdk/factory-protocol": "workspace:*",
+    "@deepagentsdk/factory-spec": "workspace:*",
     "drizzle-orm": "^0.41.0"
   }
 }

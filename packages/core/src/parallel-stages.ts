@@ -1,5 +1,5 @@
-import type { ParallelStages, RunRecord, ScopeFrame } from "@specfoundry/protocol";
-import type { ResolvedBlueprint } from "@specfoundry/spec";
+import type { ParallelStages, RunRecord, ScopeFrame } from "@deepagentsdk/factory-protocol";
+import type { ResolvedBlueprint } from "@deepagentsdk/factory-spec";
 import type { MergeConflict } from "./workspace-merge.ts";
 
 /** A conflict between stages that ran at the same time. `stage` is the one that didn't fit. */

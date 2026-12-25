@@ -9,9 +9,9 @@ import type {
   SandboxExecRequest,
   SandboxHandle,
   SandboxProvider,
-} from "@specfoundry/protocol";
-import { DEFAULT_SANDBOX_IMAGE, labelFormat, sandboxImageNames } from "@specfoundry/protocol";
-import type { ResolvedRunner } from "@specfoundry/spec";
+} from "@deepagentsdk/factory-protocol";
+import { DEFAULT_SANDBOX_IMAGE, labelFormat, sandboxImageNames } from "@deepagentsdk/factory-protocol";
+import type { ResolvedRunner } from "@deepagentsdk/factory-spec";
 import { DiskWatch } from "./disk-watch.ts";
 import { EgressProxy } from "./egress-proxy.ts";
 import {
@@ -32,7 +32,7 @@ import {
   parseDockerHost,
 } from "./host-limits.ts";
 
-const EXEC_ID_ENV = "SPECFOUNDRY_EXEC_ID";
+const EXEC_ID_ENV = "DEEPFACTORY_EXEC_ID";
 /** How long a container outlives its run's time limit, if its server isn't there to remove it. */
 const LEFTOVER_SEC = 15 * 60;
 
@@ -193,14 +193,14 @@ interface ActiveDockerSandbox {
   isServerFactory?: boolean;
 }
 
-/** The user an image asks for its agents to run as, through a `specfoundry.user` label. */
+/** The user an image asks for its agents to run as, through a `deepfactory.user` label. */
 interface SandboxUser {
   name: string;
   /** Folders this user owns, along with everything in them. */
   folders: string[];
 }
 
-const USER_LABEL = "specfoundry.user";
+const USER_LABEL = "deepfactory.user";
 
 /**
  * What root in a sandbox still needs to install packages, own files and switch users. Docker's other
@@ -222,7 +222,7 @@ const RUNTIME_DIR = "/run/factory";
 
 export const MISSING_DEFAULT_IMAGE = [
   `The default sandbox image '${DEFAULT_SANDBOX_IMAGE}' is not on this Docker host.`,
-  "Build it from your SpecFoundry checkout, then start the run again.",
+  "Build it from your DeepFactory checkout, then start the run again.",
   "Docker Compose: `docker compose build sandbox-image`.",
   "With docker-compose.dind.yml: `docker compose -f docker-compose.yml -f docker-compose.dind.yml run --rm sandbox-image-dind`.",
   `Without Compose: \`docker build -t ${DEFAULT_SANDBOX_IMAGE} deploy/sandbox\`.`,
@@ -250,7 +250,7 @@ export function buildRunnerDockerfile(runner: ResolvedRunner): string {
 
 /**
  * Local Docker Engine SandboxProvider implementing:
- * - Derived runner image layer caching keyed by runnerHash (`specfoundry-runner:<hash>`)
+ * - Derived runner image layer caching keyed by runnerHash (`deepfactory-runner:<hash>`)
  * - A network of its own for each sandbox, which leads only to its `EgressProxy`
  * - Tar-stream file transfer (`putFiles`/`getFiles`) with zero host bind mounts
  * - Streaming `docker exec`
@@ -283,7 +283,7 @@ export class DockerSandboxProvider implements SandboxProvider {
 
   constructor(options: DockerSandboxOptions = {}) {
     this.docker = options.dockerBinary ?? "docker";
-    this.imagePrefix = options.imagePrefix ?? "specfoundry-runner";
+    this.imagePrefix = options.imagePrefix ?? "deepfactory-runner";
     this.workspaceDir = options.workspaceDir ?? "/workspace";
     this.executor = options.executor ?? new BunProcessExecutor();
     this.proxyListenHost = options.proxyListenHost;
@@ -357,7 +357,7 @@ export class DockerSandboxProvider implements SandboxProvider {
 
     const dockerImage = await this.findBaseImage(runner.linux.dockerImage);
     const dockerfile = buildRunnerDockerfile({ ...runner, linux: { ...runner.linux, dockerImage } });
-    const buildDir = mkdtempSync(join(tmpdir(), "specfoundry-build-"));
+    const buildDir = mkdtempSync(join(tmpdir(), "deepfactory-build-"));
     try {
       writeFileSync(join(buildDir, "Dockerfile"), dockerfile, "utf8");
       const build = await this.executor.run([
@@ -578,7 +578,7 @@ export class DockerSandboxProvider implements SandboxProvider {
     if (proxy) await proxy.stop();
   }
 
-  /** Gives the image's `specfoundry.user`, if it names one, the folders an agent writes to. */
+  /** Gives the image's `deepfactory.user`, if it names one, the folders an agent writes to. */
   private async prepareSandboxUser(containerId: string): Promise<SandboxUser | undefined> {
     const label = await this.executor.run([
       this.docker,

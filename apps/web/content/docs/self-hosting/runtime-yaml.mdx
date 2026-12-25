@@ -3,7 +3,7 @@ title: runtime.yaml Reference
 description: Complete schema reference for runtime.yaml profiles covering state, artifacts, secrets, sandbox, harnesses, worker pool, LLM, notifiers, auth, budgets, limits, and server.
 ---
 
-A `runtime.yaml` file binds your portable Open Factory Spec directory to concrete infrastructure providers (`packages/core/src/runtime-config.ts`). Pass it via `--runtime <path>` or `SPECFOUNDRY_RUNTIME`.
+A `runtime.yaml` file binds your portable Open Factory Spec directory to concrete infrastructure providers (`packages/core/src/runtime-config.ts`). Pass it via `--runtime <path>` or `DEEPFACTORY_RUNTIME`.
 
 ## Environment Variable Interpolation
 
@@ -12,7 +12,7 @@ Every string value in `runtime.yaml` supports shell-style interpolation:
 - `${VAR}` — Fails immediately on load if `VAR` is unset or empty (`strictEnv: true` by default).
 - `${VAR:-fallback}` — Uses `fallback` when `VAR` is unset or empty.
 
-Numeric and boolean strings interpolated from environment variables (such as `${SPECFOUNDRY_PORT:-4310}` or `${SPECFOUNDRY_DOCKER_INTERNAL_NETWORK:-true}`) are automatically coerced to numbers and booleans.
+Numeric and boolean strings interpolated from environment variables (such as `${DEEPFACTORY_PORT:-4310}` or `${DEEPFACTORY_DOCKER_INTERNAL_NETWORK:-true}`) are automatically coerced to numbers and booleans.
 
 ## Required Top-Level Sections
 
@@ -39,7 +39,7 @@ state:
 ```yaml tab="Local Filesystem"
 artifacts:
   provider: local-fs
-  root: ${SPECFOUNDRY_ARTIFACTS_DIR:-/data/artifacts}
+  root: ${DEEPFACTORY_ARTIFACTS_DIR:-/data/artifacts}
 ```
 
 ```yaml tab="Azure Blob Storage"
@@ -54,7 +54,7 @@ artifacts:
 ```yaml tab="Environment & .env.secrets"
 secrets:
   provider: env
-  dotenvPath: ${SPECFOUNDRY_SECRETS_FILE:-/data/.env.secrets}
+  dotenvPath: ${DEEPFACTORY_SECRETS_FILE:-/data/.env.secrets}
 ```
 
 ```yaml tab="Azure Key Vault"
@@ -68,12 +68,12 @@ secrets:
 ```yaml tab="Docker"
 sandbox:
   provider: docker
-  repoCacheDir: ${SPECFOUNDRY_REPO_CACHE_DIR:-/data/repo-cache}
-  imagePrefix: specfoundry-runner
+  repoCacheDir: ${DEEPFACTORY_REPO_CACHE_DIR:-/data/repo-cache}
+  imagePrefix: deepfactory-runner
   workspaceDir: /workspace
-  containerProxyHost: ${SPECFOUNDRY_DOCKER_PROXY_HOST:-host.docker.internal}
-  controlPlaneContainer: ${SPECFOUNDRY_CONTROL_PLANE_CONTAINER:-auto}
-  useInternalNetwork: ${SPECFOUNDRY_DOCKER_INTERNAL_NETWORK:-true}
+  containerProxyHost: ${DEEPFACTORY_DOCKER_PROXY_HOST:-host.docker.internal}
+  controlPlaneContainer: ${DEEPFACTORY_CONTROL_PLANE_CONTAINER:-auto}
+  useInternalNetwork: ${DEEPFACTORY_DOCKER_INTERNAL_NETWORK:-true}
   # Hosts on your private network that every sandbox may reach
   privateHosts:
     - npm.corp.example
@@ -82,7 +82,7 @@ sandbox:
 ```yaml tab="Local"
 sandbox:
   provider: local
-  baseTempDir: /tmp/specfoundry-sandboxes
+  baseTempDir: /tmp/deepfactory-sandboxes
 ```
 
 ```yaml tab="Azure ACA Dynamic Sessions"
@@ -97,7 +97,7 @@ sandbox:
   clientSecret: ${AZURE_CLIENT_SECRET:-}
 ```
 
-With `docker`, sandboxes [can't reach private networks](/docs/foundry-config/runners-and-sandboxes#what-agents-can-reach) unless a worker's `allowedHosts` or `privateHosts` names the host. `privateHosts` also takes text with commas, as in `${SPECFOUNDRY_SANDBOX_PRIVATE_HOSTS:-}`. A worker with `allowedHosts` still needs the host in that list too. For [a repo's own factory](/docs/self-hosting/security-and-networking#what-its-runs-may-use), only `privateHosts` opens private hosts.
+With `docker`, sandboxes [can't reach private networks](/docs/foundry-config/runners-and-sandboxes#what-agents-can-reach) unless a worker's `allowedHosts` or `privateHosts` names the host. `privateHosts` also takes text with commas, as in `${DEEPFACTORY_SANDBOX_PRIVATE_HOSTS:-}`. A worker with `allowedHosts` still needs the host in that list too. For [a repo's own factory](/docs/self-hosting/security-and-networking#what-its-runs-may-use), only `privateHosts` opens private hosts.
 
 ## Optional Sections
 
@@ -107,7 +107,7 @@ Configure default harness overrides, per-adapter binary/runtimeDir overrides, or
 
 ```yaml title="runtime.yaml"
 harnesses:
-  defaultOverride: ${SPECFOUNDRY_HARNESS:-auto}
+  defaultOverride: ${DEEPFACTORY_HARNESS:-auto}
   adapters:
     claude-code:
       binary: claude
@@ -184,7 +184,7 @@ llm:
 
 Every request goes to this one provider. If a scorer names its own `model`, write the name as this provider does, such as `anthropic/claude-haiku-4.5` for OpenRouter.
 
-When `llm` is omitted and harness is not `mock`, SpecFoundry auto-detects `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` in the server's environment. Without either, a scorer that names a `model` gives [no score](/docs/foundry-config/scorers-and-benchmarks#when-the-model-doesnt-answer). Set `provider: heuristic` to grade everything with the simple check, without a model.
+When `llm` is omitted and harness is not `mock`, DeepFactory auto-detects `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` in the server's environment. Without either, a scorer that names a `model` gives [no score](/docs/foundry-config/scorers-and-benchmarks#when-the-model-doesnt-answer). Set `provider: heuristic` to grade everything with the simple check, without a model.
 
 ### `repoFactories`
 
@@ -222,7 +222,7 @@ Enable built-in Control Plane authentication and RBAC:
 ```yaml title="runtime.yaml"
 auth:
   enabled: true
-  sessionSecret: ${SPECFOUNDRY_SESSION_SECRET}
+  sessionSecret: ${DEEPFACTORY_SESSION_SECRET}
   sessionTtlSec: 604800 # 7 days (default)
   secureCookie: true    # auto-detects HTTPS when omitted
   apiKeys:
@@ -234,7 +234,7 @@ auth:
       key: ${CI_API_KEY}
 ```
 
-Without `enabled` or any keys, SpecFoundry [decides when it starts](/docs/self-hosting/security-and-networking#when-no-keys-are-set).
+Without `enabled` or any keys, DeepFactory [decides when it starts](/docs/self-hosting/security-and-networking#when-no-keys-are-set).
 
 ### `budgets`
 
@@ -276,7 +276,7 @@ budgets:
 
 ### `modelPrices`
 
-SpecFoundry has a list of public model prices. Add models that aren't on it, or prices that differ for you, in US dollars for a million tokens:
+DeepFactory has a list of public model prices. Add models that aren't on it, or prices that differ for you, in US dollars for a million tokens:
 
 ```yaml title="runtime.yaml"
 modelPrices:
@@ -307,7 +307,7 @@ limits:
 | `diskGb` | Files the run writes | [The run is stopped](/docs/foundry-config/runners-and-sandboxes#time-and-disk), and its work is saved |
 | `hours` | How long the run works | The same |
 
-Size and disk need the `docker` provider. `hours` works with all of them. `SPECFOUNDRY_MAX_RUN_HOURS` and `SPECFOUNDRY_MAX_RUN_DISK_GB` win over this file.
+Size and disk need the `docker` provider. `hours` works with all of them. `DEEPFACTORY_MAX_RUN_HOURS` and `DEEPFACTORY_MAX_RUN_DISK_GB` win over this file.
 
 The server doesn't start if a limit isn't a number above 0, or if a key is misspelt.
 
@@ -318,7 +318,7 @@ Configure the HTTP server and Multi-Agent MCP bridge:
 ```yaml title="runtime.yaml"
 server:
   host: 0.0.0.0
-  port: ${SPECFOUNDRY_PORT:-4310}
+  port: ${DEEPFACTORY_PORT:-4310}
   internalUrl: http://control-plane:4310
-  mcpTokenSecret: ${SPECFOUNDRY_MCP_SECRET}
+  mcpTokenSecret: ${DEEPFACTORY_MCP_SECRET}
 ```

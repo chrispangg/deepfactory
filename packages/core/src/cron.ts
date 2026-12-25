@@ -1,5 +1,5 @@
-import type { NormalizedTriggerEvent, StateStore } from "@specfoundry/protocol";
-import type { CompiledFactory } from "@specfoundry/spec";
+import type { NormalizedTriggerEvent, StateStore } from "@deepagentsdk/factory-protocol";
+import type { CompiledFactory } from "@deepagentsdk/factory-spec";
 
 export interface ParsedCron {
   minutes: Set<number>;

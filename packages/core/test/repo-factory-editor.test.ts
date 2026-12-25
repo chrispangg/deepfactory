@@ -2,11 +2,11 @@ import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { LocalSandboxProvider } from "@specfoundry/adapter-sandbox-docker";
-import { EnvSecretProvider } from "@specfoundry/adapter-secrets-env";
-import { LocalFsArtifactStore, SqliteStateStore } from "@specfoundry/adapter-store-drizzle";
-import type { RunRecord, RunRepoSpec } from "@specfoundry/protocol";
-import { compileFactory } from "@specfoundry/spec";
+import { LocalSandboxProvider } from "@deepagentsdk/factory-adapter-sandbox-docker";
+import { EnvSecretProvider } from "@deepagentsdk/factory-adapter-secrets-env";
+import { LocalFsArtifactStore, SqliteStateStore } from "@deepagentsdk/factory-adapter-store-drizzle";
+import type { RunRecord, RunRepoSpec } from "@deepagentsdk/factory-protocol";
+import { compileFactory } from "@deepagentsdk/factory-spec";
 import { serveGit } from "../../../test/git-http.ts";
 import {
   BlueprintOrchestrator,
@@ -85,7 +85,7 @@ function createHttpGitFixture(
   initialFiles: Record<string, string>,
   repoName = "shop",
 ): HttpGitFixture {
-  const root = mkdtempSync(join(tmpdir(), "specfoundry-editor-git-"));
+  const root = mkdtempSync(join(tmpdir(), "deepfactory-editor-git-"));
   const workDir = join(root, "work");
   const bareDir = join(root, "acme", `${repoName}.git`);
   mkdirSync(workDir, { recursive: true });
@@ -242,7 +242,7 @@ afterAll(() => {
 });
 
 function createTestServer(gitFixture: HttpGitFixture, tokenEnv: Record<string, string> = { GITHUB_TOKEN: TOKEN }) {
-  const dir = mkdtempSync(join(tmpdir(), "specfoundry-editor-server-"));
+  const dir = mkdtempSync(join(tmpdir(), "deepfactory-editor-server-"));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
 
   const compiled = compileFactory(SAMPLE_FACTORY);
@@ -408,7 +408,7 @@ describe("editing repo factory files inside a run", () => {
     });
 
     const branch = opened.body.branch as string;
-    expect(branch).toMatch(/^specfoundry\/factory-edit-/);
+    expect(branch).toMatch(/^deepfactory\/factory-edit-/);
     expect(git.readBranchFile(branch, "factory/factory.yaml")).toBe(editedYaml);
     expect(git.readBranchFile(branch, "factory/workers/lead/worker.md")).toBe(editedLead);
     // Untouched repo files stay intact on the PR branch

@@ -10,7 +10,7 @@ afterEach(async () => {
   cleanups.length = 1;
 });
 
-const foldersOf = (pid: number) => readdirSync(tmpdir()).filter((name) => name.startsWith(`specfoundry-push-${pid}-`));
+const foldersOf = (pid: number) => readdirSync(tmpdir()).filter((name) => name.startsWith(`deepfactory-push-${pid}-`));
 
 async function waitFor(condition: () => boolean): Promise<void> {
   const deadline = Date.now() + 4_000;
@@ -22,7 +22,7 @@ async function waitFor(condition: () => boolean): Promise<void> {
 
 /** Starts another process that pushes to a Git server that never answers. */
 async function startPush() {
-  const dir = mkdtempSync(join(tmpdir(), "specfoundry-server-push-"));
+  const dir = mkdtempSync(join(tmpdir(), "deepfactory-server-push-"));
   let reached = false;
   const forge = Bun.serve({
     port: 0,
@@ -63,7 +63,7 @@ test("a server that starts removes the commits of a push that was cut off, but n
   killed.kill("SIGKILL");
   await killed.exited;
   // A server that restarts in its container gets the number it had before.
-  const ownFolder = join(tmpdir(), `specfoundry-push-${process.pid}-before`);
+  const ownFolder = join(tmpdir(), `deepfactory-push-${process.pid}-before`);
   mkdirSync(ownFolder);
   cleanups.push(() => rmSync(ownFolder, { recursive: true, force: true }));
   expect([killed, running].map(({ pid }) => foldersOf(pid).length)).toEqual([1, 1]);

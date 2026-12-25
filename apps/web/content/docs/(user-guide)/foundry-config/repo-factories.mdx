@@ -24,15 +24,15 @@ A repo without this folder uses the server's factory.
 Repos can bring their own factory when all of these are true:
 
 - Agents run in [Docker sandboxes](/docs/foundry-config/runners-and-sandboxes), on the same machine as the server.
-- `sandbox.useInternalNetwork` isn't `false`. In the Docker Compose setup, that's `SPECFOUNDRY_DOCKER_INTERNAL_NETWORK`.
+- `sandbox.useInternalNetwork` isn't `false`. In the Docker Compose setup, that's `DEEPFACTORY_DOCKER_INTERNAL_NETWORK`.
 - [Sign-in](/docs/self-hosting/security-and-networking) is on.
 - `repoFactories.enabled` isn't `false` in [`runtime.yaml`](/docs/self-hosting/runtime-yaml#repofactories).
 
 The first two keep an agent off private network addresses, such as your other machines, databases and cloud metadata services. Nobody approves a repo's factory first, so a server that can't do that never runs one. That rules out `local` sandboxes, Azure and a Docker on another machine. [Docker-in-Docker with Docker Compose](/docs/self-hosting/docker-compose) works, because its sandboxes get the same closed networks.
 
-If your git host is itself on a private network, runs can't clone from it until you add it to [`SPECFOUNDRY_SANDBOX_PRIVATE_HOSTS`](/docs/reference/environment-variables), or to `sandbox.privateHosts` in your own `runtime.yaml`.
+If your git host is itself on a private network, runs can't clone from it until you add it to [`DEEPFACTORY_SANDBOX_PRIVATE_HOSTS`](/docs/reference/environment-variables), or to `sandbox.privateHosts` in your own `runtime.yaml`.
 
-Otherwise every run uses the server's factory, as before. The page says why when you choose a repo, and so does the `Factories:` line when `specfoundry serve` starts.
+Otherwise every run uses the server's factory, as before. The page says why when you choose a repo, and so does the `Factories:` line when `deepfactory serve` starts.
 
 ## Starting a Run
 
@@ -56,32 +56,32 @@ Operators and admins can switch a repo-backed run's **Factory files** tab into *
 
 - Every edit is validated live against the Open Factory Spec `v0.2.0` schema and the server's [repo-factory limits](/docs/self-hosting/security-and-networking#limits-on-a-repos-own-factory) before anything is pushed.
 - The active run keeps the exact pinned factory version it started with; new runs pick up the change only after the pull request is merged into the default branch.
-- If the default branch moved on after the run started, SpecFoundry cleanly 3-way merges non-overlapping edits onto the latest commit and re-validates the merged factory; if the same lines conflict, it reports the conflict and lets you load the latest files from the default branch without clobbering changes.
+- If the default branch moved on after the run started, DeepFactory cleanly 3-way merges non-overlapping edits onto the latest commit and re-validates the merged factory; if the same lines conflict, it reports the conflict and lets you load the latest files from the default branch without clobbering changes.
 - If two people edit the same repo's factory concurrently, the second save reports the other open pull request instead of overwriting its branch, with an option to open a separate pull request.
-- Runs using the server's factory and `viewer` accounts stay read-only. If the server's git token lacks branch-push or pull-request permissions, SpecFoundry reports the missing scope cleanly without leaking credentials.
+- Runs using the server's factory and `viewer` accounts stay read-only. If the server's git token lacks branch-push or pull-request permissions, DeepFactory reports the missing scope cleanly without leaking credentials.
 
-With the REST API, [send `factory`](/docs/reference/rest-api#whose-factory-a-run-uses) to choose. [`specfoundry send`](/docs/reference/cli#sending-work-specfoundry-send) follows the same rule as the page: it uses the repo's own if there is one, and stops with the list of problems if that can't run. The command line's `agent run` and `run`, automations, webhooks, schedules and benchmarks still use the server's factory.
+With the REST API, [send `factory`](/docs/reference/rest-api#whose-factory-a-run-uses) to choose. [`deepfactory send`](/docs/reference/cli#sending-work-deepfactory-send) follows the same rule as the page: it uses the repo's own if there is one, and stops with the list of problems if that can't run. The command line's `agent run` and `run`, automations, webhooks, schedules and benchmarks still use the server's factory.
 
 ## Giving a Repo a Secret
 
 A repo's factory gets no secrets, not even ones the server's own factory uses. If it names one in `secrets`, it can't run until an administrator gives it that secret — either in **Settings → Admin → Repo secrets** (`/settings/admin/secrets`) or from the CLI on the server:
 
 ```bash
-specfoundry secrets set acme/shop NPM_READ_TOKEN --dir /srv/specfoundry/factory
+deepfactory secrets set acme/shop NPM_READ_TOKEN --dir /srv/specfoundry/factory
 ```
 
 Both the web form and the CLI store values write-only without showing them again. Use the repo's current name.
 
 If you rename a repo, remove its secrets from the old name and give them to the new one. Otherwise a new repo that takes the old name can use them.
 
-Anyone who can push to the repo's default branch can then use the secret, so give it one made for that repo with few permissions. See the [command reference](/docs/reference/cli#specfoundry-secrets-setlistremove-ownername-name).
+Anyone who can push to the repo's default branch can then use the secret, so give it one made for that repo with few permissions. See the [command reference](/docs/reference/cli#deepfactory-secrets-setlistremove-ownername-name).
 
 ## Trying a Change First
 
 Runs only use the default branch, so check a change on another branch before you merge it:
 
 ```bash
-specfoundry validate /srv/specfoundry/factory --repo acme/shop --branch new-review-stage
+deepfactory validate /srv/specfoundry/factory --repo acme/shop --branch new-review-stage
 ```
 
 This [checks it against the limits](/docs/foundry-config/validation-and-inspection#check-a-repos-own-factory) without running anything. To see it run, push it to the default branch of a copy of the repo, and start a run there.

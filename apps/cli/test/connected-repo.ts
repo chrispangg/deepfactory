@@ -30,7 +30,7 @@ export const withoutWarning = (text: string) => text.replace(/^ {2}! This agent 
 export function useConnectedRepo() {
   let root = "";
   beforeEach(() => {
-    root = mkdtempSync(join(tmpdir(), "specfoundry-work-"));
+    root = mkdtempSync(join(tmpdir(), "deepfactory-work-"));
     mkdirSync(join(root, "home"));
   });
   afterEach(async () => {

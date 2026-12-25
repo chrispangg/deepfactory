@@ -24,7 +24,7 @@ import type {
 } from "@/types/api";
 
 export const SAMPLE_MODE_WRITE_NOTICE =
-  "Sample Data Preview is read-only. Self-host SpecFoundry (`specfoundry serve`) to run live agents, answer gates, or manage repo secrets.";
+  "Sample Data Preview is read-only. Self-host DeepFactory (`deepfactory serve`) to run live agents, answer gates, or manage repo secrets.";
 
 /** Sample runs that finished by this time show in Done rather than Needs you. */
 export const SAMPLE_OPENED_BASELINE = "2026-12-22T00:00:00.000Z";
@@ -427,7 +427,7 @@ export const SAMPLE_CLOUD_RUNS: RunRecord[] = [
     model: "claude-sonnet-4-6",
     reasoningLevel: "medium",
     runnerName: "linux-standard",
-    sandboxTarget: "docker://specfoundry-runner:latest",
+    sandboxTarget: "docker://deepfactory-runner:latest",
     repoSpec: {
       codeForge: "github",
       owner: "acme-eng",
@@ -473,7 +473,7 @@ export const SAMPLE_CLOUD_RUNS: RunRecord[] = [
     model: "claude-sonnet-4-6",
     reasoningLevel: "high",
     runnerName: "linux-standard",
-    sandboxTarget: "docker://specfoundry-runner:latest",
+    sandboxTarget: "docker://deepfactory-runner:latest",
     repoSpec: {
       codeForge: "github",
       owner: "acme-eng",
@@ -515,7 +515,7 @@ export const SAMPLE_CLOUD_RUNS: RunRecord[] = [
     model: "gpt-5-codex",
     reasoningLevel: "medium",
     runnerName: "linux-arm64",
-    sandboxTarget: "docker://specfoundry-runner:arm64",
+    sandboxTarget: "docker://deepfactory-runner:arm64",
     repoSpec: {
       codeForge: "github",
       owner: "acme-eng",
@@ -560,7 +560,7 @@ export const SAMPLE_CLOUD_RUNS: RunRecord[] = [
     model: "gpt-5-codex",
     reasoningLevel: "high",
     runnerName: "linux-standard",
-    sandboxTarget: "docker://specfoundry-runner:latest",
+    sandboxTarget: "docker://deepfactory-runner:latest",
     repoSpec: {
       codeForge: "github",
       owner: "acme-eng",
@@ -629,7 +629,7 @@ export const SAMPLE_CLOUD_RUNS: RunRecord[] = [
     harnessSessionId: "sess_oc_9102d8",
     model: "claude-sonnet-4-6",
     runnerName: "linux-standard",
-    sandboxTarget: "docker://specfoundry-runner:latest",
+    sandboxTarget: "docker://deepfactory-runner:latest",
     repoSpec: {
       codeForge: "github",
       owner: "acme-eng",
@@ -673,7 +673,7 @@ export const SAMPLE_CLOUD_RUNS: RunRecord[] = [
     harnessSessionId: "sess_cdx_1c77e0",
     model: "gpt-5-codex",
     runnerName: "linux-standard",
-    sandboxTarget: "docker://specfoundry-runner:latest",
+    sandboxTarget: "docker://deepfactory-runner:latest",
     repoSpec: {
       codeForge: "github",
       owner: "acme-eng",
@@ -804,7 +804,7 @@ const RUN_MESSAGES_BY_ID: Record<string, RunMessageRecord[]> = {
       runId: "run_01j9cloud_005",
       seq: 1,
       role: "user",
-      author: "slack:/specfoundry",
+      author: "slack:/deepfactory",
       content:
         "Regenerate TypeScript client types from `payments-api/openapi.yaml` and verify storefront typecheck passes.",
       status: "queued",
@@ -1380,7 +1380,7 @@ index e7e7210..fbc168b 100644
 +      ts: new Date().toISOString(),
 +    });
 +    this.options.logger.warn(\`Blocked egress (\${method}) to \${host}\`);
-     return new Response("Forbidden by SpecFoundry EgressProxy", { status: 403 });
+     return new Response("Forbidden by DeepFactory EgressProxy", { status: 403 });
    }
  }
 diff --git a/src/sandbox/audit-event.ts b/src/telemetry/audit-event.ts
@@ -2296,7 +2296,7 @@ export const SAMPLE_WEBHOOK_DELIVERIES: WebhookDeliveriesResponse = {
 
 const SAMPLE_FACTORY_YAML = `schemaVersion: "0.2.0"
 name: acme-engineering
-description: Reference Open Factory Spec v0.2.0 factory for SpecFoundry.
+description: Reference Open Factory Spec v0.2.0 factory for DeepFactory.
 
 codeForges:
   - github

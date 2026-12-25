@@ -1,5 +1,5 @@
-import type { RunRecord, TaskListItem } from "@specfoundry/web/api";
-import { buildRequests, formatAge, groupRequests, type RequestItem, RUN_LIST_LIMIT } from "@specfoundry/web/requests";
+import type { RunRecord, TaskListItem } from "@deepagentsdk/factory-web/api";
+import { buildRequests, formatAge, groupRequests, type RequestItem, RUN_LIST_LIMIT } from "@deepagentsdk/factory-web/requests";
 import type { CliIo } from "./cli.ts";
 import { CliError } from "./cli-error.ts";
 import { follow, toOutcome } from "./follow.ts";

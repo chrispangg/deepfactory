@@ -1,14 +1,14 @@
-# SpecFoundry — Cloud Agent Runs Architecture & API Specification
+# DeepFactory — Cloud Agent Runs Architecture & API Specification
 
 > **Status:** Implemented (Slices 7–10 complete)
-> **Scope:** Slices 7–10 — Incorporating first-class **Cloud Agent Runs** (akin to Cursor Cloud Agents and Warp Cloud Agents) as the foundational execution primitive beneath SpecFoundry Factories.
+> **Scope:** Slices 7–10 — Incorporating first-class **Cloud Agent Runs** (akin to Cursor Cloud Agents and Warp Cloud Agents) as the foundational execution primitive beneath DeepFactory Factories.
 > **Related Docs:** [`docs/DESIGN.md`](./DESIGN.md) · [`README.md`](../README.md)
 
 ---
 
 ## 1. Motivation & Architectural Inversion
 
-Today, SpecFoundry executes agent work strictly as synchronous, fire-and-forget steps inside `BlueprintOrchestrator.runUntilBlocked()`:
+Today, DeepFactory executes agent work strictly as synchronous, fire-and-forget steps inside `BlueprintOrchestrator.runUntilBlocked()`:
 
 - There is no standalone way to launch a background coding agent on a repository/branch outside a Blueprint.
 - HTTP requests (`POST /api/tasks`) execute inline rather than being dispatched through an async worker queue, even though `StateStore` already defines `lease_owner`, `lease_expires_at`, and `FOR UPDATE SKIP LOCKED`.
@@ -21,7 +21,7 @@ In both **Warp** (Automation Platform → Warp Factories) and **Cursor** (Cloud 
 flowchart TB
   subgraph Surfaces["User & Trigger Surfaces"]
     WebUI["Web Control Plane\n(Runs UI + Blueprints UI)"]
-    CLI["specfoundry CLI\n(agent run / serve)"]
+    CLI["deepfactory CLI\n(agent run / serve)"]
     API["REST + SSE API\n(/api/v1/runs)"]
     Triggers["Webhooks / Cron / Integrations\n(GitHub, Sentry, Linear, Slack)"]
   end
@@ -182,7 +182,7 @@ sequenceDiagram
   Worker->>Artifacts: put(snapshots/<runId>/<msgId>.json)
   opt autoCreatePr && commits/changes present (a Blueprint task does this once, after its last run)
     Sandbox->>Worker: new commits, as a git bundle
-    Worker->>Worker: git push specfoundry/<runId> from a temporary repository
+    Worker->>Worker: git push deepfactory/<runId> from a temporary repository
     Worker->>API: CodeForgeAdapter.ensurePullRequest()
   end
   Worker->>Sandbox: release(handle)
@@ -234,7 +234,7 @@ export interface WorkspaceSnapshotBundle {
 
 | Sandbox Provider | Hydration Strategy |
 |---|---|
-| **`DockerSandboxProvider`** (Local / Dokploy VPS) | Uses host/volume `RepoMirrorCache` (`/data/repo-cache`) to refresh the bare mirror once, creates a fast local bundle/clone into `/workspace` via `docker cp` (no host bind mounts required, preserving strict sandbox isolation), then configures `origin` remote URL and checks out `specfoundry/<runId>`. |
+| **`DockerSandboxProvider`** (Local / Dokploy VPS) | Uses host/volume `RepoMirrorCache` (`/data/repo-cache`) to refresh the bare mirror once, creates a fast local bundle/clone into `/workspace` via `docker cp` (no host bind mounts required, preserving strict sandbox isolation), then configures `origin` remote URL and checks out `deepfactory/<runId>`. |
 | **`AcaDynamicSessionsSandboxProvider`** (Hybrid Dokploy → Azure ACA) | Executes shallow `git clone --branch <baseBranch>` directly inside the ACA microVM using an ephemeral short-lived token (or uploads a lightweight git bundle from Control Plane's `RepoMirrorCache` for private repos behind internal networks!). |
 | **`LocalSandboxProvider`** (Dev / CI) | Uses `RepoMirrorCache.cloneIntoWorkspace()` directly into the isolated temp workspace directory. |
 
@@ -414,7 +414,7 @@ All existing `/api/*` endpoints (`/api/health`, `/api/factory`, `/api/tasks`, `/
       "owner": "acme-eng",
       "name": "payments-api",
       "baseBranch": "main",
-      "workingBranch": "specfoundry/run-9f3c2a1b",
+      "workingBranch": "deepfactory/run-9f3c2a1b",
       "autoCreatePr": true,
       "prDraft": true
     },
@@ -436,18 +436,18 @@ All existing `/api/*` endpoints (`/api/health`, `/api/factory`, `/api/tasks`, `/
 
 ### 6.1 CLI Commands (`apps/cli`)
 
-New `specfoundry agent` command group (works locally or against a remote self-hosted Control Plane via `--server http://...` / `SPECFOUNDRY_SERVER_URL`):
+New `deepfactory agent` command group (works locally or against a remote self-hosted Control Plane via `--server http://...` / `DEEPFACTORY_SERVER_URL`):
 
 ```bash
-specfoundry agent run "Add rate limiting to /api/login" \
+deepfactory agent run "Add rate limiting to /api/login" \
   --repo acme-eng/payments-api --branch main \
   --harness claude-code --model claude-sonnet-4-6 --pr
 
-specfoundry agent list [--status running|queued|succeeded|failed] [--json]
-specfoundry agent logs <run-id> [--follow]
-specfoundry agent diff <run-id>
-specfoundry agent followup <run-id> "Also cover 429 Retry-After header in tests"
-specfoundry agent cancel <run-id>
+deepfactory agent list [--status running|queued|succeeded|failed] [--json]
+deepfactory agent logs <run-id> [--follow]
+deepfactory agent diff <run-id>
+deepfactory agent followup <run-id> "Also cover 429 Retry-After header in tests"
+deepfactory agent cancel <run-id>
 ```
 
 ### 6.2 Web Control Plane (`apps/web`)
@@ -472,8 +472,8 @@ Add a single optional env var / `runtime.yaml` setting:
 
 ```yaml
 worker:
-  mode: ${SPECFOUNDRY_MODE:-all}        # all (API + Worker in one container) | api | worker
-  concurrency: ${SPECFOUNDRY_WORKER_CONCURRENCY:-4}
+  mode: ${DEEPFACTORY_MODE:-all}        # all (API + Worker in one container) | api | worker
+  concurrency: ${DEEPFACTORY_WORKER_CONCURRENCY:-4}
   leaseTtlSec: 60
   pollIntervalMs: 1000
 ```
@@ -499,13 +499,13 @@ Each slice is independently shippable, tested with `bun run verify`, and leaves 
   - `AbortSignal` support in `SandboxProvider.execStream` (`LocalSandboxProvider`, `DockerSandboxProvider`, `AcaDynamicSessionsSandboxProvider`).
   - `CloudAgentRunEngine` + `RunWorkerPool` (async queue, `SKIP LOCKED` leasing, heartbeats, hard cancel, turn interrupt, end-of-turn `WorkspaceSnapshotBundle` capture & cloud-to-cloud follow-up restore).
   - `/api/v1/runs` HTTP + SSE endpoints (`create`, `list`, `get`, `events`, `stream`, `followups`, `cancel`, `interrupt`).
-  - `specfoundry agent` CLI commands (`run`, `list`, `logs`, `followup`, `cancel`).
+  - `deepfactory agent` CLI commands (`run`, `list`, `logs`, `followup`, `cancel`).
   - Refactor `BlueprintOrchestrator` to run on the same async engine & worker pool.
 
 - **Slice 8 — Git Workspace Hydration, Diff Viewer, GitHub PR Delivery & Cloud Runs Web UI**
   - `WorkspaceManager` integrating `RepoMirrorCache` + ephemeral git credentials + branch creation + unified diff / untracked file capture.
   - `CodeForgeAdapter` port + `GitHubCodeForgeAdapter` (push branch & create/update draft/ready PR).
-  - `GET /api/v1/runs/:id/diff` endpoint + `specfoundry agent diff`.
+  - `GET /api/v1/runs/:id/diff` endpoint + `deepfactory agent diff`.
   - Web Control Plane **Cloud Runs** tab (Launch dialog, live streaming conversation, Diff viewer, Cancel button, Follow-up composer).
 
 - **Slice 9 — Live LLM Blueprint Evaluator & Live LLM Scorer Judge**

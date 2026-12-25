@@ -1,6 +1,6 @@
-# SpecFoundry Agent Guide
+# DeepFactory Agent Guide
 
-SpecFoundry is the **open-source, self-hosted Dokploy / Coolify of Warp.dev** — a pluggable software factory runtime and Cloud Agent Run control plane built on the [Open Factory Spec `v0.2.0`](https://github.com/warpdotdev/open-factory-spec).
+DeepFactory is the **open-source, self-hosted Dokploy / Coolify of Warp.dev** — a pluggable software factory runtime and Cloud Agent Run control plane built on the [Open Factory Spec `v0.2.0`](https://github.com/warpdotdev/open-factory-spec).
 
 ## Architecture & Runtime Essentials
 
@@ -16,7 +16,7 @@ SpecFoundry is the **open-source, self-hosted Dokploy / Coolify of Warp.dev** �
   - `bun run build:demo` / `serve:demo` / `demo:record` — Build, open or re-record the public browser demo in `demo/`. No normal build or image contains it.
   - `bun run build:site` / `serve:site` — Build or open the public website in `apps/site/`: the home page, with the demo at `/demo` and the docs at `/docs`. Needs `build:web` and `build:demo` first. No image contains it.
   - `bun run docs:check` — Validate all `apps/web/content/docs/**/meta.json` entries (no orphan MDX pages) and internal doc links/anchors (`next-validate-link`).
-  - `bun run serve:sample` + `bun run --cwd apps/web dev` — Local backend (`127.0.0.1:4310`) + Next.js dev server (`127.0.0.1:4311`, rewrites `/api/*` and `/webhooks/*` to `SPECFOUNDRY_API_URL`).
+  - `bun run serve:sample` + `bun run --cwd apps/web dev` — Local backend (`127.0.0.1:4310`) + Next.js dev server (`127.0.0.1:4311`, rewrites `/api/*` and `/webhooks/*` to `DEEPFACTORY_API_URL`).
   - `bun run imports:check` — Check the import rules for `apps/web/src/` below.
   - `bun run docs:changed` — Fail when the branch changes code but no docs page (see the docs contract below).
   - `bun run inspect:sample` — Inspect `examples/sample-factory` workers, runner hashes, Blueprint stages, and scorers.

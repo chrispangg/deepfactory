@@ -36,10 +36,10 @@ To propose changes to a repository's own `factory/` files, open **Factory files*
 
 The server's own factory is normally updated via GitOps (edit the source repository or directory and reload/restart the server). Administrators can also validate or write files programmatically via `PUT /api/v1/factory/files` (requires the `admin` role when sign-in is on):
 
-1. SpecFoundry validates the path against the factory root boundary — path traversal (`..`), absolute paths, and symlinks are rejected with `403`.
-2. It copies the factory tree into an isolated temporary directory, applies your draft, and runs the full `@specfoundry/spec` `v0.2.0` compiler (`compileFactory`).
+1. DeepFactory validates the path against the factory root boundary — path traversal (`..`), absolute paths, and symlinks are rejected with `403`.
+2. It copies the factory tree into an isolated temporary directory, applies your draft, and runs the full `@deepagentsdk/factory-spec` `v0.2.0` compiler (`compileFactory`).
 3. If any schema or semantic error occurs, the API returns `400` with line-accurate `diagnostics[]` and **does not touch the file on disk**.
-4. When `validateOnly: false` passes validation, SpecFoundry writes the file, and the server uses the changed factory from then on.
+4. When `validateOnly: false` passes validation, DeepFactory writes the file, and the server uses the changed factory from then on.
 
 ### When a Change Takes Effect
 
@@ -97,6 +97,6 @@ When cumulative `inputTokens + outputTokens` exceeds `maxRunTokens`, or `costUsd
 
 The server counts each model reply as it ends, so a run stops partway through a turn. Only an agent that [calls its model itself](/docs/foundry-config/workers-and-harnesses#when-the-agent-calls-its-model-itself) is counted by its own report, which often comes at the end of a turn.
 
-Costs are estimates. OpenRouter says what each request cost. For other providers, SpecFoundry uses a built-in list of public prices, and adds about 1 cent for each web search the provider does itself. If it doesn't know a model's price, the run shows `MODEL_PRICE_UNKNOWN` when a limit in dollars applies. Add the price under [`modelPrices`](/docs/self-hosting/runtime-yaml#modelprices).
+Costs are estimates. OpenRouter says what each request cost. For other providers, DeepFactory uses a built-in list of public prices, and adds about 1 cent for each web search the provider does itself. If it doesn't know a model's price, the run shows `MODEL_PRICE_UNKNOWN` when a limit in dollars applies. Add the price under [`modelPrices`](/docs/self-hosting/runtime-yaml#modelprices).
 
 These caps apply to each run by itself. To limit a Blueprint task with all its stages and child runs, set [a limit for the whole task](/docs/concepts/blueprints-and-gates#a-limit-for-the-whole-task).

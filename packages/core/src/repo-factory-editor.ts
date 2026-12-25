@@ -8,7 +8,7 @@ import {
   type FactorySourceFile,
   type PullRequestResult,
   type RepoIdentity,
-} from "@specfoundry/protocol";
+} from "@deepagentsdk/factory-protocol";
 import {
   classifyEditableFactoryPath,
   collectFactorySourceFiles,
@@ -357,7 +357,7 @@ export class RepoFactoryEditor {
     }
 
     // 5. Fetch `latestCommit` into a fresh temporary bare repo, inspect `factory/`, merge & push.
-    const scratch = mkdtempSync(join(tmpdir(), "specfoundry-factory-pr-"));
+    const scratch = mkdtempSync(join(tmpdir(), "deepfactory-factory-pr-"));
     try {
       const repoDir = join(scratch, "repo.git");
       mkdirSync(repoDir);
@@ -558,10 +558,10 @@ export class RepoFactoryEditor {
       }
       const treeOid = writeTreeRes.stdout.toString().trim();
 
-      const authorName = sanitizeGitIdentity(input.author) || "SpecFoundry";
+      const authorName = sanitizeGitIdentity(input.author) || "DeepFactory";
       const authorEmail = input.author
-        ? `${sanitizeGitEmailLocal(input.author)}@specfoundry.local`
-        : "specfoundry@specfoundry.local";
+        ? `${sanitizeGitEmailLocal(input.author)}@deepfactory.local`
+        : "deepfactory@deepfactory.local";
       const prTitle =
         input.title?.trim() ||
         (effectiveChangedPaths.length === 1
@@ -587,7 +587,7 @@ export class RepoFactoryEditor {
       const commitOid = commitRes.stdout.toString().trim();
 
       // 9. Push to a fresh unique branch (never force-pushing, never touching `main`).
-      const branch = `specfoundry/factory-edit-${latestCommit.slice(0, 7)}-${randomBytes(4).toString("hex")}`;
+      const branch = `deepfactory/factory-edit-${latestCommit.slice(0, 7)}-${randomBytes(4).toString("hex")}`;
       const pushRes = await this.git(
         ["push", "--quiet", url, `${commitOid}:refs/heads/${branch}`],
         remote,
@@ -724,7 +724,7 @@ export class RepoFactoryEditor {
       };
     }
 
-    const scratch = mkdtempSync(join(tmpdir(), "specfoundry-factory-validate-"));
+    const scratch = mkdtempSync(join(tmpdir(), "deepfactory-factory-validate-"));
     try {
       const folder = join(scratch, REPO_FACTORY_FOLDER);
       mkdirSync(folder, { recursive: true });
@@ -1207,7 +1207,7 @@ function buildDefaultPrBody(input: {
   author?: string;
 }): string {
   const lines = [
-    "Proposed factory update from SpecFoundry.",
+    "Proposed factory update from DeepFactory.",
     "",
     "### Changed files",
     ...input.changedFiles.map((file) => `- \`${REPO_FACTORY_FOLDER}/${file}\``),

@@ -33,9 +33,9 @@ import type {
   TaskStep,
   UsageMetrics,
   WebhookDeliveryRecord,
-} from "@specfoundry/protocol";
-import { getRepoKey } from "@specfoundry/protocol";
-import type { CompiledFactory } from "@specfoundry/spec";
+} from "@deepagentsdk/factory-protocol";
+import { getRepoKey } from "@deepagentsdk/factory-protocol";
+import type { CompiledFactory } from "@deepagentsdk/factory-spec";
 import * as schema from "./schema-sqlite.ts";
 
 const SQLITE_DDL = `

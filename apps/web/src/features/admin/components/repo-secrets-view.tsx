@@ -361,7 +361,7 @@ export function RepoSecretsView({
               <p className="text-xs text-zinc-500">
                 Add one using the form above or run{" "}
                 <code className="font-mono text-zinc-300">
-                  specfoundry secrets set owner/name SECRET_NAME
+                  deepfactory secrets set owner/name SECRET_NAME
                 </code>{" "}
                 from the CLI.
               </p>

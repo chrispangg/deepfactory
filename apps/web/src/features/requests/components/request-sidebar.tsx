@@ -90,7 +90,7 @@ export function RequestSidebar({
       <div className="flex h-12 shrink-0 items-center justify-between pr-2 pl-4">
         <Link href={HOME_ROUTE} className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
           <Workflow className="size-4 text-emerald-400" aria-hidden />
-          SpecFoundry
+          DeepFactory
         </Link>
         <Button
           size="icon"

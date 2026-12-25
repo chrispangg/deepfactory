@@ -9,7 +9,7 @@ import {
   type Server,
 } from "./blueprint-host.ts";
 
-/** These tests start, stop and kill real `specfoundry serve` processes. */
+/** These tests start, stop and kill real `deepfactory serve` processes. */
 const TEST_TIMEOUT_MS = 40_000;
 
 afterEach(cleanUp);
@@ -280,7 +280,7 @@ describe.each(DATABASES)(
       const second = await host.serve();
       const task = await second.waitForEnd(taskId);
       expect(task.status).toBe("failed");
-      expect(task.errorMessage).toContain(`specfoundry/${taskId}`);
+      expect(task.errorMessage).toContain(`deepfactory/${taskId}`);
       const run = (await second.listRuns(taskId)).at(-1)!;
       expect(run.status).toBe("succeeded");
       expect(run.workspaceSnapshotKey).toBeDefined();

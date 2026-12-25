@@ -1,4 +1,4 @@
-import { buildGitAuthArgs, type CodeForgeAdapter, type SecretScope } from "@specfoundry/protocol";
+import { buildGitAuthArgs, type CodeForgeAdapter, type SecretScope } from "@deepagentsdk/factory-protocol";
 import type { ForgeFetchLike } from "./code-forge.ts";
 
 const MAX_REDIRECTS = 3;

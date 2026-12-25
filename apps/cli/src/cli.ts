@@ -4,8 +4,8 @@ import {
   DockerSandboxProvider,
   LocalSandboxProvider,
   MISSING_DEFAULT_IMAGE,
-} from "@specfoundry/adapter-sandbox-docker";
-import { EnvSecretProvider } from "@specfoundry/adapter-secrets-env";
+} from "@deepagentsdk/factory-adapter-sandbox-docker";
+import { EnvSecretProvider } from "@deepagentsdk/factory-adapter-secrets-env";
 import {
   AutomationDispatcher,
   BenchmarkEngine,
@@ -26,8 +26,8 @@ import {
   startControlPlaneServer,
   type ModelAccess,
   type RunTaskOutcome,
-} from "@specfoundry/core";
-import { DEFAULT_SANDBOX_IMAGE, sandboxImageNames } from "@specfoundry/protocol";
+} from "@deepagentsdk/factory-core";
+import { DEFAULT_SANDBOX_IMAGE, sandboxImageNames } from "@deepagentsdk/factory-protocol";
 import type {
   HarnessAdapter,
   MissingScoreRecord,
@@ -38,7 +38,7 @@ import type {
   ScoreRecord,
   TaskBudget,
   TaskRecord,
-} from "@specfoundry/protocol";
+} from "@deepagentsdk/factory-protocol";
 import {
   compileFactory,
   computeRunnerHash,
@@ -47,7 +47,7 @@ import {
   type ExecutionModel,
   type ResolvedBlueprint,
   type ResolvedRunner,
-} from "@specfoundry/spec";
+} from "@deepagentsdk/factory-spec";
 import packageJson from "../package.json";
 import { checkRepoFactory } from "./check-repo.ts";
 import { CliError } from "./cli-error.ts";
@@ -312,7 +312,7 @@ function describeSignIn({ auth, newKey, usesSavedKey, notSetUp }: SignIn): strin
       "",
       `    ${newKey}`,
       "",
-      `  Use it to sign in. \`${COMMAND} admin-key\` shows it again. To choose your own keys, set SPECFOUNDRY_API_KEYS.`,
+      `  Use it to sign in. \`${COMMAND} admin-key\` shows it again. To choose your own keys, set DEEPFACTORY_API_KEYS.`,
       "",
     ].join("\n");
   }
@@ -323,8 +323,8 @@ function describeSignIn({ auth, newKey, usesSavedKey, notSetUp }: SignIn): strin
       "",
       "  WARNING: Sign-in is off, and other machines can connect to this server. Anyone who can reach it",
       "  can read every run, start runs with your keys, and open pull requests.",
-      "  To turn it on, set SPECFOUNDRY_API_KEYS, or set SPECFOUNDRY_AUTH_ENABLED=true to have a key made.",
-      "  If something else already protects this server, set SPECFOUNDRY_AUTH_ENABLED=false to hide this.",
+      "  To turn it on, set DEEPFACTORY_API_KEYS, or set DEEPFACTORY_AUTH_ENABLED=true to have a key made.",
+      "  If something else already protects this server, set DEEPFACTORY_AUTH_ENABLED=false to hide this.",
       "",
     ].join("\n");
   }
@@ -1844,7 +1844,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
       }
       const key = await readAdminKey(rt.stateStore);
       if (!key) {
-        io.stderr("The server hasn't made an admin key. Set SPECFOUNDRY_AUTH_ENABLED=true and restart it to get one.\n");
+        io.stderr("The server hasn't made an admin key. Set DEEPFACTORY_AUTH_ENABLED=true and restart it to get one.\n");
         return 1;
       }
       io.stdout(`${key}\n`);
@@ -1943,8 +1943,8 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
       }
 
       const tag = registry
-        ? `${registry}/specfoundry-runner-${runner.name}:${runner.runnerHash}`
-        : `specfoundry-runner-${runner.name}:${runner.runnerHash}`;
+        ? `${registry}/deepfactory-runner-${runner.name}:${runner.runnerHash}`
+        : `deepfactory-runner-${runner.name}:${runner.runnerHash}`;
       const dockerfile = [
         `FROM ${runner.linux.dockerImage}`,
         "WORKDIR /workspace",
@@ -2094,7 +2094,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
     const factoryDir = resolve(
       typeof flags.dir === "string"
         ? flags.dir
-        : (positional[0] ?? process.env.SPECFOUNDRY_FACTORY_DIR ?? "."),
+        : (positional[0] ?? process.env.DEEPFACTORY_FACTORY_DIR ?? "."),
     );
     const compiled = compileFactory(factoryDir);
     if (!compiled.ok) {
@@ -2212,8 +2212,8 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
       benchmarkEngine,
       workerPool,
       enableWorker,
-      mcpTokenSecret: rt.profile.server?.mcpTokenSecret ?? process.env.SPECFOUNDRY_MCP_SECRET,
-      mcpControlPlaneUrl: rt.profile.server?.internalUrl ?? process.env.SPECFOUNDRY_INTERNAL_URL,
+      mcpTokenSecret: rt.profile.server?.mcpTokenSecret ?? process.env.DEEPFACTORY_MCP_SECRET,
+      mcpControlPlaneUrl: rt.profile.server?.internalUrl ?? process.env.DEEPFACTORY_INTERNAL_URL,
       auth: signIn.auth,
       signInNotSetUp: signIn.notSetUp,
       secretProvider: rt.secretProvider,
@@ -2227,7 +2227,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
 
     io.stdout(
       [
-        `SpecFoundry Control Plane serving '${compiled.factory.name}'`,
+        `DeepFactory Control Plane serving '${compiled.factory.name}'`,
         `  URL:       http://${server.hostname}:${server.port}`,
         `  API:       http://${server.hostname}:${server.port}/api/health`,
         `  Runs API:  http://${server.hostname}:${server.port}/api/v1/runs`,
@@ -2317,7 +2317,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
       name,
       forge: typeof flags.forge === "string" ? flags.forge : "github",
       serverDir: resolve(
-        typeof flags.dir === "string" ? flags.dir : (process.env.SPECFOUNDRY_FACTORY_DIR ?? "."),
+        typeof flags.dir === "string" ? flags.dir : (process.env.DEEPFACTORY_FACTORY_DIR ?? "."),
       ),
       ...(typeof flags.runtime === "string" ? { runtimePath: flags.runtime } : {}),
       isJson: Boolean(flags.json),
@@ -2487,7 +2487,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
       }
     }
 
-    io.stdout("SpecFoundry Doctor:\n");
+    io.stdout("DeepFactory Doctor:\n");
     for (const c of checks) {
       io.stdout(`  [${c.ok ? "OK" : "MISSING"}] ${c.name}: ${c.detail}\n`);
     }

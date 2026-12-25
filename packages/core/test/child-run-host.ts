@@ -2,9 +2,9 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { LocalSandboxProvider } from "@specfoundry/adapter-sandbox-docker";
-import { EnvSecretProvider } from "@specfoundry/adapter-secrets-env";
-import { connectPgStateStore, LocalFsArtifactStore, SqliteStateStore } from "@specfoundry/adapter-store-drizzle";
+import { LocalSandboxProvider } from "@deepagentsdk/factory-adapter-sandbox-docker";
+import { EnvSecretProvider } from "@deepagentsdk/factory-adapter-secrets-env";
+import { connectPgStateStore, LocalFsArtifactStore, SqliteStateStore } from "@deepagentsdk/factory-adapter-store-drizzle";
 import type {
   CodeForgeAdapter,
   FactorySource,
@@ -14,8 +14,8 @@ import type {
   HarnessStageContext,
   NormalizedEvent,
   StateStore,
-} from "@specfoundry/protocol";
-import { compileFactory } from "@specfoundry/spec";
+} from "@deepagentsdk/factory-protocol";
+import { compileFactory } from "@deepagentsdk/factory-spec";
 import { SQL } from "bun";
 import {
   BlueprintOrchestrator,
@@ -27,7 +27,7 @@ import {
 import { allowRepoFactories } from "./allow-repo-factories.ts";
 
 const SECRET = "npm-secret-value-1234";
-const POSTGRES_URL = process.env.SPECFOUNDRY_TEST_POSTGRES_URL;
+const POSTGRES_URL = process.env.DEEPFACTORY_TEST_POSTGRES_URL;
 export const DATABASES = POSTGRES_URL ? (["sqlite", "postgres"] as const) : (["sqlite"] as const);
 
 const cleanups: Array<() => unknown> = [];
@@ -138,7 +138,7 @@ class OldGitSandboxProvider extends LocalSandboxProvider {
 export async function setUp(
   opts: { concurrency?: number; database?: (typeof DATABASES)[number]; oldGit?: boolean } = {},
 ) {
-  const dir = mkdtempSync(join(tmpdir(), "specfoundry-handoff-"));
+  const dir = mkdtempSync(join(tmpdir(), "deepfactory-handoff-"));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
 
   const remote = join(dir, "remote.git");

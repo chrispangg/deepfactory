@@ -1,9 +1,9 @@
 ---
-title: Self-Hosting SpecFoundry
+title: Self-Hosting DeepFactory
 description: Choose the right deployment topology for local development, VPS hosting on Dokploy or Coolify, hybrid Azure ACA sandboxes, or full cloud.
 ---
 
-SpecFoundry is built for single-command self-hosting.
+DeepFactory is built for single-command self-hosting.
 
 By default, the Bun Control Plane serves the REST API, SSE streams, Multi-Agent MCP bridge, Next.js Web UI (`apps/web/out`), and this documentation site together on **port `4310`** with zero extra proxy containers.
 
@@ -15,7 +15,7 @@ By default, the Bun Control Plane serves the REST API, SSE streams, Multi-Agent 
 | **All-in-One VPS** | PostgreSQL 16 + Local FS | Sibling Docker (or [Docker-in-Docker](/docs/self-hosting/docker-compose#docker-in-docker)) | `docker-compose.yml` + `examples/runtime.docker-compose.yaml` | Small-to-medium teams on Dokploy, Coolify, or a single Linux VPS |
 | **Hybrid VPS + Azure ACA** | PostgreSQL 16 + Local FS | Azure ACA Dynamic Sessions (Hyper-V microVMs) | `deploy/dokploy/docker-compose.azure-aca.yml` + `examples/runtime.dokploy-azure-aca.yaml` | Self-hosted Control Plane on Dokploy/Coolify with zero Docker socket mount and elastic microVM isolation |
 | **Full Azure ACA Cloud** | Azure Postgres + Azure Blob + Key Vault | Azure ACA Dynamic Sessions | `deploy/azure-aca/main.bicep` + `examples/runtime.azure-aca.yaml` | Enterprise Azure deployments with Managed Identity and multi-replica HA |
-| **Standalone Docs / Web** | Connects to API via `SPECFOUNDRY_API_URL` | — | `NEXT_OUTPUT=standalone bun run build:web` | Hosting a dedicated public documentation or SSR site |
+| **Standalone Docs / Web** | Connects to API via `DEEPFACTORY_API_URL` | — | `NEXT_OUTPUT=standalone bun run build:web` | Hosting a dedicated public documentation or SSR site |
 
 ## Multi-Stage Production Image
 
@@ -28,7 +28,7 @@ The root `Dockerfile` produces a lean Bun runtime image with zero Node.js bloat 
 
 ## Sandbox Image
 
-Agents don't run in the Control Plane image. They run in a second image, `specfoundry-agents:2`, built from `deploy/sandbox/Dockerfile` with the agent CLIs inside. `docker compose up --build` builds both. See [Default Sandbox Image](/docs/foundry-config/runners-and-sandboxes#default-sandbox-image).
+Agents don't run in the Control Plane image. They run in a second image, `deepfactory-agents:2`, built from `deploy/sandbox/Dockerfile` with the agent CLIs inside. `docker compose up --build` builds both. See [Default Sandbox Image](/docs/foundry-config/runners-and-sandboxes#default-sandbox-image).
 
 ## Explore Self-Hosting Guides
 

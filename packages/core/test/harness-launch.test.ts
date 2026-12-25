@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { ClaudeCodeHarnessAdapter } from "@specfoundry/adapter-harness-claude";
-import { CodexHarnessAdapter } from "@specfoundry/adapter-harness-codex";
-import type { ResolvedWorker } from "@specfoundry/spec";
+import { ClaudeCodeHarnessAdapter } from "@deepagentsdk/factory-adapter-harness-claude";
+import { CodexHarnessAdapter } from "@deepagentsdk/factory-adapter-harness-codex";
+import type { ResolvedWorker } from "@deepagentsdk/factory-spec";
 import {
   GeminiCliHarnessAdapter,
   OpenCodeHarnessAdapter,

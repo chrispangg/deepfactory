@@ -24,15 +24,15 @@ import type {
   TaskBudget,
   TaskRecord,
   UsageMetrics,
-} from "@specfoundry/protocol";
-import { DEFAULT_SANDBOX_IMAGE, getRepoKey, resolveInSandbox, withBothSettingNames } from "@specfoundry/protocol";
+} from "@deepagentsdk/factory-protocol";
+import { DEFAULT_SANDBOX_IMAGE, getRepoKey, resolveInSandbox, withBothSettingNames } from "@deepagentsdk/factory-protocol";
 import {
   computeRunnerHash,
   type CompiledFactory,
   type McpServerEntry,
   type ResolvedRunner,
   type ResolvedWorker,
-} from "@specfoundry/spec";
+} from "@deepagentsdk/factory-spec";
 import {
   checkRunBudget,
   resolveEffectiveBudget,
@@ -94,7 +94,7 @@ export interface MultiAgentMcpConfig {
   controlPlaneUrl: string;
   /** Shared HMAC secret used to sign run-scoped MCP bearer tokens. */
   tokenSecret: string;
-  /** Enable automatic injection of specfoundry-agents MCP server into runs (default true). */
+  /** Enable automatic injection of deepfactory-agents MCP server into runs (default true). */
   enabled?: boolean;
 }
 
@@ -188,7 +188,7 @@ export interface CloudAgentRunEngineOptions {
   multiAgentMcp?: MultiAgentMcpConfig;
   /** Optional default per-run token / USD cost budget guardrails. */
   budgets?: RunBudgetConfig & TaskBudget & { repos?: Partial<RepoBudget> };
-  /** Prices for models that SpecFoundry doesn't know, or to use instead of the ones it does. */
+  /** Prices for models that DeepFactory doesn't know, or to use instead of the ones it does. */
   modelPrices?: ModelPrices;
   onRunEvent?: (
     runId: string,
@@ -561,7 +561,7 @@ export class CloudAgentRunEngine {
           baseBranch: req.repo.baseBranch?.trim() || "main",
           workingBranch:
             req.repo.workingBranch?.trim() ||
-            `specfoundry/${runId}`,
+            `deepfactory/${runId}`,
           autoCreatePr: req.repo.autoCreatePr ?? false,
           prDraft: req.repo.prDraft ?? true,
         }
@@ -985,7 +985,7 @@ export class CloudAgentRunEngine {
         sandbox: this.sandboxProvider,
         runId,
         title: getPullRequestTitle(run),
-        intro: `Automated changes from SpecFoundry task \`${options.taskId}\`.`,
+        intro: `Automated changes from DeepFactory task \`${options.taskId}\`.`,
         summary: options.summary,
         notes: describePullRequestProblems({ leftover, missingFiles }),
         repoSpec,
@@ -1088,7 +1088,7 @@ export class CloudAgentRunEngine {
     const factory = options.factory ?? this.factory;
     const codeForge = this.codeForges[repo.codeForge ?? "github"];
     const secretScope = {
-      factoryName: factory?.name ?? "specfoundry",
+      factoryName: factory?.name ?? "deepfactory",
       workerName: run.workerName,
       purpose: "worker" as const,
     };
@@ -1623,7 +1623,7 @@ export class CloudAgentRunEngine {
     }, heartbeatMs);
 
     const secretScope = {
-      factoryName: effectiveFactory?.name ?? "specfoundry",
+      factoryName: effectiveFactory?.name ?? "deepfactory",
       workerName: initialRun.workerName,
       purpose: "worker" as const,
     };
@@ -1693,7 +1693,7 @@ export class CloudAgentRunEngine {
       const task = initialRun.taskId ? await this.stateStore.getTask(initialRun.taskId) : null;
       const { maxTaskCostUsd } = this.usageLimits.resolveTaskLimit(task ?? undefined);
       if (!effectiveBudget?.maxRunCostUsd && !maxTaskCostUsd) return;
-      const message = `SpecFoundry doesn't know what '${model}' costs, so limits in dollars don't count it. Add it to 'modelPrices' in runtime.yaml.`;
+      const message = `DeepFactory doesn't know what '${model}' costs, so limits in dollars don't count it. Add it to 'modelPrices' in runtime.yaml.`;
       await this.emit(runId, { kind: "error", code: "MODEL_PRICE_UNKNOWN", message, fatal: false }, emitMeta);
     };
 
@@ -1823,7 +1823,7 @@ export class CloudAgentRunEngine {
           isServerFactory: !initialRun.factorySource,
           // Secrets go to the agent's own process, because the sandbox's environment can be read by
           // anything in it for as long as it exists.
-          env: withBothSettingNames({ SPECFOUNDRY_RUN_ID: runId }),
+          env: withBothSettingNames({ DEEPFACTORY_RUN_ID: runId }),
           networkPolicy: findNetworkPolicy(effectiveFactory, initialRun.workerName),
           serverUrls,
         },
@@ -1903,13 +1903,13 @@ export class CloudAgentRunEngine {
         await reportMissingFiles(missingFiles);
       }
 
-      // Stage harness system prompt, skills, MCP servers (including specfoundry-agents bridge), and worker hooks
+      // Stage harness system prompt, skills, MCP servers (including deepfactory-agents bridge), and worker hooks
       const stagedMcpServers: Record<string, McpServerEntry> = {
         ...(worker?.mcpServers ?? {}),
       };
       let stagedSystemPrompt =
         worker?.prompt ??
-        "You are a SpecFoundry cloud software engineering agent. Inspect the workspace, make requested changes carefully, verify with tests, and summarize your work clearly.";
+        "You are a DeepFactory cloud software engineering agent. Inspect the workspace, make requested changes carefully, verify with tests, and summarize your work clearly.";
 
       if (mcpEnabled && mcpUrl && mcpRunToken) {
         stagedMcpServers[MULTI_AGENT_MCP_SERVER_NAME] = {
@@ -2118,7 +2118,7 @@ export class CloudAgentRunEngine {
 
         for await (const chunk of this.sandboxProvider.execStream(handle, {
           cmd: cmdSpec.cmd,
-          env: { ...cmdSpec.env, ...(mcpUrl ? withBothSettingNames({ SPECFOUNDRY_MCP_URL: mcpUrl }) : {}) },
+          env: { ...cmdSpec.env, ...(mcpUrl ? withBothSettingNames({ DEEPFACTORY_MCP_URL: mcpUrl }) : {}) },
           signal: combinedAbort,
         })) {
           if (!agentStarted && chunk.stream !== "exit") {

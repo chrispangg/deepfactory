@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ResolvedRunner } from "@specfoundry/spec";
+import type { ResolvedRunner } from "@deepagentsdk/factory-spec";
 import {
   BunProcessExecutor,
   DockerSandboxProvider,
@@ -10,7 +10,7 @@ import {
 } from "../src/index.ts";
 
 /** Set it to an image that has `sh` and `grep` to run the same check against a real Docker daemon. */
-const DOCKER_IMAGE = process.env.SPECFOUNDRY_TEST_DOCKER_IMAGE;
+const DOCKER_IMAGE = process.env.DEEPFACTORY_TEST_DOCKER_IMAGE;
 
 /** Runs what `docker exec` is given on this machine, and pretends every other command worked. */
 class ExecHereExecutor implements ProcessExecutor {
@@ -75,7 +75,7 @@ async function expectStopped(sandbox: DockerSandboxProvider, out: string, read: 
 test.skipIf(process.platform !== "linux")(
   "aborting stops everything the command started, not just the docker client",
   async () => {
-    const dir = mkdtempSync(join(tmpdir(), "specfoundry-stop-"));
+    const dir = mkdtempSync(join(tmpdir(), "deepfactory-stop-"));
     const out = join(dir, "ticks");
     try {
       const sandbox = new DockerSandboxProvider({

@@ -1,4 +1,4 @@
-# SpecFoundry Cloud Reference Profile: Azure Container Apps + ACA Dynamic Sessions
+# DeepFactory Cloud Reference Profile: Azure Container Apps + ACA Dynamic Sessions
 # Authenticates to Azure Postgres, Blob Storage, Key Vault, and ACA Sessions via Managed Identity.
 
 state:
@@ -23,7 +23,7 @@ sandbox:
 notifiers:
   - provider: teams
     webhookUrl: ${TEAMS_GATE_WEBHOOK_URL}
-    controlPlaneUrl: ${CONTROL_PLANE_URL:-https://specfoundry.internal}
+    controlPlaneUrl: ${CONTROL_PLANE_URL:-https://deepfactory.internal}
 
 server:
   host: 0.0.0.0

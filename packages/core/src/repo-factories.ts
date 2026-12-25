@@ -5,8 +5,8 @@ import {
   type FactorySourceFile,
   type RepoIdentity,
   type RunRepoSpec,
-} from "@specfoundry/protocol";
-import type { CompiledFactory } from "@specfoundry/spec";
+} from "@deepagentsdk/factory-protocol";
+import type { CompiledFactory } from "@deepagentsdk/factory-spec";
 import {
   buildRepoFactoryLimits,
   cleanText,
@@ -101,7 +101,7 @@ export class RepoFactories {
     if (isOn || this.offReason) return this;
     return new RepoFactories({
       ...this.options,
-      offReason: "Repos can only bring their own factory when people sign in. Set SPECFOUNDRY_API_KEYS.",
+      offReason: "Repos can only bring their own factory when people sign in. Set DEEPFACTORY_API_KEYS.",
     });
   }
 

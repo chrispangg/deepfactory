@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { RunRecord } from "@specfoundry/protocol";
+import type { RunRecord } from "@deepagentsdk/factory-protocol";
 import { RunSlots, type RunSlot } from "../src/run-slots.ts";
 
 /** Asks for a place and notes it in `order` when it comes. */

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import type { FactorySourceFile, StateStore } from "@specfoundry/protocol";
-import type { CompiledFactory } from "@specfoundry/spec";
+import type { FactorySourceFile, StateStore } from "@deepagentsdk/factory-protocol";
+import type { CompiledFactory } from "@deepagentsdk/factory-spec";
 import { collectFactorySourceFiles } from "./platform-api.ts";
 
 /**

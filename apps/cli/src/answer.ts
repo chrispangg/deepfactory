@@ -1,6 +1,6 @@
-import type { GateRecord, RunRecord, TaskRecord } from "@specfoundry/web/api";
-import { buildChat, type Chat, UNNAMED_REVIEWER } from "@specfoundry/web/chat/build-chat";
-import { loadChat } from "@specfoundry/web/chat/chat-source";
+import type { GateRecord, RunRecord, TaskRecord } from "@deepagentsdk/factory-web/api";
+import { buildChat, type Chat, UNNAMED_REVIEWER } from "@deepagentsdk/factory-web/chat/build-chat";
+import { loadChat } from "@deepagentsdk/factory-web/chat/chat-source";
 import { describeHowToAnswer, getOpenGates } from "./approvals.ts";
 import { describeAnswer, describeQuestion } from "./chat-lines.ts";
 import { CliError } from "./cli-error.ts";

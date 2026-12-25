@@ -2,11 +2,11 @@ import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { LocalSandboxProvider } from "@specfoundry/adapter-sandbox-docker";
-import { EnvSecretProvider } from "@specfoundry/adapter-secrets-env";
-import { LocalFsArtifactStore, SqliteStateStore } from "@specfoundry/adapter-store-drizzle";
-import type { RunRecord, RunRepoSpec } from "@specfoundry/protocol";
-import { compileFactory } from "@specfoundry/spec";
+import { LocalSandboxProvider } from "@deepagentsdk/factory-adapter-sandbox-docker";
+import { EnvSecretProvider } from "@deepagentsdk/factory-adapter-secrets-env";
+import { LocalFsArtifactStore, SqliteStateStore } from "@deepagentsdk/factory-adapter-store-drizzle";
+import type { RunRecord, RunRepoSpec } from "@deepagentsdk/factory-protocol";
+import { compileFactory } from "@deepagentsdk/factory-spec";
 import {
   BlueprintOrchestrator,
   CloudAgentRunEngine,
@@ -48,7 +48,7 @@ function createServer({
   offReason,
   isSignInOn = true,
 }: { script?: string; offReason?: string; isSignInOn?: boolean } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), "specfoundry-repo-factories-"));
+  const dir = mkdtempSync(join(tmpdir(), "deepfactory-repo-factories-"));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
   const compiled = compileFactory(SAMPLE_FACTORY);
   if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics));
@@ -497,7 +497,7 @@ describe("a hostile factory", () => {
 
   test("gets no more than this server gives a run", async () => {
     const { createRepoFactories, factory } = createServer();
-    const runner = "platform: { os: linux, linux: { dockerImage: 'specfoundry-agents:2' } }\ninstanceShape: { vcpus: 64, memoryGb: 64 }\n";
+    const runner = "platform: { os: linux, linux: { dockerImage: 'deepfactory-agents:2' } }\ninstanceShape: { vcpus: 64, memoryGb: 64 }\n";
     const repo = repoOf(createRepo({ ...BASE, "runners/huge.yaml": runner }));
     const { factory: own } = await createRepoFactories(undefined, { vcpus: 1 }).choose(repo, "repo", factory);
     expect(own!.runners.huge!.instanceShape).toEqual({ vcpus: 1, memoryGb: 4 });
@@ -508,7 +508,7 @@ describe("secrets for a repo", () => {
   const shop = { codeForge: "github", owner: "acme", name: "shop" } as const;
 
   function createStore() {
-    const dir = mkdtempSync(join(tmpdir(), "specfoundry-repo-secrets-"));
+    const dir = mkdtempSync(join(tmpdir(), "deepfactory-repo-secrets-"));
     cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
     const folder = join(dir, "secrets");
     return { store: new RepoSecretStore(folder), folder };

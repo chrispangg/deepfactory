@@ -1,9 +1,9 @@
 ---
 title: Quickstart
-description: Boot SpecFoundry in under five minutes using Docker Compose or the local Bun CLI.
+description: Boot DeepFactory in under five minutes using Docker Compose or the local Bun CLI.
 ---
 
-Start SpecFoundry with zero API keys using the built-in `mock` harness, then switch `SPECFOUNDRY_HARNESS=auto` when you are ready to run real coding harnesses.
+Start DeepFactory with zero API keys using the built-in `mock` harness, then switch `DEEPFACTORY_HARNESS=auto` when you are ready to run real coding harnesses.
 
 ## Docker Compose (Recommended)
 
@@ -13,15 +13,15 @@ Requires Docker Engine with Docker Compose v2.
 <Step>
 ### Clone and configure environment
 
-SpecFoundry doesn't have a public repository yet. Replace `<repository-url>` with the address of the repository you were given access to.
+DeepFactory doesn't have a public repository yet. Replace `<repository-url>` with the address of the repository you were given access to.
 
 ```bash
-git clone <repository-url> specfoundry
-cd specfoundry
+git clone <repository-url> deepfactory
+cd deepfactory
 cp .env.example .env
 ```
 
-`SPECFOUNDRY_HARNESS` defaults to `mock` and mounts `examples/sample-factory` read-only at `/factory`.
+`DEEPFACTORY_HARNESS` defaults to `mock` and mounts `examples/sample-factory` read-only at `/factory`.
 </Step>
 
 <Step>
@@ -61,10 +61,10 @@ curl -s http://localhost:4310/api/health
 The first start makes an admin key and prints it in the log. To see it again:
 
 ```bash
-docker compose exec control-plane specfoundry admin-key
+docker compose exec control-plane deepfactory admin-key
 ```
 
-Open `http://localhost:4310` and sign in with that key. `http://localhost:4310/docs` has the documentation, without signing in. To choose your own keys, set [`SPECFOUNDRY_API_KEYS`](/docs/self-hosting/security-and-networking#enabling-auth).
+Open `http://localhost:4310` and sign in with that key. `http://localhost:4310/docs` has the documentation, without signing in. To choose your own keys, set [`DEEPFACTORY_API_KEYS`](/docs/self-hosting/security-and-networking#enabling-auth).
 
 To start a run, describe the change in the prompt box and select **Start run**. The run opens straight away, and stays on the [home page](/docs/cloud-runs/launching-runs#web-control-plane) under **Working** until it finishes or needs you.
 </Step>
@@ -75,7 +75,7 @@ To start a run, describe the change in the prompt box and select **Start run**. 
 Edit `.env` to use each worker's configured harness (`claude-code`, `codex`, `opencode`, `gemini-cli`, or `pi`) and restart:
 
 ```bash title=".env"
-SPECFOUNDRY_HARNESS=auto
+DEEPFACTORY_HARNESS=auto
 ANTHROPIC_API_KEY=sk-ant-...
 OPENAI_API_KEY=sk-...
 GEMINI_API_KEY=...
@@ -144,13 +144,13 @@ To inspect active prerequisites and missing secrets at any time, run:
 With a server running, [install the command](/docs/reference/cli#installing-the-command) and connect it to the server from a repo you work on:
 
 ```bash
-specfoundry remote add local http://localhost:4310
-specfoundry send "Fix the login page"
+deepfactory remote add local http://localhost:4310
+deepfactory send "Fix the login page"
 ```
 
 To save your teammates the first command, [suggest the server in the repo](/docs/reference/cli#suggesting-a-server-to-your-team).
 
-The work shows in your terminal and in the web chat, and ends with a draft pull request. If it stops for an approval, run `specfoundry approve`, or `specfoundry revise "<what to change>"`. The pull request needs a git token on the server, such as `GITHUB_TOKEN`. Without one, add `--no-pr`. See [Sending Work](/docs/reference/cli#sending-work-specfoundry-send) for the `specfoundry` command and its flags.
+The work shows in your terminal and in the web chat, and ends with a draft pull request. If it stops for an approval, run `deepfactory approve`, or `deepfactory revise "<what to change>"`. The pull request needs a git token on the server, such as `GITHUB_TOKEN`. Without one, add `--no-pr`. See [Sending Work](/docs/reference/cli#sending-work-deepfactory-send) for the `deepfactory` command and its flags.
 
 ## Next Steps
 

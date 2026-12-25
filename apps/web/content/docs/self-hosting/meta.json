@@ -9,6 +9,7 @@
     "dokploy-and-coolify",
     "azure-aca-hybrid",
     "runtime-yaml",
-    "security-and-networking"
+    "security-and-networking",
+    "upgrading-from-specfoundry"
   ]
 }

@@ -8,7 +8,7 @@ import {
   ModelRouteError,
   type NormalizedEvent,
   resolveInSandbox,
-} from "@specfoundry/protocol";
+} from "@deepagentsdk/factory-protocol";
 
 export interface CodexAdapterOptions {
   runtimeDir?: string;

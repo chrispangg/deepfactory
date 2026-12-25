@@ -5,7 +5,7 @@ import {
   type HarnessStageContext,
   type NormalizedEvent,
   resolveInSandbox,
-} from "@specfoundry/protocol";
+} from "@deepagentsdk/factory-protocol";
 
 export interface MockHarnessOptions {
   /** Base path for staged files inside the sandbox. */

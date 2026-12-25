@@ -10,5 +10,5 @@
 - The prompt box: `apps/web/e2e/repo-factory.e2e.ts`. Its servers have no Docker, so it answers the check itself.
 - When you add a field to `CompiledFactory`, `confineRepoFactory` drops it until you check and copy it there.
 - A run from a repo's factory is one with `factorySource`. Look at that, never at the factory's name or version, before you trust anything in it.
-- To try it for real, use Docker sandboxes and set `SPECFOUNDRY_API_KEYS`. The `Factories:` line says whether it's on. The sandbox clones the repo itself, so it needs an address the sandbox can reach, not `file://`.
+- To try it for real, use Docker sandboxes and set `DEEPFACTORY_API_KEYS`. The `Factories:` line says whether it's on. The sandbox clones the repo itself, so it needs an address the sandbox can reach, not `file://`.
 - Not covered: a real GitHub, GitLab or Azure DevOps server. Try a public repo with `bun run apps/cli/src/index.ts validate --repo <owner/name>`.

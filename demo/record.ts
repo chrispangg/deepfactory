@@ -48,7 +48,7 @@ function freePort(): number {
 }
 
 export async function record({ agent = SCRIPTED, pace = 700 } = {}): Promise<Recording> {
-  const dir = mkdtempSync(join(tmpdir(), "specfoundry-demo-"));
+  const dir = mkdtempSync(join(tmpdir(), "deepfactory-demo-"));
   const shop = join(dir, "shop");
   cpSync(join(import.meta.dir, "shop"), shop, { recursive: true });
   const author = ["-c", "user.name=Demo", "-c", "user.email=demo@example.com"];
@@ -88,7 +88,7 @@ export async function record({ agent = SCRIPTED, pace = 700 } = {}): Promise<Rec
       // Without a key, approval conditions are judged by matching words, so every recording is alike.
       env: {
         ...process.env,
-        SPECFOUNDRY_API_KEYS: "",
+        DEEPFACTORY_API_KEYS: "",
         ...(agent === SCRIPTED && { ANTHROPIC_API_KEY: "", OPENAI_API_KEY: "" }),
       },
       stdout: "ignore",

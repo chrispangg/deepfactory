@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { REPO_FACTORY_FOLDER } from "@specfoundry/core";
-import { compileFactory } from "@specfoundry/spec";
+import { REPO_FACTORY_FOLDER } from "@deepagentsdk/factory-core";
+import { compileFactory } from "@deepagentsdk/factory-spec";
 import type { CliIo } from "./cli.ts";
 import { parseRepoName } from "./repo-secrets.ts";
 import {
@@ -23,7 +23,7 @@ export interface CheckRepoOptions {
   env?: Record<string, string | undefined>;
 }
 
-/** `specfoundry validate --repo`: reads a repo's factory and checks it, without running anything. */
+/** `deepfactory validate --repo`: reads a repo's factory and checks it, without running anything. */
 export async function checkRepoFactory(io: CliIo, options: CheckRepoOptions): Promise<number> {
   const env = options.env ?? process.env;
   const fail = (message: string): number => {

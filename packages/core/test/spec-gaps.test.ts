@@ -2,11 +2,11 @@ import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { MockHarnessAdapter } from "@specfoundry/adapter-harness-mock";
-import { LocalSandboxProvider } from "@specfoundry/adapter-sandbox-docker";
-import { EnvSecretProvider } from "@specfoundry/adapter-secrets-env";
-import { LocalFsArtifactStore, SqliteStateStore } from "@specfoundry/adapter-store-drizzle";
-import { compileFactory } from "@specfoundry/spec";
+import { MockHarnessAdapter } from "@deepagentsdk/factory-adapter-harness-mock";
+import { LocalSandboxProvider } from "@deepagentsdk/factory-adapter-sandbox-docker";
+import { EnvSecretProvider } from "@deepagentsdk/factory-adapter-secrets-env";
+import { LocalFsArtifactStore, SqliteStateStore } from "@deepagentsdk/factory-adapter-store-drizzle";
+import { compileFactory } from "@deepagentsdk/factory-spec";
 import {
   BlueprintOrchestrator,
   buildRepoFactoryLimits,
@@ -30,7 +30,7 @@ afterAll(() => {
 });
 
 function writeFixture(files: Record<string, string>): string {
-  const dir = mkdtempSync(join(tmpdir(), "specfoundry-spec-gaps-"));
+  const dir = mkdtempSync(join(tmpdir(), "deepfactory-spec-gaps-"));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
   for (const [relPath, content] of Object.entries(files)) {
     const abs = join(dir, relPath);
@@ -45,7 +45,7 @@ function createRuntime(factoryDir: string) {
   if (!compiled.ok) {
     throw new Error(`Factory failed to compile: ${JSON.stringify(compiled.diagnostics)}`);
   }
-  const stateDir = mkdtempSync(join(tmpdir(), "specfoundry-spec-gaps-state-"));
+  const stateDir = mkdtempSync(join(tmpdir(), "deepfactory-spec-gaps-state-"));
   cleanups.push(() => rmSync(stateDir, { recursive: true, force: true }));
 
   const stateStore = new SqliteStateStore(join(stateDir, "state.db"));
@@ -297,7 +297,7 @@ blueprint:
           "runners/gui.yaml": `platform:
   os: linux
   linux:
-    dockerImage: specfoundry-agents:2
+    dockerImage: deepfactory-agents:2
 capabilities:
   computerUse: true
 `,

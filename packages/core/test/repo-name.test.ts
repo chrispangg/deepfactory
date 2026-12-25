@@ -1,8 +1,8 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
-import { EnvSecretProvider } from "@specfoundry/adapter-secrets-env";
-import type { CodeForgeAdapter } from "@specfoundry/protocol";
+import { EnvSecretProvider } from "@deepagentsdk/factory-adapter-secrets-env";
+import type { CodeForgeAdapter } from "@deepagentsdk/factory-protocol";
 import {
   AzureDevOpsCodeForgeAdapter,
   type ForgeFetchLike,

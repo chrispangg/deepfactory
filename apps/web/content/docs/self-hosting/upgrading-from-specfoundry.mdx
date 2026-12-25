@@ -1,0 +1,45 @@
+---
+title: Upgrading from SpecFoundry
+description: What changes on your server when you upgrade from SpecFoundry to DeepFactory, and what stays the same.
+---
+
+DeepFactory is SpecFoundry under a new name. Your runs, chats, approvals, API keys and factory files carry over.
+
+## Before You Upgrade
+
+Back up the `specfoundry_pgdata` and `specfoundry_data` volumes, or your factory's `.factory` folder if you use SQLite.
+
+**Keep the same Compose project name.** Docker puts it in front of each volume's name, and takes it from the folder that holds the Compose file. If you clone the repository into a new `deepfactory` folder, DeepFactory starts with empty volumes. Your data isn't lost, but you won't see it. Either keep the old folder, or set the old name in `.env`:
+
+```bash title=".env"
+COMPOSE_PROJECT_NAME=specfoundry
+```
+
+To see which name you use now, run `docker volume ls`. The part before `_specfoundry_pgdata` is the name. Dokploy and Coolify set it themselves, so an existing service keeps it.
+
+## What Stays the Same
+
+- **Volumes and the database** keep their `specfoundry` names, and so do the default PostgreSQL user and password. There is nothing to move.
+- **Settings** that start with `SPECFOUNDRY_` still work, and so do your own Compose files and `runtime.yaml`. If both names are set, the `DEEPFACTORY_` one wins.
+- **The `specfoundry` command** still works inside the image. If you installed the command as one file, install the new `deepfactory` file and delete the old one.
+- **Comments** that start with `/specfoundry` or `@specfoundry` still start an agent.
+- **Sandbox images** can keep their old name. `specfoundry-agents:2` and `deepfactory-agents:2` mean the same image, and a run uses whichever your Docker host has. If a runner names an older one, such as `specfoundry-agents:1`, keep that image on the host. The `specfoundry.user` label still works too.
+- **Servers saved by the command** are still there, because they were already saved under the new name.
+- **Sign-in** isn't interrupted.
+
+## What Changes
+
+- **The first run after the upgrade** may take longer, because runner images with `setupCommands` are built once more as `deepfactory-runner`. When you no longer need to go back, remove the old ones:
+
+```bash
+docker images --filter reference='specfoundry-*'
+```
+
+- **The agents' own MCP server** is now `deepfactory-agents`. If a hook script checks for `specfoundry-agents`, check for both names, or it stops matching.
+- **New branches** start with `deepfactory/`, and commits come from `DeepFactory Agent <agent@deepfactory.local>`. If a branch rule or an automation on your code host looks for the old names, add the new ones. Runs that already have a branch keep it.
+- **Slack** sends the command you set up in your Slack app, and any name works.
+- **Plugins** import `@deepagentsdk/factory-protocol` instead of `@specfoundry/protocol`, and the same goes for the other packages.
+
+## Going Back
+
+Deploy the previous version again. It reads the same data. If you have changed settings to `DEEPFACTORY_`, go back to a version that knows both names, or change them back first. An older version ignores `DEEPFACTORY_API_KEYS`, so **anyone could use the server without signing in**.

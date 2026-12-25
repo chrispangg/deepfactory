@@ -1,4 +1,4 @@
-import type { TaskBudget } from "@specfoundry/protocol";
+import type { TaskBudget } from "@deepagentsdk/factory-protocol";
 
 /** What the factory of one repo may spend on models. */
 export interface RepoBudget {

@@ -1,9 +1,9 @@
 ---
 title: Open Factory Spec v0.2.0
-description: How SpecFoundry separates portable declarative factories (factory.yaml) from environment infrastructure (runtime.yaml).
+description: How DeepFactory separates portable declarative factories (factory.yaml) from environment infrastructure (runtime.yaml).
 ---
 
-SpecFoundry implements [Open Factory Spec (`v0.2.0`)](https://github.com/warpdotdev/open-factory-spec) with a strict boundary between **what your engineering factory does** and **where it runs**.
+DeepFactory implements [Open Factory Spec (`v0.2.0`)](https://github.com/warpdotdev/open-factory-spec) with a strict boundary between **what your engineering factory does** and **where it runs**.
 
 ## `factory.yaml` vs `runtime.yaml`
 
@@ -46,7 +46,7 @@ my-factory/
 
 ## Compilation and Inheritance
 
-Before any run or server starts, `@specfoundry/spec` compiles the tree into a deterministic `CompiledFactory` intermediate representation (IR):
+Before any run or server starts, `@deepagentsdk/factory-spec` compiles the tree into a deterministic `CompiledFactory` intermediate representation (IR):
 
 1. **Schema validation** checks every manifest and frontmatter block against the bundled `v0.2.0` JSON Schemas.
 2. **Inheritance flattening** merges `workerDefaults` and `scorerDefaults` into individual workers and scorers, resolves factory-wide and worker-scoped `SKILL.md` files, and computes a deterministic SHA-256 `runnerHash` for every runner.

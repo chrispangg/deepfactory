@@ -31,7 +31,7 @@ describe("parseUnifiedDiff on real git output", () => {
     writeFileSync(join(repo, path), content);
 
   beforeAll(() => {
-    repo = mkdtempSync(join(tmpdir(), "specfoundry-changes-"));
+    repo = mkdtempSync(join(tmpdir(), "deepfactory-changes-"));
     git("init", "--quiet", "--initial-branch=main");
     mkdirSync(join(repo, "src"));
     write("src/edited.ts", `function top() {\n${numberedLines(30)}}\n`);

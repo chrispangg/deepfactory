@@ -2,12 +2,12 @@ import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { MockHarnessAdapter } from "@specfoundry/adapter-harness-mock";
-import { LocalSandboxProvider } from "@specfoundry/adapter-sandbox-docker";
-import { EnvSecretProvider } from "@specfoundry/adapter-secrets-env";
-import { LocalFsArtifactStore, SqliteStateStore } from "@specfoundry/adapter-store-drizzle";
-import { getRepoKey, type FactorySource, type RunRecord, type TaskRecord } from "@specfoundry/protocol";
-import type { CompiledFactory, ResolvedBlueprintStage, ResolvedScorer } from "@specfoundry/spec";
+import { MockHarnessAdapter } from "@deepagentsdk/factory-adapter-harness-mock";
+import { LocalSandboxProvider } from "@deepagentsdk/factory-adapter-sandbox-docker";
+import { EnvSecretProvider } from "@deepagentsdk/factory-adapter-secrets-env";
+import { LocalFsArtifactStore, SqliteStateStore } from "@deepagentsdk/factory-adapter-store-drizzle";
+import { getRepoKey, type FactorySource, type RunRecord, type TaskRecord } from "@deepagentsdk/factory-protocol";
+import type { CompiledFactory, ResolvedBlueprintStage, ResolvedScorer } from "@deepagentsdk/factory-spec";
 import {
   AnthropicMessagesClient,
   BlueprintOrchestrator,
@@ -191,7 +191,7 @@ describe("nothing is asked", () => {
   test("when nobody knows the price", async () => {
     const { provider, createTask, score } = setUp();
     const { missingScores } = await score(await createTask("task", SHOP), createScorer({ model: "unknown" }));
-    expect(missingScores[0]!.reason).toStartWith("The model wasn't asked. SpecFoundry doesn't know what 'unknown' costs");
+    expect(missingScores[0]!.reason).toStartWith("The model wasn't asked. DeepFactory doesn't know what 'unknown' costs");
     expect(provider.requests).toBe(0);
   });
 

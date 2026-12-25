@@ -1,6 +1,6 @@
-# Contributing to SpecFoundry
+# Contributing to DeepFactory
 
-The [contributing guide](./apps/web/content/docs/developers/contributing.mdx) in the docs has the full details. A running SpecFoundry also serves it at `/docs/developers/contributing`.
+The [contributing guide](./apps/web/content/docs/developers/contributing.mdx) in the docs has the full details. A running DeepFactory also serves it at `/docs/developers/contributing`.
 
 ## Setup
 

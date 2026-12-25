@@ -4,8 +4,8 @@ import type {
   NormalizedTriggerEvent,
   SecretProvider,
   StateStore,
-} from "@specfoundry/protocol";
-import type { ResolvedWebhook } from "@specfoundry/spec";
+} from "@deepagentsdk/factory-protocol";
+import type { ResolvedWebhook } from "@deepagentsdk/factory-spec";
 
 export interface WebhookVerifyResult {
   ok: true;

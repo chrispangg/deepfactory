@@ -3,7 +3,7 @@ title: Scorers & Benchmarks
 description: Evaluate agent runs with LLM rubric judges in scorers/*/scorer.md and run multi-configuration benchmark matrices in benchmarks/*.
 ---
 
-SpecFoundry treats agent quality as measurable code: **Scorers** grade individual runs or Blueprint stages against Markdown rubrics, and **Benchmarks** compare multiple worker/model configurations across a repeatable task suite.
+DeepFactory treats agent quality as measurable code: **Scorers** grade individual runs or Blueprint stages against Markdown rubrics, and **Benchmarks** compare multiple worker/model configurations across a repeatable task suite.
 
 ## Scorers (`scorers/*/scorer.md`)
 
@@ -46,7 +46,7 @@ Evaluate the completed `implement` stage run as a strict maintainer:
 
 ### When the Model Doesn't Answer
 
-A scorer with a `model`, its own or from `scorerDefaults`, never gets a made-up score. If its model gives no answer that can be used, there is **no score**, and SpecFoundry shows why instead. That happens when:
+A scorer with a `model`, its own or from `scorerDefaults`, never gets a made-up score. If its model gives no answer that can be used, there is **no score**, and DeepFactory shows why instead. That happens when:
 
 - the server has no API key for a model provider, or the provider refuses it
 - the provider reports an error, can't be reached, or doesn't have the model
@@ -63,7 +63,7 @@ A missing score counts neither as a pass nor as a fail, and averages and pass ra
 Blueprint tasks automatically run matching scorers upon completion. You can also score any standalone Cloud Agent Run on demand from **Details** in its [chat](/docs/cloud-runs/live-streaming-and-diffs#the-chat-page), REST (`POST /api/v1/runs/:id/score`), or CLI:
 
 ```bash
-specfoundry agent score <run-id> examples/sample-factory --scorer implementation-quality
+deepfactory agent score <run-id> examples/sample-factory --scorer implementation-quality
 ```
 
 ```text title="Output"
@@ -76,7 +76,7 @@ If the model doesn't answer, the line says why:
 [NO SCORE] Implementation Code Quality: The model didn't answer: the provider refused the server's API key (error 401).
 ```
 
-Inspect historical scores in the **Scores** page under **Settings → Admin** (`/settings/admin/scores`) or via `specfoundry scores examples/sample-factory`.
+Inspect historical scores in the **Scores** page under **Settings → Admin** (`/settings/admin/scores`) or via `deepfactory scores examples/sample-factory`.
 
 ## Benchmark Suites (`benchmarks/<suite>/`)
 
@@ -127,8 +127,8 @@ tags:
 List and execute suites from the **Benchmarks** page under **Settings → Admin** (`/settings/admin/benchmarks`), REST (`POST /api/v1/benchmarks/:slug/run`), or the CLI:
 
 ```bash
-specfoundry benchmark list examples/sample-factory
-specfoundry benchmark run retry-suite examples/sample-factory --harness mock --sandbox local
+deepfactory benchmark list examples/sample-factory
+deepfactory benchmark run retry-suite examples/sample-factory --harness mock --sandbox local
 ```
 
 If the suite's `correctnessScorer` has a `model` and that model [doesn't answer](#when-the-model-doesnt-answer), the trial shows **NO SCORE** and the reason. The configuration's pass rate and average count only the trials with a score.

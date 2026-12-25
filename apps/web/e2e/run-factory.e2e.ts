@@ -687,7 +687,7 @@ test("edit repo factory files, preview diff, reject invalid edits, and open a PR
       json: {
         ok: true,
         pr: { number: 42, url: "https://github.com/acme/shop/pull/42", state: "open" },
-        branch: "specfoundry/factory-edit-c493509-1234abcd",
+        branch: "deepfactory/factory-edit-c493509-1234abcd",
         baseBranch: "main",
         baseCommit: "d9876543210fedcba9876543210fedcba9876543",
         pinnedCommit: detail.task.factorySource!.commit,
@@ -820,7 +820,7 @@ test("handles concurrent edit conflict, main merge conflict reload, and token pe
             number: 17,
             url: "https://github.com/acme/shop/pull/17",
             state: "open",
-            branch: "specfoundry/factory-edit-c493509-alice",
+            branch: "deepfactory/factory-edit-c493509-alice",
             baseBranch: "main",
             baseCommit: detail.task.factorySource!.commit,
             changedFiles: ["factory.yaml"],
@@ -872,7 +872,7 @@ test("handles concurrent edit conflict, main merge conflict reload, and token pe
       json: {
         ok: true,
         pr: { number: 18, url: "https://github.com/acme/shop/pull/18", state: "open" },
-        branch: "specfoundry/factory-edit-c493509-separate",
+        branch: "deepfactory/factory-edit-c493509-separate",
         baseBranch: "main",
         baseCommit: detail.task.factorySource!.commit,
         pinnedCommit: detail.task.factorySource!.commit,

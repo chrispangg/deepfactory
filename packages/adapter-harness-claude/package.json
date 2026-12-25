@@ -1,5 +1,5 @@
 {
-  "name": "@specfoundry/adapter-harness-claude",
+  "name": "@deepagentsdk/factory-adapter-harness-claude",
   "version": "0.1.0",
   "license": "Apache-2.0",
   "type": "module",
@@ -7,6 +7,6 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@specfoundry/protocol": "workspace:*"
+    "@deepagentsdk/factory-protocol": "workspace:*"
   }
 }

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { RunRecord } from "@specfoundry/protocol";
+import type { RunRecord } from "@deepagentsdk/factory-protocol";
 import {
   describeReachedLimit,
   parseTaskBudget,

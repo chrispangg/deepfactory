@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import type { StateStore } from "@specfoundry/protocol";
+import type { StateStore } from "@deepagentsdk/factory-protocol";
 import {
   type ControlPlaneAuthConfig,
   readAuthChoice,
@@ -24,7 +24,7 @@ function isLoopback(host: string): boolean {
 
 /**
  * Decides who has to sign in when the server starts. Without any keys, a server that other machines
- * can reach uses one it made. One that was in use before SpecFoundry made keys stays open, so that
+ * can reach uses one it made. One that was in use before DeepFactory made keys stays open, so that
  * an upgrade locks nobody out.
  */
 export async function setUpSignIn(options: {

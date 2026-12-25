@@ -1,4 +1,4 @@
-import type { CodeForgeAdapter, RunRepoSpec } from "@specfoundry/protocol";
+import type { CodeForgeAdapter, RunRepoSpec } from "@deepagentsdk/factory-protocol";
 
 /**
  * Checks what a request says about where the work starts. A commit without a branch would leave the

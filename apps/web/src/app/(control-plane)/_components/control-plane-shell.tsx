@@ -69,7 +69,7 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
       <div className="flex h-screen items-center justify-center bg-zinc-950 text-zinc-300">
         <div className="flex items-center gap-2.5 text-sm">
           <Loader2 className="h-4 w-4 animate-spin text-emerald-400" />
-          Connecting to SpecFoundry Control Plane...
+          Connecting to DeepFactory Control Plane...
         </div>
       </div>
     );
@@ -84,7 +84,7 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
       <div className="flex h-screen items-center justify-center bg-zinc-950 text-zinc-300">
         <div className="flex items-center gap-2.5 text-sm">
           <Loader2 className="h-4 w-4 animate-spin text-emerald-400" />
-          Connecting to SpecFoundry Control Plane...
+          Connecting to DeepFactory Control Plane...
         </div>
       </div>
     );
@@ -136,7 +136,7 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
         >
           <Workflow className="h-4.5 w-4.5 text-emerald-400" />
           <span className="text-sm font-semibold tracking-tight text-zinc-100">
-            SpecFoundry
+            DeepFactory
           </span>
         </Link>
 
@@ -179,7 +179,7 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
             </Badge>
             <span className={cn("text-zinc-200", isChat && "hidden sm:inline")}>
               Exploring interactive sample data with no live Control Plane backend connected.
-              Self-host with <code className="rounded bg-zinc-900/90 px-1 py-0.5 font-mono text-[11px] text-emerald-300">specfoundry serve</code> to run live agents.
+              Self-host with <code className="rounded bg-zinc-900/90 px-1 py-0.5 font-mono text-[11px] text-emerald-300">deepfactory serve</code> to run live agents.
             </span>
           </div>
           <Link

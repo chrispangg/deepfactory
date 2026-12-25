@@ -95,7 +95,7 @@ blueprint:
     test: { worker: task-worker, prompt: Run all the tests and fix what fails., to: end }
 ```
 
-If the server has too few [free places](/docs/concepts/cloud-agent-runs#one-limit-per-server) for all of them, they start in the order of the list. Each works on its own copy of the files. SpecFoundry merges their work before the next stage starts, as [Blueprints & Human Gates](/docs/concepts/blueprints-and-gates#stages-that-run-at-the-same-time) describes.
+If the server has too few [free places](/docs/concepts/cloud-agent-runs#one-limit-per-server) for all of them, they start in the order of the list. Each works on its own copy of the files. DeepFactory merges their work before the next stage starts, as [Blueprints & Human Gates](/docs/concepts/blueprints-and-gates#stages-that-run-at-the-same-time) describes.
 
 Put a stage that runs the tests after them, as above. Work can merge without a conflict and still not work together.
 
@@ -117,7 +117,7 @@ If you start a task with `--start-stage` at a stage in the middle of a list, tha
 When a `to:` or `start:` has several choices, or a gate has a `when:`:
 
 - **LLM Evaluator (`LlmBlueprintEvaluator`)** — Used automatically when `llm.provider` is `anthropic` or `openai` (or when `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` is present and harness is not `mock`). Falls back to deterministic routing on API errors, or after a minute without an answer.
-- **Deterministic Evaluator (`DeterministicBlueprintEvaluator`)** — Used when `llm.provider: heuristic` or `SPECFOUNDRY_HARNESS=mock`.
+- **Deterministic Evaluator (`DeterministicBlueprintEvaluator`)** — Used when `llm.provider: heuristic` or `DEEPFACTORY_HARNESS=mock`.
 
 For what happens after each answer to a gate, see [Where an Answer Leads](/docs/concepts/blueprints-and-gates#where-an-answer-leads).
 
@@ -127,7 +127,7 @@ A task fails if it runs 100 stages without an approval, so that a loop such as `
 
 Every visit to a stage counts, groups and merges don't, and answering an approval or [retrying the task](/docs/concepts/blueprints-and-gates#retrying-a-task) starts the count again. A [server restart](/docs/concepts/blueprints-and-gates#server-restarts) doesn't.
 
-The task's chat and the CLI say where it stopped. If the Blueprint is meant to run that long, raise the limit with [`blueprint.maxSteps`](/docs/self-hosting/runtime-yaml#blueprint) in `runtime.yaml` or `SPECFOUNDRY_BLUEPRINT_MAX_STEPS`.
+The task's chat and the CLI say where it stopped. If the Blueprint is meant to run that long, raise the limit with [`blueprint.maxSteps`](/docs/self-hosting/runtime-yaml#blueprint) in `runtime.yaml` or `DEEPFACTORY_BLUEPRINT_MAX_STEPS`.
 
 ## Running and Resuming Blueprints
 
@@ -135,17 +135,17 @@ Launch a Blueprint task from the Web Control Plane (choose **Blueprint** in the 
 
 ```bash
 # Run from the default start stage
-specfoundry run "Add database schema migration" examples/sample-factory --harness mock --sandbox local
+deepfactory run "Add database schema migration" examples/sample-factory --harness mock --sandbox local
 
 # Jump directly to a specific stage
-specfoundry run "Implement webhook retry" examples/sample-factory --start-stage implement --harness mock --sandbox local
+deepfactory run "Implement webhook retry" examples/sample-factory --start-stage implement --harness mock --sandbox local
 ```
 
 When a gate pauses execution, approve it under **Needs you** on the home page (`/`) or [in its chat](/docs/concepts/blueprints-and-gates#answering-an-approval), or list and answer it from the CLI:
 
 ```bash
-specfoundry gate list examples/sample-factory
-specfoundry gate respond <gate-id> --answer approved --note "Schema looks safe" --dir examples/sample-factory --harness mock --sandbox local
+deepfactory gate list examples/sample-factory
+deepfactory gate respond <gate-id> --answer approved --note "Schema looks safe" --dir examples/sample-factory --harness mock --sandbox local
 ```
 
 Pass `--no-resume` to record the gate answer without immediately executing the next stage. If a server is running on the same database, it continues the task once the lease time has passed (60 seconds by default).

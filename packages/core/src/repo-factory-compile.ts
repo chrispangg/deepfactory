@@ -3,7 +3,7 @@
  * as its own process, without the server's variables and with a time limit, because a hostile
  * factory can throw, loop or use up memory.
  */
-import { compileFactory } from "@specfoundry/spec";
+import { compileFactory } from "@deepagentsdk/factory-spec";
 
 /**
  * A key named `__proto__` replaces an object's prototype instead of adding an entry, so what it

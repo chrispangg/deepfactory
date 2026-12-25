@@ -2,9 +2,9 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { LocalSandboxProvider } from "@specfoundry/adapter-sandbox-docker";
-import { EnvSecretProvider } from "@specfoundry/adapter-secrets-env";
-import { LocalFsArtifactStore, SqliteStateStore } from "@specfoundry/adapter-store-drizzle";
+import { LocalSandboxProvider } from "@deepagentsdk/factory-adapter-sandbox-docker";
+import { EnvSecretProvider } from "@deepagentsdk/factory-adapter-secrets-env";
+import { LocalFsArtifactStore, SqliteStateStore } from "@deepagentsdk/factory-adapter-store-drizzle";
 import type {
   HarnessAdapter,
   HarnessCommandSpec,
@@ -13,9 +13,9 @@ import type {
   SandboxAllocateRequest,
   SandboxExecRequest,
   SandboxHandle,
-} from "@specfoundry/protocol";
-import { DEFAULT_SANDBOX_IMAGE } from "@specfoundry/protocol";
-import { type CompiledFactory, compileFactory } from "@specfoundry/spec";
+} from "@deepagentsdk/factory-protocol";
+import { DEFAULT_SANDBOX_IMAGE } from "@deepagentsdk/factory-protocol";
+import { type CompiledFactory, compileFactory } from "@deepagentsdk/factory-spec";
 import {
   CloudAgentRunEngine,
   type CloudAgentRunEngineOptions,
@@ -32,7 +32,7 @@ afterEach(() => {
 });
 
 function createTempDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), "specfoundry-recovery-"));
+  const dir = mkdtempSync(join(tmpdir(), "deepfactory-recovery-"));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
@@ -260,7 +260,7 @@ describe("the reply after a failed one", () => {
       ...context,
       repo,
       runId: run.id,
-      branch: `specfoundry/${run.id}`,
+      branch: `deepfactory/${run.id}`,
       async reply(script: string) {
         const before = (await stateStore.listEvents({ runId: run.id })).length;
         await engine.submitFollowUp(run.id, { content: script });
@@ -406,7 +406,7 @@ describe("the reply after a failed one", () => {
     await reply("sed -i 's/^seven$/seven, second turn/' app.txt; echo new > new.txt; exit 1");
 
     const next = await reply(
-      "git status --porcelain; git log --format=%s; ls .git | grep -c MSG || true; ls -A | grep specfoundry || true",
+      "git status --porcelain; git log --format=%s; ls .git | grep -c MSG || true; ls -A | grep deepfactory || true",
     );
     expect(next.output.split("\n")).toEqual([
       " M app.txt",

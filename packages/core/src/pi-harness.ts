@@ -9,7 +9,7 @@ import {
   type NormalizedEvent,
   resolveInSandbox,
   type UsageMetrics,
-} from "@specfoundry/protocol";
+} from "@deepagentsdk/factory-protocol";
 import { formatPromptWithSkills, parseJsonObject } from "./custom-harnesses.ts";
 
 export interface PiAdapterOptions {

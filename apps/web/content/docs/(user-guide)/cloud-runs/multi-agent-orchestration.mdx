@@ -3,7 +3,7 @@ title: Multi-Agent Orchestration & Mailbox
 description: Spawn child Cloud Agent Runs with spawnableBy permissions, exchange durable mailbox messages, and let sandboxed agents delegate autonomously via MCP.
 ---
 
-SpecFoundry supports hierarchical multi-agent execution: a parent Cloud Agent Run (such as a `foreman` or lead `implementer`) can spawn parallel child runs, wait for them, review and apply their changes, and exchange durable messages through `run_mailbox`.
+DeepFactory supports hierarchical multi-agent execution: a parent Cloud Agent Run (such as a `foreman` or lead `implementer`) can spawn parallel child runs, wait for them, review and apply their changes, and exchange durable messages through `run_mailbox`.
 
 ## Permission Boundaries (`spawnableBy`)
 
@@ -18,7 +18,7 @@ spawnableBy:
 ---
 ```
 
-When `spawnChildRun` targets a factory worker, SpecFoundry verifies that the caller's `workerName` is in that worker's `spawnableBy` list and rejects unauthorized spawns with `403 Forbidden`. An empty `spawnableBy: []` allows no worker to spawn it.
+When `spawnChildRun` targets a factory worker, DeepFactory verifies that the caller's `workerName` is in that worker's `spawnableBy` list and rejects unauthorized spawns with `403 Forbidden`. An empty `spawnableBy: []` allows no worker to spawn it.
 
 A child started without a worker gets its parent's worker, with the same secrets and `networkPolicy`. A name that isn't in the factory is refused, and nothing starts.
 
@@ -88,7 +88,7 @@ To start a child from a clean clone instead, pass `repo` when you spawn it over 
 
 ## In-Sandbox Multi-Agent MCP Bridge
 
-When `specfoundry serve` starts, it automatically wires a Streamable HTTP JSON-RPC 2.0 MCP server at `POST /api/v1/mcp/multi-agent` and injects it into every sandboxed run as the `specfoundry-agents` MCP server with a stateless, run-scoped HMAC-SHA256 bearer token (`sf_run_<payload>.<sig>`).
+When `deepfactory serve` starts, it automatically wires a Streamable HTTP JSON-RPC 2.0 MCP server at `POST /api/v1/mcp/multi-agent` and injects it into every sandboxed run as the `deepfactory-agents` MCP server with a stateless, run-scoped HMAC-SHA256 bearer token (`sf_run_<payload>.<sig>`).
 
 Each token is locked to the calling `runId` — an agent can only inspect or message its direct children or its direct parent.
 
@@ -113,7 +113,7 @@ A token stops working when its run ends, and after 24 hours at most. A follow-up
 
 ### Several Children on a Small Server
 
-`SPECFOUNDRY_WORKER_CONCURRENCY` (default `4`) limits how many runs and Blueprint stages work at once. A parent inside `wait_for_children` lends its place to its children, so they can start even when the limit is `1`.
+`DEEPFACTORY_WORKER_CONCURRENCY` (default `4`) limits how many runs and Blueprint stages work at once. A parent inside `wait_for_children` lends its place to its children, so they can start even when the limit is `1`.
 
 Nothing else gets that place. Another task waits until the parent is done, so a small server doesn't fill up with parents that each keep a sandbox.
 
@@ -138,14 +138,14 @@ Codex sends these tools, and its own `spawn_agent`, in a format that some model 
 
 With Docker sandboxes, this works without configuration, including on Dokploy and Coolify. Requests go through a proxy inside the Control Plane that runs them, which opens this one address to the sandbox. You don't need to add it to `allowedHosts`.
 
-To use another address, set `server.internalUrl` (or `SPECFOUNDRY_INTERNAL_URL`). It has to work from the Control Plane container, such as its Compose service name. Set `server.mcpTokenSecret` (or `SPECFOUNDRY_MCP_SECRET`) if more than one replica can receive the requests:
+To use another address, set `server.internalUrl` (or `DEEPFACTORY_INTERNAL_URL`). It has to work from the Control Plane container, such as its Compose service name. Set `server.mcpTokenSecret` (or `DEEPFACTORY_MCP_SECRET`) if more than one replica can receive the requests:
 
 ```yaml title="runtime.yaml"
 server:
   host: 0.0.0.0
   port: 4310
   internalUrl: http://control-plane:4310
-  mcpTokenSecret: ${SPECFOUNDRY_MCP_SECRET}
+  mcpTokenSecret: ${DEEPFACTORY_MCP_SECRET}
 ```
 
 Other sandbox providers have no such proxy, so they need an address that works from inside the sandbox.
@@ -158,14 +158,14 @@ Operators and external scripts can also spawn children and read or post mailbox 
 
 ```bash tab="CLI"
 # Spawn a child run asynchronously
-specfoundry agent spawn <parent-run-id> "Write integration tests for retry backoff" \
+deepfactory agent spawn <parent-run-id> "Write integration tests for retry backoff" \
   examples/sample-factory --worker implementer --detach
 
 # Inspect mailbox messages
-specfoundry agent mailbox <parent-run-id> examples/sample-factory
+deepfactory agent mailbox <parent-run-id> examples/sample-factory
 
 # Send a mailbox message to a child run
-specfoundry agent mailbox <parent-run-id> --to <child-run-id> "Focus only on HTTP 429 and 503"
+deepfactory agent mailbox <parent-run-id> --to <child-run-id> "Focus only on HTTP 429 and 503"
 ```
 
 ```bash tab="REST"

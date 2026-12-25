@@ -21,9 +21,9 @@ import type {
   StateStore,
   TaskBudget,
   TaskRecord,
-} from "@specfoundry/protocol";
-import { getRepoKey } from "@specfoundry/protocol";
-import type { BlueprintEdge, CompiledFactory, ResolvedBlueprintStage } from "@specfoundry/spec";
+} from "@deepagentsdk/factory-protocol";
+import { getRepoKey } from "@deepagentsdk/factory-protocol";
+import type { BlueprintEdge, CompiledFactory, ResolvedBlueprintStage } from "@deepagentsdk/factory-spec";
 import {
   authenticateCredentials,
   authenticateRequest,
@@ -432,7 +432,7 @@ export interface ControlPlaneDeps {
   mcpTokenSecret?: string;
   /** Control plane base URL reachable from inside sandboxes for /api/v1/mcp/multi-agent. */
   mcpControlPlaneUrl?: string;
-  /** Whose GitHub comments may start agents. Falls back to SPECFOUNDRY_GITHUB_COMMENT_ROLES. */
+  /** Whose GitHub comments may start agents. Falls back to DEEPFACTORY_GITHUB_COMMENT_ROLES. */
   githubCommentRoles?: string;
   /** Optional CodeForge adapters (e.g. GitHub PR comment replies). */
   codeForges?: Record<string, CodeForgeAdapter>;
@@ -440,13 +440,13 @@ export interface ControlPlaneDeps {
   /** Lets a run use the factory in its repo. Without it, everything uses `factory`. */
   repoFactories?: RepoFactories;
   eventBus?: ControlPlaneEventBus;
-  /** Optional built web UI directory (e.g. apps/web/out) for single-binary `specfoundry serve`. */
+  /** Optional built web UI directory (e.g. apps/web/out) for single-binary `deepfactory serve`. */
   staticDir?: string;
   /** Whether startControlPlaneServer starts the UTC cron polling loop. Defaults to true. */
   enableCron?: boolean;
   /** Active pluggable provider summary exposed on /api/health. */
   runtimeInfo?: ControlPlaneRuntimeInfo;
-  /** Optional Control Plane authentication & RBAC config (falls back to SPECFOUNDRY_API_KEYS). */
+  /** Optional Control Plane authentication & RBAC config (falls back to DEEPFACTORY_API_KEYS). */
   auth?: ControlPlaneAuthConfig;
   /** Makes the app warn that anyone who can reach the server can use it. */
   signInNotSetUp?: boolean;
@@ -917,13 +917,13 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
   };
 
   const githubCommentRoles = parseGitHubCommentRoles(
-    deps.githubCommentRoles ?? process.env.SPECFOUNDRY_GITHUB_COMMENT_ROLES,
+    deps.githubCommentRoles ?? process.env.DEEPFACTORY_GITHUB_COMMENT_ROLES,
   );
 
   const mcpTokenSecret =
     deps.mcpTokenSecret ??
     deps.runEngine?.getMultiAgentMcpConfig()?.tokenSecret ??
-    process.env.SPECFOUNDRY_MCP_SECRET ??
+    process.env.DEEPFACTORY_MCP_SECRET ??
     randomBytes(32).toString("hex");
 
   const multiAgentMcp = deps.runEngine
@@ -2439,7 +2439,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
     }
 
     return new Response(
-      "SpecFoundry Control Plane API is running. Visit /api/health or start the web UI.",
+      "DeepFactory Control Plane API is running. Visit /api/health or start the web UI.",
       { status: 200, headers: { "content-type": "text/plain; charset=utf-8" } },
     );
   };
@@ -2457,7 +2457,7 @@ export function startControlPlaneServer(options: StartServerOptions) {
   const mcpTokenSecret =
     options.mcpTokenSecret ??
     options.runEngine?.getMultiAgentMcpConfig()?.tokenSecret ??
-    process.env.SPECFOUNDRY_MCP_SECRET ??
+    process.env.DEEPFACTORY_MCP_SECRET ??
     randomBytes(32).toString("hex");
   let currentFactory = options.factory;
   const handler = createControlPlaneHandler({
@@ -2500,12 +2500,12 @@ export function startControlPlaneServer(options: StartServerOptions) {
   });
 
   // Automatically wire the bound Control Plane URL + HMAC secret into CloudAgentRunEngine
-  // so every sandboxed run receives the specfoundry-agents MCP bridge out of the box
+  // so every sandboxed run receives the deepfactory-agents MCP bridge out of the box
   if (options.runEngine && !options.runEngine.getMultiAgentMcpConfig()) {
     const loopbackHost = server.hostname === "0.0.0.0" ? "127.0.0.1" : server.hostname;
     const controlPlaneUrl =
       options.mcpControlPlaneUrl ??
-      process.env.SPECFOUNDRY_INTERNAL_URL ??
+      process.env.DEEPFACTORY_INTERNAL_URL ??
       `http://${loopbackHost}:${server.port}`;
     options.runEngine.setMultiAgentMcpConfig({
       controlPlaneUrl,

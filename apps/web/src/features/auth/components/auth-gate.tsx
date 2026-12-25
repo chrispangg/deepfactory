@@ -57,7 +57,7 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
             </div>
             <div>
               <CardTitle className="text-base font-semibold tracking-tight text-zinc-100">
-                SpecFoundry Control Plane
+                DeepFactory Control Plane
               </CardTitle>
               <CardDescription className="text-xs text-zinc-400">
                 Authentication required for this workspace

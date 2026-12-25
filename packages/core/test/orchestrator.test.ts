@@ -2,19 +2,19 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { MockHarnessAdapter } from "@specfoundry/adapter-harness-mock";
-import { LocalSandboxProvider } from "@specfoundry/adapter-sandbox-docker";
-import { EnvSecretProvider } from "@specfoundry/adapter-secrets-env";
-import { LocalFsArtifactStore, SqliteStateStore } from "@specfoundry/adapter-store-drizzle";
-import type { GateNotifier, GateRecord, TaskSummary } from "@specfoundry/protocol";
-import { compileFactory, type CompiledFactory, type ResolvedBlueprintStage } from "@specfoundry/spec";
+import { MockHarnessAdapter } from "@deepagentsdk/factory-adapter-harness-mock";
+import { LocalSandboxProvider } from "@deepagentsdk/factory-adapter-sandbox-docker";
+import { EnvSecretProvider } from "@deepagentsdk/factory-adapter-secrets-env";
+import { LocalFsArtifactStore, SqliteStateStore } from "@deepagentsdk/factory-adapter-store-drizzle";
+import type { GateNotifier, GateRecord, TaskSummary } from "@deepagentsdk/factory-protocol";
+import { compileFactory, type CompiledFactory, type ResolvedBlueprintStage } from "@deepagentsdk/factory-spec";
 import { BlueprintOrchestrator, DeterministicBlueprintEvaluator } from "../src/index.ts";
 
 const SAMPLE_FACTORY = resolve(import.meta.dir, "../../../examples/sample-factory");
 
 const tempDirs: string[] = [];
 function makeTempDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), "specfoundry-core-test-"));
+  const dir = mkdtempSync(join(tmpdir(), "deepfactory-core-test-"));
   tempDirs.push(dir);
   return dir;
 }

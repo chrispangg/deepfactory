@@ -1,4 +1,4 @@
-import type { RunRecord, TaskBudget } from "@specfoundry/protocol";
+import type { RunRecord, TaskBudget } from "@deepagentsdk/factory-protocol";
 
 /** Marks what didn't start because its task has reached its limit. */
 export const TASK_LIMIT_REACHED = "TASK_LIMIT_REACHED";

@@ -3,11 +3,11 @@ import { createHmac } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { MockHarnessAdapter } from "@specfoundry/adapter-harness-mock";
-import { LocalSandboxProvider } from "@specfoundry/adapter-sandbox-docker";
-import { EnvSecretProvider } from "@specfoundry/adapter-secrets-env";
-import { LocalFsArtifactStore, SqliteStateStore } from "@specfoundry/adapter-store-drizzle";
-import { compileFactory, type CompiledFactory } from "@specfoundry/spec";
+import { MockHarnessAdapter } from "@deepagentsdk/factory-adapter-harness-mock";
+import { LocalSandboxProvider } from "@deepagentsdk/factory-adapter-sandbox-docker";
+import { EnvSecretProvider } from "@deepagentsdk/factory-adapter-secrets-env";
+import { LocalFsArtifactStore, SqliteStateStore } from "@deepagentsdk/factory-adapter-store-drizzle";
+import { compileFactory, type CompiledFactory } from "@deepagentsdk/factory-spec";
 import {
   AutomationDispatcher,
   BlueprintOrchestrator,
@@ -16,7 +16,7 @@ import {
   GitHubCodeForgeAdapter,
   handleGitHubPrCommentTrigger,
   parseAgentMentionCommand,
-  SPECFOUNDRY_COMMENT_ACK_MARKER,
+  DEEPFACTORY_COMMENT_ACK_MARKER,
   stripTeamsMentions,
   verifyAndHandleSlackWebhook,
   verifyAndNormalizeGitHubWebhook,
@@ -25,7 +25,7 @@ import {
 const SAMPLE_FACTORY = resolve(import.meta.dir, "../../../examples/sample-factory");
 
 const tempDirs: string[] = [];
-function makeTempDir(prefix = "specfoundry-interactive-test-"): string {
+function makeTempDir(prefix = "deepfactory-interactive-test-"): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   tempDirs.push(dir);
   return dir;
@@ -127,7 +127,7 @@ function createTestEnv(options?: {
 }
 
 describe("Interactive PR Comment Follow-ups, Slack & Teams Triggers, and Run-Mode Automations", () => {
-  test("parseAgentMentionCommand detects /specfoundry & @specfoundry on PR comments and ignores bots/non-PR issues", () => {
+  test("parseAgentMentionCommand detects /deepfactory & @deepfactory on PR comments and ignores bots/non-PR issues", () => {
     // 1. Slash command on PR issue_comment
     const parsedSlash = parseAgentMentionCommand({
       provider: "github",
@@ -137,7 +137,7 @@ describe("Interactive PR Comment Follow-ups, Slack & Teams Triggers, and Run-Mod
         repository: { full_name: "acme-eng/payments-api", default_branch: "main" },
         issue: { number: 42, pull_request: { url: "https://api.github.com/repos/acme-eng/payments-api/pulls/42" } },
         comment: {
-          body: "/specfoundry add retry backoff unit tests",
+          body: "/deepfactory add retry backoff unit tests",
           user: { login: "alice", type: "User" },
         },
       },
@@ -158,7 +158,7 @@ describe("Interactive PR Comment Follow-ups, Slack & Teams Triggers, and Run-Mod
         repository: { full_name: "acme-eng/payments-api" },
         pull_request: { number: 42, base: { ref: "main" }, head: { ref: "feat/retries" } },
         comment: {
-          body: "Hey @specfoundry please handle 429 responses here",
+          body: "Hey @deepfactory please handle 429 responses here",
           path: "src/client.ts",
           line: 88,
           user: { login: "bob", type: "User" },
@@ -182,8 +182,8 @@ describe("Interactive PR Comment Follow-ups, Slack & Teams Triggers, and Run-Mod
           repository: { full_name: "acme-eng/payments-api" },
           issue: { number: 42, pull_request: {} },
           comment: {
-            body: "/specfoundry loop forever",
-            user: { login: "specfoundry[bot]", type: "Bot" },
+            body: "/deepfactory loop forever",
+            user: { login: "deepfactory[bot]", type: "Bot" },
           },
         },
       }),
@@ -198,7 +198,7 @@ describe("Interactive PR Comment Follow-ups, Slack & Teams Triggers, and Run-Mod
           repository: { full_name: "acme-eng/payments-api" },
           issue: { number: 42, pull_request: {} },
           comment: {
-            body: `${SPECFOUNDRY_COMMENT_ACK_MARKER}\n/specfoundry reply echo`,
+            body: `${DEEPFACTORY_COMMENT_ACK_MARKER}\n/deepfactory reply echo`,
             user: { login: "human-pat", type: "User" },
           },
         },
@@ -215,7 +215,7 @@ describe("Interactive PR Comment Follow-ups, Slack & Teams Triggers, and Run-Mod
           repository: { full_name: "acme-eng/payments-api" },
           issue: { number: 99 },
           comment: {
-            body: "/specfoundry fix this issue",
+            body: "/deepfactory fix this issue",
             user: { login: "alice", type: "User" },
           },
         },
@@ -231,7 +231,7 @@ describe("Interactive PR Comment Follow-ups, Slack & Teams Triggers, and Run-Mod
           repository: { full_name: "acme-eng/payments-api" },
           issue: { number: 42, pull_request: {} },
           comment: {
-            body: "Contact ops@specfoundry.dev for access",
+            body: "Contact ops@deepfactory.dev for access",
             user: { login: "alice", type: "User" },
           },
         },
@@ -239,7 +239,7 @@ describe("Interactive PR Comment Follow-ups, Slack & Teams Triggers, and Run-Mod
     ).toBeNull();
   });
 
-  test("POST /webhooks/github launches run on /specfoundry PR comment, resumes same run on follow-up review comment, and posts PR replies", async () => {
+  test("POST /webhooks/github launches run on /deepfactory PR comment, resumes same run on follow-up review comment, and posts PR replies", async () => {
     const postedComments: Array<{ url: string; method: string; body: { body: string } }> = [];
     const env = createTestEnv({
       githubFetch: async (input, init) => {
@@ -255,7 +255,7 @@ describe("Interactive PR Comment Follow-ups, Slack & Teams Triggers, and Run-Mod
     });
 
     try {
-      // First comment: /specfoundry on PR #77 -> creates a new Cloud Agent Run
+      // First comment: /deepfactory on PR #77 -> creates a new Cloud Agent Run
       const comment1 = JSON.stringify({
         action: "created",
         repository: { full_name: "acme-eng/payments-api", default_branch: "main" },
@@ -264,7 +264,7 @@ describe("Interactive PR Comment Follow-ups, Slack & Teams Triggers, and Run-Mod
           pull_request: { url: "https://api.github.com/repos/acme-eng/payments-api/pulls/77" },
         },
         comment: {
-          body: "/specfoundry tighten webhook signature validation",
+          body: "/deepfactory tighten webhook signature validation",
           author_association: "MEMBER",
           user: { login: "alice", type: "User" },
         },
@@ -308,7 +308,7 @@ describe("Interactive PR Comment Follow-ups, Slack & Teams Triggers, and Run-Mod
       );
       expect(postedComments[0]!.method).toBe("POST");
       expect(postedComments[0]!.body.body).toContain(body1.runId);
-      expect(postedComments[0]!.body.body).toContain(SPECFOUNDRY_COMMENT_ACK_MARKER);
+      expect(postedComments[0]!.body.body).toContain(DEEPFACTORY_COMMENT_ACK_MARKER);
 
       // Verify webhook normalization for pull_request_review_comment directly too
       const comment2 = JSON.stringify({
@@ -320,7 +320,7 @@ describe("Interactive PR Comment Follow-ups, Slack & Teams Triggers, and Run-Mod
           head: { ref: "feat/webhook-hardening" },
         },
         comment: {
-          body: "@specfoundry also cover empty signature header",
+          body: "@deepfactory also cover empty signature header",
           path: "src/webhook.ts",
           line: 42,
           author_association: "COLLABORATOR",
@@ -348,7 +348,7 @@ describe("Interactive PR Comment Follow-ups, Slack & Teams Triggers, and Run-Mod
         expect(normalizedCheck.event.event).toBe("review_comment_created");
         expect(normalizedCheck.event.payload.prNumber).toBe(77);
         expect(normalizedCheck.event.payload.commentBody).toBe(
-          "@specfoundry also cover empty signature header",
+          "@deepfactory also cover empty signature header",
         );
         expect(normalizedCheck.event.payload.commentAuthor).toBe("bob");
         expect(normalizedCheck.event.payload.isPullRequest).toBe(true);
@@ -416,7 +416,7 @@ describe("Interactive PR Comment Follow-ups, Slack & Teams Triggers, and Run-Mod
           action: "created",
           repository: { full_name: "acme-eng/storefront" },
           issue: { number: 88, pull_request: {} },
-          comment: { body: "/specfoundry fix lint warning", user: { login: "carol", type: "User" } },
+          comment: { body: "/deepfactory fix lint warning", user: { login: "carol", type: "User" } },
         },
       })!;
 
@@ -498,9 +498,9 @@ describe("Interactive PR Comment Follow-ups, Slack & Teams Triggers, and Run-Mod
       expect(verifyRes.status).toBe(200);
       expect(await verifyRes.json()).toEqual({ challenge: "challenge-token-abc" });
 
-      // 4. Slash command (/specfoundry with --repo and --worker)
+      // 4. Slash command (/deepfactory with --repo and --worker)
       const slashForm = new URLSearchParams({
-        command: "/specfoundry",
+        command: "/deepfactory",
         text: "--repo acme-eng/payments-api --worker implementer Fix idempotency key bug",
         channel_id: "C01ENG",
         user_name: "diana",
@@ -637,14 +637,14 @@ describe("Interactive PR Comment Follow-ups, Slack & Teams Triggers, and Run-Mod
       env: { TEAMS_WEBHOOK_SECRET: base64Secret },
     });
 
-    expect(stripTeamsMentions("<at>SpecFoundry</at>&nbsp;Fix the&nbsp;checkout flow")).toBe(
+    expect(stripTeamsMentions("<at>DeepFactory</at>&nbsp;Fix the&nbsp;checkout flow")).toBe(
       "Fix the checkout flow",
     );
 
     try {
       const msg1 = JSON.stringify({
         id: "teams-msg-1",
-        text: "<at>SpecFoundry</at> --repo acme-eng/storefront Investigate 500 error on /checkout",
+        text: "<at>DeepFactory</at> --repo acme-eng/storefront Investigate 500 error on /checkout",
         from: { id: "user-1", name: "Eve" },
         conversation: { id: "19:thread-xyz@thread.tacv2" },
       });
@@ -702,7 +702,7 @@ describe("Interactive PR Comment Follow-ups, Slack & Teams Triggers, and Run-Mod
       // 3. Follow-up message in the same conversation -> submits follow-up to exact same run
       const msg2 = JSON.stringify({
         id: "teams-msg-2",
-        text: "<at>SpecFoundry</at> Please also add a test covering null shipping address",
+        text: "<at>DeepFactory</at> Please also add a test covering null shipping address",
         from: { id: "user-2", name: "Frank" },
         conversation: { id: "19:thread-xyz@thread.tacv2" },
       });
@@ -909,7 +909,7 @@ describe("whose GitHub comments start agents", () => {
       },
     },
   });
-  const comment = { body: "/specfoundry add tests", user: { login: "someone", type: "User" } };
+  const comment = { body: "/deepfactory add tests", user: { login: "someone", type: "User" } };
   const events: Array<[string, (association?: string) => Record<string, unknown>]> = [
     [
       "issue_comment",

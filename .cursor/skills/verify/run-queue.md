@@ -5,4 +5,4 @@
 - Order and lent places: `packages/core/test/run-slots.test.ts`.
 - Stages that start at the same time get in line in the Blueprint's order, however slow the database is (`startInOrder` in `packages/core/src/orchestrator.ts`): `packages/core/test/run-limits.test.ts`. A model that never answers where a group begins can't hold up the stages after it for more than a minute (`packages/core/src/llm-judge.ts`).
 - A repo's share of the places, for runs that follow its own factory: `packages/core/test/run-slots.test.ts` and `packages/core/test/run-limits.test.ts`.
-- The transaction: `packages/adapter-store-drizzle/test/task-step.test.ts`. Set `SPECFOUNDRY_TEST_POSTGRES_URL` for PostgreSQL too.
+- The transaction: `packages/adapter-store-drizzle/test/task-step.test.ts`. Set `DEEPFACTORY_TEST_POSTGRES_URL` for PostgreSQL too.

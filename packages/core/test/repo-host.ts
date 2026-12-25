@@ -2,11 +2,11 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { EnvSecretProvider } from "@specfoundry/adapter-secrets-env";
+import { EnvSecretProvider } from "@deepagentsdk/factory-adapter-secrets-env";
 import { GitHubCodeForgeAdapter } from "../src/index.ts";
 
 /** Every repo a test file makes. The file deletes it when it's done. */
-export const root = mkdtempSync(join(tmpdir(), "specfoundry-repo-factory-test-"));
+export const root = mkdtempSync(join(tmpdir(), "deepfactory-repo-factory-test-"));
 let repoCount = 0;
 
 export function git(cwd: string, args: string[], stdin?: string | Uint8Array): string {

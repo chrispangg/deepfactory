@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { DEFAULT_SANDBOX_IMAGE } from "@specfoundry/protocol";
-import { computeRunnerHash, type ResolvedRunner } from "@specfoundry/spec";
+import { DEFAULT_SANDBOX_IMAGE } from "@deepagentsdk/factory-protocol";
+import { computeRunnerHash, type ResolvedRunner } from "@deepagentsdk/factory-spec";
 import {
   type CommandResult,
   DockerSandboxProvider,
@@ -78,7 +78,7 @@ describe("default sandbox image", () => {
       ["apps/web/content/docs/developers/contributing.mdx", 1],
       ["apps/web/content/docs/self-hosting/security-and-networking.mdx", 3],
     ] as const) {
-      const tags = [...(read(path).match(/specfoundry-agents:[\w.-]+/g) ?? [])];
+      const tags = [...(read(path).match(/deepfactory-agents:[\w.-]+/g) ?? [])];
       expect({ path, tags }).toEqual({ path, tags: Array(count).fill(DEFAULT_SANDBOX_IMAGE) });
     }
   });
@@ -101,7 +101,7 @@ describe("default sandbox image", () => {
   });
 });
 
-describe("images with a specfoundry.user label", () => {
+describe("images with a deepfactory.user label", () => {
   test("run commands, and stop them, as that user", async () => {
     const docker = new FakeDocker({ user: "agent" });
     const { provider, handle } = await allocate(docker);

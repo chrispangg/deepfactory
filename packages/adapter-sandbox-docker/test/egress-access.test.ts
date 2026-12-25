@@ -55,7 +55,7 @@ describe("private addresses", () => {
     test(`${name} opens to a repo's run only through the server's setting`, async () => {
       const refusal = await ask(await startProxy([host]), host);
       expect(refusal).toContain("403 Forbidden");
-      expect(refusal).toContain("the server's owner has to add it to SPECFOUNDRY_SANDBOX_PRIVATE_HOSTS");
+      expect(refusal).toContain("the server's owner has to add it to DEEPFACTORY_SANDBOX_PRIVATE_HOSTS");
       expect(await ask(await startProxy([host], { privateHosts: [host] }), host)).toBe("allowed");
     });
 

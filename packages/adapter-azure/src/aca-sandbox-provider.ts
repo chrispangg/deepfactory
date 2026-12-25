@@ -7,8 +7,8 @@ import type {
   SandboxExecRequest,
   SandboxHandle,
   SandboxProvider,
-} from "@specfoundry/protocol";
-import type { ResolvedRunner } from "@specfoundry/spec";
+} from "@deepagentsdk/factory-protocol";
+import type { ResolvedRunner } from "@deepagentsdk/factory-spec";
 import {
   ManagedIdentityTokenProvider,
   type AzureTokenProvider,
@@ -20,7 +20,7 @@ export interface AcaSandboxProviderOptions {
   poolManagementEndpoint: string;
   /** Optional map of runner `x-azure-aca.sessionPool` names -> pool management endpoints. */
   poolEndpointsByName?: Record<string, string>;
-  /** Optional ACR login server for `specfoundry runners build --push`, e.g. acme.azurecr.io */
+  /** Optional ACR login server for `deepfactory runners build --push`, e.g. acme.azurecr.io */
   acrRegistry?: string;
   tokenProvider?: AzureTokenProvider;
   fetchImpl?: FetchLike;
@@ -81,7 +81,7 @@ export class AcaDynamicSessionsSandboxProvider implements SandboxProvider {
     const targetRef =
       acaExt?.acrImage ??
       (this.options.acrRegistry
-        ? `${this.options.acrRegistry}/specfoundry-runner:${runner.runnerHash}`
+        ? `${this.options.acrRegistry}/deepfactory-runner:${runner.runnerHash}`
         : `${poolEndpoint}#${runner.runnerHash}`);
 
     return {

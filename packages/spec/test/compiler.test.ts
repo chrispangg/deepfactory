@@ -7,7 +7,7 @@ import { compileFactory, computeRunnerHash } from "../src/index.ts";
 const tempDirs: string[] = [];
 
 function createFixture(files: Record<string, string>): string {
-  const dir = mkdtempSync(join(tmpdir(), "specfoundry-spec-test-"));
+  const dir = mkdtempSync(join(tmpdir(), "deepfactory-spec-test-"));
   tempDirs.push(dir);
   for (const [relPath, content] of Object.entries(files)) {
     const abs = join(dir, relPath);

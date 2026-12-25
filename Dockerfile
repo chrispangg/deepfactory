@@ -61,10 +61,10 @@ COPY deploy/docker/entrypoint.sh /app/deploy/docker/entrypoint.sh
 
 RUN chmod +x /app/deploy/docker/entrypoint.sh \
   && chmod +x /app/apps/cli/src/index.ts \
-  && ln -s /app/apps/cli/src/index.ts /usr/local/bin/specfoundry \
+  && ln -s /app/apps/cli/src/index.ts /usr/local/bin/deepfactory \
   && mkdir -p /data/artifacts /data/repo-cache
 
-RUN ln -s specfoundry /usr/local/bin/deepfactory
+RUN ln -s deepfactory /usr/local/bin/specfoundry
 
 # Settings work under both names, and the new one wins. These defaults stay under the old one, so that
 # they never beat a value from someone's own Compose file.

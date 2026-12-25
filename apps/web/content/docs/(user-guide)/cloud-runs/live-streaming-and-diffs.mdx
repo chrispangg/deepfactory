@@ -25,7 +25,7 @@ The names come from the run, not from today's settings:
 | Case | What the chat shows |
 | --- | --- |
 | A reply, or a run that goes on after a restart | The run's own agent, which also does the new work |
-| A stage that is tried again or sent back | The agent of that new run. It has the same [factory version](/docs/concepts/cloud-agent-runs#which-factory-version-a-run-uses), but a changed `SPECFOUNDRY_HARNESS` can give it another agent |
+| A stage that is tried again or sent back | The agent of that new run. It has the same [factory version](/docs/concepts/cloud-agent-runs#which-factory-version-a-run-uses), but a changed `DEEPFACTORY_HARNESS` can give it another agent |
 | The agent said which model it uses | That model. Otherwise, the model it was asked to use |
 | Neither is known, such as Codex with its own default | **Details** says the model isn't known |
 | The practice agent (`mock`) | No model, because it doesn't use one |
@@ -41,7 +41,7 @@ Only the display changes. The message box, approvals, **Changes** and **Details*
 - **Other tools** — A step such as reading a file is one line. Select it to see its output.
 - **Colours** — The 16 standard terminal colours, bold and underline show. Codes that would move the cursor, clear the screen or change the page title are removed.
 
-This is SpecFoundry's record of the run, not the agent's own full-screen interface, and it isn't a shell in the sandbox. It shows the same saved events as the chat, so [secrets are hidden](/docs/self-hosting/security-and-networking) in the same way.
+This is DeepFactory's record of the run, not the agent's own full-screen interface, and it isn't a shell in the sandbox. It shows the same saved events as the chat, so [secrets are hidden](/docs/self-hosting/security-and-networking) in the same way.
 
 ### Blueprint Stages
 
@@ -70,13 +70,13 @@ When Control Plane authentication is enabled, browser `EventSource` clients can 
 
 ### In the Terminal
 
-`specfoundry follow <id>` shows a chat in the terminal and keeps it up to date, also after the server restarts. It uses the web page's own code to build the chat, so both show the same thing. See [Sending Work](/docs/reference/cli#sending-work-specfoundry-send).
+`deepfactory follow <id>` shows a chat in the terminal and keeps it up to date, also after the server restarts. It uses the web page's own code to build the chat, so both show the same thing. See [Sending Work](/docs/reference/cli#sending-work-deepfactory-send).
 
 ### CLI Log Inspection
 
 ```bash
-specfoundry agent logs <run-id> examples/sample-factory
-specfoundry agent logs <run-id> --server https://foundry.example.com --json
+deepfactory agent logs <run-id> examples/sample-factory
+deepfactory agent logs <run-id> --server https://foundry.example.com --json
 ```
 
 ## Changes by File
@@ -104,7 +104,7 @@ If the base branch moves on before you send a follow-up, your teammates' work st
 You can read the same diff from the CLI or REST:
 
 ```bash
-specfoundry agent diff <run-id> examples/sample-factory
+deepfactory agent diff <run-id> examples/sample-factory
 ```
 
 ```bash

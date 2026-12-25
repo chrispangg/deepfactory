@@ -10,10 +10,10 @@ import {
   ManagedIdentityTokenProvider,
   TeamsGateNotifier,
   type FetchLike,
-} from "@specfoundry/adapter-azure";
-import { MockHarnessAdapter } from "@specfoundry/adapter-harness-mock";
-import { SqliteStateStore } from "@specfoundry/adapter-store-drizzle";
-import { compileFactory } from "@specfoundry/spec";
+} from "@deepagentsdk/factory-adapter-azure";
+import { MockHarnessAdapter } from "@deepagentsdk/factory-adapter-harness-mock";
+import { SqliteStateStore } from "@deepagentsdk/factory-adapter-store-drizzle";
+import { compileFactory } from "@deepagentsdk/factory-spec";
 import { BlueprintOrchestrator, loadRuntimeProfile } from "../src/index.ts";
 
 const EXAMPLES_DIR = resolve(import.meta.dir, "../../../examples");
@@ -62,10 +62,10 @@ describe("Slice 6: Runtime profiles & Azure ACA end-to-end portability", () => {
     const composeProfile = loadRuntimeProfile(join(EXAMPLES_DIR, "runtime.docker-compose.yaml"), {
       env: {
         DATABASE_URL: "postgres://specfoundry:specfoundry@postgres:5432/specfoundry",
-        SPECFOUNDRY_PORT: "4410",
-        SPECFOUNDRY_DOCKER_INTERNAL_NETWORK: "false",
-        SPECFOUNDRY_SANDBOX_PRIVATE_HOSTS: "npm.corp.example, 10.0.0.5",
-        SPECFOUNDRY_HARNESS: "mock",
+        DEEPFACTORY_PORT: "4410",
+        DEEPFACTORY_DOCKER_INTERNAL_NETWORK: "false",
+        DEEPFACTORY_SANDBOX_PRIVATE_HOSTS: "npm.corp.example, 10.0.0.5",
+        DEEPFACTORY_HARNESS: "mock",
       },
     });
     expect(composeProfile.state.provider).toBe("postgres");
@@ -117,7 +117,7 @@ describe("Slice 6: Runtime profiles & Azure ACA end-to-end portability", () => {
     expect(
       hybridCompose.services["control-plane"]?.volumes?.some((v) => v.includes("docker.sock")),
     ).toBe(false);
-    expect(hybridCompose.services["control-plane"]?.environment?.SPECFOUNDRY_RUNTIME).toBe(
+    expect(hybridCompose.services["control-plane"]?.environment?.DEEPFACTORY_RUNTIME).toBe(
       "/app/examples/runtime.dokploy-azure-aca.yaml",
     );
   });
@@ -137,7 +137,7 @@ describe("Slice 6: Runtime profiles & Azure ACA end-to-end portability", () => {
     expect(services.dind!.ports).toBeUndefined();
     expect(services["control-plane"]!.environment).toMatchObject({
       DOCKER_HOST: socket,
-      SPECFOUNDRY_DOCKER_INTERNAL_NETWORK: "true",
+      DEEPFACTORY_DOCKER_INTERNAL_NETWORK: "true",
     });
     expect(services["control-plane"]!.volumes!.filter((volume) => volume.includes("docker.sock"))).toEqual([]);
   });
@@ -149,16 +149,16 @@ describe("Slice 6: Runtime profiles & Azure ACA end-to-end portability", () => {
       };
       // Compose leaves out a variable with no value in the file when .env doesn't set it.
       expect(services["control-plane"]!.environment).toMatchObject({
-        SPECFOUNDRY_API_KEYS: null,
-        SPECFOUNDRY_AUTH_ENABLED: null,
-        SPECFOUNDRY_SESSION_SECRET: null,
+        DEEPFACTORY_API_KEYS: null,
+        DEEPFACTORY_AUTH_ENABLED: null,
+        DEEPFACTORY_SESSION_SECRET: null,
         GITHUB_TOKEN: null,
       });
     }
   });
 
   test("executes unmodified examples/sample-factory end-to-end on Azure ACA + Blob + Key Vault + Teams profile", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "specfoundry-azure-e2e-"));
+    const dir = mkdtempSync(join(tmpdir(), "deepfactory-azure-e2e-"));
     tempDirs.push(dir);
 
     const compiled = compileFactory(SAMPLE_FACTORY);
@@ -228,7 +228,7 @@ describe("Slice 6: Runtime profiles & Azure ACA end-to-end portability", () => {
     const teamsEvents: string[] = [];
     const teamsNotifier = new TeamsGateNotifier({
       webhookUrl: "https://teams.test/webhook",
-      controlPlaneUrl: "https://specfoundry.azurecontainerapps.io",
+      controlPlaneUrl: "https://deepfactory.azurecontainerapps.io",
       fetchImpl: async (_url, init) => {
         teamsEvents.push(String(init?.body));
         return new Response("1", { status: 200 });

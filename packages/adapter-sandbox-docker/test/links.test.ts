@@ -2,12 +2,12 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
-import type { SandboxHandle, SandboxProvider } from "@specfoundry/protocol";
-import type { ResolvedRunner } from "@specfoundry/spec";
+import type { SandboxHandle, SandboxProvider } from "@deepagentsdk/factory-protocol";
+import type { ResolvedRunner } from "@deepagentsdk/factory-spec";
 import { DockerSandboxProvider, LocalSandboxProvider } from "../src/index.ts";
 
 /** Set it to an image that has `sh` to run the same checks against a real Docker daemon. */
-const DOCKER_IMAGE = process.env.SPECFOUNDRY_TEST_DOCKER_IMAGE;
+const DOCKER_IMAGE = process.env.DEEPFACTORY_TEST_DOCKER_IMAGE;
 const HOST_SECRET = "only the host has this";
 
 let tempDir: string;
@@ -15,7 +15,7 @@ let tempDir: string;
 let hostDir: string;
 
 beforeEach(() => {
-  tempDir = mkdtempSync(join(tmpdir(), "specfoundry-links-"));
+  tempDir = mkdtempSync(join(tmpdir(), "deepfactory-links-"));
   hostDir = join(tempDir, "host");
   mkdirSync(join(hostDir, "a/b"), { recursive: true });
   writeFileSync(join(hostDir, "secret.txt"), HOST_SECRET);

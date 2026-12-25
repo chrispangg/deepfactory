@@ -3,35 +3,35 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "specfoundry",
+      "name": "deepfactory",
       "devDependencies": {
         "@types/bun": "^1.2.15",
         "typescript": "^5.8.3",
       },
     },
     "apps/cli": {
-      "name": "@specfoundry/cli",
+      "name": "@deepagentsdk/factory-cli",
       "version": "0.1.0",
       "bin": {
         "deepfactory": "./src/index.ts",
         "specfoundry": "./src/index.ts",
       },
       "dependencies": {
-        "@specfoundry/adapter-azure": "workspace:*",
-        "@specfoundry/adapter-harness-claude": "workspace:*",
-        "@specfoundry/adapter-harness-codex": "workspace:*",
-        "@specfoundry/adapter-harness-mock": "workspace:*",
-        "@specfoundry/adapter-sandbox-docker": "workspace:*",
-        "@specfoundry/adapter-secrets-env": "workspace:*",
-        "@specfoundry/adapter-store-drizzle": "workspace:*",
-        "@specfoundry/core": "workspace:*",
-        "@specfoundry/protocol": "workspace:*",
-        "@specfoundry/spec": "workspace:*",
-        "@specfoundry/web": "workspace:*",
+        "@deepagentsdk/factory-adapter-azure": "workspace:*",
+        "@deepagentsdk/factory-adapter-harness-claude": "workspace:*",
+        "@deepagentsdk/factory-adapter-harness-codex": "workspace:*",
+        "@deepagentsdk/factory-adapter-harness-mock": "workspace:*",
+        "@deepagentsdk/factory-adapter-sandbox-docker": "workspace:*",
+        "@deepagentsdk/factory-adapter-secrets-env": "workspace:*",
+        "@deepagentsdk/factory-adapter-store-drizzle": "workspace:*",
+        "@deepagentsdk/factory-core": "workspace:*",
+        "@deepagentsdk/factory-protocol": "workspace:*",
+        "@deepagentsdk/factory-spec": "workspace:*",
+        "@deepagentsdk/factory-web": "workspace:*",
       },
     },
     "apps/site": {
-      "name": "@specfoundry/site",
+      "name": "@deepagentsdk/factory-site",
       "version": "0.1.0",
       "devDependencies": {
         "@fontsource/ibm-plex-mono": "^5.3.2",
@@ -42,7 +42,7 @@
       },
     },
     "apps/web": {
-      "name": "@specfoundry/web",
+      "name": "@deepagentsdk/factory-web",
       "version": "0.1.0",
       "dependencies": {
         "@fontsource-variable/geist": "^5.3.1",
@@ -78,76 +78,76 @@
       },
     },
     "packages/adapter-azure": {
-      "name": "@specfoundry/adapter-azure",
+      "name": "@deepagentsdk/factory-adapter-azure",
       "version": "0.1.0",
       "dependencies": {
-        "@specfoundry/protocol": "workspace:*",
-        "@specfoundry/spec": "workspace:*",
+        "@deepagentsdk/factory-protocol": "workspace:*",
+        "@deepagentsdk/factory-spec": "workspace:*",
       },
     },
     "packages/adapter-harness-claude": {
-      "name": "@specfoundry/adapter-harness-claude",
+      "name": "@deepagentsdk/factory-adapter-harness-claude",
       "version": "0.1.0",
       "dependencies": {
-        "@specfoundry/protocol": "workspace:*",
+        "@deepagentsdk/factory-protocol": "workspace:*",
       },
     },
     "packages/adapter-harness-codex": {
-      "name": "@specfoundry/adapter-harness-codex",
+      "name": "@deepagentsdk/factory-adapter-harness-codex",
       "version": "0.1.0",
       "dependencies": {
-        "@specfoundry/protocol": "workspace:*",
+        "@deepagentsdk/factory-protocol": "workspace:*",
       },
     },
     "packages/adapter-harness-mock": {
-      "name": "@specfoundry/adapter-harness-mock",
+      "name": "@deepagentsdk/factory-adapter-harness-mock",
       "version": "0.1.0",
       "dependencies": {
-        "@specfoundry/protocol": "workspace:*",
+        "@deepagentsdk/factory-protocol": "workspace:*",
       },
     },
     "packages/adapter-sandbox-docker": {
-      "name": "@specfoundry/adapter-sandbox-docker",
+      "name": "@deepagentsdk/factory-adapter-sandbox-docker",
       "version": "0.1.0",
       "dependencies": {
-        "@specfoundry/protocol": "workspace:*",
-        "@specfoundry/spec": "workspace:*",
+        "@deepagentsdk/factory-protocol": "workspace:*",
+        "@deepagentsdk/factory-spec": "workspace:*",
       },
     },
     "packages/adapter-secrets-env": {
-      "name": "@specfoundry/adapter-secrets-env",
+      "name": "@deepagentsdk/factory-adapter-secrets-env",
       "version": "0.1.0",
       "dependencies": {
-        "@specfoundry/protocol": "workspace:*",
+        "@deepagentsdk/factory-protocol": "workspace:*",
       },
     },
     "packages/adapter-store-drizzle": {
-      "name": "@specfoundry/adapter-store-drizzle",
+      "name": "@deepagentsdk/factory-adapter-store-drizzle",
       "version": "0.1.0",
       "dependencies": {
-        "@specfoundry/protocol": "workspace:*",
-        "@specfoundry/spec": "workspace:*",
+        "@deepagentsdk/factory-protocol": "workspace:*",
+        "@deepagentsdk/factory-spec": "workspace:*",
         "drizzle-orm": "^0.41.0",
       },
     },
     "packages/core": {
-      "name": "@specfoundry/core",
+      "name": "@deepagentsdk/factory-core",
       "version": "0.1.0",
       "dependencies": {
-        "@specfoundry/protocol": "workspace:*",
-        "@specfoundry/spec": "workspace:*",
+        "@deepagentsdk/factory-protocol": "workspace:*",
+        "@deepagentsdk/factory-spec": "workspace:*",
         "yaml": "^2.7.0",
       },
     },
     "packages/protocol": {
-      "name": "@specfoundry/protocol",
+      "name": "@deepagentsdk/factory-protocol",
       "version": "0.1.0",
       "dependencies": {
-        "@specfoundry/spec": "workspace:*",
+        "@deepagentsdk/factory-spec": "workspace:*",
       },
     },
     "packages/spec": {
-      "name": "@specfoundry/spec",
+      "name": "@deepagentsdk/factory-spec",
       "version": "0.1.0",
       "dependencies": {
         "ajv": "^8.17.1",
@@ -219,6 +219,32 @@
     "@base-ui/react": ["@base-ui/react@1.10.0", "", { "dependencies": { "@babel/runtime": "^7.29.7 || ^8.0.0", "@base-ui/utils": "0.6.0", "@floating-ui/react-dom": "^2.1.9", "@floating-ui/utils": "^0.2.12", "use-sync-external-store": "^1.7.0" }, "peerDependencies": { "@date-fns/tz": "^1.2.0", "@types/react": "^17 || ^18 || ^19", "date-fns": "^4.0.0", "react": "^17 || ^18 || ^19", "react-dom": "^17 || ^18 || ^19" }, "optionalPeers": ["@date-fns/tz", "@types/react", "date-fns"] }, "sha512-2Q9d8oJc8kLosXENpQrEknEKWq21CRn/Ow9IPR1JeCWryZAse3mnfzLnKIhH4qbePSenfFP8rUuSG8lhCknBBg=="],
 
     "@base-ui/utils": ["@base-ui/utils@0.6.0", "", { "dependencies": { "@babel/runtime": "^7.29.7 || ^8.0.0", "@floating-ui/utils": "^0.2.12", "reselect": "^5.3.0", "use-sync-external-store": "^1.7.0" }, "peerDependencies": { "@types/react": "^17 || ^18 || ^19", "react": "^17 || ^18 || ^19", "react-dom": "^17 || ^18 || ^19" }, "optionalPeers": ["@types/react"] }, "sha512-zLmpsv3so/UFg9AwCFWKUHKQFwltkotaozIlfOYgSqlyIwTyaMwHijpcLZicXcuxiz5hxeeIVBA4IGjoRQ/vhQ=="],
+
+    "@deepagentsdk/factory-adapter-azure": ["@deepagentsdk/factory-adapter-azure@workspace:packages/adapter-azure"],
+
+    "@deepagentsdk/factory-adapter-harness-claude": ["@deepagentsdk/factory-adapter-harness-claude@workspace:packages/adapter-harness-claude"],
+
+    "@deepagentsdk/factory-adapter-harness-codex": ["@deepagentsdk/factory-adapter-harness-codex@workspace:packages/adapter-harness-codex"],
+
+    "@deepagentsdk/factory-adapter-harness-mock": ["@deepagentsdk/factory-adapter-harness-mock@workspace:packages/adapter-harness-mock"],
+
+    "@deepagentsdk/factory-adapter-sandbox-docker": ["@deepagentsdk/factory-adapter-sandbox-docker@workspace:packages/adapter-sandbox-docker"],
+
+    "@deepagentsdk/factory-adapter-secrets-env": ["@deepagentsdk/factory-adapter-secrets-env@workspace:packages/adapter-secrets-env"],
+
+    "@deepagentsdk/factory-adapter-store-drizzle": ["@deepagentsdk/factory-adapter-store-drizzle@workspace:packages/adapter-store-drizzle"],
+
+    "@deepagentsdk/factory-cli": ["@deepagentsdk/factory-cli@workspace:apps/cli"],
+
+    "@deepagentsdk/factory-core": ["@deepagentsdk/factory-core@workspace:packages/core"],
+
+    "@deepagentsdk/factory-protocol": ["@deepagentsdk/factory-protocol@workspace:packages/protocol"],
+
+    "@deepagentsdk/factory-site": ["@deepagentsdk/factory-site@workspace:apps/site"],
+
+    "@deepagentsdk/factory-spec": ["@deepagentsdk/factory-spec@workspace:packages/spec"],
+
+    "@deepagentsdk/factory-web": ["@deepagentsdk/factory-web@workspace:apps/web"],
 
     "@dimforge/rapier3d-compat": ["@dimforge/rapier3d-compat@0.21.0", "", {}, "sha512-tCl1HPGwOhn5aCQbgqWbOH+Nx/5fnr3IPAnzQuR7zIhC/raqi2yxC6LhvZqjdI2El5hQgY5RDAwDrAjAi2FdPA=="],
 
@@ -499,32 +525,6 @@
     "@shikijs/vscode-textmate": ["@shikijs/vscode-textmate@10.1.0", "", {}, "sha512-cVBuhDQjBZaNMTwBquYfPydrUP+E3hE6oYGasx8h6ZrODIM7/r+gxLDXdd66oszbrggZHEntdE6j+5gYIVyMWQ=="],
 
     "@sindresorhus/merge-streams": ["@sindresorhus/merge-streams@4.0.0", "", {}, "sha512-tlqY9xq5ukxTUZBmoOp+m61cqwQD5pHJtFY3Mn8CA8ps6yghLH/Hw8UPdqg4OLmFW3IFlcXnQNmo/dh8HzXYIQ=="],
-
-    "@specfoundry/adapter-azure": ["@specfoundry/adapter-azure@workspace:packages/adapter-azure"],
-
-    "@specfoundry/adapter-harness-claude": ["@specfoundry/adapter-harness-claude@workspace:packages/adapter-harness-claude"],
-
-    "@specfoundry/adapter-harness-codex": ["@specfoundry/adapter-harness-codex@workspace:packages/adapter-harness-codex"],
-
-    "@specfoundry/adapter-harness-mock": ["@specfoundry/adapter-harness-mock@workspace:packages/adapter-harness-mock"],
-
-    "@specfoundry/adapter-sandbox-docker": ["@specfoundry/adapter-sandbox-docker@workspace:packages/adapter-sandbox-docker"],
-
-    "@specfoundry/adapter-secrets-env": ["@specfoundry/adapter-secrets-env@workspace:packages/adapter-secrets-env"],
-
-    "@specfoundry/adapter-store-drizzle": ["@specfoundry/adapter-store-drizzle@workspace:packages/adapter-store-drizzle"],
-
-    "@specfoundry/cli": ["@specfoundry/cli@workspace:apps/cli"],
-
-    "@specfoundry/core": ["@specfoundry/core@workspace:packages/core"],
-
-    "@specfoundry/protocol": ["@specfoundry/protocol@workspace:packages/protocol"],
-
-    "@specfoundry/site": ["@specfoundry/site@workspace:apps/site"],
-
-    "@specfoundry/spec": ["@specfoundry/spec@workspace:packages/spec"],
-
-    "@specfoundry/web": ["@specfoundry/web@workspace:apps/web"],
 
     "@standard-schema/spec": ["@standard-schema/spec@1.1.0", "", {}, "sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w=="],
 

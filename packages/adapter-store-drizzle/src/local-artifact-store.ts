@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
-import type { ArtifactRef, ArtifactStore } from "@specfoundry/protocol";
+import type { ArtifactRef, ArtifactStore } from "@deepagentsdk/factory-protocol";
 
 export class LocalFsArtifactStore implements ArtifactStore {
   readonly id = "local-fs";

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { basename } from "node:path";
-import type { GateRecord } from "@specfoundry/protocol";
+import type { GateRecord } from "@deepagentsdk/factory-protocol";
 import { cleanups, type Server, waitFor } from "./blueprint-host.ts";
 import { FACTORY, useConnectedRepo, WITH_APPROVAL, withoutWarning } from "./connected-repo.ts";
 
@@ -31,7 +31,7 @@ describe("approve and revise", () => {
     expect(revised).toEqual({
       code: 0,
       stderr: "",
-      stdout: `Fix the login page\nNeeds approval: Is it good?\n\n↺ Changes requested: Use the new colours\nWatch it: specfoundry follow ${id}\n`,
+      stdout: `Fix the login page\nNeeds approval: Is it good?\n\n↺ Changes requested: Use the new colours\nWatch it: deepfactory follow ${id}\n`,
     });
     await host.waitForStage("code", 2);
     expect(host.promptFor("code")).toContain("Use the new colours");
@@ -104,7 +104,7 @@ describe("approve and revise", () => {
     ] as Array<[string[], string]>) {
       const { code, stderr } = await run(args);
       expect(code).toBe(2);
-      expect(stderr).toContain(`2 are waiting for an approval for ${basename(host.remote, ".git")}. Say which: specfoundry ${command}`);
+      expect(stderr).toContain(`2 are waiting for an approval for ${basename(host.remote, ".git")}. Say which: deepfactory ${command}`);
       expect(stderr).toContain(first);
       expect(stderr).toContain(second);
       expect(stderr).not.toContain(third);
@@ -136,7 +136,7 @@ describe("approve and revise", () => {
     });
     cleanups.push(() => proxy.stop(true));
     const approve = ["approve", id, "--note", "Nice", "--server", `http://127.0.0.1:${proxy.port}`];
-    expect(await run(approve)).toMatchObject({ code: 2, stderr: expect.stringContaining(`Your answer may have arrived. Check before you answer again: specfoundry follow ${id}`) });
+    expect(await run(approve)).toMatchObject({ code: 2, stderr: expect.stringContaining(`Your answer may have arrived. Check before you answer again: deepfactory follow ${id}`) });
     losesReplies = false;
     await server.waitForEnd(id);
     expect((await getGates(server, id)).map((g) => g.responseNote)).toEqual(["Nice"]);
@@ -175,7 +175,7 @@ describe("stages that run at the same time", () => {
       expect(stderr).toContain(`2 approvals are open on ${id}. Say which with --stage:`);
       for (const stage of ["api", "web"]) {
         expect(stderr).toContain(
-          `${stage}: Is it good?\n  specfoundry approve ${id} --stage ${stage}\n  specfoundry revise "<what to change>" ${id} --stage ${stage}\n`,
+          `${stage}: Is it good?\n  deepfactory approve ${id} --stage ${stage}\n  deepfactory revise "<what to change>" ${id} --stage ${stage}\n`,
         );
       }
     }
@@ -215,8 +215,8 @@ describe("stages that run at the same time", () => {
     await server.waitForGates(id, ["check", "look"]);
     const both = await run(["follow", id]);
     expect(both).toMatchObject({ code: 3, stdout: expect.stringContaining("Waiting for 2 approvals.") });
-    expect(both.stdout).toContain(`specfoundry approve ${id} --stage api\n`);
-    expect(both.stdout).toContain(`specfoundry approve ${id} --stage web\n`);
+    expect(both.stdout).toContain(`deepfactory approve ${id} --stage api\n`);
+    expect(both.stdout).toContain(`deepfactory approve ${id} --stage web\n`);
     const approvals = [{ stage: "api", question: "Is it good?" }, { stage: "web", question: "Is it good?" }];
     const json = await run(["follow", id, "--json"]);
     expect(json.code).toBe(3);
@@ -226,7 +226,7 @@ describe("stages that run at the same time", () => {
 
     await run(["approve", id, "--stage", "web"]);
     const one = await run(["follow", id]);
-    expect(one).toMatchObject({ code: 3, stdout: expect.stringContaining(`specfoundry approve ${id}\n`) });
+    expect(one).toMatchObject({ code: 3, stdout: expect.stringContaining(`deepfactory approve ${id}\n`) });
     await run(["approve", id]);
     expect(await run(["follow", id])).toMatchObject({ code: 0 });
   }, 60_000);
@@ -246,7 +246,7 @@ describe("stages that run at the same time", () => {
     // The other one can ask at any moment, so the commands name the stage.
     expect(await run(["follow", id])).toMatchObject({
       code: 3,
-      stdout: expect.stringContaining(`specfoundry approve ${id} --stage api\n`),
+      stdout: expect.stringContaining(`deepfactory approve ${id} --stage api\n`),
     });
     expect(await run(["reply", "Looks good", id])).toMatchObject({ code: 2, stderr: expect.stringContaining("is waiting for an approval") });
     expect(await run(["reply", "Looks good", id, "--stage", "api"])).toMatchObject({
@@ -288,7 +288,7 @@ describe("reply", () => {
     await server.waitForGate(id);
     expect(await run(["reply", "Looks good"])).toMatchObject({
       code: 2,
-      stderr: expect.stringContaining(`specfoundry approve ${id}\n  specfoundry revise "<what to change>" ${id}\n`),
+      stderr: expect.stringContaining(`deepfactory approve ${id}\n  deepfactory revise "<what to change>" ${id}\n`),
     });
     expect((await getGates(server, id))[0]!.status).toBe("open");
   }, 30_000);
@@ -330,7 +330,7 @@ describe("stop", () => {
     const ids = [await send("First"), await send("Second")];
     expect(await run(["stop"])).toMatchObject({
       code: 2,
-      stderr: expect.stringContaining(`2 are going on for ${basename(host.remote, ".git")}. Say which: specfoundry stop <id>`),
+      stderr: expect.stringContaining(`2 are going on for ${basename(host.remote, ".git")}. Say which: deepfactory stop <id>`),
     });
     const alone = await server.startRun("code", { opensPr: false });
     await server.waitForRun(alone, "running");

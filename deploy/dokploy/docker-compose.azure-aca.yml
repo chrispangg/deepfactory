@@ -1,4 +1,4 @@
-# SpecFoundry Hybrid Deployment (Dokploy / VPS Control Plane + Azure Container Apps Dynamic Sessions)
+# DeepFactory Hybrid Deployment (Dokploy / VPS Control Plane + Azure Container Apps Dynamic Sessions)
 #
 # Use this Compose file directly in Dokploy ("Compose Path": deploy/dokploy/docker-compose.azure-aca.yml)
 # when you want to self-host the Control Plane, Web UI, and PostgreSQL on your VPS without mounting
@@ -41,18 +41,18 @@ services:
       - "${DEEPFACTORY_PORT:-${SPECFOUNDRY_PORT:-4310}}:4310"
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:-specfoundry}:${POSTGRES_PASSWORD:-specfoundry}@postgres:5432/${POSTGRES_DB:-specfoundry}
-      SPECFOUNDRY_HOST: 0.0.0.0
-      SPECFOUNDRY_PORT: 4310
-      SPECFOUNDRY_FACTORY_DIR: /factory
-      SPECFOUNDRY_RUNTIME: /app/examples/runtime.dokploy-azure-aca.yaml
-      SPECFOUNDRY_ARTIFACTS_DIR: /data/artifacts
-      SPECFOUNDRY_SECRETS_FILE: /data/.env.secrets
+      DEEPFACTORY_HOST: 0.0.0.0
+      DEEPFACTORY_PORT: 4310
+      DEEPFACTORY_FACTORY_DIR: /factory
+      DEEPFACTORY_RUNTIME: /app/examples/runtime.dokploy-azure-aca.yaml
+      DEEPFACTORY_ARTIFACTS_DIR: /data/artifacts
+      DEEPFACTORY_SECRETS_FILE: /data/.env.secrets
       # Set to "auto" to use each worker's configured harness (claude-code / codex), or "mock" for smoke tests
-      SPECFOUNDRY_HARNESS: ${DEEPFACTORY_HARNESS:-${SPECFOUNDRY_HARNESS:-auto}}
+      DEEPFACTORY_HARNESS: ${DEEPFACTORY_HARNESS:-${SPECFOUNDRY_HARNESS:-auto}}
       # How many stages a Blueprint task may run without an approval
-      SPECFOUNDRY_BLUEPRINT_MAX_STEPS: ${DEEPFACTORY_BLUEPRINT_MAX_STEPS:-${SPECFOUNDRY_BLUEPRINT_MAX_STEPS:-100}}
+      DEEPFACTORY_BLUEPRINT_MAX_STEPS: ${DEEPFACTORY_BLUEPRINT_MAX_STEPS:-${SPECFOUNDRY_BLUEPRINT_MAX_STEPS:-100}}
       # How many hours one run may work. Empty means 2.
-      SPECFOUNDRY_MAX_RUN_HOURS: ${DEEPFACTORY_MAX_RUN_HOURS:-${SPECFOUNDRY_MAX_RUN_HOURS:-}}
+      DEEPFACTORY_MAX_RUN_HOURS: ${DEEPFACTORY_MAX_RUN_HOURS:-${SPECFOUNDRY_MAX_RUN_HOURS:-}}
       # What a repo's own factory may use. Empty means 10 million tokens or US$20 a task, and US$50 a day.
       MAX_REPO_TASK_TOKENS: ${MAX_REPO_TASK_TOKENS:-}
       MAX_REPO_TASK_COST_USD: ${MAX_REPO_TASK_COST_USD:-}
@@ -80,7 +80,7 @@ services:
       NPM_READ_TOKEN: ${NPM_READ_TOKEN:-}
       GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:-}
       SENTRY_WEBHOOK_SECRET: ${SENTRY_WEBHOOK_SECRET:-}
-      SPECFOUNDRY_GITHUB_COMMENT_ROLES: ${DEEPFACTORY_GITHUB_COMMENT_ROLES:-${SPECFOUNDRY_GITHUB_COMMENT_ROLES:-}}
+      DEEPFACTORY_GITHUB_COMMENT_ROLES: ${DEEPFACTORY_GITHUB_COMMENT_ROLES:-${SPECFOUNDRY_GITHUB_COMMENT_ROLES:-}}
       # Optional gate notifications
       TEAMS_GATE_WEBHOOK_URL: ${TEAMS_GATE_WEBHOOK_URL:-}
       CONTROL_PLANE_URL: ${CONTROL_PLANE_URL:-http://localhost:4310}

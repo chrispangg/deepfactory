@@ -3,14 +3,14 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { LocalSandboxProvider } from "@specfoundry/adapter-sandbox-docker";
-import { EnvSecretProvider } from "@specfoundry/adapter-secrets-env";
+import { LocalSandboxProvider } from "@deepagentsdk/factory-adapter-sandbox-docker";
+import { EnvSecretProvider } from "@deepagentsdk/factory-adapter-secrets-env";
 import type {
   CodeForgeAdapter,
   RunRepoSpec,
   SandboxExecRequest,
   SandboxHandle,
-} from "@specfoundry/protocol";
+} from "@deepagentsdk/factory-protocol";
 import {
   AzureDevOpsCodeForgeAdapter,
   execInSandbox,
@@ -19,7 +19,7 @@ import {
   hydrateWorkspaceRepo,
   pushBranchAndOpenPr,
   type RepoCacheAdapter,
-} from "@specfoundry/core";
+} from "@deepagentsdk/factory-core";
 import { serveGit } from "../../../test/git-http.ts";
 import { resolveGitAuth } from "../src/git-auth.ts";
 
@@ -73,7 +73,7 @@ function startGitServer(root: string, options: { isPrivate?: boolean } = {}) {
 }
 
 function createRepo(root: string, name: string, files: Record<string, string> = { "README.md": "hi\n" }) {
-  const work = mkdtempSync(join(tmpdir(), "specfoundry-seed-"));
+  const work = mkdtempSync(join(tmpdir(), "deepfactory-seed-"));
   git(work, "init", "-q", "-b", "main");
   for (const [path, content] of Object.entries(files)) writeFileSync(join(work, path), content);
   git(work, "add", "-A");
@@ -94,7 +94,7 @@ let handle: SandboxHandle;
 let github: GitHubCodeForgeAdapter;
 
 beforeEach(async () => {
-  dir = mkdtempSync(join(tmpdir(), "specfoundry-token-host-"));
+  dir = mkdtempSync(join(tmpdir(), "deepfactory-token-host-"));
   for (const name of ["forge", "stranger", "sandboxes"]) mkdirSync(join(dir, name));
   forge = startGitServer(join(dir, "forge"), { isPrivate: true });
   stranger = startGitServer(join(dir, "stranger"));
@@ -156,7 +156,7 @@ describe("cloning and pushing", () => {
     const outcome = await push(repoSpec, meta);
 
     expect(outcome.pushed).toBe(true);
-    expect(git(bare, "branch", "--list")).toContain("specfoundry/run-1");
+    expect(git(bare, "branch", "--list")).toContain("deepfactory/run-1");
   });
 
   test("a repository on another host is cloned and pushed to without the token", async () => {
@@ -165,7 +165,7 @@ describe("cloning and pushing", () => {
     const meta = await hydrate(repoSpec);
     await push(repoSpec, meta);
 
-    expect(git(bare, "branch", "--list")).toContain("specfoundry/run-1");
+    expect(git(bare, "branch", "--list")).toContain("deepfactory/run-1");
     expect(stranger.requests.length).toBeGreaterThan(2);
     expect(stranger.sawToken()).toBe(false);
   });
@@ -195,7 +195,7 @@ describe("cloning and pushing", () => {
     const outcome = await push(repoSpec, await hydrate(repoSpec));
 
     expect(outcome.pushed).toBe(true);
-    expect(git(bare, "branch", "--list")).toContain("specfoundry/run-1");
+    expect(git(bare, "branch", "--list")).toContain("deepfactory/run-1");
   });
 
   test("a submodule on another host never gets the token", async () => {
@@ -242,7 +242,7 @@ describe("cloning and pushing", () => {
           [
             process.execPath,
             "-e",
-            `import { RepoMirrorCache } from "@specfoundry/adapter-sandbox-docker";
+            `import { RepoMirrorCache } from "@deepagentsdk/factory-adapter-sandbox-docker";
              const cache = new RepoMirrorCache(${JSON.stringify(join(dir, "mirrors"))});
              console.log(await cache.ensureMirror(...${JSON.stringify(args)}));`,
           ],
@@ -275,7 +275,7 @@ describe("cloning and pushing", () => {
 
 describe("pushing to the forge", () => {
   const repoSpec = { owner: "acme", name: "app" };
-  const branch = "specfoundry/run-1";
+  const branch = "deepfactory/run-1";
   let bare: string;
   let teammate: string;
 

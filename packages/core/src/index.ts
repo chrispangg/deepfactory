@@ -134,7 +134,7 @@ export {
   handleGitHubPrCommentTrigger,
   parseAgentMentionCommand,
   parseSlashCommandArgs,
-  SPECFOUNDRY_COMMENT_ACK_MARKER,
+  DEEPFACTORY_COMMENT_ACK_MARKER,
   stripTeamsMentions,
   verifyAndHandleSlackWebhook,
   verifyAndHandleTeamsWebhook,

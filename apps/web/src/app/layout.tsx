@@ -8,8 +8,8 @@ const siteUrl = process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:4310";
 export const metadata: Metadata = {
   metadataBase: new URL(siteUrl),
   title: {
-    default: "SpecFoundry — Open Factory Control Plane",
-    template: "%s | SpecFoundry",
+    default: "DeepFactory — Open Factory Control Plane",
+    template: "%s | DeepFactory",
   },
   description:
     "Self-hosted Open Factory Spec control plane for Cloud Agent Runs, Blueprints, Human Gates, Scorers, and Benchmarks.",

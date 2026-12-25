@@ -2,10 +2,10 @@ import { afterEach, expect, test } from "bun:test";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { LocalSandboxProvider } from "@specfoundry/adapter-sandbox-docker";
-import { EnvSecretProvider } from "@specfoundry/adapter-secrets-env";
-import { LocalFsArtifactStore, SqliteStateStore } from "@specfoundry/adapter-store-drizzle";
-import { compileFactory } from "@specfoundry/spec";
+import { LocalSandboxProvider } from "@deepagentsdk/factory-adapter-sandbox-docker";
+import { EnvSecretProvider } from "@deepagentsdk/factory-adapter-secrets-env";
+import { LocalFsArtifactStore, SqliteStateStore } from "@deepagentsdk/factory-adapter-store-drizzle";
+import { compileFactory } from "@deepagentsdk/factory-spec";
 import {
   BlueprintOrchestrator,
   CloudAgentRunEngine,
@@ -34,7 +34,7 @@ function createEngineWithSandbox(
   harnessType = "scripted",
   runnerSeedFiles?: Record<string, string>,
 ) {
-  const dir = mkdtempSync(join(tmpdir(), "specfoundry-version-"));
+  const dir = mkdtempSync(join(tmpdir(), "deepfactory-version-"));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
   const compiled = compileFactory(SAMPLE_FACTORY);
   if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics));
@@ -125,7 +125,7 @@ test("a run reads its hooks from the runner even after the factory's folder has 
 });
 
 test("serves pinned Blueprint and factory files for tasks, runs, and children even after disk edits", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "specfoundry-run-factory-"));
+  const dir = mkdtempSync(join(tmpdir(), "deepfactory-run-factory-"));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
   const factoryDir = join(dir, "factory");
   cpSync(SAMPLE_FACTORY, factoryDir, { recursive: true });

@@ -2,15 +2,15 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { MockHarnessAdapter } from "@specfoundry/adapter-harness-mock";
-import { LocalSandboxProvider } from "@specfoundry/adapter-sandbox-docker";
-import { EnvSecretProvider } from "@specfoundry/adapter-secrets-env";
-import { LocalFsArtifactStore, SqliteStateStore } from "@specfoundry/adapter-store-drizzle";
+import { MockHarnessAdapter } from "@deepagentsdk/factory-adapter-harness-mock";
+import { LocalSandboxProvider } from "@deepagentsdk/factory-adapter-sandbox-docker";
+import { EnvSecretProvider } from "@deepagentsdk/factory-adapter-secrets-env";
+import { LocalFsArtifactStore, SqliteStateStore } from "@deepagentsdk/factory-adapter-store-drizzle";
 import {
   compileFactory,
   type BlueprintEdge,
   type ResolvedBlueprintStage,
-} from "@specfoundry/spec";
+} from "@deepagentsdk/factory-spec";
 import { DeterministicBlueprintEvaluator } from "../src/evaluator.ts";
 import { findSendBackEdges, isSendBack } from "../src/gate-answers.ts";
 import { BlueprintOrchestrator } from "../src/index.ts";
@@ -129,7 +129,7 @@ describe("nested groups", () => {
   afterEach(() => dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true })));
 
   test("finishing several groups at once asks for each one's approval, innermost first", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "specfoundry-routing-"));
+    const dir = mkdtempSync(join(tmpdir(), "deepfactory-routing-"));
     dirs.push(dir);
     for (const [worker, role] of [["foreman", "workerRole: foreman\n"], ["lead", ""], ["builder", ""]] as const) {
       mkdirSync(join(dir, "workers", worker), { recursive: true });

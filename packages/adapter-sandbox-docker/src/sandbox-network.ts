@@ -1,7 +1,7 @@
 import { lookup } from "node:dns/promises";
 import type { ProcessExecutor } from "./docker-provider.ts";
 
-const FORWARDER_NAME = "specfoundry-proxy";
+const FORWARDER_NAME = "deepfactory-proxy";
 const FORWARDER_PORT = 8080;
 /** The proxy's address inside a sandbox. */
 export const SANDBOX_PROXY_URL = `http://${FORWARDER_NAME}:${FORWARDER_PORT}`;

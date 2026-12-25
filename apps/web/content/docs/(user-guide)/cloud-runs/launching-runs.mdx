@@ -3,7 +3,7 @@ title: Launching Runs
 description: Launch standalone Cloud Agent Runs from the Web UI, CLI, REST API, or interactive GitHub, Slack, and Teams mentions.
 ---
 
-You can launch Cloud Agent Runs from four surfaces: the Web Control Plane, the `specfoundry` CLI, the REST API, or interactive chat and PR comments.
+You can launch Cloud Agent Runs from four surfaces: the Web Control Plane, the `deepfactory` CLI, the REST API, or interactive chat and PR comments.
 
 ## Web Control Plane
 
@@ -21,7 +21,7 @@ Describe the change in the prompt box on the home page (`/`), then select **Star
 | Options → Runner | Default | Overrides the `runner` |
 | Options → Open the PR as | Draft | Choose **Ready for review** to skip the draft. Available once you choose to open a PR |
 
-The line below the choices says which agent and model the run will use, or which one each stage of a Blueprint will use. It takes `SPECFOUNDRY_HARNESS` into account.
+The line below the choices says which agent and model the run will use, or which one each stage of a Blueprint will use. It takes `DEEPFACTORY_HARNESS` into account.
 
 When you choose a repo with its own factory, the workers, runners and Blueprint come from there. The line below the choices says [whose factory the run uses](/docs/foundry-config/repo-factories#starting-a-run), and what to fix if the repo's own can't run.
 
@@ -41,14 +41,14 @@ Each row names the agent that did the work, and its model if there was only one.
 
 What you have opened is remembered in your browser, not shared with your team. Anything that finished before your first visit starts in **Done**.
 
-The home page covers the latest 100 runs and 50 Blueprint tasks, and search looks through the same set. Sub-agent runs are listed under **Details** in their parent's chat, and benchmark runs stay on the [Benchmarks](/docs/foundry-config/scorers-and-benchmarks) page. For older runs, use `specfoundry agent list` or the [REST API](/docs/reference/rest-api).
+The home page covers the latest 100 runs and 50 Blueprint tasks, and search looks through the same set. Sub-agent runs are listed under **Details** in their parent's chat, and benchmark runs stay on the [Benchmarks](/docs/foundry-config/scorers-and-benchmarks) page. For older runs, use `deepfactory agent list` or the [REST API](/docs/reference/rest-api).
 
-## CLI (`specfoundry agent run`)
+## CLI (`deepfactory agent run`)
 
 Run locally against a factory directory (or omit a factory to run standalone):
 
 ```bash
-specfoundry agent run \
+deepfactory agent run \
   "Audit retry handling and add unit tests" \
   examples/sample-factory \
   --repo acme-eng/payments-api \
@@ -61,28 +61,28 @@ specfoundry agent run \
 
 ### From a Repo to a Server
 
-`specfoundry send` works out the repo, branch and commit from the folder you're in, runs the server's whole Blueprint, and follows it in the terminal:
+`deepfactory send` works out the repo, branch and commit from the folder you're in, runs the server's whole Blueprint, and follows it in the terminal:
 
 ```bash
-specfoundry remote add team https://factory.example.com
-specfoundry send "Refactor the webhook signature helper"
+deepfactory remote add team https://factory.example.com
+deepfactory send "Refactor the webhook signature helper"
 ```
 
-See [Sending Work](/docs/reference/cli#sending-work-specfoundry-send). To start one agent instead of the Blueprint, or to choose its worker, use `agent run` as below.
+See [Sending Work](/docs/reference/cli#sending-work-deepfactory-send). To start one agent instead of the Blueprint, or to choose its worker, use `agent run` as below.
 
 ### Targeting a Remote Control Plane Server
 
-Pass `--server` and `--token` (or set `SPECFOUNDRY_SERVER_URL` and `SPECFOUNDRY_API_TOKEN`) to dispatch runs to a self-hosted Control Plane over HTTP:
+Pass `--server` and `--token` (or set `DEEPFACTORY_SERVER_URL` and `DEEPFACTORY_API_TOKEN`) to dispatch runs to a self-hosted Control Plane over HTTP:
 
 ```bash
-export SPECFOUNDRY_SERVER_URL=https://foundry.example.com
-export SPECFOUNDRY_API_TOKEN=sf_key_...
+export DEEPFACTORY_SERVER_URL=https://foundry.example.com
+export DEEPFACTORY_API_TOKEN=sf_key_...
 
 # Enqueue and return immediately without blocking
-specfoundry agent run "Refactor webhook signature helper" --repo acme-eng/payments-api --detach
+deepfactory agent run "Refactor webhook signature helper" --repo acme-eng/payments-api --detach
 
 # List recent standalone runs
-specfoundry agent list --status running,queued --limit 20
+deepfactory agent list --status running,queued --limit 20
 ```
 
 Omit `--detach` to run synchronously (`?sync=true`) and wait for completion.
@@ -94,7 +94,7 @@ Enqueue asynchronously (`202 Accepted`, executed by `RunWorkerPool`) or append `
 ```bash
 curl -X POST http://localhost:4310/api/v1/runs \
   -H "Content-Type: application/json" \
-  -H "Authorization: Bearer $SPECFOUNDRY_API_TOKEN" \
+  -H "Authorization: Bearer $DEEPFACTORY_API_TOKEN" \
   -d '{
     "prompt": "Fix race condition in connection pool checkout",
     "title": "Fix pool checkout race",
@@ -147,6 +147,6 @@ The pull request goes to the same branch. If the branch or the commit isn't in t
 
 When webhooks are connected, teams can launch and follow up on runs directly from where they work:
 
-- **GitHub Pull Requests** — Comment `/specfoundry <instruction>` or `@specfoundry <instruction>` on a PR or inline review thread (`POST /webhooks/github`). It works for the repository's [owner, members and collaborators](/docs/foundry-config/automations-and-webhooks#whose-github-comments-count).
-- **Slack** — Run `/specfoundry <prompt> --repo owner/name --worker implementer` or mention the bot in a thread (`POST /webhooks/slack`).
+- **GitHub Pull Requests** — Comment `/deepfactory <instruction>` or `@deepfactory <instruction>` on a PR or inline review thread (`POST /webhooks/github`). It works for the repository's [owner, members and collaborators](/docs/foundry-config/automations-and-webhooks#whose-github-comments-count).
+- **Slack** — Run `/deepfactory <prompt> --repo owner/name --worker implementer` or mention the bot in a thread (`POST /webhooks/slack`).
 - **Microsoft Teams** — Mention the outgoing webhook bot with `<prompt> --repo owner/name` (`POST /webhooks/teams`).

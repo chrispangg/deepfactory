@@ -1,14 +1,14 @@
-import { buildChat, type Chat } from "@specfoundry/web/chat/build-chat";
-import { type ChatSource, eventKey, loadChat, runsOf, type StepCache, withLiveEvents } from "@specfoundry/web/chat/chat-source";
+import { buildChat, type Chat } from "@deepagentsdk/factory-web/chat/build-chat";
+import { type ChatSource, eventKey, loadChat, runsOf, type StepCache, withLiveEvents } from "@deepagentsdk/factory-web/chat/chat-source";
 import {
   getStreamPath,
   readStreamMessage,
   RELOAD_DELAY_MS,
   type StreamMessage,
   type StreamType,
-} from "@specfoundry/web/chat/live-chat";
-import { mayHaveStalled, type RequestItem } from "@specfoundry/web/requests";
-import type { BlueprintGraphPayload, EventRecord, GateRecord } from "@specfoundry/web/api";
+} from "@deepagentsdk/factory-web/chat/live-chat";
+import { mayHaveStalled, type RequestItem } from "@deepagentsdk/factory-web/requests";
+import type { BlueprintGraphPayload, EventRecord, GateRecord } from "@deepagentsdk/factory-web/api";
 import { describeHowToAnswer, getOpenGates } from "./approvals.ts";
 import { canAsk } from "./ask.ts";
 import { createChatPrinter, toChatLines } from "./chat-lines.ts";

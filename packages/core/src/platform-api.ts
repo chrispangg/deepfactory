@@ -18,8 +18,8 @@ import type {
   RunRecord,
   StateStore,
   WebhookDeliveryRecord,
-} from "@specfoundry/protocol";
-import { compileFactory, type CompiledFactory, type Diagnostic, type ResolvedBlueprintStage } from "@specfoundry/spec";
+} from "@deepagentsdk/factory-protocol";
+import { compileFactory, type CompiledFactory, type Diagnostic, type ResolvedBlueprintStage } from "@deepagentsdk/factory-spec";
 import type { WorkspaceSnapshotBundle } from "./workspace-snapshot.ts";
 
 // ---------------------------------------------------------------------------
@@ -597,7 +597,7 @@ export function resolveEditableFactoryPath(
   };
 }
 
-const SKIP_COPY_DIRS = new Set([".git", "node_modules", ".specfoundry", ".turbo", "dist"]);
+const SKIP_COPY_DIRS = new Set([".git", "node_modules", ".deepfactory", ".turbo", "dist"]);
 
 function copyFactoryTreeToTemp(srcDir: string, dstDir: string): void {
   mkdirSync(dstDir, { recursive: true });
@@ -783,7 +783,7 @@ export function validateAndSaveFactoryFile(
   }
 
   // Validate against full Open Factory Spec v0.2.0 compiler on an isolated temp overlay
-  const tempOverlay = mkdtempSync(join(tmpdir(), "specfoundry-studio-overlay-"));
+  const tempOverlay = mkdtempSync(join(tmpdir(), "deepfactory-studio-overlay-"));
   try {
     copyFactoryTreeToTemp(rootDir, tempOverlay);
     const overlayTarget = join(tempOverlay, resolved.relPath);

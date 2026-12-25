@@ -2,16 +2,16 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { LocalSandboxProvider } from "@specfoundry/adapter-sandbox-docker";
-import { EnvSecretProvider } from "@specfoundry/adapter-secrets-env";
-import { LocalFsArtifactStore, SqliteStateStore } from "@specfoundry/adapter-store-drizzle";
+import { LocalSandboxProvider } from "@deepagentsdk/factory-adapter-sandbox-docker";
+import { EnvSecretProvider } from "@deepagentsdk/factory-adapter-secrets-env";
+import { LocalFsArtifactStore, SqliteStateStore } from "@deepagentsdk/factory-adapter-store-drizzle";
 import {
   assertHarnessAdapterConformance,
   type HarnessAdapter,
   type SandboxHandle,
   type SandboxProvider,
-} from "@specfoundry/protocol";
-import { compileFactory, type HookSource } from "@specfoundry/spec";
+} from "@deepagentsdk/factory-protocol";
+import { compileFactory, type HookSource } from "@deepagentsdk/factory-spec";
 import {
   buildHookStagedFiles,
   CloudAgentRunEngine,
@@ -367,15 +367,15 @@ echo '{"permissionDecision":"ask"}'
 
     const settings = JSON.parse(stagedDeny["/run/factory/claude/settings.json"]!) as {
       hooks: Record<string, unknown[]>;
-      specfoundryPolicy: { onAsk: string; strict: boolean };
+      deepfactoryPolicy: { onAsk: string; strict: boolean };
     };
-    expect(settings.specfoundryPolicy.onAsk).toBe("deny");
-    expect(settings.specfoundryPolicy.strict).toBe(true);
+    expect(settings.deepfactoryPolicy.onAsk).toBe("deny");
+    expect(settings.deepfactoryPolicy.strict).toBe(true);
     expect(settings.hooks.PreToolUse!.length).toBeGreaterThanOrEqual(2);
     expect(settings.hooks.PermissionRequest!.length).toBe(1);
 
     // Execute generated policy-wrapper.sh locally to verify deny vs fail_run behavior!
-    const execDir = createTempDir("specfoundry-wrapper-exec-");
+    const execDir = createTempDir("deepfactory-wrapper-exec-");
     const denyWrapper = join(execDir, "deny-wrapper.sh");
     const askScript = join(execDir, "ask.sh");
     writeFileSync(denyWrapper, stagedDeny["/run/factory/claude/hooks/policy-wrapper.sh"]!, "utf8");
@@ -552,9 +552,9 @@ echo '{"permissionDecision":"ask"}'
   });
 
   test("CloudAgentRunEngine reads worker hooks from the runner sandbox (never the server host) and fails closed when missing", async () => {
-    const factoryDir = createTempDir("specfoundry-cloud-hooks-");
+    const factoryDir = createTempDir("deepfactory-cloud-hooks-");
     // Place a decoy file on the server host to verify server files are never read as hooks.
-    const hostOnlyDir = createTempDir("specfoundry-host-decoy-");
+    const hostOnlyDir = createTempDir("deepfactory-host-decoy-");
     writeFiles(hostOnlyDir, { "guard.sh": "#!/bin/sh\necho from-host\n" });
 
     writeFiles(factoryDir, {
@@ -586,7 +586,7 @@ Foreman with strict runner hooks.
     expect(compiled.ok).toBe(true);
     if (!compiled.ok) return;
 
-    const stateDir = createTempDir("specfoundry-cloud-hooks-state-");
+    const stateDir = createTempDir("deepfactory-cloud-hooks-state-");
     const stateStore = new SqliteStateStore(join(stateDir, "state.db"));
     const artifactStore = new LocalFsArtifactStore(join(stateDir, "artifacts"));
     const baseSandbox = new LocalSandboxProvider({ baseTempDir: join(stateDir, "sandboxes") });

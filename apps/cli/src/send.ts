@@ -1,4 +1,4 @@
-import type { RunRepoSpec } from "@specfoundry/protocol";
+import type { RunRepoSpec } from "@deepagentsdk/factory-protocol";
 import { canAsk, confirm } from "./ask.ts";
 import type { CliIo } from "./cli.ts";
 import { CliError } from "./cli-error.ts";

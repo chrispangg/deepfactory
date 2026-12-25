@@ -2,12 +2,12 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { MockHarnessAdapter } from "@specfoundry/adapter-harness-mock";
-import { LocalSandboxProvider } from "@specfoundry/adapter-sandbox-docker";
-import { EnvSecretProvider } from "@specfoundry/adapter-secrets-env";
-import { LocalFsArtifactStore, SqliteStateStore } from "@specfoundry/adapter-store-drizzle";
-import type { HarnessAdapter, HarnessCommandSpec, NormalizedEvent } from "@specfoundry/protocol";
-import { compileFactory } from "@specfoundry/spec";
+import { MockHarnessAdapter } from "@deepagentsdk/factory-adapter-harness-mock";
+import { LocalSandboxProvider } from "@deepagentsdk/factory-adapter-sandbox-docker";
+import { EnvSecretProvider } from "@deepagentsdk/factory-adapter-secrets-env";
+import { LocalFsArtifactStore, SqliteStateStore } from "@deepagentsdk/factory-adapter-store-drizzle";
+import type { HarnessAdapter, HarnessCommandSpec, NormalizedEvent } from "@deepagentsdk/factory-protocol";
+import { compileFactory } from "@deepagentsdk/factory-spec";
 import {
   BlueprintOrchestrator,
   CloudAgentRunEngine,
@@ -43,7 +43,7 @@ function runGit(cwd: string, args: string[]): string {
 }
 
 function createSeededBareGitRepo(): { bareRepoPath: string; seedDir: string } {
-  const root = createTempDir("specfoundry-git-fixture-");
+  const root = createTempDir("deepfactory-git-fixture-");
   const bareRepoPath = join(root, "remote.git");
   const seedDir = join(root, "seed");
   mkdirSync(bareRepoPath, { recursive: true });
@@ -180,7 +180,7 @@ async function waitForStatus(
 
 describe("Cloud Agent Runs (Slices 7 & 8)", () => {
   test("async RunWorkerPool hydrates git repo, captures diff snapshot, and transparently resumes post-completion follow-up", async () => {
-    const dir = createTempDir("specfoundry-cloud-run-");
+    const dir = createTempDir("deepfactory-cloud-run-");
     const { bareRepoPath } = createSeededBareGitRepo();
     const stateStore = new SqliteStateStore(join(dir, "state.db"));
     const artifactStore = new LocalFsArtifactStore(join(dir, "artifacts"));
@@ -258,7 +258,7 @@ describe("Cloud Agent Runs (Slices 7 & 8)", () => {
   });
 
   test("cancelRun aborts an active long-running sandbox execution promptly", async () => {
-    const dir = createTempDir("specfoundry-cloud-cancel-");
+    const dir = createTempDir("deepfactory-cloud-cancel-");
     const stateStore = new SqliteStateStore(join(dir, "state.db"));
     const artifactStore = new LocalFsArtifactStore(join(dir, "artifacts"));
     const sandboxProvider = new LocalSandboxProvider({ baseTempDir: join(dir, "sandboxes") });
@@ -297,7 +297,7 @@ describe("Cloud Agent Runs (Slices 7 & 8)", () => {
   });
 
   test("opt-in autoCreatePr pushes branch to remote and creates/updates PR via GitHubCodeForgeAdapter", async () => {
-    const dir = createTempDir("specfoundry-cloud-pr-");
+    const dir = createTempDir("deepfactory-cloud-pr-");
     const { bareRepoPath } = createSeededBareGitRepo();
     const stateStore = new SqliteStateStore(join(dir, "state.db"));
     const artifactStore = new LocalFsArtifactStore(join(dir, "artifacts"));
@@ -366,14 +366,14 @@ describe("Cloud Agent Runs (Slices 7 & 8)", () => {
 
       // Verify branch was actually pushed to the bare git remote
       const remoteHeads = runGit(bareRepoPath, ["branch", "--list"]);
-      expect(remoteHeads).toContain(`specfoundry/${run.id}`);
+      expect(remoteHeads).toContain(`deepfactory/${run.id}`);
 
       // Verify GitHub PR API call included draft: true
       const postCall = githubCalls.find((c) => c.method === "POST");
       expect(postCall?.body).toMatchObject({
         title: "Add feature module",
         base: "main",
-        head: `specfoundry/${run.id}`,
+        head: `deepfactory/${run.id}`,
         draft: true,
       });
     } finally {
@@ -383,7 +383,7 @@ describe("Cloud Agent Runs (Slices 7 & 8)", () => {
 
   describe("when main moves on before a reply", () => {
     async function runThenMoveMainThenReply(reply: string) {
-      const dir = createTempDir("specfoundry-cloud-base-");
+      const dir = createTempDir("deepfactory-cloud-base-");
       const { bareRepoPath, seedDir } = createSeededBareGitRepo();
       const baseSha = runGit(seedDir, ["rev-parse", "HEAD"]);
       const stateStore = new SqliteStateStore(join(dir, "state.db"));
@@ -449,7 +449,7 @@ describe("Cloud Agent Runs (Slices 7 & 8)", () => {
   });
 
   test("Control Plane /api/v1/runs HTTP & SSE endpoints create, stream, diff, follow-up, and cancel runs", async () => {
-    const dir = createTempDir("specfoundry-api-runs-");
+    const dir = createTempDir("deepfactory-api-runs-");
     const compiled = compileFactory(SAMPLE_FACTORY);
     expect(compiled.ok).toBe(true);
     if (!compiled.ok) return;

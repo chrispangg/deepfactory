@@ -2,11 +2,11 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { MockHarnessAdapter } from "@specfoundry/adapter-harness-mock";
-import { LocalSandboxProvider } from "@specfoundry/adapter-sandbox-docker";
-import { EnvSecretProvider } from "@specfoundry/adapter-secrets-env";
-import { LocalFsArtifactStore, SqliteStateStore } from "@specfoundry/adapter-store-drizzle";
-import { compileFactory } from "@specfoundry/spec";
+import { MockHarnessAdapter } from "@deepagentsdk/factory-adapter-harness-mock";
+import { LocalSandboxProvider } from "@deepagentsdk/factory-adapter-sandbox-docker";
+import { EnvSecretProvider } from "@deepagentsdk/factory-adapter-secrets-env";
+import { LocalFsArtifactStore, SqliteStateStore } from "@deepagentsdk/factory-adapter-store-drizzle";
+import { compileFactory } from "@deepagentsdk/factory-spec";
 import {
   BlueprintOrchestrator,
   ControlPlaneEventBus,
@@ -18,7 +18,7 @@ const SAMPLE_FACTORY = resolve(import.meta.dir, "../../../examples/sample-factor
 
 const tempDirs: string[] = [];
 function makeTempDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), "specfoundry-server-test-"));
+  const dir = mkdtempSync(join(tmpdir(), "deepfactory-server-test-"));
   tempDirs.push(dir);
   return dir;
 }
@@ -218,14 +218,14 @@ describe("ControlPlane HTTP & SSE API", () => {
       "<html><body>docs-quickstart</body></html>",
     );
     writeFileSync(join(staticDir, "api", "search"), '{"indexes":[]}');
-    writeFileSync(join(staticDir, "llms.txt"), "# SpecFoundry Docs\n");
+    writeFileSync(join(staticDir, "llms.txt"), "# DeepFactory Docs\n");
     writeFileSync(join(staticDir, "404.html"), "<html><body>custom-404</body></html>");
     writeFileSync(
       join(staticDir, "_next", "static", "chunks", "app.js"),
-      "console.log('specfoundry');",
+      "console.log('deepfactory');",
     );
     writeFileSync(join(staticDir, "robots.txt"), "User-agent: *\nAllow: /\n");
-    writeFileSync(join(staticDir, "site.webmanifest"), '{"name":"SpecFoundry"}');
+    writeFileSync(join(staticDir, "site.webmanifest"), '{"name":"DeepFactory"}');
 
     const compiled = compileFactory(SAMPLE_FACTORY);
     if (!compiled.ok) throw new Error("Expected sample-factory to compile");
@@ -300,7 +300,7 @@ describe("ControlPlane HTTP & SSE API", () => {
       const llmsRes = await handler(new Request("http://127.0.0.1/llms.txt"));
       expect(llmsRes.status).toBe(200);
       expect(llmsRes.headers.get("content-type")).toBe("text/plain; charset=utf-8");
-      expect(await llmsRes.text()).toContain("SpecFoundry Docs");
+      expect(await llmsRes.text()).toContain("DeepFactory Docs");
 
       const robotsRes = await handler(new Request("http://127.0.0.1/robots.txt"));
       expect(robotsRes.status).toBe(200);
