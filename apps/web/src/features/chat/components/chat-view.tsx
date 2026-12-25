@@ -4,6 +4,7 @@ import {
   CircleAlert,
   CircleX,
   ExternalLink,
+  FileCode2,
   FileDiff,
   GitPullRequest,
   Info,
@@ -21,13 +22,18 @@ import { Button } from "@/components/ui/button";
 import { browserStorage } from "@/lib/browser-storage";
 import { chatRoute, HOME_ROUTE } from "@/lib/control-plane-routes";
 import { formatAge, type RequestState } from "@/lib/requests";
-import { getLeafSteps, type StageStep, withAnswerSent } from "@/lib/stages";
+import { fitsBlueprint, type StageStep, withAnswerSent } from "@/lib/stages";
 import { useLiveClock } from "@/lib/use-live-clock";
 import { useMediaQuery, WIDE_SCREEN } from "@/lib/use-media-query";
 import { cn } from "@/lib/utils";
-import type { GateRecord, RunRecord } from "@/types/api";
+import type {
+  BlueprintGraphPayload,
+  ControlPlaneRuntimeInfo,
+  GateRecord,
+} from "@/types/api";
 import type { ChatActions } from "../hooks/use-chat-actions";
 import { useFollowOutput } from "../hooks/use-follow-output";
+import { useRunFactory } from "../hooks/use-run-factory";
 import { type Chat, repoName } from "../utils/build-chat";
 import type { ChatSource } from "../utils/chat-source";
 import { describeContinue } from "../utils/continue-run";
@@ -35,6 +41,11 @@ import { getRaisedLimit } from "../utils/retry-task";
 import { Composer } from "./composer";
 import { DetailsPanel } from "./details-panel";
 import { Markdown } from "./markdown";
+import {
+  type RunFactoryGraphProps,
+  RunFactoryPanel,
+  type RunFactoryTab,
+} from "./run-factory-panel";
 import { StageStrip } from "./stage-strip";
 import { TerminalList } from "./terminal-list";
 import { LiveLine, stageHeadingId, TurnList, UserBubble } from "./turn-list";
@@ -55,22 +66,14 @@ const TERMINAL_KEY = "specfoundry:chat-terminal";
 
 const APPROVE_CLASS = "bg-emerald-500 px-3 text-[13px] text-zinc-950 hover:bg-emerald-400";
 
-type Panel = "changes" | "details" | "stages" | "graph";
+type Panel = "changes" | "details" | "stages" | "factory";
 
 const PANEL_LABELS: Record<Panel, string> = {
   changes: "Changes panel",
   details: "Details panel",
   stages: "Stages panel",
-  graph: "Graph panel",
+  factory: "Factory panel",
 };
-
-export interface ChatGraphProps {
-  steps: StageStep[];
-  visits: RunRecord[];
-  /** False for a stage with nothing in the chat to show. */
-  canSelect: (stage: { id: string }) => boolean;
-  onSelect: (stageName: string) => void;
-}
 
 export interface ChatAnswer {
   answer: "approved" | "revise";
@@ -91,8 +94,12 @@ interface ChatViewProps {
   pendingAnswer?: ChatAnswer;
   changes: { files: number; additions: number; deletions: number };
   renderChanges: (actions: ReactNode) => ReactNode;
-  /** Missing when the Blueprint no longer has the stages this task ran. */
-  renderGraph?: (props: ChatGraphProps) => ReactNode;
+  /** Renders the interactive Blueprint graph inside the Factory panel. */
+  renderGraph?: (props: RunFactoryGraphProps) => ReactNode;
+  /** Initial Blueprint graph known before the run's full factory bundle loads. */
+  fallbackGraph?: BlueprintGraphPayload;
+  fallbackFactoryName?: string;
+  runtime?: ControlPlaneRuntimeInfo;
   /** Shown first in the header, such as a button that brings the sidebar back. */
   headerStart?: ReactNode;
   error: string | null;
@@ -127,6 +134,9 @@ export function ChatView({
   changes,
   renderChanges,
   renderGraph,
+  fallbackGraph,
+  fallbackFactoryName,
+  runtime,
   headerStart,
   error,
   isStale,
@@ -136,6 +146,8 @@ export function ChatView({
   onContinue,
 }: ChatViewProps) {
   const [panel, setPanel] = useState<Panel | null>(null);
+  const [factoryTab, setFactoryTab] = useState<RunFactoryTab>("blueprint");
+  const [factoryFilePath, setFactoryFilePath] = useState<string | undefined>(undefined);
   const [isExpanded, setIsExpanded] = useState(false);
   const [detailsRunId, setDetailsRunId] = useState(linkedRunId);
   const [isRetrying, setIsRetrying] = useState(false);
@@ -144,6 +156,7 @@ export function ChatView({
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const panelRef = useRef<HTMLElement>(null);
   const openerRef = useRef<HTMLElement | null>(null);
+  const runFactory = useRunFactory(source, isSampleMode, panel === "factory");
 
   const { request, activeRun, gate } = chat;
   const { state, pr } = request;
@@ -169,6 +182,11 @@ export function ChatView({
     if (panel === null) openerRef.current = document.activeElement as HTMLElement | null;
     setPanel((current) => (current === next ? null : next));
   };
+  const openFactory = (tab: RunFactoryTab) => {
+    if (panel === null) openerRef.current = document.activeElement as HTMLElement | null;
+    setFactoryTab(tab);
+    setPanel("factory");
+  };
   const closePanel = useCallback(() => {
     setPanel(null);
     // The opener is hidden behind the panel on a phone until this render lands.
@@ -188,9 +206,9 @@ export function ChatView({
   const isWideScreen = useMediaQuery(WIDE_SCREEN);
   const showStage = (runId: string | undefined) => {
     if (!runId) return;
-    // On a phone every panel covers the chat, and on a wide screen only the graph does.
+    // On a phone every panel covers the chat, and on a wide screen only the factory panel does.
     if (!isWideScreen) setPanel(null);
-    else if (panel === "graph") setPanel("stages");
+    else if (panel === "factory") setPanel("stages");
     window.requestAnimationFrame(() => {
       const heading = document.getElementById(stageHeadingId(runId));
       if (!heading) return;
@@ -370,13 +388,23 @@ export function ChatView({
   const stages =
     pendingAnswer && request.stages ? withAnswerSent(request.stages) : request.stages;
   // The outline is short enough for a narrow panel, and is for moving around the chat beside it.
-  const isWide = panel === "graph" || (isExpanded && panel !== "stages");
+  const isWide = panel === "factory" || (isExpanded && panel !== "stages");
   const hasMessages = ({ runId }: StageStep) => runId !== undefined && runIdsInChat.has(runId);
-  const stepsInChat = new Map(
-    getLeafSteps(stages ?? [])
-      .filter(hasMessages)
-      .map((step) => [step.name, step]),
-  );
+  const activeFactoryGraph = runFactory.data?.blueprintGraph ?? fallbackGraph;
+  const factoryTaskSteps =
+    source.kind === "task" &&
+    stages &&
+    activeFactoryGraph &&
+    source.detail.stages &&
+    fitsBlueprint(activeFactoryGraph, source.detail.stages)
+      ? stages
+      : undefined;
+  const fallbackFactorySource =
+    source.kind === "task" ? source.detail.task.factorySource : source.detail.run.factorySource;
+  const runFactoryName =
+    source.kind === "task"
+      ? source.detail.runs.at(-1)?.factoryName ?? fallbackFactoryName
+      : source.detail.run.factoryName ?? fallbackFactoryName;
   const nowMs = useLiveClock(isStalled, 30_000);
   const repo = repoName(chat.repoSpec);
   const fileCount = `${changes.files} ${changes.files === 1 ? "file" : "files"}`;
@@ -425,6 +453,22 @@ export function ChatView({
               {isTerminal ? <MessageSquare /> : <SquareTerminal />}
               <span className="max-sm:sr-only">{isTerminal ? "Chat" : "Terminal"}</span>
             </Button>
+            {renderGraph && (
+              <Button
+                variant="ghost"
+                className="text-[13px] text-zinc-400"
+                aria-expanded={panel === "factory"}
+                title={stages ? "Blueprint and factory files" : "Factory files and Blueprint"}
+                onClick={() =>
+                  panel === "factory"
+                    ? closePanel()
+                    : openFactory(stages ? "blueprint" : "files")
+                }
+              >
+                {stages ? <Workflow /> : <FileCode2 />}
+                <span className="max-sm:sr-only">{stages ? "Blueprint" : "Factory"}</span>
+              </Button>
+            )}
             <Button
               variant="ghost"
               className={cn("text-[13px]", changes.files > 0 ? "text-zinc-200" : "text-zinc-400")}
@@ -656,7 +700,7 @@ export function ChatView({
                     <Button
                       variant="ghost"
                       className="h-8 px-2 text-[13px] text-zinc-300"
-                      onClick={() => setPanel("graph")}
+                      onClick={() => openFactory("blueprint")}
                     >
                       <Workflow aria-hidden />
                       Open graph
@@ -676,39 +720,27 @@ export function ChatView({
                   )}
                 </div>
               </section>
-            ) : panel === "graph" ? (
-              <section aria-label="Graph" className="flex h-full flex-col">
-                <div className="flex h-12 shrink-0 items-center gap-2 border-b border-zinc-800 px-2 sm:px-3">
-                  <Button
-                    size="icon"
-                    variant="ghost"
-                    className="text-zinc-300"
-                    aria-label="Back to chat"
-                    title="Back to chat (Esc)"
-                    onClick={closePanel}
-                  >
-                    <ArrowLeft />
-                  </Button>
-                  <h2 className="min-w-0 truncate text-sm font-medium text-zinc-100">
-                    {request.title}
-                  </h2>
-                  {stages && (
-                    <span className="shrink-0 text-[13px] text-zinc-400">
-                      {getLeafSteps(stages).length} stages in this Blueprint
-                      {request.agents && `, ${request.agents}`}
-                    </span>
-                  )}
-                </div>
-                <div className="min-h-0 flex-1">
-                  {stages &&
-                    renderGraph?.({
-                      steps: stages,
-                      visits: chat.runs,
-                      canSelect: ({ id }) => stepsInChat.has(id),
-                      onSelect: (name) => showStage(stepsInChat.get(name)?.runId),
-                    })}
-                </div>
-              </section>
+            ) : panel === "factory" && renderGraph ? (
+              <RunFactoryPanel
+                title={request.title}
+                tab={factoryTab}
+                onTabChange={setFactoryTab}
+                filePath={factoryFilePath}
+                onFilePathChange={setFactoryFilePath}
+                runFactory={runFactory}
+                fallbackGraph={fallbackGraph}
+                fallbackFactorySource={fallbackFactorySource}
+                fallbackFactoryName={runFactoryName}
+                runtime={runtime}
+                taskSteps={factoryTaskSteps}
+                runs={chat.runs}
+                runIdsInChat={runIdsInChat}
+                isSampleMode={isSampleMode}
+                isWideScreen={isWideScreen}
+                renderGraph={renderGraph}
+                onShowStageInChat={(runId) => showStage(runId)}
+                onClose={closePanel}
+              />
             ) : (
               <section aria-label="Details" className="flex h-full flex-col">
                 <div className="flex h-12 shrink-0 items-center gap-1 border-b border-zinc-800 pr-2 pl-4">
@@ -720,6 +752,11 @@ export function ChatView({
                     source={source}
                     runId={detailsRunId}
                     onSelectRun={setDetailsRunId}
+                    onOpenFactory={
+                      renderGraph
+                        ? () => openFactory(stages ? "blueprint" : "files")
+                        : undefined
+                    }
                     canWrite={canWrite}
                     isSampleMode={isSampleMode}
                     actions={actions}

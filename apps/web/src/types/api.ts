@@ -7,6 +7,7 @@ export interface BlueprintGraphNode {
   scopePath: string[];
   gates: Array<{ name: string; prompt: string; outputs: string; when?: string }>;
   prompt?: string;
+  promptFile?: string;
   inputs?: string;
   outputs?: string;
 }
@@ -90,6 +91,17 @@ export type HealthProbeResponse = HealthResponse | StaticPreviewHealthResponse;
 export interface FactoryResponse {
   factory: FactoryInfo;
   blueprintGraph: BlueprintGraphPayload;
+}
+
+export interface RunFactoryResponse {
+  snapshotId: string;
+  sourceKind: "repo" | "server";
+  factorySource?: FactorySource;
+  gitSha?: string;
+  factory: FactoryInfo;
+  blueprintGraph: BlueprintGraphPayload;
+  files: FactoryEditableFile[];
+  filesAvailable: boolean;
 }
 
 export interface ScopeFrame {

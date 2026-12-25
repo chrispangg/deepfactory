@@ -396,6 +396,27 @@ describe("running a repo's factory", () => {
     const run = await server.run({ repo: repoOf(repo), factory: "repo" });
     expect(run).toMatchObject({ status: "succeeded", workerName: "lead", factorySource: { name: repo.name } });
     expect(run.factorySource!.commit).not.toBe(task.factorySource!.commit);
+
+    const taskFactory = (await server.send(`/api/tasks/${task.id}/factory`)).body as {
+      sourceKind: string;
+      factorySource: { commit: string };
+      filesAvailable: boolean;
+      files: Array<{ path: string; content: string }>;
+    };
+    expect(taskFactory.sourceKind).toBe("repo");
+    expect(taskFactory.factorySource.commit).toBe(task.factorySource!.commit);
+    expect(taskFactory.filesAvailable).toBe(true);
+    expect(taskFactory.files.find((f) => f.path === "workers/lead/worker.md")?.content).toContain("Lead");
+    expect(taskFactory.files.find((f) => f.path === "workers/lead/worker.md")?.content).not.toContain("Now lead");
+
+    const runFactory = (await server.send(`/api/v1/runs/${run.id}/factory`)).body as {
+      sourceKind: string;
+      factorySource: { commit: string };
+      files: Array<{ path: string; content: string }>;
+    };
+    expect(runFactory.sourceKind).toBe("repo");
+    expect(runFactory.factorySource.commit).toBe(run.factorySource!.commit);
+    expect(runFactory.files.find((f) => f.path === "workers/lead/worker.md")?.content).toContain("Now lead");
   });
 
   test("the server's own factory runs as before next to it", async () => {

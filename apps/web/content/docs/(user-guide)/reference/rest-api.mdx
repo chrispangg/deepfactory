@@ -56,7 +56,8 @@ When auth is on, `answeredBy` and `author` are always the user that the key or c
 | `GET` | `/api/events/stream` | Global SSE stream (`connected`, `task_updated`, `run_updated`, `message_updated`, `event`, `gate_opened`, `gate_answered`, `scores_updated`). Optional `?taskId=` and `?runId=` filters |
 | `GET` | `/api/tasks` | Lists Blueprint tasks (`?limit=50`, [`?repo=`](#listing-one-repos-work)), each with its `task`, [`stages`](#task-stages), [`agents`](#agents-and-models), `openGates`, `scores` and [`missingScores`](#missing-scores). `openGate` is the one that has been open longest. `blueprints` has the Blueprint of each task whose factory came from its repo, by `snapshotId` |
 | `POST` | `/api/tasks` | Starts a Blueprint task `{ prompt, startStage?, triggerSource?, repo?, factory?, budget? }`. Runs synchronously by default; pass `?sync=false` to run in background |
-| `GET` | `/api/tasks/:id` | Returns `{ task, stages, runs, gates, events, scores, missingScores, usage, limit, reachedLimit?, blueprintGraph? }` for one task. `blueprintGraph` is there when its factory came from its repo |
+| `GET` | `/api/tasks/:id` | Returns `{ task, stages, runs, gates, events, scores, missingScores, usage, limit, reachedLimit?, blueprintGraph? }` for one task. `blueprintGraph` comes from the task's pinned factory snapshot |
+| `GET` | `/api/tasks/:id/factory` | Returns `{ snapshotId, sourceKind, factorySource?, gitSha?, factory, blueprintGraph, files, filesAvailable }` — the exact pinned factory version, Blueprint, and read-only source files this task uses |
 | `POST` | `/api/tasks/:id/cancel` | [Stops the task](/docs/concepts/blueprints-and-gates#stopping-a-task) and all its runs (`202`). Does nothing if it was already stopped |
 | `POST` | `/api/tasks/:id/retry` | [Retries a failed or stopped task](/docs/concepts/blueprints-and-gates#retrying-a-task) from where it ended, or one that waits for an approval while another stage has failed (`202`, or `?sync=true` to wait). Optional body `{ budget? }` |
 | `GET` | `/api/gates` | Lists open human gates (pass `?all=true` to include answered/expired gates) |
@@ -156,6 +157,7 @@ Scoring the run again replaces the entry, with a score or a newer reason.
 | `GET` | `/api/v1/runs/:id/stream` | Per-run SSE stream; replays backlog honoring `?afterSeq=` or `Last-Event-ID`, then streams live frames |
 | `GET` | `/api/v1/runs/:id/diff` | Returns `{ runId, snapshotKey, stats, unifiedDiff, untrackedFiles }`, compared with the commit the run's branch started from |
 | `GET` | `/api/v1/runs/:id/files` | Unpacks `WorkspaceSnapshotBundle` v2 into `{ runId, snapshotKey, capturedAt, files[] }` with 16 KiB UTF-8 previews and binary detection |
+| `GET` | `/api/v1/runs/:id/factory` | Returns `{ snapshotId, sourceKind, factorySource?, gitSha?, factory, blueprintGraph, files, filesAvailable }` — the exact pinned factory version, Blueprint, and read-only source files this run (or its parent task) uses |
 | `POST` | `/api/v1/runs/:id/followups` | Submits a follow-up turn `{ content, author? }` (`202`, or `?sync=true` for `200`). Returns `409` if paused on a gate |
 | `POST` | `/api/v1/runs/:id/cancel` | Requests cooperative cancellation (`202`) |
 | `POST` | `/api/v1/runs/:id/interrupt` | Interrupts an actively running turn (`202`, or `409` if not running) |

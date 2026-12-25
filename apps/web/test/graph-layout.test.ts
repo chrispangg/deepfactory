@@ -162,6 +162,114 @@ describe("layoutBlueprint", () => {
     expect(laneOf("c>a:back")).toBeGreaterThan(laneOf("b>a:back"));
     expect(laneOf("c>a:back")).toBeLessThan(right(find(layout, "group")));
   });
+
+  test("lays out a 32-stage nested grouped Blueprint without overlaps and classifies send-backs", () => {
+    const largeGraph = makeGraph(
+      {
+        plan: [],
+        triage: ["plan"],
+        read_code: ["plan"],
+        requirements: ["plan"],
+        data_model: ["plan"],
+        api_shape: ["plan"],
+        ui_plan: ["plan"],
+        edge_cases: ["plan"],
+        plan_review: ["plan"],
+        build: [],
+        backend: ["build"],
+        schema: ["build", "backend"],
+        migration: ["build", "backend"],
+        endpoints: ["build", "backend"],
+        auth_checks: ["build", "backend"],
+        background_jobs: ["build", "backend"],
+        frontend: ["build"],
+        components: ["build", "frontend"],
+        ui: ["build", "frontend"],
+        empty_states: ["build", "frontend"],
+        accessibility: ["build", "frontend"],
+        design_check: ["build", "frontend"],
+        emails_and_help: ["build"],
+        emails: ["build", "emails_and_help"],
+        help_docs: ["build", "emails_and_help"],
+        changelog_draft: ["build", "emails_and_help"],
+        verify: [],
+        unit_tests: ["verify"],
+        integration_tests: ["verify"],
+        browser_tests: ["verify"],
+        security_review: ["verify"],
+        performance_check: ["verify"],
+        test_review: ["verify"],
+        release: [],
+        release_notes: ["release"],
+        rollout_plan: ["release"],
+        staging_deploy: ["release"],
+        smoke_test: ["release"],
+        publish: ["release"],
+      },
+      [
+        "plan>triage",
+        "triage>read_code",
+        "read_code>requirements",
+        "requirements>data_model",
+        "data_model>api_shape",
+        "api_shape>ui_plan",
+        "ui_plan>edge_cases",
+        "edge_cases>plan_review",
+        "plan_review>requirements",
+        "plan>build",
+        "build>backend",
+        "backend>schema",
+        "schema>migration",
+        "migration>endpoints",
+        "endpoints>auth_checks",
+        "auth_checks>background_jobs",
+        "backend>frontend",
+        "frontend>components",
+        "components>ui",
+        "ui>empty_states",
+        "empty_states>accessibility",
+        "accessibility>design_check",
+        "design_check>ui",
+        "frontend>emails_and_help",
+        "emails_and_help>emails",
+        "emails>help_docs",
+        "help_docs>changelog_draft",
+        "build>verify",
+        "verify>unit_tests",
+        "unit_tests>integration_tests",
+        "integration_tests>browser_tests",
+        "browser_tests>security_review",
+        "security_review>performance_check",
+        "performance_check>test_review",
+        "test_review>unit_tests",
+        "verify>release",
+        "release>release_notes",
+        "release_notes>rollout_plan",
+        "rollout_plan>staging_deploy",
+        "staging_deploy>smoke_test",
+        "smoke_test>publish",
+        "smoke_test>staging_deploy",
+      ],
+    );
+    const leafNodes = largeGraph.nodes.filter((n) => n.kind === "leaf");
+    expect(leafNodes).toHaveLength(32);
+
+    const layout = layoutBlueprint({ graph: largeGraph });
+    expectNoOverlap(layout.stages);
+
+    const [plan, build, verify, release] = ["plan", "build", "verify", "release"].map((id) =>
+      find(layout, id),
+    );
+    expect(right(plan!)).toBeLessThan(build!.x);
+    expect(right(build!)).toBeLessThan(verify!.x);
+    expect(right(verify!)).toBeLessThan(release!.x);
+
+    const frontend = find(layout, "frontend");
+    expect(frontend.x).toBeGreaterThan(build!.x);
+    expect(right(frontend)).toBeLessThan(right(build!));
+    expect(link(layout, "design_check>ui:back")?.isSendBack).toBe(true);
+    expect(link(layout, "plan_review>requirements:back")?.isSendBack).toBe(true);
+  });
 });
 
 test("toPath rounds corners and drops repeated points", () => {

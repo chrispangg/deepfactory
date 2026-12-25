@@ -4,6 +4,7 @@ import type {
   ArtifactStore,
   CodeForgeAdapter,
   FactorySource,
+  FactorySourceFile,
   GateNotifier,
   GateRecord,
   HarnessAdapter,
@@ -93,6 +94,8 @@ export interface StartTaskRequest {
   gitSha?: string;
   /** The repo the factory came from, unless it's the server's own. Its commit takes the place of `gitSha`. */
   factorySource?: FactorySource;
+  /** Source files captured for `factory` when starting from a repo factory. */
+  factoryFiles?: FactorySourceFile[];
   /** Optional repository context hydrated across every Blueprint stage run. */
   repo?: RunRepoSpec;
   /** What this task may use, where that differs from the server's limits. */
@@ -379,6 +382,7 @@ export class BlueprintOrchestrator {
       this.stateStore,
       factory,
       req.factorySource?.commit ?? req.gitSha,
+      req.factoryFiles,
     );
 
     const taskId = `task-${randomUUID().slice(0, 8)}`;

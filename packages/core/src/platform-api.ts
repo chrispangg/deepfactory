@@ -13,11 +13,13 @@ import { tmpdir } from "node:os";
 import { dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import type {
   ArtifactStore,
+  FactoryFileCategory,
+  FactorySourceFile,
   RunRecord,
   StateStore,
   WebhookDeliveryRecord,
 } from "@specfoundry/protocol";
-import { compileFactory, type CompiledFactory, type Diagnostic } from "@specfoundry/spec";
+import { compileFactory, type CompiledFactory, type Diagnostic, type ResolvedBlueprintStage } from "@specfoundry/spec";
 import type { WorkspaceSnapshotBundle } from "./workspace-snapshot.ts";
 
 // ---------------------------------------------------------------------------
@@ -380,24 +382,9 @@ export function extractSnapshotFiles(
 // 3. Factory Studio Editable Files & Overlay Validation
 // ---------------------------------------------------------------------------
 
-export type FactoryFileCategory =
-  | "manifest"
-  | "worker"
-  | "stage"
-  | "scorer"
-  | "runner"
-  | "automation"
-  | "webhook"
-  | "skill"
-  | "benchmark";
+export type { FactoryFileCategory };
 
-export interface FactoryEditableFile {
-  path: string;
-  category: FactoryFileCategory;
-  language: "yaml" | "markdown";
-  sizeBytes: number;
-  content: string;
-}
+export type FactoryEditableFile = FactorySourceFile;
 
 export interface FactoryFilesListPayload {
   factoryName: string;
@@ -681,6 +668,94 @@ export function listEditableFactoryFiles(rootDirInput: string): FactoryEditableF
   );
 
   return files;
+}
+
+const MAX_SNAPSHOT_FILE_BYTES = 512 * 1024;
+const MAX_SNAPSHOT_TOTAL_BYTES = 2 * 1024 * 1024;
+
+function listBlueprintPromptFiles(stages: Record<string, ResolvedBlueprintStage>): string[] {
+  const paths: string[] = [];
+  for (const stage of Object.values(stages)) {
+    if (stage.kind === "scope") {
+      paths.push(...listBlueprintPromptFiles(stage.stages));
+    } else if (stage.promptFile) {
+      paths.push(stage.promptFile);
+    }
+  }
+  return paths;
+}
+
+/**
+ * Collects the spec files of a factory folder so they can be stored with a pinned factory snapshot.
+ * Includes every standard Open Factory Spec file plus any stage `prompt.file` inside `rootDir`.
+ */
+export function collectFactorySourceFiles(
+  rootDirInput: string,
+  factory?: CompiledFactory,
+): FactorySourceFile[] {
+  if (!rootDirInput) return [];
+  const rootDir = resolve(rootDirInput);
+  if (!existsSync(rootDir)) return [];
+
+  const collected = listEditableFactoryFiles(rootDir);
+  const seen = new Set(collected.map((file) => file.path));
+
+  if (factory?.blueprint) {
+    const realRoot = realpathSync(rootDir);
+    for (const rawPromptPath of listBlueprintPromptFiles(factory.blueprint.stages)) {
+      const normalized = rawPromptPath.trim().replaceAll("\\", "/").replace(/^\.\//, "");
+      if (!normalized || seen.has(normalized) || normalized.includes("\0") || normalized.startsWith("/")) {
+        continue;
+      }
+      const segments = normalized.split("/");
+      if (segments.some((seg) => !seg || seg === "." || seg === "..")) continue;
+      const absPath = resolve(rootDir, normalized);
+      const relCheck = relative(rootDir, absPath);
+      if (!relCheck || relCheck.startsWith("..") || isAbsolute(relCheck)) continue;
+      if (!existsSync(absPath)) continue;
+
+      let hasSymlink = false;
+      let cursor = rootDir;
+      for (const seg of segments) {
+        cursor = join(cursor, seg);
+        if (existsSync(cursor) && lstatSync(cursor).isSymbolicLink()) {
+          hasSymlink = true;
+          break;
+        }
+      }
+      if (hasSymlink) continue;
+      const st = lstatSync(absPath);
+      if (!st.isFile()) continue;
+      const realRel = relative(realRoot, realpathSync(absPath));
+      if (!realRel || realRel.startsWith("..") || isAbsolute(realRel)) continue;
+
+      const raw = readFileSync(absPath);
+      const ext = extname(normalized).toLowerCase();
+      seen.add(normalized);
+      collected.push({
+        path: normalized,
+        category: "stage",
+        language: ext === ".yaml" || ext === ".yml" ? "yaml" : "markdown",
+        sizeBytes: raw.byteLength,
+        content: raw.toString("utf8"),
+      });
+    }
+  }
+
+  collected.sort(
+    (a, b) =>
+      CATEGORY_ORDER[a.category] - CATEGORY_ORDER[b.category] || a.path.localeCompare(b.path),
+  );
+
+  const bounded: FactorySourceFile[] = [];
+  let totalBytes = 0;
+  for (const file of collected) {
+    if (file.sizeBytes > MAX_SNAPSHOT_FILE_BYTES) continue;
+    if (totalBytes + file.sizeBytes > MAX_SNAPSHOT_TOTAL_BYTES) break;
+    totalBytes += file.sizeBytes;
+    bounded.push(file);
+  }
+  return bounded;
 }
 
 export function validateAndSaveFactoryFile(

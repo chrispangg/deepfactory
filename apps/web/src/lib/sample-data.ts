@@ -8,6 +8,7 @@ import type {
   HealthResponse,
   RunDetailResponse,
   RunDiffResponse,
+  RunFactoryResponse,
   RunFilesResponse,
   RunMailboxMessage,
   RunMessageRecord,
@@ -183,6 +184,7 @@ export const SAMPLE_FACTORY: FactoryResponse = {
           },
         ],
         prompt: "Produce a concise technical specification, migration rollback plan, and test matrix.",
+        promptFile: "stages/spec.md",
         outputs: "Technical specification summary and verification plan.",
       },
       {
@@ -2489,4 +2491,15 @@ export function getSampleRunFiles(runId: string): RunFilesResponse {
       files: [],
     }
   );
+}
+
+export function getSampleRunFactory(): RunFactoryResponse {
+  return {
+    snapshotId: "snap_factory_020_a",
+    sourceKind: "server",
+    factory: SAMPLE_FACTORY.factory,
+    blueprintGraph: SAMPLE_FACTORY.blueprintGraph,
+    files: SAMPLE_FACTORY_FILES.files,
+    filesAvailable: true,
+  };
 }

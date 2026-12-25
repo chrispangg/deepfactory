@@ -247,6 +247,7 @@ export {
 } from "./scorer-engine.ts";
 export {
   aggregateSpendAnalytics,
+  collectFactorySourceFiles,
   extractSnapshotFiles,
   extractUtf8Preview,
   handlePlatformApiRequest,
@@ -281,6 +282,7 @@ export {
   type ControlPlaneDeps,
   type ControlPlaneRuntimeInfo,
   type LiveStreamMessage,
+  type RunFactoryPayload,
   type StartServerOptions,
   type TaskListItem,
 } from "./server.ts";

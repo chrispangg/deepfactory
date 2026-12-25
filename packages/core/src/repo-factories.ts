@@ -1,4 +1,11 @@
-import { getRepoKey, type CodeForgeAdapter, type FactorySource, type RepoIdentity, type RunRepoSpec } from "@specfoundry/protocol";
+import {
+  getRepoKey,
+  type CodeForgeAdapter,
+  type FactorySource,
+  type FactorySourceFile,
+  type RepoIdentity,
+  type RunRepoSpec,
+} from "@specfoundry/protocol";
 import type { CompiledFactory } from "@specfoundry/spec";
 import {
   buildRepoFactoryLimits,
@@ -57,8 +64,9 @@ export interface RepoFactoriesOptions {
 export interface ChosenFactory {
   /** Where the code comes from, with an address that can only mean the repo that was checked. */
   repo?: RunRepoSpec;
-  /** Both missing for the server's own factory. */
+  /** Missing for the server's own factory. */
   factory?: CompiledFactory;
+  factoryFiles?: FactorySourceFile[];
   factorySource?: FactorySource;
 }
 
@@ -218,6 +226,7 @@ export class RepoFactories {
     return {
       repo: { ...rest, ...found.repo, baseBranch },
       factory: found.factory,
+      factoryFiles: found.files,
       factorySource: { ...found.repo, branch: found.branch, commit: found.commit },
     };
   }

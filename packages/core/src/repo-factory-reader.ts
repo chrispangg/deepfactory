@@ -1,8 +1,9 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import type { CodeForgeAdapter } from "@specfoundry/protocol";
+import type { CodeForgeAdapter, FactorySourceFile } from "@specfoundry/protocol";
 import type { CompiledFactory } from "@specfoundry/spec";
+import { collectFactorySourceFiles } from "./platform-api.ts";
 import { cleanText, confineRepoFactory, type RepoFactoryLimits } from "./repo-factory-limits.ts";
 
 /** The folder in a repo that holds its factory. */
@@ -24,6 +25,8 @@ export type RepoFactoryResult =
       branch: string;
       /** Already checked against the limits. Run this copy. */
       factory: CompiledFactory;
+      /** Read-only source files from `factory/` at `commit`. */
+      files: FactorySourceFile[];
       /** What was lowered or left out. */
       notices: string[];
     }
@@ -37,7 +40,7 @@ export class RepoFactoryReadError extends Error {
 }
 
 type Loaded =
-  | { kind: "compiled"; factory: CompiledFactory }
+  | { kind: "compiled"; factory: CompiledFactory; files: FactorySourceFile[] }
   | { kind: "none" }
   | { kind: "invalid"; problems: string[]; isTemporary?: boolean };
 
@@ -122,7 +125,7 @@ export class RepoFactoryReader {
       limits,
     );
     return confined.ok
-      ? { kind: "ok", ...tip, factory: confined.factory, notices: confined.notices }
+      ? { kind: "ok", ...tip, factory: confined.factory, files: loaded.files, notices: confined.notices }
       : { kind: "invalid", ...tip, problems: confined.problems };
   }
 
@@ -295,14 +298,26 @@ export class RepoFactoryReader {
         }
         offset = end + 1;
       }
-      return await this.compile(scratch, folder);
+      const compiled = await this.compile(scratch, folder);
+      if (compiled.kind !== "compiled") return compiled;
+      return {
+        kind: "compiled",
+        factory: compiled.factory,
+        files: collectFactorySourceFiles(folder, compiled.factory),
+      };
     } finally {
       rmSync(scratch, { recursive: true, force: true });
     }
   }
 
   /** Runs outside the repo's folder, because Bun loads `.env` and `bunfig.toml` from where it starts. */
-  private async compile(cwd: string, folder: string): Promise<Loaded> {
+  private async compile(
+    cwd: string,
+    folder: string,
+  ): Promise<
+    | { kind: "compiled"; factory: CompiledFactory }
+    | { kind: "invalid"; problems: string[]; isTemporary?: boolean }
+  > {
     const compiled = await runCommand(
       // Built as one file, the CLI is also the only program that can run this.
       Bun.isStandaloneExecutable

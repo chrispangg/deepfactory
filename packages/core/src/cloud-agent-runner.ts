@@ -5,6 +5,7 @@ import type {
   CodeForgeAdapter,
   FactorySnapshotRecord,
   FactorySource,
+  FactorySourceFile,
   HarnessAdapter,
   HarnessCommandSpec,
   NormalizedEvent,
@@ -123,6 +124,8 @@ export interface CreateCloudRunRequest {
   factory?: CompiledFactory;
   /** The repo `factory` came from, unless it's the server's own. A child run takes its parent's. */
   factorySource?: FactorySource;
+  /** Source files captured for `factory` when starting from a repo factory. */
+  factoryFiles?: FactorySourceFile[];
   /** Optional per-run token / USD cost budget override. */
   budget?: RunBudgetConfig;
 }
@@ -547,6 +550,7 @@ export class CloudAgentRunEngine {
         this.stateStore,
         effectiveFactory,
         factorySource?.commit,
+        req.factoryFiles,
       );
     }
 

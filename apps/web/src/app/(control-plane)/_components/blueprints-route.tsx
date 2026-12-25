@@ -275,7 +275,7 @@ export function BlueprintsPageClient() {
           stage={selectedStageNode}
           graph={graph}
           // A repo's worker can have the same name as one of the server's.
-          factory={taskDetail?.blueprintGraph ? null : factory}
+          factory={taskDetail?.task.factorySource ? null : factory}
           runtime={healthData?.runtime}
           taskDetail={taskDetail}
           onRespondGate={handleRespondGate}

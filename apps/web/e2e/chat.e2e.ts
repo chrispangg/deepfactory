@@ -127,7 +127,7 @@ test.describe("sample data", () => {
     await expect(opener).toBeFocused();
   });
 
-  test("the graph fills the chat, and picking a stage goes back to it", async ({
+  test("the graph fills the chat, and picking a stage lets you inspect it or jump back to chat", async ({
     page,
     isMobile,
   }) => {
@@ -149,9 +149,16 @@ test.describe("sample data", () => {
       await expect(graph.getByText(name, { exact: true })).toBeInViewport();
     }
     await expect(messageBox(page)).toBeHidden();
-    await expect(graph.getByRole("button", { name: "Handoff" })).toHaveCount(0);
 
+    // Even a stage that hasn't run yet can be inspected (without "Show in chat").
+    await graph.getByRole("button", { name: /^Handoff/ }).click();
+    await expect(page.getByRole("heading", { level: 3, name: "Handoff" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Show in chat" })).toHaveCount(0);
+
+    // Selecting a stage that ran shows "Show in chat", which jumps back to that stage.
     await graph.getByRole("button", { name: "Triage done" }).click();
+    await expect(page.getByRole("heading", { level: 3, name: "Triage" })).toBeVisible();
+    await page.getByRole("button", { name: "Show in chat" }).click();
     const heading = messages(page).getByRole("heading", { name: "Triage", exact: true });
     await expect(heading).toBeFocused();
     await expect(heading).toBeInViewport();

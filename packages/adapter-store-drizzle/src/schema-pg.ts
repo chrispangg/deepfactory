@@ -19,6 +19,7 @@ export const pgFactorySnapshots = pgTable("factory_snapshots", {
   factoryName: text("factory_name").notNull(),
   gitSha: text("git_sha"),
   compiledIr: jsonb("compiled_ir").notNull(),
+  files: jsonb("files"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 

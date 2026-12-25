@@ -287,7 +287,7 @@ export function BlueprintGraph({
   const showCurrent = (flow: ReactFlowInstance<Node<StageNodeData>>) => {
     const pane = paneRef.current?.getBoundingClientRect();
     if (!pane) return;
-    const current = getCurrentSteps(steps ?? [])[0]?.name;
+    const current = getCurrentSteps(steps ?? [])[0]?.name ?? selectedStage ?? undefined;
     const focus = layout.stages.find((stage) => stage.id === current);
     void flow.setViewport(getViewport(layout, pane, focus));
   };

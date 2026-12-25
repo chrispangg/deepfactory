@@ -338,11 +338,32 @@ export interface TaskBudget {
   maxTaskCostUsd?: number;
 }
 
+export type FactoryFileCategory =
+  | "manifest"
+  | "worker"
+  | "stage"
+  | "scorer"
+  | "runner"
+  | "automation"
+  | "webhook"
+  | "skill"
+  | "benchmark";
+
+export interface FactorySourceFile {
+  path: string;
+  category: FactoryFileCategory;
+  language: "yaml" | "markdown";
+  sizeBytes: number;
+  content: string;
+}
+
 export interface FactorySnapshotRecord {
   id: string;
   factoryName: string;
   gitSha?: string;
   compiledIr: CompiledFactory;
+  /** Source files from the exact factory version this snapshot was built from. */
+  files?: FactorySourceFile[];
   createdAt: string;
 }
 

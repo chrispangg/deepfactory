@@ -21,7 +21,6 @@ import { browserStorage } from "@/lib/browser-storage";
 import { HOME_ROUTE } from "@/lib/control-plane-routes";
 import { buildRequests } from "@/lib/requests";
 import { SAMPLE_MODE_WRITE_NOTICE } from "@/lib/sample-data";
-import { fitsBlueprint } from "@/lib/stages";
 
 const SIDEBAR_KEY = "specfoundry:chat-sidebar";
 
@@ -112,7 +111,6 @@ function ChatLoader({ id, headerStart }: { id: string; headerStart: ReactNode })
     factoryData && !chat.usesRepoFactory
       ? planAgent({ factory: factoryData.factory, runtime: healthData?.runtime })
       : undefined;
-  const ranStages = detail?.stages;
   return (
     <ChatView
       chat={chat}
@@ -127,11 +125,10 @@ function ChatLoader({ id, headerStart }: { id: string; headerStart: ReactNode })
       renderChanges={(buttons) => (
         <ChangesView diff={diff} files={files} loading={loading} actions={buttons} />
       )}
-      renderGraph={
-        graph && ranStages && fitsBlueprint(graph, ranStages)
-          ? (props) => <BlueprintGraph graph={graph} {...props} />
-          : undefined
-      }
+      renderGraph={(props) => <BlueprintGraph {...props} />}
+      fallbackGraph={graph}
+      fallbackFactoryName={factoryData?.factory.name}
+      runtime={healthData?.runtime}
       headerStart={headerStart}
       error={error}
       isStale={loadError !== null}

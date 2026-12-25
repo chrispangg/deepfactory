@@ -4,6 +4,9 @@ import { extname, join, resolve, sep } from "node:path";
 import type {
   ArtifactStore,
   CodeForgeAdapter,
+  FactorySnapshotRecord,
+  FactorySource,
+  FactorySourceFile,
   GateRecord,
   IncomingHttpRequest,
   NormalizedEvent,
@@ -50,7 +53,7 @@ import { TaskConflictError, type BlueprintOrchestrator, type RunTaskOutcome } fr
 import { RepoFactoryReader, RepoFactoryReadError } from "./repo-factory-reader.ts";
 import { assertRepoStart, createRepoFilter, findRepo } from "./repo-spec.ts";
 import { TaskRecoveryLoop } from "./task-recovery.ts";
-import { handlePlatformApiRequest } from "./platform-api.ts";
+import { collectFactorySourceFiles, handlePlatformApiRequest } from "./platform-api.ts";
 import {
   RepoFactoryRefusedError,
   type ChosenFactory,
@@ -84,6 +87,7 @@ export interface BlueprintGraphNode {
   scopePath: string[];
   gates: Array<{ name: string; prompt: string; outputs: string; when?: string }>;
   prompt?: string;
+  promptFile?: string;
   inputs?: string;
   outputs?: string;
 }
@@ -212,6 +216,7 @@ export function buildBlueprintGraph(factory: CompiledFactory): BlueprintGraphPay
             ...(g.when ? { when: g.when } : {}),
           })),
           prompt: stage.prompt,
+          ...(stage.promptFile ? { promptFile: stage.promptFile } : {}),
           ...(stage.inputs ? { inputs: stage.inputs } : {}),
           ...(stage.outputs ? { outputs: stage.outputs } : {}),
         });
@@ -261,6 +266,120 @@ export function buildBlueprintGraph(factory: CompiledFactory): BlueprintGraphPay
     rootWorker: factory.blueprint.worker,
     nodes,
     edges,
+  };
+}
+
+export interface RunFactoryPayload {
+  snapshotId: string;
+  sourceKind: "repo" | "server";
+  factorySource?: FactorySource;
+  gitSha?: string;
+  factory: {
+    name: string;
+    schemaVersion: string;
+    description?: string;
+    foreman: string;
+    repositories: Array<{ codeForge: string; owner: string; name: string; deferred?: boolean }>;
+    runners: Record<string, { name: string; os: string; arch?: string; runnerHash: string }>;
+    workers: Record<
+      string,
+      {
+        name: string;
+        role: string;
+        runner?: string;
+        secrets: string[];
+        mcpServers: Record<string, unknown>;
+        skills: Array<{ name: string; scope: string }>;
+        execution: CompiledFactory["workers"][string]["execution"];
+      }
+    >;
+    scorers: Record<
+      string,
+      { name: string; slug: string; passingScore: number; samplingRate: number; model?: string }
+    >;
+  };
+  blueprintGraph: BlueprintGraphPayload;
+  files: FactorySourceFile[];
+  filesAvailable: boolean;
+}
+
+function summarizeFactoryInfo(factory: CompiledFactory): RunFactoryPayload["factory"] {
+  const runners: RunFactoryPayload["factory"]["runners"] = {};
+  for (const [key, runner] of Object.entries(factory.runners)) {
+    runners[key] = {
+      name: runner.name,
+      os: runner.os,
+      ...(runner.arch ? { arch: runner.arch } : {}),
+      runnerHash: runner.runnerHash,
+    };
+  }
+  const workers: RunFactoryPayload["factory"]["workers"] = {};
+  for (const [key, worker] of Object.entries(factory.workers)) {
+    workers[key] = {
+      name: worker.name,
+      role: worker.role,
+      ...(worker.runner ? { runner: worker.runner } : {}),
+      secrets: worker.secrets,
+      mcpServers: worker.mcpServers,
+      skills: worker.skills.map(({ name, scope }) => ({ name, scope })),
+      execution: worker.execution,
+    };
+  }
+  const scorers: RunFactoryPayload["factory"]["scorers"] = {};
+  for (const [key, scorer] of Object.entries(factory.scorers)) {
+    scorers[key] = {
+      name: scorer.name,
+      slug: scorer.slug,
+      passingScore: scorer.passingScore,
+      samplingRate: scorer.samplingRate,
+      ...(scorer.model ? { model: scorer.model } : {}),
+    };
+  }
+  return {
+    name: factory.name,
+    schemaVersion: factory.schemaVersion,
+    ...(factory.description ? { description: factory.description } : {}),
+    foreman: factory.foreman,
+    repositories: factory.repositories.map(({ codeForge, owner, name, deferred }) => ({
+      codeForge,
+      owner,
+      name,
+      ...(deferred ? { deferred } : {}),
+    })),
+    runners,
+    workers,
+    scorers,
+  };
+}
+
+function buildRunFactoryPayload(
+  snapshot: FactorySnapshotRecord,
+  factorySource: FactorySource | undefined,
+  currentFactory: CompiledFactory,
+): RunFactoryPayload {
+  const gitSha = factorySource?.commit ?? snapshot.gitSha;
+  let files = snapshot.files;
+  let filesAvailable = Array.isArray(files) && files.length > 0;
+  // Legacy server-factory snapshots saved before source-file capture can still read disk when
+  // the server's live compiled factory is unchanged. Never guess if it changed or came from a repo.
+  if (!filesAvailable && !factorySource && currentFactory.rootDir) {
+    if (JSON.stringify(snapshot.compiledIr) === JSON.stringify(currentFactory)) {
+      const liveFiles = collectFactorySourceFiles(currentFactory.rootDir, currentFactory);
+      if (liveFiles.length > 0) {
+        files = liveFiles;
+        filesAvailable = true;
+      }
+    }
+  }
+  return {
+    snapshotId: snapshot.id,
+    sourceKind: factorySource ? "repo" : "server",
+    ...(factorySource ? { factorySource } : {}),
+    ...(gitSha ? { gitSha } : {}),
+    factory: summarizeFactoryInfo(snapshot.compiledIr),
+    blueprintGraph: buildBlueprintGraph(snapshot.compiledIr),
+    files: files ?? [],
+    filesAvailable,
   };
 }
 
@@ -1074,7 +1193,8 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       try {
         const found = await repoFactories.check(repo, currentFactory);
         if (found.kind !== "ok") return jsonResponse(found);
-        return jsonResponse({ ...found, blueprintGraph: buildBlueprintGraph(found.factory) });
+        const { files: _files, ...rest } = found;
+        return jsonResponse({ ...rest, blueprintGraph: buildBlueprintGraph(found.factory) });
       } catch (err) {
         return refusalResponse(err);
       }
@@ -1149,6 +1269,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           ...(body.startStage ? { startStage: body.startStage } : {}),
           ...(chosen.repo ? { repo: chosen.repo } : {}),
           ...(chosen.factorySource ? { factorySource: chosen.factorySource } : {}),
+          ...(chosen.factoryFiles ? { factoryFiles: chosen.factoryFiles } : {}),
           ...(budget ? { budget } : {}),
         });
         eventBus.publish({ type: "task_updated", taskId: task.id, payload: task });
@@ -1180,7 +1301,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         deps.stateStore.listMissingScores({ taskId }),
         deps.orchestrator.getTaskUsage(task),
       ]);
-      const snapshot = task.factorySource && (await deps.stateStore.getSnapshot(task.snapshotId));
+      const snapshot = await deps.stateStore.getSnapshot(task.snapshotId);
       return jsonResponse({
         task,
         runs,
@@ -1192,6 +1313,18 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         ...usage,
         ...(snapshot ? { blueprintGraph: buildBlueprintGraph(snapshot.compiledIr) } : {}),
       });
+    }
+
+    const taskFactoryMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/factory$/);
+    if (taskFactoryMatch && req.method === "GET") {
+      const taskId = decodeURIComponent(taskFactoryMatch[1]!);
+      const task = await deps.stateStore.getTask(taskId);
+      if (!task) return jsonResponse({ error: `Task '${taskId}' not found.` }, 404);
+      const snapshot = await deps.stateStore.getSnapshot(task.snapshotId);
+      if (!snapshot) {
+        return jsonResponse({ error: `Factory snapshot '${task.snapshotId}' not found.` }, 404);
+      }
+      return jsonResponse(buildRunFactoryPayload(snapshot, task.factorySource, currentFactory));
     }
 
     const taskActionMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/(cancel|retry)$/);
@@ -1450,6 +1583,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             runner: body.runner,
             repo: chosen.repo,
             factory: chosen.factory,
+            factoryFiles: chosen.factoryFiles,
             factorySource: chosen.factorySource,
             triggerSource: body.triggerSource ?? "api",
             externalRef: body.externalRef,
@@ -1487,6 +1621,34 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         deps.stateStore.listMailboxMessages(runId),
       ]);
       return jsonResponse({ run, messages, eventsCount: events.length, scores, missingScores, children, mailbox });
+    }
+
+    const runFactoryMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/factory$/);
+    if (runFactoryMatch && req.method === "GET") {
+      const runId = decodeURIComponent(runFactoryMatch[1]!);
+      const run = await deps.stateStore.getRun(runId);
+      if (!run) return jsonResponse({ error: `Run '${runId}' not found.` }, 404);
+      const task = run.taskId ? await deps.stateStore.getTask(run.taskId) : null;
+      const snapshotId = run.factorySnapshotId ?? task?.snapshotId;
+      const factorySource = run.factorySource ?? task?.factorySource;
+      const snapshot = snapshotId ? await deps.stateStore.getSnapshot(snapshotId) : null;
+      if (snapshot) {
+        return jsonResponse(buildRunFactoryPayload(snapshot, factorySource, currentFactory));
+      }
+      if (!factorySource && !snapshotId) {
+        const files = currentFactory.rootDir
+          ? collectFactorySourceFiles(currentFactory.rootDir, currentFactory)
+          : [];
+        return jsonResponse({
+          snapshotId: "current",
+          sourceKind: "server",
+          factory: summarizeFactoryInfo(currentFactory),
+          blueprintGraph: buildBlueprintGraph(currentFactory),
+          files,
+          filesAvailable: files.length > 0,
+        } satisfies RunFactoryPayload);
+      }
+      return jsonResponse({ error: `Factory snapshot '${snapshotId}' not found.` }, 404);
     }
 
     const runEventsMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/events$/);

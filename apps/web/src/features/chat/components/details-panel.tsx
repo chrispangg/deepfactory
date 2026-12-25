@@ -121,6 +121,7 @@ export function DetailsPanel({
   source,
   runId,
   onSelectRun,
+  onOpenFactory,
   canWrite,
   isSampleMode,
   actions,
@@ -128,6 +129,7 @@ export function DetailsPanel({
   source: ChatSource;
   runId: string | undefined;
   onSelectRun: (runId: string) => void;
+  onOpenFactory?: () => void;
   canWrite: boolean;
   isSampleMode: boolean;
   actions: Pick<ChatActions, "score" | "interrupt" | "startSubAgent">;
@@ -226,8 +228,26 @@ export function DetailsPanel({
           </Row>
           <Row label="Repository">{repoLabel(run)}</Row>
           <Row label="Factory">
-            {run.factorySource &&
-              `${run.factorySource.owner}/${run.factorySource.name}, ${run.factorySource.branch} at ${run.factorySource.commit.slice(0, 7)}`}
+            {(run.factorySource || run.factoryName || onOpenFactory) && (
+              <>
+                <span className="block">
+                  {run.factorySource
+                    ? `${run.factorySource.owner}/${run.factorySource.name}, ${run.factorySource.branch} at ${run.factorySource.commit.slice(0, 7)}`
+                    : run.factoryName
+                      ? `Server factory (${run.factoryName})`
+                      : "Server factory"}
+                </span>
+                {onOpenFactory && (
+                  <button
+                    type="button"
+                    onClick={onOpenFactory}
+                    className={`mt-1 block text-left ${LINK_CLASS}`}
+                  >
+                    View Blueprint &amp; files
+                  </button>
+                )}
+              </>
+            )}
           </Row>
           <Row label="Branch">{gitOutcome?.branchName ?? run.repoSpec?.workingBranch}</Row>
           <Row label="Started by">

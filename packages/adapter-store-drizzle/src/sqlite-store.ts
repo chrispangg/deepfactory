@@ -11,6 +11,7 @@ import type {
   EventRecord,
   FactorySnapshotRecord,
   FactorySource,
+  FactorySourceFile,
   GateRecord,
   NormalizedEvent,
   RunGitOutcome,
@@ -47,6 +48,7 @@ CREATE TABLE IF NOT EXISTS factory_snapshots (
   factory_name TEXT NOT NULL,
   git_sha TEXT,
   compiled_ir_json TEXT NOT NULL,
+  files_json TEXT,
   created_at TEXT NOT NULL
 );
 
@@ -446,6 +448,7 @@ export class SqliteStateStore implements StateStore {
 
   private ensureLegacyColumns(): void {
     const extraColumns: Array<[table: string, columns: Array<[string, string]>]> = [
+      ["factory_snapshots", [["files_json", "TEXT"]]],
       ["runs", EXTRA_RUN_COLUMNS],
       ["tasks", EXTRA_TASK_COLUMNS],
       ["benchmark_trials", EXTRA_BENCHMARK_TRIAL_COLUMNS],
@@ -477,6 +480,7 @@ export class SqliteStateStore implements StateStore {
         factoryName: snapshot.factoryName,
         gitSha: snapshot.gitSha ?? null,
         compiledIrJson: JSON.stringify(snapshot.compiledIr),
+        filesJson: snapshot.files ? JSON.stringify(snapshot.files) : null,
         createdAt: snapshot.createdAt,
       })
       .onConflictDoNothing()
@@ -495,6 +499,7 @@ export class SqliteStateStore implements StateStore {
       factoryName: row.factoryName,
       ...(row.gitSha ? { gitSha: row.gitSha } : {}),
       compiledIr: JSON.parse(row.compiledIrJson) as CompiledFactory,
+      ...(row.filesJson ? { files: JSON.parse(row.filesJson) as FactorySourceFile[] } : {}),
       createdAt: row.createdAt,
     };
   }

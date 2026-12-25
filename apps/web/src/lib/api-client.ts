@@ -12,6 +12,7 @@ import type {
   RunDetailResponse,
   RepoFactoryCheck,
   RunDiffResponse,
+  RunFactoryResponse,
   RunFilesResponse,
   RunMailboxMessage,
   RunMessageRecord,
@@ -142,6 +143,8 @@ export const api = {
     ),
   getTaskDetail: (taskId: string) =>
     requestJson<TaskDetailResponse>(`/api/tasks/${encodeURIComponent(taskId)}`),
+  getTaskFactory: (taskId: string) =>
+    requestJson<RunFactoryResponse>(`/api/tasks/${encodeURIComponent(taskId)}/factory`),
   createTask: (body: { prompt: string; startStage?: string }) =>
     requestJson<{ task: TaskRecord; openGate?: GateRecord; scores?: ScoreRecord[] }>("/api/tasks", {
       method: "POST",
@@ -221,6 +224,8 @@ export const api = {
     }),
   getRunDetail: (runId: string) =>
     requestJson<RunDetailResponse>(`/api/v1/runs/${encodeURIComponent(runId)}`),
+  getRunFactory: (runId: string) =>
+    requestJson<RunFactoryResponse>(`/api/v1/runs/${encodeURIComponent(runId)}/factory`),
   getRunEvents: (runId: string, afterSeq?: number) => {
     const qs = afterSeq !== undefined ? `?afterSeq=${afterSeq}` : "";
     return requestJson<{ events: EventRecord[] }>(
