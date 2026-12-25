@@ -39,7 +39,7 @@ If the network checks fail with "can't reach this server" or time out, container
 ## Proxy password and private hosts
 
 - Each run's proxy password, and which private hosts a factory from a repo reaches: `packages/adapter-sandbox-docker/test/egress-access.test.ts`.
-- `curl`, `git` and `npm` with the password in a real container: `packages/adapter-sandbox-docker/test/isolation.test.ts`. After changing it, also send a request with each agent CLI.
+- `curl` and `git` with the password in a real container: `packages/adapter-sandbox-docker/test/disk-limit.test.ts`. After changing it, also try `npm` and send a request with each agent CLI.
 
 ## Default image
 
