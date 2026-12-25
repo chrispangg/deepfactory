@@ -62,6 +62,7 @@ export const pgRuns = pgTable(
     workerName: text("worker_name").notNull(),
     harnessType: text("harness_type").notNull(),
     model: text("model"),
+    reportedModel: text("reported_model"),
     reasoningLevel: text("reasoning_level"),
     runnerName: text("runner_name"),
     harnessSessionId: text("harness_session_id"),
@@ -221,6 +222,11 @@ export const pgBenchmarkTrials = pgTable(
   },
   (t) => [index("pg_idx_benchmark_trials_run").on(t.benchmarkRunId)],
 );
+
+export const pgSettings = pgTable("settings", {
+  name: text("name").primaryKey(),
+  value: text("value").notNull(),
+});
 
 export const pgWebhookDeliveries = pgTable(
   "webhook_deliveries",

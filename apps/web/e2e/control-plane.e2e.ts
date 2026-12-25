@@ -118,6 +118,23 @@ test("a Blueprint can be started by hand, and old task links open its chat", asy
   await expect(page.getByRole("heading", { name: "Add a health check endpoint" })).toBeVisible();
 });
 
+test("warns when anyone who can reach the server can use it", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.getByRole("button", { name: "Start run" })).toBeVisible();
+  await expect(page.getByText("Sign-in is off.")).toBeHidden();
+
+  await page.route("**/api/auth/me", (route) =>
+    route.fulfill({
+      json: { authenticated: false, user: null, role: null, authEnabled: false, signInNotSetUp: true },
+    }),
+  );
+  await page.reload();
+  await expect(page.getByText("Sign-in is off.")).toBeVisible();
+  await expectNoSidewaysScroll(page);
+  await page.getByRole("link", { name: "Turn it on" }).click();
+  await expect(page.getByRole("heading", { name: "When No Keys Are Set" })).toBeInViewport();
+});
+
 test.describe("with sign-in on", () => {
   test.use({ baseURL: AUTH_URL });
 

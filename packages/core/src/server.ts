@@ -49,7 +49,7 @@ import { handlePlatformApiRequest } from "./platform-api.ts";
 import { ScorerEngine } from "./scorer-engine.ts";
 import { removeLeftoverPushes } from "./server-push.ts";
 import { parseTaskBudget } from "./task-limit.ts";
-import { summarizeTaskStages, type TaskStage } from "./task-stages.ts";
+import { listTaskAgents, summarizeTaskStages, type TaskAgent, type TaskStage } from "./task-stages.ts";
 import { verifyAndNormalizeGitHubWebhook, verifyCustomWebhook } from "./webhook-ingress.ts";
 
 export interface BlueprintGraphNode {
@@ -290,6 +290,8 @@ export interface ControlPlaneDeps {
   runtimeInfo?: ControlPlaneRuntimeInfo;
   /** Optional Control Plane authentication & RBAC config (falls back to SPECFOUNDRY_API_KEYS). */
   auth?: ControlPlaneAuthConfig;
+  /** Makes the app warn that anyone who can reach the server can use it. */
+  signInNotSetUp?: boolean;
 }
 
 const STATE_CHANGING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
@@ -424,6 +426,8 @@ export interface TaskListItem {
   activeStage?: string;
   /** One entry for each Blueprint stage the task has run. */
   stages: TaskStage[];
+  /** Each agent and model that worked on the task, in the order they started. */
+  agents: TaskAgent[];
   openGate?: GateRecord;
   scores: ScoreRecord[];
 }
@@ -737,6 +741,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           user: null,
           role: null,
           authEnabled: false,
+          ...(deps.signInNotSetUp ? { signInNotSetUp: true } : {}),
         });
       }
       const current = authenticateCredentials(req, authConfig);
@@ -914,6 +919,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             runsCount: runs.length,
             ...(topFrame ? { activeStage: topFrame.currentStage } : {}),
             stages: summarizeTaskStages(runs),
+            agents: listTaskAgents(runs),
             ...(gates.find((g) => g.status === "open")
               ? { openGate: gates.find((g) => g.status === "open") }
               : {}),

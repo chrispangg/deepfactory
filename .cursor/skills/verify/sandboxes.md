@@ -2,7 +2,7 @@
 
 To run the checks that need real Docker, set `SPECFOUNDRY_TEST_DOCKER_IMAGE` to an image with `sh`, `git` and no entrypoint, such as `specfoundry-agents:1`. Include its tag, because a name without one is read as a runner's name. The network checks also need `curl` and Node.js in it, and internet access. Every sandbox's network also needs `specfoundry-agents:1` on the machine, whichever image you test. The `services` check does this for every pull request that changes this code.
 
-If the network checks fail with "can't reach this server", containers can't talk to each other or to the host. A `DROP` policy in `iptables-legacy` does that on some cloud machines.
+If the network checks fail with "can't reach this server" or time out, containers can't talk to each other or to the host. A `DROP` policy in `iptables-legacy` does that on some cloud machines, because Docker's own rules are in the newer `iptables`. `sudo sysctl -w net.bridge.bridge-nf-call-iptables=0` lets containers talk to each other again.
 
 ## Providers and network
 

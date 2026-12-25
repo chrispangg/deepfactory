@@ -80,6 +80,7 @@ CREATE TABLE IF NOT EXISTS runs (
   worker_name TEXT NOT NULL,
   harness_type TEXT NOT NULL,
   model TEXT,
+  reported_model TEXT,
   reasoning_level TEXT,
   runner_name TEXT,
   harness_session_id TEXT,
@@ -215,6 +216,11 @@ CREATE TABLE IF NOT EXISTS webhook_deliveries (
   received_at TEXT NOT NULL,
   PRIMARY KEY (webhook_name, delivery_id)
 );
+
+CREATE TABLE IF NOT EXISTS settings (
+  name TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
 `;
 
 const EXTRA_TASK_COLUMNS: Array<[string, string]> = [
@@ -231,6 +237,7 @@ const EXTRA_RUN_COLUMNS: Array<[string, string]> = [
   ["factory_name", "TEXT"],
   ["factory_snapshot_id", "TEXT"],
   ["model", "TEXT"],
+  ["reported_model", "TEXT"],
   ["reasoning_level", "TEXT"],
   ["runner_name", "TEXT"],
   ["repo_spec_json", "TEXT"],
@@ -314,6 +321,7 @@ function mapRunRow(row: typeof schema.runs.$inferSelect): RunRecord {
     workerName: row.workerName,
     harnessType: row.harnessType,
     ...(row.model ? { model: row.model } : {}),
+    ...(row.reportedModel ? { reportedModel: row.reportedModel } : {}),
     ...(row.reasoningLevel ? { reasoningLevel: row.reasoningLevel } : {}),
     ...(row.runnerName ? { runnerName: row.runnerName } : {}),
     ...(row.harnessSessionId ? { harnessSessionId: row.harnessSessionId } : {}),
@@ -693,6 +701,7 @@ export class SqliteStateStore implements StateStore {
         workerName: run.workerName,
         harnessType: run.harnessType,
         model: run.model ?? null,
+        reportedModel: run.reportedModel ?? null,
         reasoningLevel: run.reasoningLevel ?? null,
         runnerName: run.runnerName ?? null,
         harnessSessionId: run.harnessSessionId ?? null,
@@ -756,6 +765,7 @@ export class SqliteStateStore implements StateStore {
     if (patch.title !== undefined) values.title = patch.title;
     if (patch.factorySnapshotId !== undefined) values.factorySnapshotId = patch.factorySnapshotId;
     if (patch.model !== undefined) values.model = patch.model;
+    if (patch.reportedModel !== undefined) values.reportedModel = patch.reportedModel;
     if (patch.reasoningLevel !== undefined) values.reasoningLevel = patch.reasoningLevel;
     if (patch.runnerName !== undefined) values.runnerName = patch.runnerName;
     if (patch.harnessSessionId !== undefined) values.harnessSessionId = patch.harnessSessionId;
@@ -1395,6 +1405,19 @@ export class SqliteStateStore implements StateStore {
       )
       .run(webhookName, deliveryId, new Date().toISOString());
     return res.changes > 0;
+  }
+
+  async getSetting(name: string): Promise<string | null> {
+    const [row] = await this.db
+      .select()
+      .from(schema.settings)
+      .where(eq(schema.settings.name, name));
+    return row?.value ?? null;
+  }
+
+  async saveSettingOnce(name: string, value: string): Promise<string> {
+    await this.db.insert(schema.settings).values({ name, value }).onConflictDoNothing();
+    return (await this.getSetting(name))!;
   }
 
   async listWebhookDeliveries(limit = 50): Promise<WebhookDeliveryRecord[]> {

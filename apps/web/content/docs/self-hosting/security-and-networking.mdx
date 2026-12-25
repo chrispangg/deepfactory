@@ -3,7 +3,7 @@ title: Security & Networking
 description: Harden self-hosted SpecFoundry deployments with Control Plane Auth & RBAC, Secret Redaction, Budget Guardrails, EgressProxy, and TLS reverse proxies.
 ---
 
-Before exposing a SpecFoundry Control Plane outside `127.0.0.1`, enable Control Plane authentication, set a shared session secret, and verify your sandbox isolation model.
+Before exposing a SpecFoundry Control Plane outside `127.0.0.1`, check that sign-in is on, set a shared session secret, and verify your sandbox isolation model.
 
 ## Control Plane Authentication & RBAC
 
@@ -23,11 +23,33 @@ That's the `.env` file next to `docker-compose.yml`. Without Compose, name it: `
 
 When at least one key is present (or `SPECFOUNDRY_AUTH_ENABLED=true` / `auth.enabled: true`), every `/api/*` and `/api/v1/*` endpoint (except `/api/health`, `/api/auth/*`, and the public `/api/search` docs index) requires authentication.
 
+### When No Keys Are Set
+
+What happens depends on who can reach the server:
+
+| Server | Sign-in |
+| --- | --- |
+| Listens only on this machine, such as `127.0.0.1` | Off |
+| New, and other machines can reach it | On. The first start makes an admin key and prints it in the log |
+| In use without keys before the upgrade, and other machines can reach it | Off, so that nobody is locked out. The log and the web app warn you until you choose |
+
+A Docker container always counts as reachable. If you put a tunnel or reverse proxy in front of a server that listens only on `127.0.0.1`, set `SPECFOUNDRY_API_KEYS`, because SpecFoundry can't tell that others can reach it.
+
+The key is kept in the database, so restarts and replicas use the same one. To see it again:
+
+```bash
+docker compose exec control-plane specfoundry admin-key
+```
+
+Setting `SPECFOUNDRY_API_KEYS` replaces that key. If you remove your keys later, sign-in stays on with the server's own key.
+
+To choose for yourself, set `SPECFOUNDRY_AUTH_ENABLED` or `auth.enabled`. With `true`, a server without keys makes one. With `false`, sign-in is off and there's no warning. Use `false` only when something else already keeps strangers away.
+
 ### Checking That Auth Is On
 
 Open `https://<your-domain>/api/health` in a private browser window. It works without signing in, and should show `"authEnabled":true`.
 
-If it shows `false`, anyone who can reach the server can read every run, start runs that use your provider keys, and open pull requests with your git token. Set `SPECFOUNDRY_API_KEYS`, then deploy again. The repository's Compose files pass it on from `.env` or Dokploy's **Environment** tab. If you use your own Compose file, [list it there too](/docs/self-hosting/dokploy-and-coolify#raw-compose-files), or the value does nothing. If the server was public while auth was off, replace those keys.
+If it shows `false`, anyone who can reach the server can read every run, start runs that use your provider keys, and open pull requests with your git token. Set `SPECFOUNDRY_API_KEYS` or `SPECFOUNDRY_AUTH_ENABLED=true`, then deploy again. The repository's Compose files pass both on from `.env` or Dokploy's **Environment** tab. If you use your own Compose file, [list them there too](/docs/self-hosting/dokploy-and-coolify#raw-compose-files), or they do nothing. If the server was public while auth was off, replace those keys.
 
 ### Supported Credential Methods
 
@@ -121,6 +143,38 @@ Keep `useInternalNetwork: true` (default). With `false`, sandboxes share Docker'
 ### Secrets in a Sandbox
 
 A worker's secrets, except for model keys, go to the agent's process and what it starts, and to the repository's commit hooks when SpecFoundry commits what the agent left. They aren't in the environment of the sandbox itself.
+
+### If Containers Can't Reach Each Other
+
+Some hosts have a firewall that blocks traffic between containers. What you see depends on how you run SpecFoundry:
+
+- **With Docker Compose:** the Control Plane can't reach PostgreSQL. Its container turns `unhealthy`, and its log stays empty.
+- **With the Control Plane directly on the host:** it starts, but sandboxes have no network. A clone fails after about two minutes with `Failed to connect to github.com:443 over proxy specfoundry-proxy`.
+
+To confirm it, let one container call another on the host:
+
+```bash
+docker network create firewall-check
+docker run -d --name firewall-check --network firewall-check specfoundry-agents:1 \
+  node -e 'require("http").createServer((_, res) => res.end("ok\n")).listen(8080)'
+docker run --rm --network firewall-check specfoundry-agents:1 \
+  curl -sS -m 5 --retry 3 --retry-connrefused http://firewall-check:8080
+docker rm -f firewall-check
+docker network rm firewall-check
+```
+
+`ok` means containers reach each other, so the cause is something else. `Connection timed out` means the host blocks them.
+
+A common cause is a rule left in the older `iptables-legacy`, while Docker writes its own rules to the newer `iptables`. `sudo iptables-legacy -S FORWARD` then shows `-P FORWARD DROP`. To fix it, stop the firewall from filtering traffic within a Docker network, now and after a restart:
+
+```bash
+echo br_netfilter | sudo tee /etc/modules-load.d/specfoundry.conf
+echo 'net.bridge.bridge-nf-call-iptables = 0' | sudo tee /etc/sysctl.d/99-specfoundry.conf
+sudo modprobe br_netfilter
+sudo sysctl -p /etc/sysctl.d/99-specfoundry.conf
+```
+
+Sandboxes stay closed off, because each one is alone on its network with its forwarder. Kubernetes needs this setting on, so if it runs on the same host, change the firewall rule instead.
 
 ## What Limits an Agent
 

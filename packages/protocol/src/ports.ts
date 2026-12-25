@@ -377,7 +377,10 @@ export interface RunRecord {
   factorySnapshotId?: string;
   workerName: string;
   harnessType: string;
+  /** The model asked for. Missing when the agent was left to use its own default. */
   model?: string;
+  /** The model the agent said it used. Not every agent says. */
+  reportedModel?: string;
   reasoningLevel?: string;
   runnerName?: string;
   harnessSessionId?: string;
@@ -668,6 +671,11 @@ export interface StateStore {
    * Returns true if newly recorded (caller should process), false if already seen (duplicate).
    */
   recordWebhookDelivery(webhookName: string, deliveryId: string): Promise<boolean>;
+
+  /** Something the server decided for itself on an earlier start, or null. */
+  getSetting(name: string): Promise<string | null>;
+  /** Saves the value unless there is one already, and returns the one that's saved. */
+  saveSettingOnce(name: string, value: string): Promise<string>;
 
   /** Lists recent recorded webhook deliveries (most recent first). */
   listWebhookDeliveries?(limit?: number): Promise<WebhookDeliveryRecord[]>;

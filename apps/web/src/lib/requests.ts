@@ -1,3 +1,4 @@
+import { summarizeAgents } from "./agents";
 import { isSafeHttpUrl } from "./utils";
 import {
   buildStageSteps,
@@ -53,6 +54,8 @@ export interface RequestItem {
   stages?: StageStep[];
   /** The stages it is at, or was at when it failed or stopped. Empty once it has finished. */
   currentStages: StageStep[];
+  /** Every agent that worked on it, and the model if there was only one. */
+  agents?: string;
   /** What its current run handed to other agents. */
   subAgents?: SubAgentProgress;
   /** Every stage has finished, and the server is opening the pull request. */
@@ -151,6 +154,7 @@ function buildItem(
     gate?: GateRecord;
     stages?: StageStep[];
     currentStages?: StageStep[];
+    agents?: string;
     subAgents?: SubAgentProgress;
     isOpeningPr?: boolean;
     taskError?: string;
@@ -172,6 +176,7 @@ function buildItem(
     gate,
     stages: input.stages,
     currentStages: input.currentStages ?? [],
+    agents: input.agents,
     subAgents: input.subAgents,
     isOpeningPr: input.isOpeningPr,
     errorMessage: state === "failed" ? (input.taskError ?? failedRun?.errorMessage) : undefined,
@@ -240,6 +245,8 @@ export function buildTaskRequest(
     title: toTitle(
       task?.prompt ?? enrichedGate?.taskPrompt ?? newest?.title?.replace(/^\[[^\]]+\]\s*/, "") ?? "",
     ) || taskId,
+    // The runs loaded here can be only the latest few, and the server counts them all.
+    agents: summarizeAgents(item?.agents ?? [])?.label,
     subAgents: latest && getSubAgents?.(latest),
     taskError: task?.errorMessage,
   };
@@ -313,6 +320,7 @@ export function buildTaskDetailRequest(
     runsCount: runs.length,
     activeStage: task.scopeStack.at(-1)?.currentStage,
     stages,
+    agents: runs,
     openGate: gates.find((gate) => gate.status === "open"),
     scores: [],
   };
@@ -328,6 +336,7 @@ export function buildRunRequest(
     id: run.id,
     runs: [run],
     title: toTitle(run.title || prompt) || run.id,
+    agents: summarizeAgents([run])?.label,
     subAgents: getSubAgents?.(run),
   };
   if (run.status === "paused_on_gate") {

@@ -188,13 +188,16 @@ export function stageHeadingId(runId: string): string {
 
 export function StageHeading({ stage }: { stage: TurnStage }) {
   return (
-    <h3
-      id={stageHeadingId(stage.runId)}
-      tabIndex={-1}
-      className="flex scroll-mt-4 items-center gap-3 rounded pt-1 text-xs text-zinc-400 outline-none after:h-px after:min-w-4 after:flex-1 after:bg-zinc-800 focus-visible:ring-2 focus-visible:ring-zinc-500"
-    >
-      {[stage.label, describeVisit(stage.visit)].filter(Boolean).join(", ")}
-    </h3>
+    <div className="flex items-center gap-3 pt-1 text-xs text-zinc-400 after:h-px after:min-w-4 after:flex-1 after:bg-zinc-800">
+      <h3
+        id={stageHeadingId(stage.runId)}
+        tabIndex={-1}
+        className="scroll-mt-5 rounded outline-none focus-visible:ring-2 focus-visible:ring-zinc-500"
+      >
+        {[stage.label, describeVisit(stage.visit)].filter(Boolean).join(", ")}
+      </h3>
+      {stage.agent && <p className="min-w-0 break-words text-zinc-500">{stage.agent}</p>}
+    </div>
   );
 }
 

@@ -5,7 +5,7 @@ CLI_ENTRY="/app/apps/cli/src/index.ts"
 
 if [[ $# -gt 0 ]]; then
   case "$1" in
-    validate|inspect|run|gate|runs|scores|trigger|runners|serve|doctor|help|--help|-h)
+    validate|inspect|run|gate|runs|scores|trigger|runners|admin-key|serve|doctor|help|--help|-h)
       exec "$CLI_ENTRY" "$@"
       ;;
     *)

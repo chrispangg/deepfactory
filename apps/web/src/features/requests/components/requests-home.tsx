@@ -5,7 +5,7 @@ import { type ReactNode, useId, useMemo, useState } from "react";
 import { getStageNames } from "@/lib/stages";
 import { useLiveClock } from "@/lib/use-live-clock";
 import { cn } from "@/lib/utils";
-import type { FactoryResponse, GateRecord } from "@/types/api";
+import type { ControlPlaneRuntimeInfo, FactoryResponse, GateRecord } from "@/types/api";
 import { useOpenedRequests } from "../hooks/use-opened-requests";
 import { groupRequests, matchesSearch, type RequestItem } from "@/lib/requests";
 import type { StartBlueprintPayload, StartRunPayload } from "../utils/run-options";
@@ -45,6 +45,7 @@ function Section({
 export function RequestsHome({
   requests,
   factoryData: { factory, blueprintGraph },
+  runtime,
   isSampleMode,
   canWrite,
   approvingGateIds,
@@ -56,6 +57,8 @@ export function RequestsHome({
 }: {
   requests: RequestItem[];
   factoryData: FactoryResponse;
+  /** Missing when the server didn't say how it is set up. */
+  runtime: ControlPlaneRuntimeInfo | undefined;
   isSampleMode: boolean;
   /** False for viewers, who can look but not start or approve anything. */
   canWrite: boolean;
@@ -112,6 +115,7 @@ export function RequestsHome({
           <PromptBox
             factory={factory}
             blueprintGraph={blueprintGraph}
+            runtime={runtime}
             onStart={onStart}
             onStartBlueprint={onStartBlueprint}
           />

@@ -5,6 +5,8 @@ node_modules
 apps/web/dist
 apps/web/.next
 apps/web/out
+apps/web/out-demo
+demo
 apps/web/.source
 *.tsbuildinfo
 .factory

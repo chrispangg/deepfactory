@@ -40,7 +40,7 @@ sandbox:
 | `AZURE_CLIENT_ID` | Entra ID Service Principal application (client) ID with `Azure ContainerApps Session Executor` role on the session pool |
 | `AZURE_CLIENT_SECRET` | Service Principal client secret |
 | `AZURE_ACR_REGISTRY` | Optional Azure Container Registry hostname (e.g. `acme.azurecr.io`) |
-| `SPECFOUNDRY_API_KEYS` | Optional, but without it sign-in is off and anyone who can reach the server can use it |
+| `SPECFOUNDRY_API_KEYS` | Optional. Without it, a new install [makes an admin key](/docs/self-hosting/security-and-networking#when-no-keys-are-set) and prints it in the log |
 | `SPECFOUNDRY_SESSION_SECRET` | Optional secret for signing login cookies |
 | `GITHUB_TOKEN` | Optional GitHub token for private repositories and pull requests |
 
@@ -100,7 +100,16 @@ az deployment group create \
     namePrefix=specfoundry \
     controlPlaneImage=acmeacr.azurecr.io/specfoundry-control-plane:latest \
     runnerSessionImage=acmeacr.azurecr.io/specfoundry-runner-linux-standard:<runnerHash> \
-    pgAdminPassword='<strong-password>'
+    pgAdminPassword='<strong-password>' \
+    apiKeys="admin:admin:$(openssl rand -hex 32)"
 ```
+
+The Control Plane gets a public address, so the template asks for `apiKeys` and passes them on as `SPECFOUNDRY_API_KEYS`. Keep the key you make, because you need it to sign in.
+
+The template is a starting point, and the server doesn't start with it as it is. Before you use it:
+
+- Set `SPECFOUNDRY_RUNTIME` to `/app/examples/runtime.azure-aca.yaml`, and the variables that file names, such as `DATABASE_URL`.
+- Give the managed identity access to the registry, Key Vault, storage account and session pool.
+- Let the Control Plane through the PostgreSQL firewall.
 
 Inside Azure Container Apps, `ManagedIdentityTokenProvider` automatically detects `IDENTITY_ENDPOINT` and `IDENTITY_HEADER` to authenticate to Key Vault, Blob Storage, and ACA Dynamic Sessions without storing client secrets.
