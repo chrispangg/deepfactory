@@ -148,7 +148,7 @@ specfoundry remote add local http://localhost:4310
 specfoundry send "Fix the login page"
 ```
 
-The work shows in your terminal and in the web chat, and ends with a draft pull request. That needs a git token on the server, such as `GITHUB_TOKEN`. Without one, add `--no-pr`. See [Sending Work](/docs/reference/cli#sending-work-specfoundry-send) for the `specfoundry` command and its flags.
+The work shows in your terminal and in the web chat, and ends with a draft pull request. If it stops for an approval, run `specfoundry approve`, or `specfoundry revise "<what to change>"`. The pull request needs a git token on the server, such as `GITHUB_TOKEN`. Without one, add `--no-pr`. See [Sending Work](/docs/reference/cli#sending-work-specfoundry-send) for the `specfoundry` command and its flags.
 
 ## Next Steps
 

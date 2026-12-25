@@ -34,19 +34,23 @@ function toActivityLines(item: Activity): ChatLine[] {
   return [{ id: item.id, text: indent(item.text, item.kind === "text" ? "  " : "  ! ") }];
 }
 
-function describeAnswer({ answer, by, note }: Extract<TurnLead, { kind: "answer" }>): string {
+export function describeAnswer({ answer, by, note }: Omit<Extract<TurnLead, { kind: "answer" }>, "kind" | "gateId" | "question">): string {
   const what = { approved: "✓ Approved", revise: "↺ Changes requested" }[answer] ?? `✓ Answered '${answer}'`;
   return indent(`${what}${by ? ` by ${by}` : ""}${note ? `: ${note}` : ""}`, "");
 }
+
+export const describeQuestion = (question: string, label = "Needs approval") => indent(question, `${label}: `);
 
 /** Everything in the chat, in the order the web page shows it. Queued messages come once the agent reads them. */
 export function toChatLines(chat: Chat): ChatLine[] {
   const lines: ChatLine[] = [];
   let heading: ChatLine["heading"];
+  const headings = new Map<string, ChatLine["heading"]>();
   // Several can be open at once, and they can be answered in any order.
   const toQuestion = (gateId: string, question: string): ChatLine => ({
     id: `question:${gateId}`,
-    text: `\n${indent(question, "Needs approval: ")}`,
+    text: `\n${describeQuestion(question)}`,
+    heading: headings.get(chat.gates.find(({ id }) => id === gateId)?.runId ?? ""),
   });
 
   for (const { id, lead, stage, activity, running } of chat.turns) {
@@ -60,11 +64,12 @@ export function toChatLines(chat: Chat): ChatLine[] {
     if (stage) {
       const text = clean([stage.label, describeVisit(stage.visit)].filter(Boolean).join(", "));
       heading = { id: stage.runId, text: `\n${text}` };
+      headings.set(stage.runId, heading);
     }
     const work = [...activity.flatMap(toActivityLines), ...(running ? toStepLines(running) : [])];
     lines.push(...work.map((line) => ({ ...line, ...(heading ? { heading } : {}) })));
   }
-  if (chat.gate) lines.push(toQuestion(chat.gate.id, chat.gate.prompt));
+  for (const { id, prompt, status } of chat.gates) if (status === "open") lines.push(toQuestion(id, prompt));
   return lines;
 }
 
@@ -74,17 +79,20 @@ export function createChatPrinter(print: (text: string) => void) {
   const texts = new Set<string>();
   let headingId: string | undefined;
   let lastId: string | undefined;
+  const printLine = ({ id, text, heading }: ChatLine) => {
+    if (heading && heading.id !== headingId) print(`${heading.text}\n`);
+    headingId = heading?.id;
+    lastId = id;
+    print(`${text}\n`);
+  };
   return {
     show(lines: ChatLine[]): void {
-      for (const { id, text, heading, question } of lines) {
-        if (printed.has(id)) continue;
-        printed.add(id);
-        texts.add(text);
-        if (heading && heading.id !== headingId) print(`${heading.text}\n`);
-        headingId = heading?.id;
-        if (question && question.id !== lastId) print(`${question.text}\n`);
-        lastId = id;
-        print(`${text}\n`);
+      for (const line of lines) {
+        if (printed.has(line.id)) continue;
+        printed.add(line.id);
+        texts.add(line.text);
+        if (line.question && line.question.id !== lastId) printLine(line.question);
+        printLine(line);
       }
     },
     skip: (id: string) => printed.add(id),

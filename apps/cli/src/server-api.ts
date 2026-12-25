@@ -13,6 +13,8 @@ export class RefusedError extends CliError {
   constructor(
     message: string,
     readonly status: number,
+    /** Everything the server sent with it. */
+    readonly reply: Record<string, unknown> = {},
   ) {
     super(message);
   }
@@ -57,8 +59,8 @@ export function createServerApi(server: ChosenServer): ServerApi {
           : `${name} didn't accept your key.`,
       );
     }
-    const reply = (await response.json().catch(() => null)) as { error?: unknown } | null;
-    throw new RefusedError(cleanText(reply?.error ?? `HTTP ${response.status}`), response.status);
+    const reply = (await response.json().catch(() => null)) as Record<string, unknown> | null;
+    throw new RefusedError(cleanText(reply?.error ?? `HTTP ${response.status}`), response.status, reply ?? {});
   }
 
   async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {

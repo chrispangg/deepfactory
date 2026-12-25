@@ -62,7 +62,10 @@ export interface Chat {
   activeRun?: RunRecord;
   /** Stopping ends the whole task, also while no agent works. */
   canStopTask: boolean;
+  /** The approval that has been open the longest. */
   gate?: GateRecord;
+  /** Every approval that was ever asked for, oldest first. Several can be open at once. */
+  gates: GateRecord[];
   turns: Turn[];
   /** Messages the agent hasn't picked up yet. */
   queued: RunMessageRecord[];
@@ -83,7 +86,7 @@ type Entry = { at: string; runId?: string } & (
 );
 
 /** What the server records when sign-in is off, which names nobody. */
-const UNNAMED_REVIEWER = "web-reviewer";
+export const UNNAMED_REVIEWER = "web-reviewer";
 
 const text = (value: unknown) => (typeof value === "string" ? value.trim() : "");
 
@@ -353,6 +356,7 @@ export function buildChat(source: ChatSource, graph?: BlueprintGraphPayload): Ch
       ["queued", "running", "waiting_on_gate"].includes(source.detail.task.status) &&
       !request.isOpeningPr,
     gate,
+    gates,
     turns: toTurns(entries, request.state === "working", toTurnStages(runs, graph)),
     queued,
     repoSpec: newestFirst.find((r) => r.repoSpec)?.repoSpec,

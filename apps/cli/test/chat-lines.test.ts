@@ -11,7 +11,7 @@ const inStage = (name: string, ...activity: Turn["activity"]): Turn => ({
   startedAt: AT,
   endedAt: AT,
 });
-const toChat = (...turns: Turn[]) => ({ turns }) as unknown as Chat;
+const toChat = (...turns: Turn[]) => ({ turns, gates: [] }) as unknown as Chat;
 
 function print(...chats: Chat[]): string {
   let output = "";
@@ -50,34 +50,38 @@ test("text from an agent can't control the terminal", () => {
 });
 
 test("shows a question once, when it's asked and after it's answered", () => {
-  const asked = { ...toChat(), gate: { id: "gate-1", prompt: "Is it good?" } } as Chat;
+  const asked = { ...toChat(), gates: [{ id: "gate-1", prompt: "Is it good?", status: "open" }] } as unknown as Chat;
   const lead = { kind: "answer" as const, gateId: "gate-1", question: "Is it good?", answer: "revise", note: "Bigger", by: "sam" };
   const answered = toChat({ id: "answer", lead, activity: [], startedAt: AT, endedAt: AT });
   expect(print(asked, answered)).toBe("\nNeeds approval: Is it good?\n↺ Changes requested by sam: Bigger\n");
   expect(print(answered)).toBe(print(asked, answered));
 });
 
-test("keeps each answer with its question when several are open", () => {
-  const answer = (gateId: string, question: string): Turn => ({
+test("keeps every question and answer with its stage when several are open", () => {
+  const toGate = (stage: string, status: string) => ({ id: stage, runId: `run-${stage}`, prompt: "Is it good?", status });
+  const withGates = (chat: Chat, api: string, web: string) =>
+    ({ ...chat, gates: [toGate("API", api), toGate("Web", web)] }) as unknown as Chat;
+  const answer = (gateId: string): Turn => ({
     id: `answer-${gateId}`,
-    lead: { kind: "answer", gateId, question, answer: "approved" },
+    lead: { kind: "answer", gateId, question: "Is it good?", answer: "approved" },
     activity: [],
     startedAt: AT,
     endedAt: AT,
   });
-  const web = inStage("Web", say("1", "one"));
-  const gate = { id: "api", prompt: "Is the API good?" };
-  const asked = { ...toChat(web), gate } as Chat;
-  const page = answer("page", "Is the page good?");
-  const pageAnswered = { ...toChat(web, page), gate } as Chat;
-  const bothAnswered = toChat(web, page, answer("api", "Is the API good?"), inStage("Web", say("2", "two")));
-  expect(print(asked, pageAnswered, bothAnswered)).toBe(
+  const work = [inStage("API", say("1", "one")), inStage("Web", say("2", "two"))];
+  expect(
+    print(
+      withGates(toChat(...work), "open", "open"),
+      withGates(toChat(...work, answer("Web")), "open", "answered"),
+      withGates(toChat(...work, answer("Web"), answer("API"), inStage("Ship", say("3", "three"))), "answered", "answered"),
+    ),
+  ).toBe(
     [
-      "\nWeb\n  one\n",
-      "\nNeeds approval: Is the API good?\n",
-      "\nNeeds approval: Is the page good?\n✓ Approved\n",
-      "\nNeeds approval: Is the API good?\n✓ Approved\n",
-      "\nWeb\n  two\n",
+      "\nAPI\n  one\n\nWeb\n  two\n",
+      "\nAPI\n\nNeeds approval: Is it good?\n",
+      "\nWeb\n\nNeeds approval: Is it good?\n✓ Approved\n",
+      "\nAPI\n\nNeeds approval: Is it good?\n✓ Approved\n",
+      "\nShip\n  three\n",
     ].join(""),
   );
 });
