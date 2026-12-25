@@ -283,8 +283,10 @@ describe.each(DATABASES)("stages that run at the same time (%s)", (database) => 
     expect(description).toContain("Files with conflict markers: work.txt.");
     const merge = (await server.listRuns(taskId)).at(-2)!;
     const events = await host.withStore((store) => store.listEvents({ runId: merge.id }));
-    const warning = events.map(({ event }) => event).find((event) => event.kind === "error");
-    expect(warning).toMatchObject({ code: "CONFLICTS_NOT_RESOLVED", fatal: false });
+    const warning = events
+      .map(({ event }) => event)
+      .find((event) => event.kind === "error" && event.code === "CONFLICTS_NOT_RESOLVED");
+    expect(warning).toMatchObject({ fatal: false });
     expect(JSON.stringify(warning)).toContain("If you start a new run to resolve them, name these files.");
     expect(JSON.stringify(warning)).not.toContain("Reply to");
   });
