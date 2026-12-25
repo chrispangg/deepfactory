@@ -4,6 +4,10 @@
   "license": "Apache-2.0",
   "private": true,
   "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/chrispangg/deepfactory.git"
+  },
   "workspaces": [
     "packages/*",
     "apps/*"

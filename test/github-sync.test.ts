@@ -151,7 +151,7 @@ describe("github-sync.sh", () => {
 });
 
 test("only a push to main runs the sync job, and no other job gets a secret", async () => {
-  type Jobs = Record<string, { secrets?: string[]; allowFailure?: boolean; egress?: { mode?: string } }>;
+  type Jobs = Record<string, { secrets?: string[]; allowFailure?: boolean; egress?: { mode?: string }; steps?: string[] }>;
   let config: ((ctx: { event: string; branch: string }) => { jobs: Jobs }) | undefined;
   mock.module("@origin/ci", () => ({ origin: (fn: typeof config) => (config = fn) }));
   // A path in a variable, because TypeScript can't find Origin's package.
@@ -163,6 +163,7 @@ test("only a push to main runs the sync job, and no other job gets a secret", as
     allowFailure: true,
     // Without this, Origin refuses a job that has secrets.
     egress: { mode: "block" },
+    steps: ["sh scripts/github-sync.sh chrispangg/deepfactory"],
   });
   expect(jobs("pull_request", "main")).not.toHaveProperty("github-sync");
   expect(jobs("push", "feature")).not.toHaveProperty("github-sync");

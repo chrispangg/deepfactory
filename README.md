@@ -114,6 +114,8 @@ flowchart TB
 Requires Docker Engine with Docker Compose v2.
 
 ```bash
+git clone https://github.com/chrispangg/deepfactory.git deepfactory
+cd deepfactory
 cp .env.example .env
 docker compose up --build
 ```

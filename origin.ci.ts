@@ -5,7 +5,7 @@ const NPM = "registry.npmjs.org";
 
 /** Where `main` is copied after each merge. The contributing guide says how to set it up. */
 const GITHUB_COPY = {
-  repo: "chrispangg/specfoundry",
+  repo: "chrispangg/deepfactory",
   // Whether the GITHUB_SYNC_KEY secret exists. Without it, set this to false and the job only says that it
   // skipped, because Origin fails a job that names a missing secret before the job can check for it.
   hasKey: true,

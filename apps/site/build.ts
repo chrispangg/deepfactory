@@ -65,7 +65,11 @@ const values: Record<string, string> = {
   entry,
   policy,
   style,
-  clone: site.repositoryUrl || "<repository-url>",
+  clone: site.repositoryUrl
+    ? site.repositoryUrl.endsWith(".git")
+      ? site.repositoryUrl
+      : `${site.repositoryUrl}.git`
+    : "<repository-url>",
 };
 const template = await Bun.file(join(here, "src/index.html")).text();
 const html = template
