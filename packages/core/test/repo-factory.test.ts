@@ -560,6 +560,10 @@ describe("what a repo's factory gets", () => {
     expect(factory.networkPolicy).toEqual({ allowedHosts: [host] });
   });
 
+  test("the default sandbox image under either name", () => {
+    expect(limits.images).toEqual(expect.arrayContaining(["deepfactory-agents:2", "specfoundry-agents:2"]));
+  });
+
   test("a smaller sandbox than it asks for, and a note about it", async () => {
     const { factory, notices } = await factoryOf({
       ...worker("runner: huge"),

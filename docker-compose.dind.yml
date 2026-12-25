@@ -16,7 +16,7 @@ services:
       DOCKER_HOST: unix:///run/dind/docker.sock
     volumes:
       - specfoundry_dind_data:/var/lib/docker
-      - specfoundry_dind_socket:/run/dind
+      - dind_socket:/run/dind
     healthcheck:
       test: ["CMD", "docker", "info"]
       interval: 2s
@@ -36,7 +36,7 @@ services:
     command: ["docker", "build", "-t", "specfoundry-agents:2", "/sandbox"]
     volumes:
       - ./deploy/sandbox:/sandbox:ro
-      - specfoundry_dind_socket:/run/dind
+      - dind_socket:/run/dind
     restart: "no"
     network_mode: none
 
@@ -57,9 +57,9 @@ services:
     # Leaves out the host's Docker socket.
     volumes: !override
       - specfoundry_data:/data
-      - ${SPECFOUNDRY_FACTORY_HOST_DIR:-./examples/sample-factory}:/factory:ro
-      - specfoundry_dind_socket:/run/dind
+      - ${DEEPFACTORY_FACTORY_HOST_DIR:-${SPECFOUNDRY_FACTORY_HOST_DIR:-./examples/sample-factory}}:/factory:ro
+      - dind_socket:/run/dind
 
 volumes:
   specfoundry_dind_data:
-  specfoundry_dind_socket:
+  dind_socket:

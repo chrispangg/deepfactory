@@ -9,6 +9,14 @@ process.env[`GIT_CONFIG_KEY_${index}`] = "commit.gpgsign";
 process.env[`GIT_CONFIG_VALUE_${index}`] = "false";
 process.env.GIT_CONFIG_COUNT = String(index + 1);
 
+// Tests that need PostgreSQL or Docker are skipped without these, so a machine set up under either name runs them.
+const otherPrefix = { SPECFOUNDRY_TEST_: "DEEPFACTORY_TEST_", DEEPFACTORY_TEST_: "SPECFOUNDRY_TEST_" }; // old name
+for (const [name, value] of Object.entries(process.env)) {
+  for (const [prefix, other] of Object.entries(otherPrefix)) {
+    if (name.startsWith(prefix)) process.env[name.replace(prefix, other)] ??= value;
+  }
+}
+
 // Without `env`, Bun starts a process with the variables it had at launch, not the ones set above.
 if (typeof Bun !== "undefined") {
   for (const name of ["spawn", "spawnSync"] as const) {

@@ -3,7 +3,7 @@ import { createMDX } from "fumadocs-mdx/next";
 /** @type {import('next').NextConfig} */
 const isStandalone = process.env.NEXT_OUTPUT === "standalone";
 const isDev = process.env.NODE_ENV === "development";
-const apiTarget = process.env.SPECFOUNDRY_API_URL ?? "http://127.0.0.1:4310";
+const apiTarget = process.env.DEEPFACTORY_API_URL ?? process.env.SPECFOUNDRY_API_URL ?? "http://127.0.0.1:4310";
 
 // `demo/build.ts` sets this. The demo has its own output folder, so it never replaces the app's.
 const demoRequest = process.env.NEXT_PUBLIC_DEMO_REQUEST ?? "";

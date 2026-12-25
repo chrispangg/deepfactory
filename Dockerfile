@@ -64,6 +64,10 @@ RUN chmod +x /app/deploy/docker/entrypoint.sh \
   && ln -s /app/apps/cli/src/index.ts /usr/local/bin/specfoundry \
   && mkdir -p /data/artifacts /data/repo-cache
 
+RUN ln -s specfoundry /usr/local/bin/deepfactory
+
+# Settings work under both names, and the new one wins. These defaults stay under the old one, so that
+# they never beat a value from someone's own Compose file.
 ENV NODE_ENV=production \
     SPECFOUNDRY_HOST=0.0.0.0 \
     SPECFOUNDRY_PORT=4310 \
@@ -73,6 +77,6 @@ ENV NODE_ENV=production \
 EXPOSE 4310
 
 HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=5 \
-  CMD curl -fsS "http://127.0.0.1:${SPECFOUNDRY_PORT:-4310}/api/health" || exit 1
+  CMD curl -fsS "http://127.0.0.1:${DEEPFACTORY_PORT:-${SPECFOUNDRY_PORT:-4310}}/api/health" || exit 1
 
 ENTRYPOINT ["/app/deploy/docker/entrypoint.sh"]

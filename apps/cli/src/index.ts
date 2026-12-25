@@ -3,6 +3,9 @@
 // send your key elsewhere or to run its own code. So start this file itself, never with `bun run`, outside this repo.
 import { COMPILE_REPO_FACTORY } from "@specfoundry/core";
 import { runCli } from "./cli.ts";
+import { useBothSettingNames } from "./env-file.ts";
+
+useBothSettingNames(process.argv[2]);
 
 if (process.argv[2] === COMPILE_REPO_FACTORY) {
   await import("@specfoundry/core/repo-factory-compile");

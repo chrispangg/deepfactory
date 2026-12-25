@@ -65,7 +65,7 @@ bun run sandbox:build
 
 step "Docker networks"
 # Each network a sandbox gets needs its own firewall rules, so Docker's default network can work when these don't.
-image=$(docker images -q specfoundry-agents | head -n 1)
+image=$(docker images -q --filter 'reference=*-agents' | head -n 1)
 remove_check() { docker rm -f network-check; docker network rm network-check; } >/dev/null 2>&1
 remove_check || true
 docker network create network-check >/dev/null

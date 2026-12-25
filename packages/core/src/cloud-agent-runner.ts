@@ -24,7 +24,7 @@ import type {
   TaskRecord,
   UsageMetrics,
 } from "@specfoundry/protocol";
-import { DEFAULT_SANDBOX_IMAGE, getRepoKey, resolveInSandbox } from "@specfoundry/protocol";
+import { DEFAULT_SANDBOX_IMAGE, getRepoKey, resolveInSandbox, withBothSettingNames } from "@specfoundry/protocol";
 import {
   computeRunnerHash,
   type CompiledFactory,
@@ -1815,7 +1815,7 @@ export class CloudAgentRunEngine {
           isServerFactory: !initialRun.factorySource,
           // Secrets go to the agent's own process, because the sandbox's environment can be read by
           // anything in it for as long as it exists.
-          env: { SPECFOUNDRY_RUN_ID: runId },
+          env: withBothSettingNames({ SPECFOUNDRY_RUN_ID: runId }),
           networkPolicy: findNetworkPolicy(effectiveFactory, initialRun.workerName),
           serverUrls,
         },
@@ -2105,7 +2105,7 @@ export class CloudAgentRunEngine {
 
         for await (const chunk of this.sandboxProvider.execStream(handle, {
           cmd: cmdSpec.cmd,
-          env: { ...cmdSpec.env, ...(mcpUrl ? { SPECFOUNDRY_MCP_URL: mcpUrl } : {}) },
+          env: { ...cmdSpec.env, ...(mcpUrl ? withBothSettingNames({ SPECFOUNDRY_MCP_URL: mcpUrl }) : {}) },
           signal: combinedAbort,
         })) {
           if (!agentStarted && chunk.stream !== "exit") {

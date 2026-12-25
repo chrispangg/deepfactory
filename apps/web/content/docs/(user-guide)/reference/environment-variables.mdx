@@ -105,3 +105,16 @@ The three provider keys stay on the server, which calls the models for the agent
 | `SPECFOUNDRY_API_URL` | `http://127.0.0.1:4310` | Backend API proxy target during `next dev` or `standalone` mode |
 | `NEXT_PUBLIC_SITE_URL` | `http://localhost:4310` | Canonical site URL for Next.js metadata |
 | `NEXT_PUBLIC_GITHUB_URL` | — | Repository link in the docs navigation. Without it, there is no link. Set it when you build the web app |
+
+## Both Names Work
+
+{/* old name: start */}
+SpecFoundry is being renamed to DeepFactory. Nothing you have set up needs to change yet:
+
+- Every `SPECFOUNDRY_` variable also works as `DEEPFACTORY_`, in `.env`, Compose, `runtime.yaml` and custom agents. If both are set, the `DEEPFACTORY_` one wins. An empty value counts as not set.
+- `deepfactory` runs the same command as `specfoundry`.
+- `/deepfactory` and `@deepfactory` work in GitHub comments, next to `/specfoundry` and `@specfoundry`.
+- `specfoundry-agents:2` and `deepfactory-agents:2` mean the same sandbox image. A run uses the one your Docker host has. Your own images can set `deepfactory.user` or `specfoundry.user`.
+
+If you use your own Compose file and want the new names, list them under `environment:` too.
+{/* old name: end */}

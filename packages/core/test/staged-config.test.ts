@@ -208,7 +208,7 @@ test.each(REAL_HARNESSES)("a worker's secrets reach %s, but not the rest of its 
   await engine.executeRun(run.id);
 
   expect(readFileSync(join(agent.seen, "env"), "utf8")).toContain("NPM_READ_TOKEN=fake-npm-token\n");
-  expect(sandboxEnvs).toEqual([{ SPECFOUNDRY_RUN_ID: run.id }]);
+  expect(sandboxEnvs).toEqual([{ DEEPFACTORY_RUN_ID: run.id, SPECFOUNDRY_RUN_ID: run.id }]);
 });
 
 test("a commit hook gets the worker's secrets when SpecFoundry commits what the agent left", async () => {

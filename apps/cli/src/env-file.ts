@@ -1,9 +1,17 @@
 import { readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseEnv } from "node:util";
-import { ENV_PREFIX } from "./names.ts";
+import { fillBothSettingNames, withBothSettingNames } from "@specfoundry/protocol";
 
-const SIGN_IN_NAMES = [`${ENV_PREFIX}API_KEYS`, `${ENV_PREFIX}AUTH_ENABLED`];
+const SIGN_IN_NAMES = Object.keys(withBothSettingNames({ SPECFOUNDRY_API_KEYS: "", SPECFOUNDRY_AUTH_ENABLED: "" }));
+
+/** Makes settings work under both names. `serve` says which old ones are still in use. */
+export function useBothSettingNames(command: string | undefined): void {
+  const oldNames = fillBothSettingNames(process.env);
+  if (oldNames.length > 0 && command === "serve") {
+    console.error(`These settings still work under their old names, but not in a later major version: ${oldNames.join(", ")}`);
+  }
+}
 
 /** Adds a file's variables to the environment. Ones that are already set win. Throws if it can't be read. */
 export function loadEnvFile(path: string): void {

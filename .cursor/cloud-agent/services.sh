@@ -41,7 +41,7 @@ fi
 
 if wait_for docker info; then
   # Newest first, so this follows the tag after a rebuild.
-  image=$(docker images specfoundry-agents --format '{{.Repository}}:{{.Tag}}' | head -n 1)
+  image=$(docker images --filter 'reference=*-agents' --format '{{.Repository}}:{{.Tag}}' | head -n 1)
   if [ -n "$image" ]; then
     echo "Docker is ready, with $image."
     env+=$'\n'"export SPECFOUNDRY_TEST_DOCKER_IMAGE=$image"

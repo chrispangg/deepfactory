@@ -10,7 +10,7 @@ import type {
   SandboxHandle,
   SandboxProvider,
 } from "@specfoundry/protocol";
-import { DEFAULT_SANDBOX_IMAGE } from "@specfoundry/protocol";
+import { DEFAULT_SANDBOX_IMAGE, labelFormat, sandboxImageNames } from "@specfoundry/protocol";
 import type { ResolvedRunner } from "@specfoundry/spec";
 import { DiskWatch } from "./disk-watch.ts";
 import { EgressProxy } from "./egress-proxy.ts";
@@ -340,9 +340,8 @@ export class DockerSandboxProvider implements SandboxProvider {
 
     // If no setupCommands, use the base image directly; otherwise cache a derived layer by runnerHash.
     if (runner.setupCommands.length === 0) {
-      await this.assertDefaultImageBuilt(runner.linux.dockerImage);
       return {
-        targetRef: runner.linux.dockerImage,
+        targetRef: await this.findBaseImage(runner.linux.dockerImage),
         cacheHit: true,
       };
     }
@@ -356,8 +355,8 @@ export class DockerSandboxProvider implements SandboxProvider {
       };
     }
 
-    await this.assertDefaultImageBuilt(runner.linux.dockerImage);
-    const dockerfile = buildRunnerDockerfile(runner);
+    const dockerImage = await this.findBaseImage(runner.linux.dockerImage);
+    const dockerfile = buildRunnerDockerfile({ ...runner, linux: { ...runner.linux, dockerImage } });
     const buildDir = mkdtempSync(join(tmpdir(), "specfoundry-build-"));
     try {
       writeFileSync(join(buildDir, "Dockerfile"), dockerfile, "utf8");
@@ -385,13 +384,18 @@ export class DockerSandboxProvider implements SandboxProvider {
     };
   }
 
-  /** Docker would otherwise try to pull this local-only image and report "access denied". */
-  private async assertDefaultImageBuilt(image: string): Promise<void> {
-    if (image !== DEFAULT_SANDBOX_IMAGE) return;
-    const inspect = await this.executor.run([this.docker, "image", "inspect", image]);
-    if (inspect.exitCode !== 0 && /no such image/i.test(inspect.stderr)) {
-      throw new Error(MISSING_DEFAULT_IMAGE);
+  /**
+   * The default image may have been built under the app's other name. If it wasn't built at all, Docker
+   * would try to pull this local-only image and report "access denied".
+   */
+  private async findBaseImage(image: string): Promise<string> {
+    const names = sandboxImageNames(image);
+    if (!names.includes(DEFAULT_SANDBOX_IMAGE)) return image;
+    for (const name of names) {
+      const inspect = await this.executor.run([this.docker, "image", "inspect", name]);
+      if (inspect.exitCode === 0 || !/no such image/i.test(inspect.stderr)) return name;
     }
+    throw new Error(MISSING_DEFAULT_IMAGE);
   }
 
   async resolveRunner(runner: ResolvedRunner): Promise<ResolvedRuntimeTarget> {
@@ -532,7 +536,11 @@ export class DockerSandboxProvider implements SandboxProvider {
   private getServerRoute(): Promise<ServerRoute> {
     this.serverRoute ??= this.resolveControlPlaneContainer()
       .then((container) =>
-        findServerRoute(this.cli, { container, proxyHost: this.containerProxyHost }),
+        findServerRoute(this.cli, {
+          container,
+          proxyHost: this.containerProxyHost,
+          findDefaultImage: () => this.findBaseImage(DEFAULT_SANDBOX_IMAGE),
+        }),
       )
       .catch((err) => {
         this.serverRoute = undefined;
@@ -576,7 +584,7 @@ export class DockerSandboxProvider implements SandboxProvider {
       this.docker,
       "inspect",
       "--format",
-      `{{ index .Config.Labels "${USER_LABEL}" }}`,
+      labelFormat(USER_LABEL),
       containerId,
     ]);
     const name = label.exitCode === 0 ? label.stdout.trim() : "";

@@ -10,6 +10,7 @@ import {
   type NormalizedEvent,
   resolveInSandbox,
 } from "@specfoundry/protocol";
+import { withBothSettingNames } from "@specfoundry/protocol";
 
 export function formatPromptWithSkills(
   systemPrompt: string,
@@ -843,9 +844,11 @@ export class CustomCliHarnessAdapter implements HarnessAdapter {
     const env: Record<string, string> = {
       ...this.staticEnv,
       ...req.authEnv,
-      SPECFOUNDRY_RUNTIME_DIR: runtimeDir,
-      SPECFOUNDRY_SYSTEM_PROMPT_FILE: systemPromptFile,
-      SPECFOUNDRY_MCP_CONFIG_FILE: mcpConfigFile,
+      ...withBothSettingNames({
+        SPECFOUNDRY_RUNTIME_DIR: runtimeDir,
+        SPECFOUNDRY_SYSTEM_PROMPT_FILE: systemPromptFile,
+        SPECFOUNDRY_MCP_CONFIG_FILE: mcpConfigFile,
+      }),
     };
 
     return { cmd, env };

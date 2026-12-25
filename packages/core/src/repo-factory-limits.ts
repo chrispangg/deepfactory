@@ -1,4 +1,4 @@
-import { DEFAULT_SANDBOX_IMAGE } from "@specfoundry/protocol";
+import { DEFAULT_SANDBOX_IMAGE, sandboxImageNames } from "@specfoundry/protocol";
 import {
   computeRunnerHash,
   type BlueprintGate,
@@ -80,7 +80,7 @@ export function buildRepoFactoryLimits(options: {
     ...serverPolicies.flatMap((policy) => policy?.allowedHosts ?? []).map(normalizeHost),
   ]);
   hosts.delete("");
-  const images = new Set([DEFAULT_SANDBOX_IMAGE]);
+  const images = new Set(sandboxImageNames(DEFAULT_SANDBOX_IMAGE));
   for (const runner of Object.values(serverFactory?.runners ?? {})) {
     if (runner.linux) images.add(runner.linux.dockerImage);
   }

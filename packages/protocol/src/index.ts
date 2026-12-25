@@ -1,4 +1,13 @@
 export {
+  BOT_LOGINS,
+  COMMENT_ACK_MARKERS,
+  fillBothSettingNames,
+  labelFormat,
+  MENTION_PATTERN,
+  sandboxImageNames,
+  withBothSettingNames,
+} from "./names.ts";
+export {
   assertArtifactStoreConformance,
   assertHarnessAdapterConformance,
   assertSandboxProviderConformance,

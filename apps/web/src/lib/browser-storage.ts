@@ -2,7 +2,10 @@
 export const browserStorage = {
   get(key: string): string | null {
     try {
-      return window.localStorage.getItem(key);
+      const { localStorage } = window;
+      // Saved before the app was renamed.
+      const oldKey = key.replace(/^deepfactory:/, "specfoundry:"); // old name
+      return localStorage.getItem(key) ?? localStorage.getItem(oldKey);
     } catch {
       return null;
     }

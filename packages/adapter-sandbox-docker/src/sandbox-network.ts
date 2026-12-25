@@ -1,5 +1,4 @@
 import { lookup } from "node:dns/promises";
-import { DEFAULT_SANDBOX_IMAGE } from "@specfoundry/protocol";
 import type { ProcessExecutor } from "./docker-provider.ts";
 
 const FORWARDER_NAME = "specfoundry-proxy";
@@ -80,7 +79,7 @@ interface ContainerInfo {
 /** Finds the way for a server in the given container, or for one that runs on the Docker host itself. */
 export async function findServerRoute(
   cli: DockerCli,
-  options: { container?: string | null; proxyHost: string },
+  options: { container?: string | null; proxyHost: string; findDefaultImage: () => Promise<string> },
 ): Promise<ServerRoute> {
   const api = await cli.executor.run([cli.docker, "version", "--format", "{{.Server.APIVersion}}"]);
   const [major = 0, minor = 0] = api.stdout.trim().split(".").map(Number);
@@ -90,7 +89,8 @@ export async function findServerRoute(
     );
   }
 
-  let runtime = { image: DEFAULT_SANDBOX_IMAGE, runtime: "node" };
+  const useDefaultImage = async () => ({ image: await options.findDefaultImage(), runtime: "node" });
+  let runtime: Pick<ServerRoute, "image" | "runtime"> | undefined;
   if (options.container) {
     const failure = `Couldn't look up this server's container '${options.container}'`;
     const inspected = await runDocker(cli, ["container", "inspect", options.container], failure);
@@ -100,9 +100,10 @@ export async function findServerRoute(
     const targets = Object.entries(info?.NetworkSettings?.Networks ?? {}).flatMap(([network, { IPAddress }]) =>
       IPAddress ? [{ network, host: IPAddress }] : [],
     );
-    if (targets.length > 0) return { ...runtime, listenHost: "0.0.0.0", targets };
+    if (targets.length > 0) return { ...(runtime ?? (await useDefaultImage())), listenHost: "0.0.0.0", targets };
   }
 
+  runtime ??= await useDefaultImage();
   if (options.proxyHost !== "host.docker.internal") {
     // Containers on another Docker may not know a name that this server does, such as a Compose service's.
     const { address } = await lookup(options.proxyHost).catch(() => ({ address: options.proxyHost }));

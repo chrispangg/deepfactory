@@ -13,6 +13,7 @@
       "name": "@specfoundry/cli",
       "version": "0.1.0",
       "bin": {
+        "deepfactory": "./src/index.ts",
         "specfoundry": "./src/index.ts",
       },
       "dependencies": {

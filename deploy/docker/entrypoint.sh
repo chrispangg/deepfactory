@@ -3,6 +3,12 @@ set -euo pipefail
 
 CLI_ENTRY="/app/apps/cli/src/index.ts"
 
+# Settings work under both names. The new one wins, and an empty one counts as not set.
+setting() {
+  local new="DEEPFACTORY_$1" old="SPECFOUNDRY_$1"
+  echo "${!new:-${!old:-}}"
+}
+
 if [[ $# -gt 0 ]]; then
   case "$1" in
     validate|inspect|run|agent|benchmark|task|remote|send|follow|approve|revise|reply|stop|list|open|gate|runs|scores|trigger|runners|admin-key|serve|doctor|help|--help|-h|--version|--licenses)
@@ -14,12 +20,14 @@ if [[ $# -gt 0 ]]; then
   esac
 fi
 
-FACTORY_DIR="${SPECFOUNDRY_FACTORY_DIR:-/factory}"
+FACTORY_DIR="$(setting FACTORY_DIR)"
+FACTORY_DIR="${FACTORY_DIR:-/factory}"
 if [[ ! -f "${FACTORY_DIR}/factory.yaml" ]]; then
   FACTORY_DIR="/app/examples/sample-factory"
 fi
 
-RUNTIME_FILE="${SPECFOUNDRY_RUNTIME:-/app/examples/runtime.docker-compose.yaml}"
+RUNTIME_FILE="$(setting RUNTIME)"
+RUNTIME_FILE="${RUNTIME_FILE:-/app/examples/runtime.docker-compose.yaml}"
 
 ARGS=(
   serve
@@ -28,12 +36,14 @@ ARGS=(
   --web-dir /app/apps/web/out
 )
 
-if [[ -n "${SPECFOUNDRY_SANDBOX:-}" ]]; then
-  ARGS+=(--sandbox "$SPECFOUNDRY_SANDBOX")
+SANDBOX="$(setting SANDBOX)"
+if [[ -n "$SANDBOX" ]]; then
+  ARGS+=(--sandbox "$SANDBOX")
 fi
 
-if [[ -n "${SPECFOUNDRY_HARNESS:-}" ]]; then
-  ARGS+=(--harness "$SPECFOUNDRY_HARNESS")
+HARNESS="$(setting HARNESS)"
+if [[ -n "$HARNESS" ]]; then
+  ARGS+=(--harness "$HARNESS")
 fi
 
 exec "$CLI_ENTRY" "${ARGS[@]}"

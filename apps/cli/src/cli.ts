@@ -27,7 +27,7 @@ import {
   type ModelAccess,
   type RunTaskOutcome,
 } from "@specfoundry/core";
-import { DEFAULT_SANDBOX_IMAGE } from "@specfoundry/protocol";
+import { DEFAULT_SANDBOX_IMAGE, sandboxImageNames } from "@specfoundry/protocol";
 import type {
   HarnessAdapter,
   MissingScoreRecord,
@@ -51,7 +51,7 @@ import {
 import packageJson from "../package.json";
 import { checkRepoFactory } from "./check-repo.ts";
 import { CliError } from "./cli-error.ts";
-import { findUnusedEnvFiles, loadEnvFile } from "./env-file.ts";
+import { findUnusedEnvFiles, loadEnvFile, useBothSettingNames } from "./env-file.ts";
 import { findWebApp, readLicenses } from "./included-files.ts";
 import { COMMAND, ENV_PREFIX } from "./names.ts";
 import { resolveServer, runRemoteCommand } from "./remotes.ts";
@@ -509,6 +509,7 @@ function prepareCommand(command: string, flags: Record<string, string | boolean>
 
   if (typeof flags["env-file"] === "string") {
     loadEnvFile(flags["env-file"]);
+    useBothSettingNames(command);
   } else if (LOCAL_WORK_COMMANDS.has(command) || (SERVER_COMMANDS.has(command) && !resolveServer(flags).serverUrl)) {
     const { files, signIn } = findUnusedEnvFiles();
     if (command === "serve" && signIn) {
@@ -1953,15 +1954,20 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
     if (!dryRun) {
       for (const plan of plans) {
         if (plan.skipped || !plan.tag || !plan.dockerfile) continue;
-        if (
-          plan.baseImage === DEFAULT_SANDBOX_IMAGE &&
-          Bun.spawnSync(["docker", "image", "inspect", plan.baseImage]).exitCode !== 0
-        ) {
-          io.stderr(`${MISSING_DEFAULT_IMAGE}\n`);
-          return 1;
+        let dockerfile = plan.dockerfile;
+        const imageNames = sandboxImageNames(plan.baseImage);
+        if (imageNames.includes(DEFAULT_SANDBOX_IMAGE)) {
+          const built = imageNames.find(
+            (name) => Bun.spawnSync(["docker", "image", "inspect", name]).exitCode === 0,
+          );
+          if (!built) {
+            io.stderr(`${MISSING_DEFAULT_IMAGE}\n`);
+            return 1;
+          }
+          dockerfile = dockerfile.replace(`FROM ${plan.baseImage}`, `FROM ${built}`);
         }
         const buildProc = Bun.spawnSync(["docker", "build", "-t", plan.tag, "-"], {
-          stdin: new TextEncoder().encode(plan.dockerfile),
+          stdin: new TextEncoder().encode(dockerfile),
           stdout: "pipe",
           stderr: "pipe",
         });

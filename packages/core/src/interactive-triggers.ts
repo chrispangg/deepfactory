@@ -9,11 +9,14 @@ import type {
   SecretProvider,
   StateStore,
 } from "@specfoundry/protocol";
+import { BOT_LOGINS, COMMENT_ACK_MARKERS, MENTION_PATTERN } from "@specfoundry/protocol";
 import type { CloudAgentRunEngine } from "./cloud-agent-runner.ts";
 
 export const SPECFOUNDRY_COMMENT_ACK_MARKER = "<!-- specfoundry:ack -->";
 
-const BOT_LOGIN_SET = new Set(["specfoundry", "specfoundry-bot", "specfoundry[bot]"]);
+const BOT_LOGIN_SET = new Set(BOT_LOGINS);
+const LINE_START_MENTION = new RegExp(`(?:^|\\r?\\n)[ \\t]*${MENTION_PATTERN}(?=$|[\\s,:;-])[ \\t,:;-]*([\\s\\S]*)`, "i");
+const INLINE_MENTION = new RegExp(`(?:^|\\s)${MENTION_PATTERN}(?=$|[\\s,:;-])[ \\t,:;-]+([\\s\\S]*)`, "i");
 const DEFAULT_SLACK_MAX_SKEW_SEC = 5 * 60;
 
 function getHeader(headers: Record<string, string | undefined>, name: string): string | undefined {
@@ -40,7 +43,7 @@ function parseOwnerRepo(fullName: string | undefined): { owner: string; name: st
 }
 
 function isBotComment(author: string, userType: string | undefined, body: string): boolean {
-  if (body.includes(SPECFOUNDRY_COMMENT_ACK_MARKER)) return true;
+  if (COMMENT_ACK_MARKERS.some((marker) => body.includes(marker))) return true;
   if (userType && userType.toLowerCase() === "bot") return true;
   const lower = author.trim().toLowerCase();
   if (!lower) return false;
@@ -54,17 +57,13 @@ function isBotComment(author: string, userType: string | undefined, body: string
  */
 function extractMentionInstruction(body: string): string | null {
   // Prefer a directive at the start of a line; otherwise match an inline mention at a word boundary
-  const lineStartMatch = body.match(
-    /(?:^|\r?\n)[ \t]*(?:\/specfoundry|@specfoundry)(?=$|[\s,:;-])[ \t,:;-]*([\s\S]*)/i,
-  );
+  const lineStartMatch = body.match(LINE_START_MENTION);
   if (lineStartMatch) {
     const instruction = lineStartMatch[1]?.trim() ?? "";
     return instruction.length > 0 ? instruction : null;
   }
 
-  const inlineMatch = body.match(
-    /(?:^|\s)(?:\/specfoundry|@specfoundry)(?=$|[\s,:;-])[ \t,:;-]+([\s\S]*)/i,
-  );
+  const inlineMatch = body.match(INLINE_MENTION);
   if (inlineMatch) {
     const instruction = inlineMatch[1]?.trim() ?? "";
     return instruction.length > 0 ? instruction : null;

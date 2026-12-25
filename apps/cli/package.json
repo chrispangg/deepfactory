@@ -4,6 +4,7 @@
   "license": "Apache-2.0",
   "type": "module",
   "bin": {
+    "deepfactory": "./src/index.ts",
     "specfoundry": "./src/index.ts"
   },
   "dependencies": {
