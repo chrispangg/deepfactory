@@ -76,7 +76,7 @@ What each feature's tests cover, and what `verify` doesn't check, is in one file
 | [blueprint-stop-retry-limits.md](blueprint-stop-retry-limits.md) | Stopping or retrying a task, a task's token or cost limit |
 | [chat.md](chat.md) | `/chat`, the Changes panel |
 | [child-runs.md](child-runs.md) | Child runs, mailbox, multi-agent MCP, merging a child's changes into its parent |
-| [ci.md](ci.md) | `origin.ci.ts`, the root `verify` script, the web import and docs change checks |
+| [ci.md](ci.md) | `origin.ci.ts`, the root `verify` script, the web import and docs change checks, the copy of `main` on GitHub |
 | [cloud-agent-runs.md](cloud-agent-runs.md) | `/api/v1/runs`, `specfoundry agent`, snapshots, replies, failed runs |
 | [code-forges.md](code-forges.md) | GitHub, GitLab or Azure DevOps pull requests |
 | [demo.md](demo.md) | `demo/`, API answers the web app reads |

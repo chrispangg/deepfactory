@@ -3,6 +3,14 @@ import { origin, type JobSpec } from "@origin/ci";
 const BUN_VERSION = "1.5.0";
 const NPM = "registry.npmjs.org";
 
+/** Where `main` is copied after each merge. The contributing guide says how to set it up. */
+const GITHUB_COPY = {
+  repo: "chrispangg/specfoundry",
+  // Whether the GITHUB_SYNC_KEY secret exists. Without it, set this to false and the job only says that it
+  // skipped, because Origin fails a job that names a missing secret before the job can check for it.
+  hasKey: true,
+};
+
 const installBun = [
   `npm install --prefix /tmp/bun --no-audit --no-fund bun@${BUN_VERSION}`,
   'echo /tmp/bun/node_modules/.bin >> "$ORIGIN_CI_PATH"',
@@ -20,7 +28,7 @@ function bunJob(name: string, steps: string[], options: Partial<JobSpec> = {}): 
   };
 }
 
-origin(({ event }) => ({
+origin(({ event, branch }) => ({
   on: { pull_request: true, push: { branches: ["main"] } },
   jobs: {
     types: bunJob("Types", ["bun run typecheck"]),
@@ -115,5 +123,27 @@ origin(({ event }) => ({
         "bun test --parallel=3 packages/adapter-store-drizzle apps/cli/test -t postgres",
       ],
     },
+    // A pull request could edit this condition, so the secret's own setting must also release it only to main.
+    ...(event === "push" &&
+      branch === "main" && {
+        "github-sync": {
+          name: "Copy main to GitHub",
+          timeout: "5m",
+          platform: { cpu: 1, memory: "1Gi", disk: "8Gi" },
+          selectOn: ["**"],
+          runOnEmptyPush: true,
+          alwaysRun: true,
+          // The checkout has the full Git history whatever this says.
+          inputs: ["scripts/github-sync.sh"],
+          // Runs last, so it doesn't take a machine from the checks, and doesn't fail the run.
+          needs: ["unit", "browser"],
+          afterNeeds: "finished",
+          allowFailure: true,
+          // Only listing the host hangs SSH: Origin looks up its addresses once, and GitHub changes them.
+          egress: { allow: ["github.com"], mode: "alert" },
+          ...(GITHUB_COPY.hasKey && { secrets: ["GITHUB_SYNC_KEY"] }),
+          steps: [`sh scripts/github-sync.sh ${GITHUB_COPY.repo}`],
+        },
+      }),
   },
 }));

@@ -79,8 +79,37 @@ bun run build:web
 | `sample` | `bun run validate:sample` and `bun run run:sample:mock` |
 | `browser` | `bun run test:web`, on the web app, demo and website from `build` |
 | `services` | The tests that need Docker or PostgreSQL, when sandbox, database, server or CLI code changes |
+| `github-sync` | `scripts/github-sync.sh`, on `main` only. See [Copy of main on GitHub](#copy-of-main-on-github) |
 
 To read a job's log, run `origin pr checks <number> --log <check>`.
+
+### Copy of main on GitHub
+
+After each merge, once the tests finish, the `github-sync` job copies `main` to a private GitHub repository. It copies one way and only `main`. Origin stays the source, so don't push to the copy or merge pull requests there. When merges land close together, one run copies them all.
+
+The job never forces a push. It fails without changing anything if `main` on GitHub has commits of its own, or if the GitHub repository is public. A failed copy doesn't fail the other checks. Until it's set up, it passes and says that it skipped.
+
+To set it up:
+
+1. On GitHub, create an empty private repository, without a README, license or `.gitignore`. Put its name in `GITHUB_COPY` in `origin.ci.ts`.
+2. Make a key that is only for this, without a passphrase:
+
+```bash
+ssh-keygen -t ed25519 -N "" -C "origin sync" -f github-sync-key
+```
+
+3. In the GitHub repository, open **Settings > Deploy keys > Add deploy key**. Paste `github-sync-key.pub` and select **Allow write access**.
+4. In this repository's settings on Origin, add a CI secret named `GITHUB_SYNC_KEY` with all of `github-sync-key`, including its `BEGIN` and `END` lines. **Release it only to pushes to the default branch.** Otherwise Origin also gives it to pull requests, where changed code could read it.
+5. Delete both key files, set `hasKey` to `true` in `origin.ci.ts`, and merge that. The merge makes the first copy.
+
+Set `hasKey` only after the secret exists. Origin fails a job whose secret is missing before the job starts.
+
+To check it, compare the two commits. They match after the job finishes:
+
+```bash
+git ls-remote origin main
+git ls-remote git@github.com:<owner>/<name>.git main
+```
 
 ### Docker and PostgreSQL Tests
 
