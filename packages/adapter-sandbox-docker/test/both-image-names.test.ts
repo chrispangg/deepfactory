@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { DEFAULT_SANDBOX_IMAGE } from "@specfoundry/protocol";
-import { computeRunnerHash, type ResolvedRunner } from "@specfoundry/spec";
+import { DEFAULT_SANDBOX_IMAGE } from "@deepagentsdk/factory-protocol";
+import { computeRunnerHash, type ResolvedRunner } from "@deepagentsdk/factory-spec";
 import { type CommandResult, DockerSandboxProvider, type ProcessExecutor } from "../src/index.ts";
 
 /** The rename script skips this file, because it holds both of the app's names. */

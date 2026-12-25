@@ -2,12 +2,12 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { assertSecretProviderConformance } from "@specfoundry/protocol";
+import { assertSecretProviderConformance } from "@deepagentsdk/factory-protocol";
 import { EnvSecretProvider } from "../src/index.ts";
 
 describe("packages/adapter-secrets-env", () => {
   test("passes SecretProvider conformance suite via env and .env.secrets", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "specfoundry-secrets-test-"));
+    const dir = mkdtempSync(join(tmpdir(), "deepfactory-secrets-test-"));
     try {
       const dotenvPath = join(dir, ".env.secrets");
       writeFileSync(dotenvPath, '# comment\nFROM_FILE="file-secret-value"\nOVERRIDE_ME=from-file\n');

@@ -400,6 +400,7 @@ export function compileFactory(rootDirInput: string, options: CompileOptions = {
   const rootDir = resolve(rootDirInput);
   const allowUnsupportedHooks = options.allowUnsupportedHooks ?? false;
   const allowUnsupportedExtends = options.allowUnsupportedExtends ?? false;
+  const allowUnsupportedFeatures = options.allowUnsupportedFeatures ?? false;
   const diagnostics: Diagnostic[] = [];
 
   // 1. Read & validate factory.yaml
@@ -545,8 +546,51 @@ export function compileFactory(rootDirInput: string, options: CompileOptions = {
   const factoryNetworkPolicy = normalizeNetworkPolicy(factoryData.networkPolicy);
   const factoryHooks = normalizeHooks(factoryData.hooks);
 
+  const nonDeferredRepos = repositories.filter((r) => !r.deferred);
+  if (!allowUnsupportedFeatures && nonDeferredRepos.length > 1) {
+    diagnostics.push({
+      severity: "error",
+      code: "UNSUPPORTED_MULTI_REPO",
+      message: `factory.yaml declares ${nonDeferredRepos.length} non-deferred repositories (${nonDeferredRepos
+        .map((r) => `${r.owner}/${r.name}`)
+        .join(", ")}), which requires checking out more than one repository per run. This runtime checks out at most one repository per run; mark extra repositories with 'deferred: true' to choose one at launch.`,
+      file: "factory.yaml",
+    });
+  }
+
+  const rawIntegrations = Array.isArray(factoryData.integrations)
+    ? (factoryData.integrations as Array<Record<string, unknown>>)
+    : [];
+  if (!allowUnsupportedFeatures && rawIntegrations.length > 0) {
+    const types = rawIntegrations.map((i) => String(i.type)).join(", ");
+    diagnostics.push({
+      severity: "error",
+      code: "UNSUPPORTED_INTEGRATIONS",
+      message: `factory.yaml declares 'integrations' (${types}), which are not supported by this runtime. Configure notifications and triggers in runtime.yaml or webhooks/ instead.`,
+      file: "factory.yaml",
+    });
+  }
+
+  const rawCloudProviders =
+    factoryData.cloudProviders &&
+    typeof factoryData.cloudProviders === "object" &&
+    !Array.isArray(factoryData.cloudProviders)
+      ? (factoryData.cloudProviders as Record<string, unknown>)
+      : undefined;
+  const cloudProviderKeys = rawCloudProviders
+    ? Object.keys(rawCloudProviders).filter((k) => !k.startsWith("x-"))
+    : [];
+  if (!allowUnsupportedFeatures && cloudProviderKeys.length > 0) {
+    diagnostics.push({
+      severity: "error",
+      code: "UNSUPPORTED_CLOUD_PROVIDERS",
+      message: `factory.yaml declares 'cloudProviders' (${cloudProviderKeys.join(", ")}), which are not supported by this runtime.`,
+      file: "factory.yaml",
+    });
+  }
+
   // Validate factory-level hook paths & repo refs
-  validateHookSources(factoryHooks, repositories, "factory.yaml", diagnostics);
+  validateHookSources(factoryHooks, repositories, "factory.yaml", diagnostics, allowUnsupportedHooks);
 
   // 4. Factory workerDefaults / scorerDefaults
   const rawWorkerDefaults = (factoryData.workerDefaults ??
@@ -563,7 +607,13 @@ export function compileFactory(rootDirInput: string, options: CompileOptions = {
       ? normalizeMcpServers(rawWorkerDefaults.mcpServers)
       : factoryMcpServers;
   const defaultWorkerHooks = normalizeHooks(rawWorkerDefaults.hooks);
-  validateHookSources(defaultWorkerHooks, repositories, "factory.yaml", diagnostics);
+  validateHookSources(
+    defaultWorkerHooks,
+    repositories,
+    "factory.yaml",
+    diagnostics,
+    allowUnsupportedHooks,
+  );
 
   const rawScorerDefaults = (factoryData.scorerDefaults ?? {}) as Record<string, unknown>;
   const defaultScorerModel =
@@ -616,6 +666,14 @@ export function compileFactory(rootDirInput: string, options: CompileOptions = {
         )
       : [];
     const caps = (parsed.data.capabilities ?? {}) as Record<string, unknown>;
+    if (!allowUnsupportedFeatures && caps.computerUse === true) {
+      diagnostics.push({
+        severity: "error",
+        code: "UNSUPPORTED_COMPUTER_USE",
+        message: `Runner '${runnerName}' enables 'capabilities.computerUse', which is not supported by this runtime.`,
+        file: entry.relPath,
+      });
+    }
     const shape = parsed.data.instanceShape as { vcpus: number; memoryGb: number } | undefined;
 
     const resolvedRunner: ResolvedRunner = {
@@ -667,8 +725,6 @@ export function compileFactory(rootDirInput: string, options: CompileOptions = {
   const workers: Record<string, ResolvedWorker> = {};
   const workerRawSpawnableBy = new Map<string, { file: string; list?: string[] }>();
   const workerEntries = listDirectoryEntriesNoSymlink(rootDir, join(rootDir, "workers"), diagnostics);
-
-  const nonDeferredRepos = repositories.filter((r) => !r.deferred);
 
   for (const entry of workerEntries) {
     if (!entry.isDirectory) continue;
@@ -773,11 +829,21 @@ export function compileFactory(rootDirInput: string, options: CompileOptions = {
     const requiredRepos = [...resolvedRequiredMap.values()].sort((a, b) =>
       repoKey(a).localeCompare(repoKey(b)),
     );
+    if (!allowUnsupportedFeatures && workerRequiredRefs.length > 0 && requiredRepos.length > 1) {
+      diagnostics.push({
+        severity: "error",
+        code: "UNSUPPORTED_MULTI_REPO",
+        message: `Worker '${workerName}' requires ${requiredRepos.length} repositories (${requiredRepos
+          .map((r) => `${r.owner}/${r.name}`)
+          .join(", ")}), but this runtime checks out at most one repository per run.`,
+        file: workerRel,
+      });
+    }
 
     // Hooks: worker replaces workerDefaults, factory hooks always appended
     const ownHooks =
       "hooks" in workerData ? normalizeHooks(workerData.hooks) : [...defaultWorkerHooks];
-    validateHookSources(ownHooks, repositories, workerRel, diagnostics);
+    validateHookSources(ownHooks, repositories, workerRel, diagnostics, allowUnsupportedHooks);
     const effectiveHooks = [...ownHooks, ...factoryHooks];
 
     const effectiveHarnessType =
@@ -908,6 +974,9 @@ export function compileFactory(rootDirInput: string, options: CompileOptions = {
       allowUnsupportedExtends,
       diagnostics,
     );
+    if (resolvedBlueprint) {
+      deriveBlueprintSpawnableBy(resolvedBlueprint, workers);
+    }
   }
 
   // 9. Discover Webhooks
@@ -1133,6 +1202,18 @@ export function compileFactory(rootDirInput: string, options: CompileOptions = {
           diagnostics,
         );
         if (resolvedRepo) requiredMap.set(repoKey(resolvedRepo), resolvedRepo);
+      }
+      if (!allowUnsupportedFeatures && autoRequiredRefs.length > 0 && requiredMap.size > 1) {
+        diagnostics.push({
+          severity: "error",
+          code: "UNSUPPORTED_MULTI_REPO",
+          message: `Automation '${autoName}' requires ${requiredMap.size} repositories (${[
+            ...requiredMap.values(),
+          ]
+            .map((r) => `${r.owner}/${r.name}`)
+            .join(", ")}), but this runtime checks out at most one repository per run.`,
+          file: autoRel,
+        });
       }
 
       const resolvedAuto: ResolvedAutomation = {
@@ -1511,6 +1592,15 @@ export function compileFactory(rootDirInput: string, options: CompileOptions = {
         }
       }
 
+      if (!allowUnsupportedFeatures && startingRepoRefs.length > 1) {
+        diagnostics.push({
+          severity: "error",
+          code: "UNSUPPORTED_MULTI_REPO",
+          message: `Benchmark task '${taskSlug}' declares ${startingRepoRefs.length} startingRepoRefs, but this runtime checks out at most one repository per run.`,
+          file: meta.relPath,
+        });
+      }
+
       resolvedTasks.push({
         slug: taskSlug,
         title: String(parsedTask.data.title),
@@ -1575,11 +1665,36 @@ export function compileFactory(rootDirInput: string, options: CompileOptions = {
   return { ok: true, factory: compiled, diagnostics };
 }
 
+function deriveBlueprintSpawnableBy(
+  blueprint: ResolvedBlueprint,
+  workers: Record<string, ResolvedWorker>,
+): void {
+  const allowed = new Map<string, Set<string>>();
+  for (const name of Object.keys(workers)) {
+    allowed.set(name, new Set());
+  }
+
+  const visitScope = (scopeWorker: string, stages: Record<string, ResolvedBlueprintStage>) => {
+    for (const stage of Object.values(stages)) {
+      allowed.get(stage.worker)?.add(scopeWorker);
+      if (stage.kind === "scope") {
+        visitScope(stage.worker, stage.stages);
+      }
+    }
+  };
+
+  visitScope(blueprint.worker, blueprint.stages);
+  for (const [name, worker] of Object.entries(workers)) {
+    worker.spawnableBy = [...(allowed.get(name) ?? [])].sort();
+  }
+}
+
 function validateHookSources(
   hooks: HookSource[],
   repositories: RepositoryDecl[],
   file: string,
   diagnostics: Diagnostic[],
+  allowUnsupportedHooks: boolean,
 ): void {
   for (const hook of hooks) {
     if (hook.repository) {
@@ -1592,6 +1707,14 @@ function validateHookSources(
         });
       }
       resolveRepoReference(hook.repository, repositories, file, "Hook source repository", diagnostics);
+      if (!allowUnsupportedHooks) {
+        diagnostics.push({
+          severity: "error",
+          code: "UNSUPPORTED_REPO_HOOKS",
+          message: `Hook source '${hook.path}' in repository '${hook.repository.owner}/${hook.repository.name}' is not supported by this runtime; hooks must use an absolute path on the runner.`,
+          file,
+        });
+      }
     } else {
       const looksAbsolute = hook.path.startsWith("/") || /^[A-Za-z]:[\\/]/.test(hook.path);
       if (!looksAbsolute) {

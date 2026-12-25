@@ -9,8 +9,8 @@ import type {
   SandboxExecRequest,
   SandboxHandle,
   SandboxProvider,
-} from "@specfoundry/protocol";
-import type { ResolvedRunner } from "@specfoundry/spec";
+} from "@deepagentsdk/factory-protocol";
+import type { ResolvedRunner } from "@deepagentsdk/factory-spec";
 import { EgressProxy } from "./egress-proxy.ts";
 import { readFilesInside, writeFileInside } from "./local-files.ts";
 

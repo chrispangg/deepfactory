@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import type { EventRecord, MissingScoreRecord, ScoreRecord, StateStore } from "@specfoundry/protocol";
-import type { CompiledFactory, ResolvedScorer } from "@specfoundry/spec";
+import type { EventRecord, MissingScoreRecord, ScoreRecord, StateStore } from "@deepagentsdk/factory-protocol";
+import type { CompiledFactory, ResolvedScorer } from "@deepagentsdk/factory-spec";
 import type { RequestedFor } from "./usage-limits.ts";
 
 export interface ScorerGradeContext {

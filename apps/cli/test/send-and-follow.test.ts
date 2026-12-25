@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { buildChat } from "@specfoundry/web/chat/build-chat";
-import { loadChat } from "@specfoundry/web/chat/chat-source";
+import { buildChat } from "@deepagentsdk/factory-web/chat/build-chat";
+import { loadChat } from "@deepagentsdk/factory-web/chat/chat-source";
 import { toChatLines } from "../src/chat-lines.ts";
 import { describeAddress } from "../src/repo.ts";
 import { createServerApi } from "../src/server-api.ts";
@@ -278,7 +278,7 @@ describe("following work", () => {
     const id = readId(sent.stdout);
     expect(sent.code).toBe(3);
     expect(sent.stdout).toContain("Needs approval: Is it good?");
-    expect(sent.stdout).toContain(`specfoundry approve ${id}\n`);
+    expect(sent.stdout).toContain(`deepfactory approve ${id}\n`);
     expect(sent.stdout).toContain(`${server.url}/chat?id=${id}`);
 
     const waiting = start(["follow", "--wait"]);
@@ -314,7 +314,7 @@ describe("following work", () => {
     const { code, stdout, stderr } = await watching.ended;
     const id = readId(stdout);
     expect(code).toBe(exitCode);
-    expect(stderr).toContain(`Watch again: specfoundry follow ${id}`);
+    expect(stderr).toContain(`Watch again: deepfactory follow ${id}`);
     host.release("code");
     expect(await server.waitForEnd(id)).toMatchObject({ status: "completed" });
   }, 30_000);
@@ -340,7 +340,7 @@ test("lists this repo's work, and never guesses between several", async () => {
   expect(requests.map(({ title }) => title).sort()).toEqual(["First", "Second"]);
   expect((await run(["list", "--all"])).stdout).toContain("In no repo");
   const asked = await run(["follow"]);
-  expect(asked).toMatchObject({ code: 2, stderr: expect.stringContaining("Say which: specfoundry follow <id>") });
+  expect(asked).toMatchObject({ code: 2, stderr: expect.stringContaining("Say which: deepfactory follow <id>") });
   expect(asked.stderr).toContain("First");
 }, 30_000);
 
@@ -357,7 +357,7 @@ test("says why Git refuses a repo that another user owns", async () => {
     expect(stderr).toContain('--user "$(id -u):$(id -g)"');
   }
   // As in a container, where the server comes from the environment.
-  expect(await run(["list"], { env: { ...env, SPECFOUNDRY_SERVER_URL: server.url } })).toMatchObject({
+  expect(await run(["list"], { env: { ...env, DEEPFACTORY_SERVER_URL: server.url } })).toMatchObject({
     code: 2,
     stderr: expect.stringContaining("detected dubious ownership"),
   });

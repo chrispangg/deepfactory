@@ -1,5 +1,5 @@
-import type { GateRecord } from "@specfoundry/web/api";
-import type { Chat } from "@specfoundry/web/chat/build-chat";
+import type { GateRecord } from "@deepagentsdk/factory-web/api";
+import type { Chat } from "@deepagentsdk/factory-web/chat/build-chat";
 import { describeQuestion } from "./chat-lines.ts";
 import { COMMAND } from "./names.ts";
 import { cleanText } from "./servers.ts";

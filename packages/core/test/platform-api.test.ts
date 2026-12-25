@@ -2,16 +2,16 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { cpSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { MockHarnessAdapter } from "@specfoundry/adapter-harness-mock";
-import { LocalSandboxProvider } from "@specfoundry/adapter-sandbox-docker";
-import { EnvSecretProvider } from "@specfoundry/adapter-secrets-env";
+import { MockHarnessAdapter } from "@deepagentsdk/factory-adapter-harness-mock";
+import { LocalSandboxProvider } from "@deepagentsdk/factory-adapter-sandbox-docker";
+import { EnvSecretProvider } from "@deepagentsdk/factory-adapter-secrets-env";
 import {
   LocalFsArtifactStore,
   PgStateStore,
   SqliteStateStore,
   type PgQueryExecutor,
-} from "@specfoundry/adapter-store-drizzle";
-import { compileFactory } from "@specfoundry/spec";
+} from "@deepagentsdk/factory-adapter-store-drizzle";
+import { compileFactory } from "@deepagentsdk/factory-spec";
 import {
   BlueprintOrchestrator,
   CloudAgentRunEngine,
@@ -29,7 +29,7 @@ import {
 const SAMPLE_FACTORY = resolve(import.meta.dir, "../../../examples/sample-factory");
 
 const tempDirs: string[] = [];
-function makeTempDir(prefix = "specfoundry-platform-api-"): string {
+function makeTempDir(prefix = "deepfactory-platform-api-"): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   tempDirs.push(dir);
   return dir;
@@ -235,7 +235,7 @@ describe("Tier 3 Platform APIs", () => {
         harnessType: "mock",
         git: {
           baseBranch: "main",
-          workingBranch: "specfoundry/run-files-1",
+          workingBranch: "deepfactory/run-files-1",
           uncommittedDiff: sampleDiff,
           untrackedFiles: {
             "src/new-feature.ts": Buffer.from("export const ok = true;\n", "utf8").toString(
@@ -305,7 +305,7 @@ describe("Tier 3 Platform APIs", () => {
   });
 
   test("GET/PUT /api/v1/factory/files blocks path traversal, rejects invalid YAML without mutating disk, and saves valid updates", async () => {
-    const tempFactoryDir = makeTempDir("specfoundry-factory-copy-");
+    const tempFactoryDir = makeTempDir("deepfactory-factory-copy-");
     cpSync(SAMPLE_FACTORY, tempFactoryDir, { recursive: true });
 
     const { store, handler } = createTestHarness(tempFactoryDir);

@@ -10,6 +10,7 @@ export {
   REDACTED_PLACEHOLDER,
   redactEvent,
   redactString,
+  requireAdminRole,
   resolveControlPlaneAuthConfig,
   resolveEffectiveBudget,
   SecretRedactor,
@@ -133,7 +134,7 @@ export {
   handleGitHubPrCommentTrigger,
   parseAgentMentionCommand,
   parseSlashCommandArgs,
-  SPECFOUNDRY_COMMENT_ACK_MARKER,
+  DEEPFACTORY_COMMENT_ACK_MARKER,
   stripTeamsMentions,
   verifyAndHandleSlackWebhook,
   verifyAndHandleTeamsWebhook,
@@ -191,6 +192,7 @@ export {
   SUPPORTED_HOOK_FORMATS,
   type HookPolicySummary,
   type HookStagingErrorCode,
+  type RunnerHookFileReader,
 } from "./hooks-staging.ts";
 export { readAdminKey, setUpSignIn, type SignIn } from "./sign-in.ts";
 export {
@@ -209,7 +211,18 @@ export {
   type RepoFactoriesOptions,
   type RepoFactoryCheck,
 } from "./repo-factories.ts";
-export { RepoSecretStore } from "./repo-secrets.ts";
+export { RepoSecretStore, type RepoSecretsEntry } from "./repo-secrets.ts";
+export {
+  isValidRepoFactoryEditPath,
+  RepoFactoryEditor,
+  type FactoryEditConflictFile,
+  type FactoryEditPrSummary,
+  type ProposeRepoFactoryPrInput,
+  type ProposeRepoFactoryPrResult,
+  type RepoFactoryEditState,
+  type ValidateRepoFactoryEditsInput,
+  type ValidateRepoFactoryEditsResult,
+} from "./repo-factory-editor.ts";
 export {
   COMPILE_REPO_FACTORY,
   REPO_FACTORY_FOLDER,
@@ -247,6 +260,7 @@ export {
 } from "./scorer-engine.ts";
 export {
   aggregateSpendAnalytics,
+  collectFactorySourceFiles,
   extractSnapshotFiles,
   extractUtf8Preview,
   handlePlatformApiRequest,
@@ -281,6 +295,7 @@ export {
   type ControlPlaneDeps,
   type ControlPlaneRuntimeInfo,
   type LiveStreamMessage,
+  type RunFactoryPayload,
   type StartServerOptions,
   type TaskListItem,
 } from "./server.ts";

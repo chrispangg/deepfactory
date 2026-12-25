@@ -1,27 +1,27 @@
 ---
 title: Security & Networking
-description: Harden self-hosted SpecFoundry deployments with Control Plane Auth & RBAC, Secret Redaction, Budget Guardrails, EgressProxy, and TLS reverse proxies.
+description: Harden self-hosted DeepFactory deployments with Control Plane Auth & RBAC, Secret Redaction, Budget Guardrails, EgressProxy, and TLS reverse proxies.
 ---
 
-Before exposing a SpecFoundry Control Plane outside `127.0.0.1`, check that sign-in is on, set a shared session secret, and verify your sandbox isolation model.
+Before exposing a DeepFactory Control Plane outside `127.0.0.1`, check that sign-in is on, set a shared session secret, and verify your sandbox isolation model.
 
 ## Control Plane Authentication & RBAC
 
-SpecFoundry includes native API key and signed session-cookie authentication (`packages/core/src/auth-guardrails.ts`).
+DeepFactory includes native API key and signed session-cookie authentication (`packages/core/src/auth-guardrails.ts`).
 
 ### Enabling Auth
 
-Configure keys via `SPECFOUNDRY_API_KEYS` or the `auth:` block in `runtime.yaml`:
+Configure keys via `DEEPFACTORY_API_KEYS` or the `auth:` block in `runtime.yaml`:
 
 ```bash title=".env"
 # Format: <user>:<role>:<key> (comma-separated); bare <key> defaults to user=admin, role=admin
-SPECFOUNDRY_API_KEYS=alice:admin:sf_key_admin_...,ci-runner:operator:sf_key_ops_...,auditor:viewer:sf_key_ro_...
-SPECFOUNDRY_SESSION_SECRET=<64-hex-random-secret>
+DEEPFACTORY_API_KEYS=alice:admin:sf_key_admin_...,ci-runner:operator:sf_key_ops_...,auditor:viewer:sf_key_ro_...
+DEEPFACTORY_SESSION_SECRET=<64-hex-random-secret>
 ```
 
-That's the `.env` file next to `docker-compose.yml`. Without Compose, name it: `specfoundry serve --env-file .env`.
+That's the `.env` file next to `docker-compose.yml`. Without Compose, name it: `deepfactory serve --env-file .env`.
 
-When at least one key is present (or `SPECFOUNDRY_AUTH_ENABLED=true` / `auth.enabled: true`), every `/api/*` and `/api/v1/*` endpoint (except `/api/health`, `/api/auth/*`, and the public `/api/search` docs index) requires authentication.
+When at least one key is present (or `DEEPFACTORY_AUTH_ENABLED=true` / `auth.enabled: true`), every `/api/*` and `/api/v1/*` endpoint (except `/api/health`, `/api/auth/*`, and the public `/api/search` docs index) requires authentication.
 
 ### When No Keys Are Set
 
@@ -33,23 +33,23 @@ What happens depends on who can reach the server:
 | New, and other machines can reach it | On. The first start makes an admin key and prints it in the log |
 | In use without keys before the upgrade, and other machines can reach it | Off, so that nobody is locked out. The log and the web app warn you until you choose |
 
-A Docker container always counts as reachable. If you put a tunnel or reverse proxy in front of a server that listens only on `127.0.0.1`, set `SPECFOUNDRY_API_KEYS`, because SpecFoundry can't tell that others can reach it.
+A Docker container always counts as reachable. If you put a tunnel or reverse proxy in front of a server that listens only on `127.0.0.1`, set `DEEPFACTORY_API_KEYS`, because DeepFactory can't tell that others can reach it.
 
 The key is kept in the database, so restarts and replicas use the same one. To see it again:
 
 ```bash
-docker compose exec control-plane specfoundry admin-key
+docker compose exec control-plane deepfactory admin-key
 ```
 
-Setting `SPECFOUNDRY_API_KEYS` replaces that key. If you remove your keys later, sign-in stays on with the server's own key.
+Setting `DEEPFACTORY_API_KEYS` replaces that key. If you remove your keys later, sign-in stays on with the server's own key.
 
-To choose for yourself, set `SPECFOUNDRY_AUTH_ENABLED` or `auth.enabled`. With `true`, a server without keys makes one. With `false`, sign-in is off and there's no warning. Use `false` only when something else already keeps strangers away.
+To choose for yourself, set `DEEPFACTORY_AUTH_ENABLED` or `auth.enabled`. With `true`, a server without keys makes one. With `false`, sign-in is off and there's no warning. Use `false` only when something else already keeps strangers away.
 
 ### Checking That Auth Is On
 
 Open `https://<your-domain>/api/health` in a private browser window. It works without signing in, and should show `"authEnabled":true`.
 
-If it shows `false`, anyone who can reach the server can read every run, start runs that use your provider keys, and open pull requests with your git token. Set `SPECFOUNDRY_API_KEYS` or `SPECFOUNDRY_AUTH_ENABLED=true`, then deploy again. The repository's Compose files pass both on from `.env` or Dokploy's **Environment** tab. If you use your own Compose file, [list them there too](/docs/self-hosting/dokploy-and-coolify#raw-compose-files), or they do nothing. If the server was public while auth was off, replace those keys.
+If it shows `false`, anyone who can reach the server can read every run, start runs that use your provider keys, and open pull requests with your git token. Set `DEEPFACTORY_API_KEYS` or `DEEPFACTORY_AUTH_ENABLED=true`, then deploy again. The repository's Compose files pass both on from `.env` or Dokploy's **Environment** tab. If you use your own Compose file, [list them there too](/docs/self-hosting/dokploy-and-coolify#raw-compose-files), or they do nothing. If the server was public while auth was off, replace those keys.
 
 ### Supported Credential Methods
 
@@ -64,11 +64,11 @@ All key and cookie signature comparisons use constant-time `timingSafeEqual`.
 
 | Role | Allowed Operations |
 | --- | --- |
-| `admin` | Full read and write access across runs, blueprints, gates, studio, benchmarks, and analytics |
-| `operator` | Full read and write access (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`) |
-| `viewer` | Read-only `GET` access; mutating requests return `403 Forbidden` |
+| `admin` | Full read and write access across runs, blueprints, gates, benchmarks, analytics, server factory updates (`PUT /api/v1/factory/files`), and per-repository secrets (`/api/v1/repo-secrets`) |
+| `operator` | Read and write access for runs, blueprints, gates, repo-factory PR edits, and benchmarks; cannot read or manage `/api/v1/repo-secrets` or write server factory files (`403 Forbidden`) |
+| `viewer` | Read-only `GET` access (excluding `/api/v1/repo-secrets`); mutating requests return `403 Forbidden` |
 
-`specfoundry send` gives the server an address without a login, a branch and a commit. The server uses its own git token to read them, and only contacts [the git hosts it's set up for](/docs/reference/rest-api#checking-a-repo).
+`deepfactory send` gives the server an address without a login, a branch and a commit. The server uses its own git token to read them, and only contacts [the git hosts it's set up for](/docs/reference/rest-api#checking-a-repo).
 
 Give each person their own key. Approvals and messages are saved under the name on the key, and [a request can't choose another name](/docs/reference/rest-api#whose-name-is-saved).
 
@@ -93,13 +93,13 @@ The factory folder you give the server is trusted. A factory from a repo's `fact
 | --- | --- |
 | A secret | Refused, unless [the secret was given to that repo](/docs/foundry-config/repo-factories#giving-a-repo-a-secret) |
 | Hooks, links, submodules, or files outside `factory/` | Refused |
-| A Docker image | Only `specfoundry-agents:2`, images that the server's own factory uses, and `repoFactories.images` |
+| A Docker image | Only `deepfactory-agents:2`, images that the server's own factory uses, and `repoFactories.images` |
 | Setup commands for the image | Refused |
 | A network host | Only the repo's git host, the common package sites, hosts that the server's own factory lists, and `repoFactories.hosts`. A factory that doesn't mention the network gets that same list |
 | An MCP server | Allowed. If it has a URL, the host must be on the list |
 | A larger sandbox | Lowered to the server's [`limits`](/docs/self-hosting/runtime-yaml#limits), with a note |
 | Other repositories | Left out, with a note. Only the repo itself is used |
-| Automations, webhooks, benchmarks, integrations or cloud providers | Left out, with a note |
+| Automations, webhooks, or benchmarks | Left out, with a note |
 | Settings that start with `x-` | Ignored, with a note |
 | Many or large files | Refused over 200 files, 1 MB, 100 stages or 10 scorers, or if reading it takes over 10 seconds |
 
@@ -109,7 +109,7 @@ You can [widen some of these](/docs/self-hosting/runtime-yaml#repofactories) in 
 
 Names that could act as a path, a command option or a built-in JavaScript name are refused too.
 
-The server reads the folder with git, without running anything in it. It sends the git token only to the address of the git host, and doesn't follow redirects.
+The server reads the folder with git, without running anything in it. When proposing factory edits from a run (`POST /api/tasks/:id/factory/pr` or `POST /api/v1/runs/:id/factory/pr`), it compiles and checks the edited files in the same isolated process, commits via git plumbing without checking out a working tree, and pushes to a fresh branch. It sends the git token only to the address of the git host, and doesn't follow redirects.
 
 The limits and secrets belong to the repo under the name its host gives it now. GitHub, GitLab and Azure DevOps are asked for that name first, so using a repo's old name doesn't get it a second set. If the host doesn't answer, the name you entered counts.
 
@@ -125,7 +125,7 @@ Runs that follow a repo's own factory have these limits, which the factory can't
 | Child runs | 10 for each task or request. Child runs can't start their own | No limit |
 | Model use | 10 million tokens or US$20 for each task, and US$50 a day for the repo. [Change them](/docs/self-hosting/runtime-yaml#limits-for-repos) for your server | Only the limits you set |
 | Agents | Only those [whose model the server calls](/docs/foundry-config/workers-and-harnesses#provider-keys) | All of them |
-| Hosts on private networks | Only those in `SPECFOUNDRY_SANDBOX_PRIVATE_HOSTS` or `sandbox.privateHosts` | Also those in a worker's `allowedHosts` |
+| Hosts on private networks | Only those in `DEEPFACTORY_SANDBOX_PRIVATE_HOSTS` or `sandbox.privateHosts` | Also those in a worker's `allowedHosts` |
 
 The server counts each model reply as it ends. At a limit it stops the repo's runs at their next reply and saves their work, so they can go over by the replies under way, at most five for each run. A new day starts at midnight UTC. A repo's run fails with a reason if its agent would call the model itself, such as with a subscription login, or if the [model's price isn't known](/docs/foundry-config/studio-and-analytics#run-budget-guardrails). Provider features that cost extra, such as faster service, image generation and hosted code execution, are left out of its requests.
 
@@ -134,7 +134,7 @@ The requests the server makes itself, for [scores](/docs/foundry-config/scorers-
 - A scorer that names a model gives [no score, and says why](/docs/foundry-config/scorers-and-benchmarks#when-the-model-doesnt-answer).
 - A choice between stages or approvals goes by the [words of its conditions](/docs/concepts/blueprints-and-gates) instead.
 
-**Is your GitLab on a private network?** Add its host to `SPECFOUNDRY_SANDBOX_PRIVATE_HOSTS` before its repos run their own factory. Otherwise their sandboxes can't reach it. The same goes for private package registries. Every repo's factory can then reach these hosts, so list only what all of them may use.
+**Is your GitLab on a private network?** Add its host to `DEEPFACTORY_SANDBOX_PRIVATE_HOSTS` before its repos run their own factory. Otherwise their sandboxes can't reach it. The same goes for private package registries. Every repo's factory can then reach these hosts, so list only what all of them may use.
 
 The limits on the sandbox need Docker sandboxes with `useInternalNetwork: true`. With `false`, nothing keeps a sandbox from private networks. The `local` provider limits only time, places, child runs and model use. So does `azure-aca-sessions`, where the session pool sets the size and the network.
 
@@ -142,11 +142,11 @@ The limits on the sandbox need Docker sandboxes with `useInternalNetwork: true`.
 
 A run's token only opens `/api/v1/mcp/multi-agent`, and only for that run and its direct children and parent. With auth enabled, it can't read other runs, start unrelated ones, or sign in.
 
-When a parent and child [exchange files](/docs/cloud-runs/multi-agent-orchestration#how-files-move-between-runs), files that git ignores and files that hold one of the run's secrets are left out. Only secrets SpecFoundry knows about are found, so don't leave other keys in files that git tracks or would add.
+When a parent and child [exchange files](/docs/cloud-runs/multi-agent-orchestration#how-files-move-between-runs), files that git ignores and files that hold one of the run's secrets are left out. Only secrets DeepFactory knows about are found, so don't leave other keys in files that git tracks or would add.
 
 ## If a Run Token Reached a Repository
 
-Earlier versions could commit SpecFoundry's own files to the agent's branch. This happened with the `local` sandbox, and in any sandbox with a custom harness whose `runtimeDir` was inside the workspace.
+Earlier versions could commit DeepFactory's own files to the agent's branch. This happened with the `local` sandbox, and in any sandbox with a custom harness whose `runtimeDir` was inside the workspace.
 
 The files hold a run token starting with `sf_run_`, the worker's prompt and skills, and your MCP server settings, including any keys written in them.
 
@@ -178,22 +178,22 @@ Keep `useInternalNetwork: true` (default). With `false`, sandboxes share Docker'
 
 ### Secrets in a Sandbox
 
-A worker's secrets, except for model keys, go to the agent's process and what it starts, and to the repository's commit hooks when SpecFoundry commits what the agent left. They aren't in the environment of the sandbox itself.
+A worker's secrets, except for model keys, go to the agent's process and what it starts, and to the repository's commit hooks when DeepFactory commits what the agent left. They aren't in the environment of the sandbox itself.
 
 ### If Containers Can't Reach Each Other
 
-Some hosts have a firewall that blocks traffic between containers. What you see depends on how you run SpecFoundry:
+Some hosts have a firewall that blocks traffic between containers. What you see depends on how you run DeepFactory:
 
 - **With Docker Compose:** the Control Plane can't reach PostgreSQL. Its container turns `unhealthy`, and its log stays empty.
-- **With the Control Plane directly on the host:** it starts, but sandboxes have no network. A clone fails after about two minutes with `Failed to connect to github.com:443 over proxy specfoundry-proxy`.
+- **With the Control Plane directly on the host:** it starts, but sandboxes have no network. A clone fails after about two minutes with `Failed to connect to github.com:443 over proxy deepfactory-proxy`.
 
 To confirm it, let one container call another on the host:
 
 ```bash
 docker network create firewall-check
-docker run -d --name firewall-check --network firewall-check specfoundry-agents:2 \
+docker run -d --name firewall-check --network firewall-check deepfactory-agents:2 \
   node -e 'require("http").createServer((_, res) => res.end("ok\n")).listen(8080)'
-docker run --rm --network firewall-check specfoundry-agents:2 \
+docker run --rm --network firewall-check deepfactory-agents:2 \
   curl -sS -m 5 --retry 3 --retry-connrefused http://firewall-check:8080
 docker rm -f firewall-check
 docker network rm firewall-check
@@ -204,10 +204,10 @@ docker network rm firewall-check
 A common cause is a rule left in the older `iptables-legacy`, while Docker writes its own rules to the newer `iptables`. `sudo iptables-legacy -S FORWARD` then shows `-P FORWARD DROP`. To fix it, stop the firewall from filtering traffic within a Docker network, now and after a restart:
 
 ```bash
-echo br_netfilter | sudo tee /etc/modules-load.d/specfoundry.conf
-echo 'net.bridge.bridge-nf-call-iptables = 0' | sudo tee /etc/sysctl.d/99-specfoundry.conf
+echo br_netfilter | sudo tee /etc/modules-load.d/deepfactory.conf
+echo 'net.bridge.bridge-nf-call-iptables = 0' | sudo tee /etc/sysctl.d/99-deepfactory.conf
 sudo modprobe br_netfilter
-sudo sysctl -p /etc/sysctl.d/99-specfoundry.conf
+sudo sysctl -p /etc/sysctl.d/99-deepfactory.conf
 ```
 
 Sandboxes stay closed off, because each one is alone on its network with its forwarder. Kubernetes needs this setting on, so if it runs on the same host, change the firewall rule instead.
@@ -242,11 +242,11 @@ Agents can't read the provider keys they use, except in the cases where [the age
 
 ## Reverse Proxy & TLS Checklist
 
-When placing SpecFoundry behind Nginx, Caddy, Traefik (Dokploy/Coolify), or Cloudflare:
+When placing DeepFactory behind Nginx, Caddy, Traefik (Dokploy/Coolify), or Cloudflare:
 
 1. Forward `X-Forwarded-Proto: https` so `sf_session` cookies automatically set the `Secure` attribute.
 2. **Disable response buffering on SSE routes** (`/api/events/stream` and `/api/v1/runs/*/stream`) and raise proxy read timeouts to at least `300s` (Control Plane sends `: keep-alive` comments every 15 seconds).
-3. If using Cloudflare Access or Traefik ForwardAuth in front of SpecFoundry, bypass external interactive login on `/webhooks/*` (which authenticate via provider HMAC signatures) and `/api/v1/mcp/multi-agent` (which authenticates via run-scoped HMAC Bearer tokens).
+3. If using Cloudflare Access or Traefik ForwardAuth in front of DeepFactory, bypass external interactive login on `/webhooks/*` (which authenticate via provider HMAC signatures) and `/api/v1/mcp/multi-agent` (which authenticates via run-scoped HMAC Bearer tokens).
 
 ```nginx title="Nginx SSE Location Snippet"
 location ~ ^/api/(events/stream|v1/runs/[^/]+/stream)$ {

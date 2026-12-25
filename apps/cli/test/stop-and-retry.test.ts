@@ -9,7 +9,7 @@ import {
   type Server,
 } from "./blueprint-host.ts";
 
-/** These tests stop, limit and retry Blueprint tasks on real `specfoundry serve` processes. */
+/** These tests stop, limit and retry Blueprint tasks on real `deepfactory serve` processes. */
 const TEST_TIMEOUT_MS = 60_000;
 
 afterEach(cleanUp);

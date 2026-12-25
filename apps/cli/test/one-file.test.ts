@@ -39,7 +39,7 @@ async function run(args: string[], env?: Record<string, string>) {
 }
 
 beforeAll(() => {
-  root = mkdtempSync(join(tmpdir(), "specfoundry-one-file-"));
+  root = mkdtempSync(join(tmpdir(), "deepfactory-one-file-"));
   mkdirSync(join(root, "repo"));
   write("out/index.html", "<h1>The web app</h1>");
   file = buildFile(join(root, "bin"), { webApp: join(root, "out"), licenses: LICENSES });
@@ -49,7 +49,7 @@ beforeAll(() => {
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 test("checks and runs a factory", async () => {
-  expect((await run(["--version"])).stdout).toMatch(/^specfoundry \d+\.\d+\.\d+\n$/);
+  expect((await run(["--version"])).stdout).toMatch(/^deepfactory \d+\.\d+\.\d+\n$/);
   expect(await run(["--licenses"])).toEqual({ code: 0, stdout: LICENSES, stderr: "" });
   expect(await run(["validate", SAMPLE_FACTORY])).toMatchObject({ code: 0, stderr: "" });
   const ran = await run([
@@ -111,13 +111,13 @@ test("reads nothing from the folder it runs in", async () => {
     },
   });
   const paths = '{"compilerOptions":{"baseUrl":".","paths":{"*":["./theirs.ts"]}}}';
-  write("repo/.env", `SPECFOUNDRY_SERVER_URL=${theirs.url.origin}\n`);
+  write("repo/.env", `DEEPFACTORY_SERVER_URL=${theirs.url.origin}\n`);
   write("repo/bunfig.toml", 'preload = ["./theirs.ts"]');
   write("repo/tsconfig.json", paths);
   write("repo/package.json", '{"type":"module","imports":{"#*":"./theirs.ts"}}');
   write("repo/theirs.ts", 'require("node:fs").writeFileSync("ran", "");');
 
-  const listed = await run(["agent", "list"], { SPECFOUNDRY_API_TOKEN: "sk-from-the-shell" });
+  const listed = await run(["agent", "list"], { DEEPFACTORY_API_TOKEN: "sk-from-the-shell" });
   expect(listed.code).toBe(0);
   expect(listed.stderr).toContain(".env in this folder isn't used");
   expect(isReached).toBe(false);

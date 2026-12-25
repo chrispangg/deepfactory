@@ -1,4 +1,4 @@
-import type { RunMessageRecord, RunRecord } from "@specfoundry/protocol";
+import type { RunMessageRecord, RunRecord } from "@deepagentsdk/factory-protocol";
 
 /** Marks a run that a stopped server cut short, and that may be started again. */
 export const SERVER_STOPPED = "SERVER_STOPPED";

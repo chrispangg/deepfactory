@@ -16,12 +16,12 @@ import {
   XCircle,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { getAgentName, isPracticeAgent } from "@/lib/agents";
-import { api } from "@/lib/api-client";
-import { SAMPLE_SPEND_ANALYTICS, SAMPLE_WEBHOOK_DELIVERIES } from "@/lib/sample-data";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { getAgentName, isPracticeAgent } from "@/lib/agents";
+import { api } from "@/lib/api-client";
+import { SAMPLE_SPEND_ANALYTICS, SAMPLE_WEBHOOK_DELIVERIES } from "@/lib/sample-data";
 import type { SpendAnalyticsResponse, WebhookDeliveriesResponse } from "@/types/api";
 
 function formatCompactNumber(n: number): string {
@@ -138,8 +138,8 @@ export function SpendAnalyticsView({ isSampleMode = false }: SpendAnalyticsViewP
 
   if (loading && !analytics) {
     return (
-      <div className="flex h-full items-center justify-center p-12 text-xs text-zinc-400">
-        <Loader2 className="mr-2 h-4 w-4 animate-spin text-emerald-400" />
+      <div className="flex h-full items-center justify-center p-12 font-mono text-xs text-muted-foreground">
+        <Loader2 className="mr-2 h-4 w-4 animate-spin text-signal-text" />
         Loading spend analytics &amp; webhook telemetry...
       </div>
     );
@@ -150,11 +150,11 @@ export function SpendAnalyticsView({ isSampleMode = false }: SpendAnalyticsViewP
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="flex items-center gap-2 text-base font-semibold text-zinc-100">
-            <BarChart3 className="h-4 w-4 text-emerald-400" />
-            Spend Analytics &amp; Webhook Telemetry
+          <h1 className="flex items-center gap-2.5 font-display text-[32px] leading-none tracking-wide text-foreground">
+            <BarChart3 className="h-5 w-5 text-signal-text" aria-hidden />
+            Spend analytics &amp; webhook telemetry
           </h1>
-          <p className="mt-1 text-xs text-zinc-400">
+          <p className="mt-2 text-xs text-muted-foreground">
             Token consumption, USD spend, worker/model breakdown, daily run volume, and webhook
             ingress deliveries across persisted runs.
           </p>
@@ -164,7 +164,7 @@ export function SpendAnalyticsView({ isSampleMode = false }: SpendAnalyticsViewP
           variant="outline"
           disabled={refreshing}
           onClick={() => void loadData(true)}
-          className="h-8 border-zinc-700 bg-zinc-900 text-xs text-zinc-200 hover:bg-zinc-800"
+          className="h-8 text-xs"
         >
           <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
           Refresh
@@ -172,62 +172,62 @@ export function SpendAnalyticsView({ isSampleMode = false }: SpendAnalyticsViewP
       </div>
 
       {error && (
-        <div className="rounded-lg border border-rose-500/40 bg-rose-950/35 px-4 py-2.5 text-xs text-rose-200">
+        <div className="rounded-[2px] border border-status-fail/50 bg-status-fail-surface px-4 py-2.5 font-mono text-xs text-status-fail">
           {error}
         </div>
       )}
 
       {/* KPI Summary Strip */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Card className="border-zinc-800 bg-zinc-950">
+        <Card>
           <CardHeader className="pb-1">
-            <CardTitle className="flex items-center justify-between text-[11px] font-medium uppercase tracking-wider text-zinc-400">
+            <CardTitle className="flex items-center justify-between font-mono text-[11px] font-medium tracking-wider text-muted-foreground uppercase">
               <span>Total Runs</span>
-              <Activity className="h-3.5 w-3.5 text-zinc-500" />
+              <Activity className="h-3.5 w-3.5 text-muted-foreground" />
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-1.5">
-            <div className="font-mono text-2xl font-semibold text-zinc-100">
+            <div className="font-display text-3xl leading-none text-foreground tabular-nums">
               {totals.totalRuns.toLocaleString()}
             </div>
             <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
-              <span className="text-emerald-400">{totals.succeeded} ok</span>
-              <span className="text-zinc-600">·</span>
-              <span className={totals.failed > 0 ? "text-rose-400" : "text-zinc-500"}>
+              <span className="text-status-ok">{totals.succeeded} ok</span>
+              <span className="text-muted-foreground">·</span>
+              <span className={totals.failed > 0 ? "text-status-fail" : "text-muted-foreground"}>
                 {totals.failed} fail
               </span>
               {totals.cancelled > 0 && (
                 <>
-                  <span className="text-zinc-600">·</span>
-                  <span className="text-amber-400">{totals.cancelled} cancel</span>
+                  <span className="text-muted-foreground">·</span>
+                  <span className="text-status-warn">{totals.cancelled} cancel</span>
                 </>
               )}
             </div>
           </CardContent>
         </Card>
 
-        <Card className="border-zinc-800 bg-zinc-950">
+        <Card>
           <CardHeader className="pb-1">
-            <CardTitle className="flex items-center justify-between text-[11px] font-medium uppercase tracking-wider text-zinc-400">
+            <CardTitle className="flex items-center justify-between font-mono text-[11px] font-medium tracking-wider text-muted-foreground uppercase">
               <span>Success Rate</span>
-              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500/80" />
+              <CheckCircle2 className="h-3.5 w-3.5 text-status-ok" />
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-1.5">
             <div
-              className={`font-mono text-2xl font-semibold ${
+              className={`font-display text-3xl leading-none tabular-nums ${
                 successRatePct === null
-                  ? "text-zinc-400"
+                  ? "text-muted-foreground"
                   : successRatePct >= 80
-                    ? "text-emerald-400"
+                    ? "text-status-ok"
                     : successRatePct >= 50
-                      ? "text-amber-400"
-                      : "text-rose-400"
+                      ? "text-status-warn"
+                      : "text-status-fail"
               }`}
             >
               {successRatePct !== null ? `${successRatePct}%` : "—"}
             </div>
-            <div className="font-mono text-[10px] text-zinc-500">
+            <div className="font-mono text-[10px] text-muted-foreground">
               {completedCount > 0
                 ? `${totals.succeeded} of ${completedCount} terminal runs`
                 : "No completed runs yet"}
@@ -235,18 +235,18 @@ export function SpendAnalyticsView({ isSampleMode = false }: SpendAnalyticsViewP
           </CardContent>
         </Card>
 
-        <Card className="border-zinc-800 bg-zinc-950">
+        <Card>
           <CardHeader className="pb-1">
-            <CardTitle className="flex items-center justify-between text-[11px] font-medium uppercase tracking-wider text-zinc-400">
+            <CardTitle className="flex items-center justify-between font-mono text-[11px] font-medium tracking-wider text-muted-foreground uppercase">
               <span>Total Tokens</span>
-              <Cpu className="h-3.5 w-3.5 text-sky-400/80" />
+              <Cpu className="h-3.5 w-3.5 text-muted-foreground" />
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-1.5">
-            <div className="font-mono text-2xl font-semibold text-zinc-100">
+            <div className="font-display text-3xl leading-none text-foreground tabular-nums">
               {formatCompactNumber(totalTokens)}
             </div>
-            <div className="font-mono text-[10px] text-zinc-500">
+            <div className="font-mono text-[10px] text-muted-foreground">
               {formatCompactNumber(totals.inputTokens)} in ·{" "}
               {formatCompactNumber(totals.outputTokens)} out
               {totals.cachedInputTokens > 0
@@ -256,18 +256,18 @@ export function SpendAnalyticsView({ isSampleMode = false }: SpendAnalyticsViewP
           </CardContent>
         </Card>
 
-        <Card className="border-zinc-800 bg-zinc-950">
+        <Card>
           <CardHeader className="pb-1">
-            <CardTitle className="flex items-center justify-between text-[11px] font-medium uppercase tracking-wider text-zinc-400">
+            <CardTitle className="flex items-center justify-between font-mono text-[11px] font-medium tracking-wider text-muted-foreground uppercase">
               <span>Total USD Spend</span>
-              <Coins className="h-3.5 w-3.5 text-emerald-400" />
+              <Coins className="h-3.5 w-3.5 text-signal-text" />
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-1.5">
-            <div className="font-mono text-2xl font-semibold text-emerald-400">
+            <div className="font-display text-3xl leading-none text-foreground tabular-nums">
               {formatUsd(totals.totalCostUsd)}
             </div>
-            <div className="font-mono text-[10px] text-zinc-500">
+            <div className="font-mono text-[10px] text-muted-foreground">
               {totals.totalRuns > 0
                 ? `${formatUsd(totals.totalCostUsd / totals.totalRuns)} avg / run`
                 : "No billed runs yet"}
@@ -279,21 +279,21 @@ export function SpendAnalyticsView({ isSampleMode = false }: SpendAnalyticsViewP
       {/* Breakdowns: By Worker & By Model/Agent */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         {/* By Worker */}
-        <Card className="border-zinc-800 bg-zinc-950">
-          <CardHeader className="border-b border-zinc-800/80 pb-3">
-            <CardTitle className="flex items-center justify-between text-xs font-semibold text-zinc-200">
+        <Card>
+          <CardHeader className="border-b border-border pb-3">
+            <CardTitle className="flex items-center justify-between font-mono text-xs font-semibold text-foreground uppercase">
               <span className="inline-flex items-center gap-1.5">
-                <Bot className="h-3.5 w-3.5 text-emerald-400" />
+                <Bot className="h-3.5 w-3.5 text-muted-foreground" />
                 Breakdown by Worker
               </span>
-              <span className="font-mono text-[10px] font-normal text-zinc-500">
+              <span className="font-mono text-[10px] font-normal text-muted-foreground">
                 {byWorker.length} worker{byWorker.length === 1 ? "" : "s"}
               </span>
             </CardTitle>
           </CardHeader>
           <CardContent className="p-4">
             {byWorker.length === 0 ? (
-              <p className="py-6 text-center text-xs text-zinc-500">
+              <p className="py-6 text-center font-mono text-xs text-muted-foreground">
                 Run a Blueprint task or Cloud Agent to populate worker metrics.
               </p>
             ) : (
@@ -310,28 +310,28 @@ export function SpendAnalyticsView({ isSampleMode = false }: SpendAnalyticsViewP
                   return (
                     <div key={w.workerName} className="space-y-1.5">
                       <div className="flex items-center justify-between gap-2 text-xs">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span className="truncate font-mono font-medium text-zinc-100">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span className="truncate font-mono font-medium text-foreground">
                             {w.workerName}
                           </span>
-                          <span className="font-mono text-[10px] text-zinc-500">
+                          <span className="font-mono text-[10px] text-muted-foreground">
                             {w.runs} run{w.runs === 1 ? "" : "s"}
                           </span>
                         </div>
                         <div className="flex shrink-0 items-center gap-2.5 font-mono text-[11px]">
-                          <span className="text-zinc-400">{formatCompactNumber(tok)} tok</span>
-                          <span className="font-medium text-emerald-300">
+                          <span className="text-muted-foreground">{formatCompactNumber(tok)} tok</span>
+                          <span className="font-medium text-foreground">
                             {formatUsd(w.costUsd)}
                           </span>
                         </div>
                       </div>
-                      <div className="h-2 w-full overflow-hidden rounded-full bg-zinc-900">
+                      <div className="h-2 w-full overflow-hidden rounded-[2px] bg-secondary">
                         <div
-                          className="h-full rounded-full bg-gradient-to-r from-emerald-600 to-emerald-400 transition-all"
+                          className="h-full bg-foreground transition-all"
                           style={{ width: `${pct}%` }}
                         />
                       </div>
-                      <div className="flex items-center justify-between font-mono text-[10px] text-zinc-500">
+                      <div className="flex items-center justify-between font-mono text-[10px] text-muted-foreground">
                         <span>
                           {w.succeeded} succeeded · {w.failed} failed
                         </span>
@@ -349,21 +349,21 @@ export function SpendAnalyticsView({ isSampleMode = false }: SpendAnalyticsViewP
         </Card>
 
         {/* By Model / Agent */}
-        <Card className="border-zinc-800 bg-zinc-950">
-          <CardHeader className="border-b border-zinc-800/80 pb-3">
-            <CardTitle className="flex items-center justify-between text-xs font-semibold text-zinc-200">
+        <Card>
+          <CardHeader className="border-b border-border pb-3">
+            <CardTitle className="flex items-center justify-between font-mono text-xs font-semibold text-foreground uppercase">
               <span className="inline-flex items-center gap-1.5">
-                <Cpu className="h-3.5 w-3.5 text-sky-400" />
+                <Cpu className="h-3.5 w-3.5 text-muted-foreground" />
                 Breakdown by Model &amp; Agent
               </span>
-              <span className="font-mono text-[10px] font-normal text-zinc-500">
+              <span className="font-mono text-[10px] font-normal text-muted-foreground">
                 {byModel.length} pair{byModel.length === 1 ? "" : "s"}
               </span>
             </CardTitle>
           </CardHeader>
           <CardContent className="p-4">
             {byModel.length === 0 ? (
-              <p className="py-6 text-center text-xs text-zinc-500">
+              <p className="py-6 text-center font-mono text-xs text-muted-foreground">
                 No model or agent usage recorded yet.
               </p>
             ) : (
@@ -380,31 +380,28 @@ export function SpendAnalyticsView({ isSampleMode = false }: SpendAnalyticsViewP
                   return (
                     <div key={`${m.model}-${m.harnessType}`} className="space-y-1.5">
                       <div className="flex items-center justify-between gap-2 text-xs">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <span className="truncate font-mono font-medium text-zinc-100">
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <span className="truncate font-mono font-medium text-foreground">
                             {describeModel(m)}
                           </span>
-                          <Badge
-                            variant="outline"
-                            className="shrink-0 border-zinc-700 bg-zinc-900 font-mono text-[10px] text-sky-300"
-                          >
+                          <Badge variant="outline" className="shrink-0">
                             {getAgentName(m.harnessType)}
                           </Badge>
                         </div>
                         <div className="flex shrink-0 items-center gap-2.5 font-mono text-[11px]">
-                          <span className="text-zinc-400">{formatCompactNumber(tok)} tok</span>
-                          <span className="font-medium text-emerald-300">
+                          <span className="text-muted-foreground">{formatCompactNumber(tok)} tok</span>
+                          <span className="font-medium text-foreground">
                             {formatUsd(m.costUsd)}
                           </span>
                         </div>
                       </div>
-                      <div className="h-2 w-full overflow-hidden rounded-full bg-zinc-900">
+                      <div className="h-2 w-full overflow-hidden rounded-[2px] bg-secondary">
                         <div
-                          className="h-full rounded-full bg-gradient-to-r from-sky-600 to-cyan-400 transition-all"
+                          className="h-full bg-muted-foreground transition-all"
                           style={{ width: `${pct}%` }}
                         />
                       </div>
-                      <div className="flex items-center justify-between font-mono text-[10px] text-zinc-500">
+                      <div className="flex items-center justify-between font-mono text-[10px] text-muted-foreground">
                         <span>
                           {m.runs} run{m.runs === 1 ? "" : "s"}
                         </span>
@@ -423,69 +420,69 @@ export function SpendAnalyticsView({ isSampleMode = false }: SpendAnalyticsViewP
       </div>
 
       {/* Daily Volume & Spend Chart */}
-      <Card className="border-zinc-800 bg-zinc-950">
-        <CardHeader className="border-b border-zinc-800/80 pb-3">
-          <CardTitle className="flex items-center justify-between text-xs font-semibold text-zinc-200">
+      <Card>
+        <CardHeader className="border-b border-border pb-3">
+          <CardTitle className="flex items-center justify-between font-mono text-xs font-semibold text-foreground uppercase">
             <span className="inline-flex items-center gap-1.5">
-              <Calendar className="h-3.5 w-3.5 text-emerald-400" />
+              <Calendar className="h-3.5 w-3.5 text-muted-foreground" />
               Daily Run Volume &amp; Spend
             </span>
-            <span className="font-mono text-[10px] font-normal text-zinc-500">
+            <span className="font-mono text-[10px] font-normal text-muted-foreground">
               {byDay.length} active day{byDay.length === 1 ? "" : "s"}
             </span>
           </CardTitle>
         </CardHeader>
         <CardContent className="p-4">
           {byDay.length === 0 ? (
-            <p className="py-6 text-center text-xs text-zinc-500">
+            <p className="py-6 text-center font-mono text-xs text-muted-foreground">
               Daily activity bars will appear here once runs are recorded.
             </p>
           ) : (
             <div className="space-y-3">
-              <div className="flex h-36 items-end gap-2 overflow-x-auto rounded-lg border border-zinc-800/70 bg-zinc-900/35 px-4 pt-6 pb-3">
+              <div className="flex h-36 items-end gap-2 overflow-x-auto rounded-[2px] border border-border bg-muted px-4 pt-6 pb-3">
                 {byDay.map((d) => {
                   const barPct = Math.max(8, Math.round((d.runs / maxDayRuns) * 100));
                   return (
                     <div
                       key={d.date}
-                      className="group flex min-w-[54px] flex-1 flex-col items-center justify-end gap-1.5 h-full"
+                      className="group flex h-full min-w-[54px] flex-1 flex-col items-center justify-end gap-1.5"
                       title={`${d.date}: ${d.runs} run(s), ${d.tokens.toLocaleString()} tokens, ${formatUsd(d.costUsd)}`}
                     >
-                      <span className="font-mono text-[10px] text-zinc-400 group-hover:text-emerald-300">
+                      <span className="font-mono text-[10px] text-muted-foreground group-hover:text-signal-text">
                         {d.runs}
                       </span>
                       <div className="flex w-full max-w-[44px] flex-1 items-end">
                         <div
-                          className="w-full rounded-t bg-emerald-500/75 transition-colors group-hover:bg-emerald-400"
+                          className="w-full rounded-t-[2px] bg-foreground transition-colors group-hover:bg-signal"
                           style={{ height: `${barPct}%` }}
                         />
                       </div>
-                      <span className="font-mono text-[10px] text-zinc-500">
+                      <span className="font-mono text-[10px] text-muted-foreground">
                         {d.date.slice(5)}
                       </span>
                     </div>
                   );
                 })}
               </div>
-              <div className="overflow-x-auto rounded-lg border border-zinc-800/80">
+              <div className="overflow-x-auto rounded-[2px] border border-border">
                 <table className="w-full text-left text-xs">
                   <thead>
-                    <tr className="border-b border-zinc-800 bg-zinc-900/60 font-mono text-[10px] uppercase text-zinc-400">
+                    <tr className="border-b border-border bg-muted font-mono text-[10px] text-muted-foreground uppercase">
                       <th className="px-3 py-2">Date (UTC)</th>
                       <th className="px-3 py-2 text-right">Runs</th>
                       <th className="px-3 py-2 text-right">Tokens</th>
                       <th className="px-3 py-2 text-right">Spend</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-zinc-800/70 font-mono text-[11px]">
+                  <tbody className="divide-y divide-border font-mono text-[11px]">
                     {[...byDay].reverse().slice(0, 10).map((d) => (
-                      <tr key={d.date} className="hover:bg-zinc-900/35">
-                        <td className="px-3 py-2 text-zinc-200">{d.date}</td>
-                        <td className="px-3 py-2 text-right text-zinc-300">{d.runs}</td>
-                        <td className="px-3 py-2 text-right text-zinc-400">
+                      <tr key={d.date} className="hover:bg-secondary/40">
+                        <td className="px-3 py-2 text-foreground">{d.date}</td>
+                        <td className="px-3 py-2 text-right text-foreground">{d.runs}</td>
+                        <td className="px-3 py-2 text-right text-muted-foreground">
                           {d.tokens.toLocaleString()}
                         </td>
-                        <td className="px-3 py-2 text-right text-emerald-300">
+                        <td className="px-3 py-2 text-right text-foreground">
                           {formatUsd(d.costUsd)}
                         </td>
                       </tr>
@@ -502,17 +499,17 @@ export function SpendAnalyticsView({ isSampleMode = false }: SpendAnalyticsViewP
       <section className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
-              <Webhook className="h-4 w-4 text-emerald-400" />
+            <h2 className="flex items-center gap-2 font-mono text-xs font-semibold tracking-wider text-foreground uppercase">
+              <Webhook className="h-4 w-4 text-signal-text" />
               Webhook Deliveries Inspector
             </h2>
-            <p className="mt-0.5 text-xs text-zinc-400">
+            <p className="mt-1 text-xs text-muted-foreground">
               Configured custom webhook endpoints from{" "}
-              <span className="font-mono text-zinc-300">webhooks/*.yaml</span> and recent
+              <span className="font-mono text-foreground">webhooks/*.yaml</span> and recent
               idempotency-tracked ingress deliveries.
             </p>
           </div>
-          <Badge variant="outline" className="border-zinc-800 font-mono text-[11px] text-zinc-400">
+          <Badge variant="outline">
             {webhookData?.totalDeliveries ?? 0} recorded deliver
             {(webhookData?.totalDeliveries ?? 0) === 1 ? "y" : "ies"}
           </Badge>
@@ -520,55 +517,55 @@ export function SpendAnalyticsView({ isSampleMode = false }: SpendAnalyticsViewP
 
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1fr_1.35fr]">
           {/* Configured Webhooks */}
-          <Card className="border-zinc-800 bg-zinc-950">
-            <CardHeader className="border-b border-zinc-800/80 pb-3">
-              <CardTitle className="flex items-center justify-between text-xs font-semibold text-zinc-200">
+          <Card>
+            <CardHeader className="border-b border-border pb-3">
+              <CardTitle className="flex items-center justify-between font-mono text-xs font-semibold text-foreground uppercase">
                 <span className="inline-flex items-center gap-1.5">
-                  <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
+                  <ShieldCheck className="h-3.5 w-3.5 text-muted-foreground" />
                   Configured Webhooks
                 </span>
-                <span className="font-mono text-[10px] font-normal text-zinc-500">
+                <span className="font-mono text-[10px] font-normal text-muted-foreground">
                   {webhookData?.webhooks.length ?? 0} custom
                 </span>
               </CardTitle>
             </CardHeader>
-            <CardContent className="p-4 space-y-2.5">
+            <CardContent className="space-y-2.5 p-4">
               {(webhookData?.webhooks.length ?? 0) === 0 ? (
-                <div className="rounded-lg border border-dashed border-zinc-800 p-5 text-center text-xs text-zinc-500">
+                <div className="rounded-[2px] border border-dashed border-border p-5 text-center text-xs text-muted-foreground">
                   No custom webhooks configured in <span className="font-mono">webhooks/</span>.
                   Built-in GitHub ingress is available at{" "}
-                  <span className="font-mono text-zinc-300">POST /webhooks/github</span>.
+                  <span className="font-mono text-foreground">POST /webhooks/github</span>.
                 </div>
               ) : (
                 webhookData!.webhooks.map((wh) => (
                   <div
                     key={wh.name}
-                    className="rounded-lg border border-zinc-800/90 bg-zinc-900/40 p-3 space-y-2"
+                    className="space-y-2 rounded-[2px] border border-border bg-background p-3"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono text-xs font-semibold text-zinc-100">
+                      <span className="font-mono text-xs font-semibold text-foreground">
                         {wh.name}
                       </span>
                       <Badge
                         className={
                           wh.enabled
-                            ? "bg-emerald-500/15 font-mono text-[10px] text-emerald-300 hover:bg-emerald-500/15"
-                            : "bg-zinc-800 font-mono text-[10px] text-zinc-400 hover:bg-zinc-800"
+                            ? "border-status-ok/40 bg-status-ok-surface text-status-ok"
+                            : "border-border bg-secondary text-muted-foreground"
                         }
                       >
                         {wh.enabled ? "enabled" : "disabled"}
                       </Badge>
                     </div>
-                    <div className="rounded bg-zinc-950 px-2.5 py-1.5 font-mono text-[11px] text-emerald-300/90">
+                    <div className="rounded-[2px] border border-border bg-muted px-2.5 py-1.5 font-mono text-[11px] text-foreground">
                       POST {wh.endpointPath}
                     </div>
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[10px] text-zinc-400">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[10px] text-muted-foreground">
                       <span>
                         auth={wh.authMode}
                         {wh.signatureScheme ? ` (${wh.signatureScheme})` : ""}
                       </span>
                       <span className="inline-flex items-center gap-1">
-                        <KeyRound className="h-2.5 w-2.5 text-zinc-500" />
+                        <KeyRound className="h-2.5 w-2.5" />
                         {wh.secretName}
                       </span>
                       {wh.deliveryIdHeader && <span>id={wh.deliveryIdHeader}</span>}
@@ -580,14 +577,14 @@ export function SpendAnalyticsView({ isSampleMode = false }: SpendAnalyticsViewP
           </Card>
 
           {/* Recent Recorded Deliveries */}
-          <Card className="border-zinc-800 bg-zinc-950">
-            <CardHeader className="border-b border-zinc-800/80 pb-3">
-              <CardTitle className="flex items-center justify-between text-xs font-semibold text-zinc-200">
+          <Card>
+            <CardHeader className="border-b border-border pb-3">
+              <CardTitle className="flex items-center justify-between font-mono text-xs font-semibold text-foreground uppercase">
                 <span className="inline-flex items-center gap-1.5">
-                  <Activity className="h-3.5 w-3.5 text-sky-400" />
+                  <Activity className="h-3.5 w-3.5 text-muted-foreground" />
                   Recent Recorded Deliveries
                 </span>
-                <span className="font-mono text-[10px] font-normal text-zinc-500">
+                <span className="font-mono text-[10px] font-normal text-muted-foreground">
                   webhook_deliveries
                 </span>
               </CardTitle>
@@ -595,9 +592,11 @@ export function SpendAnalyticsView({ isSampleMode = false }: SpendAnalyticsViewP
             <CardContent className="p-0">
               {(webhookData?.deliveries.length ?? 0) === 0 ? (
                 <div className="flex flex-col items-center justify-center p-8 text-center">
-                  <XCircle className="mb-2 h-6 w-6 text-zinc-700" />
-                  <p className="text-xs font-medium text-zinc-300">No webhook deliveries yet</p>
-                  <p className="mt-1 max-w-xs text-[11px] text-zinc-500">
+                  <XCircle className="mb-2 h-6 w-6 text-muted-foreground" />
+                  <p className="font-mono text-xs font-medium text-foreground">
+                    No webhook deliveries yet
+                  </p>
+                  <p className="mt-1 max-w-xs text-[11px] text-muted-foreground">
                     Verified deliveries sent to <span className="font-mono">/webhooks/:name</span>{" "}
                     or <span className="font-mono">/webhooks/github</span> are recorded here for
                     deduplication and auditability.
@@ -606,29 +605,24 @@ export function SpendAnalyticsView({ isSampleMode = false }: SpendAnalyticsViewP
               ) : (
                 <div className="max-h-80 overflow-auto">
                   <table className="w-full text-left text-xs">
-                    <thead className="sticky top-0 bg-zinc-900/95">
-                      <tr className="border-b border-zinc-800 font-mono text-[10px] uppercase text-zinc-400">
+                    <thead className="sticky top-0 bg-muted">
+                      <tr className="border-b border-border font-mono text-[10px] text-muted-foreground uppercase">
                         <th className="px-4 py-2">Webhook</th>
                         <th className="px-4 py-2">Delivery ID</th>
                         <th className="px-4 py-2 text-right">Received</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-zinc-800/70 font-mono text-[11px]">
+                    <tbody className="divide-y divide-border font-mono text-[11px]">
                       {webhookData!.deliveries.map((del) => (
                         <tr
                           key={`${del.webhookName}-${del.deliveryId}`}
-                          className="hover:bg-zinc-900/40"
+                          className="hover:bg-secondary/40"
                         >
                           <td className="px-4 py-2.5">
-                            <Badge
-                              variant="outline"
-                              className="border-emerald-500/30 bg-emerald-500/10 font-mono text-[10px] text-emerald-300"
-                            >
-                              {del.webhookName}
-                            </Badge>
+                            <Badge variant="outline">{del.webhookName}</Badge>
                           </td>
-                          <td className="px-4 py-2.5 text-zinc-200">{del.deliveryId}</td>
-                          <td className="px-4 py-2.5 text-right text-zinc-400">
+                          <td className="px-4 py-2.5 text-foreground">{del.deliveryId}</td>
+                          <td className="px-4 py-2.5 text-right text-muted-foreground">
                             {formatTimestamp(del.receivedAt)}
                           </td>
                         </tr>

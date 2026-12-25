@@ -1,4 +1,4 @@
-# SpecFoundry Hybrid Profile: Self-Hosted Control Plane (Dokploy / Docker Compose) + Azure ACA Sandboxes
+# DeepFactory Hybrid Profile: Self-Hosted Control Plane (Dokploy / Docker Compose) + Azure ACA Sandboxes
 # Hosts Control Plane, Web UI, and PostgreSQL in your own containers/VPS while executing agent sandboxes
 # in Azure Container Apps Dynamic Sessions (Hyper-V microVM isolation).
 #
@@ -13,11 +13,11 @@ state:
 
 artifacts:
   provider: local-fs
-  root: ${SPECFOUNDRY_ARTIFACTS_DIR:-/data/artifacts}
+  root: ${DEEPFACTORY_ARTIFACTS_DIR:-/data/artifacts}
 
 secrets:
   provider: env
-  dotenvPath: ${SPECFOUNDRY_SECRETS_FILE:-/data/.env.secrets}
+  dotenvPath: ${DEEPFACTORY_SECRETS_FILE:-/data/.env.secrets}
 
 sandbox:
   provider: azure-aca-sessions
@@ -25,7 +25,7 @@ sandbox:
   acrRegistry: ${AZURE_ACR_REGISTRY:-}
 
 harnesses:
-  defaultOverride: ${SPECFOUNDRY_HARNESS:-}
+  defaultOverride: ${DEEPFACTORY_HARNESS:-}
 
 notifiers:
   - provider: teams
@@ -34,4 +34,4 @@ notifiers:
 
 server:
   host: 0.0.0.0
-  port: ${SPECFOUNDRY_PORT:-4310}
+  port: ${DEEPFACTORY_PORT:-4310}

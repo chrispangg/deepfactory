@@ -11,7 +11,7 @@ export function AdminDataState({
   if (error) {
     return (
       <div role="alert" className="mx-auto max-w-5xl space-y-3 p-6 text-sm">
-        <p className="text-rose-300">Couldn&apos;t load this page. {error}</p>
+        <p className="text-status-fail">Couldn&apos;t load this page. {error}</p>
         <Button size="sm" variant="outline" onClick={onRetry}>
           Try again
         </Button>
@@ -19,8 +19,8 @@ export function AdminDataState({
     );
   }
   return (
-    <div className="flex items-center justify-center gap-2 p-12 text-sm text-zinc-400">
-      <Loader2 className="h-4 w-4 animate-spin" />
+    <div className="flex items-center justify-center gap-2 p-12 font-mono text-xs text-muted-foreground">
+      <Loader2 className="h-4 w-4 animate-spin text-signal-text" />
       Loading
     </div>
   );

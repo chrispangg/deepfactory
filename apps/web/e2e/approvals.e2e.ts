@@ -44,16 +44,22 @@ test("asks for every approval on a stage, then for its group's", async ({ page, 
   await expect(messages.getByText("Approved", { exact: true })).toHaveCount(3);
 });
 
-test("the Blueprint page answers a group's approval", async ({ page, request }, testInfo) => {
-  test.skip(testInfo.project.name === "phone", "The graph and its details are side by side");
-  const prompt = `Add gift cards ${testInfo.retry}`;
+test("an old Blueprint task link opens chat and answers a group's approval", async ({
+  page,
+  request,
+}, testInfo) => {
+  const prompt = `Add gift cards ${testInfo.project.name}-${testInfo.retry}`;
   let { task, openGate } = await (await request.post("/api/tasks", { data: { prompt } })).json();
   while (openGate.gateName !== "signoff") {
     const data = { answer: "approved" };
     ({ openGate } = await (await request.post(`/api/gates/${openGate.id}/respond`, { data })).json());
   }
   await page.goto(`/settings/admin/blueprint?task=${task.id}&stage=build`);
-  await expect(page.getByText("Human Gate Open: signoff")).toBeVisible();
-  await page.getByRole("button", { name: "Approve & Resume" }).click();
-  await expect(page.getByText(`Task ${task.id} completed`)).toBeVisible();
+  await page.waitForURL(`**/chat?id=${task.id}`);
+  const composer = page.getByRole("form", { name: "Message" });
+  await expect(composer).toContainText("Is the whole build ready to ship?");
+  await page.getByRole("button", { name: "Approve", exact: true }).click();
+  await expect(page.getByRole("region", { name: "Messages" }).getByRole("status")).toHaveText(
+    "Finished",
+  );
 });

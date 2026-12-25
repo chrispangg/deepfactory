@@ -30,11 +30,11 @@ if ! pidof dockerd >/dev/null; then
   sudo sh -c "setsid dockerd >$DOCKER_LOG 2>&1 </dev/null &"
 fi
 
-env="unset SPECFOUNDRY_TEST_POSTGRES_URL SPECFOUNDRY_TEST_DOCKER_IMAGE"
+env="unset DEEPFACTORY_TEST_POSTGRES_URL DEEPFACTORY_TEST_DOCKER_IMAGE"
 
 if wait_for pg_isready -q -h 127.0.0.1; then
   echo "PostgreSQL is ready."
-  env+=$'\n'"export SPECFOUNDRY_TEST_POSTGRES_URL=$POSTGRES_URL"
+  env+=$'\n'"export DEEPFACTORY_TEST_POSTGRES_URL=$POSTGRES_URL"
 else
   warn "PostgreSQL didn't start, so its tests will be skipped. See /var/log/postgresql/."
 fi
@@ -44,7 +44,7 @@ if wait_for docker info; then
   image=$(docker images --filter 'reference=*-agents' --format '{{.Repository}}:{{.Tag}}' | head -n 1)
   if [ -n "$image" ]; then
     echo "Docker is ready, with $image."
-    env+=$'\n'"export SPECFOUNDRY_TEST_DOCKER_IMAGE=$image"
+    env+=$'\n'"export DEEPFACTORY_TEST_DOCKER_IMAGE=$image"
   else
     warn "Docker is ready but has no sandbox image, so its tests will be skipped. Run: bun run sandbox:build"
   fi

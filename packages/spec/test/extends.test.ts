@@ -7,7 +7,7 @@ import { compileFactory, deepMergeExtends } from "../src/index.ts";
 const tempDirs: string[] = [];
 
 function createFixture(files: Record<string, string>): string {
-  const dir = mkdtempSync(join(tmpdir(), "specfoundry-extends-test-"));
+  const dir = mkdtempSync(join(tmpdir(), "deepfactory-extends-test-"));
   tempDirs.push(dir);
   for (const [relPath, content] of Object.entries(files)) {
     const abs = join(dir, relPath);
@@ -182,7 +182,13 @@ requiredRepos:
 `,
     });
 
-    const result = compileFactory(dir);
+    const closed = compileFactory(dir);
+    expect(closed.ok).toBe(false);
+    if (!closed.ok) {
+      expect(closed.diagnostics.some((d) => d.code === "UNSUPPORTED_MULTI_REPO")).toBe(true);
+    }
+
+    const result = compileFactory(dir, { allowUnsupportedFeatures: true });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
 

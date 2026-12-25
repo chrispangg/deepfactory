@@ -9,7 +9,7 @@ import {
   type NormalizedEvent,
   resolveInSandbox,
   type UsageMetrics,
-} from "@specfoundry/protocol";
+} from "@deepagentsdk/factory-protocol";
 
 const ANTHROPIC_API = "https://api.anthropic.com";
 

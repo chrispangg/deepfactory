@@ -1,9 +1,9 @@
 ---
 name: verify
-description: Verify SpecFoundry builds, types, tests, protocol conformance, sandbox egress proxy, harness adapters, Next.js 16 + Fumadocs docs, Bulletproof React imports, and documentation sync. Use after completing a slice, after modifying packages/ or apps/, or before committing and pushing.
+description: Verify DeepFactory builds, types, tests, protocol conformance, sandbox egress proxy, harness adapters, Next.js 16 + Fumadocs docs, Bulletproof React imports, and documentation sync. Use after completing a slice, after modifying packages/ or apps/, or before committing and pushing.
 ---
 
-# Verify SpecFoundry
+# Verify DeepFactory
 
 Run the full verification loop from the repository root (`bun` `>= 1.4` and `node` `>= 22` on `PATH`) and confirm every check goes green.
 
@@ -77,10 +77,9 @@ What each feature's tests cover, and what `verify` doesn't check, is in one file
 | [chat.md](chat.md) | `/chat`, the Changes panel |
 | [child-runs.md](child-runs.md) | Child runs, mailbox, multi-agent MCP, merging a child's changes into its parent |
 | [ci.md](ci.md) | `origin.ci.ts`, the root `verify` script, the web import and docs change checks, the copy of `main` on GitHub |
-| [cloud-agent-runs.md](cloud-agent-runs.md) | `/api/v1/runs`, `specfoundry agent`, snapshots, replies, failed runs |
+| [cloud-agent-runs.md](cloud-agent-runs.md) | `/api/v1/runs`, `deepfactory agent`, snapshots, replies, failed runs |
 | [code-forges.md](code-forges.md) | GitHub, GitLab or Azure DevOps pull requests |
 | [demo.md](demo.md) | `demo/`, API answers the web app reads |
-| [factory-studio.md](factory-studio.md) | The factory file editor |
 | [factory-versions.md](factory-versions.md) | Which version of the factory a run, reply, retry or child run uses |
 | [guardrails.md](guardrails.md) | Sign-in, roles, secret redaction, a run's budget |
 | [harnesses.md](harnesses.md) | Claude Code, Codex, OpenCode, Gemini CLI, Pi, custom and mock agents |

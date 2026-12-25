@@ -3,9 +3,9 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { LocalSandboxProvider } from "@specfoundry/adapter-sandbox-docker";
-import { EnvSecretProvider } from "@specfoundry/adapter-secrets-env";
-import { LocalFsArtifactStore, SqliteStateStore } from "@specfoundry/adapter-store-drizzle";
+import { LocalSandboxProvider } from "@deepagentsdk/factory-adapter-sandbox-docker";
+import { EnvSecretProvider } from "@deepagentsdk/factory-adapter-secrets-env";
+import { LocalFsArtifactStore, SqliteStateStore } from "@deepagentsdk/factory-adapter-store-drizzle";
 import type {
   FactorySource,
   HarnessAdapter,
@@ -14,14 +14,14 @@ import type {
   SandboxAllocateRequest,
   SandboxHandle,
   SandboxLimits,
-} from "@specfoundry/protocol";
+} from "@deepagentsdk/factory-protocol";
 import {
   type BlueprintLeafStage,
   type BlueprintScopeStage,
   type CompiledFactory,
   compileFactory,
   type ResolvedBlueprintStage,
-} from "@specfoundry/spec";
+} from "@deepagentsdk/factory-spec";
 import {
   BlueprintOrchestrator,
   buildMultiAgentSystemPromptHint,
@@ -99,7 +99,7 @@ class WatchedSandbox extends LocalSandboxProvider {
 }
 
 function setUp(options: { limits?: Partial<SandboxLimits>; concurrency?: number } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), "specfoundry-limits-"));
+  const dir = mkdtempSync(join(tmpdir(), "deepfactory-limits-"));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
   const stateStore = new SqliteStateStore(join(dir, "state.db"));
   cleanups.push(() => stateStore.close());

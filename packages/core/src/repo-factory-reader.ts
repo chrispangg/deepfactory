@@ -1,8 +1,9 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import type { CodeForgeAdapter } from "@specfoundry/protocol";
-import type { CompiledFactory } from "@specfoundry/spec";
+import type { CodeForgeAdapter, FactorySourceFile } from "@deepagentsdk/factory-protocol";
+import type { CompiledFactory } from "@deepagentsdk/factory-spec";
+import { collectFactorySourceFiles } from "./platform-api.ts";
 import { cleanText, confineRepoFactory, type RepoFactoryLimits } from "./repo-factory-limits.ts";
 
 /** The folder in a repo that holds its factory. */
@@ -24,6 +25,8 @@ export type RepoFactoryResult =
       branch: string;
       /** Already checked against the limits. Run this copy. */
       factory: CompiledFactory;
+      /** Read-only source files from `factory/` at `commit`. */
+      files: FactorySourceFile[];
       /** What was lowered or left out. */
       notices: string[];
     }
@@ -37,7 +40,7 @@ export class RepoFactoryReadError extends Error {
 }
 
 type Loaded =
-  | { kind: "compiled"; factory: CompiledFactory }
+  | { kind: "compiled"; factory: CompiledFactory; files: FactorySourceFile[] }
   | { kind: "none" }
   | { kind: "invalid"; problems: string[]; isTemporary?: boolean };
 
@@ -122,7 +125,7 @@ export class RepoFactoryReader {
       limits,
     );
     return confined.ok
-      ? { kind: "ok", ...tip, factory: confined.factory, notices: confined.notices }
+      ? { kind: "ok", ...tip, factory: confined.factory, files: loaded.files, notices: confined.notices }
       : { kind: "invalid", ...tip, problems: confined.problems };
   }
 
@@ -145,7 +148,7 @@ export class RepoFactoryReader {
       factoryName: "repo-factory",
       purpose: "worker",
     });
-    return { url, env: buildGitEnv(url, headers), label };
+    return { url, env: buildRepoGitEnv(url, headers), label };
   }
 
   private async findCommit(request: {
@@ -182,7 +185,7 @@ export class RepoFactoryReader {
     limits: RepoFactoryLimits;
   }): Promise<Loaded> {
     const { url, env, label, commit, limits } = request;
-    const scratch = mkdtempSync(join(tmpdir(), "specfoundry-repo-factory-"));
+    const scratch = mkdtempSync(join(tmpdir(), "deepfactory-repo-factory-"));
     try {
       const repo = join(scratch, "repo.git");
       mkdirSync(repo);
@@ -295,33 +298,27 @@ export class RepoFactoryReader {
         }
         offset = end + 1;
       }
-      return await this.compile(scratch, folder);
+      const compiled = await this.compile(scratch, folder);
+      if (compiled.kind !== "compiled") return compiled;
+      return {
+        kind: "compiled",
+        factory: compiled.factory,
+        files: collectFactorySourceFiles(folder, compiled.factory),
+      };
     } finally {
       rmSync(scratch, { recursive: true, force: true });
     }
   }
 
   /** Runs outside the repo's folder, because Bun loads `.env` and `bunfig.toml` from where it starts. */
-  private async compile(cwd: string, folder: string): Promise<Loaded> {
-    const compiled = await runCommand(
-      // Built as one file, the CLI is also the only program that can run this.
-      Bun.isStandaloneExecutable
-        ? [process.execPath, COMPILE_REPO_FACTORY, folder]
-        : [process.execPath, join(import.meta.dir, "repo-factory-compile.ts"), folder],
-      { cwd, env: {}, timeoutMs: this.compileTimeoutMs, maxOutputBytes: MAX_COMPILED_BYTES },
-    );
-    if (compiled.stopped === "time") {
-      const seconds = this.compileTimeoutMs / 1000;
-      return { ...invalid(`Reading the factory took longer than ${seconds} seconds.`), isTemporary: true };
-    }
-    if (compiled.stopped === "size") return invalid("The factory is too large once it's put together.");
-    if (!compiled.isOk) return invalid("The factory couldn't be read. Check its YAML files.");
-    const output = JSON.parse(compiled.stdout.toString()) as
-      | { factory: CompiledFactory }
-      | { problems: string[] };
-    return "factory" in output
-      ? { kind: "compiled", factory: output.factory }
-      : invalid(...output.problems);
+  private compile(
+    cwd: string,
+    folder: string,
+  ): Promise<
+    | { kind: "compiled"; factory: CompiledFactory }
+    | { kind: "invalid"; problems: string[]; isTemporary?: boolean }
+  > {
+    return compileRepoFactoryFolder(cwd, folder, this.compileTimeoutMs);
   }
 
   private git(
@@ -351,6 +348,39 @@ export class RepoFactoryReader {
   }
 }
 
+/**
+ * Compiles one factory folder in an isolated child process with no server environment variables
+ * and bounded time/output. Shared by reading and validating repo-factory edits.
+ */
+export async function compileRepoFactoryFolder(
+  cwd: string,
+  folder: string,
+  compileTimeoutMs = 10_000,
+): Promise<
+  | { kind: "compiled"; factory: CompiledFactory }
+  | { kind: "invalid"; problems: string[]; isTemporary?: boolean }
+> {
+  const compiled = await runCommand(
+    // Built as one file, the CLI is also the only program that can run this.
+    Bun.isStandaloneExecutable
+      ? [process.execPath, COMPILE_REPO_FACTORY, folder]
+      : [process.execPath, join(import.meta.dir, "repo-factory-compile.ts"), folder],
+    { cwd, env: {}, timeoutMs: compileTimeoutMs, maxOutputBytes: MAX_COMPILED_BYTES },
+  );
+  if (compiled.stopped === "time") {
+    const seconds = compileTimeoutMs / 1000;
+    return { ...invalid(`Reading the factory took longer than ${seconds} seconds.`), isTemporary: true };
+  }
+  if (compiled.stopped === "size") return invalid("The factory is too large once it's put together.");
+  if (!compiled.isOk) return invalid("The factory couldn't be read. Check its YAML files.");
+  const output = JSON.parse(compiled.stdout.toString()) as
+    | { factory: CompiledFactory }
+    | { problems: string[] };
+  return "factory" in output
+    ? { kind: "compiled", factory: output.factory }
+    : invalid(...output.problems);
+}
+
 function invalid(...problems: string[]): { kind: "invalid"; problems: string[] } {
   return { kind: "invalid", problems: problems.slice(0, 50).map((problem) => cleanText(problem)) };
 }
@@ -363,7 +393,7 @@ export function isSafePathPart(part: string): boolean {
  * Workers, runners and scorers are named after their files. The compiler loses one that is called
  * `__proto__`, so nobody would hear that it was left out.
  */
-function isBuiltInName(part: string): boolean {
+export function isBuiltInName(part: string): boolean {
   return part.replace(/\.[^.]*$/, "") in Object.prototype;
 }
 
@@ -382,7 +412,7 @@ function describeGitFailure(label: string, result: CommandResult): RepoFactoryRe
 }
 
 /** The token goes in git's environment, so it isn't in the process list or in any file. */
-function buildGitEnv(url: string, headers: Record<string, string>): Record<string, string> {
+export function buildRepoGitEnv(url: string, headers: Record<string, string>): Record<string, string> {
   const env: Record<string, string> = {
     PATH: process.env.PATH ?? "/usr/bin:/bin",
     LC_ALL: "C",

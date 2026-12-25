@@ -1,5 +1,5 @@
-import type { HarnessAdapter } from "@specfoundry/protocol";
-import type { ResolvedWorker } from "@specfoundry/spec";
+import type { HarnessAdapter } from "@deepagentsdk/factory-protocol";
+import type { ResolvedWorker } from "@deepagentsdk/factory-spec";
 
 /**
  * Provider keys from this process's environment for a worker that uses `auth.source: environment`

@@ -4,20 +4,25 @@ import type {
   BlueprintGraphPayload,
   EnrichedGate,
   EventRecord,
-  FactoryFileSaveResponse,
+  FactoryEditPrRequest,
+  FactoryEditPrResponse,
+  FactoryEditValidationResponse,
   FactoryFilesResponse,
   FactoryResponse,
   GateRecord,
   HealthProbeResponse,
-  RunDetailResponse,
+  MissingScoreRecord,
   RepoFactoryCheck,
+  RepoSecretMutationResponse,
+  RepoSecretsListResponse,
+  RunDetailResponse,
   RunDiffResponse,
+  RunFactoryResponse,
   RunFilesResponse,
   RunMailboxMessage,
   RunMessageRecord,
   RunRecord,
   RunRepoSpec,
-  MissingScoreRecord,
   ScoreRecord,
   ScoresResponse,
   SpendAnalyticsResponse,
@@ -122,6 +127,46 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   return parsed.value as T;
 }
 
+async function postFactoryEditPr(
+  path: string,
+  body: FactoryEditPrRequest,
+): Promise<FactoryEditPrResponse> {
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  } catch {
+    throw new ApiError("Can't reach the server.", { unavailable: true });
+  }
+
+  const contentType = res.headers.get("content-type") ?? "";
+  const text = await res.text();
+  const html = isHtmlPayload(contentType, text);
+  const parsed = html ? { ok: false as const } : tryParseJson(text);
+
+  if (
+    parsed.ok &&
+    typeof parsed.value === "object" &&
+    parsed.value !== null &&
+    "ok" in parsed.value &&
+    typeof (parsed.value as { ok?: unknown }).ok === "boolean"
+  ) {
+    return parsed.value as FactoryEditPrResponse;
+  }
+
+  const errMsg = parsed.ok
+    ? extractErrorMessage(parsed.value, res.status)
+    : `Request failed (${res.status})`;
+  throw new ApiError(errMsg, {
+    status: res.status,
+    unavailable: html || !parsed.ok,
+  });
+}
+
 export const api = {
   getAuthMe: () => requestJson<AuthMeResponse>("/api/auth/me"),
   login: (apiKey: string) =>
@@ -142,6 +187,19 @@ export const api = {
     ),
   getTaskDetail: (taskId: string) =>
     requestJson<TaskDetailResponse>(`/api/tasks/${encodeURIComponent(taskId)}`),
+  getTaskFactory: (taskId: string) =>
+    requestJson<RunFactoryResponse>(`/api/tasks/${encodeURIComponent(taskId)}/factory`),
+  validateTaskFactory: (
+    taskId: string,
+    body: { edits: Record<string, string>; baseFiles?: Array<{ path: string; content: string }> },
+    signal?: AbortSignal,
+  ) =>
+    requestJson<FactoryEditValidationResponse>(
+      `/api/tasks/${encodeURIComponent(taskId)}/factory/validate`,
+      { method: "POST", body: JSON.stringify(body), ...(signal ? { signal } : {}) },
+    ),
+  openTaskFactoryPr: (taskId: string, body: FactoryEditPrRequest) =>
+    postFactoryEditPr(`/api/tasks/${encodeURIComponent(taskId)}/factory/pr`, body),
   createTask: (body: { prompt: string; startStage?: string }) =>
     requestJson<{ task: TaskRecord; openGate?: GateRecord; scores?: ScoreRecord[] }>("/api/tasks", {
       method: "POST",
@@ -221,6 +279,19 @@ export const api = {
     }),
   getRunDetail: (runId: string) =>
     requestJson<RunDetailResponse>(`/api/v1/runs/${encodeURIComponent(runId)}`),
+  getRunFactory: (runId: string) =>
+    requestJson<RunFactoryResponse>(`/api/v1/runs/${encodeURIComponent(runId)}/factory`),
+  validateRunFactory: (
+    runId: string,
+    body: { edits: Record<string, string>; baseFiles?: Array<{ path: string; content: string }> },
+    signal?: AbortSignal,
+  ) =>
+    requestJson<FactoryEditValidationResponse>(
+      `/api/v1/runs/${encodeURIComponent(runId)}/factory/validate`,
+      { method: "POST", body: JSON.stringify(body), ...(signal ? { signal } : {}) },
+    ),
+  openRunFactoryPr: (runId: string, body: FactoryEditPrRequest) =>
+    postFactoryEditPr(`/api/v1/runs/${encodeURIComponent(runId)}/factory/pr`, body),
   getRunEvents: (runId: string, afterSeq?: number) => {
     const qs = afterSeq !== undefined ? `?afterSeq=${afterSeq}` : "";
     return requestJson<{ events: EventRecord[] }>(
@@ -286,50 +357,24 @@ export const api = {
   getRunFiles: (runId: string) =>
     requestJson<RunFilesResponse>(`/api/v1/runs/${encodeURIComponent(runId)}/files`),
   listFactoryFiles: () => requestJson<FactoryFilesResponse>("/api/v1/factory/files"),
-  saveFactoryFile: async (body: {
-    path: string;
-    content: string;
-    validateOnly?: boolean;
-  }): Promise<FactoryFileSaveResponse> => {
-    let res: Response;
-    try {
-      res = await fetch("/api/v1/factory/files", {
-        method: "PUT",
-        credentials: "same-origin",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(body),
-      });
-    } catch (err) {
-      throw new ApiError(
-        err instanceof Error ? err.message : "Control Plane API unreachable.",
-        { unavailable: true },
-      );
-    }
-
-    const contentType = res.headers.get("content-type") ?? "";
-    const text = await res.text();
-    const html = isHtmlPayload(contentType, text);
-    const parsed = html ? { ok: false as const } : tryParseJson(text);
-
-    if (
-      parsed.ok &&
-      typeof parsed.value === "object" &&
-      parsed.value !== null &&
-      (res.ok ||
-        (res.status === 400 &&
-          Array.isArray((parsed.value as { diagnostics?: unknown }).diagnostics)))
-    ) {
-      return parsed.value as FactoryFileSaveResponse;
-    }
-
-    const errMsg = parsed.ok
-      ? extractErrorMessage(parsed.value, res.status)
-      : `Request failed (${res.status})`;
-    throw new ApiError(errMsg, {
-      status: res.status,
-      unavailable: html || !parsed.ok,
-    });
-  },
   listWebhookDeliveries: (limit = 50) =>
     requestJson<WebhookDeliveriesResponse>(`/api/v1/webhooks/deliveries?limit=${limit}`),
+
+  // Repository secrets (/api/v1/repo-secrets, admin-only)
+  listRepoSecrets: () => requestJson<RepoSecretsListResponse>("/api/v1/repo-secrets"),
+  setRepoSecret: (body: {
+    codeForge?: string;
+    repo: string;
+    secretName: string;
+    value: string;
+  }) =>
+    requestJson<RepoSecretMutationResponse>("/api/v1/repo-secrets", {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
+  removeRepoSecret: (body: { codeForge?: string; repo: string; secretName: string }) =>
+    requestJson<RepoSecretMutationResponse>("/api/v1/repo-secrets", {
+      method: "DELETE",
+      body: JSON.stringify(body),
+    }),
 };

@@ -6,6 +6,7 @@ import type {
   EventRecord,
   FactorySnapshotRecord,
   FactorySource,
+  FactorySourceFile,
   GateRecord,
   NormalizedEvent,
   RunGitOutcome,
@@ -27,9 +28,9 @@ import type {
   TaskStep,
   UsageMetrics,
   WebhookDeliveryRecord,
-} from "@specfoundry/protocol";
-import { getRepoKey } from "@specfoundry/protocol";
-import type { CompiledFactory } from "@specfoundry/spec";
+} from "@deepagentsdk/factory-protocol";
+import { getRepoKey } from "@deepagentsdk/factory-protocol";
+import type { CompiledFactory } from "@deepagentsdk/factory-spec";
 
 export interface PgQueryResult<T = Record<string, unknown>> {
   rows: T[];
@@ -207,14 +208,15 @@ export class PgStateStore implements StateStore {
 
   async saveSnapshot(snapshot: FactorySnapshotRecord): Promise<void> {
     await this.pg.query(
-      `INSERT INTO factory_snapshots (id, factory_name, git_sha, compiled_ir, created_at)
-       VALUES ($1, $2, $3, $4::jsonb, $5::timestamptz)
+      `INSERT INTO factory_snapshots (id, factory_name, git_sha, compiled_ir, files, created_at)
+       VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6::timestamptz)
        ON CONFLICT (id) DO NOTHING`,
       [
         snapshot.id,
         snapshot.factoryName,
         snapshot.gitSha ?? null,
         JSON.stringify(snapshot.compiledIr),
+        snapshot.files ? JSON.stringify(snapshot.files) : null,
         snapshot.createdAt,
       ],
     );
@@ -229,6 +231,7 @@ export class PgStateStore implements StateStore {
       factoryName: String(row.factory_name),
       ...(row.git_sha ? { gitSha: String(row.git_sha) } : {}),
       compiledIr: parseJson<CompiledFactory>(row.compiled_ir),
+      ...(row.files ? { files: parseJson<FactorySourceFile[]>(row.files) } : {}),
       createdAt: asIso(row.created_at),
     };
   }

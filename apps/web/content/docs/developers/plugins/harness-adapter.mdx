@@ -7,7 +7,7 @@ Before writing a TypeScript adapter, check whether [`harnesses.custom` in `runti
 
 ## Interface Requirements
 
-Implement `HarnessAdapter` from `@specfoundry/protocol`:
+Implement `HarnessAdapter` from `@deepagentsdk/factory-protocol`:
 
 ```ts title="packages/adapter-harness-example/src/index.ts"
 import {
@@ -17,7 +17,7 @@ import {
   type HarnessStageContext,
   type NormalizedEvent,
   resolveInSandbox,
-} from "@specfoundry/protocol";
+} from "@deepagentsdk/factory-protocol";
 
 export interface ExampleHarnessOptions {
   binary?: string;

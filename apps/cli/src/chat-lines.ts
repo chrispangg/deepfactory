@@ -1,6 +1,6 @@
-import type { Activity, Chat, TurnLead } from "@specfoundry/web/chat/build-chat";
-import { isCommand, summarizeInput, type ToolStep } from "@specfoundry/web/chat/describe-steps";
-import { describeVisit } from "@specfoundry/web/stages";
+import type { Activity, Chat, TurnLead } from "@deepagentsdk/factory-web/chat/build-chat";
+import { isCommand, summarizeInput, type ToolStep } from "@deepagentsdk/factory-web/chat/describe-steps";
+import { describeVisit } from "@deepagentsdk/factory-web/stages";
 
 /** One thing to print. The ID stays the same each time the chat is loaded, so nothing is printed twice. */
 export interface ChatLine {

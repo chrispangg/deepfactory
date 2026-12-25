@@ -3,27 +3,27 @@ title: Architecture Overview
 description: Monorepo map, hexagonal ports-and-adapters boundaries, and Bulletproof React structure for apps/web.
 ---
 
-SpecFoundry is a Bun TypeScript monorepo structured around **hexagonal (ports-and-adapters) architecture** on the backend and **Bulletproof React** feature isolation in the Next.js 16 frontend.
+DeepFactory is a Bun TypeScript monorepo structured around **hexagonal (ports-and-adapters) architecture** on the backend and **Bulletproof React** feature isolation in the Next.js 16 frontend.
 
 ## Monorepo Map
 
 | Workspace Package | Responsibility |
 | --- | --- |
-| `packages/spec` (`@specfoundry/spec`) | Bundled Open Factory Spec `v0.2.0` JSON Schemas, YAML/frontmatter parser, inheritance flattener, semantic validator, and `CompiledFactory` IR compiler |
-| `packages/protocol` (`@specfoundry/protocol`) | The 7 pluggable port interfaces (`SandboxProvider`, `HarnessAdapter`, `ArtifactStore`, `SecretProvider`, `StateStore`, `GateNotifier` / `TriggerIngress`, `CodeForgeAdapter`), `NormalizedEvent` union, and conformance test suites |
-| `packages/core` (`@specfoundry/core`) | Pure-domain engines (`CloudAgentRunEngine`, `RunWorkerPool`, `BlueprintOrchestrator`, `ScorerEngine`, `BenchmarkEngine`, `AutomationDispatcher`, `CronScheduler`), auth/RBAC/redaction/budgets (`auth-guardrails.ts`), `WorkspaceSnapshotBundle` v2, Multi-Agent MCP server, first-party GitHub/GitLab/Azure DevOps forges, OpenCode/Gemini/Pi/Custom CLI harnesses, `runtime.yaml` loader, and Control Plane HTTP/SSE server |
+| `packages/spec` (`@deepagentsdk/factory-spec`) | Bundled Open Factory Spec `v0.2.0` JSON Schemas, YAML/frontmatter parser, inheritance flattener, semantic validator, and `CompiledFactory` IR compiler |
+| `packages/protocol` (`@deepagentsdk/factory-protocol`) | The 7 pluggable port interfaces (`SandboxProvider`, `HarnessAdapter`, `ArtifactStore`, `SecretProvider`, `StateStore`, `GateNotifier` / `TriggerIngress`, `CodeForgeAdapter`), `NormalizedEvent` union, and conformance test suites |
+| `packages/core` (`@deepagentsdk/factory-core`) | Pure-domain engines (`CloudAgentRunEngine`, `RunWorkerPool`, `BlueprintOrchestrator`, `ScorerEngine`, `BenchmarkEngine`, `AutomationDispatcher`, `CronScheduler`), auth/RBAC/redaction/budgets (`auth-guardrails.ts`), `WorkspaceSnapshotBundle` v2, Multi-Agent MCP server, first-party GitHub/GitLab/Azure DevOps forges, OpenCode/Gemini/Pi/Custom CLI harnesses, `runtime.yaml` loader, and Control Plane HTTP/SSE server |
 | `packages/adapter-sandbox-docker` | `DockerSandboxProvider` (derived runner image cache, `EgressProxy`, per-run networks, `RepoMirrorCache`) and `LocalSandboxProvider` |
 | `packages/adapter-harness-{claude,codex,mock}` | First-party `HarnessAdapter`s for Claude Code, OpenAI Codex, and deterministic `mock` runs |
 | `packages/adapter-store-drizzle` | `SqliteStateStore` (Bun SQLite), `PgStateStore` (`FOR UPDATE SKIP LOCKED` + `LISTEN/NOTIFY` + auto-migrations), and `LocalFsArtifactStore` |
 | `packages/adapter-secrets-env` | `EnvSecretProvider` reading process env and `.env.secrets` |
 | `packages/adapter-azure` | `AcaDynamicSessionsSandboxProvider`, `AzureBlobArtifactStore`, `AzureKeyVaultSecretProvider`, `TeamsGateNotifier`, and `ManagedIdentityTokenProvider` |
-| `apps/cli` (`@specfoundry/cli`) | `specfoundry` CLI commands (`cli.ts`) and runtime provider wiring (`runtime.ts`) |
-| `apps/web` (`@specfoundry/web`) | Next.js 16 App Router Control Plane UI and Fumadocs documentation at `/docs` |
-| `apps/site` (`@specfoundry/site`) | The [public website](/docs/developers/contributing#public-website): a home page with the browser demo and these docs. No image contains it |
+| `apps/cli` (`@deepagentsdk/factory-cli`) | `deepfactory` CLI commands (`cli.ts`) and runtime provider wiring (`runtime.ts`) |
+| `apps/web` (`@deepagentsdk/factory-web`) | Next.js 16 App Router Control Plane UI and Fumadocs documentation at `/docs` |
+| `apps/site` (`@deepagentsdk/factory-site`) | The [public website](/docs/developers/contributing#public-website): a home page with the browser demo and these docs. No image contains it |
 
 ## Hexagonal Dependency Rule
 
-`packages/core` depends **only** on `@specfoundry/spec` and `@specfoundry/protocol` — never on SQLite, Postgres, Docker, or Azure SDKs directly. Concrete adapters live in `packages/adapter-*` and are instantiated at the composition root in `apps/cli/src/runtime.ts`.
+`packages/core` depends **only** on `@deepagentsdk/factory-spec` and `@deepagentsdk/factory-protocol` — never on SQLite, Postgres, Docker, or Azure SDKs directly. Concrete adapters live in `packages/adapter-*` and are instantiated at the composition root in `apps/cli/src/runtime.ts`.
 
 ## Frontend Structure (`apps/web/src/`)
 
@@ -35,16 +35,16 @@ apps/web/src/
 ├── lib/                # Shared API client (api-client.ts), Fumadocs source (source.ts), utils
 ├── types/              # Shared API DTO types (api.ts)
 ├── features/           # Isolated domain features (no cross-feature imports)
+│   ├── admin/          # Server factory (health, Blueprint, read-only Factory files) & Repo secrets
 │   ├── analytics/      # Spend Analytics + Webhook Deliveries Inspector
 │   ├── auth/           # Control Plane API-key Sign-In Gate
 │   ├── benchmarks/     # Benchmark matrix runner & summary view
-│   ├── blueprints/     # React Flow DAG, Stage Inspector, Run Task dialog
+│   ├── blueprints/     # React Flow Blueprint graph & layout engine
 │   ├── changes/        # A run's changes, grouped by file
-│   ├── chat/           # Chat for one run or Blueprint: conversation, message box, details
+│   ├── chat/           # Chat for one run or Blueprint: conversation, message box, factory panel, details
 │   ├── docs/           # Fumadocs provider, MDX components, static search dialog, layout options
 │   ├── requests/       # Home page and chat sidebar: prompt box, one row per request, approvals
-│   ├── scores/         # Score Explorer
-│   └── studio/         # Factory Studio editor & diagnostics panel
+│   └── scores/         # Score Explorer
 └── app/                # Next.js 16 App Router entrypoints, ControlPlaneProvider, /docs, /api/search, /llms*.txt
 ```
 

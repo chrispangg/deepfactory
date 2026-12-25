@@ -6,7 +6,6 @@ import { formatDuration } from "@/lib/format-duration";
 import {
   describeGroupState,
   describeStep,
-  describeVisit,
   getCurrentSteps,
   getLeafSteps,
   type StageStep,
@@ -15,9 +14,9 @@ import { useLiveClock } from "@/lib/use-live-clock";
 import { cn } from "@/lib/utils";
 import type { RunRecord } from "@/types/api";
 
-const ROW_CLASS = "flex min-h-8 w-full items-center gap-2 rounded-md px-2 py-1 text-left";
+const ROW_CLASS = "flex min-h-8 w-full items-center gap-2 rounded-[2px] px-2 py-1 text-left font-mono text-xs";
 const BUTTON_CLASS =
-  "outline-none hover:bg-zinc-900 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-zinc-500";
+  "outline-none hover:bg-secondary focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-signal";
 
 interface OutlineContext {
   /** How long each stage's runs took, by stage name. */
@@ -36,10 +35,10 @@ function Label({ step }: { step: StageStep }) {
       className={cn(
         "min-w-0 break-words",
         isCurrent
-          ? "font-medium text-zinc-50"
+          ? "font-medium text-foreground"
           : step.state === "done"
-            ? "text-zinc-300"
-            : "text-zinc-500",
+            ? "text-foreground/80"
+            : "text-muted-foreground",
       )}
     >
       {step.label}
@@ -51,7 +50,7 @@ function Label({ step }: { step: StageStep }) {
 
 function Note({ children }: { children: string }) {
   return (
-    <span className="ml-auto shrink-0 pl-2 text-right text-xs text-zinc-400 tabular-nums">
+    <span className="ml-auto shrink-0 pl-2 text-right font-mono text-[11px] text-muted-foreground tabular-nums">
       {children}
     </span>
   );
@@ -77,14 +76,22 @@ function Stage({ step, context }: { step: StageStep; context: OutlineContext }) 
       <span className="min-w-0">
         <Label step={step} />
         {isCurrent && step.sentBackBy && (
-          <span className="block text-xs text-zinc-400">Sent back by {step.sentBackBy}</span>
+          <span className="block text-[11px] text-muted-foreground">
+            Sent back by {step.sentBackBy}
+          </span>
         )}
-        {agent && <span className="block text-xs break-words text-zinc-400">{agent}</span>}
+        {agent && <span className="block text-[11px] break-words text-muted-foreground">{agent}</span>}
       </span>
       {note && <Note>{note}</Note>}
     </>
   );
-  const rowClass = cn(ROW_CLASS, isCurrent && "bg-zinc-900");
+  const rowClass = cn(
+    ROW_CLASS,
+    isCurrent &&
+      (step.state === "approval"
+        ? "border-l-2 border-signal bg-signal-surface"
+        : "bg-secondary"),
+  );
   return (
     <li aria-current={isCurrent ? "step" : undefined}>
       {canSelect(step) ? (
@@ -125,12 +132,12 @@ function Group({ step, context }: { step: StageStep; context: OutlineContext }) 
         aria-expanded={isOpen}
         aria-controls={listId}
         onClick={() => setChoice(!isOpen)}
-        className={cn(ROW_CLASS, BUTTON_CLASS, ownState && "bg-zinc-900")}
+        className={cn(ROW_CLASS, BUTTON_CLASS, ownState && "bg-secondary")}
       >
         {isOpen && isCurrent && !ownState ? null : <StageIcon state={step.state} />}
         <Label step={step} />
         <ChevronRight
-          className={cn("size-3.5 shrink-0 text-zinc-500", isOpen && "rotate-90")}
+          className={cn("size-3.5 shrink-0 text-muted-foreground", isOpen && "rotate-90")}
           aria-hidden
         />
         {(ownState || !isOpen) && (
@@ -141,7 +148,7 @@ function Group({ step, context }: { step: StageStep; context: OutlineContext }) 
         id={listId}
         hidden={!isOpen}
         aria-label={step.label}
-        className="ml-3.5 border-l border-zinc-800 pl-2"
+        className="ml-3.5 border-l border-border pl-2"
       >
         <OutlineItems steps={step.children ?? []} context={context} />
       </ul>
@@ -191,7 +198,7 @@ export function StageOutline({
   );
   const context = { durations, agents, nowMs: isTimed ? nowMs : undefined, canSelect, onSelect };
   return (
-    <ul aria-label="All stages" className="p-2 text-[13px]">
+    <ul aria-label="All stages" className="p-2 text-xs">
       <OutlineItems steps={steps} context={context} />
     </ul>
   );

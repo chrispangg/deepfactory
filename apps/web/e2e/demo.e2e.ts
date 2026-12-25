@@ -155,7 +155,7 @@ test("Start over forgets what you did", async ({ page }) => {
   await expect(page.getByRole("button", { name: `Approve: ${tapes.approval.prompt}` })).toBeVisible();
 });
 
-test("refuses what needs an agent: a reply, Stop and saving a file", async ({ page }) => {
+test("refuses what needs an agent: a reply, Stop and saving a repo secret", async ({ page }) => {
   const refusal = page.getByText("There's no agent behind this demo").first();
   await openDemo(page);
   await openChat(page, tapes.done.prompt);
@@ -167,8 +167,11 @@ test("refuses what needs an agent: a reply, Stop and saving a file", async ({ pa
   await composer(page).getByRole("button", { name: "Stop", exact: true }).click();
   await expect(refusal).toBeVisible();
 
-  await page.goto("/demo/settings/admin/studio");
-  await page.getByRole("button", { name: "Save" }).click();
+  await page.goto("/demo/settings/admin/secrets");
+  await page.getByLabel("Repository").fill("acme/storefront");
+  await page.getByLabel("Secret name").fill("NPM_READ_TOKEN");
+  await page.getByLabel("Secret value").fill("demo-only");
+  await page.getByRole("button", { name: "Save secret" }).click();
   await expect(refusal).toBeVisible();
 });
 
@@ -176,7 +179,9 @@ test("every other page opens with the demo's data", async ({ page }) => {
   await openDemo(page);
   for (const [path, text] of [
     ["/settings", "Account"],
-    ["/settings/admin/blueprint", "Run Task"],
+    ["/settings/admin/factory", "Server factory"],
+    ["/settings/admin/factory?view=files", "Read-only"],
+    ["/settings/admin/secrets", "Repo secrets"],
     ["/settings/admin/scores", "Small tested change"],
     ["/settings/admin/benchmarks", "Benchmark"],
     ["/settings/admin/analytics", "builder"],

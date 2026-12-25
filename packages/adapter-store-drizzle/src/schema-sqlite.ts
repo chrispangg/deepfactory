@@ -5,6 +5,7 @@ export const factorySnapshots = sqliteTable("factory_snapshots", {
   factoryName: text("factory_name").notNull(),
   gitSha: text("git_sha"),
   compiledIrJson: text("compiled_ir_json").notNull(),
+  filesJson: text("files_json"),
   createdAt: text("created_at").notNull(),
 });
 

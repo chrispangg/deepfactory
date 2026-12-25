@@ -4,7 +4,14 @@
  * answer, so no API call reaches a network. `build.ts` loads it before the app.
  */
 import { getAgentModel } from "../apps/web/src/lib/agents";
-import type { RunRecord, ScoresResponse, SpendAnalyticsResponse } from "../apps/web/src/types/api";
+import type {
+  FactoryFilesResponse,
+  FactoryResponse,
+  RunFactoryResponse,
+  RunRecord,
+  ScoresResponse,
+  SpendAnalyticsResponse,
+} from "../apps/web/src/types/api";
 import { type Frame, type Recording, type Tape, unpack } from "./recording";
 
 interface VisitorState {
@@ -42,7 +49,7 @@ const loading = realFetch(new URL("recording.json", demoUrl))
     const recording = unpack(packed);
     // The app remembers these choices, and the demo's request needs a Blueprint and this repo.
     const options = { mode: "blueprint", repo: recording.repo, openPr: false };
-    setLocalStorage("specfoundry:run-options", JSON.stringify(options));
+    setLocalStorage("deepfactory:run-options", JSON.stringify(options));
     return recording;
   });
 
@@ -200,6 +207,21 @@ function getSpending(runs: RunRecord[]): SpendAnalyticsResponse {
 const json = (body: unknown, status = 200) => Response.json(body, { status });
 const refuse = (error: string) => json({ error }, 409);
 
+function getDemoFactory(recording: Recording, snapshotId: string): RunFactoryResponse | null {
+  const factoryResp = recording.shared["/api/factory"] as FactoryResponse | undefined;
+  if (!factoryResp) return null;
+  const filesResp = recording.shared["/api/v1/factory/files"] as FactoryFilesResponse | undefined;
+  const files = filesResp?.files ?? [];
+  return {
+    snapshotId,
+    sourceKind: "server",
+    factory: factoryResp.factory,
+    blueprintGraph: factoryResp.blueprintGraph,
+    files,
+    filesAvailable: files.length > 0,
+  };
+}
+
 function read(path: string, recording: Recording): Response {
   const frames = getPlaybacks(recording).map(getFrame).reverse();
   const runs = frames.flatMap((frame) => frame.runs);
@@ -216,18 +238,35 @@ function read(path: string, recording: Recording): Response {
       return json(getScores(frames));
     case "/api/v1/analytics/spend":
       return json(getSpending(runs));
+    case "/api/v1/repo-secrets":
+      return json({
+        repos: [],
+        forges: ["github"],
+        repoFactoriesEnabled: false,
+        repoFactoriesOffReason: "This is a browser demo.",
+      });
   }
 
-  const taskId = /^\/api\/tasks\/([^/]+)$/.exec(path)?.[1];
+  const [, taskId = "", taskPart] = /^\/api\/tasks\/([^/]+)(?:\/(factory))?$/.exec(path) ?? [];
   const task = frames.find(({ item }) => item.task.id === taskId);
-  if (task) return json(task.detail);
+  if (task) {
+    if (taskPart === "factory") {
+      const payload = getDemoFactory(recording, task.item.task.snapshotId);
+      return payload ? json(payload) : json({ error: "Not in this demo." }, 404);
+    }
+    return json(task.detail);
+  }
 
-  const [, runId = "", part] = /^\/api\/v1\/runs\/([^/]+)(?:\/(diff|files|events))?$/.exec(path) ?? [];
+  const [, runId = "", part] = /^\/api\/v1\/runs\/([^/]+)(?:\/(diff|files|events|factory))?$/.exec(path) ?? [];
   const owner = frames.find(({ steps }) => runId in steps);
   if (owner) {
     if (part === "diff") return json(owner.diffs[runId]);
     if (part === "files") return json(owner.files[runId]);
     if (part === "events") return json({ events: owner.detail.events.filter((event) => event.runId === runId) });
+    if (part === "factory") {
+      const payload = getDemoFactory(recording, owner.item.task.snapshotId);
+      return payload ? json(payload) : json({ error: "Not in this demo." }, 404);
+    }
     return json(owner.steps[runId]);
   }
 

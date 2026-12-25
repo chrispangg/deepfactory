@@ -10,7 +10,7 @@ const CLI_IN_IMAGE = "/app/apps/cli/src/index.ts";
 let dir: string;
 
 beforeAll(() => {
-  dir = mkdtempSync(join(tmpdir(), "specfoundry-entrypoint-"));
+  dir = mkdtempSync(join(tmpdir(), "deepfactory-entrypoint-"));
   const cli = join(dir, "cli.sh");
   writeFileSync(cli, '#!/bin/sh\necho "cli: $*"\n');
   chmodSync(cli, 0o755);
@@ -26,7 +26,7 @@ const startImage = (...args: string[]) =>
 test("every command in the help works after the image's name", async () => {
   let help = "";
   await runCli(["--help"], { stdout: (text) => (help += text), stderr: () => {} });
-  const commands = [...new Set([...help.matchAll(/^ {2}specfoundry (\S+)/gm)].map((match) => match[1]!))];
+  const commands = [...new Set([...help.matchAll(/^ {2}deepfactory (\S+)/gm)].map((match) => match[1]!))];
   expect(commands.length).toBeGreaterThan(10);
   expect(commands.filter((command) => startImage(command, "x") !== `cli: ${command} x`)).toEqual([]);
 });

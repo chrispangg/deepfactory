@@ -1,4 +1,4 @@
-import type { SandboxAllocateRequest, SandboxHandle, SandboxLimits, SandboxProvider } from "@specfoundry/protocol";
+import type { SandboxAllocateRequest, SandboxHandle, SandboxLimits, SandboxProvider } from "@deepagentsdk/factory-protocol";
 
 export const TIME_LIMIT_REACHED = "TIME_LIMIT_REACHED";
 export const DISK_LIMIT_REACHED = "DISK_LIMIT_REACHED";

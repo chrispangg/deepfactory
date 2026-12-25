@@ -4,9 +4,13 @@ import { extname, join, resolve, sep } from "node:path";
 import type {
   ArtifactStore,
   CodeForgeAdapter,
+  FactorySnapshotRecord,
+  FactorySource,
+  FactorySourceFile,
   GateRecord,
   IncomingHttpRequest,
   NormalizedEvent,
+  RepoIdentity,
   RunMailboxKind,
   RunRecord,
   RunRepoSpec,
@@ -17,15 +21,16 @@ import type {
   StateStore,
   TaskBudget,
   TaskRecord,
-} from "@specfoundry/protocol";
-import { getRepoKey } from "@specfoundry/protocol";
-import type { BlueprintEdge, CompiledFactory, ResolvedBlueprintStage } from "@specfoundry/spec";
+} from "@deepagentsdk/factory-protocol";
+import { getRepoKey } from "@deepagentsdk/factory-protocol";
+import type { BlueprintEdge, CompiledFactory, ResolvedBlueprintStage } from "@deepagentsdk/factory-spec";
 import {
   authenticateCredentials,
   authenticateRequest,
   buildClearSessionCookieHeader,
   buildSetSessionCookieHeader,
   createSessionCookieValue,
+  requireAdminRole,
   resolveControlPlaneAuthConfig,
   verifyApiKey,
   type AuthenticatedPrincipal,
@@ -47,10 +52,14 @@ import {
 } from "./interactive-triggers.ts";
 import { MULTI_AGENT_MCP_PATH, MultiAgentMcpServer } from "./multi-agent-mcp.ts";
 import { TaskConflictError, type BlueprintOrchestrator, type RunTaskOutcome } from "./orchestrator.ts";
-import { RepoFactoryReader, RepoFactoryReadError } from "./repo-factory-reader.ts";
+import {
+  RepoFactoryEditor,
+  type FactoryEditPrSummary,
+} from "./repo-factory-editor.ts";
+import { isSafePathPart, RepoFactoryReader, RepoFactoryReadError } from "./repo-factory-reader.ts";
 import { assertRepoStart, createRepoFilter, findRepo } from "./repo-spec.ts";
 import { TaskRecoveryLoop } from "./task-recovery.ts";
-import { handlePlatformApiRequest } from "./platform-api.ts";
+import { collectFactorySourceFiles, handlePlatformApiRequest } from "./platform-api.ts";
 import {
   RepoFactoryRefusedError,
   type ChosenFactory,
@@ -84,6 +93,7 @@ export interface BlueprintGraphNode {
   scopePath: string[];
   gates: Array<{ name: string; prompt: string; outputs: string; when?: string }>;
   prompt?: string;
+  promptFile?: string;
   inputs?: string;
   outputs?: string;
 }
@@ -212,6 +222,7 @@ export function buildBlueprintGraph(factory: CompiledFactory): BlueprintGraphPay
             ...(g.when ? { when: g.when } : {}),
           })),
           prompt: stage.prompt,
+          ...(stage.promptFile ? { promptFile: stage.promptFile } : {}),
           ...(stage.inputs ? { inputs: stage.inputs } : {}),
           ...(stage.outputs ? { outputs: stage.outputs } : {}),
         });
@@ -264,6 +275,129 @@ export function buildBlueprintGraph(factory: CompiledFactory): BlueprintGraphPay
   };
 }
 
+export interface RunFactoryPayload {
+  snapshotId: string;
+  sourceKind: "repo" | "server";
+  factorySource?: FactorySource;
+  gitSha?: string;
+  factory: {
+    name: string;
+    schemaVersion: string;
+    description?: string;
+    foreman: string;
+    repositories: Array<{ codeForge: string; owner: string; name: string; deferred?: boolean }>;
+    runners: Record<string, { name: string; os: string; arch?: string; runnerHash: string }>;
+    workers: Record<
+      string,
+      {
+        name: string;
+        role: string;
+        runner?: string;
+        secrets: string[];
+        mcpServers: Record<string, unknown>;
+        skills: Array<{ name: string; scope: string }>;
+        execution: CompiledFactory["workers"][string]["execution"];
+      }
+    >;
+    scorers: Record<
+      string,
+      { name: string; slug: string; passingScore: number; samplingRate: number; model?: string }
+    >;
+  };
+  blueprintGraph: BlueprintGraphPayload;
+  files: FactorySourceFile[];
+  filesAvailable: boolean;
+  /** Whether and how this run's factory can be edited via a pull request. */
+  edit?: {
+    canEdit: boolean;
+    reason?: string;
+    editRevision?: string;
+    openPrs?: FactoryEditPrSummary[];
+  };
+}
+
+function summarizeFactoryInfo(factory: CompiledFactory): RunFactoryPayload["factory"] {
+  const runners: RunFactoryPayload["factory"]["runners"] = {};
+  for (const [key, runner] of Object.entries(factory.runners)) {
+    runners[key] = {
+      name: runner.name,
+      os: runner.os,
+      ...(runner.arch ? { arch: runner.arch } : {}),
+      runnerHash: runner.runnerHash,
+    };
+  }
+  const workers: RunFactoryPayload["factory"]["workers"] = {};
+  for (const [key, worker] of Object.entries(factory.workers)) {
+    workers[key] = {
+      name: worker.name,
+      role: worker.role,
+      ...(worker.runner ? { runner: worker.runner } : {}),
+      secrets: worker.secrets,
+      mcpServers: worker.mcpServers,
+      skills: worker.skills.map(({ name, scope }) => ({ name, scope })),
+      execution: worker.execution,
+    };
+  }
+  const scorers: RunFactoryPayload["factory"]["scorers"] = {};
+  for (const [key, scorer] of Object.entries(factory.scorers)) {
+    scorers[key] = {
+      name: scorer.name,
+      slug: scorer.slug,
+      passingScore: scorer.passingScore,
+      samplingRate: scorer.samplingRate,
+      ...(scorer.model ? { model: scorer.model } : {}),
+    };
+  }
+  return {
+    name: factory.name,
+    schemaVersion: factory.schemaVersion,
+    ...(factory.description ? { description: factory.description } : {}),
+    foreman: factory.foreman,
+    repositories: factory.repositories.map(({ codeForge, owner, name, deferred }) => ({
+      codeForge,
+      owner,
+      name,
+      ...(deferred ? { deferred } : {}),
+    })),
+    runners,
+    workers,
+    scorers,
+  };
+}
+
+function buildRunFactoryPayload(
+  snapshot: FactorySnapshotRecord,
+  factorySource: FactorySource | undefined,
+  currentFactory: CompiledFactory,
+  edit?: RunFactoryPayload["edit"],
+): RunFactoryPayload {
+  const gitSha = factorySource?.commit ?? snapshot.gitSha;
+  let files = snapshot.files;
+  let filesAvailable = Array.isArray(files) && files.length > 0;
+  // Legacy server-factory snapshots saved before source-file capture can still read disk when
+  // the server's live compiled factory is unchanged. Never guess if it changed or came from a repo.
+  if (!filesAvailable && !factorySource && currentFactory.rootDir) {
+    if (JSON.stringify(snapshot.compiledIr) === JSON.stringify(currentFactory)) {
+      const liveFiles = collectFactorySourceFiles(currentFactory.rootDir, currentFactory);
+      if (liveFiles.length > 0) {
+        files = liveFiles;
+        filesAvailable = true;
+      }
+    }
+  }
+  return {
+    snapshotId: snapshot.id,
+    sourceKind: factorySource ? "repo" : "server",
+    ...(factorySource ? { factorySource } : {}),
+    ...(gitSha ? { gitSha } : {}),
+    factory: summarizeFactoryInfo(snapshot.compiledIr),
+    blueprintGraph: buildBlueprintGraph(snapshot.compiledIr),
+    files: files ?? [],
+    filesAvailable,
+    ...(edit ? { edit } : {}),
+  };
+}
+
 export interface ControlPlaneRuntimeInfo {
   state: string;
   artifacts: string;
@@ -298,7 +432,7 @@ export interface ControlPlaneDeps {
   mcpTokenSecret?: string;
   /** Control plane base URL reachable from inside sandboxes for /api/v1/mcp/multi-agent. */
   mcpControlPlaneUrl?: string;
-  /** Whose GitHub comments may start agents. Falls back to SPECFOUNDRY_GITHUB_COMMENT_ROLES. */
+  /** Whose GitHub comments may start agents. Falls back to DEEPFACTORY_GITHUB_COMMENT_ROLES. */
   githubCommentRoles?: string;
   /** Optional CodeForge adapters (e.g. GitHub PR comment replies). */
   codeForges?: Record<string, CodeForgeAdapter>;
@@ -306,13 +440,13 @@ export interface ControlPlaneDeps {
   /** Lets a run use the factory in its repo. Without it, everything uses `factory`. */
   repoFactories?: RepoFactories;
   eventBus?: ControlPlaneEventBus;
-  /** Optional built web UI directory (e.g. apps/web/out) for single-binary `specfoundry serve`. */
+  /** Optional built web UI directory (e.g. apps/web/out) for single-binary `deepfactory serve`. */
   staticDir?: string;
   /** Whether startControlPlaneServer starts the UTC cron polling loop. Defaults to true. */
   enableCron?: boolean;
   /** Active pluggable provider summary exposed on /api/health. */
   runtimeInfo?: ControlPlaneRuntimeInfo;
-  /** Optional Control Plane authentication & RBAC config (falls back to SPECFOUNDRY_API_KEYS). */
+  /** Optional Control Plane authentication & RBAC config (falls back to DEEPFACTORY_API_KEYS). */
   auth?: ControlPlaneAuthConfig;
   /** Makes the app warn that anyone who can reach the server can use it. */
   signInNotSetUp?: boolean;
@@ -495,8 +629,184 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
   let currentFactory = deps.factory;
   let blueprintGraph = buildBlueprintGraph(currentFactory);
   const repoReader = new RepoFactoryReader();
+  const repoFactoryEditor = new RepoFactoryEditor();
   const authConfig = resolveControlPlaneAuthConfig(deps.auth);
   const repoFactories = deps.repoFactories?.withSignIn(authConfig.enabled);
+
+  const buildEditMeta = (
+    factorySource: FactorySource | undefined,
+    filesAvailable: boolean,
+    principal: AuthenticatedPrincipal | null,
+  ): NonNullable<RunFactoryPayload["edit"]> => {
+    if (!factorySource) {
+      return { canEdit: false, reason: "This run uses the server's factory." };
+    }
+    if (!filesAvailable) {
+      return { canEdit: false, reason: "Factory files aren't available for this run." };
+    }
+    if (principal?.role === "viewer") {
+      return { canEdit: false, reason: "Your account has read-only access." };
+    }
+    if (!repoFactories) {
+      return { canEdit: false, reason: "This server doesn't have repo-factory support enabled." };
+    }
+    if (repoFactories.offReason) {
+      return { canEdit: false, reason: repoFactories.offReason };
+    }
+    if (!repoFactories.getForge(factorySource.codeForge)) {
+      return {
+        canEdit: false,
+        reason: `Code host "${factorySource.codeForge}" isn't configured on this server.`,
+      };
+    }
+    const state = repoFactoryEditor.getEditState(factorySource);
+    return {
+      canEdit: true,
+      editRevision: state.editRevision,
+      openPrs: state.openPrs,
+    };
+  };
+
+  const handleRunFactoryAction = async (
+    target: { snapshot: FactorySnapshotRecord; factorySource?: FactorySource },
+    action: "validate" | "pr",
+    req: Request,
+    principal: AuthenticatedPrincipal | null,
+  ): Promise<Response> => {
+    const { snapshot, factorySource } = target;
+    if (!factorySource) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: "not_repo_factory",
+          error: "Only runs using a repository's factory can be edited as a pull request.",
+        },
+        400,
+      );
+    }
+    if (!repoFactories || repoFactories.offReason) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: "not_repo_factory",
+          error: repoFactories?.offReason ?? "This server doesn't have repo-factory support enabled.",
+        },
+        400,
+      );
+    }
+
+    let body: {
+      edits?: unknown;
+      baseCommit?: unknown;
+      baseFiles?: unknown;
+      title?: unknown;
+      body?: unknown;
+      expectedEditRevision?: unknown;
+      allowConcurrentPr?: unknown;
+    };
+    try {
+      body = (await req.json()) as typeof body;
+    } catch {
+      return jsonResponse({ ok: false, code: "invalid_path", error: "Invalid JSON body." }, 400);
+    }
+
+    if (!body || typeof body.edits !== "object" || body.edits === null || Array.isArray(body.edits)) {
+      return jsonResponse(
+        { ok: false, code: "invalid_path", error: "Field 'edits' must be an object mapping file paths to contents." },
+        400,
+      );
+    }
+    const edits = body.edits as Record<string, string>;
+
+    let baseFiles: FactorySourceFile[];
+    if (Array.isArray(body.baseFiles)) {
+      baseFiles = [];
+      for (const item of body.baseFiles) {
+        if (
+          typeof item !== "object" ||
+          item === null ||
+          typeof (item as { path?: unknown }).path !== "string" ||
+          typeof (item as { content?: unknown }).content !== "string"
+        ) {
+          return jsonResponse(
+            { ok: false, code: "invalid_path", error: "Each entry in 'baseFiles' must include string 'path' and 'content'." },
+            400,
+          );
+        }
+        const entry = item as { path: string; content: string; category?: FactorySourceFile["category"]; language?: FactorySourceFile["language"] };
+        baseFiles.push({
+          path: entry.path,
+          content: entry.content,
+          category: entry.category ?? "manifest",
+          language: entry.language ?? (entry.path.endsWith(".md") ? "markdown" : "yaml"),
+          sizeBytes: Buffer.byteLength(entry.content, "utf8"),
+        });
+      }
+    } else {
+      baseFiles = snapshot.files ?? [];
+    }
+
+    if (baseFiles.length === 0) {
+      return jsonResponse(
+        { ok: false, code: "invalid_path", error: "Factory files aren't available for this run." },
+        400,
+      );
+    }
+
+    const currentRepo = await repoFactories.findCurrentName(factorySource);
+    const forge = repoFactories.getForge(currentRepo.codeForge);
+    if (!forge) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: "not_repo_factory",
+          error: `Code host "${currentRepo.codeForge}" isn't configured on this server.`,
+        },
+        400,
+      );
+    }
+    const limits = repoFactories.getLimits(currentRepo, currentFactory);
+
+    if (action === "validate") {
+      const result = await repoFactoryEditor.validate({
+        repo: currentRepo,
+        limits,
+        baseFiles,
+        edits,
+      });
+      return jsonResponse(result, 200);
+    }
+
+    const rawBaseCommit =
+      typeof body.baseCommit === "string" && body.baseCommit.trim()
+        ? body.baseCommit.trim()
+        : factorySource.commit;
+    if (!/^[0-9a-f]{40}$/.test(rawBaseCommit)) {
+      return jsonResponse(
+        { ok: false, code: "invalid_path", error: "Field 'baseCommit' must be a 40-character git commit SHA." },
+        400,
+      );
+    }
+
+    const result = await repoFactoryEditor.proposePullRequest({
+      forge,
+      repo: currentRepo,
+      limits,
+      defaultBranchHint: factorySource.branch,
+      pinnedCommit: factorySource.commit,
+      baseCommit: rawBaseCommit,
+      baseFiles,
+      edits,
+      ...(typeof body.title === "string" && body.title.trim() ? { title: body.title.trim() } : {}),
+      ...(typeof body.body === "string" && body.body.trim() ? { body: body.body.trim() } : {}),
+      ...(principal?.user ? { author: principal.user } : {}),
+      ...(typeof body.expectedEditRevision === "string"
+        ? { expectedEditRevision: body.expectedEditRevision }
+        : {}),
+      ...(body.allowConcurrentPr === true ? { allowConcurrentPr: true } : {}),
+    });
+    return jsonResponse(result, result.status);
+  };
 
   const chooseFactory = async (
     repo: RunRepoSpec | undefined,
@@ -607,13 +917,13 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
   };
 
   const githubCommentRoles = parseGitHubCommentRoles(
-    deps.githubCommentRoles ?? process.env.SPECFOUNDRY_GITHUB_COMMENT_ROLES,
+    deps.githubCommentRoles ?? process.env.DEEPFACTORY_GITHUB_COMMENT_ROLES,
   );
 
   const mcpTokenSecret =
     deps.mcpTokenSecret ??
     deps.runEngine?.getMultiAgentMcpConfig()?.tokenSecret ??
-    process.env.SPECFOUNDRY_MCP_SECRET ??
+    process.env.DEEPFACTORY_MCP_SECRET ??
     randomBytes(32).toString("hex");
 
   const multiAgentMcp = deps.runEngine
@@ -1074,7 +1384,8 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       try {
         const found = await repoFactories.check(repo, currentFactory);
         if (found.kind !== "ok") return jsonResponse(found);
-        return jsonResponse({ ...found, blueprintGraph: buildBlueprintGraph(found.factory) });
+        const { files: _files, ...rest } = found;
+        return jsonResponse({ ...rest, blueprintGraph: buildBlueprintGraph(found.factory) });
       } catch (err) {
         return refusalResponse(err);
       }
@@ -1149,6 +1460,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           ...(body.startStage ? { startStage: body.startStage } : {}),
           ...(chosen.repo ? { repo: chosen.repo } : {}),
           ...(chosen.factorySource ? { factorySource: chosen.factorySource } : {}),
+          ...(chosen.factoryFiles ? { factoryFiles: chosen.factoryFiles } : {}),
           ...(budget ? { budget } : {}),
         });
         eventBus.publish({ type: "task_updated", taskId: task.id, payload: task });
@@ -1180,7 +1492,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         deps.stateStore.listMissingScores({ taskId }),
         deps.orchestrator.getTaskUsage(task),
       ]);
-      const snapshot = task.factorySource && (await deps.stateStore.getSnapshot(task.snapshotId));
+      const snapshot = await deps.stateStore.getSnapshot(task.snapshotId);
       return jsonResponse({
         task,
         runs,
@@ -1192,6 +1504,38 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         ...usage,
         ...(snapshot ? { blueprintGraph: buildBlueprintGraph(snapshot.compiledIr) } : {}),
       });
+    }
+
+    const taskFactoryMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/factory$/);
+    if (taskFactoryMatch && req.method === "GET") {
+      const taskId = decodeURIComponent(taskFactoryMatch[1]!);
+      const task = await deps.stateStore.getTask(taskId);
+      if (!task) return jsonResponse({ error: `Task '${taskId}' not found.` }, 404);
+      const snapshot = await deps.stateStore.getSnapshot(task.snapshotId);
+      if (!snapshot) {
+        return jsonResponse({ error: `Factory snapshot '${task.snapshotId}' not found.` }, 404);
+      }
+      const filesAvailable = Array.isArray(snapshot.files) && snapshot.files.length > 0;
+      const edit = buildEditMeta(task.factorySource, filesAvailable, principal);
+      return jsonResponse(buildRunFactoryPayload(snapshot, task.factorySource, currentFactory, edit));
+    }
+
+    const taskFactoryActionMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/factory\/(validate|pr)$/);
+    if (taskFactoryActionMatch && req.method === "POST") {
+      const taskId = decodeURIComponent(taskFactoryActionMatch[1]!);
+      const action = taskFactoryActionMatch[2] as "validate" | "pr";
+      const task = await deps.stateStore.getTask(taskId);
+      if (!task) return jsonResponse({ error: `Task '${taskId}' not found.` }, 404);
+      const snapshot = await deps.stateStore.getSnapshot(task.snapshotId);
+      if (!snapshot) {
+        return jsonResponse({ error: `Factory snapshot '${task.snapshotId}' not found.` }, 404);
+      }
+      return handleRunFactoryAction(
+        { snapshot, factorySource: task.factorySource },
+        action,
+        req,
+        principal,
+      );
     }
 
     const taskActionMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/(cancel|retry)$/);
@@ -1450,6 +1794,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             runner: body.runner,
             repo: chosen.repo,
             factory: chosen.factory,
+            factoryFiles: chosen.factoryFiles,
             factorySource: chosen.factorySource,
             triggerSource: body.triggerSource ?? "api",
             externalRef: body.externalRef,
@@ -1487,6 +1832,68 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         deps.stateStore.listMailboxMessages(runId),
       ]);
       return jsonResponse({ run, messages, eventsCount: events.length, scores, missingScores, children, mailbox });
+    }
+
+    const runFactoryMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/factory$/);
+    if (runFactoryMatch && req.method === "GET") {
+      const runId = decodeURIComponent(runFactoryMatch[1]!);
+      const run = await deps.stateStore.getRun(runId);
+      if (!run) return jsonResponse({ error: `Run '${runId}' not found.` }, 404);
+      const task = run.taskId ? await deps.stateStore.getTask(run.taskId) : null;
+      const snapshotId = run.factorySnapshotId ?? task?.snapshotId;
+      const factorySource = run.factorySource ?? task?.factorySource;
+      const snapshot = snapshotId ? await deps.stateStore.getSnapshot(snapshotId) : null;
+      if (snapshot) {
+        const filesAvailable = Array.isArray(snapshot.files) && snapshot.files.length > 0;
+        const edit = buildEditMeta(factorySource, filesAvailable, principal);
+        return jsonResponse(buildRunFactoryPayload(snapshot, factorySource, currentFactory, edit));
+      }
+      if (!factorySource && !snapshotId) {
+        const files = currentFactory.rootDir
+          ? collectFactorySourceFiles(currentFactory.rootDir, currentFactory)
+          : [];
+        return jsonResponse({
+          snapshotId: "current",
+          sourceKind: "server",
+          factory: summarizeFactoryInfo(currentFactory),
+          blueprintGraph: buildBlueprintGraph(currentFactory),
+          files,
+          filesAvailable: files.length > 0,
+          edit: buildEditMeta(undefined, files.length > 0, principal),
+        } satisfies RunFactoryPayload);
+      }
+      return jsonResponse({ error: `Factory snapshot '${snapshotId}' not found.` }, 404);
+    }
+
+    const runFactoryActionMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/factory\/(validate|pr)$/);
+    if (runFactoryActionMatch && req.method === "POST") {
+      const runId = decodeURIComponent(runFactoryActionMatch[1]!);
+      const action = runFactoryActionMatch[2] as "validate" | "pr";
+      const run = await deps.stateStore.getRun(runId);
+      if (!run) return jsonResponse({ error: `Run '${runId}' not found.` }, 404);
+      const task = run.taskId ? await deps.stateStore.getTask(run.taskId) : null;
+      const snapshotId = run.factorySnapshotId ?? task?.snapshotId;
+      const factorySource = run.factorySource ?? task?.factorySource;
+      const snapshot = snapshotId ? await deps.stateStore.getSnapshot(snapshotId) : null;
+      if (!snapshot) {
+        if (!factorySource) {
+          return jsonResponse(
+            {
+              ok: false,
+              code: "not_repo_factory",
+              error: "Only runs using a repository's factory can be edited as a pull request.",
+            },
+            400,
+          );
+        }
+        return jsonResponse({ error: `Factory snapshot '${snapshotId}' not found.` }, 404);
+      }
+      return handleRunFactoryAction(
+        { snapshot, factorySource },
+        action,
+        req,
+        principal,
+      );
     }
 
     const runEventsMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/events$/);
@@ -1876,7 +2283,134 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       }
     }
 
-    // === Tier 3 Platform APIs (Spend Analytics, Run Files, Factory Studio, Webhook Deliveries) ===
+    // === Per-repository secrets API (/api/v1/repo-secrets, admin-only) ===
+    if (pathname === "/api/v1/repo-secrets") {
+      const adminCheck = requireAdminRole(authConfig.enabled, principal);
+      if (!adminCheck.ok) {
+        return jsonResponse({ error: adminCheck.error }, adminCheck.status);
+      }
+      if (!repoFactories) {
+        return jsonResponse(
+          { error: "Repository secrets are not configured on this server." },
+          501,
+        );
+      }
+
+      const parseRepoTarget = (
+        rawRepo: string | undefined,
+        rawForge: string | undefined,
+      ): { ok: true; repo: RepoIdentity } | { ok: false; error: string } => {
+        const forgeName = (rawForge?.trim() || "github").toLowerCase();
+        if (!repoFactories.getForge(forgeName)) {
+          return {
+            ok: false,
+            error: `Code host '${forgeName}' isn't configured. Choose one of: ${repoFactories.forgeNames.join(", ")}.`,
+          };
+        }
+        const trimmed = rawRepo?.trim() ?? "";
+        const slash = trimmed.lastIndexOf("/");
+        if (slash < 1 || slash === trimmed.length - 1 || trimmed.includes(":")) {
+          return { ok: false, error: "The repo must be given as owner/name." };
+        }
+        const owner = trimmed.slice(0, slash).trim();
+        const name = trimmed.slice(slash + 1).trim();
+        if (![...owner.split("/"), name].every(isSafePathPart)) {
+          return { ok: false, error: "The repo name contains an unsupported path segment." };
+        }
+        const identified = repoFactories.identify({
+          codeForge: forgeName as RunRepoSpec["codeForge"],
+          owner,
+          name,
+        });
+        if (!identified) {
+          return { ok: false, error: "The repo must be given as owner/name." };
+        }
+        return { ok: true, repo: identified };
+      };
+
+      if (req.method === "GET") {
+        return jsonResponse({
+          repos: repoFactories.secrets.listAll(),
+          forges: repoFactories.forgeNames,
+          repoFactoriesEnabled: !repoFactories.offReason,
+          ...(repoFactories.offReason ? { repoFactoriesOffReason: repoFactories.offReason } : {}),
+        });
+      }
+
+      if (req.method === "PUT") {
+        let body: { codeForge?: string; repo?: string; secretName?: string; value?: string };
+        try {
+          body = (await req.json()) as typeof body;
+        } catch {
+          return jsonResponse({ error: "Invalid JSON body." }, 400);
+        }
+        const target = parseRepoTarget(body.repo, body.codeForge);
+        if (!target.ok) return jsonResponse({ error: target.error }, 400);
+        const secretName = typeof body.secretName === "string" ? body.secretName.trim() : "";
+        const value = typeof body.value === "string" ? body.value : "";
+        if (!secretName) return jsonResponse({ error: "Field 'secretName' is required." }, 400);
+        try {
+          const canonical = await repoFactories.findCurrentName(target.repo);
+          repoFactories.secrets.set(canonical, secretName, value);
+          return jsonResponse({
+            ok: true,
+            repo: canonical,
+            secrets: repoFactories.secrets.list(canonical),
+          });
+        } catch (err) {
+          return jsonResponse({ error: err instanceof Error ? err.message : String(err) }, 400);
+        }
+      }
+
+      if (req.method === "DELETE") {
+        let body: { codeForge?: string; repo?: string; secretName?: string } = {};
+        try {
+          const text = await req.text();
+          if (text.trim()) body = JSON.parse(text) as typeof body;
+        } catch {
+          return jsonResponse({ error: "Invalid JSON body." }, 400);
+        }
+        const rawRepo = body.repo ?? url.searchParams.get("repo") ?? undefined;
+        const rawForge = body.codeForge ?? url.searchParams.get("codeForge") ?? undefined;
+        const secretName = (body.secretName ?? url.searchParams.get("secretName") ?? "").trim();
+        const target = parseRepoTarget(rawRepo, rawForge);
+        if (!target.ok) return jsonResponse({ error: target.error }, 400);
+        if (!secretName) return jsonResponse({ error: "Field 'secretName' is required." }, 400);
+
+        let removedRepo = target.repo;
+        let removed = repoFactories.secrets.remove(target.repo, secretName);
+        if (!removed) {
+          const canonical = await repoFactories.findCurrentName(target.repo);
+          if (getRepoKey(canonical) !== getRepoKey(target.repo)) {
+            removed = repoFactories.secrets.remove(canonical, secretName);
+            if (removed) removedRepo = canonical;
+          }
+        }
+        if (!removed) {
+          return jsonResponse(
+            {
+              error: `${target.repo.owner}/${target.repo.name} doesn't have a secret called ${secretName}.`,
+            },
+            404,
+          );
+        }
+        return jsonResponse({
+          ok: true,
+          repo: removedRepo,
+          secrets: repoFactories.secrets.list(removedRepo),
+        });
+      }
+
+      return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
+    }
+
+    // === Tier 3 Platform APIs (Spend Analytics, Run Files, Server Factory Files, Webhook Deliveries) ===
+    if (pathname === "/api/v1/factory/files" && req.method === "PUT") {
+      const adminCheck = requireAdminRole(authConfig.enabled, principal);
+      if (!adminCheck.ok) {
+        return jsonResponse({ error: adminCheck.error }, adminCheck.status);
+      }
+    }
     const platformResponse = await handlePlatformApiRequest(req, url, {
       getFactory: () => currentFactory,
       onFactoryReloaded: (updated) => {
@@ -1905,7 +2439,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
     }
 
     return new Response(
-      "SpecFoundry Control Plane API is running. Visit /api/health or start the web UI.",
+      "DeepFactory Control Plane API is running. Visit /api/health or start the web UI.",
       { status: 200, headers: { "content-type": "text/plain; charset=utf-8" } },
     );
   };
@@ -1923,7 +2457,7 @@ export function startControlPlaneServer(options: StartServerOptions) {
   const mcpTokenSecret =
     options.mcpTokenSecret ??
     options.runEngine?.getMultiAgentMcpConfig()?.tokenSecret ??
-    process.env.SPECFOUNDRY_MCP_SECRET ??
+    process.env.DEEPFACTORY_MCP_SECRET ??
     randomBytes(32).toString("hex");
   let currentFactory = options.factory;
   const handler = createControlPlaneHandler({
@@ -1966,12 +2500,12 @@ export function startControlPlaneServer(options: StartServerOptions) {
   });
 
   // Automatically wire the bound Control Plane URL + HMAC secret into CloudAgentRunEngine
-  // so every sandboxed run receives the specfoundry-agents MCP bridge out of the box
+  // so every sandboxed run receives the deepfactory-agents MCP bridge out of the box
   if (options.runEngine && !options.runEngine.getMultiAgentMcpConfig()) {
     const loopbackHost = server.hostname === "0.0.0.0" ? "127.0.0.1" : server.hostname;
     const controlPlaneUrl =
       options.mcpControlPlaneUrl ??
-      process.env.SPECFOUNDRY_INTERNAL_URL ??
+      process.env.DEEPFACTORY_INTERNAL_URL ??
       `http://${loopbackHost}:${server.port}`;
     options.runEngine.setMultiAgentMcpConfig({
       controlPlaneUrl,

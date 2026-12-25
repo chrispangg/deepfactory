@@ -1,4 +1,4 @@
-import type { ResolvedRunner } from "@specfoundry/spec";
+import type { ResolvedRunner } from "@deepagentsdk/factory-spec";
 import type {
   ArtifactStore,
   HarnessAdapter,
@@ -35,7 +35,7 @@ export async function assertSandboxProviderConformance(
     taskId: "conformance-task",
     runId: "conformance-run",
     target,
-    env: { SPECFOUNDRY_CONFORMANCE: "1" },
+    env: { DEEPFACTORY_CONFORMANCE: "1" },
   });
 
   try {
@@ -43,7 +43,7 @@ export async function assertSandboxProviderConformance(
 
     // Round-trip file transfer (must work without host bind mounts)
     const testPath = `${handle.workspaceDir}/.specfoundry-conformance.txt`;
-    const payload = "hello-specfoundry-conformance";
+    const payload = "hello-deepfactory-conformance";
     await provider.putFiles(handle, { [testPath]: payload });
 
     const extracted = await provider.getFiles(handle, [testPath]);

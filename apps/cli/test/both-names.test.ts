@@ -2,8 +2,8 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { COMMENT_ACK_MARKERS } from "@specfoundry/protocol";
-import { parseAgentMentionCommand } from "@specfoundry/core";
+import { COMMENT_ACK_MARKERS } from "@deepagentsdk/factory-protocol";
+import { parseAgentMentionCommand } from "@deepagentsdk/factory-core";
 
 /** The rename script skips this file, because it holds both of the app's names. */
 const ROOT = resolve(import.meta.dir, "../../..");

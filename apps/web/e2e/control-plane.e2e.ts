@@ -1,16 +1,16 @@
 import { expect, expectNoSidewaysScroll, type Page, signIn, test, useSampleData } from "./fixtures";
-import { AUTH_URL, VIEWER_KEY } from "./servers";
+import { ADMIN_KEY, AUTH_URL, OPERATOR_KEY, VIEWER_KEY } from "./servers";
 
 const PAGES = [
   { path: "/", ready: (page: Page) => page.getByRole("button", { name: "Start run" }) },
   { path: "/settings", ready: (page: Page) => page.getByRole("heading", { name: "Account" }) },
   {
-    path: "/settings/admin/blueprint",
-    ready: (page: Page) => page.getByRole("button", { name: "Run Task" }),
+    path: "/settings/admin/factory",
+    ready: (page: Page) => page.getByRole("heading", { name: "Server factory" }),
   },
   {
-    path: "/settings/admin/studio",
-    ready: (page: Page) => page.getByText("factory.yaml").first(),
+    path: "/settings/admin/secrets",
+    ready: (page: Page) => page.getByRole("heading", { name: "Repo secrets" }),
   },
   {
     path: "/settings/admin/scores",
@@ -27,13 +27,15 @@ const PAGES = [
 ];
 
 const REDIRECTS = [
-  ["/blueprints", "/settings/admin/blueprint"],
-  ["/studio", "/settings/admin/studio"],
+  ["/blueprints", "/settings/admin/factory?view=blueprint"],
+  ["/settings/admin/blueprint", "/settings/admin/factory?view=blueprint"],
+  ["/studio", "/settings/admin/factory?view=files"],
+  ["/settings/admin/studio", "/settings/admin/factory?view=files"],
   ["/scores", "/settings/admin/scores"],
   ["/benchmarks", "/settings/admin/benchmarks"],
   ["/analytics", "/settings/admin/analytics"],
-  ["/?tab=blueprint", "/settings/admin/blueprint"],
-  ["/?tab=studio", "/settings/admin/studio"],
+  ["/?tab=blueprint", "/settings/admin/factory?view=blueprint"],
+  ["/?tab=studio", "/settings/admin/factory?view=files"],
   ["/?tab=scores", "/settings/admin/scores"],
   ["/?tab=benchmarks", "/settings/admin/benchmarks"],
   ["/?tab=analytics", "/settings/admin/analytics"],
@@ -64,7 +66,8 @@ for (const [from, to] of REDIRECTS) {
   test(`${from} redirects to ${to}`, async ({ page, baseURL }) => {
     await page.goto(from);
     await page.waitForURL(`${baseURL}${to}`);
-    await expect(PAGES.find((entry) => entry.path === to)!.ready(page)).toBeVisible();
+    const targetPath = new URL(to, baseURL).pathname;
+    await expect(PAGES.find((entry) => entry.path === targetPath)!.ready(page)).toBeVisible();
   });
 }
 
@@ -102,20 +105,51 @@ test("a failed scores request can be retried", async ({ page, consoleErrors }) =
   consoleErrors.length = 0;
 });
 
-test("a Blueprint can be started by hand, and old task links open its chat", async ({ page }) => {
-  await page.goto("/settings/admin/blueprint");
-  await page.getByRole("button", { name: "Run Task" }).click();
-  const dialog = page.getByRole("dialog");
-  await dialog.locator("textarea").fill("Add a health check endpoint");
-  await dialog.locator('button[type="submit"]').click();
-  await expect(dialog).toBeHidden({ timeout: 20_000 });
-  await page.waitForURL(/\/settings\/admin\/blueprint\?.*task=/);
-  await expect(page.getByText("Add a health check endpoint").first()).toBeVisible();
+test("Server factory shows overview, read-only Factory files, and Blueprint stages", async ({
+  page,
+  isMobile,
+}) => {
+  await page.goto("/settings/admin/factory");
+  await expect(page.getByRole("heading", { name: "Server factory" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Health & runtime" })).toBeVisible();
+  await expect(page.getByText("Healthy")).toBeVisible();
+  await expectNoSidewaysScroll(page);
 
-  const taskId = new URL(page.url()).searchParams.get("task")!;
-  await page.goto(`/blueprints?task=${taskId}`);
-  await page.waitForURL(`**/chat?id=${taskId}`);
-  await expect(page.getByRole("heading", { name: "Add a health check endpoint" })).toBeVisible();
+  await page.getByRole("tab", { name: "Factory files" }).click();
+  await expect(page).toHaveURL(/view=files/);
+  await expect(page.getByText("Read-only", { exact: true })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Contents of factory.yaml" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Save" })).toHaveCount(0);
+  await expectNoSidewaysScroll(page);
+
+  await page.getByRole("tab", { name: "Blueprint" }).click();
+  await expect(page).toHaveURL(/view=blueprint/);
+  const stages = isMobile
+    ? page.getByRole("list", { name: "All stages" })
+    : page.getByRole("group", { name: "Blueprint graph" });
+  await stages.getByRole("button", { name: /^Triage/ }).click();
+  await expect(page).toHaveURL(/stage=triage/);
+  await expect(page.getByRole("heading", { name: "Next" })).toBeVisible();
+  if (!isMobile) {
+    await expect(page.getByRole("heading", { name: "Next" })).toBeInViewport({ ratio: 1 });
+  }
+  await expect(page.getByRole("term").filter({ hasText: "Implement" })).toBeVisible();
+  await expectNoSidewaysScroll(page);
+});
+
+test("old Blueprint task links redirect to that task's chat", async ({ page, request }) => {
+  const prompt = "Add a health check endpoint";
+  const { task } = (await (await request.post("/api/tasks", { data: { prompt } })).json()) as {
+    task: { id: string };
+  };
+
+  await page.goto(`/blueprints?task=${task.id}`);
+  await page.waitForURL(`**/chat?id=${task.id}`);
+  await expect(page.getByRole("heading", { name: prompt })).toBeVisible();
+
+  await page.goto(`/settings/admin/blueprint?task=${task.id}&stage=triage`);
+  await page.waitForURL(`**/chat?id=${task.id}`);
+  await expect(page.getByRole("heading", { name: prompt })).toBeVisible();
 });
 
 test("warns when anyone who can reach the server can use it", async ({ page }) => {
@@ -135,36 +169,141 @@ test("warns when anyone who can reach the server can use it", async ({ page }) =
   await expect(page.getByRole("heading", { name: "When No Keys Are Set" })).toBeInViewport();
 });
 
+test("defaults to dark theme and syncs the light mode toggle across Control Plane and docs", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await expect(page.getByRole("button", { name: "Start run" })).toBeVisible();
+  const html = page.locator("html");
+  await expect(html).toHaveClass(/\bdark\b/);
+
+  await page.getByRole("button", { name: "Switch to light mode" }).click();
+  await expect(html).not.toHaveClass(/\bdark\b/);
+  await expectNoSidewaysScroll(page);
+
+  await page.goto("/docs/concepts/spec-support");
+  await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+  await expect(html).not.toHaveClass(/\bdark\b/);
+  await expectNoSidewaysScroll(page);
+
+  await page.reload();
+  await expect(html).not.toHaveClass(/\bdark\b/);
+
+  await page.goto("/");
+  await expect(page.getByRole("button", { name: "Switch to dark mode" })).toBeVisible();
+  await page.getByRole("button", { name: "Switch to dark mode" }).click();
+  await expect(html).toHaveClass(/\bdark\b/);
+});
+
 test.describe("with sign-in on", () => {
   test.use({ baseURL: AUTH_URL });
 
-  test("the account page shows the role and signs out", async ({ page, consoleErrors }) => {
+  test("admin can manage repo secrets without exposing values", async ({ page }, testInfo) => {
+    const repo = `acme/shop-${testInfo.project.name}-${testInfo.retry}`;
+    const secretName = "E2E_DEPLOY_TOKEN";
+    const secretValue = "sf-super-secret-value-never-shown";
+
+    await signIn(page, ADMIN_KEY);
+    await page.getByRole("link", { name: "Account: ada" }).click();
+    await expect(page.getByText(/^Admin\./)).toBeVisible();
+
+    const nav = page.getByRole("navigation", { name: "Settings" });
+    await expect(nav.getByRole("link", { name: "Server factory" })).toBeVisible();
+    await expect(nav.getByRole("link", { name: "Repo secrets" })).toBeVisible();
+    await expect(nav.getByRole("link", { name: "Studio" })).toHaveCount(0);
+    await expect(nav.getByRole("link", { name: "Blueprint" })).toHaveCount(0);
+
+    await nav.getByRole("link", { name: "Repo secrets" }).click();
+    await expect(page.getByRole("heading", { name: "Repo secrets" })).toBeVisible();
+    await expectNoSidewaysScroll(page);
+
+    await page.getByLabel("Repository").fill(repo);
+    await page.getByLabel("Secret name").fill(secretName);
+    await page.getByLabel("Secret value").fill(secretValue);
+    await page.getByRole("button", { name: "Save secret" }).click();
+
+    await expect(page.getByRole("status")).toContainText(`Saved ${secretName}`);
+    await expect(page.getByText(repo, { exact: true })).toBeVisible();
+    await expect(page.getByText(secretName, { exact: true })).toBeVisible();
+    await expect(page.getByLabel("Secret value")).toHaveValue("");
+    expect(await page.content()).not.toContain(secretValue);
+
+    await page.reload();
+    await expect(page.getByText(repo, { exact: true })).toBeVisible();
+    await expect(page.getByText(secretName, { exact: true })).toBeVisible();
+    expect(await page.content()).not.toContain(secretValue);
+
+    await page.getByRole("button", { name: `Remove ${secretName} from ${repo}` }).click();
+    await expect(page.getByRole("status")).toContainText(`Removed ${secretName}`);
+    await expect(page.getByText(repo, { exact: true })).toBeHidden();
+  });
+
+  test("operator cannot see or manage repo secrets, but can inspect Server factory and reports", async ({
+    page,
+    request,
+    consoleErrors,
+  }) => {
+    await signIn(page, OPERATOR_KEY);
+    await page.getByRole("link", { name: "Account: omar" }).click();
+    await expect(page.getByText(/^Operator\./)).toBeVisible();
+
+    const nav = page.getByRole("navigation", { name: "Settings" });
+    await expect(nav.getByRole("link", { name: "Server factory" })).toBeVisible();
+    await expect(nav.getByRole("link", { name: "Repo secrets" })).toHaveCount(0);
+
+    await nav.getByRole("link", { name: "Server factory" }).click();
+    await expect(page.getByRole("heading", { name: "Server factory" })).toBeVisible();
+
+    await page.goto("/settings/admin/secrets");
+    await expect(page.getByRole("heading", { name: "Admin access required" })).toBeVisible();
+    await expectNoSidewaysScroll(page);
+
+    const apiRes = await request.get("/api/v1/repo-secrets", {
+      headers: { authorization: `Bearer ${OPERATOR_KEY}` },
+    });
+    expect(apiRes.status()).toBe(403);
+
+    const factoryWriteRes = await request.put("/api/v1/factory/files", {
+      headers: { authorization: `Bearer ${OPERATOR_KEY}` },
+      data: { path: "factory.yaml", content: "name: test\n", validateOnly: true },
+    });
+    expect(factoryWriteRes.status()).toBe(403);
+
+    const unexpected = consoleErrors.filter((text) => !text.includes("401"));
+    expect(unexpected).toEqual([]);
+    consoleErrors.length = 0;
+  });
+
+  test("viewer sees role, cannot manage repo secrets or start benchmarks, and can sign out", async ({
+    page,
+    request,
+    consoleErrors,
+  }) => {
     await signIn(page, VIEWER_KEY);
     await page.getByRole("link", { name: "Account: vera" }).click();
-    await expect(page.getByText("Viewer. You can see everything but not change it.")).toBeVisible();
+    await expect(page.getByText(/^Viewer\./)).toBeVisible();
     await expectNoSidewaysScroll(page);
+
+    const nav = page.getByRole("navigation", { name: "Settings" });
+    await expect(nav.getByRole("link", { name: "Server factory" })).toBeVisible();
+    await expect(nav.getByRole("link", { name: "Repo secrets" })).toHaveCount(0);
+
+    await page.goto("/settings/admin/secrets");
+    await expect(page.getByRole("heading", { name: "Admin access required" })).toBeVisible();
+
+    const apiRes = await request.get("/api/v1/repo-secrets", {
+      headers: { authorization: `Bearer ${VIEWER_KEY}` },
+    });
+    expect(apiRes.status()).toBe(403);
+
+    await nav.getByRole("link", { name: "Benchmarks" }).click();
+    await expect(page.getByRole("heading", { name: /benchmark/i }).first()).toBeVisible();
+
+    await nav.getByRole("link", { name: "Account" }).click();
     await page.getByRole("button", { name: "Sign out" }).click();
     await expect(page.getByPlaceholder("sf_key_...")).toBeVisible();
     const unexpected = consoleErrors.filter((text) => !text.includes("401"));
     expect(unexpected).toEqual([]);
     consoleErrors.length = 0;
   });
-});
-
-test("picking a stage in Admin shows what it does and what comes next", async ({
-  page,
-  isMobile,
-}) => {
-  await useSampleData(page);
-  await page.goto("/settings/admin/blueprint");
-  const stages = isMobile
-    ? page.getByRole("list", { name: "All stages" })
-    : page.getByRole("group", { name: "Blueprint graph" });
-  await stages.getByRole("button", { name: /^Triage/ }).click();
-  await expect(page).toHaveURL(/stage=triage/);
-  await expect(page.getByRole("heading", { name: "Next" })).toBeVisible();
-  if (!isMobile) {
-    await expect(page.getByRole("heading", { name: "Next" })).toBeInViewport({ ratio: 1 });
-  }
-  await expect(page.getByRole("term").filter({ hasText: "Implement" })).toBeVisible();
 });

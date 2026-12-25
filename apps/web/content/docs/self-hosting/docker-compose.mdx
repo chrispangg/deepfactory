@@ -3,7 +3,7 @@ title: Docker Compose
 description: Run PostgreSQL, the Control Plane, Web UI, and Docker sandboxes with a single Compose stack.
 ---
 
-The root `docker-compose.yml` runs PostgreSQL 16 and the SpecFoundry Control Plane on port `4310` using `examples/runtime.docker-compose.yaml`.
+The root `docker-compose.yml` runs PostgreSQL 16 and the DeepFactory Control Plane on port `4310` using `examples/runtime.docker-compose.yaml`.
 
 ## Standard All-in-One Stack
 
@@ -17,32 +17,32 @@ docker compose up --build -d
 | Component | Details |
 | --- | --- |
 | `postgres` | `postgres:16-alpine` with persistent `specfoundry_pgdata` volume and `pg_isready` healthcheck. Migrations run automatically on Control Plane boot. |
-| `control-plane` | Exposes `${SPECFOUNDRY_PORT:-4310}:4310`, mounts `specfoundry_data:/data` (`/data/artifacts`, `/data/repo-cache`, `/data/.env.secrets`), mounts `${SPECFOUNDRY_FACTORY_HOST_DIR:-./examples/sample-factory}:/factory:ro`, and mounts `${DOCKER_SOCKET_PATH:-/var/run/docker.sock}:/var/run/docker.sock`. |
-| `sandbox-image` | Builds the [default sandbox image](/docs/foundry-config/runners-and-sandboxes#default-sandbox-image) (`specfoundry-agents:2`, about 2.8 GB), then exits. `control-plane` starts after it. |
+| `control-plane` | Exposes `${DEEPFACTORY_PORT:-4310}:4310`, mounts `specfoundry_data:/data` (`/data/artifacts`, `/data/repo-cache`, `/data/.env.secrets`), mounts `${DEEPFACTORY_FACTORY_HOST_DIR:-./examples/sample-factory}:/factory:ro`, and mounts `${DOCKER_SOCKET_PATH:-/var/run/docker.sock}:/var/run/docker.sock`. |
+| `sandbox-image` | Builds the [default sandbox image](/docs/foundry-config/runners-and-sandboxes#default-sandbox-image) (`deepfactory-agents:2`, about 2.8 GB), then exits. `control-plane` starts after it. |
 
 ### Upgrading
 
 Run `docker compose up --build -d` after every update, so the sandbox image is rebuilt along with the Control Plane. To rebuild only the sandbox image, run `docker compose build sandbox-image`.
 
-If your runners still name `node:22-bookworm`, real agents can't start, because that image has no agent CLIs. Change `dockerImage` to `specfoundry-agents:2`, or to your own image.
+If your runners still name `node:22-bookworm`, real agents can't start, because that image has no agent CLIs. Change `dockerImage` to `deepfactory-agents:2`, or to your own image.
 
-If you never set `SPECFOUNDRY_API_KEYS`, sign-in stays off after the upgrade, and the web app now warns you. See [how to turn it on](/docs/self-hosting/security-and-networking#when-no-keys-are-set).
+If you never set `DEEPFACTORY_API_KEYS`, sign-in stays off after the upgrade, and the web app now warns you. See [how to turn it on](/docs/self-hosting/security-and-networking#when-no-keys-are-set).
 
 If your Blueprint has groups, several gates on a stage, a gate on its last stage, or conditions on a start, read [what changed](/docs/concepts/blueprints-and-gates#blueprints-written-for-earlier-versions) first.
 
 ### Mounting Your Own Factory
 
-Point `SPECFOUNDRY_FACTORY_HOST_DIR` at your GitOps factory repository in `.env`:
+Point `DEEPFACTORY_FACTORY_HOST_DIR` at your GitOps factory repository in `.env`:
 
 ```bash title=".env"
-SPECFOUNDRY_FACTORY_HOST_DIR=/srv/factories/acme-engineering
-SPECFOUNDRY_HARNESS=auto
+DEEPFACTORY_FACTORY_HOST_DIR=/srv/factories/acme-engineering
+DEEPFACTORY_HARNESS=auto
 ANTHROPIC_API_KEY=sk-ant-...
-SPECFOUNDRY_API_KEYS=admin:admin:sf_key_replace_me
+DEEPFACTORY_API_KEYS=admin:admin:sf_key_replace_me
 GITHUB_TOKEN=ghp_...
 ```
 
-`SPECFOUNDRY_API_KEYS`, `SPECFOUNDRY_SESSION_SECRET` and `GITHUB_TOKEN` reach the server only when they're set. Without API keys, a new install [makes an admin key](/docs/self-hosting/security-and-networking#when-no-keys-are-set) and prints it in the log. To check that sign-in is on, see [Checking That Auth Is On](/docs/self-hosting/security-and-networking#checking-that-auth-is-on).
+`DEEPFACTORY_API_KEYS`, `DEEPFACTORY_SESSION_SECRET` and `GITHUB_TOKEN` reach the server only when they're set. Without API keys, a new install [makes an admin key](/docs/self-hosting/security-and-networking#when-no-keys-are-set) and prints it in the log. To check that sign-in is on, see [Checking That Auth Is On](/docs/self-hosting/security-and-networking#checking-that-auth-is-on).
 
 A variable in `.env` does nothing unless the Compose file lists it under the service's `environment:`. To pass on one it doesn't list, such as `GITLAB_TOKEN`, add it in `docker-compose.override.yml`:
 
@@ -75,17 +75,17 @@ docker compose -f docker-compose.yml -f docker-compose.dind.yml run --rm sandbox
 
 ### Moving From the `dind` Profile
 
-Earlier versions used `--profile dind`, which let sandboxes control the second Docker. Stop that stack before you upgrade. Then remove `DOCKER_HOST`, `SPECFOUNDRY_DOCKER_PROXY_HOST` and `SPECFOUNDRY_DOCKER_INTERNAL_NETWORK` from `.env`, and start it with the command above.
+Earlier versions used `--profile dind`, which let sandboxes control the second Docker. Stop that stack before you upgrade. Then remove `DOCKER_HOST`, `DEEPFACTORY_DOCKER_PROXY_HOST` and `DEEPFACTORY_DOCKER_INTERNAL_NETWORK` from `.env`, and start it with the command above.
 
 ## Running CLI Commands Inside the Container
 
-`Dockerfile` installs a global `/usr/local/bin/specfoundry` wrapper, and `entrypoint.sh` dispatches CLI subcommands directly:
+`Dockerfile` installs a global `/usr/local/bin/deepfactory` wrapper, and `entrypoint.sh` dispatches CLI subcommands directly:
 
 ```bash
-docker compose exec control-plane specfoundry validate /factory
-docker compose exec control-plane specfoundry doctor /factory --runtime /app/examples/runtime.docker-compose.yaml
-docker compose exec control-plane specfoundry agent list /factory
-docker compose exec control-plane specfoundry secrets set acme/shop NPM_READ_TOKEN
+docker compose exec control-plane deepfactory validate /factory
+docker compose exec control-plane deepfactory doctor /factory --runtime /app/examples/runtime.docker-compose.yaml
+docker compose exec control-plane deepfactory agent list /factory
+docker compose exec control-plane deepfactory secrets set acme/shop NPM_READ_TOKEN
 ```
 
 The last one gives a secret to [a repo's own factory](/docs/foundry-config/repo-factories). It's kept in `/data/repo-secrets`. With your own `runtime.yaml`, set `repoFactories.secretsDir` to that folder, because `/factory` is read-only.
@@ -96,11 +96,11 @@ To run a command without starting the server, put it after the image's name:
 docker run --rm <image> agent list --server https://factory.example.com --token <key>
 ```
 
-[`send` and the commands that go with it](/docs/reference/cli#sending-work-specfoundry-send) need your repo too. Run them as yourself, because Git refuses a repo that another user owns:
+[`send` and the commands that go with it](/docs/reference/cli#sending-work-deepfactory-send) need your repo too. Run them as yourself, because Git refuses a repo that another user owns:
 
 ```bash
 docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/repo" -w /repo \
-  -e SPECFOUNDRY_SERVER_URL -e SPECFOUNDRY_API_TOKEN <image> list
+  -e DEEPFACTORY_SERVER_URL -e DEEPFACTORY_API_TOKEN <image> list
 ```
 
 With a private repo, `send` needs your Git login too, and the container doesn't have it. Without one, it stops with `could not read Username`.
@@ -111,7 +111,7 @@ Mount a home folder that has a Git login for HTTPS, such as a `.git-credentials`
 
 Because `PgStateStore` coordinates runs with PostgreSQL `FOR UPDATE SKIP LOCKED` and `LISTEN/NOTIFY`, you can split HTTP serving from sandbox execution by deploying two services against the same `DATABASE_URL` and shared artifact storage:
 
-- **API replica** — `SPECFOUNDRY_WORKER_MODE=api` (handles Web UI, REST, SSE, and webhooks without spawning sandboxes).
-- **Worker replica(s)** — `SPECFOUNDRY_WORKER_MODE=worker` and `SPECFOUNDRY_WORKER_CONCURRENCY=4` (claims and executes queued runs).
+- **API replica** — `DEEPFACTORY_WORKER_MODE=api` (handles Web UI, REST, SSE, and webhooks without spawning sandboxes).
+- **Worker replica(s)** — `DEEPFACTORY_WORKER_MODE=worker` and `DEEPFACTORY_WORKER_CONCURRENCY=4` (claims and executes queued runs).
 
-Set a shared `SPECFOUNDRY_MCP_SECRET` and `SPECFOUNDRY_SESSION_SECRET` across replicas so Multi-Agent MCP tokens and browser session cookies validate on every node.
+Set a shared `DEEPFACTORY_MCP_SECRET` and `DEEPFACTORY_SESSION_SECRET` across replicas so Multi-Agent MCP tokens and browser session cookies validate on every node.

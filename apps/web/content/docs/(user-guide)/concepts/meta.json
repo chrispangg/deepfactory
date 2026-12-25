@@ -2,6 +2,7 @@
   "title": "Concepts",
   "pages": [
     "open-factory-spec",
+    "spec-support",
     "cloud-agent-runs",
     "blueprints-and-gates"
   ]

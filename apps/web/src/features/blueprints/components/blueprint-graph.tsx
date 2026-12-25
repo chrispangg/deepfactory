@@ -9,7 +9,8 @@ import {
   type ReactFlowInstance,
   ViewportPortal,
 } from "@xyflow/react";
-import { useMemo, useRef } from "react";
+import { useTheme } from "next-themes";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { StageIcon } from "@/components/stage-track";
 import { getAgentModel, getAgentName, summarizeAgents } from "@/lib/agents";
 import {
@@ -35,14 +36,21 @@ const EDGE_PADDING = 24;
 /** Smaller than this, names are hard to read, so show part of the graph instead. */
 const MIN_FIT_ZOOM = 0.8;
 
-const LINK_STYLES = {
-  used: { color: "#34d399", dash: undefined },
-  next: { color: "#52525b", dash: undefined },
-  sentBack: { color: "#fbbf24", dash: undefined },
-  sendBack: { color: "#71717a", dash: "3 4" },
+const DARK_LINKS = {
+  used: { color: "#4ade80", dash: undefined },
+  next: { color: "#454545", dash: undefined },
+  sentBack: { color: "#ff4b2b", dash: undefined },
+  sendBack: { color: "#757575", dash: "3 4" },
 } as const;
 
-type LinkStyle = keyof typeof LINK_STYLES;
+const LIGHT_LINKS = {
+  used: { color: "#15803d", dash: undefined },
+  next: { color: "#a3a3a3", dash: undefined },
+  sentBack: { color: "#c93014", dash: undefined },
+  sendBack: { color: "#737373", dash: "3 4" },
+} as const;
+
+type LinkStyle = keyof typeof DARK_LINKS;
 
 function getLinkStyle({ isSendBack, isUsed }: PlacedLink): LinkStyle {
   if (isSendBack) return isUsed ? "sentBack" : "sendBack";
@@ -50,13 +58,13 @@ function getLinkStyle({ isSendBack, isUsed }: PlacedLink): LinkStyle {
 }
 
 const CURRENT_BORDERS: Partial<Record<StageState, string>> = {
-  failed: "border-rose-400/80",
-  stalled: "border-amber-400/80",
-  approval: "border-amber-400/80",
-  working: "border-zinc-300",
-  stopping: "border-zinc-400",
-  queued: "border-zinc-400",
-  stopped: "border-zinc-400",
+  failed: "border-status-fail",
+  stalled: "border-status-warn",
+  approval: "border-signal",
+  working: "border-foreground",
+  stopping: "border-muted-foreground",
+  queued: "border-muted-foreground",
+  stopped: "border-muted-foreground",
 };
 
 interface StageNodeData extends Record<string, unknown> {
@@ -100,8 +108,8 @@ function StageNode({ data }: NodeProps<Node<StageNodeData>>) {
     <>
       {step && <StageIcon state={step.state} />}
       <span className="min-w-0 flex-1">
-        <span className={cn("block truncate", stage.isGroup && "font-medium")}>{stage.label}</span>
-        {note && <span className="block truncate text-xs text-zinc-400">{note}</span>}
+        <span className={cn("block truncate", stage.isGroup && "font-semibold")}>{stage.label}</span>
+        {note && <span className="block truncate text-[11px] text-muted-foreground">{note}</span>}
       </span>
       {groupState && <span className="sr-only">{groupState}</span>}
       {step?.state === "done" && <span className="sr-only">done</span>}
@@ -109,18 +117,19 @@ function StageNode({ data }: NodeProps<Node<StageNodeData>>) {
     </>
   );
   const rowClass = cn(
-    "flex w-full items-center gap-2 px-3 text-left text-[13px]",
-    isDim ? "text-zinc-400" : "text-zinc-100",
+    "flex w-full items-center gap-2 px-3 text-left font-mono text-xs",
+    isDim ? "text-muted-foreground" : "text-foreground",
   );
   const rowStyle = { height: stage.isGroup ? GROUP_HEADER - 2 : stage.height - 2 };
   return (
     <div
       aria-current={border && (!stage.isGroup || groupState) ? "step" : undefined}
       className={cn(
-        "size-full border",
-        stage.isGroup ? "rounded-xl bg-zinc-900/40" : "rounded-lg bg-zinc-900",
-        border ?? "border-zinc-800",
-        isSelected && "ring-2 ring-zinc-400",
+        "size-full rounded-[2px] border",
+        stage.isGroup ? "bg-muted/50" : "bg-card",
+        step?.state === "approval" && "bg-signal-surface",
+        border ?? "border-border",
+        isSelected && "ring-2 ring-signal",
       )}
     >
       {onSelect ? (
@@ -132,7 +141,7 @@ function StageNode({ data }: NodeProps<Node<StageNodeData>>) {
           style={rowStyle}
           className={cn(
             rowClass,
-            "nopan pointer-events-auto cursor-pointer rounded-lg outline-none hover:bg-zinc-800/70 focus-visible:ring-2 focus-visible:ring-zinc-400",
+            "nopan pointer-events-auto cursor-pointer rounded-[2px] outline-none hover:bg-secondary focus-visible:ring-2 focus-visible:ring-signal",
           )}
         >
           {content}
@@ -148,7 +157,13 @@ function StageNode({ data }: NodeProps<Node<StageNodeData>>) {
 
 const nodeTypes = { stage: StageNode };
 
-function Links({ layout }: { layout: GraphLayout }) {
+function Links({
+  layout,
+  palette,
+}: {
+  layout: GraphLayout;
+  palette: typeof DARK_LINKS | typeof LIGHT_LINKS;
+}) {
   // Lines a run has followed go on top of the ones it hasn't.
   const links = [...layout.links].sort((a, b) => Number(a.isUsed) - Number(b.isUsed));
   return (
@@ -160,7 +175,7 @@ function Links({ layout }: { layout: GraphLayout }) {
         className="pointer-events-none absolute top-0 left-0 overflow-visible"
       >
         <defs>
-          {Object.entries(LINK_STYLES).map(([style, { color }]) => (
+          {Object.entries(palette).map(([style, { color }]) => (
             <marker
               key={style}
               id={`blueprint-${style}`}
@@ -185,9 +200,9 @@ function Links({ layout }: { layout: GraphLayout }) {
               data-style={style}
               d={toPath(link.points)}
               fill="none"
-              stroke={LINK_STYLES[style].color}
+              stroke={palette[style].color}
               strokeWidth={1.5}
-              strokeDasharray={LINK_STYLES[style].dash}
+              strokeDasharray={palette[style].dash}
               markerEnd={`url(#blueprint-${style})`}
             />
           );
@@ -197,10 +212,18 @@ function Links({ layout }: { layout: GraphLayout }) {
   );
 }
 
-function LegendLine({ style, children }: { style: LinkStyle; children: string }) {
-  const { color, dash } = LINK_STYLES[style];
+function LegendLine({
+  style,
+  palette,
+  children,
+}: {
+  style: LinkStyle;
+  palette: typeof DARK_LINKS | typeof LIGHT_LINKS;
+  children: string;
+}) {
+  const { color, dash } = palette[style];
   return (
-    <span className="flex items-center gap-1.5">
+    <span className="flex items-center gap-1.5 font-mono">
       <svg aria-hidden width="20" height="2">
         <line x2="20" y1="1" y2="1" stroke={color} strokeWidth="2" strokeDasharray={dash} />
       </svg>
@@ -252,6 +275,12 @@ export function BlueprintGraph({
   canSelect?: (stage: PlacedStage) => boolean;
   onSelect: (stageName: string) => void;
 }) {
+  const { resolvedTheme } = useTheme();
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
+  const isLight = mounted && resolvedTheme === "light";
+  const palette = isLight ? LIGHT_LINKS : DARK_LINKS;
+
   const paneRef = useRef<HTMLDivElement>(null);
   const stepByName = useMemo(
     () => new Map(getAllSteps(steps ?? []).map((step) => [step.name, step])),
@@ -287,14 +316,19 @@ export function BlueprintGraph({
   const showCurrent = (flow: ReactFlowInstance<Node<StageNodeData>>) => {
     const pane = paneRef.current?.getBoundingClientRect();
     if (!pane) return;
-    const current = getCurrentSteps(steps ?? [])[0]?.name;
+    const current = getCurrentSteps(steps ?? [])[0]?.name ?? selectedStage ?? undefined;
     const focus = layout.stages.find((stage) => stage.id === current);
     void flow.setViewport(getViewport(layout, pane, focus));
   };
 
   const styles = new Set(layout.links.map(getLinkStyle));
   return (
-    <div ref={paneRef} role="group" aria-label="Blueprint graph" className="relative size-full">
+    <div
+      ref={paneRef}
+      role="group"
+      aria-label="Blueprint graph"
+      className="relative size-full bg-background"
+    >
       <ReactFlow
         nodes={nodes}
         edges={[]}
@@ -308,20 +342,28 @@ export function BlueprintGraph({
         elementsSelectable={false}
         panOnScroll
         proOptions={{ hideAttribution: true }}
-        colorMode="dark"
+        colorMode={isLight ? "light" : "dark"}
       >
-        <Background color="#27272a" gap={22} size={1} />
+        <Background color={isLight ? "#d4d4d4" : "#262626"} gap={22} size={1} />
         <Controls
           showInteractive={false}
           fitViewOptions={{ padding: 0.05, maxZoom: 1 }}
-          className="!border-zinc-800 !bg-zinc-900 !text-zinc-200 [&>button]:!border-zinc-800 [&>button]:!bg-zinc-900 [&>button:hover]:!bg-zinc-800"
+          className="!rounded-[2px] !border !border-border !bg-card !text-foreground !shadow-none [&>button]:!border-border [&>button]:!bg-card [&>button]:!text-foreground [&>button:hover]:!bg-muted"
         />
-        <Links layout={layout} />
+        <Links layout={layout} palette={palette} />
       </ReactFlow>
       {(styles.has("sentBack") || styles.has("sendBack")) && (
-        <div className="pointer-events-none absolute right-3 bottom-3 flex items-center gap-4 rounded-lg border border-zinc-800 bg-zinc-950/90 px-3 py-1.5 text-xs text-zinc-400">
-          {styles.has("sentBack") && <LegendLine style="sentBack">Was sent back</LegendLine>}
-          {styles.has("sendBack") && <LegendLine style="sendBack">Can be sent back</LegendLine>}
+        <div className="pointer-events-none absolute right-3 bottom-3 flex items-center gap-4 rounded-[2px] border border-border bg-card/95 px-3 py-1.5 text-xs text-muted-foreground">
+          {styles.has("sentBack") && (
+            <LegendLine style="sentBack" palette={palette}>
+              Was sent back
+            </LegendLine>
+          )}
+          {styles.has("sendBack") && (
+            <LegendLine style="sendBack" palette={palette}>
+              Can be sent back
+            </LegendLine>
+          )}
         </div>
       )}
     </div>

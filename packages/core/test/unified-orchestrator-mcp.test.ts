@@ -3,20 +3,20 @@ import { createHmac } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { ClaudeCodeHarnessAdapter } from "@specfoundry/adapter-harness-claude";
-import { CodexHarnessAdapter } from "@specfoundry/adapter-harness-codex";
-import { MockHarnessAdapter } from "@specfoundry/adapter-harness-mock";
-import { LocalSandboxProvider } from "@specfoundry/adapter-sandbox-docker";
-import { EnvSecretProvider } from "@specfoundry/adapter-secrets-env";
-import { LocalFsArtifactStore, SqliteStateStore } from "@specfoundry/adapter-store-drizzle";
+import { ClaudeCodeHarnessAdapter } from "@deepagentsdk/factory-adapter-harness-claude";
+import { CodexHarnessAdapter } from "@deepagentsdk/factory-adapter-harness-codex";
+import { MockHarnessAdapter } from "@deepagentsdk/factory-adapter-harness-mock";
+import { LocalSandboxProvider } from "@deepagentsdk/factory-adapter-sandbox-docker";
+import { EnvSecretProvider } from "@deepagentsdk/factory-adapter-secrets-env";
+import { LocalFsArtifactStore, SqliteStateStore } from "@deepagentsdk/factory-adapter-store-drizzle";
 import type {
   HarnessAdapter,
   HarnessCommandRequest,
   HarnessCommandSpec,
   HarnessStageContext,
   NormalizedEvent,
-} from "@specfoundry/protocol";
-import { compileFactory } from "@specfoundry/spec";
+} from "@deepagentsdk/factory-protocol";
+import { compileFactory } from "@deepagentsdk/factory-spec";
 import {
   BlueprintOrchestrator,
   CloudAgentRunEngine,
@@ -59,8 +59,8 @@ function createBareGitRepo(rootDir: string): string {
   const seedDir = join(rootDir, "seed");
   runGit(["init", "--bare", "-b", "main", bareDir], rootDir);
   runGit(["clone", bareDir, seedDir], rootDir);
-  runGit(["config", "user.name", "SpecFoundry Test"], seedDir);
-  runGit(["config", "user.email", "test@specfoundry.dev"], seedDir);
+  runGit(["config", "user.name", "DeepFactory Test"], seedDir);
+  runGit(["config", "user.email", "test@deepfactory.dev"], seedDir);
   writeFileSync(join(seedDir, "README.md"), "# Demo Repo\n", "utf8");
   runGit(["add", "README.md"], seedDir);
   runGit(["commit", "-m", "initial commit"], seedDir);
@@ -138,7 +138,7 @@ describe("Unified BlueprintOrchestrator + In-Sandbox Multi-Agent MCP Bridge", ()
   });
 
   test("POST /api/v1/mcp/multi-agent enforces auth, spawnableBy, family scoping, mailbox, and wait_for_children", async () => {
-    const dir = createTempDir("specfoundry-mcp-");
+    const dir = createTempDir("deepfactory-mcp-");
     const compiled = compileFactory(SAMPLE_FACTORY);
     if (!compiled.ok) throw new Error("sample-factory failed to compile");
 
@@ -337,12 +337,12 @@ describe("Unified BlueprintOrchestrator + In-Sandbox Multi-Agent MCP Bridge", ()
     }
   });
 
-  test("live agent inside a sandbox invokes injected specfoundry-agents MCP over real HTTP server", async () => {
-    const dir = createTempDir("specfoundry-live-mcp-");
+  test("live agent inside a sandbox invokes injected deepfactory-agents MCP over real HTTP server", async () => {
+    const dir = createTempDir("deepfactory-live-mcp-");
     const compiled = compileFactory(SAMPLE_FACTORY);
     if (!compiled.ok) throw new Error("sample-factory failed to compile");
 
-    // Harness that reads the staged specfoundry-agents MCP URL & Bearer header and calls spawn_child_run!
+    // Harness that reads the staged deepfactory-agents MCP URL & Bearer header and calls spawn_child_run!
     class LiveMcpCallingHarness implements HarnessAdapter {
       readonly type = "mcp-caller";
       readonly sessionStatePaths: string[] = [];
@@ -464,7 +464,7 @@ describe("Unified BlueprintOrchestrator + In-Sandbox Multi-Agent MCP Bridge", ()
   });
 
   test("unified BlueprintOrchestrator hydrates git repo, carries diff snapshot across stages, and serves /api/v1/runs/:id/diff", async () => {
-    const dir = createTempDir("specfoundry-bp-unified-");
+    const dir = createTempDir("deepfactory-bp-unified-");
     const bareRepo = createBareGitRepo(dir);
     const compiled = compileFactory(SAMPLE_FACTORY);
     if (!compiled.ok) throw new Error("sample-factory failed to compile");

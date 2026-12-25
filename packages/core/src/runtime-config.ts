@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { parse } from "yaml";
-import type { SandboxLimits, TaskBudget } from "@specfoundry/protocol";
+import type { SandboxLimits, TaskBudget } from "@deepagentsdk/factory-protocol";
 import type { ControlPlaneAuthConfig, RunBudgetConfig } from "./auth-guardrails.ts";
 import type { CustomHarnessConfig } from "./custom-harnesses.ts";
 import type { ModelPrices } from "./model-usage.ts";
@@ -120,7 +120,7 @@ export interface RuntimeProfileConfig {
     };
   /** What one run may use (default 2 vCPUs, 4 GB of memory, 10 GB of disk and 2 hours). */
   limits?: Partial<SandboxLimits>;
-  /** Prices by model name, in US dollars for a million tokens, for models SpecFoundry doesn't know. */
+  /** Prices by model name, in US dollars for a million tokens, for models DeepFactory doesn't know. */
   modelPrices?: ModelPrices;
   repoFactories?: RuntimeRepoFactoriesConfig;
   server?: {

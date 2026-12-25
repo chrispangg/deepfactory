@@ -3,8 +3,8 @@ import type {
   RunRecord,
   RunRepoSpec,
   TaskRecord,
-} from "@specfoundry/protocol";
-import type { CompiledFactory, ResolvedAutomation } from "@specfoundry/spec";
+} from "@deepagentsdk/factory-protocol";
+import type { CompiledFactory, ResolvedAutomation } from "@deepagentsdk/factory-spec";
 import type { CloudAgentRunEngine } from "./cloud-agent-runner.ts";
 import type { BlueprintOrchestrator, RunTaskOutcome } from "./orchestrator.ts";
 

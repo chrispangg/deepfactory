@@ -1,5 +1,5 @@
 {
-  "name": "@specfoundry/cli",
+  "name": "@deepagentsdk/factory-cli",
   "version": "0.1.0",
   "license": "Apache-2.0",
   "type": "module",
@@ -8,16 +8,16 @@
     "specfoundry": "./src/index.ts"
   },
   "dependencies": {
-    "@specfoundry/adapter-azure": "workspace:*",
-    "@specfoundry/adapter-harness-claude": "workspace:*",
-    "@specfoundry/adapter-harness-codex": "workspace:*",
-    "@specfoundry/adapter-harness-mock": "workspace:*",
-    "@specfoundry/adapter-sandbox-docker": "workspace:*",
-    "@specfoundry/adapter-secrets-env": "workspace:*",
-    "@specfoundry/adapter-store-drizzle": "workspace:*",
-    "@specfoundry/core": "workspace:*",
-    "@specfoundry/protocol": "workspace:*",
-    "@specfoundry/spec": "workspace:*",
-    "@specfoundry/web": "workspace:*"
+    "@deepagentsdk/factory-adapter-azure": "workspace:*",
+    "@deepagentsdk/factory-adapter-harness-claude": "workspace:*",
+    "@deepagentsdk/factory-adapter-harness-codex": "workspace:*",
+    "@deepagentsdk/factory-adapter-harness-mock": "workspace:*",
+    "@deepagentsdk/factory-adapter-sandbox-docker": "workspace:*",
+    "@deepagentsdk/factory-adapter-secrets-env": "workspace:*",
+    "@deepagentsdk/factory-adapter-store-drizzle": "workspace:*",
+    "@deepagentsdk/factory-core": "workspace:*",
+    "@deepagentsdk/factory-protocol": "workspace:*",
+    "@deepagentsdk/factory-spec": "workspace:*",
+    "@deepagentsdk/factory-web": "workspace:*"
   }
 }

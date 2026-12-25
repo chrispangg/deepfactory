@@ -2,13 +2,13 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ClaudeCodeHarnessAdapter } from "@specfoundry/adapter-harness-claude";
-import { CodexHarnessAdapter } from "@specfoundry/adapter-harness-codex";
-import { DockerSandboxProvider, LocalSandboxProvider } from "@specfoundry/adapter-sandbox-docker";
-import { EnvSecretProvider } from "@specfoundry/adapter-secrets-env";
-import { LocalFsArtifactStore, SqliteStateStore } from "@specfoundry/adapter-store-drizzle";
-import type { FactorySource, HarnessAdapter, ModelRoute, SandboxHandle, SandboxProvider } from "@specfoundry/protocol";
-import type { CompiledFactory, ResolvedRunner, ResolvedWorker } from "@specfoundry/spec";
+import { ClaudeCodeHarnessAdapter } from "@deepagentsdk/factory-adapter-harness-claude";
+import { CodexHarnessAdapter } from "@deepagentsdk/factory-adapter-harness-codex";
+import { DockerSandboxProvider, LocalSandboxProvider } from "@deepagentsdk/factory-adapter-sandbox-docker";
+import { EnvSecretProvider } from "@deepagentsdk/factory-adapter-secrets-env";
+import { LocalFsArtifactStore, SqliteStateStore } from "@deepagentsdk/factory-adapter-store-drizzle";
+import type { FactorySource, HarnessAdapter, ModelRoute, SandboxHandle, SandboxProvider } from "@deepagentsdk/factory-protocol";
+import type { CompiledFactory, ResolvedRunner, ResolvedWorker } from "@deepagentsdk/factory-spec";
 import {
   CloudAgentRunEngine,
   type CloudAgentRunEngineOptions,
@@ -21,7 +21,7 @@ import { allowRepoFactories } from "./allow-repo-factories.ts";
 import { REPLY_TEXT, startFakeProvider } from "./fake-provider.ts";
 
 /** Set it to the agents' image to run these against a real Docker daemon. */
-const DOCKER_IMAGE = process.env.SPECFOUNDRY_TEST_DOCKER_IMAGE;
+const DOCKER_IMAGE = process.env.DEEPFACTORY_TEST_DOCKER_IMAGE;
 
 const KEY = "fake-provider-key-0123456789";
 

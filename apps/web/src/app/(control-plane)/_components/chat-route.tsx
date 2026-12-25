@@ -21,15 +21,14 @@ import { browserStorage } from "@/lib/browser-storage";
 import { HOME_ROUTE } from "@/lib/control-plane-routes";
 import { buildRequests } from "@/lib/requests";
 import { SAMPLE_MODE_WRITE_NOTICE } from "@/lib/sample-data";
-import { fitsBlueprint } from "@/lib/stages";
 
-const SIDEBAR_KEY = "specfoundry:chat-sidebar";
+const SIDEBAR_KEY = "deepfactory:chat-sidebar";
 
 function Message({ headerStart, children }: { headerStart: ReactNode; children: ReactNode }) {
   return (
     <div className="flex min-w-0 flex-1 flex-col">
       <div className="p-2">{headerStart}</div>
-      <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-sm text-zinc-300">
+      <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-sm text-foreground">
         {children}
       </div>
     </div>
@@ -96,8 +95,8 @@ function ChatLoader({ id, headerStart }: { id: string; headerStart: ReactNode })
             </Button>
           </>
         ) : (
-          <p className="flex items-center gap-2 text-zinc-400">
-            <Loader2 className="size-4 animate-spin" aria-hidden />
+          <p className="flex items-center gap-2 font-mono text-xs text-muted-foreground">
+            <Loader2 className="size-4 animate-spin text-signal-text" aria-hidden />
             Loading
           </p>
         )}
@@ -112,7 +111,6 @@ function ChatLoader({ id, headerStart }: { id: string; headerStart: ReactNode })
     factoryData && !chat.usesRepoFactory
       ? planAgent({ factory: factoryData.factory, runtime: healthData?.runtime })
       : undefined;
-  const ranStages = detail?.stages;
   return (
     <ChatView
       chat={chat}
@@ -127,11 +125,10 @@ function ChatLoader({ id, headerStart }: { id: string; headerStart: ReactNode })
       renderChanges={(buttons) => (
         <ChangesView diff={diff} files={files} loading={loading} actions={buttons} />
       )}
-      renderGraph={
-        graph && ranStages && fitsBlueprint(graph, ranStages)
-          ? (props) => <BlueprintGraph graph={graph} {...props} />
-          : undefined
-      }
+      renderGraph={(props) => <BlueprintGraph {...props} />}
+      fallbackGraph={graph}
+      fallbackFactoryName={factoryData?.factory.name}
+      runtime={healthData?.runtime}
       headerStart={headerStart}
       error={error}
       isStale={loadError !== null}
@@ -201,7 +198,7 @@ export function ChatPageClient() {
             <Button
               size="icon"
               variant="ghost"
-              className="hidden text-zinc-400 lg:inline-flex"
+              className="hidden text-muted-foreground lg:inline-flex"
               aria-label="Show sidebar"
               title="Show sidebar"
               onClick={() => toggleSidebar(true)}

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import type { RunRecord } from "@specfoundry/protocol";
-import type { CompiledFactory, ResolvedBlueprintStage } from "@specfoundry/spec";
+import type { RunRecord } from "@deepagentsdk/factory-protocol";
+import type { CompiledFactory, ResolvedBlueprintStage } from "@deepagentsdk/factory-spec";
 import { buildBlueprintGraph, listTaskAgents, summarizeTaskStages } from "../src/index.ts";
 
 function runs(...visits: Array<string | [stage: string, status: RunRecord["status"]]>): RunRecord[] {

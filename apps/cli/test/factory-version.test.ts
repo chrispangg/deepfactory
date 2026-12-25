@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { cleanUp, createHost, DATABASES, type Host, type Server } from "./blueprint-host.ts";
 
-/** These tests change the factory of real `specfoundry serve` processes while work is under way. */
+/** These tests change the factory of real `deepfactory serve` processes while work is under way. */
 const TEST_TIMEOUT_MS = 40_000;
 
 afterEach(cleanUp);

@@ -2,6 +2,7 @@
 
 import { Search, X } from "lucide-react";
 import { type ReactNode, useId, useMemo, useState } from "react";
+import { groupRequests, matchesSearch, type RequestItem } from "@/lib/requests";
 import { getStageNames } from "@/lib/stages";
 import { useLiveClock } from "@/lib/use-live-clock";
 import { cn } from "@/lib/utils";
@@ -12,7 +13,6 @@ import type {
   GateRecord,
 } from "@/types/api";
 import { useOpenedRequests } from "../hooks/use-opened-requests";
-import { groupRequests, matchesSearch, type RequestItem } from "@/lib/requests";
 import type { StartBlueprintPayload, StartRunPayload } from "../utils/run-options";
 import { PromptBox } from "./prompt-box";
 import { RequestRow } from "./request-row";
@@ -22,22 +22,37 @@ const RECENT_DONE = 5;
 function Section({
   title,
   count,
+  signal = false,
   action,
   children,
 }: {
   title: string;
   count?: number;
+  signal?: boolean;
   action?: ReactNode;
   children: ReactNode;
 }) {
   const id = useId();
   return (
     <section aria-labelledby={id}>
-      <div className="flex items-baseline justify-between border-b border-zinc-800 pb-2.5">
-        <h2 id={id} className="text-sm font-semibold text-zinc-100">
+      <div
+        className={cn(
+          "flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 border-b pb-2",
+          signal ? "border-signal" : "border-border",
+        )}
+      >
+        <h2
+          id={id}
+          className={cn(
+            "font-display text-[28px]",
+            signal ? "text-signal-text" : "text-foreground",
+          )}
+        >
           {title}
           {count !== undefined && (
-            <span className="ml-2 font-normal text-zinc-500 tabular-nums">{count}</span>
+            <span className="ml-2 font-mono text-xs font-normal text-muted-foreground tabular-nums">
+              {count}
+            </span>
           )}
         </h2>
         {action}
@@ -129,14 +144,14 @@ export function RequestsHome({
             onStartBlueprint={onStartBlueprint}
           />
         ) : (
-          <p className="rounded-xl border border-zinc-800 px-4 py-3.5 text-sm text-zinc-400">
+          <p className="rounded-[2px] border border-border bg-card px-4 py-3.5 text-sm text-muted-foreground">
             Your account can view runs, but not start or approve them.
           </p>
         )}
 
         {search !== null && (
           <div role="search" className="relative">
-            <Search className="pointer-events-none absolute top-2.5 left-3 h-4 w-4 text-zinc-500" />
+            <Search className="pointer-events-none absolute top-2.5 left-3 h-4 w-4 text-muted-foreground" />
             <input
               autoFocus
               aria-label="Search runs"
@@ -144,13 +159,13 @@ export function RequestsHome({
               value={search}
               onChange={(e) => onSearchChange(e.target.value)}
               onKeyDown={(e) => e.key === "Escape" && onSearchChange(null)}
-              className="h-9 w-full rounded-lg border border-zinc-800 bg-transparent pr-10 pl-9 text-[15px] text-zinc-100 placeholder:text-zinc-500 focus-visible:border-zinc-500 focus-visible:outline-none sm:text-sm"
+              className="h-9 w-full rounded-[2px] border border-border bg-card pr-10 pl-9 font-mono text-[15px] text-foreground placeholder:text-muted-foreground focus-visible:border-signal focus-visible:outline-none sm:text-xs"
             />
             <button
               type="button"
               aria-label="Close search"
               onClick={() => onSearchChange(null)}
-              className="absolute top-0.5 right-0.5 flex h-8 w-8 items-center justify-center rounded-md text-zinc-500 hover:text-zinc-200"
+              className="absolute top-0.5 right-0.5 flex h-8 w-8 items-center justify-center rounded-[2px] text-muted-foreground hover:text-foreground"
             >
               <X className="h-4 w-4" />
             </button>
@@ -158,7 +173,7 @@ export function RequestsHome({
         )}
 
         {isEmpty && (
-          <p className="text-sm text-zinc-400">
+          <p className="text-sm text-muted-foreground">
             {query
               ? `No recent runs match "${query}".`
               : canWrite
@@ -167,7 +182,7 @@ export function RequestsHome({
           </p>
         )}
         {groups.needsYou.length > 0 && (
-          <Section title="Needs you" count={groups.needsYou.length}>
+          <Section title="Needs you" count={groups.needsYou.length} signal>
             {groups.needsYou.map((r) => renderRow(r))}
           </Section>
         )}
@@ -184,7 +199,7 @@ export function RequestsHome({
                 <button
                   type="button"
                   onClick={() => setShowAllDone(true)}
-                  className="text-[13px] text-zinc-400 hover:text-zinc-100"
+                  className="font-mono text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
                 >
                   See all
                 </button>

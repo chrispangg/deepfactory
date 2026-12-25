@@ -7,13 +7,14 @@ import {
   RefreshCw,
   Search,
   Settings,
-  Workflow,
   XCircle,
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import type { ReactNode } from "react";
 import { useControlPlane } from "@/app/provider";
+import { BrandMark } from "@/components/brand-mark";
+import { ThemeToggle } from "@/components/theme-toggle";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { AuthGate } from "@/features/auth/components/auth-gate";
@@ -38,9 +39,12 @@ function TopBarLink({
       aria-label={label}
       title={label}
       aria-current={active ? "page" : undefined}
-      className={`flex h-8 items-center gap-1.5 rounded-md px-2.5 text-[13px] transition-colors ${
-        active ? "bg-zinc-900 text-zinc-100" : "text-zinc-400 hover:text-zinc-100"
-      }`}
+      className={cn(
+        "flex h-8 items-center gap-1.5 rounded-[2px] border-b-2 px-2.5 font-mono text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-signal",
+        active
+          ? "border-signal bg-secondary text-foreground"
+          : "border-transparent text-muted-foreground hover:bg-muted hover:text-foreground",
+      )}
     >
       {children}
     </Link>
@@ -66,10 +70,10 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
 
   if (!authChecked) {
     return (
-      <div className="flex h-screen items-center justify-center bg-zinc-950 text-zinc-300">
-        <div className="flex items-center gap-2.5 text-sm">
-          <Loader2 className="h-4 w-4 animate-spin text-emerald-400" />
-          Connecting to SpecFoundry Control Plane...
+      <div className="flex h-screen items-center justify-center bg-background text-muted-foreground">
+        <div className="flex items-center gap-2.5 font-mono text-xs">
+          <Loader2 className="h-4 w-4 animate-spin text-signal-text" />
+          Connecting to DeepFactory Control Plane...
         </div>
       </div>
     );
@@ -81,10 +85,10 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
 
   if (loading && !factoryData) {
     return (
-      <div className="flex h-screen items-center justify-center bg-zinc-950 text-zinc-300">
-        <div className="flex items-center gap-2.5 text-sm">
-          <Loader2 className="h-4 w-4 animate-spin text-emerald-400" />
-          Connecting to SpecFoundry Control Plane...
+      <div className="flex h-screen items-center justify-center bg-background text-muted-foreground">
+        <div className="flex items-center gap-2.5 font-mono text-xs">
+          <Loader2 className="h-4 w-4 animate-spin text-signal-text" />
+          Connecting to DeepFactory Control Plane...
         </div>
       </div>
     );
@@ -92,21 +96,21 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
 
   if (error && !factoryData) {
     return (
-      <div className="flex h-screen items-center justify-center bg-zinc-950 p-6 text-zinc-200">
-        <div className="max-w-md rounded-xl border border-rose-500/40 bg-rose-950/30 p-5 space-y-3">
-          <div className="flex items-center gap-2 text-rose-300 font-semibold text-sm">
+      <div className="flex h-screen items-center justify-center bg-background p-6 text-foreground">
+        <div className="max-w-md space-y-3 rounded-[2px] border border-status-fail/50 bg-status-fail-surface p-5">
+          <div className="flex items-center gap-2 font-mono text-sm font-semibold text-status-fail">
             <XCircle className="h-4 w-4" />
             Control Plane API unreachable
           </div>
-          <p className="text-xs text-rose-200/90 leading-relaxed">{error}</p>
+          <p className="text-xs leading-relaxed text-foreground/90">{error}</p>
           <div className="flex flex-wrap items-center gap-2">
             <Button size="sm" variant="outline" onClick={() => void loadSnapshot()}>
               <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
               Retry Connection
             </Button>
-            <Button asChild size="sm" variant="ghost" className="text-zinc-200 hover:text-white">
+            <Button asChild size="sm" variant="ghost">
               <Link href="/docs">
-                <BookOpen className="mr-1.5 h-3.5 w-3.5 text-emerald-400" />
+                <BookOpen className="mr-1.5 h-3.5 w-3.5 text-signal-text" />
                 Open Docs
               </Link>
             </Button>
@@ -123,68 +127,73 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
   return (
     <div
       className={cn(
-        "flex flex-col bg-zinc-950 text-zinc-100",
+        "flex flex-col bg-background text-foreground",
         isChat
           ? "h-dvh overflow-hidden"
           : "min-h-screen overflow-x-hidden lg:h-screen lg:overflow-hidden",
       )}
     >
-      {!isChat && <header className="flex h-13 shrink-0 items-center gap-1 border-b border-zinc-800/90 bg-zinc-950 px-2 sm:px-4">
-        <Link
-          href={HOME_ROUTE}
-          className="flex items-center gap-2 rounded-md px-1 py-1"
-        >
-          <Workflow className="h-4.5 w-4.5 text-emerald-400" />
-          <span className="text-sm font-semibold tracking-tight text-zinc-100">
-            SpecFoundry
-          </span>
-        </Link>
-
-        <div className="ml-auto flex items-center gap-0.5">
-          <TopBarLink href="/docs">Docs</TopBarLink>
-          <TopBarLink href="/?q=" label="Search runs">
-            <Search className="h-4 w-4" />
-          </TopBarLink>
-          <TopBarLink
-            href={SETTINGS_ROUTE}
-            active={pathname.startsWith(SETTINGS_ROUTE)}
-            label="Settings"
+      {!isChat && (
+        <header className="flex h-12 shrink-0 items-center gap-1 border-b border-border bg-background px-2 sm:px-4">
+          <Link
+            href={HOME_ROUTE}
+            className="flex shrink-0 items-center gap-2 rounded-[2px] px-1 py-1 outline-none focus-visible:ring-2 focus-visible:ring-signal"
           >
-            <Settings className="h-4 w-4" />
-          </TopBarLink>
-          {user && (
-            <Link
+            <BrandMark size={20} />
+            <span className="font-display text-[24px] text-foreground">DeepFactory</span>
+          </Link>
+
+          <div className="ml-auto flex items-center gap-0.5 sm:gap-1">
+            <TopBarLink href="/docs">Docs</TopBarLink>
+            <TopBarLink href="/?q=" label="Search runs">
+              <Search className="h-4 w-4" />
+            </TopBarLink>
+            <TopBarLink
               href={SETTINGS_ROUTE}
-              aria-label={`Account: ${user}`}
-              title={user}
-              className="ml-1.5 flex h-7 w-7 items-center justify-center rounded-full bg-zinc-800 text-[11px] font-medium text-zinc-200 uppercase hover:bg-zinc-700"
+              active={pathname.startsWith(SETTINGS_ROUTE)}
+              label="Settings"
             >
-              {user.slice(0, 2)}
-            </Link>
-          )}
-        </div>
-      </header>}
+              <Settings className="h-4 w-4" />
+            </TopBarLink>
+            <ThemeToggle />
+            {user && (
+              <Link
+                href={SETTINGS_ROUTE}
+                aria-label={`Account: ${user}`}
+                title={user}
+                className="ml-1 flex h-7 w-7 items-center justify-center rounded-[2px] border border-border bg-secondary font-mono text-[11px] font-medium text-foreground uppercase hover:border-foreground"
+              >
+                {user.slice(0, 2)}
+              </Link>
+            )}
+          </div>
+        </header>
+      )}
 
       {process.env.NEXT_PUBLIC_DEMO_REQUEST && <DemoBar />}
 
       {/* Sample Data Preview Banner */}
       {isSampleMode && (
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-amber-500/25 bg-amber-950/25 px-4 py-2 text-xs text-amber-100">
-          <div className="flex flex-wrap items-center gap-2 min-w-0">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-status-warn/40 bg-status-warn-surface px-4 py-2 text-xs text-foreground">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
             <Badge
               variant="outline"
-              className="border-amber-400/40 bg-amber-500/15 font-mono text-[10px] text-amber-200"
+              className="border-status-warn/50 bg-background/70 font-mono text-[10px] text-status-warn"
             >
               Sample Data Preview
             </Badge>
-            <span className={cn("text-zinc-200", isChat && "hidden sm:inline")}>
+            <span className={cn("text-foreground/90", isChat && "hidden sm:inline")}>
               Exploring interactive sample data with no live Control Plane backend connected.
-              Self-host with <code className="rounded bg-zinc-900/90 px-1 py-0.5 font-mono text-[11px] text-emerald-300">specfoundry serve</code> to run live agents.
+              Self-host with{" "}
+              <code className="rounded-[2px] border border-border bg-background px-1 py-0.5 font-mono text-[11px] text-foreground">
+                deepfactory serve
+              </code>{" "}
+              to run live agents.
             </span>
           </div>
           <Link
             href="/docs"
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-xs font-medium text-emerald-200 transition-colors hover:bg-emerald-500/25 hover:text-white"
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-[2px] border border-border bg-background px-2.5 py-1 font-mono text-xs font-medium text-foreground transition-colors hover:border-signal hover:text-signal-text"
           >
             <BookOpen className="h-3.5 w-3.5" />
             Read Docs
@@ -196,10 +205,13 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
       {authState?.signInNotSetUp && (
         <div
           role="alert"
-          className="shrink-0 border-b border-amber-500/30 bg-amber-950/40 px-4 py-1.5 text-xs text-amber-200"
+          className="shrink-0 border-b border-status-warn/40 bg-status-warn-surface px-4 py-1.5 font-mono text-xs text-status-warn"
         >
           Sign-in is off. Anyone who can reach this server can start runs and read your code.{" "}
-          <Link href="/docs/self-hosting/security-and-networking#when-no-keys-are-set" className="underline hover:text-white">
+          <Link
+            href="/docs/self-hosting/security-and-networking#when-no-keys-are-set"
+            className="underline underline-offset-4 hover:text-foreground"
+          >
             Turn it on
           </Link>
         </div>
@@ -207,11 +219,11 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
 
       {/* Status Banner */}
       {banner && (
-        <div className="flex shrink-0 items-center justify-between border-b border-emerald-500/20 bg-emerald-950/35 px-4 py-1.5 text-xs text-emerald-200">
+        <div className="flex shrink-0 items-center justify-between border-b border-status-ok/35 bg-status-ok-surface px-4 py-1.5 font-mono text-xs text-status-ok">
           <span>{banner}</span>
           <button
             type="button"
-            className="font-mono text-[11px] text-emerald-300/80 hover:text-white"
+            className="font-mono text-[11px] underline-offset-4 hover:underline"
             onClick={() => setBanner(null)}
           >
             dismiss
@@ -220,11 +232,11 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
       )}
 
       {error && (
-        <div className="flex shrink-0 items-center justify-between border-b border-rose-500/30 bg-rose-950/40 px-4 py-1.5 text-xs text-rose-200">
+        <div className="flex shrink-0 items-center justify-between border-b border-status-fail/40 bg-status-fail-surface px-4 py-1.5 font-mono text-xs text-status-fail">
           <span>{error}</span>
           <button
             type="button"
-            className="font-mono text-[11px] text-rose-300 hover:text-white"
+            className="font-mono text-[11px] underline-offset-4 hover:underline"
             onClick={() => setError(null)}
           >
             dismiss
@@ -233,7 +245,9 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
       )}
 
       {/* Main Content */}
-      <main className={cn("min-h-0 flex-1 lg:overflow-hidden", isChat && "overflow-hidden")}>{children}</main>
+      <main className={cn("min-h-0 flex-1 lg:overflow-hidden", isChat && "overflow-hidden")}>
+        {children}
+      </main>
     </div>
   );
 }

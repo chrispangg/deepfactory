@@ -4,7 +4,7 @@ import type {
   PullRequestResult,
   SecretProvider,
   SecretScope,
-} from "@specfoundry/protocol";
+} from "@deepagentsdk/factory-protocol";
 import { type ForgeFetchLike, REPO_NAME_TIMEOUT_MS } from "./code-forge.ts";
 import { createForgeFetch } from "./git-auth.ts";
 
@@ -133,7 +133,7 @@ export class GitLabCodeForgeAdapter implements CodeForgeAdapter {
     const headers: Record<string, string> = {
       "PRIVATE-TOKEN": token,
       "content-type": "application/json",
-      "user-agent": "specfoundry",
+      "user-agent": "deepfactory",
     };
 
     const projectId = encodeURIComponent(`${input.owner}/${input.repo}`);
@@ -347,7 +347,7 @@ export class AzureDevOpsCodeForgeAdapter implements CodeForgeAdapter {
     const headers: Record<string, string> = {
       Authorization: `Basic ${basic}`,
       "content-type": "application/json",
-      "user-agent": "specfoundry",
+      "user-agent": "deepfactory",
     };
 
     const sourceRefName = toGitRefName(input.headBranch);

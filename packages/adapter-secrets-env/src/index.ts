@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import type { SecretProvider, SecretScope } from "@specfoundry/protocol";
+import type { SecretProvider, SecretScope } from "@deepagentsdk/factory-protocol";
 
 export interface EnvSecretProviderOptions {
   /** Optional path to a `.env.secrets` file (process.env takes precedence). */

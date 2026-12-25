@@ -2,12 +2,12 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { MockHarnessAdapter } from "@specfoundry/adapter-harness-mock";
-import { LocalSandboxProvider } from "@specfoundry/adapter-sandbox-docker";
-import { EnvSecretProvider } from "@specfoundry/adapter-secrets-env";
-import { LocalFsArtifactStore, SqliteStateStore } from "@specfoundry/adapter-store-drizzle";
-import type { GateRecord, RunRecord, RunRepoSpec, TaskRecord } from "@specfoundry/protocol";
-import { compileFactory } from "@specfoundry/spec";
+import { MockHarnessAdapter } from "@deepagentsdk/factory-adapter-harness-mock";
+import { LocalSandboxProvider } from "@deepagentsdk/factory-adapter-sandbox-docker";
+import { EnvSecretProvider } from "@deepagentsdk/factory-adapter-secrets-env";
+import { LocalFsArtifactStore, SqliteStateStore } from "@deepagentsdk/factory-adapter-store-drizzle";
+import type { GateRecord, RunRecord, RunRepoSpec, TaskRecord } from "@deepagentsdk/factory-protocol";
+import { compileFactory } from "@deepagentsdk/factory-spec";
 import {
   AzureDevOpsCodeForgeAdapter,
   BlueprintOrchestrator,
@@ -28,7 +28,7 @@ afterEach(() => {
 });
 
 function createTempDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), "specfoundry-remote-clients-"));
+  const dir = mkdtempSync(join(tmpdir(), "deepfactory-remote-clients-"));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
@@ -302,7 +302,7 @@ describe("where the work starts", () => {
       head: sent,
       baseSha: sent,
       baseBranch: "main",
-      workingBranch: "specfoundry/run-1",
+      workingBranch: "deepfactory/run-1",
     });
     expect(await checkOut(spec)).toMatchObject({ head: later, baseSha: later });
   });

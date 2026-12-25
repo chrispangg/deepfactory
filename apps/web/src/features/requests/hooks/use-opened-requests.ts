@@ -10,7 +10,7 @@ import {
 } from "../utils/opened-requests";
 import { needsOpening, type RequestItem } from "@/lib/requests";
 
-const STORAGE_KEY = "specfoundry:opened-requests";
+const STORAGE_KEY = "deepfactory:opened-requests";
 
 function storageKey(isSampleMode: boolean) {
   return isSampleMode ? `${STORAGE_KEY}:sample` : STORAGE_KEY;

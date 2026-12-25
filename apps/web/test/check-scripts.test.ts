@@ -11,7 +11,7 @@ afterEach(() => {
 });
 
 function createDir(files: Record<string, string> = {}) {
-  const dir = mkdtempSync(join(tmpdir(), "specfoundry-checks-"));
+  const dir = mkdtempSync(join(tmpdir(), "deepfactory-checks-"));
   dirs.push(dir);
   const write = (path: string, text = "x\n") => {
     mkdirSync(dirname(join(dir, path)), { recursive: true });

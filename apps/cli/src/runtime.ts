@@ -5,17 +5,17 @@ import {
   AzureKeyVaultSecretProvider,
   ManagedIdentityTokenProvider,
   TeamsGateNotifier,
-} from "@specfoundry/adapter-azure";
-import { ClaudeCodeHarnessAdapter } from "@specfoundry/adapter-harness-claude";
-import { CodexHarnessAdapter } from "@specfoundry/adapter-harness-codex";
-import { MockHarnessAdapter } from "@specfoundry/adapter-harness-mock";
-import { DockerSandboxProvider, LocalSandboxProvider } from "@specfoundry/adapter-sandbox-docker";
-import { EnvSecretProvider } from "@specfoundry/adapter-secrets-env";
+} from "@deepagentsdk/factory-adapter-azure";
+import { ClaudeCodeHarnessAdapter } from "@deepagentsdk/factory-adapter-harness-claude";
+import { CodexHarnessAdapter } from "@deepagentsdk/factory-adapter-harness-codex";
+import { MockHarnessAdapter } from "@deepagentsdk/factory-adapter-harness-mock";
+import { DockerSandboxProvider, LocalSandboxProvider } from "@deepagentsdk/factory-adapter-sandbox-docker";
+import { EnvSecretProvider } from "@deepagentsdk/factory-adapter-secrets-env";
 import {
   connectPgStateStore,
   LocalFsArtifactStore,
   SqliteStateStore,
-} from "@specfoundry/adapter-store-drizzle";
+} from "@deepagentsdk/factory-adapter-store-drizzle";
 import {
   AnthropicMessagesClient,
   AzureDevOpsCodeForgeAdapter,
@@ -42,7 +42,7 @@ import {
   type ControlPlaneRuntimeInfo,
   type LlmCompletionClient,
   type RuntimeProfileConfig,
-} from "@specfoundry/core";
+} from "@deepagentsdk/factory-core";
 import type {
   ArtifactStore,
   CodeForgeAdapter,
@@ -51,11 +51,11 @@ import type {
   SandboxProvider,
   SecretProvider,
   StateStore,
-} from "@specfoundry/protocol";
+} from "@deepagentsdk/factory-protocol";
 
 export interface RuntimeBootstrapOptions {
   factoryDir: string;
-  /** Optional explicit runtime.yaml path (falls back to SPECFOUNDRY_RUNTIME env var). */
+  /** Optional explicit runtime.yaml path (falls back to DEEPFACTORY_RUNTIME env var). */
   runtimePath?: string;
   /** Default sandbox kind when no runtime.yaml or flag/env specifies one. */
   defaultSandbox?: "docker" | "local";
@@ -161,7 +161,7 @@ export function resolveEffectiveRuntimeProfile(
   options: RuntimeBootstrapOptions,
 ): RuntimeProfileConfig {
   const env = options.env ?? process.env;
-  const runtimePath = options.runtimePath ?? env.SPECFOUNDRY_RUNTIME;
+  const runtimePath = options.runtimePath ?? env.DEEPFACTORY_RUNTIME;
 
   let profile: RuntimeProfileConfig;
   if (runtimePath && runtimePath.trim().length > 0) {
@@ -169,25 +169,25 @@ export function resolveEffectiveRuntimeProfile(
   } else {
     const dbUrl = env.DATABASE_URL?.trim();
     const defaultSandbox = options.defaultSandbox ?? "docker";
-    const sandboxFromEnv = env.SPECFOUNDRY_SANDBOX?.trim();
+    const sandboxFromEnv = env.DEEPFACTORY_SANDBOX?.trim();
     const sandboxKind = options.overrides?.sandbox ?? sandboxFromEnv ?? defaultSandbox;
 
     let sandbox: RuntimeProfileConfig["sandbox"];
     if (sandboxKind === "docker") {
       sandbox = {
         provider: "docker",
-        ...(env.SPECFOUNDRY_REPO_CACHE_DIR ? { repoCacheDir: env.SPECFOUNDRY_REPO_CACHE_DIR } : {}),
-        ...(env.SPECFOUNDRY_CONTROL_PLANE_CONTAINER
-          ? { controlPlaneContainer: env.SPECFOUNDRY_CONTROL_PLANE_CONTAINER }
+        ...(env.DEEPFACTORY_REPO_CACHE_DIR ? { repoCacheDir: env.DEEPFACTORY_REPO_CACHE_DIR } : {}),
+        ...(env.DEEPFACTORY_CONTROL_PLANE_CONTAINER
+          ? { controlPlaneContainer: env.DEEPFACTORY_CONTROL_PLANE_CONTAINER }
           : {}),
-        ...(env.SPECFOUNDRY_DOCKER_PROXY_HOST
-          ? { containerProxyHost: env.SPECFOUNDRY_DOCKER_PROXY_HOST }
+        ...(env.DEEPFACTORY_DOCKER_PROXY_HOST
+          ? { containerProxyHost: env.DEEPFACTORY_DOCKER_PROXY_HOST }
           : {}),
-        ...(env.SPECFOUNDRY_DOCKER_INTERNAL_NETWORK
-          ? { useInternalNetwork: env.SPECFOUNDRY_DOCKER_INTERNAL_NETWORK !== "false" }
+        ...(env.DEEPFACTORY_DOCKER_INTERNAL_NETWORK
+          ? { useInternalNetwork: env.DEEPFACTORY_DOCKER_INTERNAL_NETWORK !== "false" }
           : {}),
-        ...(env.SPECFOUNDRY_SANDBOX_PRIVATE_HOSTS
-          ? { privateHosts: parseHostList(env.SPECFOUNDRY_SANDBOX_PRIVATE_HOSTS) }
+        ...(env.DEEPFACTORY_SANDBOX_PRIVATE_HOSTS
+          ? { privateHosts: parseHostList(env.DEEPFACTORY_SANDBOX_PRIVATE_HOSTS) }
           : {}),
       };
     } else if (sandboxKind === "local") {
@@ -218,34 +218,34 @@ export function resolveEffectiveRuntimeProfile(
               provider: "sqlite",
               path:
                 options.overrides?.dbPath ??
-                env.SPECFOUNDRY_STATE_DB ??
+                env.DEEPFACTORY_STATE_DB ??
                 join(options.factoryDir, ".factory", "state.db"),
             },
       artifacts: {
         provider: "local-fs",
         root:
           options.overrides?.artifactsDir ??
-          env.SPECFOUNDRY_ARTIFACTS_DIR ??
+          env.DEEPFACTORY_ARTIFACTS_DIR ??
           join(options.factoryDir, ".factory", "artifacts"),
       },
       secrets: {
         provider: "env",
         dotenvPath:
           options.overrides?.secretsFile ??
-          env.SPECFOUNDRY_SECRETS_FILE ??
+          env.DEEPFACTORY_SECRETS_FILE ??
           join(options.factoryDir, ".env.secrets"),
       },
       sandbox,
       server: {
-        host: env.SPECFOUNDRY_HOST ?? "127.0.0.1",
-        port: env.SPECFOUNDRY_PORT ? Number(env.SPECFOUNDRY_PORT) : 4310,
+        host: env.DEEPFACTORY_HOST ?? "127.0.0.1",
+        port: env.DEEPFACTORY_PORT ? Number(env.DEEPFACTORY_PORT) : 4310,
       },
     };
   }
 
   profile.limits = {
     ...profile.limits,
-    ...parseRunLimits({ hours: env.SPECFOUNDRY_MAX_RUN_HOURS, diskGb: env.SPECFOUNDRY_MAX_RUN_DISK_GB }),
+    ...parseRunLimits({ hours: env.DEEPFACTORY_MAX_RUN_HOURS, diskGb: env.DEEPFACTORY_MAX_RUN_DISK_GB }),
   };
 
   profile.budgets = {
@@ -352,14 +352,14 @@ function findRepoFactoriesOffReason(
 ): string | undefined {
   if (repoFactories?.enabled === false) return "Factories from repos are turned off in runtime.yaml.";
   if (sandbox.provider !== "docker") {
-    return "Repos can only bring their own factory when agents run in Docker sandboxes, because SpecFoundry can't keep other sandboxes off private network addresses.";
+    return "Repos can only bring their own factory when agents run in Docker sandboxes, because DeepFactory can't keep other sandboxes off private network addresses.";
   }
   if (/^(tcp|ssh|https?):/i.test(env.DOCKER_HOST?.trim() ?? "")) {
     return "Repos can only bring their own factory when Docker runs on the same machine as the server, because sandboxes on another one can't be kept off private network addresses.";
   }
   // Read the way the sandbox provider reads it, where 0 and an empty value also mean no.
   if (!(sandbox.useInternalNetwork ?? true)) {
-    return "Repos can only bring their own factory when sandboxes are kept off private network addresses. Set SPECFOUNDRY_DOCKER_INTERNAL_NETWORK, or 'sandbox.useInternalNetwork' in runtime.yaml, to true.";
+    return "Repos can only bring their own factory when sandboxes are kept off private network addresses. Set DEEPFACTORY_DOCKER_INTERNAL_NETWORK, or 'sandbox.useInternalNetwork' in runtime.yaml, to true.";
   }
   return undefined;
 }
@@ -535,7 +535,7 @@ export async function bootstrapRuntime(
   const harnesses = createHarnessesFromConfig(profile);
   const forceHarnessType = normalizeHarnessOverride(
     options.overrides?.harness ??
-      env.SPECFOUNDRY_HARNESS ??
+      env.DEEPFACTORY_HARNESS ??
       profile.harnesses?.defaultOverride,
   );
   if (forceHarnessType && !harnesses[forceHarnessType]) {
@@ -545,11 +545,11 @@ export async function bootstrapRuntime(
     );
   }
 
-  const host = options.overrides?.host ?? profile.server?.host ?? env.SPECFOUNDRY_HOST ?? "127.0.0.1";
+  const host = options.overrides?.host ?? profile.server?.host ?? env.DEEPFACTORY_HOST ?? "127.0.0.1";
   const port =
     options.overrides?.port ??
     profile.server?.port ??
-    (env.SPECFOUNDRY_PORT ? Number(env.SPECFOUNDRY_PORT) : 4310);
+    (env.DEEPFACTORY_PORT ? Number(env.DEEPFACTORY_PORT) : 4310);
 
   const codeForges = createCodeForges(secretProvider, env);
   const repoFactories = createRepoFactories(profile, options.factoryDir, env, codeForges);
@@ -558,7 +558,7 @@ export async function bootstrapRuntime(
   let llmClient: LlmCompletionClient | undefined;
   const usageLimits = new UsageLimits({ stateStore, budgets: profile.budgets, modelPrices: profile.modelPrices });
   const llmCfg = profile.llm;
-  const explicitProvider = llmCfg?.provider ?? env.SPECFOUNDRY_LLM_PROVIDER;
+  const explicitProvider = llmCfg?.provider ?? env.DEEPFACTORY_LLM_PROVIDER;
   if (explicitProvider === "anthropic") {
     llmClient = new AnthropicMessagesClient({
       usageLimits,
@@ -608,24 +608,24 @@ export async function bootstrapRuntime(
         : new LlmScorerJudge({ client: llmClient, defaultModel: llmCfg?.model }),
   });
 
-  const workerModeRaw = (env.SPECFOUNDRY_WORKER_MODE ?? profile.worker?.mode ?? "all").trim();
+  const workerModeRaw = (env.DEEPFACTORY_WORKER_MODE ?? profile.worker?.mode ?? "all").trim();
   const workerMode: "all" | "api" | "worker" =
     workerModeRaw === "api" || workerModeRaw === "worker" ? workerModeRaw : "all";
   const workerConfig = {
     mode: workerMode,
     concurrency:
-      Number(env.SPECFOUNDRY_WORKER_CONCURRENCY) || profile.worker?.concurrency || 4,
+      Number(env.DEEPFACTORY_WORKER_CONCURRENCY) || profile.worker?.concurrency || 4,
     leaseTtlMs:
-      (Number(env.SPECFOUNDRY_WORKER_LEASE_TTL_SEC) || profile.worker?.leaseTtlSec || 60) * 1000,
+      (Number(env.DEEPFACTORY_WORKER_LEASE_TTL_SEC) || profile.worker?.leaseTtlSec || 60) * 1000,
     pollIntervalMs:
-      Number(env.SPECFOUNDRY_WORKER_POLL_MS) || profile.worker?.pollIntervalMs || 500,
+      Number(env.DEEPFACTORY_WORKER_POLL_MS) || profile.worker?.pollIntervalMs || 500,
   };
 
-  const maxStepsSetting = env.SPECFOUNDRY_BLUEPRINT_MAX_STEPS?.trim() || profile.blueprint?.maxSteps;
+  const maxStepsSetting = env.DEEPFACTORY_BLUEPRINT_MAX_STEPS?.trim() || profile.blueprint?.maxSteps;
   const maxBlueprintSteps = maxStepsSetting === undefined ? undefined : Number(maxStepsSetting);
   if (maxBlueprintSteps !== undefined && !(Number.isInteger(maxBlueprintSteps) && maxBlueprintSteps > 0)) {
     throw new Error(
-      `blueprint.maxSteps (SPECFOUNDRY_BLUEPRINT_MAX_STEPS) must be a whole number above 0, not '${maxStepsSetting}'.`,
+      `blueprint.maxSteps (DEEPFACTORY_BLUEPRINT_MAX_STEPS) must be a whole number above 0, not '${maxStepsSetting}'.`,
     );
   }
 

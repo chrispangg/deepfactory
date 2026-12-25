@@ -10,8 +10,8 @@ import {
 } from "./blueprint-host.ts";
 
 /**
- * These tests run Blueprint tasks on real `specfoundry serve` processes and a real Docker daemon.
- * Set `SPECFOUNDRY_TEST_DOCKER_IMAGE` to turn them on.
+ * These tests run Blueprint tasks on real `deepfactory serve` processes and a real Docker daemon.
+ * Set `DEEPFACTORY_TEST_DOCKER_IMAGE` to turn them on.
  */
 const TEST_TIMEOUT_MS = 60_000;
 const DATABASE = DATABASES.at(-1)!;

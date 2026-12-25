@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import type { CodeForgeAdapter, RepoIdentity } from "@specfoundry/protocol";
+import type { CodeForgeAdapter, RepoIdentity } from "@deepagentsdk/factory-protocol";
 import { RepoFactories, RepoSecretStore } from "../src/index.ts";
 
 /** Lets an engine run the factories of repos, and gives these repos their secrets. */

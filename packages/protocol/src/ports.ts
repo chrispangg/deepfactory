@@ -5,7 +5,7 @@ import type {
   NetworkPolicy,
   ResolvedRunner,
   ResolvedSkill,
-} from "@specfoundry/spec";
+} from "@deepagentsdk/factory-spec";
 import type { ExecStreamChunk, NormalizedEvent, UsageMetrics } from "./events.ts";
 
 // ---------------------------------------------------------------------------
@@ -16,7 +16,7 @@ import type { ExecStreamChunk, NormalizedEvent, UsageMetrics } from "./events.ts
  * Image sandboxes use when a runner doesn't name one. Built locally from `deploy/sandbox/Dockerfile`,
  * never pulled. Raise the tag whenever that Dockerfile changes: derived runner images are cached by it.
  */
-export const DEFAULT_SANDBOX_IMAGE = "specfoundry-agents:2";
+export const DEFAULT_SANDBOX_IMAGE = "deepfactory-agents:2";
 
 export interface SandboxCapabilities {
   supportedOs: Array<"linux" | "macos" | "windows">;
@@ -338,11 +338,32 @@ export interface TaskBudget {
   maxTaskCostUsd?: number;
 }
 
+export type FactoryFileCategory =
+  | "manifest"
+  | "worker"
+  | "stage"
+  | "scorer"
+  | "runner"
+  | "automation"
+  | "webhook"
+  | "skill"
+  | "benchmark";
+
+export interface FactorySourceFile {
+  path: string;
+  category: FactoryFileCategory;
+  language: "yaml" | "markdown";
+  sizeBytes: number;
+  content: string;
+}
+
 export interface FactorySnapshotRecord {
   id: string;
   factoryName: string;
   gitSha?: string;
   compiledIr: CompiledFactory;
+  /** Source files from the exact factory version this snapshot was built from. */
+  files?: FactorySourceFile[];
   createdAt: string;
 }
 

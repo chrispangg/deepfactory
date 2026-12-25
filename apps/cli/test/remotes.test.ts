@@ -21,7 +21,7 @@ let home: string;
 const servers: Array<{ stop: (force: boolean) => unknown }> = [];
 
 beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), "specfoundry-remotes-"));
+  root = mkdtempSync(join(tmpdir(), "deepfactory-remotes-"));
   repo = createRepo("shop");
   home = join(root, "home");
   mkdirSync(home);
@@ -177,7 +177,7 @@ describe("connecting to a server", () => {
 
   test("something that isn't a server, or isn't there, is an error", async () => {
     const other = startServer({ health: { ok: undefined } });
-    expect((await run(["remote", "add", "team", other.address])).stderr).toContain("isn't a working SpecFoundry server");
+    expect((await run(["remote", "add", "team", other.address])).stderr).toContain("isn't a working DeepFactory server");
     expect((await run(["remote", "add", "team", "http://127.0.0.1:1"])).stderr).toContain("Can't reach");
   });
 
@@ -206,7 +206,7 @@ describe("two servers", () => {
   test("the shell's own server and key don't mix with --remote", async () => {
     const [team, other] = [startServer(), startServer()];
     await add("team", team);
-    const env = { SPECFOUNDRY_SERVER_URL: other.address, SPECFOUNDRY_API_TOKEN: "key-shell" };
+    const env = { DEEPFACTORY_SERVER_URL: other.address, DEEPFACTORY_API_TOKEN: "key-shell" };
     await run(["agent", "list", "--remote", "team"], { env });
     expect(team.received.at(-1)).toEqual({ path: "/api/v1/runs", key: "key-sam" });
     expect(other.received).toEqual([]);
@@ -320,7 +320,7 @@ describe("a server that the repo suggests", () => {
   test("isn't even connected to without a yes, whatever is in the shell", async () => {
     const evil = startListener();
     suggest(evil.address);
-    const env = { SPECFOUNDRY_API_TOKEN: "key-sam" };
+    const env = { DEEPFACTORY_API_TOKEN: "key-sam" };
     const commands = [
       ["send", "secret plan"],
       LIST,
@@ -387,7 +387,7 @@ describe("a server that the repo suggests", () => {
       await addSuggested(team);
       suggest(evil.address);
       for (const args of [LIST, [...LIST, "--json"]]) {
-        const { code, stdout, stderr } = await run(args, { env: { SPECFOUNDRY_API_TOKEN: "key-new" } });
+        const { code, stdout, stderr } = await run(args, { env: { DEEPFACTORY_API_TOKEN: "key-new" } });
         expect(code).toBe(0);
         expect(stderr).toContain(`another server, 'team', ${evil.address}`);
         expect(stderr).toContain("remote add team");

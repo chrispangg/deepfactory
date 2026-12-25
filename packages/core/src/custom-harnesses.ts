@@ -9,8 +9,8 @@ import {
   ModelRouteError,
   type NormalizedEvent,
   resolveInSandbox,
-} from "@specfoundry/protocol";
-import { withBothSettingNames } from "@specfoundry/protocol";
+} from "@deepagentsdk/factory-protocol";
+import { withBothSettingNames } from "@deepagentsdk/factory-protocol";
 
 export function formatPromptWithSkills(
   systemPrompt: string,
@@ -755,7 +755,7 @@ export class CustomCliHarnessAdapter implements HarnessAdapter {
   }
 
   async findModelRoutes(): Promise<ModelRoute[]> {
-    throw new ModelRouteError("SpecFoundry can't send a custom agent's model requests through the server");
+    throw new ModelRouteError("DeepFactory can't send a custom agent's model requests through the server");
   }
 
   buildStagedFiles(ctx: HarnessStageContext): Record<string, string> {
@@ -845,9 +845,9 @@ export class CustomCliHarnessAdapter implements HarnessAdapter {
       ...this.staticEnv,
       ...req.authEnv,
       ...withBothSettingNames({
-        SPECFOUNDRY_RUNTIME_DIR: runtimeDir,
-        SPECFOUNDRY_SYSTEM_PROMPT_FILE: systemPromptFile,
-        SPECFOUNDRY_MCP_CONFIG_FILE: mcpConfigFile,
+        DEEPFACTORY_RUNTIME_DIR: runtimeDir,
+        DEEPFACTORY_SYSTEM_PROMPT_FILE: systemPromptFile,
+        DEEPFACTORY_MCP_CONFIG_FILE: mcpConfigFile,
       }),
     };
 
@@ -867,7 +867,7 @@ export class CustomCliHarnessAdapter implements HarnessAdapter {
     const obj = parseJsonObject(line);
     if (!obj) return null;
 
-    // 1. Direct SpecFoundry NormalizedEvent JSON passthrough
+    // 1. Direct DeepFactory NormalizedEvent JSON passthrough
     if (typeof obj.kind === "string") {
       switch (obj.kind) {
         case "session_init":

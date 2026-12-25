@@ -3,8 +3,8 @@ import type { ControlPlaneEventBus, LiveStreamMessage } from "./server.ts";
 
 /**
  * Pluggable pub/sub transport for PostgreSQL `LISTEN`/`NOTIFY` (or compatible broker).
- * Defined independently of any specific DB driver so `@specfoundry/core` stays decoupled
- * from `@specfoundry/adapter-store-drizzle` and works with `Bun.SQL`, `pg`, or in-memory test transports.
+ * Defined independently of any specific DB driver so `@deepagentsdk/factory-core` stays decoupled
+ * from `@deepagentsdk/factory-adapter-store-drizzle` and works with `Bun.SQL`, `pg`, or in-memory test transports.
  */
 export interface PgNotifyTransport {
   publish(channel: string, payload: string): Promise<void>;

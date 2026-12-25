@@ -3,11 +3,11 @@ import { createHmac } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { MockHarnessAdapter } from "@specfoundry/adapter-harness-mock";
-import { LocalSandboxProvider } from "@specfoundry/adapter-sandbox-docker";
-import { EnvSecretProvider } from "@specfoundry/adapter-secrets-env";
-import { LocalFsArtifactStore, SqliteStateStore } from "@specfoundry/adapter-store-drizzle";
-import { compileFactory, type CompiledFactory } from "@specfoundry/spec";
+import { MockHarnessAdapter } from "@deepagentsdk/factory-adapter-harness-mock";
+import { LocalSandboxProvider } from "@deepagentsdk/factory-adapter-sandbox-docker";
+import { EnvSecretProvider } from "@deepagentsdk/factory-adapter-secrets-env";
+import { LocalFsArtifactStore, SqliteStateStore } from "@deepagentsdk/factory-adapter-store-drizzle";
+import { compileFactory, type CompiledFactory } from "@deepagentsdk/factory-spec";
 import {
   AutomationDispatcher,
   BlueprintOrchestrator,
@@ -22,7 +22,7 @@ const SAMPLE_FACTORY = resolve(import.meta.dir, "../../../examples/sample-factor
 
 const tempDirs: string[] = [];
 function makeTempDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), "specfoundry-ingress-test-"));
+  const dir = mkdtempSync(join(tmpdir(), "deepfactory-ingress-test-"));
   tempDirs.push(dir);
   return dir;
 }

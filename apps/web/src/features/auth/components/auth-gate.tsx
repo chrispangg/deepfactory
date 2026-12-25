@@ -1,8 +1,9 @@
 "use client";
 
-import { AlertCircle, KeyRound, Loader2, Lock, Workflow } from "lucide-react";
+import { AlertCircle, KeyRound, Loader2, Lock } from "lucide-react";
 import { useState, type FormEvent } from "react";
-import { api, type AuthMeResponse } from "@/lib/api-client";
+import { BrandMark } from "@/components/brand-mark";
+import { ThemeToggle } from "@/components/theme-toggle";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -12,6 +13,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { api, type AuthMeResponse } from "@/lib/api-client";
 
 interface AuthGateProps {
   onAuthenticated: (auth: AuthMeResponse) => void;
@@ -48,18 +50,19 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
   };
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-zinc-950 p-4 text-zinc-100">
-      <Card className="w-full max-w-md border border-zinc-800/90 bg-zinc-900/80 text-zinc-100 shadow-2xl shadow-black/60 ring-0">
-        <CardHeader className="space-y-3 pb-2">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-emerald-500/35 bg-emerald-500/15 text-emerald-400">
-              <Workflow className="h-5 w-5" />
-            </div>
+    <div className="relative flex min-h-screen items-center justify-center bg-background p-4 text-foreground">
+      <div className="absolute top-3 right-3">
+        <ThemeToggle />
+      </div>
+      <Card className="w-full max-w-md border-2 border-border-strong bg-card text-card-foreground">
+        <CardHeader className="space-y-2 pb-2">
+          <div className="flex items-center gap-3">
+            <BrandMark size={28} />
             <div>
-              <CardTitle className="text-base font-semibold tracking-tight text-zinc-100">
-                SpecFoundry Control Plane
+              <CardTitle className="font-display text-[28px] leading-none font-normal text-foreground">
+                DeepFactory Control Plane
               </CardTitle>
-              <CardDescription className="text-xs text-zinc-400">
+              <CardDescription className="mt-1 font-mono text-xs text-muted-foreground">
                 Authentication required for this workspace
               </CardDescription>
             </div>
@@ -67,18 +70,19 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
         </CardHeader>
 
         <CardContent className="space-y-4 pt-2">
-          <p className="text-xs leading-relaxed text-zinc-400">
+          <p className="text-xs leading-relaxed text-muted-foreground">
             Sign in with your team API key to access blueprints, cloud agent runs, human gates, and
-            benchmarks. Your session is stored in an <span className="font-mono text-zinc-300">HttpOnly</span> cookie.
+            benchmarks. Your session is stored in an{" "}
+            <span className="font-mono text-foreground">HttpOnly</span> cookie.
           </p>
 
           <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3.5">
             <div className="space-y-1.5">
               <label
                 htmlFor="sf-api-key"
-                className="flex items-center gap-1.5 text-xs font-medium text-zinc-300"
+                className="flex items-center gap-1.5 font-mono text-xs font-medium text-foreground"
               >
-                <KeyRound className="h-3.5 w-3.5 text-zinc-400" />
+                <KeyRound className="h-3.5 w-3.5 text-muted-foreground" />
                 API Key
               </label>
               <Input
@@ -90,22 +94,18 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
                 value={apiKey}
                 onChange={(e) => setApiKey(e.target.value)}
                 disabled={submitting}
-                className="h-9 border-zinc-700/90 bg-zinc-950/90 font-mono text-xs text-zinc-100 placeholder:text-zinc-600 focus-visible:border-emerald-500/60 focus-visible:ring-emerald-500/20"
+                className="h-9 font-mono text-xs"
               />
             </div>
 
             {error && (
-              <div className="flex items-start gap-2 rounded-lg border border-rose-500/35 bg-rose-950/40 px-3 py-2 text-xs text-rose-200">
-                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" />
+              <div className="flex items-start gap-2 rounded-[2px] border border-status-fail/40 bg-status-fail-surface px-3 py-2 text-xs text-status-fail">
+                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                 <span>{error}</span>
               </div>
             )}
 
-            <Button
-              type="submit"
-              disabled={submitting}
-              className="h-9 w-full bg-emerald-600 text-xs font-medium text-white hover:bg-emerald-500"
-            >
+            <Button type="submit" disabled={submitting} className="h-9 w-full text-xs">
               {submitting ? (
                 <>
                   <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />

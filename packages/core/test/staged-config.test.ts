@@ -11,14 +11,14 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { ClaudeCodeHarnessAdapter } from "@specfoundry/adapter-harness-claude";
-import { CodexHarnessAdapter } from "@specfoundry/adapter-harness-codex";
-import { MockHarnessAdapter } from "@specfoundry/adapter-harness-mock";
-import { LocalSandboxProvider } from "@specfoundry/adapter-sandbox-docker";
-import { EnvSecretProvider } from "@specfoundry/adapter-secrets-env";
-import { LocalFsArtifactStore, SqliteStateStore } from "@specfoundry/adapter-store-drizzle";
-import type { CodeForgeAdapter, HarnessAdapter } from "@specfoundry/protocol";
-import { compileFactory, type CompiledFactory } from "@specfoundry/spec";
+import { ClaudeCodeHarnessAdapter } from "@deepagentsdk/factory-adapter-harness-claude";
+import { CodexHarnessAdapter } from "@deepagentsdk/factory-adapter-harness-codex";
+import { MockHarnessAdapter } from "@deepagentsdk/factory-adapter-harness-mock";
+import { LocalSandboxProvider } from "@deepagentsdk/factory-adapter-sandbox-docker";
+import { EnvSecretProvider } from "@deepagentsdk/factory-adapter-secrets-env";
+import { LocalFsArtifactStore, SqliteStateStore } from "@deepagentsdk/factory-adapter-store-drizzle";
+import type { CodeForgeAdapter, HarnessAdapter } from "@deepagentsdk/factory-protocol";
+import { compileFactory, type CompiledFactory } from "@deepagentsdk/factory-spec";
 import {
   CloudAgentRunEngine,
   createRunScopedToken,
@@ -36,7 +36,7 @@ afterEach(() => {
 });
 
 function createTempDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), "specfoundry-staged-"));
+  const dir = mkdtempSync(join(tmpdir(), "deepfactory-staged-"));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
@@ -48,7 +48,7 @@ function git(cwd: string, ...args: string[]): string {
   return proc.stdout.toString().trim();
 }
 
-/** Files a user might already track where SpecFoundry or an agent tool could put its own. */
+/** Files a user might already track where DeepFactory or an agent tool could put its own. */
 const USER_FILES: Record<string, string> = {
   ".gitignore": "node_modules\n",
   ".mcp.json": '{"mcpServers":{"theirs":{}}}\n',
@@ -79,7 +79,7 @@ const COMMIT = "git -c user.name=A -c user.email=a@example.com commit -qm agent"
 
 /**
  * Stands in for an agent CLI. Copies the config it was pointed at to `seen`, then commits
- * everything it can, forced, and leaves more work uncommitted for SpecFoundry to pick up.
+ * everything it can, forced, and leaves more work uncommitted for DeepFactory to pick up.
  */
 function createFakeAgent(): { binary: string; seen: string } {
   const dir = createTempDir();
@@ -102,8 +102,8 @@ function createFakeAgent(): { binary: string; seen: string } {
       `if [ -n "$GEMINI_CLI_HOME" ]; then cp "$GEMINI_CLI_HOME/.gemini/settings.json" '${seen}/config'; fi`,
       `if [ -n "$GEMINI_SYSTEM_MD" ]; then cp "$GEMINI_SYSTEM_MD" '${seen}/prompt'; fi`,
       `if [ -n "$PI_CODING_AGENT_DIR" ]; then cp "$PI_CODING_AGENT_DIR/mcp.json" '${seen}/config'; fi`,
-      `if [ -n "$SPECFOUNDRY_MCP_CONFIG_FILE" ]; then cp "$SPECFOUNDRY_MCP_CONFIG_FILE" '${seen}/config'; fi`,
-      `if [ -n "$SPECFOUNDRY_SYSTEM_PROMPT_FILE" ]; then cp "$SPECFOUNDRY_SYSTEM_PROMPT_FILE" '${seen}/prompt'; fi`,
+      `if [ -n "$DEEPFACTORY_MCP_CONFIG_FILE" ]; then cp "$DEEPFACTORY_MCP_CONFIG_FILE" '${seen}/config'; fi`,
+      `if [ -n "$DEEPFACTORY_SYSTEM_PROMPT_FILE" ]; then cp "$DEEPFACTORY_SYSTEM_PROMPT_FILE" '${seen}/prompt'; fi`,
       `env > '${seen}/env'`,
       "echo two >> app.txt",
       "git add -A -f .",
@@ -211,7 +211,7 @@ test.each(REAL_HARNESSES)("a worker's secrets reach %s, but not the rest of its 
   expect(sandboxEnvs).toEqual([{ DEEPFACTORY_RUN_ID: run.id, SPECFOUNDRY_RUN_ID: run.id }]);
 });
 
-test("a commit hook gets the worker's secrets when SpecFoundry commits what the agent left", async () => {
+test("a commit hook gets the worker's secrets when DeepFactory commits what the agent left", async () => {
   const compiled = compileFactory(resolve(import.meta.dir, "../../../examples/sample-factory"));
   if (!compiled.ok) throw new Error("sample-factory failed to compile");
   const remote = createRemote();
@@ -253,7 +253,7 @@ test("a commit hook gets the run's own token in place of the model key", async (
   expect(git(remote.path, "show", `${run.gitOutcome!.branchName}:seen.txt`)).toStartWith("model_run_");
 });
 
-describe("the files SpecFoundry stages for an agent", () => {
+describe("the files DeepFactory stages for an agent", () => {
   test.each(REAL_HARNESSES)("stay out of git, snapshots and diffs with %s, which can still read them", async (type, create) => {
     const remote = createRemote();
     const agent = createFakeAgent();
@@ -263,7 +263,7 @@ describe("the files SpecFoundry stages for an agent", () => {
     expect(run.errorMessage).toBeUndefined();
     expect(run.status).toBe("succeeded");
 
-    // The agent's own forced commit, then the one SpecFoundry makes to open the pull request.
+    // The agent's own forced commit, then the one DeepFactory makes to open the pull request.
     const branch = run.gitOutcome!.branchName!;
     expect(git(remote.path, "log", "--format=%s", `main..${branch}`).split("\n")).toHaveLength(2);
     expect(git(remote.path, "ls-tree", "-r", "--name-only", branch).split("\n").sort()).toEqual(

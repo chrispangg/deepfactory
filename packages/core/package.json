@@ -1,5 +1,5 @@
 {
-  "name": "@specfoundry/core",
+  "name": "@deepagentsdk/factory-core",
   "version": "0.1.0",
   "license": "Apache-2.0",
   "type": "module",
@@ -8,8 +8,8 @@
     "./repo-factory-compile": "./src/repo-factory-compile.ts"
   },
   "dependencies": {
-    "@specfoundry/protocol": "workspace:*",
-    "@specfoundry/spec": "workspace:*",
+    "@deepagentsdk/factory-protocol": "workspace:*",
+    "@deepagentsdk/factory-spec": "workspace:*",
     "yaml": "^2.7.0"
   }
 }

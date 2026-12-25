@@ -1,4 +1,4 @@
-import type { GateNotifier, GateRecord, TaskSummary } from "@specfoundry/protocol";
+import type { GateNotifier, GateRecord, TaskSummary } from "@deepagentsdk/factory-protocol";
 import type { FetchLike } from "./managed-identity.ts";
 
 export interface TeamsGateNotifierOptions {
@@ -18,7 +18,7 @@ export function buildTeamsGateOpenedCard(
   if (controlPlaneUrl) {
     actions.push({
       type: "Action.OpenUrl",
-      title: "Review in SpecFoundry Gate Inbox",
+      title: "Review in DeepFactory Gate Inbox",
       url: `${controlPlaneUrl.replace(/\/+$/, "")}/`,
     });
   }

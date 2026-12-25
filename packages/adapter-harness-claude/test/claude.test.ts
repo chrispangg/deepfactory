@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { assertHarnessAdapterConformance } from "@specfoundry/protocol";
+import { assertHarnessAdapterConformance } from "@deepagentsdk/factory-protocol";
 import { ClaudeCodeHarnessAdapter } from "../src/index.ts";
 
 describe("packages/adapter-harness-claude", () => {

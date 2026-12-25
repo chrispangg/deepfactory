@@ -33,7 +33,7 @@ services:
         condition: service_healthy
     environment:
       DOCKER_HOST: unix:///run/dind/docker.sock
-    command: ["docker", "build", "-t", "specfoundry-agents:2", "/sandbox"]
+    command: ["docker", "build", "-t", "deepfactory-agents:2", "/sandbox"]
     volumes:
       - ./deploy/sandbox:/sandbox:ro
       - dind_socket:/run/dind
@@ -52,8 +52,8 @@ services:
         condition: service_completed_successfully
     environment:
       DOCKER_HOST: unix:///run/dind/docker.sock
-      SPECFOUNDRY_DOCKER_PROXY_HOST: control-plane
-      SPECFOUNDRY_DOCKER_INTERNAL_NETWORK: "true"
+      DEEPFACTORY_DOCKER_PROXY_HOST: control-plane
+      DEEPFACTORY_DOCKER_INTERNAL_NETWORK: "true"
     # Leaves out the host's Docker socket.
     volumes: !override
       - specfoundry_data:/data

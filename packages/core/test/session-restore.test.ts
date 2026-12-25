@@ -2,22 +2,22 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { CodexHarnessAdapter } from "@specfoundry/adapter-harness-codex";
-import { DockerSandboxProvider, LocalSandboxProvider } from "@specfoundry/adapter-sandbox-docker";
-import { EnvSecretProvider } from "@specfoundry/adapter-secrets-env";
-import { LocalFsArtifactStore, SqliteStateStore } from "@specfoundry/adapter-store-drizzle";
+import { CodexHarnessAdapter } from "@deepagentsdk/factory-adapter-harness-codex";
+import { DockerSandboxProvider, LocalSandboxProvider } from "@deepagentsdk/factory-adapter-sandbox-docker";
+import { EnvSecretProvider } from "@deepagentsdk/factory-adapter-secrets-env";
+import { LocalFsArtifactStore, SqliteStateStore } from "@deepagentsdk/factory-adapter-store-drizzle";
 import type {
   HarnessAdapter,
   HarnessCommandRequest,
   HarnessCommandSpec,
   NormalizedEvent,
   SandboxProvider,
-} from "@specfoundry/protocol";
-import { compileFactory } from "@specfoundry/spec";
+} from "@deepagentsdk/factory-protocol";
+import { compileFactory } from "@deepagentsdk/factory-spec";
 import { CloudAgentRunEngine, OpenCodeHarnessAdapter } from "../src/index.ts";
 
 /** Set it to an image that has `sh` and `git` to also run the exploit against a real Docker daemon. */
-const DOCKER_IMAGE = process.env.SPECFOUNDRY_TEST_DOCKER_IMAGE;
+const DOCKER_IMAGE = process.env.DEEPFACTORY_TEST_DOCKER_IMAGE;
 const SECRET = 'sk-"quoted"\\and-slashed';
 const LOGIN = "the-cli-login-token";
 const cleanups: Array<() => void> = [];
@@ -27,7 +27,7 @@ afterEach(() => {
 });
 
 function createTempDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), "specfoundry-sessions-"));
+  const dir = mkdtempSync(join(tmpdir(), "deepfactory-sessions-"));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }

@@ -4,13 +4,13 @@ import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { FactorySource, GateRecord, RunMessageRecord, RunRecord, StateStore } from "@specfoundry/protocol";
-import { getRepoKey } from "@specfoundry/protocol";
-import type { CompiledFactory } from "@specfoundry/spec";
+import type { FactorySource, GateRecord, RunMessageRecord, RunRecord, StateStore } from "@deepagentsdk/factory-protocol";
+import { getRepoKey } from "@deepagentsdk/factory-protocol";
+import type { CompiledFactory } from "@deepagentsdk/factory-spec";
 import { SQL } from "bun";
 import { connectPgStateStore, SqliteStateStore } from "../src/index.ts";
 
-const POSTGRES_URL = process.env.SPECFOUNDRY_TEST_POSTGRES_URL;
+const POSTGRES_URL = process.env.DEEPFACTORY_TEST_POSTGRES_URL;
 const DATABASES = POSTGRES_URL ? (["sqlite", "postgres"] as const) : (["sqlite"] as const);
 const cleanups: Array<() => unknown> = [];
 
@@ -19,7 +19,7 @@ afterEach(async () => {
 });
 
 function createSqliteFile(): string {
-  const dir = mkdtempSync(join(tmpdir(), "specfoundry-step-"));
+  const dir = mkdtempSync(join(tmpdir(), "deepfactory-step-"));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
   return join(dir, "state.db");
 }

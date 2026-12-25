@@ -1,9 +1,9 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
-import type { RunMailboxKind, RunRecord, StateStore } from "@specfoundry/protocol";
+import type { RunMailboxKind, RunRecord, StateStore } from "@deepagentsdk/factory-protocol";
 import type { CloudAgentRunEngine } from "./cloud-agent-runner.ts";
 
 export const MULTI_AGENT_MCP_PATH = "/api/v1/mcp/multi-agent";
-export const MULTI_AGENT_MCP_SERVER_NAME = "specfoundry-agents";
+export const MULTI_AGENT_MCP_SERVER_NAME = "deepfactory-agents";
 
 export interface RunScopedTokenPayload {
   runId: string;
@@ -30,7 +30,7 @@ function signPayload(encodedPayload: string, secret: string): string {
 
 /**
  * Mints a stateless HMAC-SHA256 bearer token scoped strictly to a single Cloud Agent Run.
- * Passed into the sandbox's `specfoundry-agents` MCP headers so an in-sandbox agent
+ * Passed into the sandbox's `deepfactory-agents` MCP headers so an in-sandbox agent
  * can spawn children and exchange mailbox messages without being able to spoof another runId.
  */
 export function createRunScopedToken(
@@ -648,7 +648,7 @@ export function buildMultiAgentSystemPromptHint(
 ): string {
   return [
     "",
-    "# Multi-Agent Orchestration (SpecFoundry)",
+    "# Multi-Agent Orchestration (DeepFactory)",
     `You are running as Cloud Agent Run \`${runId}\` with the \`${MULTI_AGENT_MCP_SERVER_NAME}\` MCP server connected.`,
     ...(opts.maxChildRuns === 0
       ? [

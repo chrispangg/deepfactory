@@ -2,16 +2,16 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { MockHarnessAdapter } from "@specfoundry/adapter-harness-mock";
-import { LocalSandboxProvider, RepoMirrorCache } from "@specfoundry/adapter-sandbox-docker";
-import { EnvSecretProvider } from "@specfoundry/adapter-secrets-env";
+import { MockHarnessAdapter } from "@deepagentsdk/factory-adapter-harness-mock";
+import { LocalSandboxProvider, RepoMirrorCache } from "@deepagentsdk/factory-adapter-sandbox-docker";
+import { EnvSecretProvider } from "@deepagentsdk/factory-adapter-secrets-env";
 import {
   BunPgNotifyTransport,
   LocalFsArtifactStore,
   SqliteStateStore,
   type PgNotifyClientLike,
-} from "@specfoundry/adapter-store-drizzle";
-import type { ExecStreamChunk, SandboxHandle, SandboxProvider } from "@specfoundry/protocol";
+} from "@deepagentsdk/factory-adapter-store-drizzle";
+import type { ExecStreamChunk, SandboxHandle, SandboxProvider } from "@deepagentsdk/factory-protocol";
 import {
   AzureDevOpsCodeForgeAdapter,
   CloudAgentRunEngine,
@@ -49,7 +49,7 @@ function runGit(cwd: string, args: string[]): string {
 }
 
 function createSeededBareGitRepo(): { bareRepoPath: string } {
-  const root = createTempDir("specfoundry-mirror-origin-");
+  const root = createTempDir("deepfactory-mirror-origin-");
   const bareRepoPath = join(root, "origin.git");
   const seedDir = join(root, "seed");
   mkdirSync(bareRepoPath, { recursive: true });
@@ -57,8 +57,8 @@ function createSeededBareGitRepo(): { bareRepoPath: string } {
 
   runGit(bareRepoPath, ["init", "--bare", "--initial-branch=main"]);
   runGit(seedDir, ["init", "--initial-branch=main"]);
-  runGit(seedDir, ["config", "user.name", "SpecFoundry Fixture"]);
-  runGit(seedDir, ["config", "user.email", "fixture@specfoundry.dev"]);
+  runGit(seedDir, ["config", "user.name", "DeepFactory Fixture"]);
+  runGit(seedDir, ["config", "user.email", "fixture@deepfactory.dev"]);
   writeFileSync(join(seedDir, "README.md"), "# Mirror Test Repo\n", "utf8");
   runGit(seedDir, ["add", "README.md"]);
   runGit(seedDir, ["commit", "-m", "Initial commit"]);
@@ -339,7 +339,7 @@ describe("GitLabCodeForgeAdapter", () => {
       {
         owner: "acme/platform",
         repo: "service",
-        headBranch: "specfoundry/run-1",
+        headBranch: "deepfactory/run-1",
         baseBranch: "main",
         title: "Add billing webhook",
         body: "Automated MR body",
@@ -359,7 +359,7 @@ describe("GitLabCodeForgeAdapter", () => {
     );
     expect(postCall.headers["PRIVATE-TOKEN"]).toBe("glpat-secret-123");
     expect(postCall.body).toEqual({
-      source_branch: "specfoundry/run-1",
+      source_branch: "deepfactory/run-1",
       target_branch: "main",
       title: "Draft: Add billing webhook",
       description: "Automated MR body",
@@ -370,7 +370,7 @@ describe("GitLabCodeForgeAdapter", () => {
       {
         owner: "acme/platform",
         repo: "service",
-        headBranch: "specfoundry/run-1",
+        headBranch: "deepfactory/run-1",
         baseBranch: "main",
         title: "Add billing webhook",
         body: "Ready for review",
@@ -464,7 +464,7 @@ describe("AzureDevOpsCodeForgeAdapter", () => {
       {
         owner: "contoso/payments",
         repo: "ledger",
-        headBranch: "specfoundry/run-77",
+        headBranch: "deepfactory/run-77",
         baseBranch: "main",
         title: "Fix settlement rounding",
         body: "PR description",
@@ -480,14 +480,14 @@ describe("AzureDevOpsCodeForgeAdapter", () => {
 
     const getCall = calls.find((c) => c.method === "GET")!;
     expect(getCall.url).toContain(
-      `searchCriteria.sourceRefName=${encodeURIComponent("refs/heads/specfoundry/run-77")}`,
+      `searchCriteria.sourceRefName=${encodeURIComponent("refs/heads/deepfactory/run-77")}`,
     );
     expect(getCall.url).toContain("api-version=7.1");
 
     const postCall = calls.find((c) => c.method === "POST")!;
     expect(postCall.headers.Authorization).toBe(`Basic ${expectedBasic}`);
     expect(postCall.body).toEqual({
-      sourceRefName: "refs/heads/specfoundry/run-77",
+      sourceRefName: "refs/heads/deepfactory/run-77",
       targetRefName: "refs/heads/main",
       title: "Fix settlement rounding",
       description: "PR description",
@@ -499,7 +499,7 @@ describe("AzureDevOpsCodeForgeAdapter", () => {
       {
         owner: "contoso/payments",
         repo: "ledger",
-        headBranch: "specfoundry/run-77",
+        headBranch: "deepfactory/run-77",
         baseBranch: "main",
         title: "Fix settlement rounding (ready)",
         body: "Updated PR description",
@@ -524,7 +524,7 @@ describe("AzureDevOpsCodeForgeAdapter", () => {
 
 describe("RepoMirrorCache hydration acceleration", () => {
   test("hydrateWorkspaceRepo uses RepoMirrorCache --reference-if-able in local sandbox and skips host mirrors for remote sandboxes", async () => {
-    const dir = createTempDir("specfoundry-hydrate-mirror-");
+    const dir = createTempDir("deepfactory-hydrate-mirror-");
     const { bareRepoPath } = createSeededBareGitRepo();
     const cacheDir = join(dir, "repo-cache");
     const mirrorCache: RepoCacheAdapter = new RepoMirrorCache(cacheDir);
@@ -553,7 +553,7 @@ describe("RepoMirrorCache hydration acceleration", () => {
       });
 
       expect(result.baseBranch).toBe("main");
-      expect(result.workingBranch).toBe("specfoundry/run-mirror-1");
+      expect(result.workingBranch).toBe("deepfactory/run-mirror-1");
       expect(result.baseSha).toBeDefined();
       expect(result.mirrorPath).toBeDefined();
       expect(existsSync(join(result.mirrorPath!, "HEAD"))).toBe(true);
@@ -621,7 +621,7 @@ describe("RepoMirrorCache hydration acceleration", () => {
   });
 
   test("CloudAgentRunEngine accepts repoCache and uses it during run execution", async () => {
-    const dir = createTempDir("specfoundry-engine-mirror-");
+    const dir = createTempDir("deepfactory-engine-mirror-");
     const { bareRepoPath } = createSeededBareGitRepo();
     const stateStore = new SqliteStateStore(join(dir, "state.db"));
     const artifactStore = new LocalFsArtifactStore(join(dir, "artifacts"));

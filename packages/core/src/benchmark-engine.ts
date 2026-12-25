@@ -3,12 +3,12 @@ import type {
   BenchmarkRunRecord,
   BenchmarkTrialRecord,
   StateStore,
-} from "@specfoundry/protocol";
+} from "@deepagentsdk/factory-protocol";
 import type {
   CompiledFactory,
   ResolvedBenchmarkSuite,
   ResolvedScorer,
-} from "@specfoundry/spec";
+} from "@deepagentsdk/factory-spec";
 import type { CloudAgentRunEngine } from "./cloud-agent-runner.ts";
 import type { ScorerEngine } from "./scorer-engine.ts";
 

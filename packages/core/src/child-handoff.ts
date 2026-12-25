@@ -1,4 +1,4 @@
-import type { ArtifactStore, SandboxHandle, SandboxProvider } from "@specfoundry/protocol";
+import type { ArtifactStore, SandboxHandle, SandboxProvider } from "@deepagentsdk/factory-protocol";
 import { isSubmoduleChange, splitPatch, type PatchFile } from "./git-patch.ts";
 import {
   createWorkspaceShell,

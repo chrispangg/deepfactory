@@ -1,5 +1,5 @@
 import { text } from "node:stream/consumers";
-import { identifyRepo } from "@specfoundry/core";
+import { identifyRepo } from "@deepagentsdk/factory-core";
 import type { CliIo } from "./cli.ts";
 import { COMMAND } from "./names.ts";
 import {
@@ -30,7 +30,7 @@ export function parseRepoName(repo: string): { owner: string; name: string } | n
   return { owner: repo.slice(0, slash), name: repo.slice(slash + 1) };
 }
 
-/** `specfoundry secrets`: decides which secrets a repo's own factory can use. */
+/** `deepfactory secrets`: decides which secrets a repo's own factory can use. */
 export async function manageRepoSecrets(io: CliIo, options: ManageRepoSecretsOptions): Promise<number> {
   const { action, name } = options;
   const env = options.env ?? process.env;

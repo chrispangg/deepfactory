@@ -11,7 +11,7 @@ The server calls model providers for the agents, so that keys stay out of sandbo
 `verify` skips the real agents, so after changing this, an agent's flags or the sandbox image, also run:
 
 ```bash
-SPECFOUNDRY_TEST_DOCKER_IMAGE=specfoundry-agents:2 bun test packages/core/test/model-key.test.ts
+DEEPFACTORY_TEST_DOCKER_IMAGE=deepfactory-agents:2 bun test packages/core/test/model-key.test.ts
 ```
 
 It uses fake providers and keys. It starts every agent, with a reply in the same chat, and Codex with OpenRouter from a settings file and from a wrapper script. Agents that can't be trusted look for the key and use another run's token. One test takes six minutes, because its model thinks for longer than five. To test a server in a container too, run it like the network checks in [sandboxes.md](sandboxes.md).

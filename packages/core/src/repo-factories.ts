@@ -1,5 +1,12 @@
-import { getRepoKey, type CodeForgeAdapter, type FactorySource, type RepoIdentity, type RunRepoSpec } from "@specfoundry/protocol";
-import type { CompiledFactory } from "@specfoundry/spec";
+import {
+  getRepoKey,
+  type CodeForgeAdapter,
+  type FactorySource,
+  type FactorySourceFile,
+  type RepoIdentity,
+  type RunRepoSpec,
+} from "@deepagentsdk/factory-protocol";
+import type { CompiledFactory } from "@deepagentsdk/factory-spec";
 import {
   buildRepoFactoryLimits,
   cleanText,
@@ -57,8 +64,9 @@ export interface RepoFactoriesOptions {
 export interface ChosenFactory {
   /** Where the code comes from, with an address that can only mean the repo that was checked. */
   repo?: RunRepoSpec;
-  /** Both missing for the server's own factory. */
+  /** Missing for the server's own factory. */
   factory?: CompiledFactory;
+  factoryFiles?: FactorySourceFile[];
   factorySource?: FactorySource;
 }
 
@@ -93,7 +101,37 @@ export class RepoFactories {
     if (isOn || this.offReason) return this;
     return new RepoFactories({
       ...this.options,
-      offReason: "Repos can only bring their own factory when people sign in. Set SPECFOUNDRY_API_KEYS.",
+      offReason: "Repos can only bring their own factory when people sign in. Set DEEPFACTORY_API_KEYS.",
+    });
+  }
+
+  get forgeNames(): string[] {
+    return Object.keys(this.forges);
+  }
+
+  getForge(codeForge: string): CodeForgeAdapter | undefined {
+    return Object.hasOwn(this.forges, codeForge) ? this.forges[codeForge] : undefined;
+  }
+
+  identify(spec: RunRepoSpec): RepoIdentity | null {
+    return identifyRepo(spec, this.forges);
+  }
+
+  getLimits(
+    repo: RepoIdentity,
+    serverFactory: CompiledFactory | undefined,
+  ): RepoFactoryLimits {
+    const forge = this.forges[repo.codeForge];
+    if (!forge) {
+      throw new RepoFactoryRefusedError(`Code host "${repo.codeForge}" isn't configured on this server.`);
+    }
+    return buildRepoFactoryLimits({
+      agents: this.agents,
+      cloneUrl: forge.getCloneUrl(repo.owner, repo.name),
+      serverFactory,
+      secrets: this.secrets.list(repo),
+      settings: this.settings,
+      size: this.options.size,
     });
   }
 
@@ -218,6 +256,7 @@ export class RepoFactories {
     return {
       repo: { ...rest, ...found.repo, baseBranch },
       factory: found.factory,
+      factoryFiles: found.files,
       factorySource: { ...found.repo, branch: found.branch, commit: found.commit },
     };
   }

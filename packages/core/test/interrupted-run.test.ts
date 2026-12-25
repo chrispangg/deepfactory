@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { RunMessageRecord, RunRecord } from "@specfoundry/protocol";
+import type { RunMessageRecord, RunRecord } from "@deepagentsdk/factory-protocol";
 import { planCutOffRun, planInterruptedRun, SERVER_STOPPED } from "../src/interrupted-run.ts";
 
 const STARTED_AT = "2026-12-24T00:00:00.000Z";

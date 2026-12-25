@@ -1,6 +1,6 @@
 schemaVersion: "0.2.0"
 name: acme-engineering
-description: Reference Open Factory Spec v0.2.0 factory for SpecFoundry development and verification.
+description: Reference Open Factory Spec v0.2.0 factory for DeepFactory development and verification.
 
 codeForges:
   - github
@@ -8,8 +8,10 @@ codeForges:
 repositories:
   - owner: acme-eng
     name: storefront
+    deferred: true
   - owner: acme-eng
     name: payments-api
+    deferred: true
   - owner: acme-eng
     name: infra-terraform
     deferred: true
@@ -29,10 +31,6 @@ networkPolicy:
     - generativelanguage.googleapis.com
     - github.com
     - registry.npmjs.org
-
-integrations:
-  - type: microsoft-teams
-  - type: linear
 
 workerDefaults:
   harness:

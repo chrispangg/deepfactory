@@ -14,9 +14,9 @@ import {
   connectPgStateStore,
   LocalFsArtifactStore,
   SqliteStateStore,
-} from "@specfoundry/adapter-store-drizzle";
-import type { TaskAgent } from "@specfoundry/core";
-import { DEFAULT_SANDBOX_IMAGE } from "@specfoundry/protocol";
+} from "@deepagentsdk/factory-adapter-store-drizzle";
+import type { TaskAgent } from "@deepagentsdk/factory-core";
+import { DEFAULT_SANDBOX_IMAGE } from "@deepagentsdk/factory-protocol";
 import type {
   GateRecord,
   RunMailboxMessage,
@@ -25,18 +25,18 @@ import type {
   StateStore,
   TaskBudget,
   TaskRecord,
-} from "@specfoundry/protocol";
+} from "@deepagentsdk/factory-protocol";
 import { SQL } from "bun";
 import { Database } from "bun:sqlite";
 import { serveGit } from "../../../test/git-http.ts";
 
-/** Starts, stops and kills real `specfoundry serve` processes. */
-const POSTGRES_URL = process.env.SPECFOUNDRY_TEST_POSTGRES_URL;
+/** Starts, stops and kills real `deepfactory serve` processes. */
+const POSTGRES_URL = process.env.DEEPFACTORY_TEST_POSTGRES_URL;
 /**
  * An image with `sh` and `git`, and a tag. Set it to also check sandboxes on a real Docker daemon, which
- * needs `specfoundry-agents:2` too.
+ * needs `deepfactory-agents:2` too.
  */
-export const DOCKER_IMAGE = process.env.SPECFOUNDRY_TEST_DOCKER_IMAGE;
+export const DOCKER_IMAGE = process.env.DEEPFACTORY_TEST_DOCKER_IMAGE;
 export const DATABASES = POSTGRES_URL ? (["sqlite", "postgres"] as const) : (["sqlite"] as const);
 export const LEASE_SEC = 2;
 export const MCP_SECRET = "test-signing-secret";
@@ -276,7 +276,7 @@ interface StartOptions {
 
 export async function createHost(options: HostOptions) {
   const { database, sandbox = "local" } = options;
-  const dir = mkdtempSync(join(tmpdir(), "specfoundry-blueprint-"));
+  const dir = mkdtempSync(join(tmpdir(), "deepfactory-blueprint-"));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
   const control = join(dir, "control");
   const factory = join(dir, "factory");
@@ -348,7 +348,7 @@ export async function createHost(options: HostOptions) {
     TMPDIR: mkdirp(join(dir, "tmp")),
     GITLAB_BASE_URL: forge.url,
     GITLAB_TOKEN: FORGE_TOKEN,
-    SPECFOUNDRY_MCP_SECRET: MCP_SECRET,
+    DEEPFACTORY_MCP_SECRET: MCP_SECRET,
     ANTHROPIC_API_KEY: "",
     OPENAI_API_KEY: options.model ? "key" : "",
   };
@@ -445,11 +445,11 @@ export async function createHost(options: HostOptions) {
           env: {
             ...env,
             CRASH_AT: options.crashAt ?? "",
-            SPECFOUNDRY_HARNESS: options.agent ?? "scripted",
-            SPECFOUNDRY_WORKER_LEASE_TTL_SEC: String(options.leaseSec ?? LEASE_SEC),
-            SPECFOUNDRY_WORKER_MODE: options.mode ?? "all",
-            SPECFOUNDRY_WORKER_CONCURRENCY: String(options.concurrency ?? ""),
-            SPECFOUNDRY_BLUEPRINT_MAX_STEPS: String(options.maxSteps ?? ""),
+            DEEPFACTORY_HARNESS: options.agent ?? "scripted",
+            DEEPFACTORY_WORKER_LEASE_TTL_SEC: String(options.leaseSec ?? LEASE_SEC),
+            DEEPFACTORY_WORKER_MODE: options.mode ?? "all",
+            DEEPFACTORY_WORKER_CONCURRENCY: String(options.concurrency ?? ""),
+            DEEPFACTORY_BLUEPRINT_MAX_STEPS: String(options.maxSteps ?? ""),
           },
           stdout: "pipe",
           stderr: "inherit",
@@ -628,12 +628,12 @@ export async function createHost(options: HostOptions) {
      * work was kept.
      */
     pushedWork(id: string, file = "work.txt"): string[] {
-      return git(remote, "show", `specfoundry/${id}:${file}`).split("\n");
+      return git(remote, "show", `deepfactory/${id}:${file}`).split("\n");
     },
     /** The runs whose sandbox is still there. */
     sandboxes: () =>
       readdirSync(env.TMPDIR).flatMap((name) => /^specfoundry-local-(.+)-\w+$/.exec(name)?.[1] ?? []),
-    hasBranch: (taskId: string) => git(remote, "branch", "--list", `specfoundry/${taskId}`) !== "",
+    hasBranch: (taskId: string) => git(remote, "branch", "--list", `deepfactory/${taskId}`) !== "",
     /** Someone else's commit on the base branch. */
     commitToMain(file: string, content: string): void {
       writeFileSync(join(checkout, file), content);
@@ -643,7 +643,7 @@ export async function createHost(options: HostOptions) {
     },
     /** Pushes the work of these stages, as an earlier version did when a group's last stage finished. */
     pushEarly(taskId: string, stages: string[]): void {
-      git(checkout, "checkout", "--quiet", "-b", `specfoundry/${taskId}`);
+      git(checkout, "checkout", "--quiet", "-b", `deepfactory/${taskId}`);
       writeFileSync(join(checkout, "work.txt"), stages.map((stage) => `${stage}\n`).join(""));
       git(checkout, "add", ".");
       git(checkout, "commit", "--quiet", "-m", "Early");
@@ -651,7 +651,7 @@ export async function createHost(options: HostOptions) {
     },
     /** Merges what `pushEarly` pushed, and deletes its branch. */
     mergeEarly(taskId: string): void {
-      git(checkout, "push", "--quiet", remote, "HEAD:main", `:specfoundry/${taskId}`);
+      git(checkout, "push", "--quiet", remote, "HEAD:main", `:deepfactory/${taskId}`);
     },
     readArtifact: (key: string) => new LocalFsArtifactStore(join(dir, "artifacts")).get(key),
   };

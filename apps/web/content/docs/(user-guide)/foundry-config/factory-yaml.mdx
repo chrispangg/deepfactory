@@ -18,8 +18,10 @@ codeForges:
 repositories:
   - owner: acme-eng
     name: storefront
+    deferred: true
   - owner: acme-eng
     name: payments-api
+    deferred: true
   - owner: acme-eng
     name: infra-terraform
     deferred: true
@@ -39,10 +41,6 @@ networkPolicy:
     - generativelanguage.googleapis.com
     - github.com
     - registry.npmjs.org
-
-integrations:
-  - type: microsoft-teams
-  - type: linear
 
 workerDefaults:
   harness:
@@ -68,18 +66,19 @@ scorerDefaults:
 | `name` | Yes | Factory identifier surfaced in Control Plane headers, API responses, and secret scopes. |
 | `description` | No | Human-readable factory summary. |
 | `codeForges` | No | Code forge identifiers (`github`, `gitlab`, `azure-devops`, `origin`, `bitbucket`). |
-| `repositories` | No | List of `{ owner, name, codeForge?, deferred? }` repository declarations. Repositories marked `deferred: true` are not pre-cloned unless required. |
-| `secrets` | No | Secret names referenced across the factory. Checked by `specfoundry doctor`. |
+| `repositories` | Yes | List of `{ owner, name, codeForge?, deferred? }` repository declarations. DeepFactory checks out at most one repository per run; mark extra repositories with `deferred: true` to choose one at launch (`UNSUPPORTED_MULTI_REPO` if >1 non-deferred). |
+| `secrets` | No | Secret names referenced across the factory. Checked by `deepfactory doctor`. |
 | `mcpServers` | No | Named MCP server entries (`{ url, headers? }` or `{ command, args?, env? }`) inherited by workers. |
 | `networkPolicy` | No | Outbound host policy enforced by `EgressProxy`. Supports `allowedHosts` and `deniedHosts`. |
-| `integrations` | No | Declared external integrations (for example `microsoft-teams`, `linear`). |
 | `workerDefaults` | No | Default `harness`, `model`, `runner`, `secrets`, `mcpServers`, `hooks`, and `networkPolicy` inherited by every worker under `workers/`. |
 | `scorerDefaults` | No | Default `model`, `runner`, `secrets`, and `mcpServers` inherited by scorers under `scorers/`. |
 | `blueprint` | No | Multi-stage Blueprint DAG (`worker`, `start`, `stages`, `x-deepfactory`). See [Blueprints](/docs/foundry-config/blueprints). |
 
+`integrations` and `cloudProviders` are rejected at compile time because DeepFactory does not execute them. See [Open Factory Spec Support](/docs/concepts/spec-support) for the full list of supported and unsupported spec fields.
+
 ## Network Policy Semantics
 
-SpecFoundry evaluates `networkPolicy` per Open Factory Spec `v0.2.0` §5.1:
+DeepFactory evaluates `networkPolicy` per Open Factory Spec `v0.2.0` §5.1:
 
 - **Omitted or `null`** — Permits all outbound traffic.
 - **`{}` (empty object)** — Denies all non-platform egress.
@@ -87,5 +86,5 @@ SpecFoundry evaluates `networkPolicy` per Open Factory Spec `v0.2.0` §5.1:
 - **`deniedHosts`** — Always overrides `allowedHosts`. If only `deniedHosts` is set, all non-denied hosts are allowed.
 
 <Callout type="info" title="Extension keys">
-SpecFoundry preserves `x-*` extension fields across manifests, runners, workers, stages, webhooks, and scorers so cloud-specific metadata (such as `x-azure-aca` pool names) compiles without validation errors.
+DeepFactory preserves `x-*` extension fields across manifests, runners, workers, stages, webhooks, and scorers so cloud-specific metadata (such as `x-azure-aca` pool names) compiles without validation errors.
 </Callout>

@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import type { SandboxHandle, SandboxLimits } from "@specfoundry/protocol";
-import type { ResolvedRunner } from "@specfoundry/spec";
+import type { SandboxHandle, SandboxLimits } from "@deepagentsdk/factory-protocol";
+import type { ResolvedRunner } from "@deepagentsdk/factory-spec";
 import { BunProcessExecutor, type CommandResult, DockerSandboxProvider, type ProcessExecutor } from "../src/index.ts";
 
 /** Set it to an image that has `sh`, `curl`, `git` and `node` to run these against a real Docker daemon. */
-const DOCKER_IMAGE = process.env.SPECFOUNDRY_TEST_DOCKER_IMAGE;
+const DOCKER_IMAGE = process.env.DEEPFACTORY_TEST_DOCKER_IMAGE;
 const LIMITS: SandboxLimits = { vcpus: 2, memoryGb: 4, diskGb: 10, hours: 2 };
 const GB = 1024 ** 3;
 
@@ -215,7 +215,7 @@ describe.skipIf(!DOCKER_IMAGE)("a real sandbox", () => {
     const getStatus = (extra: string) =>
       sh(handle, `curl -s -m 20 -o /dev/null -w '%{http_code} %{http_connect}' ${extra} https://registry.npmjs.org/`);
     expect(await getStatus("")).toBe("200 200");
-    expect(await getStatus("-x http://specfoundry-proxy:8080")).toBe("000 407");
+    expect(await getStatus("-x http://deepfactory-proxy:8080")).toBe("000 407");
     expect(await sh(handle, "git ls-remote https://github.com/octocat/Hello-World HEAD")).toContain("HEAD");
   }, 90_000);
 });

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import type { ModelRoute } from "@specfoundry/protocol";
+import type { ModelRoute } from "@deepagentsdk/factory-protocol";
 import { ModelGateway, type ModelCall, type ModelSession } from "../src/index.ts";
 import { REPLY_TEXT, REPLY_USAGE, startFakeProvider, streamEvents } from "./fake-provider.ts";
 

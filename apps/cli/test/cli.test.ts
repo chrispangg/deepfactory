@@ -24,8 +24,8 @@ function captureCli(argv: string[]) {
 
 describe("apps/cli", () => {
   test("a scorer that names a model gives no score without an API key, and the CLI says so", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "specfoundry-cli-no-score-"));
-    const keys = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "SPECFOUNDRY_LLM_PROVIDER"].map((name) => [name, process.env[name]] as const);
+    const dir = mkdtempSync(join(tmpdir(), "deepfactory-cli-no-score-"));
+    const keys = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "DEEPFACTORY_LLM_PROVIDER"].map((name) => [name, process.env[name]] as const);
     for (const [name] of keys) delete process.env[name];
     const cli = (...args: string[]) => captureCli([...args, "--db", join(dir, "state.db"), "--artifacts", join(dir, "artifacts")]);
     const reason = "The model didn't answer: the server has no API key for a model provider.";
@@ -74,7 +74,7 @@ describe("apps/cli", () => {
   });
 
   test("validate fails with non-zero exit code on invalid factory", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "specfoundry-cli-invalid-"));
+    const dir = mkdtempSync(join(tmpdir(), "deepfactory-cli-invalid-"));
     try {
       writeFileSync(join(dir, "factory.yaml"), 'schemaVersion: "0.2.0"\nname: broken\n', "utf8");
       const res = await captureCli(["validate", dir]);
@@ -103,7 +103,7 @@ describe("apps/cli", () => {
   });
 
   test("run --worker fails when the agent says it failed, even if its command exits 0", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "specfoundry-cli-pi-"));
+    const dir = mkdtempSync(join(tmpdir(), "deepfactory-cli-pi-"));
     const before = { PATH: process.env.PATH, NPM_READ_TOKEN: process.env.NPM_READ_TOKEN };
     Object.assign(process.env, { PATH: `${dir}:${before.PATH}`, NPM_READ_TOKEN: "fake-npm-token" });
     try {
@@ -128,7 +128,7 @@ describe("apps/cli", () => {
   test("run --worker calls the model from the server, and shows what that used", async () => {
     const key = "fake-provider-key";
     const provider = startFakeProvider(key);
-    const dir = mkdtempSync(join(tmpdir(), "specfoundry-cli-model-"));
+    const dir = mkdtempSync(join(tmpdir(), "deepfactory-cli-model-"));
     const env = {
       ANTHROPIC_API_KEY: key,
       ANTHROPIC_BASE_URL: provider.url,
@@ -213,7 +213,7 @@ describe("apps/cli", () => {
   });
 
   test("blueprint run -> gate list -> gate respond (revise + approved) -> runs -> scores", async () => {
-    const stateDir = mkdtempSync(join(tmpdir(), "specfoundry-cli-bp-"));
+    const stateDir = mkdtempSync(join(tmpdir(), "deepfactory-cli-bp-"));
     const dbPath = join(stateDir, "state.db");
     const artifactsDir = join(stateDir, "artifacts");
 
@@ -329,7 +329,7 @@ describe("apps/cli", () => {
   });
 
   test("trigger dispatches a named automation through BlueprintOrchestrator", async () => {
-    const stateDir = mkdtempSync(join(tmpdir(), "specfoundry-cli-trigger-"));
+    const stateDir = mkdtempSync(join(tmpdir(), "deepfactory-cli-trigger-"));
     const dbPath = join(stateDir, "state.db");
     const artifactsDir = join(stateDir, "artifacts");
     try {
@@ -380,9 +380,9 @@ describe("apps/cli", () => {
     expect(parsed.dryRun).toBe(true);
     expect(parsed.plans).toHaveLength(1);
     expect(parsed.plans[0]!.name).toBe("linux-standard");
-    expect(parsed.plans[0]!.tag).toContain("acme.azurecr.io/specfoundry-runner-linux-standard:");
+    expect(parsed.plans[0]!.tag).toContain("acme.azurecr.io/deepfactory-runner-linux-standard:");
     expect(parsed.plans[0]!.push).toBe(true);
-    expect(parsed.plans[0]!.dockerfile).toContain("FROM specfoundry-agents:2");
+    expect(parsed.plans[0]!.dockerfile).toContain("FROM deepfactory-agents:2");
 
     const docRes = await captureCli([
       "doctor",
@@ -403,7 +403,7 @@ describe("apps/cli", () => {
   });
 
   test("bootstrapRuntime wires runtime.yaml profiles and supports Docker Compose + hybrid Azure ACA profiles", async () => {
-    const tmp = mkdtempSync(join(tmpdir(), "specfoundry-runtime-test-"));
+    const tmp = mkdtempSync(join(tmpdir(), "deepfactory-runtime-test-"));
     try {
       const runtimeYamlPath = join(tmp, "runtime.test.yaml");
       writeFileSync(
@@ -466,7 +466,7 @@ describe("apps/cli", () => {
         bootstrapRuntime({
           factoryDir: SAMPLE_FACTORY,
           runtimePath: runtimeYamlPath,
-          env: { SPECFOUNDRY_BLUEPRINT_MAX_STEPS: maxSteps },
+          env: { DEEPFACTORY_BLUEPRINT_MAX_STEPS: maxSteps },
         });
       const limited = await withLimit("250");
       expect(limited.maxBlueprintSteps).toBe(250);
@@ -507,16 +507,16 @@ describe("apps/cli", () => {
 
       const readLimits = (env: Record<string, string>) =>
         resolveEffectiveRuntimeProfile({ factoryDir: SAMPLE_FACTORY, runtimePath: runtimeYamlPath, env }).limits;
-      expect(readLimits({ SPECFOUNDRY_MAX_RUN_HOURS: "", SPECFOUNDRY_MAX_RUN_DISK_GB: "20" })).toEqual({ diskGb: 20 });
-      expect(readLimits({ SPECFOUNDRY_MAX_RUN_HOURS: "0.5" })).toEqual({ hours: 0.5 });
-      expect(() => readLimits({ SPECFOUNDRY_MAX_RUN_HOURS: "2h" })).toThrow("must be a number above 0");
+      expect(readLimits({ DEEPFACTORY_MAX_RUN_HOURS: "", DEEPFACTORY_MAX_RUN_DISK_GB: "20" })).toEqual({ diskGb: 20 });
+      expect(readLimits({ DEEPFACTORY_MAX_RUN_HOURS: "0.5" })).toEqual({ hours: 0.5 });
+      expect(() => readLimits({ DEEPFACTORY_MAX_RUN_HOURS: "2h" })).toThrow("must be a number above 0");
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
   });
 
   test("agent subcommands run, list, logs, followup, and cancel standalone Cloud Agent Runs", async () => {
-    const tmp = mkdtempSync(join(tmpdir(), "specfoundry-cli-agent-"));
+    const tmp = mkdtempSync(join(tmpdir(), "deepfactory-cli-agent-"));
     const dbPath = join(tmp, "state.db");
     const artifactsDir = join(tmp, "artifacts");
     try {
@@ -686,19 +686,19 @@ describe("apps/cli", () => {
     }
   });
 
-  test("agent --server sends Authorization Bearer token via --token and SPECFOUNDRY_API_TOKEN", async () => {
+  test("agent --server sends Authorization Bearer token via --token and DEEPFACTORY_API_TOKEN", async () => {
     const {
       BlueprintOrchestrator,
       CloudAgentRunEngine,
       startControlPlaneServer,
-    } = await import("@specfoundry/core");
-    const { MockHarnessAdapter } = await import("@specfoundry/adapter-harness-mock");
-    const { LocalSandboxProvider } = await import("@specfoundry/adapter-sandbox-docker");
-    const { EnvSecretProvider } = await import("@specfoundry/adapter-secrets-env");
-    const { LocalFsArtifactStore, SqliteStateStore } = await import("@specfoundry/adapter-store-drizzle");
-    const { compileFactory } = await import("@specfoundry/spec");
+    } = await import("@deepagentsdk/factory-core");
+    const { MockHarnessAdapter } = await import("@deepagentsdk/factory-adapter-harness-mock");
+    const { LocalSandboxProvider } = await import("@deepagentsdk/factory-adapter-sandbox-docker");
+    const { EnvSecretProvider } = await import("@deepagentsdk/factory-adapter-secrets-env");
+    const { LocalFsArtifactStore, SqliteStateStore } = await import("@deepagentsdk/factory-adapter-store-drizzle");
+    const { compileFactory } = await import("@deepagentsdk/factory-spec");
 
-    const tmp = mkdtempSync(join(tmpdir(), "specfoundry-cli-token-"));
+    const tmp = mkdtempSync(join(tmpdir(), "deepfactory-cli-token-"));
     const compiled = compileFactory(SAMPLE_FACTORY);
     if (!compiled.ok) throw new Error("Expected sample-factory to compile");
 
@@ -743,9 +743,9 @@ describe("apps/cli", () => {
     });
 
     const baseUrl = `http://127.0.0.1:${server.port}`;
-    const prevEnvToken = process.env.SPECFOUNDRY_API_TOKEN;
+    const prevEnvToken = process.env.DEEPFACTORY_API_TOKEN;
     try {
-      delete process.env.SPECFOUNDRY_API_TOKEN;
+      delete process.env.DEEPFACTORY_API_TOKEN;
 
       // Without token -> fails with 401
       const unauth = await captureCli(["agent", "list", "--server", baseUrl]);
@@ -773,15 +773,15 @@ describe("apps/cli", () => {
       expect(runPayload.run.status).toBe("succeeded");
       expect(runPayload.messages[0]?.author).toBe("cli-ops");
 
-      // With SPECFOUNDRY_API_TOKEN env var -> list succeeds without --token flag
-      process.env.SPECFOUNDRY_API_TOKEN = "sk-cli-remote-token";
+      // With DEEPFACTORY_API_TOKEN env var -> list succeeds without --token flag
+      process.env.DEEPFACTORY_API_TOKEN = "sk-cli-remote-token";
       const listed = await captureCli(["agent", "list", "--server", baseUrl, "--json"]);
       expect(listed.code).toBe(0);
       const runs = JSON.parse(listed.stdout) as Array<{ id: string }>;
       expect(runs.some((r) => r.id === runPayload.run.id)).toBe(true);
     } finally {
-      if (prevEnvToken === undefined) delete process.env.SPECFOUNDRY_API_TOKEN;
-      else process.env.SPECFOUNDRY_API_TOKEN = prevEnvToken;
+      if (prevEnvToken === undefined) delete process.env.DEEPFACTORY_API_TOKEN;
+      else process.env.DEEPFACTORY_API_TOKEN = prevEnvToken;
       server.stop(true);
       stateStore.close();
       rmSync(tmp, { recursive: true, force: true });

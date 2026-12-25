@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-SpecFoundry is licensed under the [Apache License 2.0](./LICENSE). It includes the work below, which stays under its own license. Packages installed from npm keep their licenses in `node_modules`. The command [built as one file](./apps/web/content/docs/(user-guide)/reference/cli.mdx#installing-the-command) has the licenses of everything inside it, and prints them with `--licenses`.
+DeepFactory is licensed under the [Apache License 2.0](./LICENSE). It includes the work below, which stays under its own license. Packages installed from npm keep their licenses in `node_modules`. The command [built as one file](./apps/web/content/docs/(user-guide)/reference/cli.mdx#installing-the-command) has the licenses of everything inside it, and prints them with `--licenses`.
 
 ## Open Factory Spec
 

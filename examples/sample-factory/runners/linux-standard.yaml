@@ -6,7 +6,7 @@ platform:
   os: linux
   arch: x86_64
   linux:
-    dockerImage: specfoundry-agents:2
+    dockerImage: deepfactory-agents:2
 setupCommands:
   - export PAGER=cat
   - corepack enable

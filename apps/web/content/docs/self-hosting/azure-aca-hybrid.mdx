@@ -1,9 +1,9 @@
 ---
 title: Azure ACA Hybrid & Cloud
-description: Run SpecFoundry with Azure Container Apps Dynamic Sessions (Hyper-V microVMs) in hybrid Dokploy mode or full Azure cloud Bicep mode.
+description: Run DeepFactory with Azure Container Apps Dynamic Sessions (Hyper-V microVMs) in hybrid Dokploy mode or full Azure cloud Bicep mode.
 ---
 
-SpecFoundry provides first-party Azure adapters (`@specfoundry/adapter-azure`) for teams that want Hyper-V microVM sandbox isolation without granting Docker socket access on their VPS, or want a fully managed Azure cloud deployment.
+DeepFactory provides first-party Azure adapters (`@deepagentsdk/factory-adapter-azure`) for teams that want Hyper-V microVM sandbox isolation without granting Docker socket access on their VPS, or want a fully managed Azure cloud deployment.
 
 ## Mode 1: Hybrid Dokploy / VPS + Azure ACA Sandboxes
 
@@ -19,11 +19,11 @@ state:
 
 artifacts:
   provider: local-fs
-  root: ${SPECFOUNDRY_ARTIFACTS_DIR:-/data/artifacts}
+  root: ${DEEPFACTORY_ARTIFACTS_DIR:-/data/artifacts}
 
 secrets:
   provider: env
-  dotenvPath: ${SPECFOUNDRY_SECRETS_FILE:-/data/.env.secrets}
+  dotenvPath: ${DEEPFACTORY_SECRETS_FILE:-/data/.env.secrets}
 
 sandbox:
   provider: azure-aca-sessions
@@ -31,7 +31,7 @@ sandbox:
   acrRegistry: ${AZURE_ACR_REGISTRY:-}
 ```
 
-Repos can't [bring their own factory](/docs/foundry-config/repo-factories#what-the-server-needs) with Azure sandboxes, in either mode, because SpecFoundry can't keep these off private network addresses. Every run uses the server's factory.
+Repos can't [bring their own factory](/docs/foundry-config/repo-factories#what-the-server-needs) with Azure sandboxes, in either mode, because DeepFactory can't keep these off private network addresses. Every run uses the server's factory.
 
 ### Environment Variables
 
@@ -42,8 +42,8 @@ Repos can't [bring their own factory](/docs/foundry-config/repo-factories#what-t
 | `AZURE_CLIENT_ID` | Entra ID Service Principal application (client) ID with `Azure ContainerApps Session Executor` role on the session pool |
 | `AZURE_CLIENT_SECRET` | Service Principal client secret |
 | `AZURE_ACR_REGISTRY` | Optional Azure Container Registry hostname (e.g. `acme.azurecr.io`) |
-| `SPECFOUNDRY_API_KEYS` | Optional. Without it, a new install [makes an admin key](/docs/self-hosting/security-and-networking#when-no-keys-are-set) and prints it in the log |
-| `SPECFOUNDRY_SESSION_SECRET` | Optional secret for signing login cookies |
+| `DEEPFACTORY_API_KEYS` | Optional. Without it, a new install [makes an admin key](/docs/self-hosting/security-and-networking#when-no-keys-are-set) and prints it in the log |
+| `DEEPFACTORY_SESSION_SECRET` | Optional secret for signing login cookies |
 | `GITHUB_TOKEN` | Optional GitHub token for private repositories and pull requests |
 
 Launch locally or point Dokploy's **Compose Path** to `deploy/dokploy/docker-compose.azure-aca.yml`:
@@ -59,10 +59,10 @@ Before pointing a session pool at a custom runner image, build and push each Lin
 ```bash
 bun run sandbox:build
 az acr login --name acmeacr
-specfoundry runners build examples/sample-factory --registry acmeacr.azurecr.io --push
+deepfactory runners build examples/sample-factory --registry acmeacr.azurecr.io --push
 ```
 
-The built-in agents haven't been tested in Azure with this image. Azure sandboxes ignore its `specfoundry.user` label, so commands run as root:
+The built-in agents haven't been tested in Azure with this image. Azure sandboxes ignore its `deepfactory.user` label, so commands run as root:
 
 - Claude Code may refuse to start as root.
 - Codex keeps its own sandbox on, which may stop its commands from running.
@@ -96,21 +96,21 @@ For enterprise deployments hosted entirely inside Azure using **Managed Identity
 
 ```bash
 az deployment group create \
-  --resource-group specfoundry-rg \
+  --resource-group deepfactory-rg \
   --template-file deploy/azure-aca/main.bicep \
   --parameters \
     namePrefix=specfoundry \
-    controlPlaneImage=acmeacr.azurecr.io/specfoundry-control-plane:latest \
-    runnerSessionImage=acmeacr.azurecr.io/specfoundry-runner-linux-standard:<runnerHash> \
+    controlPlaneImage=acmeacr.azurecr.io/deepfactory-control-plane:latest \
+    runnerSessionImage=acmeacr.azurecr.io/deepfactory-runner-linux-standard:<runnerHash> \
     pgAdminPassword='<strong-password>' \
     apiKeys="admin:admin:$(openssl rand -hex 32)"
 ```
 
-The Control Plane gets a public address, so the template asks for `apiKeys` and passes them on as `SPECFOUNDRY_API_KEYS`. Keep the key you make, because you need it to sign in.
+The Control Plane gets a public address, so the template asks for `apiKeys` and passes them on as `DEEPFACTORY_API_KEYS`. Keep the key you make, because you need it to sign in.
 
 The template is a starting point, and the server doesn't start with it as it is. Before you use it:
 
-- Set `SPECFOUNDRY_RUNTIME` to `/app/examples/runtime.azure-aca.yaml`, and the variables that file names, such as `DATABASE_URL`.
+- Set `DEEPFACTORY_RUNTIME` to `/app/examples/runtime.azure-aca.yaml`, and the variables that file names, such as `DATABASE_URL`.
 - Give the managed identity access to the registry, Key Vault, storage account and session pool.
 - Let the Control Plane through the PostgreSQL firewall.
 

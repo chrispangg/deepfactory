@@ -2,12 +2,12 @@ import { mkdtempSync } from "node:fs";
 import { readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import type { SandboxHandle, SandboxProvider } from "@specfoundry/protocol";
+import type { SandboxHandle, SandboxProvider } from "@deepagentsdk/factory-protocol";
 import type { GitAuth } from "./git-auth.ts";
 import { execInSandbox } from "./workspace-snapshot.ts";
 
 const BUNDLE_FILE = ".specfoundry-push.bundle";
-const PUSH_DIR = "specfoundry-push-";
+const PUSH_DIR = "deepfactory-push-";
 
 /** Names of the folders this process is pushing from. */
 const activePushes = new Set<string>();
@@ -124,7 +124,7 @@ async function refuseNewLfsFiles(repo: string): Promise<void> {
   const files = [...contents.matchAll(LFS_POINTER)].map((match) => paths.get(match[1]!));
   if (files.length === 0) return;
   throw new Error(
-    `Nothing was pushed, because SpecFoundry can't upload files kept in Git LFS yet. The agent added or changed: ${files.join(", ")}.`,
+    `Nothing was pushed, because DeepFactory can't upload files kept in Git LFS yet. The agent added or changed: ${files.join(", ")}.`,
   );
 }
 

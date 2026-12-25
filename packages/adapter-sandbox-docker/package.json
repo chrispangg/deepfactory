@@ -1,5 +1,5 @@
 {
-  "name": "@specfoundry/adapter-sandbox-docker",
+  "name": "@deepagentsdk/factory-adapter-sandbox-docker",
   "version": "0.1.0",
   "license": "Apache-2.0",
   "type": "module",
@@ -7,7 +7,7 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@specfoundry/protocol": "workspace:*",
-    "@specfoundry/spec": "workspace:*"
+    "@deepagentsdk/factory-protocol": "workspace:*",
+    "@deepagentsdk/factory-spec": "workspace:*"
   }
 }

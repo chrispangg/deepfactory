@@ -4,7 +4,7 @@ import type {
   PullRequestResult,
   SecretProvider,
   SecretScope,
-} from "@specfoundry/protocol";
+} from "@deepagentsdk/factory-protocol";
 import { createForgeFetch } from "./git-auth.ts";
 
 export type ForgeFetchLike = (input: string | URL, init?: RequestInit) => Promise<Response>;
@@ -85,7 +85,7 @@ export class GitHubCodeForgeAdapter implements CodeForgeAdapter {
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
           Accept: "application/vnd.github+json",
           "X-GitHub-Api-Version": "2022-11-28",
-          "user-agent": "specfoundry",
+          "user-agent": "deepfactory",
         },
         signal: AbortSignal.timeout(REPO_NAME_TIMEOUT_MS),
       },
@@ -111,7 +111,7 @@ export class GitHubCodeForgeAdapter implements CodeForgeAdapter {
       Accept: "application/vnd.github+json",
       "X-GitHub-Api-Version": "2022-11-28",
       "content-type": "application/json",
-      "user-agent": "specfoundry",
+      "user-agent": "deepfactory",
     };
 
     const owner = encodeURIComponent(input.owner);
@@ -177,7 +177,7 @@ export class GitHubCodeForgeAdapter implements CodeForgeAdapter {
 
   async postPullRequestComment(
     input: { owner: string; repo: string; prNumber: number; body: string },
-    scope: SecretScope = { factoryName: "specfoundry", purpose: "webhook" },
+    scope: SecretScope = { factoryName: "deepfactory", purpose: "webhook" },
   ): Promise<{ url?: string }> {
     const token = await this.resolveToken(scope);
     if (!token) {
@@ -191,7 +191,7 @@ export class GitHubCodeForgeAdapter implements CodeForgeAdapter {
       Accept: "application/vnd.github+json",
       "X-GitHub-Api-Version": "2022-11-28",
       "content-type": "application/json",
-      "user-agent": "specfoundry",
+      "user-agent": "deepfactory",
     };
 
     const owner = encodeURIComponent(input.owner);

@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import type { SandboxAllocateRequest } from "@specfoundry/protocol";
-import type { ResolvedRunner } from "@specfoundry/spec";
+import type { SandboxAllocateRequest } from "@deepagentsdk/factory-protocol";
+import type { ResolvedRunner } from "@deepagentsdk/factory-spec";
 import { BunProcessExecutor, DockerSandboxProvider, type ProcessExecutor } from "../src/index.ts";
 
 /** Set it to an image that has `sh` to check the limits against a real Docker daemon. */
-const DOCKER_IMAGE = process.env.SPECFOUNDRY_TEST_DOCKER_IMAGE;
+const DOCKER_IMAGE = process.env.DEEPFACTORY_TEST_DOCKER_IMAGE;
 const GIB = 1024 ** 3;
 
 const runner = (instanceShape?: ResolvedRunner["instanceShape"], dockerImage = "unused"): ResolvedRunner => ({

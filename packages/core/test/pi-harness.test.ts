@@ -2,16 +2,16 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DockerSandboxProvider, LocalSandboxProvider } from "@specfoundry/adapter-sandbox-docker";
-import { EnvSecretProvider } from "@specfoundry/adapter-secrets-env";
-import { LocalFsArtifactStore, SqliteStateStore } from "@specfoundry/adapter-store-drizzle";
-import { assertHarnessAdapterConformance, type NormalizedEvent } from "@specfoundry/protocol";
-import type { CompiledFactory, McpServerEntry } from "@specfoundry/spec";
+import { DockerSandboxProvider, LocalSandboxProvider } from "@deepagentsdk/factory-adapter-sandbox-docker";
+import { EnvSecretProvider } from "@deepagentsdk/factory-adapter-secrets-env";
+import { LocalFsArtifactStore, SqliteStateStore } from "@deepagentsdk/factory-adapter-store-drizzle";
+import { assertHarnessAdapterConformance, type NormalizedEvent } from "@deepagentsdk/factory-protocol";
+import type { CompiledFactory, McpServerEntry } from "@deepagentsdk/factory-spec";
 import { CloudAgentRunEngine, PiHarnessAdapter } from "../src/index.ts";
 import { type FakeProvider, REPLY_TEXT, startFakeProvider, streamEvents } from "./fake-provider.ts";
 
 /** Set it to the agents' image to run the real Pi against a real Docker daemon. */
-const DOCKER_IMAGE = process.env.SPECFOUNDRY_TEST_DOCKER_IMAGE;
+const DOCKER_IMAGE = process.env.DEEPFACTORY_TEST_DOCKER_IMAGE;
 
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => {

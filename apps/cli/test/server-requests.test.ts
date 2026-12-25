@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ResolvedScorer } from "@specfoundry/spec";
+import type { ResolvedScorer } from "@deepagentsdk/factory-spec";
 import { bootstrapRuntime } from "../src/runtime.ts";
 
 const cleanups: Array<() => unknown> = [];

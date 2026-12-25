@@ -1,4 +1,4 @@
-import type { ModelRoute, UsageMetrics } from "@specfoundry/protocol";
+import type { ModelRoute, UsageMetrics } from "@deepagentsdk/factory-protocol";
 import bundledPrices from "./model-prices.json";
 
 /** US dollars for a million tokens. */

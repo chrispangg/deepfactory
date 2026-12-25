@@ -2,12 +2,12 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { MockHarnessAdapter } from "@specfoundry/adapter-harness-mock";
-import { LocalSandboxProvider } from "@specfoundry/adapter-sandbox-docker";
-import { EnvSecretProvider } from "@specfoundry/adapter-secrets-env";
-import { LocalFsArtifactStore, SqliteStateStore } from "@specfoundry/adapter-store-drizzle";
-import type { HarnessAdapter, HarnessCommandSpec, NormalizedEvent } from "@specfoundry/protocol";
-import { compileFactory } from "@specfoundry/spec";
+import { MockHarnessAdapter } from "@deepagentsdk/factory-adapter-harness-mock";
+import { LocalSandboxProvider } from "@deepagentsdk/factory-adapter-sandbox-docker";
+import { EnvSecretProvider } from "@deepagentsdk/factory-adapter-secrets-env";
+import { LocalFsArtifactStore, SqliteStateStore } from "@deepagentsdk/factory-adapter-store-drizzle";
+import type { HarnessAdapter, HarnessCommandSpec, NormalizedEvent } from "@deepagentsdk/factory-protocol";
+import { compileFactory } from "@deepagentsdk/factory-spec";
 import {
   BlueprintOrchestrator,
   checkRunBudget,
@@ -50,7 +50,7 @@ function buildTestServer(opts?: {
   harnesses?: Record<string, HarnessAdapter>;
   secretEnv?: Record<string, string>;
 }) {
-  const dir = createTempDir("specfoundry-auth-test-");
+  const dir = createTempDir("deepfactory-auth-test-");
   const compiled = compileFactory(SAMPLE_FACTORY);
   if (!compiled.ok) throw new Error("Expected sample-factory to compile");
 
@@ -253,7 +253,7 @@ describe("Control Plane Authentication & RBAC", () => {
     }
   });
 
-  test("parses SPECFOUNDRY_API_KEYS env var and runtime.yaml auth + budgets blocks", () => {
+  test("parses DEEPFACTORY_API_KEYS env var and runtime.yaml auth + budgets blocks", () => {
     const parsed = parseApiKeysEnv("alice:admin:sk-alice-123, bob:viewer:sk-bob-456, sk-bare-789");
     expect(parsed).toEqual([
       { user: "alice", role: "admin", key: "sk-alice-123" },
@@ -793,7 +793,7 @@ describe("Secret Redaction", () => {
     const rawSecret = "sk-ant-production-secret-token-424242";
     const secretB64 = Buffer.from(rawSecret, "utf8").toString("base64");
 
-    const dir = createTempDir("specfoundry-redact-e2e-");
+    const dir = createTempDir("deepfactory-redact-e2e-");
     const compiled = compileFactory(SAMPLE_FACTORY);
     if (!compiled.ok) throw new Error("Expected sample-factory to compile");
 

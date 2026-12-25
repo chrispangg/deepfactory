@@ -2,11 +2,11 @@ import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { LocalSandboxProvider } from "@specfoundry/adapter-sandbox-docker";
-import { EnvSecretProvider } from "@specfoundry/adapter-secrets-env";
-import { LocalFsArtifactStore, SqliteStateStore } from "@specfoundry/adapter-store-drizzle";
-import type { RunRecord, RunRepoSpec } from "@specfoundry/protocol";
-import { compileFactory } from "@specfoundry/spec";
+import { LocalSandboxProvider } from "@deepagentsdk/factory-adapter-sandbox-docker";
+import { EnvSecretProvider } from "@deepagentsdk/factory-adapter-secrets-env";
+import { LocalFsArtifactStore, SqliteStateStore } from "@deepagentsdk/factory-adapter-store-drizzle";
+import type { RunRecord, RunRepoSpec } from "@deepagentsdk/factory-protocol";
+import { compileFactory } from "@deepagentsdk/factory-spec";
 import {
   BlueprintOrchestrator,
   CloudAgentRunEngine,
@@ -48,7 +48,7 @@ function createServer({
   offReason,
   isSignInOn = true,
 }: { script?: string; offReason?: string; isSignInOn?: boolean } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), "specfoundry-repo-factories-"));
+  const dir = mkdtempSync(join(tmpdir(), "deepfactory-repo-factories-"));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
   const compiled = compileFactory(SAMPLE_FACTORY);
   if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics));
@@ -396,6 +396,27 @@ describe("running a repo's factory", () => {
     const run = await server.run({ repo: repoOf(repo), factory: "repo" });
     expect(run).toMatchObject({ status: "succeeded", workerName: "lead", factorySource: { name: repo.name } });
     expect(run.factorySource!.commit).not.toBe(task.factorySource!.commit);
+
+    const taskFactory = (await server.send(`/api/tasks/${task.id}/factory`)).body as {
+      sourceKind: string;
+      factorySource: { commit: string };
+      filesAvailable: boolean;
+      files: Array<{ path: string; content: string }>;
+    };
+    expect(taskFactory.sourceKind).toBe("repo");
+    expect(taskFactory.factorySource.commit).toBe(task.factorySource!.commit);
+    expect(taskFactory.filesAvailable).toBe(true);
+    expect(taskFactory.files.find((f) => f.path === "workers/lead/worker.md")?.content).toContain("Lead");
+    expect(taskFactory.files.find((f) => f.path === "workers/lead/worker.md")?.content).not.toContain("Now lead");
+
+    const runFactory = (await server.send(`/api/v1/runs/${run.id}/factory`)).body as {
+      sourceKind: string;
+      factorySource: { commit: string };
+      files: Array<{ path: string; content: string }>;
+    };
+    expect(runFactory.sourceKind).toBe("repo");
+    expect(runFactory.factorySource.commit).toBe(run.factorySource!.commit);
+    expect(runFactory.files.find((f) => f.path === "workers/lead/worker.md")?.content).toContain("Now lead");
   });
 
   test("the server's own factory runs as before next to it", async () => {
@@ -446,18 +467,19 @@ describe("a hostile factory", () => {
 
   test("can't reach the server's hooks by taking its name", async () => {
     const { factory, engine, repoFactories } = createServer();
-    writeFileSync(join(factory.rootDir, "guard.json"), JSON.stringify({ hooks: { Stop: [] } }));
+    const serverHook = join(factory.rootDir, "guard.json");
+    writeFileSync(serverHook, JSON.stringify({ hooks: { Stop: [] } }));
     const files = { ...BASE, "factory.yaml": FACTORY.replace("name: shop", `name: ${factory.name}`) };
     const chosen = await repoFactories.choose(repoOf(createRepo(files)), "repo", factory);
     const hooks = [
-      { format: "claude-code", path: "guard.json", strict: true, onAsk: "deny", allowDeferred: false },
+      { format: "claude-code", path: serverHook, strict: true, onAsk: "deny", allowDeferred: false },
     ] as const;
     // As if the check had missed it.
     chosen.factory!.workers.lead!.hooks = [...hooks];
     const { run } = await engine.enqueueRun({ prompt: "Hi", ...chosen });
     const finished = await engine.executeRun(run.id);
     expect(finished.status).toBe("failed");
-    expect(finished.errorMessage).toContain("cannot be resolved without factoryRoot");
+    expect(finished.errorMessage).toContain("Hooks aren't allowed");
   });
 
   test("stops running as soon as the server turns repo factories off", async () => {
@@ -475,7 +497,7 @@ describe("a hostile factory", () => {
 
   test("gets no more than this server gives a run", async () => {
     const { createRepoFactories, factory } = createServer();
-    const runner = "platform: { os: linux, linux: { dockerImage: 'specfoundry-agents:2' } }\ninstanceShape: { vcpus: 64, memoryGb: 64 }\n";
+    const runner = "platform: { os: linux, linux: { dockerImage: 'deepfactory-agents:2' } }\ninstanceShape: { vcpus: 64, memoryGb: 64 }\n";
     const repo = repoOf(createRepo({ ...BASE, "runners/huge.yaml": runner }));
     const { factory: own } = await createRepoFactories(undefined, { vcpus: 1 }).choose(repo, "repo", factory);
     expect(own!.runners.huge!.instanceShape).toEqual({ vcpus: 1, memoryGb: 4 });
@@ -486,7 +508,7 @@ describe("secrets for a repo", () => {
   const shop = { codeForge: "github", owner: "acme", name: "shop" } as const;
 
   function createStore() {
-    const dir = mkdtempSync(join(tmpdir(), "specfoundry-repo-secrets-"));
+    const dir = mkdtempSync(join(tmpdir(), "deepfactory-repo-secrets-"));
     cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
     const folder = join(dir, "secrets");
     return { store: new RepoSecretStore(folder), folder };

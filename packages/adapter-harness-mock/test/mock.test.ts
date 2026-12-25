@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { assertHarnessAdapterConformance } from "@specfoundry/protocol";
+import { assertHarnessAdapterConformance } from "@deepagentsdk/factory-protocol";
 import { MockHarnessAdapter } from "../src/index.ts";
 
 describe("packages/adapter-harness-mock", () => {
@@ -15,7 +15,7 @@ describe("packages/adapter-harness-mock", () => {
     ];
     await assertHarnessAdapterConformance(adapter, lines);
 
-    const tmp = mkdtempSync(join(tmpdir(), "specfoundry-mock-harness-"));
+    const tmp = mkdtempSync(join(tmpdir(), "deepfactory-mock-harness-"));
     try {
       const spec = adapter.buildCommand({ prompt: "Run check", authEnv: {}, rootDir: tmp });
       const proc = Bun.spawnSync(spec.cmd, { cwd: tmp, stdout: "pipe", stderr: "pipe" });

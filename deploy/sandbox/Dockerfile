@@ -25,8 +25,8 @@ RUN useradd --create-home --shell /bin/bash agent \
 ENV DISABLE_AUTOUPDATER=1 \
     OPENCODE_DISABLE_AUTOUPDATE=1
 
-# SpecFoundry runs agents as this user. The image itself stays on root so that a runner's
+# DeepFactory runs agents as this user. The image itself stays on root so that a runner's
 # setupCommands can still install packages.
-LABEL specfoundry.user=agent
+LABEL deepfactory.user=agent
 
 WORKDIR /workspace

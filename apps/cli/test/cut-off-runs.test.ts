@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import type { RunRecord } from "@specfoundry/protocol";
-import { createRunScopedToken } from "@specfoundry/core";
+import type { RunRecord } from "@deepagentsdk/factory-protocol";
+import { createRunScopedToken } from "@deepagentsdk/factory-core";
 import {
   cleanUp,
   createHost,
@@ -12,7 +12,7 @@ import {
   type Server,
 } from "./blueprint-host.ts";
 
-/** These tests start, stop and kill real `specfoundry serve` processes. */
+/** These tests start, stop and kill real `deepfactory serve` processes. */
 const TEST_TIMEOUT_MS = 40_000;
 
 afterEach(cleanUp);

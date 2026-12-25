@@ -1,5 +1,5 @@
-import type { TaskRecord } from "@specfoundry/protocol";
-import type { BlueprintEdge, BlueprintGate, ResolvedBlueprintStage } from "@specfoundry/spec";
+import type { TaskRecord } from "@deepagentsdk/factory-protocol";
+import type { BlueprintEdge, BlueprintGate, ResolvedBlueprintStage } from "@deepagentsdk/factory-spec";
 import { getEdgesAbout, isApproval } from "./gate-answers.ts";
 
 export interface GateEvalContext {

@@ -2,10 +2,10 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { LocalSandboxProvider } from "@specfoundry/adapter-sandbox-docker";
-import { EnvSecretProvider } from "@specfoundry/adapter-secrets-env";
-import { LocalFsArtifactStore, SqliteStateStore } from "@specfoundry/adapter-store-drizzle";
-import type { HarnessAdapter, NormalizedEvent, RunRecord } from "@specfoundry/protocol";
+import { LocalSandboxProvider } from "@deepagentsdk/factory-adapter-sandbox-docker";
+import { EnvSecretProvider } from "@deepagentsdk/factory-adapter-secrets-env";
+import { LocalFsArtifactStore, SqliteStateStore } from "@deepagentsdk/factory-adapter-store-drizzle";
+import type { HarnessAdapter, NormalizedEvent, RunRecord } from "@deepagentsdk/factory-protocol";
 import { CloudAgentRunEngine } from "../src/index.ts";
 
 const cleanups: Array<() => void> = [];
@@ -31,7 +31,7 @@ class TalkativeAgent implements HarnessAdapter {
 }
 
 function createServer() {
-  const dir = mkdtempSync(join(tmpdir(), "specfoundry-agent-"));
+  const dir = mkdtempSync(join(tmpdir(), "deepfactory-agent-"));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
   const stateStore = new SqliteStateStore(join(dir, "state.db"));
   cleanups.push(() => stateStore.close());

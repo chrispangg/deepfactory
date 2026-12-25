@@ -1,4 +1,4 @@
-import type { ChatApi } from "@specfoundry/web/chat/chat-source";
+import type { ChatApi } from "@deepagentsdk/factory-web/chat/chat-source";
 import { CliError } from "./cli-error.ts";
 import { APP_NAME, COMMAND } from "./names.ts";
 import type { ChosenServer } from "./remotes.ts";

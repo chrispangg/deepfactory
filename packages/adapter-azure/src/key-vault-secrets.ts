@@ -1,4 +1,4 @@
-import type { SecretProvider, SecretScope } from "@specfoundry/protocol";
+import type { SecretProvider, SecretScope } from "@deepagentsdk/factory-protocol";
 import {
   ManagedIdentityTokenProvider,
   type AzureTokenProvider,

@@ -5,15 +5,15 @@ import { join } from "node:path";
 import { runCli } from "../src/cli.ts";
 import { bootstrapRuntime } from "../src/runtime.ts";
 
-const root = mkdtempSync(join(tmpdir(), "specfoundry-repo-secrets-"));
-const signInKeys = process.env.SPECFOUNDRY_API_KEYS;
+const root = mkdtempSync(join(tmpdir(), "deepfactory-repo-secrets-"));
+const signInKeys = process.env.DEEPFACTORY_API_KEYS;
 
 beforeAll(() => {
-  delete process.env.SPECFOUNDRY_API_KEYS;
+  delete process.env.DEEPFACTORY_API_KEYS;
 });
 
 afterAll(() => {
-  if (signInKeys !== undefined) process.env.SPECFOUNDRY_API_KEYS = signInKeys;
+  if (signInKeys !== undefined) process.env.DEEPFACTORY_API_KEYS = signInKeys;
   rmSync(root, { recursive: true, force: true });
 });
 
@@ -32,7 +32,7 @@ async function secrets(args: string[], value = "") {
   return { code, stdout, stderr };
 }
 
-describe("specfoundry secrets", () => {
+describe("deepfactory secrets", () => {
   test("gives a secret to one repo, lists names only, and takes it away", async () => {
     const set = await secrets(["set", "acme/shop", "NPM_TOKEN"], "hidden-value\n");
     expect(set).toEqual({
@@ -56,7 +56,7 @@ describe("specfoundry secrets", () => {
 
   test("explains what's missing", async () => {
     for (const args of [[], ["set", "acme/shop"], ["show", "acme/shop"]]) {
-      expect((await secrets(args)).stderr).toContain("Usage: specfoundry secrets");
+      expect((await secrets(args)).stderr).toContain("Usage: deepfactory secrets");
     }
     expect((await secrets(["list", "shop"])).stderr).toContain("owner/name");
     expect((await secrets(["list", "acme/shop", "--forge", "constructor"])).stderr).toContain("--forge");
@@ -103,7 +103,7 @@ describe("factories from repos are only on where agents are cut off", () => {
   });
 
   test("off when Docker sandboxes share its normal network, however that's set", async () => {
-    const why = /private network addresses.*SPECFOUNDRY_DOCKER_INTERNAL_NETWORK/;
+    const why = /private network addresses.*DEEPFACTORY_DOCKER_INTERNAL_NETWORK/;
     for (const useInternalNetwork of [false, "false", "no", 0, ""]) {
       expect(await offReason({ sandbox: { provider: "docker", useInternalNetwork } })).toMatch(why);
     }
@@ -111,9 +111,9 @@ describe("factories from repos are only on where agents are cut off", () => {
     // As in `runtime.docker-compose.yaml`.
     const sandbox = {
       provider: "docker",
-      useInternalNetwork: "${SPECFOUNDRY_DOCKER_INTERNAL_NETWORK:-true}",
+      useInternalNetwork: "${DEEPFACTORY_DOCKER_INTERNAL_NETWORK:-true}",
     };
-    const env = { SPECFOUNDRY_DOCKER_INTERNAL_NETWORK: "false" };
+    const env = { DEEPFACTORY_DOCKER_INTERNAL_NETWORK: "false" };
     expect(await offReason({ sandbox })).toBeUndefined();
     expect(await offReason({ sandbox }, env)).toMatch(why);
     // Docker-in-Docker sets both. Turning the setting on wouldn't help there, so it isn't suggested.

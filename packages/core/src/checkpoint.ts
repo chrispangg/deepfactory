@@ -1,4 +1,4 @@
-import type { ArtifactStore, SandboxHandle, SandboxProvider } from "@specfoundry/protocol";
+import type { ArtifactStore, SandboxHandle, SandboxProvider } from "@deepagentsdk/factory-protocol";
 
 export interface CheckpointBundle {
   version: 1;

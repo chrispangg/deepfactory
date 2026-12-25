@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { defineConfig, devices } from "@playwright/test";
 import "../../test/setup";
 import {
+  ADMIN_KEY,
   APPROVALS_URL,
   AUTH_URL,
   DEMO_URL,
@@ -20,7 +21,7 @@ function serve(
   url: string,
   { apiKeys = "", agent = "mock", factory = "examples/sample-factory" } = {},
 ) {
-  const state = mkdtempSync(join(tmpdir(), "specfoundry-e2e-"));
+  const state = mkdtempSync(join(tmpdir(), "deepfactory-e2e-"));
   const runtime = join(state, "runtime.yaml");
   writeFileSync(
     runtime,
@@ -29,6 +30,7 @@ function serve(
       artifacts: { provider: "local-fs", root: join(state, "artifacts") },
       secrets: { provider: "env" },
       sandbox: { provider: "local" },
+      repoFactories: { secretsDir: join(state, "repo-secrets") },
       harnesses: {
         custom: [
           {
@@ -48,7 +50,7 @@ function serve(
     ].join(" "),
     cwd: repoRoot,
     env: {
-      SPECFOUNDRY_API_KEYS: apiKeys,
+      DEEPFACTORY_API_KEYS: apiKeys,
       // The sample factory's workers declare these, and only the mock agent runs without them.
       NPM_READ_TOKEN: "e2e",
       SENTRY_WEBHOOK_SECRET: "e2e",
@@ -82,7 +84,9 @@ export default defineConfig({
   ],
   webServer: [
     serve(OPEN_URL),
-    serve(AUTH_URL, { apiKeys: `vera:viewer:${VIEWER_KEY},omar:operator:${OPERATOR_KEY}` }),
+    serve(AUTH_URL, {
+      apiKeys: `vera:viewer:${VIEWER_KEY},omar:operator:${OPERATOR_KEY},ada:admin:${ADMIN_KEY}`,
+    }),
     serve(SCRIPTED_URL, { agent: "scripted" }),
     serve(APPROVALS_URL, { agent: "scripted", factory: "apps/web/e2e/approvals-factory" }),
     {

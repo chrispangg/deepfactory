@@ -1,4 +1,4 @@
-import type { SandboxLimits, SandboxWarning } from "@specfoundry/protocol";
+import type { SandboxLimits, SandboxWarning } from "@deepagentsdk/factory-protocol";
 
 export const GIB = 1024 ** 3;
 const MIB = 1024 ** 2;

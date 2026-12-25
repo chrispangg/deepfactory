@@ -3,14 +3,14 @@ title: Validation & Inspection
 description: Verify factory syntax, inspect flattened inheritance IR, and check local or production prerequisites with validate, inspect, and doctor.
 ---
 
-Before deploying or pushing factory changes, use SpecFoundry's three static verification commands: `validate`, `inspect`, and `doctor`.
+Before deploying or pushing factory changes, use DeepFactory's three static verification commands: `validate`, `inspect`, and `doctor`.
 
-## `specfoundry validate`
+## `deepfactory validate`
 
-Validates a factory directory against the bundled Open Factory Spec `v0.2.0` JSON Schemas and semantic cross-reference rules:
+Validates a factory directory against the bundled Open Factory Spec `v0.2.0` JSON Schemas, semantic cross-reference rules, and [DeepFactory's supported feature matrix](/docs/concepts/spec-support):
 
 ```bash
-specfoundry validate examples/sample-factory
+deepfactory validate examples/sample-factory
 ```
 
 ```text title="Output"
@@ -20,7 +20,7 @@ Valid Open Factory Spec v0.2.0: acme-engineering (3 workers, 1 runners, 4 bluepr
 Pass `--json` in CI pipelines to receive machine-readable counts and diagnostics (exits `1` on any error):
 
 ```bash
-specfoundry validate examples/sample-factory --json
+deepfactory validate examples/sample-factory --json
 ```
 
 ```json title="Output"
@@ -48,7 +48,7 @@ Keys under `x-deepfactory` that this version doesn't know give an `UNKNOWN_EXTEN
 Runs on a repo use [the factory in its `factory/` folder](/docs/foundry-config/repo-factories). Check one before you merge a change to it:
 
 ```bash
-specfoundry validate /srv/specfoundry/factory --repo acme/shop --branch new-review-stage
+deepfactory validate /srv/specfoundry/factory --repo acme/shop --branch new-review-stage
 ```
 
 ```text title="Output"
@@ -61,19 +61,19 @@ It reads the folder at the branch's latest commit and checks it against [the lim
 
 For a private repo, set the same git token the server uses, such as `GITHUB_TOKEN`.
 
-## `specfoundry inspect`
+## `deepfactory inspect`
 
 Prints the fully flattened `CompiledFactory` IR after applying `workerDefaults`, `scorerDefaults`, skill inheritance, and `runnerHash` calculation:
 
 ```bash
 # Full factory summary
-specfoundry inspect examples/sample-factory
+deepfactory inspect examples/sample-factory
 
 # Inspect a single worker's effective configuration
-specfoundry inspect examples/sample-factory --worker implementer
+deepfactory inspect examples/sample-factory --worker implementer
 
 # Emit full CompiledFactory IR as JSON
-specfoundry inspect examples/sample-factory --json
+deepfactory inspect examples/sample-factory --json
 ```
 
 The summary lists the Blueprint's stages. Those that run at the same time come first in their level, such as `At the same time: backend, frontend`.
@@ -88,16 +88,16 @@ Required Repos: github:acme-eng/payments-api
 Skills: git-hygiene (factory), test-evidence (worker)
 ```
 
-## `specfoundry doctor`
+## `deepfactory doctor`
 
 Checks runtime binaries (`bun`, `git`, `docker`), validates `factory.yaml`, verifies every declared factory and worker secret exists in either process environment variables or `.env.secrets`, and optionally parses a `runtime.yaml` profile:
 
 ```bash
-specfoundry doctor examples/sample-factory --runtime examples/runtime.local.yaml
+deepfactory doctor examples/sample-factory --runtime examples/runtime.local.yaml
 ```
 
 ```text title="Output"
-SpecFoundry Doctor:
+DeepFactory Doctor:
   [OK] bun: v1.5.0
   [OK] git: git version 2.43.0
   [OK] docker: 28.0.1
@@ -112,6 +112,6 @@ SpecFoundry Doctor:
 Add `validate` and `runners build --dry-run` to your factory repository's pull request workflow:
 
 ```bash
-specfoundry validate . --json
-specfoundry runners build . --dry-run --json
+deepfactory validate . --json
+deepfactory runners build . --dry-run --json
 ```

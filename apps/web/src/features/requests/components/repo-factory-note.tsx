@@ -13,7 +13,7 @@ import type { BlueprintGraphPayload } from "@/types/api";
 import type { RepoFactoryState } from "../utils/run-options";
 
 const MAX_NAMED_STEPS = 6;
-const TEXT_CLASS = "px-4 pb-3.5 text-[13px] text-zinc-400";
+const TEXT_CLASS = "border-t border-border px-4 py-2.5 text-xs text-muted-foreground";
 
 export function describeRepoBlueprint(graph: BlueprintGraphPayload): string {
   const steps = getBlueprintSteps(graph).map((step) => step.label);
@@ -64,14 +64,14 @@ export function RepoFactoryNote({
   if (!check) {
     return (
       <p role="status" className={`flex items-center gap-2 ${TEXT_CLASS}`}>
-        <Loader2 className="size-3.5 animate-spin" aria-hidden />
+        <Loader2 className="size-3.5 animate-spin text-signal-text" aria-hidden />
         Reading this repo&apos;s factory
       </p>
     );
   }
   if (check.kind === "no-branch") {
     return (
-      <p role="alert" className="px-4 pb-3.5 text-[13px] text-rose-300">
+      <p role="alert" className="border-t border-status-fail/35 bg-status-fail-surface px-4 py-2.5 text-xs text-status-fail">
         {check.branch
           ? `This repo has no branch called ${check.branch}.`
           : "This repo is empty, so there's nothing to work on."}
@@ -80,8 +80,8 @@ export function RepoFactoryNote({
   }
   if ((check.kind === "invalid" || check.kind === "unreadable") && !usesServer) {
     return (
-      <div role="alert" className="px-4 pb-3.5 text-[13px] text-zinc-300">
-        <p className="text-rose-300">
+      <div role="alert" className="border-t border-status-fail/35 bg-status-fail-surface px-4 py-3 text-xs text-foreground">
+        <p className="font-mono font-medium text-status-fail">
           {check.kind === "invalid"
             ? "This repo's factory can't run here:"
             : "This repo's factory couldn't be read:"}
@@ -120,7 +120,7 @@ export function RepoFactoryNote({
             <button
               type="button"
               onClick={() => setIsGraphOpen(true)}
-              className="text-zinc-200 underline underline-offset-4 hover:text-zinc-50"
+              className="font-mono text-foreground underline decoration-signal underline-offset-4 hover:text-signal-text"
             >
               {isBlueprint ? "See it" : "See its Blueprint"}
             </button>
@@ -129,7 +129,7 @@ export function RepoFactoryNote({
       </p>
       {check.notices.length > 0 && (
         <details className="mt-1.5">
-          <summary className="w-fit cursor-pointer hover:text-zinc-200">
+          <summary className="w-fit cursor-pointer font-mono hover:text-foreground">
             {check.notices.length === 1 ? "1 note" : `${check.notices.length} notes`} about this factory
           </summary>
           <Problems items={check.notices} />

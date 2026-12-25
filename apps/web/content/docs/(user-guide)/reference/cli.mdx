@@ -1,29 +1,29 @@
 ---
 title: CLI Reference
-description: Complete command and flag reference for the specfoundry CLI (apps/cli/src/cli.ts).
+description: Complete command and flag reference for the deepfactory CLI (apps/cli/src/cli.ts).
 ---
 
-Docker images include the `specfoundry` command. On your own machine, [install it as one file](#installing-the-command). From a clone of the SpecFoundry repository, you can also run `./apps/cli/src/index.ts <command>`.
+Docker images include the `deepfactory` command. On your own machine, [install it as one file](#installing-the-command). From a clone of the DeepFactory repository, you can also run `./apps/cli/src/index.ts <command>`.
 
 ## Installing the Command
 
 The command can be one file that needs nothing else, not even Bun. It works on Macs with Apple silicon, and on Linux with glibc, such as Ubuntu. Intel Macs and Alpine aren't supported yet. Sending work needs `git`.
 
-There's no download yet, so build it once from a clone of the SpecFoundry repository. This needs Bun and Node.js:
+There's no download yet, so build it once from a clone of the DeepFactory repository. This needs Bun and Node.js:
 
 ```bash
 bun install
 bun run build:web
 bun run build:cli
-sudo install dist/specfoundry /usr/local/bin/
-specfoundry --version
+sudo install dist/deepfactory /usr/local/bin/
+deepfactory --version
 ```
 
 To build it for other machines too, run `bun run build:cli --all`. That makes a `.tar.gz` for each system in `dist/`, about 70 to 85 MB each, and their checksums in `SHA256SUMS`.
 
-The file also has the licenses of the packages and the Bun inside it. `specfoundry --licenses` prints them, and each `.tar.gz` has them in `LICENSES.txt`.
+The file also has the licenses of the packages and the Bun inside it. `deepfactory --licenses` prints them, and each `.tar.gz` has them in `LICENSES.txt`.
 
-Every command works, and `specfoundry serve` includes the web app and these docs. To update, replace the file. Your saved servers and keys stay.
+Every command works, and `deepfactory serve` includes the web app and these docs. To update, replace the file. Your saved servers and keys stay.
 
 ## Inside a Repository You Don't Trust
 
@@ -34,7 +34,7 @@ If you run it from a clone, start the file itself, as above: `bun run <path>/app
 To read variables from a file, name it. This works with every command, and variables that are already set win:
 
 ```bash
-specfoundry serve ./factory --env-file .env
+deepfactory serve ./factory --env-file .env
 ```
 
 The file is read as plain `NAME=value` lines, so `$NAME` inside a value isn't replaced. `serve` doesn't start if a `.env` file here turns sign-in on and you didn't name it, because the server would be open to anyone who can reach it.
@@ -45,7 +45,7 @@ Most commands that execute runs or query `StateStore` accept these overrides (wh
 
 | Flag | Description |
 | --- | --- |
-| `--runtime <path>` | Path to a `runtime.yaml` profile (falls back to `SPECFOUNDRY_RUNTIME`) |
+| `--runtime <path>` | Path to a `runtime.yaml` profile (falls back to `DEEPFACTORY_RUNTIME`) |
 | `--dir <path>` | Factory directory path (when not supplied positionally) |
 | `--db <path>` | Override SQLite database path |
 | `--artifacts <dir>` | Override local artifact storage directory |
@@ -57,15 +57,15 @@ Most commands that execute runs or query `StateStore` accept these overrides (wh
 
 ## Factory Validation & Inspection
 
-### `specfoundry validate [dir]`
+### `deepfactory validate [dir]`
 
 Validate an Open Factory Spec `v0.2.0` tree against schemas and semantic rules. Exits `0` on success, `1` on errors.
 
 ```bash
-specfoundry validate examples/sample-factory --json
+deepfactory validate examples/sample-factory --json
 ```
 
-### `specfoundry validate [server-dir] --repo <owner/name>`
+### `deepfactory validate [server-dir] --repo <owner/name>`
 
 Check the factory in a repo's own `factory/` folder against [the limits](/docs/self-hosting/security-and-networking#limits-on-a-repos-own-factory), without running anything.
 
@@ -82,10 +82,10 @@ Exits `0` when the factory is within the limits or the repo has none, and `1` ot
 | `--json` | Print the result as JSON |
 
 ```bash
-specfoundry validate /srv/specfoundry/factory --repo acme/shop --branch new-review-stage
+deepfactory validate /srv/specfoundry/factory --repo acme/shop --branch new-review-stage
 ```
 
-### `specfoundry secrets <set|list|remove> <owner/name> [NAME]`
+### `deepfactory secrets <set|list|remove> <owner/name> [NAME]`
 
 Choose which secrets [a repo's own factory](/docs/foundry-config/repo-factories#giving-a-repo-a-secret) can use. Run it on the server.
 
@@ -97,19 +97,19 @@ Choose which secrets [a repo's own factory](/docs/foundry-config/repo-factories#
 
 | Flag | Description |
 | --- | --- |
-| `--dir <path>` | The server's own factory folder (default: `SPECFOUNDRY_FACTORY_DIR`, or the current folder) |
+| `--dir <path>` | The server's own factory folder (default: `DEEPFACTORY_FACTORY_DIR`, or the current folder) |
 | `--runtime <runtime.yaml>` | The server's runtime profile, which says where these secrets are kept |
 | `--forge <name>` | `github` (default), `gitlab` or `azure-devops` |
 | `--json` | Print the names as JSON |
 
 ```bash
-docker compose exec control-plane specfoundry secrets set acme/shop NPM_READ_TOKEN
-printf %s "$TOKEN" | specfoundry secrets set acme/shop NPM_READ_TOKEN --dir /srv/specfoundry/factory
+docker compose exec control-plane deepfactory secrets set acme/shop NPM_READ_TOKEN
+printf %s "$TOKEN" | deepfactory secrets set acme/shop NPM_READ_TOKEN --dir /srv/specfoundry/factory
 ```
 
 A change applies from the next turn. Values are kept in files that only the server's user can read, and aren't encrypted.
 
-### `specfoundry inspect [dir]`
+### `deepfactory inspect [dir]`
 
 Print the compiled `CompiledFactory` IR after inheritance flattening and `runnerHash` calculation.
 
@@ -118,21 +118,21 @@ Print the compiled `CompiledFactory` IR after inheritance flattening and `runner
 | `--worker <name>` | Inspect a single worker's effective configuration |
 | `--json` | Print the full compiled IR JSON |
 
-### `specfoundry doctor [dir]`
+### `deepfactory doctor [dir]`
 
 Check `bun`, `git`, and `docker` availability, validate `factory.yaml`, verify required secrets in env / `.env.secrets`, and optionally validate `--runtime <runtime.yaml>`.
 
 ```bash
-specfoundry doctor examples/sample-factory --runtime examples/runtime.local.yaml
+deepfactory doctor examples/sample-factory --runtime examples/runtime.local.yaml
 ```
 
-## Sending Work (`specfoundry send`)
+## Sending Work (`deepfactory send`)
 
 Connect to a server once, then send it work from any repo:
 
 ```bash
-specfoundry remote add local http://localhost:4310
-specfoundry send "Fix the login page"
+deepfactory remote add local http://localhost:4310
+deepfactory send "Fix the login page"
 ```
 
 The command shows the work as it happens, in the same order as the web chat. If the connection drops it catches up by itself. When the work is done, it prints the link of the draft pull request.
@@ -160,7 +160,7 @@ Without an ID, these commands use the only work that's going on for this repo. I
 | `--stage <name>` | With `approve`, `revise` or `reply`: the stage it's for, when [several run at the same time](/docs/concepts/blueprints-and-gates#stages-that-run-at-the-same-time) |
 | `--all` | With `list`: every repo's work |
 | `--limit <n>` | With `list`: how many to show (default 20) |
-| `--remote <name>` | Use this server. Without it, these commands use this repo's default [remote](#remotes-specfoundry-remote), then your global one, then the only one you have. With none, they offer the one [the repo suggests](#suggesting-a-server-to-your-team) |
+| `--remote <name>` | Use this server. Without it, these commands use this repo's default [remote](#remotes-deepfactory-remote), then your global one, then the only one you have. With none, they offer the one [the repo suggests](#suggesting-a-server-to-your-team) |
 | `--server <url>`, `--token <key>` | Use a server that isn't saved |
 | `--json` | Print one result at the end, with `id`, `url`, `state`, and `pr`, `error` or `question` when there is one. With `send` and `follow`, `approvals` has the `stage` and `question` of every open approval. `approve`, `revise`, `reply` and `stop` print `id`, `url` and `result` |
 
@@ -169,14 +169,14 @@ Without an ID, these commands use the only work that's going on for this repo. I
 When `send` or `follow` reaches an approval, it shows the question and how to answer. Answer in another terminal or in the web chat, and the one that's following carries on:
 
 ```bash
-specfoundry approve
-specfoundry revise "Keep the old API working"
+deepfactory approve
+deepfactory revise "Keep the old API working"
 ```
 
 If stages that run at the same time each wait for an approval, say which one you mean. Without `--stage`, the commands list what's open and answer nothing:
 
 ```bash
-specfoundry approve --stage frontend
+deepfactory approve --stage frontend
 ```
 
 The first answer counts. If someone else was first, the command says who and what they answered. It exits with `0` if that's the same answer, and with `2` if yours wasn't used. If the connection drops while you answer, look with `follow` before you answer again, because the next approval may be open by then.
@@ -209,19 +209,19 @@ Ctrl-C and `docker stop` only stop watching. The work carries on, and the comman
 | `3` | It needs an approval, and there's no terminal. How to answer is in the output |
 | `130`, `143` | You pressed Ctrl-C, or something else stopped the command, such as `docker stop` |
 
-In CI, set `SPECFOUNDRY_SERVER_URL` and `SPECFOUNDRY_API_TOKEN`. They win over your remotes. Without a terminal, nothing is ever asked: the command stops and says which flag to add.
+In CI, set `DEEPFACTORY_SERVER_URL` and `DEEPFACTORY_API_TOKEN`. They win over your remotes. Without a terminal, nothing is ever asked: the command stops and says which flag to add.
 
-## Remotes (`specfoundry remote`)
+## Remotes (`deepfactory remote`)
 
 A remote is a server that runs factories, saved under a name. Connect once, then use the name.
 
 ```bash
-specfoundry remote add local http://localhost:4310
-specfoundry remote add team https://factory.example.com
-specfoundry agent list --remote team
+deepfactory remote add local http://localhost:4310
+deepfactory remote add team https://factory.example.com
+deepfactory agent list --remote team
 ```
 
-If the server has auth on, `remote add` asks for your key. It isn't shown, and nothing is saved if the server doesn't accept it. On a new server of your own, [`admin-key`](#specfoundry-admin-key-dir) shows the first one.
+If the server has auth on, `remote add` asks for your key. It isn't shown, and nothing is saved if the server doesn't accept it. On a new server of your own, [`admin-key`](#deepfactory-admin-key-dir) shows the first one.
 
 | Command | What it does |
 | --- | --- |
@@ -238,7 +238,7 @@ If the server has auth on, `remote add` asks for your key. It isn't shown, and n
 | `--key-stdin` | With `add` or `login`: read the key from standard input, for scripts |
 | `--allow-http` | With `add` or `login`: use an `http://` address on another machine. Anyone on the network can read your key |
 
-The [commands that send and follow work](#sending-work-specfoundry-send) use the default. `agent` and `task` only use a remote when you add `--remote <name>`.
+The [commands that send and follow work](#sending-work-deepfactory-send) use the default. `agent` and `task` only use a remote when you add `--remote <name>`.
 
 ### Where Remotes Are Saved
 
@@ -272,27 +272,27 @@ Never put a key in the file: an address with one is refused.
 
 You can leave out `default` when there's only one server.
 
-- **Nothing is sent before a yes.** In a script, the command stops with `2`. Use `SPECFOUNDRY_SERVER_URL` and `SPECFOUNDRY_API_TOKEN` there.
-- **You already have a server:** you keep using it, and aren't asked. `specfoundry remote` shows what the repo suggests, and `specfoundry remote add team` switches this repo to it.
+- **Nothing is sent before a yes.** In a script, the command stops with `2`. Use `DEEPFACTORY_SERVER_URL` and `DEEPFACTORY_API_TOKEN` there.
+- **You already have a server:** you keep using it, and aren't asked. `deepfactory remote` shows what the repo suggests, and `deepfactory remote add team` switches this repo to it.
 - **The file changes later:** you're asked again, and the new server gets nothing before a yes. After a no, you keep your server, and aren't asked about that address again. To switch later, run `remote add team`.
 - **The file changes, and a script runs:** it keeps your server, and says that there's a new one.
 - **Plain `http://` on another machine:** it's only used after `remote add team --allow-http`.
 
-## Cloud Agent Runs (`specfoundry agent`)
+## Cloud Agent Runs (`deepfactory agent`)
 
-Every `agent` subcommand works locally against `StateStore` **or** remotely against a running Control Plane when `--server <url>` (or `SPECFOUNDRY_SERVER_URL`) is set. Pass `--token <key>` (or `SPECFOUNDRY_API_TOKEN`) when Control Plane auth is enabled.
+Every `agent` subcommand works locally against `StateStore` **or** remotely against a running Control Plane when `--server <url>` (or `DEEPFACTORY_SERVER_URL`) is set. Pass `--token <key>` (or `DEEPFACTORY_API_TOKEN`) when Control Plane auth is enabled.
 
-Or use a [remote](#remotes-specfoundry-remote) with `--remote <name>`, which brings its own key and ignores both variables.
+Or use a [remote](#remotes-deepfactory-remote) with `--remote <name>`, which brings its own key and ignores both variables.
 
-`specfoundry task` takes the same flags. [The commands that send and follow work](#sending-work-specfoundry-send) always use a server. Every other command works only on this machine and refuses `--server`, `--token` and `--remote`. If the server redirects to another address, the command stops and shows it, and sends nothing there.
+`deepfactory task` takes the same flags. [The commands that send and follow work](#sending-work-deepfactory-send) always use a server. Every other command works only on this machine and refuses `--server`, `--token` and `--remote`. If the server redirects to another address, the command stops and shows it, and sends nothing there.
 
-### `specfoundry agent run <prompt> [dir]`
+### `deepfactory agent run <prompt> [dir]`
 
 | Flag | Description |
 | --- | --- |
 | `--repo <owner/name\|url\|path>` | Repository to clone into the sandbox |
 | `--branch <name>` | Base branch to clone (default `main`) |
-| `--working-branch <name>` | Working branch name (default `specfoundry/<runId>`) |
+| `--working-branch <name>` | Working branch name (default `deepfactory/<runId>`) |
 | `--pr` | Opt in to pushing changes and opening/updating a draft pull request |
 | `--pr-ready` | Combine with `--pr` to open a ready-for-review PR instead of a draft |
 | `--title <text>` | Optional run title |
@@ -303,45 +303,45 @@ Or use a [remote](#remotes-specfoundry-remote) with `--remote <name>`, which bri
 | `--detach` | Enqueue and return immediately without blocking |
 | `--server <url>` | Remote Control Plane URL |
 | `--token <key>` | Bearer API key for remote server |
-| `--remote <name>` | Use a [remote](#remotes-specfoundry-remote) instead of `--server` and `--token` |
+| `--remote <name>` | Use a [remote](#remotes-deepfactory-remote) instead of `--server` and `--token` |
 
-### `specfoundry agent list [dir]`
+### `deepfactory agent list [dir]`
 
 List standalone Cloud Agent Runs. Supports `--status <csv>` (e.g. `running,queued`), `--limit <n>` (default `25`), `--server`, `--token`, and `--json`.
 
-### `specfoundry agent logs <run-id> [dir]`
+### `deepfactory agent logs <run-id> [dir]`
 
 Print normalized events for a run. Supports `--server`, `--token`, and `--json`.
 
 A line that starts with `[error:<code>]` is an error. One that starts with `[warning:<code>]` is a problem the run carried on through, such as a [smaller sandbox](/docs/foundry-config/runners-and-sandboxes#sandbox-size).
 
-### `specfoundry agent diff <run-id> [dir]`
+### `deepfactory agent diff <run-id> [dir]`
 
 Print the captured unified git diff and list of untracked files for a run. Supports `--server`, `--token`, and `--json`.
 
-### `specfoundry agent followup <run-id> <message> [dir]`
+### `deepfactory agent followup <run-id> <message> [dir]`
 
 Submit a follow-up turn to a completed, failed, or cancelled run. Supports `--by <author>`, `--detach`, `--server`, `--token`, and `--json`. A server with auth on ignores `--by` and saves the name on your key.
 
-### `specfoundry agent cancel <run-id> [dir]`
+### `deepfactory agent cancel <run-id> [dir]`
 
 Request cooperative cancellation of a queued or running run. Supports `--server`, `--token`, and `--json`.
 
-### `specfoundry agent score <run-id> [dir]`
+### `deepfactory agent score <run-id> [dir]`
 
 Run factory scorers on demand against a run. A scorer whose [model doesn't answer](/docs/foundry-config/scorers-and-benchmarks#when-the-model-doesnt-answer) prints `[NO SCORE]` and the reason, and is under `missingScores` in the JSON. The exit code is `0`, as it is for a failing score. Supports `--scorer <slug>`, `--server`, `--token`, and `--json`.
 
-### `specfoundry agent spawn <parent-run-id> <prompt> [dir]`
+### `deepfactory agent spawn <parent-run-id> <prompt> [dir]`
 
 Spawn a child Cloud Agent Run linked to `<parent-run-id>` (enforces `spawnableBy`). Supports `--title`, `--worker`, `--harness`, `--model`, `--detach`, `--server`, `--token`, and `--json`.
 
-### `specfoundry agent mailbox <run-id> [dir]`
+### `deepfactory agent mailbox <run-id> [dir]`
 
 Read mailbox messages for `<run-id>`, or send a message with `--to <target-run-id> "<message>"`. Supports `--server`, `--token`, and `--json`.
 
 ## Blueprints, Gates, Scores & Automations
 
-### `specfoundry run <prompt> [dir]`
+### `deepfactory run <prompt> [dir]`
 
 Start a durable Blueprint task (or direct single-worker execution when `--worker <name>` is passed).
 
@@ -352,13 +352,13 @@ Start a durable Blueprint task (or direct single-worker execution when `--worker
 | `--max-task-tokens <n>` | The most tokens the [whole task](/docs/concepts/blueprints-and-gates#a-limit-for-the-whole-task) may use. `0` means no limit |
 | `--max-task-cost-usd <n>` | The most the whole task may cost |
 
-### `specfoundry task cancel <task-id>`
+### `deepfactory task cancel <task-id>`
 
 [Stop a Blueprint task](/docs/concepts/blueprints-and-gates#stopping-a-task), with all its runs and their child runs. Supports `--server`, `--token`, `--dir`, and `--json`.
 
 Without `--server`, the command changes the database directly, and a server that is working on the task notices within seconds.
 
-### `specfoundry task retry <task-id>`
+### `deepfactory task retry <task-id>`
 
 [Retry a failed or stopped task](/docs/concepts/blueprints-and-gates#retrying-a-task) from where it ended. With `--server`, the server does the work and the command returns at once. Without it, the task runs in this process until it finishes or needs an approval.
 
@@ -368,14 +368,14 @@ Without `--server`, the command changes the database directly, and a server that
 | `--max-task-cost-usd <n>` | A new cost limit for the whole task, counting what it has cost so far |
 | `--no-resume` | Save the retry without running it. A running server on the same database continues the task |
 | `--server <url>`, `--token <key>` | Use a running Control Plane |
-| `--remote <name>` | Use a [remote](#remotes-specfoundry-remote) instead |
+| `--remote <name>` | Use a [remote](#remotes-deepfactory-remote) instead |
 | `--dir <path>`, `--json` | Factory directory, and JSON output |
 
-### `specfoundry gate list [dir]`
+### `deepfactory gate list [dir]`
 
 List currently open human approval gates.
 
-### `specfoundry gate respond <gate-id> --answer <val>`
+### `deepfactory gate respond <gate-id> --answer <val>`
 
 Answer an open gate and resume the paused Blueprint task. The command then prints every gate of the task that is open: the [next one](/docs/concepts/blueprints-and-gates#where-an-answer-leads), and those of [stages that run at the same time](/docs/concepts/blueprints-and-gates#stages-that-run-at-the-same-time).
 
@@ -386,31 +386,31 @@ Answer an open gate and resume the paused Blueprint task. The command then print
 | `--by <user>` | Reviewer identity (defaults to `$USER` or `cli-user`) |
 | `--no-resume` | Record the answer without immediately running the next stage. A running server on the same database continues the task once the lease time has passed |
 
-### `specfoundry runs [dir]`
+### `deepfactory runs [dir]`
 
 List persisted Blueprint tasks and stage runs. Filter to one task with `--task <task-id>`.
 
-### `specfoundry scores [dir]`
+### `deepfactory scores [dir]`
 
 List persisted scorer evaluations. Filter to one task with `--task <task-id>`. A line with `[NO SCORE]` says why a scorer's [model gave no answer](/docs/foundry-config/scorers-and-benchmarks#when-the-model-doesnt-answer). With `--json`, those lines go to standard error, because the JSON is a list of scores.
 
-### `specfoundry trigger <automation> [dir]`
+### `deepfactory trigger <automation> [dir]`
 
 Manually dispatch a named automation from `automations/<name>/automation.md`. Pass optional JSON payload via `--payload '<json>'`.
 
 ## Benchmarks & Runners
 
-### `specfoundry benchmark list [dir]`
+### `deepfactory benchmark list [dir]`
 
 List configured benchmark suites with configuration and task counts.
 
-### `specfoundry benchmark run <suite-slug> [dir]`
+### `deepfactory benchmark run <suite-slug> [dir]`
 
 Execute every configuration × task trial in `<suite-slug>` and print per-configuration pass rate, average score, and average latency.
 
-### `specfoundry runners build [dir]`
+### `deepfactory runners build [dir]`
 
-Build derived Docker images (`specfoundry-runner-<name>:<runnerHash>`) for every Linux runner in `runners/*.yaml`. If a runner uses the [default sandbox image](/docs/foundry-config/runners-and-sandboxes#default-sandbox-image) and it isn't built yet, the command prints how to build it and exits with code `1`.
+Build derived Docker images (`deepfactory-runner-<name>:<runnerHash>`) for every Linux runner in `runners/*.yaml`. If a runner uses the [default sandbox image](/docs/foundry-config/runners-and-sandboxes#default-sandbox-image) and it isn't built yet, the command prints how to build it and exits with code `1`.
 
 | Flag | Description |
 | --- | --- |
@@ -420,7 +420,7 @@ Build derived Docker images (`specfoundry-runner-<name>:<runnerHash>`) for every
 
 ## Control Plane Server
 
-### `specfoundry serve [dir]`
+### `deepfactory serve [dir]`
 
 Start the Control Plane HTTP + SSE API, CronScheduler, RunWorkerPool, Multi-Agent MCP bridge, and static Web UI.
 
@@ -435,6 +435,6 @@ Start the Control Plane HTTP + SSE API, CronScheduler, RunWorkerPool, Multi-Agen
 
 If other machines can reach a new server and no API keys are set, the first start [makes an admin key](/docs/self-hosting/security-and-networking#when-no-keys-are-set) and prints it.
 
-### `specfoundry admin-key [dir]`
+### `deepfactory admin-key [dir]`
 
 Print the admin key the server made on its first start. Exits with code `1` if it hasn't made one, or if you set your own keys. It reads the database, so pass the same `--runtime` or `--db` as the server.

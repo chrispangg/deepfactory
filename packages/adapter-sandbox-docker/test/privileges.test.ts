@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { BunProcessExecutor, DockerSandboxProvider } from "../src/index.ts";
 
 /** Set it to an image that has `sh` to run this against a real Docker daemon. */
-const DOCKER_IMAGE = process.env.SPECFOUNDRY_TEST_DOCKER_IMAGE;
+const DOCKER_IMAGE = process.env.DEEPFACTORY_TEST_DOCKER_IMAGE;
 
 /** The bits of `CapBnd` in /proc/self/status, from linux/capability.h. */
 const CAPABILITIES = { CHOWN: 0, DAC_OVERRIDE: 1, FOWNER: 3, KILL: 5, SETGID: 6, SETUID: 7 };

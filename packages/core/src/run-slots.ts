@@ -1,4 +1,4 @@
-import { getRepoKey, type RunRecord } from "@specfoundry/protocol";
+import { getRepoKey, type RunRecord } from "@deepagentsdk/factory-protocol";
 
 /** A place for one run. Give it back with `release` when the run ends. */
 export class RunSlot {

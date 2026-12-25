@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { buildGitAuthArgs } from "@specfoundry/protocol";
+import { buildGitAuthArgs } from "@deepagentsdk/factory-protocol";
 
 export interface RepoMirrorKey {
   codeForge: string;
@@ -42,7 +42,7 @@ function runGit(args: string[], options: { cwd?: string; authArgs?: string[] } =
 /**
  * Host-side bare Git mirror cache (`<cacheDir>/<forge>/<owner>/<repo>.git` or URL-keyed)
  * that accelerates workspace checkouts via `git clone --reference` / `--reference-if-able`.
- * Satisfies `@specfoundry/core`'s `RepoCacheAdapter` interface cleanly.
+ * Satisfies `@deepagentsdk/factory-core`'s `RepoCacheAdapter` interface cleanly.
  */
 export class RepoMirrorCache {
   constructor(private readonly cacheDir: string) {}

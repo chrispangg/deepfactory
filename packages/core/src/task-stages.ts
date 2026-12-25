@@ -1,4 +1,4 @@
-import type { RunRecord } from "@specfoundry/protocol";
+import type { RunRecord } from "@deepagentsdk/factory-protocol";
 
 /** Where one task stands on one Blueprint stage, taken from that stage's latest run. */
 export interface TaskStage extends Pick<

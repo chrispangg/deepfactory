@@ -4,8 +4,8 @@ import {
   assertArtifactStoreConformance,
   assertSandboxProviderConformance,
   assertSecretProviderConformance,
-} from "@specfoundry/protocol";
-import { compileFactory } from "@specfoundry/spec";
+} from "@deepagentsdk/factory-protocol";
+import { compileFactory } from "@deepagentsdk/factory-spec";
 import {
   AcaDynamicSessionsSandboxProvider,
   AzureBlobArtifactStore,
@@ -206,7 +206,7 @@ describe("packages/adapter-azure", () => {
 
     const target = await provider.resolveRunner(runner);
     expect(target.providerId).toBe("azure-aca-sessions");
-    expect(target.targetRef).toContain("acme.azurecr.io/specfoundry-runner:");
+    expect(target.targetRef).toContain("acme.azurecr.io/deepfactory-runner:");
     expect(target.metadata?.sessionPool).toBe("linux-standard");
 
     const routedProvider = new AcaDynamicSessionsSandboxProvider({
@@ -270,7 +270,7 @@ describe("packages/adapter-azure", () => {
     const posted: unknown[] = [];
     const notifier = new TeamsGateNotifier({
       webhookUrl: "https://prod.australiaeast.logic.azure.com/workflows/teams-hook",
-      controlPlaneUrl: "https://specfoundry.acme.internal",
+      controlPlaneUrl: "https://deepfactory.acme.internal",
       fetchImpl: async (_input, init) => {
         posted.push(JSON.parse(String(init?.body)));
         return new Response("1", { status: 200 });

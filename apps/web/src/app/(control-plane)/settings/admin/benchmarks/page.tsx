@@ -8,6 +8,7 @@ import { AdminDataState } from "../../../_components/admin-data-state";
 export default function BenchmarksPage() {
   const {
     isSampleMode,
+    authState,
     snapshotRevision,
     loadSnapshot,
     runningBenchmarkSlug,
@@ -15,6 +16,7 @@ export default function BenchmarksPage() {
     openRunDetail,
   } = useControlPlane();
   const { data, error } = useBenchmarks({ isSampleMode, revision: snapshotRevision });
+  const canWrite = isSampleMode || !authState?.authEnabled || authState.role !== "viewer";
 
   return (
     <div className="h-full overflow-y-auto">
@@ -22,6 +24,7 @@ export default function BenchmarksPage() {
         <BenchmarksView
           data={data}
           runningSuiteSlug={runningBenchmarkSlug}
+          canWrite={canWrite}
           onRunSuite={handleRunBenchmarkSuite}
           onInspectRun={openRunDetail}
         />

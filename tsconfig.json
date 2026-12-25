@@ -16,16 +16,16 @@
     "skipLibCheck": true,
     "baseUrl": ".",
     "paths": {
-      "@specfoundry/spec": ["packages/spec/src/index.ts"],
-      "@specfoundry/protocol": ["packages/protocol/src/index.ts"],
-      "@specfoundry/adapter-secrets-env": ["packages/adapter-secrets-env/src/index.ts"],
-      "@specfoundry/adapter-harness-claude": ["packages/adapter-harness-claude/src/index.ts"],
-      "@specfoundry/adapter-harness-codex": ["packages/adapter-harness-codex/src/index.ts"],
-      "@specfoundry/adapter-harness-mock": ["packages/adapter-harness-mock/src/index.ts"],
-      "@specfoundry/adapter-sandbox-docker": ["packages/adapter-sandbox-docker/src/index.ts"],
-      "@specfoundry/adapter-store-drizzle": ["packages/adapter-store-drizzle/src/index.ts"],
-      "@specfoundry/adapter-azure": ["packages/adapter-azure/src/index.ts"],
-      "@specfoundry/core": ["packages/core/src/index.ts"]
+      "@deepagentsdk/factory-spec": ["packages/spec/src/index.ts"],
+      "@deepagentsdk/factory-protocol": ["packages/protocol/src/index.ts"],
+      "@deepagentsdk/factory-adapter-secrets-env": ["packages/adapter-secrets-env/src/index.ts"],
+      "@deepagentsdk/factory-adapter-harness-claude": ["packages/adapter-harness-claude/src/index.ts"],
+      "@deepagentsdk/factory-adapter-harness-codex": ["packages/adapter-harness-codex/src/index.ts"],
+      "@deepagentsdk/factory-adapter-harness-mock": ["packages/adapter-harness-mock/src/index.ts"],
+      "@deepagentsdk/factory-adapter-sandbox-docker": ["packages/adapter-sandbox-docker/src/index.ts"],
+      "@deepagentsdk/factory-adapter-store-drizzle": ["packages/adapter-store-drizzle/src/index.ts"],
+      "@deepagentsdk/factory-adapter-azure": ["packages/adapter-azure/src/index.ts"],
+      "@deepagentsdk/factory-core": ["packages/core/src/index.ts"]
     }
   },
   "include": [

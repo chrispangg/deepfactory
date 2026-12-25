@@ -1,4 +1,4 @@
-import type { ArtifactRef, ArtifactStore } from "@specfoundry/protocol";
+import type { ArtifactRef, ArtifactStore } from "@deepagentsdk/factory-protocol";
 import {
   ManagedIdentityTokenProvider,
   type AzureTokenProvider,

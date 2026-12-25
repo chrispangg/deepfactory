@@ -2,14 +2,14 @@
 
 ## Starting child runs and messaging
 
-- Child runs (`parentRunId`, `spawnableBy` enforcement, the durable `run_mailbox`) and `/api/v1/runs/:id/{children,mailbox}`: `packages/core/test/slices-9-10.test.ts`.
-- `specfoundry agent spawn|mailbox`: `apps/cli/test/cli.test.ts`.
+- Child runs (`parentRunId`, `spawnableBy` enforcement including `spawnableBy: []` allowing none and Blueprint graph-derived `spawnableBy`, the durable `run_mailbox`) and `/api/v1/runs/:id/{children,mailbox}`: `packages/core/test/slices-9-10.test.ts`, `packages/core/test/spec-gaps.test.ts`.
+- `deepfactory agent spawn|mailbox`: `apps/cli/test/cli.test.ts`.
 
 ## MCP bridge
 
 - The Control Plane serves Streamable HTTP JSON-RPC 2.0 MCP at `POST /api/v1/mcp/multi-agent`, authenticated with stateless HMAC-SHA256 run-scoped bearer tokens (`createRunScopedToken` / `verifyRunScopedToken`).
 - It is staged automatically into `claude-code` (`type: "http"`) and `codex` (`http_headers`) sandboxes with `spawn_child_run`, `list_child_runs`, `get_child_run`, `send_mailbox_message`, `read_mailbox`, and `wait_for_children`: `packages/core/test/unified-orchestrator-mcp.test.ts`.
-- Tokens stop working when their run ends, and staged files stay out of the agent's commits, SpecFoundry's own commits, snapshots and diffs: `packages/core/test/staged-config.test.ts`.
+- Tokens stop working when their run ends, and staged files stay out of the agent's commits, DeepFactory's own commits, snapshots and diffs: `packages/core/test/staged-config.test.ts`.
 
 ## Handing over changes
 

@@ -1,4 +1,4 @@
-@description('Azure region for SpecFoundry deployment')
+@description('Azure region for DeepFactory deployment')
 param location string = resourceGroup().location
 
 @description('Short unique prefix for naming Azure resources')
@@ -7,7 +7,7 @@ param namePrefix string = 'specfoundry'
 @description('Control Plane container image in ACR')
 param controlPlaneImage string
 
-@description('Runner session container image built via specfoundry runners build --push')
+@description('Runner session container image built via deepfactory runners build --push')
 param runnerSessionImage string
 
 @description('PostgreSQL Flexible Server admin login')
@@ -162,7 +162,7 @@ resource controlPlane 'Microsoft.App/containerApps@2024-03-01' = {
             memory: '1Gi'
           }
           env: [
-            { name: 'SPECFOUNDRY_API_KEYS', secretRef: 'api-keys' }
+            { name: 'DEEPFACTORY_API_KEYS', secretRef: 'api-keys' }
             { name: 'AZURE_CLIENT_ID', value: identity.properties.clientId }
             { name: 'AZURE_KEY_VAULT_NAME', value: keyVault.name }
             { name: 'AZURE_STORAGE_ACCOUNT', value: storage.name }

@@ -18,6 +18,7 @@ import type { BenchmarksResponse } from "@/types/api";
 interface BenchmarksViewProps {
   data: BenchmarksResponse | null;
   runningSuiteSlug: string | null;
+  canWrite?: boolean;
   onRunSuite: (suiteSlug: string) => Promise<void>;
   onInspectRun: (runId: string) => void;
 }
@@ -25,6 +26,7 @@ interface BenchmarksViewProps {
 export function BenchmarksView({
   data,
   runningSuiteSlug,
+  canWrite = true,
   onRunSuite,
   onInspectRun,
 }: BenchmarksViewProps) {
@@ -43,15 +45,15 @@ export function BenchmarksView({
     : [];
 
   return (
-    <div className="mx-auto max-w-6xl space-y-6 p-6">
+    <div className="mx-auto max-w-6xl space-y-6 p-4 sm:p-6">
       {/* Header & Suites */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="flex items-center gap-2 text-base font-semibold text-zinc-100">
-            <FlaskConical className="h-4 w-4 text-emerald-400" />
-            Benchmark Suites &amp; Matrix Trials
+          <h1 className="flex items-center gap-2.5 font-display text-[32px] leading-none tracking-wide text-foreground">
+            <FlaskConical className="h-5 w-5 text-signal-text" aria-hidden />
+            Benchmark suites &amp; matrix trials
           </h1>
-          <p className="mt-1 text-xs text-zinc-400">
+          <p className="mt-2 text-xs text-muted-foreground">
             Compare worker configurations, models, and agents across repeatable Open Factory
             Spec benchmark tasks graded by the Correctness Scorer.
           </p>
@@ -60,15 +62,18 @@ export function BenchmarksView({
 
       {/* Defined Suites */}
       <section className="space-y-2.5">
-        <div className="text-[11px] font-medium uppercase tracking-wider text-zinc-400">
+        <div className="font-mono text-[11px] font-medium tracking-wider text-muted-foreground uppercase">
           Defined Suites ({suites.length})
         </div>
         {suites.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-zinc-800 bg-zinc-900/30 p-6 text-center space-y-1.5">
-            <p className="text-sm font-medium text-zinc-300">No benchmark suites in this factory</p>
-            <p className="text-xs text-zinc-500">
-              Add a <code className="font-mono text-zinc-300">benchmarks/&lt;suite&gt;/suite.yaml</code>{" "}
-              and task YAML files under <code className="font-mono text-zinc-300">tasks/</code> to
+          <div className="space-y-1.5 rounded-[2px] border border-dashed border-border bg-card p-6 text-center">
+            <p className="font-mono text-sm font-medium text-foreground">
+              No benchmark suites in this factory
+            </p>
+            <p className="text-xs text-muted-foreground">
+              Add a{" "}
+              <code className="font-mono text-foreground">benchmarks/&lt;suite&gt;/suite.yaml</code>{" "}
+              and task YAML files under <code className="font-mono text-foreground">tasks/</code> to
               run model &amp; agent comparison matrices.
             </p>
           </div>
@@ -79,19 +84,19 @@ export function BenchmarksView({
               return (
                 <div
                   key={suite.slug}
-                  className="flex flex-col justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-900/50 p-4"
+                  className="flex flex-col justify-between gap-3 rounded-[2px] border border-border bg-card p-4"
                 >
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-sm font-semibold text-zinc-100">{suite.name}</span>
-                      <Badge variant="outline" className="font-mono text-[10px] text-zinc-400">
-                        {suite.slug}
-                      </Badge>
+                      <span className="font-mono text-sm font-semibold text-foreground">
+                        {suite.name}
+                      </span>
+                      <Badge variant="outline">{suite.slug}</Badge>
                     </div>
                     {suite.description && (
-                      <p className="text-xs text-zinc-400">{suite.description}</p>
+                      <p className="text-xs text-muted-foreground">{suite.description}</p>
                     )}
-                    <div className="flex flex-wrap items-center gap-2 pt-1 font-mono text-[11px] text-zinc-400">
+                    <div className="flex flex-wrap items-center gap-2 pt-1 font-mono text-[11px] text-muted-foreground">
                       <span>{suite.configurations.length} config(s)</span>
                       <span>·</span>
                       <span>{suite.tasks.length} task(s)</span>
@@ -102,9 +107,11 @@ export function BenchmarksView({
                   <div className="flex justify-end">
                     <Button
                       size="sm"
-                      disabled={Boolean(runningSuiteSlug)}
+                      variant="default"
+                      disabled={!canWrite || Boolean(runningSuiteSlug)}
+                      title={canWrite ? undefined : "Your account has read-only access"}
                       onClick={() => void onRunSuite(suite.slug)}
-                      className="h-8 bg-emerald-600 text-xs text-white hover:bg-emerald-500"
+                      className="h-8 px-3 text-xs font-semibold"
                     >
                       {isRunning ? (
                         <>
@@ -130,7 +137,7 @@ export function BenchmarksView({
       {runs.length > 0 && activeResult && (
         <section className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-[11px] font-medium uppercase tracking-wider text-zinc-400">
+            <div className="flex items-center gap-2 font-mono text-[11px] font-medium tracking-wider text-muted-foreground uppercase">
               <BarChart3 className="h-3.5 w-3.5" />
               Comparison Matrix ({activeResult.benchmarkRun.suiteName})
             </div>
@@ -140,10 +147,10 @@ export function BenchmarksView({
                   key={r.benchmarkRun.id}
                   type="button"
                   onClick={() => setSelectedBenchId(r.benchmarkRun.id)}
-                  className={`rounded-md border px-2.5 py-1 font-mono text-[11px] transition-colors ${
+                  className={`rounded-[2px] border px-2.5 py-1 font-mono text-[11px] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-signal ${
                     r.benchmarkRun.id === activeResult.benchmarkRun.id
-                      ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
-                      : "border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-zinc-200"
+                      ? "border-signal bg-signal-surface text-signal-text"
+                      : "border-border bg-card text-muted-foreground hover:text-foreground"
                   }`}
                 >
                   {r.benchmarkRun.id}
@@ -157,22 +164,22 @@ export function BenchmarksView({
             {activeResult.summaryByConfig.map((summary) => (
               <div
                 key={summary.configName}
-                className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-4 space-y-2"
+                className="space-y-2 rounded-[2px] border border-border bg-card p-4"
               >
-                <div className="flex items-center justify-between">
-                  <span className="font-mono text-xs font-semibold text-zinc-100">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono text-xs font-semibold text-foreground">
                     {summary.configName}
                   </span>
                   <Badge
-                    className={`font-mono text-[10px] ${
+                    className={
                       summary.passRate === null
-                        ? "bg-zinc-500/15 text-zinc-300"
+                        ? "border-border bg-secondary text-muted-foreground"
                         : summary.passRate >= 0.8
-                        ? "bg-emerald-500/15 text-emerald-300"
-                        : summary.passRate >= 0.5
-                          ? "bg-amber-500/15 text-amber-300"
-                          : "bg-rose-500/15 text-rose-300"
-                    }`}
+                          ? "border-status-ok/40 bg-status-ok-surface text-status-ok"
+                          : summary.passRate >= 0.5
+                            ? "border-status-warn/40 bg-status-warn-surface text-status-warn"
+                            : "border-status-fail/50 bg-status-fail-surface text-status-fail"
+                    }
                   >
                     {summary.passRate === null
                       ? "No scores"
@@ -181,32 +188,34 @@ export function BenchmarksView({
                 </div>
                 <div className="grid grid-cols-3 gap-2 pt-1 font-mono text-[11px]">
                   <div>
-                    <div className="text-[10px] text-zinc-500">Avg Score</div>
-                    <div className="text-zinc-200">{summary.avgScore?.toFixed(2) ?? "—"}</div>
+                    <div className="text-[10px] text-muted-foreground uppercase">Avg Score</div>
+                    <div className="text-foreground">{summary.avgScore?.toFixed(2) ?? "—"}</div>
                   </div>
                   <div>
-                    <div className="text-[10px] text-zinc-500">Avg Latency</div>
-                    <div className="text-zinc-200">{summary.avgDurationMs}ms</div>
+                    <div className="text-[10px] text-muted-foreground uppercase">Avg Latency</div>
+                    <div className="text-foreground">{summary.avgDurationMs}ms</div>
                   </div>
                   <div>
-                    <div className="text-[10px] text-zinc-500">Tokens</div>
-                    <div className="text-zinc-200">
+                    <div className="text-[10px] text-muted-foreground uppercase">Tokens</div>
+                    <div className="text-foreground">
                       {(summary.totalInputTokens + summary.totalOutputTokens).toLocaleString()}
                     </div>
                   </div>
                 </div>
                 {summary.unscored ? (
-                  <p className="text-[11px] text-amber-300">{summary.unscored} without a score</p>
+                  <p className="font-mono text-[11px] text-status-warn">
+                    {summary.unscored} without a score
+                  </p>
                 ) : null}
               </div>
             ))}
           </div>
 
           {/* Configuration x Task Matrix Table */}
-          <div className="overflow-x-auto rounded-xl border border-zinc-800 bg-zinc-950">
+          <div className="overflow-x-auto rounded-[2px] border border-border bg-card">
             <table className="w-full text-left text-xs">
               <thead>
-                <tr className="border-b border-zinc-800 bg-zinc-900/70 font-mono text-[11px] text-zinc-400">
+                <tr className="border-b border-border bg-muted font-mono text-[11px] text-muted-foreground uppercase">
                   <th className="px-4 py-2.5">Configuration</th>
                   {taskSlugs.map((slug) => (
                     <th key={slug} className="px-4 py-2.5">
@@ -215,17 +224,17 @@ export function BenchmarksView({
                   ))}
                 </tr>
               </thead>
-              <tbody className="divide-y divide-zinc-800/80">
+              <tbody className="divide-y divide-border">
                 {configNames.map((cfg) => (
-                  <tr key={cfg} className="hover:bg-zinc-900/30">
-                    <td className="px-4 py-3 font-mono font-medium text-zinc-200">{cfg}</td>
+                  <tr key={cfg} className="hover:bg-secondary/40">
+                    <td className="px-4 py-3 font-mono font-medium text-foreground">{cfg}</td>
                     {taskSlugs.map((slug) => {
                       const trial = activeResult.trials.find(
                         (t) => t.configName === cfg && t.taskSlug === slug,
                       );
                       if (!trial) {
                         return (
-                          <td key={slug} className="px-4 py-3 font-mono text-zinc-600">
+                          <td key={slug} className="px-4 py-3 font-mono text-muted-foreground">
                             —
                           </td>
                         );
@@ -235,28 +244,30 @@ export function BenchmarksView({
                           <button
                             type="button"
                             onClick={() => trial.runId && onInspectRun(trial.runId)}
-                            className="flex flex-col items-start gap-1 rounded-lg border border-zinc-800/80 bg-zinc-900/50 px-2.5 py-1.5 text-left hover:border-zinc-600"
+                            className="flex flex-col items-start gap-1 rounded-[2px] border border-border bg-background px-2.5 py-1.5 text-left transition-colors hover:border-foreground focus-visible:ring-2 focus-visible:ring-signal focus-visible:outline-none"
                           >
                             <div className="flex items-center gap-1.5 font-mono text-[11px]">
                               {trial.score === null ? (
-                                <CircleHelp className="h-3.5 w-3.5 text-amber-300" />
+                                <CircleHelp className="h-3.5 w-3.5 text-status-warn" />
                               ) : trial.passed ? (
-                                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+                                <CheckCircle2 className="h-3.5 w-3.5 text-status-ok" />
                               ) : (
-                                <XCircle className="h-3.5 w-3.5 text-rose-400" />
+                                <XCircle className="h-3.5 w-3.5 text-status-fail" />
                               )}
                               {trial.score === null ? (
-                                <span className="text-amber-300">NO SCORE</span>
+                                <span className="text-status-warn">NO SCORE</span>
                               ) : (
-                                <span className={trial.passed ? "text-emerald-300" : "text-rose-300"}>
+                                <span className={trial.passed ? "text-status-ok" : "text-status-fail"}>
                                   {trial.passed ? "PASS" : "FAIL"} ({trial.score.toFixed(2)})
                                 </span>
                               )}
                             </div>
                             {trial.score === null && (
-                              <span className="max-w-64 text-[11px] text-zinc-400">{trial.rationale}</span>
+                              <span className="max-w-64 text-[11px] text-muted-foreground">
+                                {trial.rationale}
+                              </span>
                             )}
-                            <span className="inline-flex items-center gap-1 font-mono text-[10px] text-zinc-500">
+                            <span className="inline-flex items-center gap-1 font-mono text-[10px] text-muted-foreground">
                               <Clock className="h-2.5 w-2.5" />
                               {trial.durationMs}ms
                             </span>

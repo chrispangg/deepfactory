@@ -9,7 +9,7 @@ This guide covers extending the Control Plane HTTP server, adding Web UI screens
 
 The HTTP server is split into two modules in `packages/core/src/`:
 
-- **`server.ts`** — Core routes (`/api/health`, `/api/auth/*`, `/api/factory`, `/api/events/stream`, `/api/tasks/*`, `/api/gates/*`, `/api/v1/runs/*`, `/api/v1/benchmarks/*`, `/api/v1/mcp/multi-agent`, `/webhooks/*`, static file serving).
+- **`server.ts`** — Core routes (`/api/health`, `/api/auth/*`, `/api/factory`, `/api/events/stream`, `/api/tasks/*`, `/api/gates/*`, `/api/v1/runs/*`, `/api/v1/benchmarks/*`, `/api/v1/repo-secrets`, `/api/v1/mcp/multi-agent`, `/webhooks/*`, static file serving).
 - **`platform-api.ts`** — Platform operational endpoints (`/api/v1/analytics/spend`, `/api/v1/runs/:id/files`, `/api/v1/factory/files`, `/api/v1/webhooks/deliveries`).
 
 Every route under `/api/*` and `/api/v1/*` placed after the auth middleware in `server.ts` automatically inherits:
@@ -29,11 +29,19 @@ Follow the Bulletproof React conventions in `apps/web/src/`:
 4. Load data that only one screen needs in that feature's `hooks/` folder (see `features/scores/hooks/use-scores.ts`). `ControlPlaneProvider` loads on every page, so keep it to shared data.
 5. When you move a route, add the old path to `resolveLegacyRoute` in `control-plane-routes.ts` and leave a page at the old path that renders `LegacyRedirect`. The static export has no server redirects.
 6. Ensure static export compatibility (`NEXT_OUTPUT=export` is the default): use query parameters (like `/chat?id=...`) rather than unenumerable dynamic path segments for client-side deep linking.
-7. Keep interactive sample-data preview parity in `apps/web/src/lib/sample-data.ts` so static hosting without a live `specfoundry serve` backend (detected via the static `/api/health` probe in `apps/web/src/app/api/health/route.ts`) renders populated read-only views with zero console errors while preserving full live backend behavior.
+7. Keep interactive sample-data preview parity in `apps/web/src/lib/sample-data.ts` so static hosting without a live `deepfactory serve` backend (detected via the static `/api/health` probe in `apps/web/src/app/api/health/route.ts`) renders populated read-only views with zero console errors while preserving full live backend behavior.
 8. Name agents with the helpers in `apps/web/src/lib/agents.ts`, and say "agent" in the interface, not "harness". `summarizeAgents` says once what a group of runs shares.
 9. If the screen calls a new endpoint, answer it in `demo/stand-in.ts` too, so the [browser demo](/docs/developers/contributing#browser-demo) can show it.
 10. Add the screen to the [browser smoke tests](/docs/developers/contributing#browser-smoke-tests) in `apps/web/e2e/`.
 11. The CLI builds chats and lists with the files under `exports` in `apps/web/package.json`. Give those files, and what they import, relative imports and no React or browser code.
+
+## Design System & Theme Tokens
+
+Both the Control Plane and `/docs` share a monochrome high-contrast token set in `apps/web/src/app/globals.css` with a dark default (`#0a0a0a` canvas, `#f5f5f5` ink) and a synchronized light mode (`#f5f5f5` canvas, `#0a0a0a` ink) managed by `next-themes` through `FumadocsProvider` (`apps/web/src/features/docs/components/fumadocs-provider.tsx`) and `<ThemeToggle />` (`apps/web/src/components/theme-toggle.tsx`).
+
+- **Typography (locally bundled, zero external font requests):** `Jersey 15` (`@fontsource/jersey-15`, `.font-display`) for display headings and KPI numbers, `IBM Plex Mono` (`@fontsource/ibm-plex-mono`, `font-mono`) for UI chrome, controls, metadata, and code, and `Geist` (`@fontsource-variable/geist`, `font-sans`) for long chat and docs prose.
+- **Geometry:** Sharp `2px` radii (`--radius: 2px`) and `1px` hairline borders (`border-border`, `border-border-strong`).
+- **Signal vs. status colors:** Reserve signal red (`bg-signal`, `text-signal-text`, `border-signal`, `bg-signal-surface`) for brand emphasis, focus/selection, primary CTA hover, approvals, and items that need user attention. Use muted semantic tokens (`text-status-ok`, `text-status-warn`, `text-status-fail`, `bg-diff-add-bg`, `bg-diff-del-bg`) for machine outcomes, diffs, and logs. Never hardcode dark-only Tailwind palette classes (`zinc-*`, `emerald-*`, `rose-*`) in components; use semantic tokens so both dark and light modes keep readable contrast.
 
 ## Authoring Fumadocs Documentation
 

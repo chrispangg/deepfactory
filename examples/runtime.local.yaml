@@ -1,4 +1,4 @@
-# SpecFoundry Local Developer Runtime Profile
+# DeepFactory Local Developer Runtime Profile
 # Zero external cloud dependencies: SQLite + Local FS + Env/.env.secrets + Docker/Local Sandbox.
 
 state:
