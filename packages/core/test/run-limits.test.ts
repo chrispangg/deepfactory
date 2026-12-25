@@ -119,6 +119,27 @@ describe("a run", () => {
     expect((await stateStore.listRuns({}))[0]).toMatchObject({ factorySource: SOURCE });
   });
 
+  test("of a Blueprint stage keeps its place in line, however slow the database is", async () => {
+    const compiled = compileFactory(resolve(import.meta.dir, "../../../examples/sample-factory"));
+    if (!compiled.ok) throw new Error("The sample factory doesn't compile");
+    const { engine, stateStore } = setUp({ concurrency: 1 });
+    const first = (await engine.enqueueRun({ prompt: "true" })).run;
+    const second = (await engine.enqueueRun({ prompt: "true" })).run;
+    const getRun = stateStore.getRun.bind(stateStore);
+    stateStore.getRun = async (id) => {
+      if (id === first.id) await Bun.sleep(50);
+      return getRun(id);
+    };
+    const started: string[] = [];
+    const execute = (run: RunRecord) =>
+      engine.executeStage(run, "test", {
+        factoryOverride: compiled.factory,
+        beforeStart: async () => void started.push(run.id),
+      });
+    await Promise.all([execute(first), execute(second)]);
+    expect(started).toEqual([first.id, second.id]);
+  });
+
   test("keeps its limits in the sandbox that opens a task's pull request", async () => {
     const { engine, sandbox, repo } = setUp({ limits: { diskGb: 5 } });
     for (const factorySource of [undefined, SOURCE]) {

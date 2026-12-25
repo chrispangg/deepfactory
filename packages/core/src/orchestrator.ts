@@ -1585,7 +1585,7 @@ export class BlueprintOrchestrator {
     run: RunRecord,
   ): Promise<StageRunResult> {
     return toStageRunResult(
-      await this.runEngine.executeStage(run.id, `blueprint:${task.id}`, {
+      await this.runEngine.executeStage(run, `blueprint:${task.id}`, {
         factoryOverride: factory,
         beforeStart: holdLease,
       }),
