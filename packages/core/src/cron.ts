@@ -98,7 +98,8 @@ export function formatUtcMinuteKey(dateUtc: Date): string {
 }
 
 export interface CronSchedulerOptions {
-  factory: CompiledFactory;
+  /** The server's current factory, which can change while it runs. */
+  getFactory: () => CompiledFactory;
   stateStore: StateStore;
   onTrigger: (event: NormalizedTriggerEvent) => Promise<void>;
 }
@@ -112,7 +113,7 @@ export class CronScheduler {
     const minuteKey = formatUtcMinuteKey(nowUtc);
     const fired: NormalizedTriggerEvent[] = [];
 
-    for (const automation of Object.values(this.options.factory.automations)) {
+    for (const automation of Object.values(this.options.getFactory().automations)) {
       if (!automation.enabled) continue;
       for (let i = 0; i < automation.triggers.length; i++) {
         const trigger = automation.triggers[i]!;

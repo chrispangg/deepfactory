@@ -13,8 +13,8 @@ const section = (page: Page, name: string) => page.getByRole("region", { name })
 const promptBox = (page: Page) => page.getByRole("textbox", { name: "What needs doing?" });
 const searchFor = (text: string) => `/?${new URLSearchParams({ q: text }).toString()}`;
 
-async function createWaitingTask(request: APIRequestContext, headers = {}) {
-  const response = await request.post("/api/tasks", { data: { prompt: title }, headers });
+async function createWaitingTask(request: APIRequestContext, headers = {}, prompt = title) {
+  const response = await request.post("/api/tasks", { data: { prompt }, headers });
   const { openGate } = (await response.json()) as { openGate?: { id: string } };
   expect(openGate, "the sample factory pauses schema changes for approval").toBeTruthy();
 }
@@ -145,10 +145,18 @@ test("an approval that never arrived can be tried again", async ({
   await page.route("**/api/gates/*/respond", (route) => route.abort(), { times: 1 });
   await createWaitingTask(request);
   await page.goto(searchFor(title));
-  const approve = page.getByRole("button", { name: `Approve: ${title}` });
+  const approve = page.getByRole("button", { name: `Approve: ${title}`, exact: true });
+  const failure = page.getByText("That approval didn't go through.");
   await approve.click();
-  await expect(page.getByText("That approval didn't go through.")).toBeVisible();
+  await expect(failure).toBeVisible();
+
+  // Any other work refreshes the page, which must not hide the failure.
+  await createWaitingTask(request, {}, `${title} again`);
+  await expect(row(page, `${title} again`)).toBeVisible();
+  await expect(failure).toBeVisible();
+
   await approve.click();
+  await expect(failure).toBeHidden();
   await expect(section(page, "Done")).toContainText(title);
   expect(consoleErrors.filter((text) => !text.includes("ERR_FAILED"))).toEqual([]);
   consoleErrors.length = 0;

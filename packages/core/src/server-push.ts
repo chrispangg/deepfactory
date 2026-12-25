@@ -1,11 +1,16 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtempSync } from "node:fs";
+import { readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import type { SandboxHandle, SandboxProvider } from "@specfoundry/protocol";
 import type { GitAuth } from "./git-auth.ts";
 import { execInSandbox } from "./workspace-snapshot.ts";
 
 const BUNDLE_FILE = ".specfoundry-push.bundle";
+const PUSH_DIR = "specfoundry-push-";
+
+/** Names of the folders this process is pushing from. */
+const activePushes = new Set<string>();
 
 /** Packs the commits in the workspace that `baseSha` doesn't have. */
 export async function exportCommits(
@@ -49,7 +54,8 @@ export async function pushFromServer(
   bundle: Uint8Array,
   branch: string,
 ): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), "specfoundry-push-"));
+  const dir = mkdtempSync(join(tmpdir(), `${PUSH_DIR}${process.pid}-`));
+  activePushes.add(basename(dir));
   const bundleFile = join(dir, BUNDLE_FILE);
   const pushOnto = async (name: string, history: string[]): Promise<string> => {
     const repo = join(dir, name);
@@ -77,6 +83,28 @@ export async function pushFromServer(
     }
   } finally {
     await rm(dir, { recursive: true, force: true });
+    activePushes.delete(basename(dir));
+  }
+}
+
+function isRunning(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ESRCH";
+  }
+}
+
+/** Removes folders with commits that a server left behind when it was killed during a push. */
+export async function removeLeftoverPushes(): Promise<void> {
+  for (const name of await readdir(tmpdir())) {
+    if (!name.startsWith(PUSH_DIR) || activePushes.has(name)) continue;
+    const pid = Number.parseInt(name.slice(PUSH_DIR.length), 10);
+    // Another server on this machine may be pushing. A server that restarts in its container has the number it had before.
+    if (Number.isNaN(pid) || (pid !== process.pid && isRunning(pid))) continue;
+    // One that belongs to another user can't be removed, and shouldn't keep the rest here.
+    await rm(join(tmpdir(), name), { recursive: true, force: true }).catch(() => {});
   }
 }
 

@@ -53,7 +53,7 @@ Before any run or server starts, `@specfoundry/spec` compiles the tree into a de
 3. **Semantic validation** verifies all worker, runner, stage, gate, webhook, and secret references, and checks for fail-closed `extends` and `hooks` rules.
 
 <Callout type="info" title="Immutable snapshots">
-Every Blueprint task saves a `FactorySnapshotRecord` containing the compiled IR into the `StateStore`, so in-flight tasks continue running with the exact blueprint definition they started with even if `factory.yaml` changes on disk.
+Every Blueprint task and every run saves the compiled factory it started with, so a later change to the factory doesn't affect it. See [Which Factory Version a Run Uses](/docs/concepts/cloud-agent-runs#which-factory-version-a-run-uses).
 </Callout>
 
 ## Next Steps

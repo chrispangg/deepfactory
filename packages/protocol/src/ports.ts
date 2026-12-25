@@ -366,6 +366,11 @@ export interface RunRecord {
   triggerSource?: string;
   externalRef?: string;
   factoryName?: string;
+  /**
+   * The saved factory this run started with. Blueprint stages don't have it, because they use the
+   * one of their task. Runs from earlier versions get it when they next start.
+   */
+  factorySnapshotId?: string;
   /** Missing when the run uses the server's own factory. */
   factorySource?: FactorySource;
   workerName: string;
@@ -540,6 +545,7 @@ export interface TaskRetry {
 
 export interface StateStore {
   readonly id: string;
+  /** Changes nothing if there is a snapshot with this id. */
   saveSnapshot(snapshot: FactorySnapshotRecord): Promise<void>;
   getSnapshot(id: string): Promise<FactorySnapshotRecord | null>;
 
@@ -661,6 +667,11 @@ export interface StateStore {
    * Returns true if newly recorded (caller should process), false if already seen (duplicate).
    */
   recordWebhookDelivery(webhookName: string, deliveryId: string): Promise<boolean>;
+
+  /** Something the server decided for itself on an earlier start, or null. */
+  getSetting(name: string): Promise<string | null>;
+  /** Saves the value unless there is one already, and returns the one that's saved. */
+  saveSettingOnce(name: string, value: string): Promise<string>;
 
   /** Lists recent recorded webhook deliveries (most recent first). */
   listWebhookDeliveries?(limit?: number): Promise<WebhookDeliveryRecord[]>;

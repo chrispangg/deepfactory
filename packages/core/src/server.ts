@@ -35,8 +35,10 @@ import { summarizeBenchmarkTrials, type BenchmarkEngine } from "./benchmark-engi
 import { type CloudAgentRunEngine, type RunWorkerPool, UnknownWorkerError } from "./cloud-agent-runner.ts";
 import { CronScheduler } from "./cron.ts";
 import {
+  explainIgnoredComment,
   handleGitHubPrCommentTrigger,
   parseAgentMentionCommand,
+  parseGitHubCommentRoles,
   verifyAndHandleSlackWebhook,
   verifyAndHandleTeamsWebhook,
 } from "./interactive-triggers.ts";
@@ -45,6 +47,7 @@ import { TaskConflictError, type BlueprintOrchestrator, type RunTaskOutcome } fr
 import { TaskRecoveryLoop } from "./task-recovery.ts";
 import { handlePlatformApiRequest } from "./platform-api.ts";
 import { ScorerEngine } from "./scorer-engine.ts";
+import { removeLeftoverPushes } from "./server-push.ts";
 import { parseTaskBudget } from "./task-limit.ts";
 import { summarizeTaskStages, type TaskStage } from "./task-stages.ts";
 import { verifyAndNormalizeGitHubWebhook, verifyCustomWebhook } from "./webhook-ingress.ts";
@@ -249,7 +252,9 @@ export interface ControlPlaneRuntimeInfo {
 }
 
 export interface ControlPlaneDeps {
+  /** The factory to start with. A save in Factory Studio replaces it for everything that starts later. */
   factory: CompiledFactory;
+  onFactoryReloaded?: (factory: CompiledFactory) => void;
   stateStore: StateStore;
   /** Optional ArtifactStore powering /api/v1/runs/:id/files when runEngine is omitted. */
   artifactStore?: ArtifactStore;
@@ -271,6 +276,8 @@ export interface ControlPlaneDeps {
   mcpTokenSecret?: string;
   /** Control plane base URL reachable from inside sandboxes for /api/v1/mcp/multi-agent. */
   mcpControlPlaneUrl?: string;
+  /** Whose GitHub comments may start agents. Falls back to SPECFOUNDRY_GITHUB_COMMENT_ROLES. */
+  githubCommentRoles?: string;
   /** Optional CodeForge adapters (e.g. GitHub PR comment replies). */
   codeForges?: Record<string, CodeForgeAdapter>;
   secretProvider?: SecretProvider;
@@ -283,6 +290,8 @@ export interface ControlPlaneDeps {
   runtimeInfo?: ControlPlaneRuntimeInfo;
   /** Optional Control Plane authentication & RBAC config (falls back to SPECFOUNDRY_API_KEYS). */
   auth?: ControlPlaneAuthConfig;
+  /** Makes the app warn that anyone who can reach the server can use it. */
+  signInNotSetUp?: boolean;
 }
 
 const STATE_CHANGING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
@@ -468,7 +477,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
   };
 
   const dispatcher = new AutomationDispatcher({
-    factory: deps.factory,
+    getFactory: () => currentFactory,
     orchestrator: deps.orchestrator,
     runEngine: deps.runEngine,
     runSync: true,
@@ -486,6 +495,10 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
     const rawBody = new Uint8Array(await req.arrayBuffer());
     return { method: req.method, path: pathname, headers, rawBody };
   };
+
+  const githubCommentRoles = parseGitHubCommentRoles(
+    deps.githubCommentRoles ?? process.env.SPECFOUNDRY_GITHUB_COMMENT_ROLES,
+  );
 
   const mcpTokenSecret =
     deps.mcpTokenSecret ??
@@ -523,7 +536,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       }
       const incoming = await toIncomingRequest(req, pathname);
       const verified = await verifyAndNormalizeGitHubWebhook({
-        factoryName: deps.factory.name,
+        factoryName: currentFactory.name,
         req: incoming,
         secretProvider: deps.secretProvider,
         stateStore: deps.stateStore,
@@ -537,6 +550,17 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           duplicate: true,
           deliveryId: verified.event.deliveryId,
           event: verified.event.event,
+          dispatched: [],
+        });
+      }
+      const ignored = explainIgnoredComment(verified.event.payload, githubCommentRoles);
+      if (ignored) {
+        return jsonResponse({
+          accepted: true,
+          duplicate: false,
+          deliveryId: verified.event.deliveryId,
+          event: verified.event.event,
+          ignored,
           dispatched: [],
         });
       }
@@ -583,7 +607,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       }
       const incoming = await toIncomingRequest(req, pathname);
       const result = await verifyAndHandleSlackWebhook({
-        factoryName: deps.factory.name,
+        factoryName: currentFactory.name,
         req: incoming,
         secretProvider: deps.secretProvider,
         stateStore: deps.stateStore,
@@ -608,7 +632,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       }
       const incoming = await toIncomingRequest(req, pathname);
       const result = await verifyAndHandleTeamsWebhook({
-        factoryName: deps.factory.name,
+        factoryName: currentFactory.name,
         req: incoming,
         secretProvider: deps.secretProvider,
         stateStore: deps.stateStore,
@@ -624,7 +648,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
     const customWebhookMatch = pathname.match(/^\/webhooks\/([^/]+)$/);
     if (customWebhookMatch && req.method === "POST") {
       const webhookName = decodeURIComponent(customWebhookMatch[1]!);
-      const webhook = deps.factory.webhooks[webhookName];
+      const webhook = currentFactory.webhooks[webhookName];
       if (!webhook) {
         return jsonResponse({ error: `Unknown webhook '${webhookName}'.` }, 404);
       }
@@ -633,7 +657,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       }
       const incoming = await toIncomingRequest(req, pathname);
       const verified = await verifyCustomWebhook({
-        factoryName: deps.factory.name,
+        factoryName: currentFactory.name,
         webhook,
         req: incoming,
         queryParams: url.searchParams,
@@ -692,16 +716,16 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
 
       return jsonResponse({
         ok: true,
-        factoryName: deps.factory.name,
-        schemaVersion: deps.factory.schemaVersion,
+        factoryName: currentFactory.name,
+        schemaVersion: currentFactory.schemaVersion,
         authEnabled: authConfig.enabled,
         counts: {
-          workers: Object.keys(deps.factory.workers).length,
-          runners: Object.keys(deps.factory.runners).length,
-          stages: deps.factory.blueprint
-            ? Object.keys(deps.factory.blueprint.stageIndex).length
+          workers: Object.keys(currentFactory.workers).length,
+          runners: Object.keys(currentFactory.runners).length,
+          stages: currentFactory.blueprint
+            ? Object.keys(currentFactory.blueprint.stageIndex).length
             : 0,
-          scorers: Object.keys(deps.factory.scorers).length,
+          scorers: Object.keys(currentFactory.scorers).length,
         },
         ...(deps.runtimeInfo ? { runtime: deps.runtimeInfo } : {}),
       });
@@ -715,6 +739,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           user: null,
           role: null,
           authEnabled: false,
+          ...(deps.signInNotSetUp ? { signInNotSetUp: true } : {}),
         });
       }
       const current = authenticateCredentials(req, authConfig);
@@ -847,7 +872,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
 
           send({
             type: "connected",
-            payload: { factoryName: deps.factory.name },
+            payload: { factoryName: currentFactory.name },
             ts: new Date().toISOString(),
           });
 
@@ -923,7 +948,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
 
       try {
         const budget = parseTaskBudget(body.budget);
-        const task = await deps.orchestrator.startTask(deps.factory, {
+        const task = await deps.orchestrator.startTask(currentFactory, {
           prompt,
           triggerSource: body.triggerSource ?? "web",
           ...(body.startStage ? { startStage: body.startStage } : {}),
@@ -1075,8 +1100,8 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
 
     if (pathname === "/api/automations" && req.method === "GET") {
       return jsonResponse({
-        automations: Object.values(deps.factory.automations),
-        webhooks: Object.values(deps.factory.webhooks),
+        automations: Object.values(currentFactory.automations),
+        webhooks: Object.values(currentFactory.webhooks),
       });
     }
 
@@ -1452,7 +1477,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
 
       const scorerEngine = deps.scorerEngine ?? new ScorerEngine({ stateStore: deps.stateStore });
       try {
-        const scores = await scorerEngine.scoreRun(deps.factory, runId, {
+        const scores = await scorerEngine.scoreRun(currentFactory, runId, {
           ...(body.scorerSlug ? { scorerSlug: body.scorerSlug } : {}),
         });
         if (scores.length > 0) {
@@ -1569,7 +1594,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
 
     // === Slice 10: Benchmark Suites API (/api/v1/benchmarks) ===
     if (pathname === "/api/v1/benchmarks" && req.method === "GET") {
-      const suites = Object.values(deps.factory.benchmarks);
+      const suites = Object.values(currentFactory.benchmarks);
       const benchRuns = await deps.stateStore.listBenchmarkRuns(25);
       const enrichedRuns = await Promise.all(
         benchRuns.map(async (run) => {
@@ -1614,7 +1639,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         return jsonResponse({ error: "Invalid JSON body." }, 400);
       }
       try {
-        const result = await deps.benchmarkEngine.runSuite(deps.factory, suiteSlug, body);
+        const result = await deps.benchmarkEngine.runSuite(currentFactory, suiteSlug, body);
         return jsonResponse(result, 201);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -1628,6 +1653,8 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       onFactoryReloaded: (updated) => {
         currentFactory = updated;
         blueprintGraph = buildBlueprintGraph(updated);
+        deps.runEngine?.setFactory(updated);
+        deps.onFactoryReloaded?.(updated);
       },
       stateStore: deps.stateStore,
       artifactStore: deps.artifactStore,
@@ -1669,12 +1696,21 @@ export function startControlPlaneServer(options: StartServerOptions) {
     options.runEngine?.getMultiAgentMcpConfig()?.tokenSecret ??
     process.env.SPECFOUNDRY_MCP_SECRET ??
     randomBytes(32).toString("hex");
-  const handler = createControlPlaneHandler({ ...options, eventBus, mcpTokenSecret });
+  let currentFactory = options.factory;
+  const handler = createControlPlaneHandler({
+    ...options,
+    eventBus,
+    mcpTokenSecret,
+    onFactoryReloaded: (factory) => {
+      currentFactory = factory;
+      options.onFactoryReloaded?.(factory);
+    },
+  });
 
   let cronScheduler: CronScheduler | null = null;
   if (options.enableCron !== false) {
     const dispatcher = new AutomationDispatcher({
-      factory: options.factory,
+      getFactory: () => currentFactory,
       orchestrator: options.orchestrator,
       runEngine: options.runEngine,
       runSync: true,
@@ -1684,7 +1720,7 @@ export function startControlPlaneServer(options: StartServerOptions) {
       },
     });
     cronScheduler = new CronScheduler({
-      factory: options.factory,
+      getFactory: () => currentFactory,
       stateStore: options.stateStore,
       onTrigger: async (event) => {
         await dispatcher.dispatch(event);
@@ -1714,6 +1750,8 @@ export function startControlPlaneServer(options: StartServerOptions) {
       enabled: true,
     });
   }
+
+  void removeLeftoverPushes().catch(() => {});
 
   const workerPool = options.workerPool;
   if (workerPool && options.enableWorker !== false) {

@@ -26,6 +26,8 @@ Run `docker compose up --build -d` after every update, so the sandbox image is r
 
 If your runners still name `node:22-bookworm`, real agents can't start, because that image has no agent CLIs. Change `dockerImage` to `specfoundry-agents:1`, or to your own image.
 
+If you never set `SPECFOUNDRY_API_KEYS`, sign-in stays off after the upgrade, and the web app now warns you. See [how to turn it on](/docs/self-hosting/security-and-networking#when-no-keys-are-set).
+
 If your Blueprint has groups, several gates on a stage, a gate on its last stage, or conditions on a start, read [what changed](/docs/concepts/blueprints-and-gates#blueprints-written-for-earlier-versions) first.
 
 ### Mounting Your Own Factory
@@ -40,7 +42,7 @@ SPECFOUNDRY_API_KEYS=admin:admin:sf_key_replace_me
 GITHUB_TOKEN=ghp_...
 ```
 
-`SPECFOUNDRY_API_KEYS`, `SPECFOUNDRY_SESSION_SECRET` and `GITHUB_TOKEN` reach the server only when they're set. Without API keys, sign-in is off. To check it, see [Checking That Auth Is On](/docs/self-hosting/security-and-networking#checking-that-auth-is-on).
+`SPECFOUNDRY_API_KEYS`, `SPECFOUNDRY_SESSION_SECRET` and `GITHUB_TOKEN` reach the server only when they're set. Without API keys, a new install [makes an admin key](/docs/self-hosting/security-and-networking#when-no-keys-are-set) and prints it in the log. To check that sign-in is on, see [Checking That Auth Is On](/docs/self-hosting/security-and-networking#checking-that-auth-is-on).
 
 A variable in `.env` does nothing unless the Compose file lists it under the service's `environment:`. To pass on one it doesn't list, such as `GITLAB_TOKEN`, add it in `docker-compose.override.yml`:
 

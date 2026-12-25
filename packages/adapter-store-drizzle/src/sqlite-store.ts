@@ -79,6 +79,7 @@ CREATE TABLE IF NOT EXISTS runs (
   trigger_source TEXT NOT NULL DEFAULT 'blueprint',
   external_ref TEXT,
   factory_name TEXT,
+  factory_snapshot_id TEXT,
   factory_source_json TEXT,
   worker_name TEXT NOT NULL,
   harness_type TEXT NOT NULL,
@@ -218,6 +219,11 @@ CREATE TABLE IF NOT EXISTS webhook_deliveries (
   received_at TEXT NOT NULL,
   PRIMARY KEY (webhook_name, delivery_id)
 );
+
+CREATE TABLE IF NOT EXISTS settings (
+  name TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
 `;
 
 const EXTRA_TASK_COLUMNS: Array<[string, string]> = [
@@ -233,6 +239,7 @@ const EXTRA_RUN_COLUMNS: Array<[string, string]> = [
   ["trigger_source", "TEXT NOT NULL DEFAULT 'blueprint'"],
   ["external_ref", "TEXT"],
   ["factory_name", "TEXT"],
+  ["factory_snapshot_id", "TEXT"],
   ["factory_source_json", "TEXT"],
   ["model", "TEXT"],
   ["reasoning_level", "TEXT"],
@@ -317,6 +324,7 @@ function mapRunRow(row: typeof schema.runs.$inferSelect): RunRecord {
     ...(row.triggerSource ? { triggerSource: row.triggerSource } : {}),
     ...(row.externalRef ? { externalRef: row.externalRef } : {}),
     ...(row.factoryName ? { factoryName: row.factoryName } : {}),
+    ...(row.factorySnapshotId ? { factorySnapshotId: row.factorySnapshotId } : {}),
     ...(row.factorySourceJson
       ? { factorySource: JSON.parse(row.factorySourceJson) as FactorySource }
       : {}),
@@ -431,6 +439,7 @@ export class SqliteStateStore implements StateStore {
         compiledIrJson: JSON.stringify(snapshot.compiledIr),
         createdAt: snapshot.createdAt,
       })
+      .onConflictDoNothing()
       .run();
   }
 
@@ -698,6 +707,7 @@ export class SqliteStateStore implements StateStore {
         triggerSource: run.triggerSource ?? (run.taskId ? "blueprint" : "api"),
         externalRef: run.externalRef ?? null,
         factoryName: run.factoryName ?? null,
+        factorySnapshotId: run.factorySnapshotId ?? null,
         factorySourceJson: run.factorySource ? JSON.stringify(run.factorySource) : null,
         workerName: run.workerName,
         harnessType: run.harnessType,
@@ -763,6 +773,7 @@ export class SqliteStateStore implements StateStore {
       updatedAt: patch.updatedAt ?? new Date().toISOString(),
     };
     if (patch.title !== undefined) values.title = patch.title;
+    if (patch.factorySnapshotId !== undefined) values.factorySnapshotId = patch.factorySnapshotId;
     if (patch.model !== undefined) values.model = patch.model;
     if (patch.reasoningLevel !== undefined) values.reasoningLevel = patch.reasoningLevel;
     if (patch.runnerName !== undefined) values.runnerName = patch.runnerName;
@@ -1406,6 +1417,19 @@ export class SqliteStateStore implements StateStore {
       )
       .run(webhookName, deliveryId, new Date().toISOString());
     return res.changes > 0;
+  }
+
+  async getSetting(name: string): Promise<string | null> {
+    const [row] = await this.db
+      .select()
+      .from(schema.settings)
+      .where(eq(schema.settings.name, name));
+    return row?.value ?? null;
+  }
+
+  async saveSettingOnce(name: string, value: string): Promise<string> {
+    await this.db.insert(schema.settings).values({ name, value }).onConflictDoNothing();
+    return (await this.getSetting(name))!;
   }
 
   async listWebhookDeliveries(limit = 50): Promise<WebhookDeliveryRecord[]> {

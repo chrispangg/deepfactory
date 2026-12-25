@@ -95,6 +95,7 @@ function mapRunRow(row: Record<string, unknown>): RunRecord {
     ...(row.trigger_source ? { triggerSource: String(row.trigger_source) } : {}),
     ...(row.external_ref ? { externalRef: String(row.external_ref) } : {}),
     ...(row.factory_name ? { factoryName: String(row.factory_name) } : {}),
+    ...(row.factory_snapshot_id ? { factorySnapshotId: String(row.factory_snapshot_id) } : {}),
     ...(row.factory_source != null
       ? { factorySource: parseJson<FactorySource>(row.factory_source) }
       : {}),
@@ -461,8 +462,8 @@ export class PgStateStore implements StateStore {
     const now = new Date().toISOString();
     await this.pg.query(
       `INSERT INTO runs
-       (id, task_id, parent_run_id, scope_path, stage_name, title, trigger_source, external_ref, factory_name, worker_name, harness_type, model, reasoning_level, runner_name, harness_session_id, sandbox_target, repo_spec, workspace_snapshot_key, git_outcome, status, inputs, outputs, usage, lease_owner, lease_expires_at, cancel_requested_at, error_code, error_message, created_at, started_at, finished_at, updated_at, factory_source)
-       VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17::jsonb, $18, $19::jsonb, $20, $21::jsonb, $22::jsonb, $23::jsonb, $24, $25::timestamptz, $26::timestamptz, $27, $28, $29::timestamptz, $30::timestamptz, $31::timestamptz, $32::timestamptz, $33::jsonb)`,
+       (id, task_id, parent_run_id, scope_path, stage_name, title, trigger_source, external_ref, factory_name, worker_name, harness_type, model, reasoning_level, runner_name, harness_session_id, sandbox_target, repo_spec, workspace_snapshot_key, git_outcome, status, inputs, outputs, usage, lease_owner, lease_expires_at, cancel_requested_at, error_code, error_message, created_at, started_at, finished_at, updated_at, factory_snapshot_id, factory_source)
+       VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17::jsonb, $18, $19::jsonb, $20, $21::jsonb, $22::jsonb, $23::jsonb, $24, $25::timestamptz, $26::timestamptz, $27, $28, $29::timestamptz, $30::timestamptz, $31::timestamptz, $32::timestamptz, $33, $34::jsonb)`,
       [
         run.id,
         run.taskId ?? null,
@@ -496,6 +497,7 @@ export class PgStateStore implements StateStore {
         run.startedAt ?? now,
         run.finishedAt ?? null,
         run.updatedAt ?? run.startedAt ?? now,
+        run.factorySnapshotId ?? null,
         run.factorySource ? JSON.stringify(run.factorySource) : null,
       ],
     );
@@ -556,6 +558,10 @@ export class PgStateStore implements StateStore {
     if (patch.title !== undefined) {
       sets.push(`title = $${idx++}`);
       params.push(patch.title);
+    }
+    if (patch.factorySnapshotId !== undefined) {
+      sets.push(`factory_snapshot_id = $${idx++}`);
+      params.push(patch.factorySnapshotId);
     }
     if (patch.model !== undefined) {
       sets.push(`model = $${idx++}`);
@@ -1249,6 +1255,19 @@ export class PgStateStore implements StateStore {
       [webhookName, deliveryId],
     );
     return res.rows.length > 0;
+  }
+
+  async getSetting(name: string): Promise<string | null> {
+    const res = await this.pg.query(`SELECT value FROM settings WHERE name = $1`, [name]);
+    return res.rows[0] ? String(res.rows[0].value) : null;
+  }
+
+  async saveSettingOnce(name: string, value: string): Promise<string> {
+    await this.pg.query(
+      `INSERT INTO settings (name, value) VALUES ($1, $2) ON CONFLICT (name) DO NOTHING`,
+      [name, value],
+    );
+    return (await this.getSetting(name))!;
   }
 
   async listWebhookDeliveries(limit = 50): Promise<WebhookDeliveryRecord[]> {

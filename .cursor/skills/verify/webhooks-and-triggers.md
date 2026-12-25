@@ -4,3 +4,4 @@
 - The `webhook_deliveries` SQLite and Postgres idempotency table: `packages/adapter-store-drizzle/test/store.test.ts`.
 - The CLI's `trigger`: `apps/cli/test/cli.test.ts`.
 - Interactive PR, Slack and Teams triggers (`packages/core/src/interactive-triggers.ts`): `packages/core/test/interactive-triggers.test.ts`.
+- Whose GitHub comments and reviews start agents, for `/specfoundry` and for automations (`explainIgnoredComment` in `interactive-triggers.ts`): `packages/core/test/interactive-triggers.test.ts`.

@@ -59,6 +59,7 @@ export const pgRuns = pgTable(
     triggerSource: text("trigger_source").notNull().default("blueprint"),
     externalRef: text("external_ref"),
     factoryName: text("factory_name"),
+    factorySnapshotId: text("factory_snapshot_id"),
     factorySource: jsonb("factory_source"),
     workerName: text("worker_name").notNull(),
     harnessType: text("harness_type").notNull(),
@@ -222,6 +223,11 @@ export const pgBenchmarkTrials = pgTable(
   },
   (t) => [index("pg_idx_benchmark_trials_run").on(t.benchmarkRunId)],
 );
+
+export const pgSettings = pgTable("settings", {
+  name: text("name").primaryKey(),
+  value: text("value").notNull(),
+});
 
 export const pgWebhookDeliveries = pgTable(
   "webhook_deliveries",

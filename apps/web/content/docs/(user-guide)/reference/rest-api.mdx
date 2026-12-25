@@ -8,7 +8,7 @@ All Control Plane endpoints are served on port `4310` by default (`packages/core
 ## Authentication & CSRF Rules
 
 - **Public endpoints** — `GET /api/health`, `GET /api/auth/me`, `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/search`, and static UI/docs routes.
-- **Protected `/api/*` & `/api/v1/*`** — When Control Plane auth is enabled (`auth.enabled: true` or `SPECFOUNDRY_API_KEYS` set), requests must supply `Authorization: Bearer <key>`, `X-API-Key: <key>`, a valid `sf_session` cookie, or `?token=<key>` on SSE `/stream` endpoints.
+- **Protected `/api/*` & `/api/v1/*`** — When [sign-in is on](/docs/self-hosting/security-and-networking#when-no-keys-are-set), requests must supply `Authorization: Bearer <key>`, `X-API-Key: <key>`, a valid `sf_session` cookie, or `?token=<key>` on SSE `/stream` endpoints.
 - **RBAC** — `viewer` tokens are limited to read-only `GET` requests (`403` on `POST`/`PUT`/`PATCH`/`DELETE`). `operator` and `admin` tokens can perform mutations.
 - **CSRF protection** — Mutating browser requests with a cross-site `Sec-Fetch-Site` header (anything other than `same-origin` or `none`) are rejected with `403`.
 
@@ -17,7 +17,7 @@ All Control Plane endpoints are served on port `4310` by default (`packages/core
 | Method | Path | Description |
 | --- | --- | --- |
 | `GET` | `/api/health` | Verifies `StateStore` connectivity; returns `factoryName`, `schemaVersion`, `authEnabled`, entity `counts`, and active `runtime` providers (`503` if DB unreachable) |
-| `GET` | `/api/auth/me` | Returns `{ authenticated, user, role, authEnabled }` for the current cookie or header credentials |
+| `GET` | `/api/auth/me` | Returns `{ authenticated, user, role, authEnabled }` for the current cookie or header credentials. Also `signInNotSetUp: true` when other machines can use the server without signing in and nobody chose that |
 | `POST` | `/api/auth/login` | Exchanges `{ apiKey }` (also accepts `key` or `token`) for a signed `HttpOnly` `sf_session` cookie (`SameSite=Lax`) |
 | `POST` | `/api/auth/logout` | Clears the `sf_session` cookie |
 
@@ -72,7 +72,7 @@ When a task fails for a reason that isn't a failed run, `task.errorMessage` says
 | --- | --- | --- |
 | `GET` | `/api/v1/runs` | Lists runs. Query params: `status` (CSV), `harness`, `parentRunId`, `standalone=true`, `limit` (default `50`) |
 | `POST` | `/api/v1/runs` | Enqueues a new run (`202`, or `?sync=true` for `201`). Body: `{ prompt, title?, worker?, harness?, model?, reasoningLevel?, runner?, repo?, triggerSource?, externalRef?, parentRunId?, author?, budget? }`. A `worker` that isn't in the factory is refused (`400`) |
-| `GET` | `/api/v1/runs/:id` | Returns `{ run, messages, eventsCount, scores, children, mailbox }` |
+| `GET` | `/api/v1/runs/:id` | Returns `{ run, messages, eventsCount, scores, children, mailbox }`. `run.factorySnapshotId` names [the factory version the run uses](/docs/concepts/cloud-agent-runs#which-factory-version-a-run-uses), except for a Blueprint's stages, which use their task's `snapshotId` |
 | `GET` | `/api/v1/runs/:id/events` | Lists normalized events for a run. Optional `?afterSeq=<n>` |
 | `GET` | `/api/v1/runs/:id/stream` | Per-run SSE stream; replays backlog honoring `?afterSeq=` or `Last-Event-ID`, then streams live frames |
 | `GET` | `/api/v1/runs/:id/diff` | Returns `{ runId, snapshotKey, stats, unifiedDiff, untrackedFiles }`, compared with the commit the run's branch started from |
@@ -96,7 +96,7 @@ When a task fails for a reason that isn't a failed run, `task.errorMessage` says
 | `POST` | `/api/v1/benchmarks/:slug/run` | Runs a benchmark suite (`201`). Optional body `{ configFilter?, taskFilter? }` |
 | `GET` | `/api/v1/analytics/spend` | Aggregates up to 500 recent runs into `{ totals, byWorker, byModel, byDay }` |
 | `GET` | `/api/v1/factory/files` | Lists all editable Open Factory Spec files under the factory root, or reads a single file with `?path=<relPath>` |
-| `PUT` | `/api/v1/factory/files` | Validates `{ path, content, validateOnly? }` against the full `v0.2.0` compiler in an isolated temp overlay; saves and hot-reloads when `validateOnly` is false |
+| `PUT` | `/api/v1/factory/files` | Validates `{ path, content, validateOnly? }` against the full `v0.2.0` compiler in an isolated temp overlay; saves when `validateOnly` is false. [Whatever starts next](/docs/foundry-config/studio-and-analytics#when-a-change-takes-effect) uses the change, without a restart |
 | `GET` | `/api/v1/webhooks/deliveries` | Lists configured custom webhooks and recent recorded webhook deliveries (`?limit=50`, max `500`) |
 
 ## Multi-Agent MCP & External Webhooks
@@ -104,7 +104,7 @@ When a task fails for a reason that isn't a failed run, `task.errorMessage` says
 | Method | Path | Authentication | Description |
 | --- | --- | --- | --- |
 | `POST` | `/api/v1/mcp/multi-agent` | Run-scoped HMAC `Bearer sf_run_...` | Streamable HTTP JSON-RPC 2.0 MCP server exposing `spawn_child_run`, `list_child_runs`, `get_child_run`, `get_child_changes`, `apply_child_changes`, `wait_for_children`, `send_mailbox_message`, and `read_mailbox`. Returns `401` once the token's run has ended |
-| `POST` | `/webhooks/github` | `X-Hub-Signature-256` (`GITHUB_WEBHOOK_SECRET`) | Dispatches GitHub automations and handles `/specfoundry` / `@specfoundry` PR comment triggers |
+| `POST` | `/webhooks/github` | `X-Hub-Signature-256` (`GITHUB_WEBHOOK_SECRET`) | Dispatches GitHub automations and handles `/specfoundry` / `@specfoundry` PR comment triggers. A comment from someone who [may not start agents](/docs/foundry-config/automations-and-webhooks#whose-github-comments-count) returns `200` with the reason in `ignored` |
 | `POST` | `/webhooks/slack` | `X-Slack-Signature` + timestamp (`SLACK_SIGNING_SECRET`) | Handles `url_verification`, slash commands, and `app_mention` thread runs |
 | `POST` | `/webhooks/teams` | `Authorization: HMAC <base64>` (`TEAMS_WEBHOOK_SECRET`) | Handles Teams outgoing webhook mentions and returns an Adaptive Card |
 | `POST` | `/webhooks/:name` | Configured `authMode` (`token`, `url-token`, `signature`) | Custom webhook defined in `webhooks/<name>.yaml` with durable delivery-ID deduplication |

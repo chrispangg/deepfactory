@@ -1,6 +1,6 @@
 ---
 title: Contributing
-description: Local development setup (Bun + Node.js 22), running the full verification gate, and pull request hygiene.
+description: Local development setup (Bun + Node.js 22), running the full verification gate, pull request hygiene, and licensing.
 ---
 
 ## Prerequisites
@@ -11,8 +11,10 @@ description: Local development setup (Bun + Node.js 22), running the full verifi
 
 ## Local Development Workflow
 
+SpecFoundry doesn't have a public repository yet. Replace `<repository-url>` with the address of the repository you were given access to.
+
 ```bash
-git clone https://github.com/specfoundry/specfoundry.git
+git clone <repository-url> specfoundry
 cd specfoundry
 bun install
 ```
@@ -39,14 +41,17 @@ Run `bun run verify` before opening or updating any pull request:
 bun run verify
 ```
 
-`bun run verify` executes six sequential checks:
+`bun run verify` executes nine sequential checks:
 
 1. `bun run typecheck` — Workspace TypeScript check (`tsc --noEmit`) plus `next typegen && tsc --noEmit` inside `apps/web`, including its tests (`tsconfig.test.json`).
 2. `bun test` — Full unit, integration, and protocol conformance test suite across all packages.
 3. `bun run build:web` — Builds the Next.js 16 static export into `apps/web/out` (including Fumadocs MDX compilation, static search index, and `/llms.txt` / `/llms-full.txt`).
-4. `bun run docs:check` — Validates every `meta.json` (no orphan MDX pages, no missing entries) and checks all internal links and anchors via `next-validate-link`.
-5. `bun run validate:sample` — Validates `examples/sample-factory` against Open Factory Spec `v0.2.0`.
-6. `bun run run:sample:mock` — Runs an end-to-end smoke test of a worker execution using the `mock` harness and `local` sandbox.
+4. `bun run build:demo` — Builds the [browser demo](#browser-demo) into `apps/web/out-demo`.
+5. `bun run docs:check` — Validates every `meta.json` (no orphan MDX pages, no missing entries) and checks all internal links and anchors via `next-validate-link`.
+6. `bun run docs:changed` — Fails when your branch changes code but no docs page. See [Docs With Every Change](#docs-with-every-change).
+7. `bun run imports:check` — Checks that imports in `apps/web/src/` only go from `app` to `features` to shared code, with no imports between features and no barrel files.
+8. `bun run validate:sample` — Validates `examples/sample-factory` against Open Factory Spec `v0.2.0`.
+9. `bun run run:sample:mock` — Runs an end-to-end smoke test of a worker execution using the `mock` harness and `local` sandbox.
 
 Tests never sign their Git commits, even if your own Git config does: `test/setup.ts` turns signing off for `bun test` and for the servers the browser tests start. A test server that reads request bodies should answer `HEAD` first, because some cloud editors send one to every new port.
 
@@ -64,14 +69,41 @@ bun run build:web
 | Check | What it runs |
 | --- | --- |
 | `types` | `bun run typecheck` |
-| `unit` | `bun test` |
-| `build` | `bun run build:web` |
+| `unit` | `bun test --parallel=3` |
+| `build` | `bun run build:web` and `bun run build:demo` |
 | `docs` | `bun run docs:check` |
+| `docs-changed` | `bun run docs:changed`, on pull requests only |
 | `imports` | `bun run imports:check` |
 | `sample` | `bun run validate:sample` and `bun run run:sample:mock` |
-| `browser` | `bun run test:web`, on the web app from `build` |
+| `browser` | `bun run test:web`, on the web app and demo from `build` |
+| `services` | The tests that need Docker or PostgreSQL, when sandbox, database, server or CLI code changes |
 
-To read a job's log, run `origin pr checks <number> --log <check>`. Tests that need Docker or PostgreSQL are skipped there, so run those yourself when you change that code.
+To read a job's log, run `origin pr checks <number> --log <check>`.
+
+### Docker and PostgreSQL Tests
+
+`bun test` skips these unless you say where to run them. With Docker running and an empty PostgreSQL database:
+
+```bash
+bun run sandbox:build
+export SPECFOUNDRY_TEST_DOCKER_IMAGE=specfoundry-agents:1
+export SPECFOUNDRY_TEST_POSTGRES_URL=postgres://postgres@127.0.0.1:5432/postgres
+bun test
+```
+
+This tests with the default sandbox image. You can set another one that has `sh`, `git`, `curl` and Node.js, no entrypoint, and a tag in its name, but keep the default image too: each sandbox's network runs on it. The network tests need internet access. The tests create their own databases, so the user in the URL needs permission to do that. They use a scripted agent, so they need no model or keys.
+
+### Docs With Every Change
+
+`bun run docs:changed` compares your branch, including work you haven't committed, with `origin/main`. If code changed but nothing under `apps/web/content/docs/` did, it fails and lists the pages that describe that code. The list comes from the table in `AGENTS.md`. Tests don't count as code.
+
+If users and developers won't notice your change, say why in any commit message on the branch:
+
+```bash
+git commit --allow-empty -m "No docs needed: only renames an internal function"
+```
+
+The check passes when any page changed, so make sure yourself that it's the right one. To compare with another commit, run `bun run docs:changed <commit>`.
 
 ### Browser Smoke Tests
 
@@ -82,10 +114,40 @@ Run it after changing anything under `apps/web/src/`. It is separate from `bun r
 ```bash
 bunx playwright install chromium
 bun run build:web
+bun run build:demo
 bun run test:web
 ```
 
 To use a browser you already have, set `PLAYWRIGHT_CHROMIUM_PATH` to its executable.
+
+### Browser Demo
+
+`demo/` makes a public demo of the web app that needs no server, agent or key. It plays back a recording of real API answers in the visitor's browser, and keeps what they do in their own tab. Normal builds and Docker images don't contain it.
+
+```bash
+bun run build:demo   # Build it into apps/web/out-demo
+bun run serve:demo   # Open it on http://127.0.0.1:4320/demo
+```
+
+The build is plain files. Any static host can serve them under `/demo`, if it finds `chat.html` for `/demo/chat`. The demo can't send anything to another site: its pages carry a Content Security Policy, and `apps/web/e2e/demo.e2e.ts` fails on any request except for its own files.
+
+To embed it in a page on any site, use a frame:
+
+```html
+<iframe src="https://example.com/demo" title="Demo" loading="lazy" style="width: 100%; height: 720px; border: 0"></iframe>
+```
+
+To open on the plan that waits for approval, use `/demo/chat?id=task-approval-1`. The host must allow framing, so don't send `X-Frame-Options`. If you add a `sandbox` attribute, it needs `allow-scripts`, `allow-same-origin` and `allow-top-navigation-by-user-activation`.
+
+Record it again after changing the shop in `demo/shop/`, the requests in `demo/record.ts`, or an API answer the app reads:
+
+```bash
+bun run demo:record
+```
+
+This runs a real server on the shop with a scripted agent, and replaces `demo/recording.json`. The prompts and the agent's name in the demo come from that file, so nothing else needs editing.
+
+To record a real agent, add `--agent claude-code` or `--agent codex`. That uses your own key and costs money, and the recording fails if the agent doesn't ask for the approvals the demo needs. Read the result before you commit it, because it will be public.
 
 ### Sandbox Image
 
@@ -97,12 +159,6 @@ To use a browser you already have, set `PLAYWRIGHT_CHROMIUM_PATH` to its executa
 
 ### Other Checks
 
-After changing anything under `apps/web/src/`, check that imports only go from `app` to `features` to shared code, with no imports between features and no barrel files:
-
-```bash
-bun run imports:check
-```
-
 When adding or editing documentation pages, run the Fumadocs structural linter inside `apps/web`:
 
 ```bash
@@ -113,5 +169,15 @@ cd apps/web && npx @fumadocs/cli@latest agent
 
 - Add or update unit tests (and protocol conformance tests when changing any adapter).
 - Keep `apps/web/src/features/*` strictly isolated (no cross-feature imports, no barrel files).
-- Update the matching Fumadocs MDX pages under `apps/web/content/docs/` in the **same PR** whenever you change CLI commands/flags, REST endpoints, `runtime.yaml` keys, environment variables, Open Factory Spec support, or adapters.
+- Update the matching Fumadocs MDX pages under `apps/web/content/docs/` in the **same PR** whenever you change CLI commands/flags, REST endpoints, `runtime.yaml` keys, environment variables, Open Factory Spec support, or adapters. `bun run docs:changed` reminds you.
 - Register every new MDX file in its folder's `meta.json` and confirm `bun run verify` is green.
+- Sign off every commit with `git commit -s`. `CONTRIBUTING.md` in the repository root explains what that certifies.
+- If you copy code or files from another project, check that its license allows it and add its notice to `THIRD_PARTY_NOTICES.md`.
+
+## License
+
+SpecFoundry is licensed under the Apache License 2.0 (`LICENSE`). `THIRD_PARTY_NOTICES.md` lists the work it includes from other projects, such as the Open Factory Spec schemas (MIT).
+
+The Control Plane image holds both files in `/app`.
+
+Give every new `package.json` the field `"license": "Apache-2.0"`.

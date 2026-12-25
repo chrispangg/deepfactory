@@ -3,7 +3,7 @@ title: Security & Networking
 description: Harden self-hosted SpecFoundry deployments with Control Plane Auth & RBAC, Secret Redaction, Budget Guardrails, EgressProxy, and TLS reverse proxies.
 ---
 
-Before exposing a SpecFoundry Control Plane outside `127.0.0.1`, enable Control Plane authentication, set a shared session secret, and verify your sandbox isolation model.
+Before exposing a SpecFoundry Control Plane outside `127.0.0.1`, check that sign-in is on, set a shared session secret, and verify your sandbox isolation model.
 
 ## Control Plane Authentication & RBAC
 
@@ -19,13 +19,37 @@ SPECFOUNDRY_API_KEYS=alice:admin:sf_key_admin_...,ci-runner:operator:sf_key_ops_
 SPECFOUNDRY_SESSION_SECRET=<64-hex-random-secret>
 ```
 
+That's the `.env` file next to `docker-compose.yml`. Without Compose, name it: `specfoundry serve --env-file .env`.
+
 When at least one key is present (or `SPECFOUNDRY_AUTH_ENABLED=true` / `auth.enabled: true`), every `/api/*` and `/api/v1/*` endpoint (except `/api/health`, `/api/auth/*`, and the public `/api/search` docs index) requires authentication.
+
+### When No Keys Are Set
+
+What happens depends on who can reach the server:
+
+| Server | Sign-in |
+| --- | --- |
+| Listens only on this machine, such as `127.0.0.1` | Off |
+| New, and other machines can reach it | On. The first start makes an admin key and prints it in the log |
+| In use without keys before the upgrade, and other machines can reach it | Off, so that nobody is locked out. The log and the web app warn you until you choose |
+
+A Docker container always counts as reachable. If you put a tunnel or reverse proxy in front of a server that listens only on `127.0.0.1`, set `SPECFOUNDRY_API_KEYS`, because SpecFoundry can't tell that others can reach it.
+
+The key is kept in the database, so restarts and replicas use the same one. To see it again:
+
+```bash
+docker compose exec control-plane specfoundry admin-key
+```
+
+Setting `SPECFOUNDRY_API_KEYS` replaces that key. If you remove your keys later, sign-in stays on with the server's own key.
+
+To choose for yourself, set `SPECFOUNDRY_AUTH_ENABLED` or `auth.enabled`. With `true`, a server without keys makes one. With `false`, sign-in is off and there's no warning. Use `false` only when something else already keeps strangers away.
 
 ### Checking That Auth Is On
 
 Open `https://<your-domain>/api/health` in a private browser window. It works without signing in, and should show `"authEnabled":true`.
 
-If it shows `false`, anyone who can reach the server can read every run, start runs that use your provider keys, and open pull requests with your git token. Set `SPECFOUNDRY_API_KEYS`, then deploy again. The repository's Compose files pass it on from `.env` or Dokploy's **Environment** tab. If you use your own Compose file, [list it there too](/docs/self-hosting/dokploy-and-coolify#raw-compose-files), or the value does nothing. If the server was public while auth was off, replace those keys.
+If it shows `false`, anyone who can reach the server can read every run, start runs that use your provider keys, and open pull requests with your git token. Set `SPECFOUNDRY_API_KEYS` or `SPECFOUNDRY_AUTH_ENABLED=true`, then deploy again. The repository's Compose files pass both on from `.env` or Dokploy's **Environment** tab. If you use your own Compose file, [list them there too](/docs/self-hosting/dokploy-and-coolify#raw-compose-files), or they do nothing. If the server was public while auth was off, replace those keys.
 
 ### Supported Credential Methods
 
@@ -54,6 +78,28 @@ Even when auth is disabled locally, `server.ts` rejects cross-site browser mutat
 - **Git Tokens** — Each forge's token is sent [only to that forge's own host](/docs/cloud-runs/pull-request-delivery#where-the-token-goes), whatever clone URL a run asks for. It's used in the sandbox only to clone, before the agent starts. [The server does the push](/docs/cloud-runs/pull-request-delivery#where-the-push-happens).
 - **Run Budget Caps** — Configure `budgets.maxRunCostUsd` and `budgets.maxRunTokens` in `runtime.yaml` (or per run) to abort runaway turns automatically.
 - **Task Limits** — Configure `budgets.maxTaskCostUsd` and `budgets.maxTaskTokens` to limit [a whole Blueprint task](/docs/concepts/blueprints-and-gates#a-limit-for-the-whole-task), with its child runs.
+
+## Limits on a Repo's Own Factory
+
+The factory folder you give the server is trusted. A factory from a repo's `factory/` folder isn't, because anyone who can push there can change it. SpecFoundry can [read and check one](/docs/foundry-config/validation-and-inspection#check-a-repos-own-factory) today. Runs don't use it yet.
+
+| A repo's factory asks for | What happens |
+| --- | --- |
+| A secret | Refused, unless the secret was given to that repo. There's no way to give one yet |
+| Hooks, links, submodules, or files outside `factory/` | Refused |
+| A Docker image | Only `specfoundry-agents:1`, and images that the server's own factory uses |
+| Setup commands for the image | Refused |
+| A network host | Only the repo's git host, the common package sites, and hosts that the server's own factory lists. A factory that doesn't mention the network gets that same list |
+| An MCP server | Allowed. If it has a URL, the host must be on the list |
+| A larger sandbox | Lowered to 2 CPUs and 4 GB, with a note |
+| Other repositories | Left out, with a note. Only the repo itself is used |
+| Automations, webhooks, benchmarks, integrations or cloud providers | Left out, with a note |
+| Settings that start with `x-` | Ignored, with a note |
+| Many or large files | Refused over 200 files, 1 MB, 100 stages or 10 scorers, or if reading it takes over 10 seconds |
+
+Names that could act as a path, a command option or a built-in JavaScript name are refused too.
+
+The server reads the folder with git, without running anything in it. It sends the git token only to the address of the git host, and doesn't follow redirects. If a repo was renamed, use its new name.
 
 ## What Child Runs Can Reach
 

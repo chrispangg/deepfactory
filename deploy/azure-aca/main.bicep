@@ -17,6 +17,11 @@ param pgAdminLogin string = 'specfoundryadmin'
 @description('PostgreSQL Flexible Server admin password')
 param pgAdminPassword string
 
+@secure()
+@minLength(16)
+@description('Keys that open the Control Plane, which has a public address: <user>:<role>:<key>, separated by commas')
+param apiKeys string
+
 resource identity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
   name: '${namePrefix}-identity'
   location: location
@@ -143,6 +148,9 @@ resource controlPlane 'Microsoft.App/containerApps@2024-03-01' = {
         external: true
         targetPort: 4310
       }
+      secrets: [
+        { name: 'api-keys', value: apiKeys }
+      ]
     }
     template: {
       containers: [
@@ -154,6 +162,7 @@ resource controlPlane 'Microsoft.App/containerApps@2024-03-01' = {
             memory: '1Gi'
           }
           env: [
+            { name: 'SPECFOUNDRY_API_KEYS', secretRef: 'api-keys' }
             { name: 'AZURE_CLIENT_ID', value: identity.properties.clientId }
             { name: 'AZURE_KEY_VAULT_NAME', value: keyVault.name }
             { name: 'AZURE_STORAGE_ACCOUNT', value: storage.name }

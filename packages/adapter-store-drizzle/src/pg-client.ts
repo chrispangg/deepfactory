@@ -12,6 +12,8 @@ const MIGRATION_FILES = [
   "0006_task_version_pg.sql",
   "0007_run_restart_pg.sql",
   "0008_task_retry_pg.sql",
+  "0009_run_factory_version_pg.sql",
+  "0010_settings_pg.sql",
   "0010_factory_source_pg.sql",
 ] as const;
 
