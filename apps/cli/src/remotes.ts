@@ -3,14 +3,24 @@ import { CliError } from "./cli-error.ts";
 import type { CliIo } from "./cli.ts";
 import { isInRepo, requireOwnRepo, requireRepo, runGit } from "./git.ts";
 import { COMMAND, ENV_PREFIX, SETTINGS_NAME } from "./names.ts";
-import { cleanText, connect, findServer, forgetServer, normalizeAddress, parseServerAddress } from "./servers.ts";
+import {
+  cleanText,
+  connect,
+  findServer,
+  forgetServer,
+  isThisMachine,
+  normalizeAddress,
+  parseServerAddress,
+} from "./servers.ts";
+import { isRemoteName, readSuggestions, SUGGESTIONS_FILE } from "./suggestions.ts";
 
 type Flags = Record<string, string | boolean>;
 type Scope = "--local" | "--global";
 
 const DEFAULT_KEY = `${SETTINGS_NAME}.remote`;
 const urlKey = (name: string) => `${SETTINGS_NAME}.${name}.url`;
-const isName = (name: string) => /^[a-z0-9][a-z0-9_-]{0,63}$/i.test(name);
+/** For a remote that the repo suggested: the last suggested address that someone answered, with a yes or a no. */
+const answeredKey = (name: string) => `${SETTINGS_NAME}.${name}.suggested`;
 
 /**
  * Names and addresses live in Git's own settings. A clone never brings those along, and Git can already
@@ -41,7 +51,7 @@ function readRemotes(): { addresses: Map<string, string>; defaultName: string | 
   for (const entry of stdout.split("\0")) {
     const [key = "", ...value] = entry.split("\n");
     const name = key.slice(SETTINGS_NAME.length + 1, -".url".length);
-    if (isName(name)) addresses.set(name, normalizeAddress(value.join("\n")));
+    if (isRemoteName(name)) addresses.set(name, normalizeAddress(value.join("\n")));
   }
   return { addresses, defaultName: readSetting(DEFAULT_KEY) };
 }
@@ -50,6 +60,9 @@ function findRemote(name: string): string {
   const { addresses } = readRemotes();
   const address = addresses.get(name);
   if (address) return address;
+  if (readSuggestions().addresses.has(name)) {
+    throw new CliError(`This repo suggests '${name}', but you haven't added it. To use it, run: ${COMMAND} remote add ${name}`);
+  }
   throw new CliError(
     addresses.size > 0
       ? `There's no remote called '${cleanText(name)}'. You have: ${[...addresses.keys()].join(", ")}.`
@@ -104,9 +117,9 @@ export interface ChosenServer extends ServerChoice {
 
 /**
  * The server for a command that always needs one: the one it was told to use, then this repo's default,
- * then the one for every repo.
+ * then the one for every repo. With none of them, it offers the one that the repo suggests.
  */
-export function chooseServer(flags: Flags): ChosenServer {
+export async function chooseServer(io: CliIo, flags: Flags): Promise<ChosenServer> {
   const told = resolveServer(flags);
   if (typeof flags.remote === "string") {
     const sameServer = ` --remote ${flags.remote}`;
@@ -123,7 +136,8 @@ export function chooseServer(flags: Flags): ChosenServer {
 
   const { addresses, defaultName } = readRemotes();
   const names = [...addresses.keys()];
-  const name = defaultName ?? (names.length === 1 ? names[0] : undefined);
+  const name =
+    defaultName ?? (names.length === 1 ? names[0] : undefined) ?? (names.length === 0 ? await offerSuggestion(io) : undefined);
   if (!name) {
     throw new CliError(
       names.length === 0
@@ -131,12 +145,61 @@ export function chooseServer(flags: Flags): ChosenServer {
         : `Which server? You have: ${names.join(", ")}. Add --remote <name>, or choose a default: ${COMMAND} remote use <name>`,
     );
   }
-  return { ...chooseServer({ ...flags, remote: name }), sameServer: "" };
+  const remote = await offerChangedSuggestion(io, name, addresses.get(name));
+  return { ...(await chooseServer(io, { ...flags, remote })), sameServer: "" };
+}
+
+/** Connects to the server that the repo suggests, if the person says yes. */
+async function offerSuggestion(io: CliIo): Promise<string | undefined> {
+  const { addresses, defaultName, problem } = readSuggestions();
+  if (problem) io.stderr(`${problem}\n`);
+  if (!defaultName) return undefined;
+  if (!canOffer(addresses.get(defaultName)!)) {
+    throw new CliError(
+      `This repo suggests the server '${defaultName}', ${addresses.get(defaultName)}. Nothing was sent. To use it, run this in a terminal: ${COMMAND} remote add ${defaultName}`,
+    );
+  }
+  await addRemote({ ...io, stdout: io.stderr }, defaultName, undefined, {});
+  return defaultName;
+}
+
+/** `remote add` is where someone can allow plain http. */
+function canOffer(address: string): boolean {
+  const url = new URL(address);
+  return canAsk() && (url.protocol === "https:" || isThisMachine(url));
+}
+
+/**
+ * Asks again when the repo no longer suggests the server that someone said yes to. Until they say yes to the
+ * new one, it gets nothing and theirs stays. Returns the name of the remote to use.
+ */
+async function offerChangedSuggestion(io: CliIo, name: string, current: string | undefined): Promise<string> {
+  const answered = isInRepo() ? readSetting(answeredKey(name), "--local") : undefined;
+  if (!current || !answered) return name;
+  const { addresses, defaultName } = readSuggestions();
+  const address = defaultName && addresses.get(defaultName);
+  if (!address || address === current || address === answered) return name;
+
+  const change = `This repo now suggests another server, '${defaultName}', ${address}. You use '${name}', ${cleanText(current)}.`;
+  const howToSwitch = `To switch, run: ${COMMAND} remote add ${defaultName}`;
+  if (!canOffer(address)) {
+    io.stderr(`${change} Nothing was sent to the new one. ${howToSwitch}\n`);
+    return name;
+  }
+  if (await confirm(`${change} Switch this repo to the new one?`)) {
+    requireFreeName(defaultName, address, "--local");
+    await saveRemote({ ...io, stdout: io.stderr }, defaultName, address, "--local", {});
+    return defaultName;
+  }
+  gitConfig(["--local", answeredKey(name), address]);
+  io.stderr(`Nothing was sent to the new one. ${howToSwitch}\n`);
+  return name;
 }
 
 const USAGE = `Usage:
   ${COMMAND} remote [--json]                          List your servers
   ${COMMAND} remote add <name> <address> [--global]   Connect to a server
+  ${COMMAND} remote add <name>                        Connect to a server that this repo suggests
   ${COMMAND} remote use <name> [--global]             Choose the default
   ${COMMAND} remote login <name>                      Sign in again, or with another key
   ${COMMAND} remote remove <name> [--global] [--forget-key]
@@ -144,19 +207,18 @@ const USAGE = `Usage:
 
 export async function runRemoteCommand(io: CliIo, positional: string[], flags: Flags): Promise<number> {
   const [action = "list", name, typedAddress, ...rest] = positional;
-  const needsAddress = action === "add";
   if (action === "list" && !name) return listRemotes(io, Boolean(flags.json));
   if (
     !["add", "use", "login", "remove"].includes(action) ||
     !name ||
-    needsAddress !== Boolean(typedAddress) ||
+    (typedAddress && action !== "add") ||
     rest.length > 0
   ) {
     io.stderr(USAGE);
     return 2;
   }
 
-  if (action === "add") return addRemote(io, name, typedAddress!, flags);
+  if (action === "add") return addRemote(io, name, typedAddress, flags);
   if (action === "login") return logIn(io, name, flags);
   if (action === "remove") return removeRemote(io, name, flags);
 
@@ -187,6 +249,7 @@ function listRemotes(io: CliIo, isJson: boolean): number {
   }
   if (remotes.length === 0) {
     io.stdout(`No servers yet. Add one: ${COMMAND} remote add local http://localhost:4310\n`);
+    showSuggestion(io, addresses);
     return 0;
   }
   const nameWidth = Math.max(...remotes.map(({ name }) => name.length));
@@ -195,28 +258,77 @@ function listRemotes(io: CliIo, isJson: boolean): number {
     const account = !isConnected ? "not connected on this machine" : user ? `${user} (${role})` : "no sign-in";
     io.stdout(`${isDefault ? "*" : " "} ${name.padEnd(nameWidth)}  ${url.padEnd(urlWidth)}  ${account}\n`);
   }
+  showSuggestion(io, addresses);
   return 0;
 }
 
-async function addRemote(io: CliIo, name: string, typedAddress: string, flags: Flags): Promise<number> {
-  if (!isName(name)) throw new CliError("A remote's name can have letters, numbers, '-' and '_'.");
-  const address = parseServerAddress(typedAddress, { allowHttp: Boolean(flags["allow-http"]) });
-  const scope = getScope(flags);
-  const current = readSetting(urlKey(name), scope);
-  if (current && normalizeAddress(current) !== address) {
+/** Someone who already has a server isn't asked about the repo's, so the list is where they find out. */
+function showSuggestion(io: CliIo, used: Map<string, string>): void {
+  const { addresses, defaultName, problem } = readSuggestions();
+  if (problem) io.stderr(`${problem}\n`);
+  const address = defaultName && addresses.get(defaultName);
+  if (!address || [...used.values()].includes(address)) return;
+  io.stdout(`\nThis repo suggests '${defaultName}', ${address}. To use it: ${COMMAND} remote add ${defaultName}\n`);
+}
+
+/** Without an address, it takes the one that the repo suggests under that name, and asks first. */
+async function addRemote(io: CliIo, name: string, typedAddress: string | undefined, flags: Flags): Promise<number> {
+  if (!isRemoteName(name)) throw new CliError("A remote's name can have letters, numbers, '-' and '_'.");
+  const suggestions = typedAddress ? undefined : readSuggestions();
+  const chosen = typedAddress ?? suggestions?.addresses.get(name);
+  if (!chosen) {
     throw new CliError(
-      `'${name}' is already ${cleanText(current)}. Choose another name, or first run: ${COMMAND} remote remove ${name}${flags.global ? " --global" : ""}`,
+      suggestions?.problem ??
+        `This repo doesn't suggest a server called '${name}' in ${SUGGESTIONS_FILE}. Add its address: ${COMMAND} remote add ${name} <address>`,
     );
   }
+  const address = parseServerAddress(chosen, { allowHttp: Boolean(flags["allow-http"]) });
+  const scope = getScope(flags);
+  requireFreeName(name, address, scope);
 
+  if (suggestions) {
+    const place = `This repo suggests the server '${name}', ${address}.${findServer(address) ? "" : " You haven't connected to it on this machine."}`;
+    if (!canAsk()) {
+      throw new CliError(
+        `${place} Nothing was sent. Run this in a terminal, or add the address to say yes: ${COMMAND} remote add ${name} ${address}`,
+      );
+    }
+    if (!(await confirm(`${place} Use it for ${scope === "--global" ? "every repo" : "this repo"}?`))) {
+      throw new CliError("Nothing was sent.");
+    }
+  }
+
+  await saveRemote(io, name, address, scope, flags);
+  return 0;
+}
+
+const isSuggested = (name: string, address: string) => readSuggestions().addresses.get(name) === address;
+
+/** A remote that came from the repo's suggestion can move to its new one. Any other has to be removed first. */
+function requireFreeName(name: string, address: string, scope: Scope): void {
+  const current = readSetting(urlKey(name), scope);
+  if (!current || normalizeAddress(current) === address) return;
+  if (isSuggested(name, address) && readSetting(answeredKey(name), "--local")) return;
+  throw new CliError(
+    `'${name}' is already ${cleanText(current)}. Choose another name, or first run: ${COMMAND} remote remove ${name}${scope === "--global" ? " --global" : ""}`,
+  );
+}
+
+/** Connects to an address that someone typed or said yes to, and saves it under that name. */
+async function saveRemote(io: CliIo, name: string, address: string, scope: Scope, flags: Flags): Promise<void> {
+  const isFromRepo = isSuggested(name, address);
+  const isForThisRepo = isFromRepo && readSuggestions().defaultName === name && scope === "--local";
   const result = await connect(address, { needsNewKey: false, keyFromStdin: Boolean(flags["key-stdin"]) });
   gitConfig([scope, urlKey(name), address]);
+  if (isFromRepo) gitConfig(["--local", answeredKey(name), address]);
   io.stdout(`${result}\n`);
-  if (!readSetting(DEFAULT_KEY)) {
-    gitConfig([scope, DEFAULT_KEY, name]);
-    io.stdout(`'${name}' is the default for ${scope === "--global" ? "every repo" : "this repo"}.\n`);
-  }
-  return 0;
+
+  // Someone who says yes to the repo's own server means it for this repo, whatever they use elsewhere.
+  const current = readSetting(DEFAULT_KEY, isForThisRepo ? "--local" : undefined);
+  const isReplaced = isForThisRepo && current !== undefined && readSetting(answeredKey(current), "--local") !== undefined;
+  if (current === name || (current && !isReplaced)) return;
+  gitConfig([scope, DEFAULT_KEY, name]);
+  io.stdout(`'${name}' is the default for ${scope === "--global" ? "every repo" : "this repo"}.\n`);
 }
 
 async function logIn(io: CliIo, name: string, flags: Flags): Promise<number> {

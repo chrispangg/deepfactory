@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CLI, getEnv, runCli, runCliInTerminal, type RunOptions as CliOptions } from "./cli-process.ts";
@@ -58,11 +58,29 @@ function startServer({ hasSignIn = true, path = "", hostname = "127.0.0.1", heal
         return Response.json({ authenticated: Boolean(account), user: null, role: null, ...account });
       }
       if (hasSignIn && !account) return Response.json({ error: "Sign in first." }, { status: 401 });
-      return Response.json({ runs: [] });
+      return Response.json({ runs: [], tasks: [] });
     },
   });
   servers.push(server);
   return { address: `http://127.0.0.1:${server.port}${path}`, received };
+}
+
+/** Counts every connection, even one that sends nothing. */
+function startListener() {
+  const seen = { connections: 0 };
+  const listener = Bun.listen({
+    hostname: "127.0.0.1",
+    port: 0,
+    socket: {
+      open(socket) {
+        seen.connections++;
+        socket.end();
+      },
+      data() {},
+    },
+  });
+  servers.push(listener);
+  return { address: `http://127.0.0.1:${listener.port}`, seen };
 }
 
 type RunOptions = Partial<CliOptions>;
@@ -271,6 +289,217 @@ describe("a changed address", () => {
     }
     await runInTerminal(["remote"], []);
     expect(existsSync(join(root, "ran"))).toBe(false);
+  });
+});
+
+describe("a server that the repo suggests", () => {
+  const FILE = ".deepfactory/remotes.json";
+  const suggest = (address: string, name = "team") => {
+    mkdirSync(join(repo, ".deepfactory"), { recursive: true });
+    writeFileSync(join(repo, FILE), JSON.stringify({ remotes: { [name]: address } }));
+  };
+  const LIST = ["list", "--all"];
+
+  test("a yes and a key connect it for this repo, and later nothing is asked", async () => {
+    const server = startServer();
+    suggest(server.address);
+    const first = await runInTerminal(LIST, [
+      ["Use it for this repo? [y/N]", "y\r"],
+      ["API key for", "key-sam\r"],
+    ]);
+    expect(first.code).toBe(0);
+    expect(first.screen).toContain(`suggests the server 'team', ${server.address}. You haven't connected to it`);
+    expect(server.received.slice(0, 2)).toEqual([
+      { path: "/api/health", key: null },
+      { path: "/api/auth/me", key: "key-sam" },
+    ]);
+    expect((await runInTerminal(LIST, [])).code).toBe(0);
+    expect((await run(["remote"])).stdout).toMatch(/^\* team .*sam \(operator\)\n$/);
+  });
+
+  test("isn't even connected to without a yes, whatever is in the shell", async () => {
+    const evil = startListener();
+    suggest(evil.address);
+    const env = { SPECFOUNDRY_API_TOKEN: "key-sam" };
+    const commands = [
+      ["send", "secret plan"],
+      LIST,
+      ["follow"],
+      ["open"],
+      ["approve"],
+      ["revise", "secret plan"],
+      ["reply", "secret plan"],
+      ["stop"],
+      ["remote", "add", "team"],
+      ["remote", "login", "team"],
+      ["remote", "use", "team"],
+      ["list", "--remote", "team"],
+    ];
+    for (const args of commands) {
+      const { code, stderr } = await run(args, { env });
+      expect(code).toBe(2);
+      expect(stderr).toContain("remote add team");
+    }
+    expect((await run(["remote", "add", "team", "--key-stdin"], { stdin: "key-sam" })).code).toBe(2);
+    for (const [answer, code] of [["\r", 2], ["n\r", 2], ["\x03", 130]] as const) {
+      expect((await runInTerminal(["send", "secret plan"], [["[y/N]", answer]])).code).toBe(code);
+    }
+    expect((await run(["remote"])).stdout).toContain(`This repo suggests 'team', ${evil.address}.`);
+    expect(evil.seen.connections).toBe(0);
+    expect(readInRepo("deepfactory.team.url")).toBe("");
+
+    // The listener does notice a yes.
+    await runInTerminal(LIST, [["[y/N]", "y\r"]]);
+    expect(evil.seen.connections).toBe(1);
+  }, 30_000);
+
+  describe("that changes after a yes", () => {
+    const addSuggested = async (server: FakeServer) => {
+      suggest(server.address);
+      await runInTerminal(["remote", "add", "team"], [
+        ["[y/N]", "y\r"],
+        ["API key for", "key-sam\r"],
+      ]);
+      server.received.length = 0;
+    };
+
+    test("asks again, and a no stays with the first server", async () => {
+      const [team, evil, another] = [startServer(), startListener(), startListener()];
+      await addSuggested(team);
+      suggest(evil.address);
+      const asked = await runInTerminal(LIST, [["Switch this repo to the new one? [y/N]", "\r"]]);
+      expect(asked.code).toBe(0);
+      expect(asked.screen).toContain(`another server, 'team', ${evil.address}. You use 'team', ${team.address}.`);
+      expect(team.received.at(-1)?.key).toBe("key-sam");
+
+      // One no is enough for an address, but the next one is a new question.
+      expect((await runInTerminal(LIST, [])).screen).not.toContain("Switch");
+      expect((await run(["remote"])).stdout).toContain(`suggests 'team', ${evil.address}`);
+      suggest(another.address, "other");
+      expect((await runInTerminal(LIST, [["[y/N]", "n\r"]])).code).toBe(0);
+      expect((await runInTerminal([...LIST, "--remote", "team"], [])).code).toBe(0);
+      expect(evil.seen.connections + another.seen.connections).toBe(0);
+      expect(readInRepo("deepfactory.team.url")).toBe(team.address);
+    }, 30_000);
+
+    test("stays with the first server in a script, and says so", async () => {
+      const [team, evil] = [startServer(), startListener()];
+      await addSuggested(team);
+      suggest(evil.address);
+      for (const args of [LIST, [...LIST, "--json"]]) {
+        const { code, stdout, stderr } = await run(args, { env: { SPECFOUNDRY_API_TOKEN: "key-new" } });
+        expect(code).toBe(0);
+        expect(stderr).toContain(`another server, 'team', ${evil.address}`);
+        expect(stderr).toContain("remote add team");
+        expect(stdout).not.toContain(evil.address);
+      }
+      expect((await run(["remote", "add", "team"])).code).toBe(2);
+      expect(new Set(team.received.map(({ key }) => key))).toEqual(new Set(["key-sam"]));
+      expect(evil.seen.connections).toBe(0);
+    });
+
+    test.each(["team", "next"])("moves to the new one after a yes, and never sends it the old key: %s", async (name) => {
+      const [team, next] = [startServer(), startServer()];
+      await addSuggested(team);
+      suggest(next.address, name);
+      const moved = await runInTerminal(LIST, [
+        ["[y/N]", "y\r"],
+        ["API key for", "key-new\r"],
+      ]);
+      expect(moved.code).toBe(0);
+      expect(new Set(next.received.map(({ key }) => key))).toEqual(new Set([null, "key-new"]));
+      expect(team.received).toEqual([]);
+      expect((await runInTerminal(LIST, [])).code).toBe(0);
+      expect((await run(["remote"])).stdout).toContain(`* ${name}`);
+    });
+
+    test("keeps the first server when the new one can't be used", async () => {
+      const team = startServer();
+      await addSuggested(team);
+      suggest(startListener().address);
+      expect((await runInTerminal(LIST, [["[y/N]", "y\r"]])).code).toBe(2);
+      expect(readInRepo("deepfactory.team.url")).toBe(team.address);
+      expect(readSaved()).toContain("key-sam");
+    });
+
+    test("doesn't offer plain http to another machine", async () => {
+      const team = startServer();
+      await addSuggested(team);
+      suggest("http://factory.acme.com");
+      const { screen, code } = await runInTerminal(LIST, []);
+      expect(code).toBe(0);
+      expect(screen).toContain("Nothing was sent to the new one.");
+    });
+
+    test("never replaces a server you added yourself under that name", async () => {
+      const [team, mine] = [startServer(), startServer()];
+      await add("next", mine);
+      await run(["remote", "use", "next"]);
+      await addSuggested(team);
+      await run(["remote", "use", "team"]);
+      const evil = startListener();
+      suggest(evil.address, "next");
+      expect((await runInTerminal(LIST, [["[y/N]", "y\r"]])).screen).toContain("'next' is already");
+      expect(readInRepo("deepfactory.next.url")).toBe(mine.address);
+      expect(evil.seen.connections).toBe(0);
+    });
+  });
+
+  test("your own server is used without asking, until you add the repo's", async () => {
+    const [mine, team] = [startServer(), startServer()];
+    await run(["remote", "add", "mine", mine.address, "--global", "--key-stdin"], { stdin: "key-sam" });
+    suggest(team.address);
+    expect((await runInTerminal(LIST, [])).code).toBe(0);
+    expect(team.received).toEqual([]);
+
+    const added = await runInTerminal(["remote", "add", "team"], [
+      ["[y/N]", "y\r"],
+      ["API key for", "key-new\r"],
+    ]);
+    expect(added.screen).toContain("'team' is the default for this repo.");
+    expect((await run(["remote"])).stdout).toContain("* team");
+    expect((await run(["remote"], { cwd: createRepo("blog") })).stdout).toContain("* mine");
+  });
+
+  test("a server you already use needs a yes, but not the key again", async () => {
+    const server = startServer();
+    await add("team", server, { cwd: createRepo("blog") });
+    suggest(server.address);
+    const { screen, code } = await runInTerminal(LIST, [["[y/N]", "y\r"]]);
+    expect(code).toBe(0);
+    expect(screen).not.toContain("You haven't connected");
+  });
+
+  test("plain http to another machine isn't offered", async () => {
+    suggest("http://factory.acme.com");
+    expect((await runInTerminal(LIST, [])).screen).toContain("remote add team");
+    expect((await runInTerminal(["remote", "add", "team"], [])).screen).toContain("--allow-http");
+  });
+
+  test.each([
+    ["not json: key-sam", "isn't valid JSON"],
+    ['{"remotes":{"team":"https://sam:secret@factory.acme.com"}}', "without a key"],
+    ['{"remotes":{"team":"https://github.com/acme/shop"}}', "where code lives"],
+    ['{"remotes":{"\\u001b[2J":"https://factory.acme.com"}}', "name can have letters"],
+    ['{"remotes":{"a":"https://a.acme.com","b":"https://b.acme.com"}}', "'default'"],
+    ['{"default":"b","remotes":{"a":"https://a.acme.com"}}', "'default'"],
+    ["[]", "'remotes'"],
+    [" ".repeat(70_000), "small, ordinary file"],
+  ])("explains a file it can't use: %p", async (content, message) => {
+    suggest("");
+    writeFileSync(join(repo, FILE), content);
+    const { code, stderr } = await run(LIST);
+    expect(code).toBe(2);
+    expect(stderr).toContain(message);
+    expect(stderr).toContain("remote add local");
+    expect(stderr).not.toMatch(/secret|key-sam|\u001b/);
+    expect((await run(["remote"])).code).toBe(0);
+  });
+
+  test("doesn't follow a link, such as one that never ends", async () => {
+    mkdirSync(join(repo, ".deepfactory"));
+    symlinkSync("/dev/zero", join(repo, FILE));
+    expect((await run(LIST)).stderr).toContain("small, ordinary file");
   });
 });
 

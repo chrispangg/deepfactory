@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { chmodSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { buildChat } from "@specfoundry/web/chat/build-chat";
 import { loadChat } from "@specfoundry/web/chat/chat-source";
@@ -71,6 +71,19 @@ describe("sending work", () => {
     const { id } = JSON.parse(sent.stdout) as { id: string };
     expect(JSON.parse(sent.stdout)).toEqual({ id, url: `${server.url}/chat?id=${id}`, state: "queued" });
   }, 30_000);
+
+  test("goes to the server that the repo suggests, after a yes", async () => {
+    const { server } = await connect();
+    await run(["remote", "remove", "local"]);
+    mkdirSync(join(work.repo, ".deepfactory"));
+    writeFileSync(join(work.repo, ".deepfactory/remotes.json"), JSON.stringify({ remotes: { team: server.url } }));
+    git("add", ".");
+    git("commit", "-qm", "Suggest a server");
+    git("push", "-q");
+    const sent = await runInTerminal(["send", "Fix it", "--detach"], [["Use it for this repo? [y/N]", "y\r"]]);
+    expect(sent.code).toBe(0);
+    expect(sent.screen).toContain("Sent to team:");
+  });
 
   test("offers to push first, and sends exactly that commit", async () => {
     const { host, server } = await connect();

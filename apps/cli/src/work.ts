@@ -57,7 +57,7 @@ export async function runWorkCommand(io: CliIo, command: string, positional: str
   }
   if (positional.length > takes.length) throw new CliError(fullUsage);
 
-  const server = chooseServer(flags);
+  const server = await chooseServer(io, flags);
   return run({ io, api: createServerApi(server), server, flags }, ...positional);
 }
 

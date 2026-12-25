@@ -136,7 +136,7 @@ Without an ID, these commands use the only work that's going on for this repo. I
 | `--stage <name>` | With `approve`, `revise` or `reply`: the stage it's for, when [several run at the same time](/docs/concepts/blueprints-and-gates#stages-that-run-at-the-same-time) |
 | `--all` | With `list`: every repo's work |
 | `--limit <n>` | With `list`: how many to show (default 20) |
-| `--remote <name>` | Use this server. Without it, these commands use this repo's default [remote](#remotes-specfoundry-remote), then your global one, then the only one you have |
+| `--remote <name>` | Use this server. Without it, these commands use this repo's default [remote](#remotes-specfoundry-remote), then your global one, then the only one you have. With none, they offer the one [the repo suggests](#suggesting-a-server-to-your-team) |
 | `--server <url>`, `--token <key>` | Use a server that isn't saved |
 | `--json` | Print one result at the end, with `id`, `url`, `state`, and `pr`, `error` or `question` when there is one. With `send` and `follow`, `approvals` has the `stage` and `question` of every open approval. `approve`, `revise`, `reply` and `stop` print `id`, `url` and `result` |
 
@@ -203,6 +203,7 @@ If the server has auth on, `remote add` asks for your key. It isn't shown, and n
 | --- | --- |
 | `remote` | Lists your remotes, and marks the default with `*`. Supports `--json` |
 | `remote add <name> <address>` | Connects to a server and saves it. The first one becomes the default |
+| `remote add <name>` | Connects to a server that [the repo suggests](#suggesting-a-server-to-your-team) |
 | `remote use <name>` | Changes the default |
 | `remote login <name>` | Signs in again, or with another key |
 | `remote remove <name>` | Removes the name. Your key stays for your other repos, unless you add `--forget-key` |
@@ -227,6 +228,31 @@ A key only goes to the exact address you gave it for. If the address of a remote
 Git can choose settings by folder, so everything under `~/work` can use another default. See [conditional includes](https://git-scm.com/docs/git-config#_conditional_includes).
 
 These commands exit with `2` when they couldn't start, for example because of a wrong key or an unknown name.
+
+### Suggesting a Server to Your Team
+
+Commit a file called `.deepfactory/remotes.json`, and a new teammate doesn't need to know the address:
+
+```json title=".deepfactory/remotes.json"
+{
+  "default": "team",
+  "remotes": {
+    "team": "https://factory.example.com"
+  }
+}
+```
+
+The first time they run `send`, or another command that needs a server, it shows the address and asks. If they say yes, it asks for their key and saves the server for this repo.
+
+Never put a key in the file: an address with one is refused.
+
+You can leave out `default` when there's only one server.
+
+- **Nothing is sent before a yes.** In a script, the command stops with `2`. Use `SPECFOUNDRY_SERVER_URL` and `SPECFOUNDRY_API_TOKEN` there.
+- **You already have a server:** you keep using it, and aren't asked. `specfoundry remote` shows what the repo suggests, and `specfoundry remote add team` switches this repo to it.
+- **The file changes later:** you're asked again, and the new server gets nothing before a yes. After a no, you keep your server, and aren't asked about that address again. To switch later, run `remote add team`.
+- **The file changes, and a script runs:** it keeps your server, and says that there's a new one.
+- **Plain `http://` on another machine:** it's only used after `remote add team --allow-http`.
 
 ## Cloud Agent Runs (`specfoundry agent`)
 
