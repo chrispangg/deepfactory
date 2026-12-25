@@ -53,7 +53,7 @@ services:
       SPECFOUNDRY_BLUEPRINT_MAX_STEPS: ${SPECFOUNDRY_BLUEPRINT_MAX_STEPS:-100}
       # How many hours one run may work. Empty means 2.
       SPECFOUNDRY_MAX_RUN_HOURS: ${SPECFOUNDRY_MAX_RUN_HOURS:-}
-      # What a repository's own factory may use. Empty means 10 million tokens or US$20 a task, and US$50 a day.
+      # What a repo's own factory may use. Empty means 10 million tokens or US$20 a task, and US$50 a day.
       MAX_REPO_TASK_TOKENS: ${MAX_REPO_TASK_TOKENS:-}
       MAX_REPO_TASK_COST_USD: ${MAX_REPO_TASK_COST_USD:-}
       MAX_REPO_DAY_COST_USD: ${MAX_REPO_DAY_COST_USD:-}

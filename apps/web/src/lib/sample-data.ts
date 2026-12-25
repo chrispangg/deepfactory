@@ -43,7 +43,7 @@ export const SAMPLE_HEALTH: HealthResponse = {
     artifacts: "azure-blob",
     secrets: "env",
     sandbox: "docker",
-    harnesses: ["claude-code", "codex", "opencode", "gemini-cli", "mock"],
+    harnesses: ["claude-code", "codex", "opencode", "gemini-cli", "pi", "mock"],
   },
 };
 

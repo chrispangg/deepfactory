@@ -41,8 +41,10 @@ When a run finishes with `autoCreatePr: true`:
 2. If `HEAD` differs from the base branch, SpecFoundry copies the new commits out of the sandbox, and [the server pushes them](#where-the-push-happens) to `<workingBranch>` at the address it cloned from.
 3. The configured `CodeForgeAdapter` checks for an existing open PR/MR for that branch:
    - If one exists, it updates the PR title and description in place (idempotent across follow-up turns).
-   - Otherwise, it opens a new PR/MR targeting `baseBranch`.
+   - Otherwise, it opens a new PR/MR targeting `baseBranch`, or [the branch the work started from](/docs/cloud-runs/launching-runs#where-the-work-starts) if you didn't choose one.
 4. The resulting `prUrl`, `prNumber`, `branchName`, `headSha`, and diff stats are persisted on `run.gitOutcome` and the chat links to the pull request beside **Review changes**.
+
+If a merge left conflicts that nobody resolved, the description names the files under **Unresolved conflicts**. Look at those before you merge the pull request.
 
 `gitOutcome.pushStarted` is `false` while the agent works and `true` from just before the push. If the server crashes after that and before `gitOutcome.pushed` is saved, the run fails instead of [starting again](/docs/concepts/cloud-agent-runs#server-restarts), so it can't open a second pull request.
 
@@ -51,7 +53,7 @@ When a run finishes with `autoCreatePr: true`:
 A Blueprint opens [one pull request for the whole task](/docs/concepts/blueprints-and-gates#the-pull-request), after its last stage. It works as above, with these differences:
 
 - The work is one commit on the branch, even if the agents made commits of their own.
-- The description names the task and has the last stage's summary. It also lists files that were too large to save, because the pull request doesn't have them.
+- The description names the task and has the last stage's summary, or each stage's if the task ends with [stages that ran at the same time](/docs/concepts/blueprints-and-gates#stages-that-run-at-the-same-time). It also lists files that were too large to save, because the pull request doesn't have them.
 - `gitOutcome` is on the task's last run.
 
 ### When a Blueprint's Pull Request Can't Be Opened

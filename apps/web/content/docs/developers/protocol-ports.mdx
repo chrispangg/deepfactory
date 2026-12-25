@@ -10,7 +10,7 @@ Every infrastructure boundary in SpecFoundry is defined as a TypeScript interfac
 | # | Port Interface | First-Party Implementations | Responsibility |
 | --- | --- | --- | --- |
 | 1 | `SandboxProvider` | `DockerSandboxProvider`, `LocalSandboxProvider`, `AcaDynamicSessionsSandboxProvider` | Resolve runners, allocate isolated workspaces, transfer files without bind mounts, stream command execution with `AbortSignal`, release resources |
-| 2 | `HarnessAdapter` | `ClaudeCodeHarnessAdapter`, `CodexHarnessAdapter`, `OpenCodeHarnessAdapter`, `GeminiCliHarnessAdapter`, `MockHarnessAdapter`, `CustomCliHarnessAdapter` | Deterministically stage system prompts, skills, MCP config, and hooks; build fresh/resume CLI commands; parse stdout into `NormalizedEvent` |
+| 2 | `HarnessAdapter` | `ClaudeCodeHarnessAdapter`, `CodexHarnessAdapter`, `OpenCodeHarnessAdapter`, `GeminiCliHarnessAdapter`, `PiHarnessAdapter`, `MockHarnessAdapter`, `CustomCliHarnessAdapter` | Deterministically stage system prompts, skills, MCP config, and hooks; build fresh/resume CLI commands; parse stdout into `NormalizedEvent` |
 | 3 | `ArtifactStore` | `LocalFsArtifactStore`, `AzureBlobArtifactStore` | Binary object storage (`put`, `get`, `exists`, `delete`) for `WorkspaceSnapshotBundle` v2 snapshots and gate checkpoints |
 | 4 | `SecretProvider` | `EnvSecretProvider`, `AzureKeyVaultSecretProvider` | Scoped secret resolution (`resolve(names, { factoryName, workerName?, purpose })`) |
 | 5 | `StateStore` | `SqliteStateStore`, `PgStateStore` | Durable storage for snapshots, Blueprint tasks, Cloud Agent Runs, run messages, gates, normalized events, scores, inter-agent mailbox, benchmark runs/trials, and webhook delivery idempotency |

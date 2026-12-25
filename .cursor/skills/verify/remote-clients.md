@@ -1,0 +1,5 @@
+# Remote clients
+
+- `/api/version`, `?sync=false` on answers, two answers at once, whose name is saved, `?repo=`, and where the work starts (commit, missing branch, default branch): `packages/core/test/remote-clients.test.ts`, against real local git repositories.
+- Not covered: fetching a rewritten commit from GitHub, GitLab or Azure DevOps. The test uses a local repository that allows it.
+- When the API gains something a client must not assume, add a name to `API_FEATURES` in `packages/core/src/server.ts` and to the table in `reference/rest-api.mdx`.

@@ -16,7 +16,7 @@ Each run progresses through durable statuses persisted in `StateStore`:
 | `paused_on_gate` | Blueprint stage paused awaiting human approval |
 | `cancelling` | Cancellation requested; `AbortSignal` dispatched to active sandbox process |
 | `succeeded` | Completed cleanly, workspace snapshot captured, optional PR opened |
-| `failed` | Missing secret, non-zero exit, fatal harness error, sandbox failure, workspace that couldn't be restored, or exceeded budget cap |
+| `failed` | Missing secret, non-zero exit, a failure the agent reports, sandbox failure, workspace that couldn't be restored, or exceeded budget cap |
 | `cancelled` | Stopped cleanly by user request or interrupt |
 
 ## Execution Pipeline
@@ -87,9 +87,9 @@ These aren't part of the version:
 
 Work that starts again after a restart waits for a place like anything else.
 
-Runs that follow [a repository's own factory](/docs/self-hosting/security-and-networking#factories-that-come-from-a-repository) get at most half of the places for each repository, and at least one. The others wait, while other work passes them. With several servers, each counts its own places.
+Runs that follow [a repo's own factory](/docs/self-hosting/security-and-networking#what-its-runs-may-use) get at most half of the places for each repository, and at least one. The others wait, while other work passes them. With several servers, each counts its own places.
 
-These start at once and don't count towards the limit, unless they follow a repository's own factory:
+These start at once and don't count towards the limit, unless they follow a repo's own factory:
 
 - Runs and replies that a request waits for, with `?sync=true` or the CLI without `--detach`
 - Webhook automations that start a run, and benchmarks

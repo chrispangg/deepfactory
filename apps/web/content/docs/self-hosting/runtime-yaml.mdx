@@ -97,7 +97,7 @@ sandbox:
   clientSecret: ${AZURE_CLIENT_SECRET:-}
 ```
 
-With `docker`, sandboxes [can't reach private networks](/docs/foundry-config/runners-and-sandboxes#what-agents-can-reach) unless a worker's `allowedHosts` or `privateHosts` names the host. `privateHosts` also takes text with commas, as in `${SPECFOUNDRY_SANDBOX_PRIVATE_HOSTS:-}`. A worker with `allowedHosts` still needs the host in that list too. For [a repository's own factory](/docs/self-hosting/security-and-networking#factories-that-come-from-a-repository), only `privateHosts` opens private hosts.
+With `docker`, sandboxes [can't reach private networks](/docs/foundry-config/runners-and-sandboxes#what-agents-can-reach) unless a worker's `allowedHosts` or `privateHosts` names the host. `privateHosts` also takes text with commas, as in `${SPECFOUNDRY_SANDBOX_PRIVATE_HOSTS:-}`. A worker with `allowedHosts` still needs the host in that list too. For [a repo's own factory](/docs/self-hosting/security-and-networking#what-its-runs-may-use), only `privateHosts` opens private hosts.
 
 ## Optional Sections
 
@@ -225,9 +225,9 @@ budgets:
 
 Leave a key out for no limit. The server doesn't start if a task limit isn't a number.
 
-#### Limits for Repositories
+#### Limits for Repos
 
-A repository's own factory always has limits, which `budgets.repos` changes for all repositories:
+A repo's own factory always has limits, which `budgets.repos` changes for all repos:
 
 ```yaml title="runtime.yaml"
 budgets:
@@ -240,31 +240,9 @@ budgets:
 | Key | What it limits |
 | --- | --- |
 | `maxTaskTokens`, `maxTaskCostUsd` | Each task with its child runs. A lower limit above or in the request goes first, a higher one doesn't |
-| `maxDayCostUsd` | All tasks of one repository together, from midnight to midnight UTC |
+| `maxDayCostUsd` | All tasks of one repo together, from midnight to midnight UTC |
 
-[Running agents are stopped](/docs/self-hosting/security-and-networking#factories-that-come-from-a-repository) at these limits, with their work saved. `MAX_REPO_TASK_TOKENS`, `MAX_REPO_TASK_COST_USD` and `MAX_REPO_DAY_COST_USD` win over this file. The server doesn't start if one isn't a number above 0, or if a key is misspelt.
-
-### `limits`
-
-Limit what one run may use of the server:
-
-```yaml title="runtime.yaml"
-limits:
-  vcpus: 2 # these are the defaults
-  memoryGb: 4
-  diskGb: 10
-  hours: 2
-```
-
-| Key | What it limits | At the limit |
-| --- | --- | --- |
-| `vcpus`, `memoryGb` | [The sandbox's size](/docs/foundry-config/runners-and-sandboxes#sandbox-size). Your factory's runners can ask for more, a repository's own factory can't | The agent works more slowly, or a process that needs more memory is ended |
-| `diskGb` | Files the run writes | [The run is stopped](/docs/foundry-config/runners-and-sandboxes#time-and-disk), and its work is saved |
-| `hours` | How long the run works | The same |
-
-Size and disk need the `docker` provider. `hours` works with all of them. `SPECFOUNDRY_MAX_RUN_HOURS` and `SPECFOUNDRY_MAX_RUN_DISK_GB` win over this file.
-
-The server doesn't start if a limit isn't a number above 0, or if a key is misspelt.
+[Running agents are stopped](/docs/self-hosting/security-and-networking#what-its-runs-may-use) at these limits, with their work saved. `MAX_REPO_TASK_TOKENS`, `MAX_REPO_TASK_COST_USD` and `MAX_REPO_DAY_COST_USD` win over this file. The server doesn't start if one isn't a number above 0, or if a key is misspelt.
 
 ### `modelPrices`
 
@@ -280,6 +258,28 @@ modelPrices:
 ```
 
 Use the model's name as the agent sends it to the provider. `cacheRead` and `cacheWrite` are for input that the provider had cached or adds to its cache. Without them, it costs as much as other input. OpenRouter reports the real cost of each request, so its models need no price here.
+
+### `limits`
+
+Limit what one run may use of the server:
+
+```yaml title="runtime.yaml"
+limits:
+  vcpus: 2 # these are the defaults
+  memoryGb: 4
+  diskGb: 10
+  hours: 2
+```
+
+| Key | What it limits | At the limit |
+| --- | --- | --- |
+| `vcpus`, `memoryGb` | [The sandbox's size](/docs/foundry-config/runners-and-sandboxes#sandbox-size). Your factory's runners can ask for more, a repo's own factory can't | The agent works more slowly, or a process that needs more memory is ended |
+| `diskGb` | Files the run writes | [The run is stopped](/docs/foundry-config/runners-and-sandboxes#time-and-disk), and its work is saved |
+| `hours` | How long the run works | The same |
+
+Size and disk need the `docker` provider. `hours` works with all of them. `SPECFOUNDRY_MAX_RUN_HOURS` and `SPECFOUNDRY_MAX_RUN_DISK_GB` win over this file.
+
+The server doesn't start if a limit isn't a number above 0, or if a key is misspelt.
 
 ### `server`
 

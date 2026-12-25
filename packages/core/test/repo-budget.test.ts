@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ClaudeCodeHarnessAdapter } from "@specfoundry/adapter-harness-claude";
@@ -7,7 +7,7 @@ import { LocalSandboxProvider } from "@specfoundry/adapter-sandbox-docker";
 import { EnvSecretProvider } from "@specfoundry/adapter-secrets-env";
 import { LocalFsArtifactStore, SqliteStateStore } from "@specfoundry/adapter-store-drizzle";
 import { getRepoKey, type FactorySource, type TaskBudget } from "@specfoundry/protocol";
-import type { CompiledFactory } from "@specfoundry/spec";
+import type { CompiledFactory, ResolvedBlueprintStage } from "@specfoundry/spec";
 import {
   BlueprintOrchestrator,
   CloudAgentRunEngine,
@@ -105,7 +105,7 @@ function setUp(budgets: CloudAgentRunEngineOptions["budgets"] = {}, extraSecrets
     });
   };
   const spend = (source: FactorySource, usd: number) => stateStore.addRepoSpending(getRepoKey(source), getSpendingDay(), usd);
-  return { engine, adapters, provider, stateStore, start, createTask, spend };
+  return { dir, engine, adapters, provider, stateStore, start, createTask, spend };
 }
 
 describe("a task of a repo's factory", () => {
@@ -130,6 +130,59 @@ describe("a task of a repo's factory", () => {
     const child = await start("ask two; ask three", SHOP, { parentRunId: parent.id });
     expect(child).toMatchObject({ status: "failed", errorCode: "TASK_LIMIT_REACHED" });
     expect(provider.requests).toHaveLength(2);
+  });
+
+  // Both stages change the same line, so an agent has to merge their work.
+  test.each([
+    ["counts stages that run at the same time and the agent that merges them", 4, 3, "completed"],
+    ["stops the agent that merges their work", 3, 3, "failed"],
+    ["starts no merge once those stages have used it up", 2, 2, "failed"],
+  ])("%s", async (_, maxReplies, replies, status) => {
+    const { dir, engine, adapters, provider, stateStore, spend } = setUp({ repos: { maxTaskTokens: maxReplies * REPLY_TOKENS } });
+    const cloneUrl = join(dir, "repo");
+    const git = (...args: string[]) =>
+      Bun.spawnSync(["git", "-c", "user.name=a", "-c", "user.email=a@b.c", "-C", cloneUrl, ...args]);
+    mkdirSync(cloneUrl);
+    git("init", "-q", "-b", "main");
+    git("commit", "-q", "--allow-empty", "-m", "first");
+    const stage = (name: string, next: string): ResolvedBlueprintStage => ({
+      kind: "leaf",
+      name,
+      worker: "coder",
+      prompt: `echo ${name} > work.txt`,
+      gates: [],
+      to: [{ stage: next }],
+    });
+    const factory: CompiledFactory = {
+      ...adapters.factory,
+      blueprint: {
+        worker: "coder",
+        start: [{ stage: "api" }],
+        stages: { api: stage("api", "page"), page: stage("page", "end") },
+        parallel: [["api", "page"]],
+        stageIndex: {
+          api: { scopePath: [], worker: "coder", kind: "leaf" },
+          page: { scopePath: [], worker: "coder", kind: "leaf" },
+        },
+      },
+    };
+
+    const orchestrator = new BlueprintOrchestrator({ ...adapters, runEngine: engine });
+    const started = await orchestrator.startTask(factory, {
+      // Every agent runs this line, whatever else it's asked.
+      prompt: "Work\nask one",
+      factorySource: SHOP,
+      repo: { cloneUrl, owner: "acme", name: "shop" },
+    });
+    const { task } = await orchestrator.runUntilBlocked(started.id);
+
+    expect(task).toMatchObject({ status });
+    expect(provider.requests).toHaveLength(replies);
+    const { usage } = await engine.getTaskUsage(task);
+    expect(usage.tokens).toBe(replies * REPLY_TOKENS);
+    expect(await spend(SHOP, 0)).toBeCloseTo(usage.costUsd, 10);
+    const runs = await stateStore.listRunsForTask(task.id);
+    expect(runs.filter(({ errorCode }) => errorCode === "TASK_LIMIT_REACHED").length > 0).toBe(status === "failed");
   });
 
   test("can get a lower limit from its request, but no higher one", async () => {

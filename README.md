@@ -2,12 +2,12 @@
 
 **The open-source, self-hosted Dokploy / Coolify of Warp.dev** — a pluggable software factory runtime and Cloud Agent Run control plane built on the [Open Factory Spec (`v0.2.0`)](https://github.com/warpdotdev/open-factory-spec).
 
-Run the exact same declarative GitOps software factory (`factory.yaml`, `workers/`, `runners/`, `stages/`, `automations/`, `webhooks/`, `scorers/`, `benchmarks/`) locally with SQLite, on a single VPS with Docker Compose, Dokploy, or Coolify, or in hybrid/full cloud on **Azure Container Apps Dynamic Sessions** — with pluggable coding harnesses (`claude-code`, `codex`, `opencode`, `gemini-cli`, `mock`, and custom CLIs).
+Run the exact same declarative GitOps software factory (`factory.yaml`, `workers/`, `runners/`, `stages/`, `automations/`, `webhooks/`, `scorers/`, `benchmarks/`) locally with SQLite, on a single VPS with Docker Compose, Dokploy, or Coolify, or in hybrid/full cloud on **Azure Container Apps Dynamic Sessions** — with pluggable coding harnesses (`claude-code`, `codex`, `opencode`, `gemini-cli`, `pi`, `mock`, and custom CLIs).
 
 ## Highlights
 
 - **Cloud Agent Runs (`/`)** — Launch sandboxed coding agents from the Web UI, CLI, REST, GitHub PR comments (`/specfoundry`), Slack, or Microsoft Teams with one live chat per request that names the coding agent and model behind the work and can also be read as terminal output, changes grouped by file, multi-turn follow-ups, cooperative cancellation, and opt-in pull request delivery across **GitHub**, **GitLab**, and **Azure DevOps**.
-- **Blueprints & Stateless Human Gates (`/settings/admin/blueprint`)** — Execute durable database-backed multi-stage DAGs with nested scopes, LLM or deterministic routing evaluators, same-worker session continuity, a configurable stage limit, stopping and retrying without repeating finished stages, and zero-idle-sandbox human approval gates.
+- **Blueprints & Stateless Human Gates (`/settings/admin/blueprint`)** — Execute durable database-backed multi-stage DAGs with nested scopes, LLM or deterministic routing evaluators, same-worker session continuity, stages that run at the same time and are merged into one pull request, a configurable stage limit, stopping and retrying without repeating finished stages, and zero-idle-sandbox human approval gates.
 - **Multi-Agent Orchestration** — Automatically injects a run-scoped Streamable HTTP MCP bridge (`POST /api/v1/mcp/multi-agent`) into every sandbox so agents can spawn child runs (`spawnableBy`), wait for completion, apply their changes to one pull request, and exchange durable `run_mailbox` messages.
 - **Scorers, Benchmarks, Spend Analytics & Factory Studio (Settings → Admin, `/settings/admin/*`)** — Grade runs with LLM rubric judges, compare worker/model matrices, track token and USD spend by worker/model/day, inspect webhook deliveries, and validate/edit Open Factory Spec files in-browser.
 - **Production Security & Budget Guardrails** — Built-in API key and `HttpOnly` session-cookie authentication with RBAC (`admin`, `operator`, `viewer`), `Sec-Fetch-Site` CSRF protection, automatic secret redaction before persistence/SSE broadcast, provider keys that stay on the server, token and USD budget caps per run and per Blueprint task that the server counts itself, and `EgressProxy` outbound `networkPolicy` enforcement.
@@ -20,7 +20,7 @@ cp .env.example .env
 docker compose up --build
 ```
 
-The first start also builds the sandbox image with Claude Code, Codex, Gemini CLI, and OpenCode (about 2.5 GB). Its `sandbox-image` container exits when it's done.
+The first start also builds the sandbox image with Claude Code, Codex, Gemini CLI, OpenCode, and Pi (about 2.8 GB). Its `sandbox-image` container exits when it's done.
 
 The first start prints an admin key in the log. `docker compose exec control-plane specfoundry admin-key` shows it again.
 
@@ -76,7 +76,7 @@ Historical design RFCs remain available in [`docs/DESIGN.md`](./docs/DESIGN.md) 
 
 - `packages/spec` (`@specfoundry/spec`) — Bundled Open Factory Spec `v0.2.0` JSON Schemas, YAML/frontmatter parser, inheritance flattener, semantic validator, and `CompiledFactory` IR compiler.
 - `packages/protocol` (`@specfoundry/protocol`) — The 7 pluggable provider ports (`SandboxProvider`, `HarnessAdapter`, `ArtifactStore`, `SecretProvider`, `StateStore`, `GateNotifier` / `TriggerIngress`, `CodeForgeAdapter`), `NormalizedEvent` union, and reusable conformance test suites.
-- `packages/core` (`@specfoundry/core`) — `CloudAgentRunEngine`, `RunWorkerPool`, `BlueprintOrchestrator`, `WorkspaceSnapshotBundle` v2, `GitHub`/`GitLab`/`AzureDevOps` code forges, `OpenCode`/`GeminiCli`/`CustomCli` harnesses, `ScorerEngine`, `BenchmarkEngine`, Control Plane auth/RBAC/redaction/budget guardrails, Multi-Agent MCP server, webhook/cron/interactive triggers, Spend Analytics, Factory Studio, and HTTP/SSE server.
+- `packages/core` (`@specfoundry/core`) — `CloudAgentRunEngine`, `RunWorkerPool`, `BlueprintOrchestrator`, `WorkspaceSnapshotBundle` v2, `GitHub`/`GitLab`/`AzureDevOps` code forges, `OpenCode`/`GeminiCli`/`Pi`/`CustomCli` harnesses, `ScorerEngine`, `BenchmarkEngine`, Control Plane auth/RBAC/redaction/budget guardrails, Multi-Agent MCP server, webhook/cron/interactive triggers, Spend Analytics, Factory Studio, and HTTP/SSE server.
 - `packages/adapter-sandbox-docker` — `DockerSandboxProvider` (cached runner layers, `EgressProxy`, per-run networks, size and disk limits, `RepoMirrorCache`) and `LocalSandboxProvider`.
 - `packages/adapter-harness-{claude,codex,mock}` — Pluggable coding CLI `HarnessAdapter`s.
 - `packages/adapter-secrets-env` — Environment & `.env.secrets` `SecretProvider`.

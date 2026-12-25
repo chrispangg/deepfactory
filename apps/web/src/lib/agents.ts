@@ -11,6 +11,7 @@ const AGENT_NAMES = new Map([
   ["codex", "Codex"],
   ["opencode", "OpenCode"],
   ["gemini-cli", "Gemini CLI"],
+  ["pi", "Pi"],
   ["mock", "Practice agent"],
 ]);
 
@@ -52,7 +53,7 @@ export interface AgentSummary {
  * stage that is starting, counts as the same as one that was asked for the same model and has.
  */
 export function summarizeAgents(runs: RunAgent[]): AgentSummary | undefined {
-  const agents = runs.map((run) =>
+  const agents = runs.filter((run) => !run.inputs?.hasNoAgent).map((run) =>
     run.reportedModel || !run.model
       ? run
       : (runs.find(
@@ -76,6 +77,7 @@ export function describeOwnAgent(
   agent: RunAgent,
   summary: AgentSummary | undefined,
 ): string | undefined {
+  if (agent.inputs?.hasNoAgent) return undefined;
   if (summary?.differsBy === "agent") return describeAgent(agent);
   if (summary?.differsBy === "model") return getAgentModel(agent) ?? "Model not known";
   return undefined;

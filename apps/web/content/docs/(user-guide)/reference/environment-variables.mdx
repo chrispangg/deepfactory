@@ -46,7 +46,7 @@ The `specfoundry` command [doesn't read a `.env` file by itself](/docs/reference
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `SPECFOUNDRY_HARNESS` | `auto` (`mock` in Compose) | Override harness for all workers (`auto`, `mock`, `claude-code`, `codex`, `opencode`, `gemini-cli`, or custom type) |
+| `SPECFOUNDRY_HARNESS` | `auto` (`mock` in Compose) | Override harness for all workers (`auto`, `mock`, `claude-code`, `codex`, `opencode`, `gemini-cli`, `pi`, or custom type) |
 | `SPECFOUNDRY_LLM_PROVIDER` | Auto-detected | Evaluator & scorer judge provider (`anthropic`, `openai`, `heuristic`) |
 | `SPECFOUNDRY_WORKER_MODE` | `all` | Run mode: `all` (API + worker pool), `api` (enqueue only), or `worker` (poll & execute only). Servers in `api` mode don't continue runs or Blueprint tasks after a restart |
 | `SPECFOUNDRY_WORKER_CONCURRENCY` | `4` | How many agents one server runs at once. Queued runs, child runs and Blueprint stages [share it](/docs/concepts/cloud-agent-runs#one-limit-per-server) |
@@ -54,16 +54,16 @@ The `specfoundry` command [doesn't read a `.env` file by itself](/docs/reference
 | `SPECFOUNDRY_WORKER_POLL_MS` | `500` | Worker pool polling interval in milliseconds |
 | `SPECFOUNDRY_MAX_RUN_HOURS` | `2` | How many hours one run may work before it's [stopped with its work saved](/docs/foundry-config/runners-and-sandboxes#time-and-disk) |
 | `SPECFOUNDRY_MAX_RUN_DISK_GB` | `10` | How many GB one run may write in a Docker sandbox before it's stopped the same way |
-| `MAX_REPO_TASK_TOKENS` | `10000000` | Tokens one task of [a repository's own factory](/docs/self-hosting/security-and-networking#factories-that-come-from-a-repository) may use |
+| `MAX_REPO_TASK_TOKENS` | `10000000` | Tokens one task of [a repo's own factory](/docs/self-hosting/security-and-networking#what-its-runs-may-use) may use |
 | `MAX_REPO_TASK_COST_USD` | `20` | US dollars one such task may cost |
-| `MAX_REPO_DAY_COST_USD` | `50` | US dollars all tasks of one repository may cost together in a day (UTC) |
+| `MAX_REPO_DAY_COST_USD` | `50` | US dollars all tasks of one repo may cost together in a day (UTC) |
 | `SPECFOUNDRY_BLUEPRINT_MAX_STEPS` | `100` | Stages a Blueprint task can run without an approval before it [stops](/docs/foundry-config/blueprints#stage-limit) |
 | `ANTHROPIC_API_KEY` | — | Anthropic API key for `claude-code` and Anthropic LLM evaluator/judge |
 | `OPENAI_API_KEY` | — | OpenAI API key for `codex` and OpenAI LLM evaluator/judge |
 | `GEMINI_API_KEY` | — | Gemini API key for `gemini-cli` |
 | `NPM_READ_TOKEN` | `placeholder` in `.env.example` | Secret the sample factory's workers require. Their runs fail while it is empty |
 
-The three provider keys stay on the server, which calls the models for the agents. `opencode` uses whichever of them are set. See [Provider Keys](/docs/foundry-config/workers-and-harnesses#provider-keys).
+The three provider keys stay on the server, which calls the models for the agents. `opencode` and `pi` use whichever of them are set. See [Provider Keys](/docs/foundry-config/workers-and-harnesses#provider-keys).
 
 ## Sandboxes & Docker Networking
 
@@ -74,7 +74,7 @@ The three provider keys stay on the server, which calls the models for the agent
 | `SPECFOUNDRY_CONTROL_PLANE_CONTAINER` | `auto` | Control Plane container ID or name, or `auto` to detect it. Sandboxes reach their proxy through its networks |
 | `SPECFOUNDRY_DOCKER_PROXY_HOST` | `host.docker.internal` | Address of the Control Plane for containers, when it runs outside Docker or uses another Docker daemon |
 | `SPECFOUNDRY_DOCKER_INTERNAL_NETWORK` | `true` | Give each sandbox a network that leads only to its own proxy. With `false`, sandboxes can reach the Docker host |
-| `SPECFOUNDRY_SANDBOX_PRIVATE_HOSTS` | — | Hosts on your private network that Docker sandboxes may reach, separated by commas. The only way to open one to [a repository's own factory](/docs/self-hosting/security-and-networking#factories-that-come-from-a-repository) |
+| `SPECFOUNDRY_SANDBOX_PRIVATE_HOSTS` | — | Hosts on your private network that Docker sandboxes may reach, separated by commas. The only way to open one to [a repo's own factory](/docs/self-hosting/security-and-networking#what-its-runs-may-use) |
 | `DOCKER_SOCKET_PATH` | `/var/run/docker.sock` | Host Docker socket path mounted in `docker-compose.yml` |
 | `DOCKER_HOST` | — | Another Docker daemon to run sandboxes on. A network address without TLS lets anyone who can reach it take over that machine |
 

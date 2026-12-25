@@ -53,7 +53,7 @@ export interface RuntimeNotifierConfig {
 }
 
 export interface RuntimeHarnessesConfig {
-  /** Optional harness override (e.g. "mock", "claude-code", "codex", "opencode", "gemini-cli", or "auto" to use each worker's spec harness). */
+  /** Optional harness override (e.g. "mock", "claude-code", "codex", "opencode", "gemini-cli", "pi", or "auto" to use each worker's spec harness). */
   defaultOverride?: string;
   adapters?: Record<string, { binary?: string; runtimeDir?: string }>;
   /** Declarative custom CLI harnesses loaded from runtime.yaml without writing TypeScript. */
@@ -97,10 +97,10 @@ export interface RuntimeProfileConfig {
       /** What a repo's own factory may spend (default US$20 or 10 million tokens a task, and US$50 a day). */
       repos?: Partial<RepoBudget>;
     };
-  /** Prices by model name, in US dollars for a million tokens, for models SpecFoundry doesn't know. */
-  modelPrices?: ModelPrices;
   /** What one run may use (default 2 vCPUs, 4 GB of memory, 10 GB of disk and 2 hours). */
   limits?: Partial<SandboxLimits>;
+  /** Prices by model name, in US dollars for a million tokens, for models SpecFoundry doesn't know. */
+  modelPrices?: ModelPrices;
   server?: {
     host?: string;
     port?: number;

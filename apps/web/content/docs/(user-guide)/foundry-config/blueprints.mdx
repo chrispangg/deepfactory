@@ -78,6 +78,40 @@ Produce a concise technical specification covering:
 | `start` / `stages` | Scope stages | Nested sub-graph executed as its own `ScopeFrame` on `task.scopeStack`. `start.to` takes the same conditions as `to`. |
 | `to` | Yes | Target stage name, `"end"`, or list of `{ stage, when? }` edges (self-loops like `spec -> spec` are supported). |
 
+## Stages That Run at the Same Time
+
+List stages that don't need each other's work under `x-deepfactory.parallel`, and they start together:
+
+```yaml title="factory.yaml"
+blueprint:
+  worker: foreman
+  x-deepfactory:
+    parallel: [[backend, frontend]]
+  start: { to: plan }
+  stages:
+    plan: { worker: task-worker, prompt: Plan the change., to: backend }
+    backend: { worker: implementer, prompt: Build the API., to: frontend }
+    frontend: { worker: implementer, prompt: Build the page., to: test }
+    test: { worker: task-worker, prompt: Run all the tests and fix what fails., to: end }
+```
+
+Each works on its own copy of the files. SpecFoundry merges their work before the next stage starts, as [Blueprints & Human Gates](/docs/concepts/blueprints-and-gates#stages-that-run-at-the-same-time) describes.
+
+Put a stage that runs the tests after them, as above. Work can merge without a conflict and still not work together.
+
+`parallel` is a list of lists, so a Blueprint can have several sets. It also works on a group, for the stages directly inside it. A stage in a list can be a group itself.
+
+The stages are still written as a line, each one's `to` being the next in the list. Other servers that follow the Open Factory Spec ignore `x-deepfactory` and run them in that order. `validate` checks these rules:
+
+- A list has at least two stages of the same level, in the order they follow each other.
+- Apart from the next stage, a listed stage can only go back to itself.
+- Other stages can only go to the first stage of a list. This runs the whole list again.
+- A group in a list has no `parallel` of its own inside it.
+
+The conditions on the last listed stage's `to` decide where the task goes after the merge. They only see that stage's own result, so put a choice that depends on all of them in the stage after the list.
+
+If you start a task with `--start-stage` at a stage in the middle of a list, that stage and the ones after it run one after another.
+
 ## Routing Evaluators
 
 When a `to:` or `start:` has several choices, or a gate has a `when:`:
@@ -91,7 +125,7 @@ For what happens after each answer to a gate, see [Where an Answer Leads](/docs/
 
 A task fails if it runs 100 stages without an approval, so that a loop such as `review -> implement -> review` can't run forever.
 
-Every visit to a stage counts, groups don't, and answering an approval or [retrying the task](/docs/concepts/blueprints-and-gates#retrying-a-task) starts the count again. A [server restart](/docs/concepts/blueprints-and-gates#server-restarts) doesn't.
+Every visit to a stage counts, groups and merges don't, and answering an approval or [retrying the task](/docs/concepts/blueprints-and-gates#retrying-a-task) starts the count again. A [server restart](/docs/concepts/blueprints-and-gates#server-restarts) doesn't.
 
 The task's chat and the CLI say where it stopped. If the Blueprint is meant to run that long, raise the limit with [`blueprint.maxSteps`](/docs/self-hosting/runtime-yaml#blueprint) in `runtime.yaml` or `SPECFOUNDRY_BLUEPRINT_MAX_STEPS`.
 

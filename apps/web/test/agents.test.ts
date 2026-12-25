@@ -19,11 +19,12 @@ const codex = { harnessType: "codex", model: "gpt-5-codex" };
 
 describe("an agent's name", () => {
   test("is the product's, or the one runtime.yaml gives it", () => {
-    expect(["claude-code", "codex", "opencode", "gemini-cli", "mock"].map(getAgentName)).toEqual([
+    expect(["claude-code", "codex", "opencode", "gemini-cli", "pi", "mock"].map(getAgentName)).toEqual([
       "Claude Code",
       "Codex",
       "OpenCode",
       "Gemini CLI",
+      "Pi",
       "Practice agent",
     ]);
     expect(getAgentName("our-agent")).toBe("our-agent");
@@ -57,6 +58,12 @@ describe("a group of runs", () => {
       undefined,
     ]);
     expect(summarizeAgents([])).toBeUndefined();
+  });
+
+  test("leaves out work that no agent did", () => {
+    const merge = { ...codex, inputs: { hasNoAgent: true } };
+    expect(describeAll([claude, merge])).toEqual(["Claude Code, claude-opus-4-6", undefined, undefined]);
+    expect(describeAll([claude, sonnet, merge]).at(-1)).toBeUndefined();
   });
 
   test("doesn't set a stage apart only because it hasn't named its model yet", () => {

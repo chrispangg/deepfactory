@@ -160,6 +160,8 @@ export interface RunAgent {
   model?: string;
   /** The model the agent said it used. Not every agent says. */
   reportedModel?: string;
+  /** `hasNoAgent` is set when the server did the work itself, as when it merges stages. */
+  inputs?: Record<string, unknown>;
 }
 
 export interface RunRecord extends RunAgent {
@@ -181,7 +183,6 @@ export interface RunRecord extends RunAgent {
   workspaceSnapshotKey?: string;
   gitOutcome?: RunGitOutcome;
   status: RunStatus;
-  inputs?: Record<string, unknown>;
   outputs?: Record<string, unknown>;
   usage?: {
     inputTokens: number;

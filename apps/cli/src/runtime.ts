@@ -31,6 +31,7 @@ import {
   parseHostList,
   parseRepoBudget,
   parseRunLimits,
+  PiHarnessAdapter,
   OpenAIChatClient,
   OpenCodeHarnessAdapter,
   ScorerEngine,
@@ -112,6 +113,7 @@ export function createHarnessesFromConfig(
   const codexCfg = profile?.harnesses?.adapters?.codex;
   const openCodeCfg = profile?.harnesses?.adapters?.opencode;
   const geminiCfg = profile?.harnesses?.adapters?.["gemini-cli"];
+  const piCfg = profile?.harnesses?.adapters?.pi;
   const mockCfg = profile?.harnesses?.adapters?.mock;
 
   const harnesses: Record<string, HarnessAdapter> = {
@@ -130,6 +132,10 @@ export function createHarnessesFromConfig(
     "gemini-cli": new GeminiCliHarnessAdapter({
       ...(geminiCfg?.binary ? { binary: geminiCfg.binary } : {}),
       ...(geminiCfg?.runtimeDir ? { runtimeDir: geminiCfg.runtimeDir } : {}),
+    }),
+    pi: new PiHarnessAdapter({
+      ...(piCfg?.binary ? { binary: piCfg.binary } : {}),
+      ...(piCfg?.runtimeDir ? { runtimeDir: piCfg.runtimeDir } : {}),
     }),
     mock: new MockHarnessAdapter({
       ...(mockCfg?.runtimeDir ? { runtimeDir: mockCfg.runtimeDir } : {}),

@@ -31,7 +31,7 @@ export function parseRepoBudget(raw: unknown): Partial<RepoBudget> {
     if (!text) continue;
     const limit = Number(text);
     if (!Number.isFinite(limit) || limit <= 0) {
-      throw new Error(`The limit '${key}' for repositories must be a number above 0, not '${text}'.`);
+      throw new Error(`The limit '${key}' for repos must be a number above 0, not '${text}'.`);
     }
     budget[key as keyof RepoBudget] = limit;
   }

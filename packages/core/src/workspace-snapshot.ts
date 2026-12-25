@@ -202,7 +202,8 @@ export async function hydrateWorkspaceRepo(params: {
     throw new Error("Run repoSpec requires either 'cloneUrl' or both 'owner' and 'name'.");
   }
 
-  const baseBranch = repoSpec.baseBranch?.trim() || "main";
+  const { commit } = repoSpec;
+  let baseBranch = repoSpec.baseBranch?.trim() || "main";
   const workingBranch =
     repoSpec.workingBranch?.trim() ||
     `specfoundry/${runId.replace(/[^a-zA-Z0-9._-]/g, "-")}`;
@@ -238,8 +239,8 @@ export async function hydrateWorkspaceRepo(params: {
       signal,
     });
 
-    if (res.exitCode !== 0) {
-      // Fallback to repository default branch if explicit baseBranch wasn't found
+    // "main" is also what's saved when nobody chose a branch, so then the default branch will do.
+    if (res.exitCode !== 0 && baseBranch === "main" && !commit) {
       const defaultBranchArgs = ["git", ...auth.args, "clone", ...refArgs, "--", auth.url, "."];
       res = await execInSandbox(sandbox, handle, defaultBranchArgs, {
         cwd: handle.workspaceDir,
@@ -265,6 +266,11 @@ export async function hydrateWorkspaceRepo(params: {
   }
 
   if (cloneRes.exitCode !== 0) {
+    if (/Remote branch .* not found/.test(cloneRes.stderr)) {
+      throw new Error(
+        `The repository has no branch called '${baseBranch}'. Push it first, or choose another one.`,
+      );
+    }
     const hint =
       codeForge && !auth.isForgeHost && /^https?:/i.test(auth.url)
         ? ` The ${codeForge.forge} token wasn't sent, because this address isn't on ${codeForge.webBaseUrl}.`
@@ -278,7 +284,37 @@ export async function hydrateWorkspaceRepo(params: {
     cwd: handle.workspaceDir,
     signal,
   });
-  const baseSha = shaRes.exitCode === 0 ? shaRes.stdout.trim() : undefined;
+  const baseSha = commit ?? (shaRes.exitCode === 0 ? shaRes.stdout.trim() : undefined);
+
+  if (baseBranch === "main" && !commit) {
+    const branchRes = await execInSandbox(sandbox, handle, ["git", "symbolic-ref", "--short", "HEAD"], {
+      cwd: handle.workspaceDir,
+      signal,
+    });
+    if (branchRes.exitCode === 0) baseBranch = branchRes.stdout.trim() || baseBranch;
+  }
+
+  if (commit) {
+    const hasCommit = async () =>
+      (
+        await execInSandbox(sandbox, handle, ["git", "cat-file", "-e", `${commit}^{commit}`], {
+          cwd: handle.workspaceDir,
+          signal,
+        })
+      ).exitCode === 0;
+    if (!(await hasCommit())) {
+      // The branch may have been rewritten since the work was sent. Git hosts often keep the commit.
+      await execInSandbox(sandbox, handle, ["git", ...auth.args, "fetch", "--", auth.url, commit], {
+        cwd: handle.workspaceDir,
+        signal,
+      });
+      if (!(await hasCommit())) {
+        throw new Error(
+          `The repository doesn't have commit ${commit.slice(0, 7)}. Push it to '${baseBranch}', then start again.`,
+        );
+      }
+    }
+  }
 
   // Checkout or create working branch
   const checkoutExisting = await execInSandbox(
@@ -291,7 +327,7 @@ export async function hydrateWorkspaceRepo(params: {
     const createBranch = await execInSandbox(
       sandbox,
       handle,
-      ["git", "checkout", "-b", workingBranch],
+      ["git", "checkout", "-b", workingBranch, ...(commit ? [commit] : [])],
       { cwd: handle.workspaceDir, signal },
     );
     if (createBranch.exitCode !== 0) {
@@ -766,9 +802,11 @@ export async function pushBranchAndOpenPr(params: {
   handle: SandboxHandle;
   runId: string;
   title: string;
-  /** The pull request's text. Defaults to one that names the run and holds the summary. */
-  body?: string;
+  /** How the pull request's text starts. Defaults to a sentence that names the run. */
+  intro?: string;
   summary: string;
+  /** Sections for the end of the text. */
+  notes?: string[];
   repoSpec: RunRepoSpec;
   repoMeta: HydrateRepoResult;
   gitOutcome: RunGitOutcome;
@@ -877,15 +915,11 @@ export async function pushBranchAndOpenPr(params: {
         headBranch: repoMeta.workingBranch,
         baseBranch: repoMeta.baseBranch,
         title: title || `SpecFoundry run ${runId}`,
-        body:
-          params.body ??
-          [
-            `Automated changes from SpecFoundry Cloud Agent Run \`${runId}\`.`,
-            "",
-            summary ? `### Summary\n\n${summary}` : "",
-          ]
-            .filter(Boolean)
-            .join("\n"),
+        body: [
+          params.intro ?? `Automated changes from SpecFoundry Cloud Agent Run \`${runId}\`.`,
+          ...(summary ? [`### Summary\n\n${summary}`] : []),
+          ...(params.notes ?? []),
+        ].join("\n\n"),
         draft: repoSpec.prDraft ?? true,
       },
       secretScope,

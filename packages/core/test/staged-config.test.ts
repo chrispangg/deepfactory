@@ -26,6 +26,7 @@ import {
   GeminiCliHarnessAdapter,
   MultiAgentMcpServer,
   OpenCodeHarnessAdapter,
+  PiHarnessAdapter,
 } from "../src/index.ts";
 
 const cleanups: Array<() => void> = [];
@@ -92,7 +93,7 @@ function createFakeAgent(): { binary: string; seen: string } {
       'while [ $# -gt 0 ]; do',
       '  case "$1" in',
       `    --mcp-config) cp "$2" '${seen}/config' ;;`,
-      `    --append-system-prompt-file) cp "$2" '${seen}/prompt' ;;`,
+      `    --append-system-prompt*) cp "$2" '${seen}/prompt' ;;`,
       "  esac",
       "  shift",
       "done",
@@ -100,6 +101,7 @@ function createFakeAgent(): { binary: string; seen: string } {
       `if [ -n "$OPENCODE_CONFIG" ]; then cp "$OPENCODE_CONFIG" '${seen}/config'; fi`,
       `if [ -n "$GEMINI_CLI_HOME" ]; then cp "$GEMINI_CLI_HOME/.gemini/settings.json" '${seen}/config'; fi`,
       `if [ -n "$GEMINI_SYSTEM_MD" ]; then cp "$GEMINI_SYSTEM_MD" '${seen}/prompt'; fi`,
+      `if [ -n "$PI_CODING_AGENT_DIR" ]; then cp "$PI_CODING_AGENT_DIR/mcp.json" '${seen}/config'; fi`,
       `if [ -n "$SPECFOUNDRY_MCP_CONFIG_FILE" ]; then cp "$SPECFOUNDRY_MCP_CONFIG_FILE" '${seen}/config'; fi`,
       `if [ -n "$SPECFOUNDRY_SYSTEM_PROMPT_FILE" ]; then cp "$SPECFOUNDRY_SYSTEM_PROMPT_FILE" '${seen}/prompt'; fi`,
       `env > '${seen}/env'`,
@@ -181,6 +183,7 @@ const REAL_HARNESSES: Array<[string, (binary: string) => HarnessAdapter]> = [
   ["codex", (binary) => new CodexHarnessAdapter({ binary })],
   ["opencode", (binary) => new OpenCodeHarnessAdapter({ binary })],
   ["gemini-cli", (binary) => new GeminiCliHarnessAdapter({ binary })],
+  ["pi", (binary) => new PiHarnessAdapter({ binary })],
   ["my-cli", (binary) => new CustomCliHarnessAdapter({ type: "my-cli", binary })],
 ];
 

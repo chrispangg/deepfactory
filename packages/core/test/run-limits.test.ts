@@ -8,11 +8,12 @@ import { LocalFsArtifactStore, SqliteStateStore } from "@specfoundry/adapter-sto
 import type {
   FactorySource,
   HarnessAdapter,
+  RunRecord,
   SandboxAllocateRequest,
   SandboxHandle,
   SandboxLimits,
 } from "@specfoundry/protocol";
-import { compileFactory } from "@specfoundry/spec";
+import { type CompiledFactory, compileFactory } from "@specfoundry/spec";
 import {
   BlueprintOrchestrator,
   buildMultiAgentSystemPromptHint,
@@ -117,6 +118,57 @@ describe("a run", () => {
     await orchestrator.runUntilBlocked(task.id);
     expect(sandbox.requests[0]).toMatchObject({ isServerFactory: false });
     expect((await stateStore.listRuns({}))[0]).toMatchObject({ factorySource: SOURCE });
+  });
+
+  test("keeps its limits in the sandbox that opens a task's pull request", async () => {
+    const { engine, sandbox, repo } = setUp({ limits: { diskGb: 5 } });
+    for (const factorySource of [undefined, SOURCE]) {
+      const { id } = (await engine.enqueueRun({ prompt: "echo done > work.txt", repo, factorySource })).run;
+      await engine.executeRun(id);
+      sandbox.requests.length = 0;
+      const stopHere = async () => {
+        throw new Error("Not pushed.");
+      };
+      const options = { repo, taskId: "task", summary: "Done.", onBeforePush: stopHere, onPushStarted: stopHere };
+      await expect(engine.openPullRequest(id, options)).rejects.toThrow("Not pushed.");
+      expect(sandbox.requests).toMatchObject([
+        { isServerFactory: !factorySource, limits: { vcpus: 2, memoryGb: 4, diskGb: 5, hours: 2 } },
+      ]);
+    }
+  });
+
+  describe("of a stage that worked at the same time as another", () => {
+    async function setUpMerge(factorySource?: FactorySource) {
+      const { engine, sandbox, stateStore, repo } = setUp({ limits: { diskGb: 5 } });
+      const branches: Array<{ stage: string; run: RunRecord }> = [];
+      for (const stage of ["api", "page"]) {
+        const { id } = (await engine.enqueueRun({ prompt: `echo done > ${stage}.txt`, repo, factorySource })).run;
+        await engine.executeRun(id);
+        branches.push({ stage, run: (await stateStore.getRun(id))! });
+      }
+      sandbox.requests.length = 0;
+      const factory = { name: "test", workers: {}, runners: {}, scorers: {} } as unknown as CompiledFactory;
+      return { sandbox, merge: () => engine.mergeStages({ factory, repo, taskId: "task", branches }) };
+    }
+
+    test("keeps its limits in the sandbox that merges their work", async () => {
+      for (const factorySource of [undefined, SOURCE]) {
+        const { sandbox, merge } = await setUpMerge(factorySource);
+        expect(await merge()).toMatchObject({ conflicts: [], gitOutcome: { filesChanged: 2 } });
+        expect(sandbox.requests).toMatchObject([
+          { isServerFactory: !factorySource, limits: { vcpus: 2, memoryGb: 4, diskGb: 5, hours: 2 } },
+        ]);
+      }
+    });
+
+    test("isn't merged by halves when that sandbox reaches a limit", async () => {
+      const { sandbox, merge } = await setUpMerge();
+      const merged = merge();
+      await waitUntil(() => sandbox.requests.length > 0);
+      sandbox.requests[0]!.onDiskLimit!("This run used more than 5 GB of disk.");
+      await expect(merged).rejects.toThrow("This run used more than 5 GB of disk.");
+      expect(sandbox.open).toBe(0);
+    });
   });
 
   test("ends at its time limit, with its work saved", async () => {

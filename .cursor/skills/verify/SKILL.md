@@ -69,6 +69,7 @@ What each feature's tests cover, and what `verify` doesn't check, is in one file
 | [azure.md](azure.md) | Azure adapters, `runtime.yaml` loading, `runners build`, `deploy/azure-aca/` |
 | [blueprint-approvals.md](blueprint-approvals.md) | Gates, conditions, send-backs |
 | [blueprint-graph.md](blueprint-graph.md) | The Blueprint graph and its layout |
+| [blueprint-parallel-stages.md](blueprint-parallel-stages.md) | `x-deepfactory.parallel`, stages that run at the same time, merging their work |
 | [blueprint-pull-request.md](blueprint-pull-request.md) | When and how a Blueprint opens its pull request |
 | [blueprint-restart.md](blueprint-restart.md) | What a Blueprint does after its server stops, leases |
 | [blueprint-stages.md](blueprint-stages.md) | `BlueprintOrchestrator`, stage order and limit, how stages show in the app |
@@ -82,9 +83,10 @@ What each feature's tests cover, and what `verify` doesn't check, is in one file
 | [factory-studio.md](factory-studio.md) | The factory file editor |
 | [factory-versions.md](factory-versions.md) | Which version of the factory a run, reply, retry or child run uses |
 | [guardrails.md](guardrails.md) | Sign-in, roles, secret redaction, a run's budget |
-| [harnesses.md](harnesses.md) | Claude Code, Codex, OpenCode, Gemini CLI, custom and mock agents |
+| [harnesses.md](harnesses.md) | Claude Code, Codex, OpenCode, Gemini CLI, Pi, custom and mock agents |
 | [home.md](home.md) | `/`, the prompt box and request rows |
 | [model-keys.md](model-keys.md) | How agents reach their models, token counts, prices |
+| [remote-clients.md](remote-clients.md) | What the server offers the CLI from another machine: its version, names on answers, the starting commit, `?repo=` |
 | [repo-factories.md](repo-factories.md) | Reading a repo's `factory/` folder, its limits, `validate --repo` |
 | [run-queue.md](run-queue.md) | `worker.concurrency`, the order in which agents start |
 | [run-restart.md](run-restart.md) | What a run outside a Blueprint does after its server stops |

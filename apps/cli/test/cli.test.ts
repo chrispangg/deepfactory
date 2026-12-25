@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { runCli } from "../src/cli.ts";
@@ -69,6 +69,29 @@ describe("apps/cli", () => {
     };
     expect(worker.name).toBe("implementer");
     expect(worker.skills.map((s) => s.name)).toEqual(["git-hygiene", "test-evidence"]);
+  });
+
+  test("run --worker fails when the agent says it failed, even if its command exits 0", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "specfoundry-cli-pi-"));
+    const before = { PATH: process.env.PATH, NPM_READ_TOKEN: process.env.NPM_READ_TOKEN };
+    Object.assign(process.env, { PATH: `${dir}:${before.PATH}`, NPM_READ_TOKEN: "fake-npm-token" });
+    try {
+      const messages = [{ role: "assistant", content: [], stopReason: "error", errorMessage: "No credit left" }];
+      const events = [{ type: "session", id: "s1" }, { type: "agent_end", messages }];
+      const lines = events.map((event) => `echo '${JSON.stringify(event)}'`);
+      writeFileSync(join(dir, "pi"), ["#!/bin/sh", ...lines, ""].join("\n"));
+      chmodSync(join(dir, "pi"), 0o755);
+      const flags = ["--worker", "implementer", "--harness", "pi", "--sandbox", "local"];
+      const { code, stdout } = await captureCli(["run", "hi", SAMPLE_FACTORY, ...flags]);
+      expect(stdout).toContain("[done:failed] No credit left");
+      expect(code).toBe(1);
+    } finally {
+      for (const [name, value] of Object.entries(before)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("run --worker calls the model from the server, and shows what that used", async () => {
@@ -328,7 +351,7 @@ describe("apps/cli", () => {
     expect(parsed.plans[0]!.name).toBe("linux-standard");
     expect(parsed.plans[0]!.tag).toContain("acme.azurecr.io/specfoundry-runner-linux-standard:");
     expect(parsed.plans[0]!.push).toBe(true);
-    expect(parsed.plans[0]!.dockerfile).toContain("FROM specfoundry-agents:1");
+    expect(parsed.plans[0]!.dockerfile).toContain("FROM specfoundry-agents:2");
 
     const docRes = await captureCli([
       "doctor",
@@ -400,6 +423,7 @@ describe("apps/cli", () => {
           "codex",
           "opencode",
           "gemini-cli",
+          "pi",
           "mock",
           "acme-local",
         ]);

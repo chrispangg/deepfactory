@@ -68,6 +68,8 @@ All key and cookie signature comparisons use constant-time `timingSafeEqual`.
 | `operator` | Full read and write access (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`) |
 | `viewer` | Read-only `GET` access; mutating requests return `403 Forbidden` |
 
+Give each person their own key. Approvals and messages are saved under the name on the key, and [a request can't choose another name](/docs/reference/rest-api#whose-name-is-saved).
+
 ### Built-In CSRF Protection
 
 Even when auth is disabled locally, `server.ts` rejects cross-site browser mutations (`POST`, `PUT`, `PATCH`, `DELETE`) whenever the `Sec-Fetch-Site` header is present and not `same-origin` or `none`.
@@ -89,7 +91,7 @@ The factory folder you give the server is trusted. A factory from a repo's `fact
 | --- | --- |
 | A secret | Refused, unless the secret was given to that repo. There's no way to give one yet |
 | Hooks, links, submodules, or files outside `factory/` | Refused |
-| A Docker image | Only `specfoundry-agents:1`, and images that the server's own factory uses |
+| A Docker image | Only `specfoundry-agents:2`, and images that the server's own factory uses |
 | Setup commands for the image | Refused |
 | A network host | Only the repo's git host, the common package sites, and hosts that the server's own factory lists. A factory that doesn't mention the network gets that same list |
 | An MCP server | Allowed. If it has a URL, the host must be on the list |
@@ -102,6 +104,26 @@ The factory folder you give the server is trusted. A factory from a repo's `fact
 Names that could act as a path, a command option or a built-in JavaScript name are refused too.
 
 The server reads the folder with git, without running anything in it. It sends the git token only to the address of the git host, and doesn't follow redirects. If a repo was renamed, use its new name.
+
+### What Its Runs May Use
+
+Runs that follow a repo's own factory have these limits, which the factory can't change:
+
+| Limit | A repo's own factory | The server's factory |
+| --- | --- | --- |
+| CPU and memory | Never more than [`limits`](/docs/self-hosting/runtime-yaml#limits) | Its runners can ask for more |
+| Disk and time | `limits` | `limits` |
+| Places on each server | Half of [`worker.concurrency`](/docs/concepts/cloud-agent-runs#one-limit-per-server) for all runs of the repo together, and at least one | All of them |
+| Child runs | 10 for each task or request. Child runs can't start their own | No limit |
+| Model use | 10 million tokens or US$20 for each task, and US$50 a day for the repo. [Change them](/docs/self-hosting/runtime-yaml#limits-for-repos) for your server | Only the limits you set |
+| Agents | Only those [whose model the server calls](/docs/foundry-config/workers-and-harnesses#provider-keys) | All of them |
+| Hosts on private networks | Only those in `SPECFOUNDRY_SANDBOX_PRIVATE_HOSTS` or `sandbox.privateHosts` | Also those in a worker's `allowedHosts` |
+
+The server counts each model reply as it ends. At a limit it stops the repo's runs at their next reply and saves their work, so they can go over by the replies under way, at most five for each run. A new day starts at midnight UTC. A repo's run fails with a reason if its agent would call the model itself, such as with a subscription login, or if the [model's price isn't known](/docs/foundry-config/studio-and-analytics#run-budget-guardrails). Provider features that cost extra, such as faster service, image generation and hosted code execution, are left out of its requests. [Scores](/docs/foundry-config/scorers-and-benchmarks) and the choices a model makes between stages aren't counted. The server makes these short requests itself.
+
+**Is your GitLab on a private network?** Add its host to `SPECFOUNDRY_SANDBOX_PRIVATE_HOSTS` before its repos run their own factory. Otherwise their sandboxes can't reach it. The same goes for private package registries. Every repo's factory can then reach these hosts, so list only what all of them may use.
+
+The limits on the sandbox need Docker sandboxes with `useInternalNetwork: true`. With `false`, nothing keeps a sandbox from private networks. The `local` provider limits only time, places, child runs and model use. So does `azure-aca-sessions`, where the session pool sets the size and the network.
 
 ## What Child Runs Can Reach
 
@@ -156,9 +178,9 @@ To confirm it, let one container call another on the host:
 
 ```bash
 docker network create firewall-check
-docker run -d --name firewall-check --network firewall-check specfoundry-agents:1 \
+docker run -d --name firewall-check --network firewall-check specfoundry-agents:2 \
   node -e 'require("http").createServer((_, res) => res.end("ok\n")).listen(8080)'
-docker run --rm --network firewall-check specfoundry-agents:1 \
+docker run --rm --network firewall-check specfoundry-agents:2 \
   curl -sS -m 5 --retry 3 --retry-connrefused http://firewall-check:8080
 docker rm -f firewall-check
 docker network rm firewall-check
@@ -186,37 +208,16 @@ A Docker sandbox also has:
 - **Few privileges** — Even root in it keeps only what installing packages, owning files and switching users need. Programs can't gain more, so `sudo` doesn't work.
 - **A process limit** — At most 4096 processes and threads, so that a runaway command can't use up the server's.
 - **CPU and memory limits** — From [the runner's size](/docs/foundry-config/runners-and-sandboxes#sandbox-size).
+- **Time and disk limits** — [2 hours and 10 GB](/docs/foundry-config/runners-and-sandboxes#time-and-disk), unless you change them. The disk limit isn't exact.
 
 Two agents behave differently in a Docker sandbox:
 
 - Codex's own sandbox is switched off, because it can't start inside a container.
 - Claude Code is told it's in a sandbox (`IS_SANDBOX=1`), so that it also starts in images that run as root.
 
-Each run can also use only so much [CPU, memory, disk and time](/docs/foundry-config/runners-and-sandboxes#sandbox-size), so one agent can't take the whole server.
-
 In the `local` sandbox there is no container. Codex keeps its own sandbox there, but the other agents can change any file your user can. Use `local` only with prompts and repositories you trust. See [Permissions and Sandboxing](/docs/foundry-config/workers-and-harnesses#permissions-and-sandboxing).
 
 Agents can't read the provider keys they use, except in the cases where [the agent calls its model itself](/docs/foundry-config/workers-and-harnesses#when-the-agent-calls-its-model-itself), and in the `local` sandbox. For those, use keys with a spending limit, and a `networkPolicy` to limit where an agent could send them.
-
-## Factories That Come From a Repository
-
-Anyone who can push to a repository can change the factory in it. So SpecFoundry holds its runs to limits that the factory can't change:
-
-| Limit | A repository's own factory | The server's factory |
-| --- | --- | --- |
-| CPU and memory | Never more than [`limits`](/docs/self-hosting/runtime-yaml#limits) | Its runners can ask for more |
-| Disk and time | `limits` | `limits` |
-| Places on each server | Half of [`worker.concurrency`](/docs/concepts/cloud-agent-runs#one-limit-per-server) for all runs of the repository together, and at least one | All of them |
-| Child runs | 10 for each task or request. Child runs can't start their own | No limit |
-| Model use | 10 million tokens or US$20 for each task, and US$50 a day for the repository. [Change them](/docs/self-hosting/runtime-yaml#limits-for-repositories) for your server | Only the limits you set |
-| Agents | Only those [whose model the server calls](/docs/foundry-config/workers-and-harnesses#provider-keys) | All of them |
-| Hosts on private networks | Only those in `SPECFOUNDRY_SANDBOX_PRIVATE_HOSTS` or `sandbox.privateHosts` | Also those in a worker's `allowedHosts` |
-
-The server counts each model reply as it ends. At a limit it stops the repository's runs at their next reply and saves their work, so they can go over by the replies under way, at most five for each run. A new day starts at midnight UTC. A repository's run fails with a reason if its agent would call the model itself, such as with a subscription login, or if the [model's price isn't known](/docs/foundry-config/studio-and-analytics#run-budget-guardrails). Provider features that cost extra, such as faster service, image generation and hosted code execution, are left out of its requests. [Scores](/docs/foundry-config/scorers-and-benchmarks) and the choices a model makes between stages aren't counted. The server makes these short requests itself.
-
-**Is your GitLab on a private network?** Add its host to `SPECFOUNDRY_SANDBOX_PRIVATE_HOSTS` before its repositories run their own factory. Otherwise their sandboxes can't reach it. The same goes for private package registries. Every repository's factory can then reach these hosts, so list only what all of them may use.
-
-The limits on the sandbox need Docker sandboxes with `useInternalNetwork: true`. With `false`, nothing keeps a sandbox from private networks. The `local` provider limits only time, places, child runs and model use. So does `azure-aca-sessions`, where the session pool sets the size and the network.
 
 ## Docker Socket, Docker-in-Docker or Azure ACA
 

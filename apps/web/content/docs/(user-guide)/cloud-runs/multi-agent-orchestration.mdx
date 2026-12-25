@@ -26,7 +26,7 @@ A child follows its own worker's `networkPolicy`, which can allow more than its 
 
 The workers, their `spawnableBy` lists and their `networkPolicy` come from [the factory version the parent started with](/docs/concepts/cloud-agent-runs#which-factory-version-a-run-uses), and the child uses that version too.
 
-When [a repository brings its own factory](/docs/self-hosting/security-and-networking#factories-that-come-from-a-repository), each task or request can start 10 child runs, and child runs can't start their own. A reply or a retry can start 10 more.
+When [a repo brings its own factory](/docs/self-hosting/security-and-networking#what-its-runs-may-use), each task or request can start 10 child runs, and child runs can't start their own. A reply or a retry can start 10 more.
 
 ## How Files Move Between Runs
 
@@ -68,7 +68,9 @@ Anything else is a conflict. Nothing is applied until the parent calls `apply_ch
 | Both gave different files the same name | Conflict markers if they are text. Otherwise one next to the other, as above |
 | One has a file or link where the other has a folder or another kind of file | Both. One of them gets `~this-run` or `~<child-run-id>` added to its name |
 
-The parent decides what to keep, and deletes the rest. If its turn ends with a second version or conflict markers still there, the chat shows a warning that names the files. The run still finishes and opens its pull request, so reply to have the agent resolve them.
+The parent decides what to keep, and deletes the rest. If its turn ends with a second version or conflict markers still there, the chat shows a warning that names the files. The run still finishes and opens its pull request, whose description names them too. Reply to have the agent resolve them.
+
+In a Blueprint task, a later stage may still resolve them. If none does and the task has finished, start a new run and name the files, because it can't see the earlier chat.
 
 Files that git ignores are never overwritten: if a child added a file with the same name, nothing is applied.
 

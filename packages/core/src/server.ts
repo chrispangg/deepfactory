@@ -30,6 +30,7 @@ import {
   type ControlPlaneAuthConfig,
   type RunBudgetConfig,
 } from "./auth-guardrails.ts";
+import packageJson from "../package.json";
 import { AutomationDispatcher } from "./automation-dispatcher.ts";
 import { summarizeBenchmarkTrials, type BenchmarkEngine } from "./benchmark-engine.ts";
 import { type CloudAgentRunEngine, type RunWorkerPool, UnknownWorkerError } from "./cloud-agent-runner.ts";
@@ -44,6 +45,7 @@ import {
 } from "./interactive-triggers.ts";
 import { MULTI_AGENT_MCP_PATH, MultiAgentMcpServer } from "./multi-agent-mcp.ts";
 import { TaskConflictError, type BlueprintOrchestrator, type RunTaskOutcome } from "./orchestrator.ts";
+import { createRepoFilter } from "./repo-spec.ts";
 import { TaskRecoveryLoop } from "./task-recovery.ts";
 import { handlePlatformApiRequest } from "./platform-api.ts";
 import { ScorerEngine } from "./scorer-engine.ts";
@@ -51,6 +53,15 @@ import { removeLeftoverPushes } from "./server-push.ts";
 import { parseTaskBudget } from "./task-limit.ts";
 import { listTaskAgents, summarizeTaskStages, type TaskAgent, type TaskStage } from "./task-stages.ts";
 import { verifyAndNormalizeGitHubWebhook, verifyCustomWebhook } from "./webhook-ingress.ts";
+
+/**
+ * What a client can count on, so it doesn't have to compare versions. Add a name when the API gains
+ * something that a client must not assume, and never change what a name means.
+ */
+const API_FEATURES = ["answer-in-background", "repo-commit", "repo-filter"];
+
+/** How many of the newest tasks or runs a `repo` filter looks through. */
+const REPO_FILTER_DEPTH = 1000;
 
 export interface BlueprintGraphNode {
   id: string;
@@ -428,15 +439,18 @@ export interface TaskListItem {
   stages: TaskStage[];
   /** Each agent and model that worked on the task, in the order they started. */
   agents: TaskAgent[];
+  /** The approval that has been open the longest. */
   openGate?: GateRecord;
+  /** Every open approval, oldest first. */
+  openGates: GateRecord[];
   scores: ScoreRecord[];
 }
 
 function publishOutcome(eventBus: ControlPlaneEventBus, outcome: RunTaskOutcome): void {
   const taskId = outcome.task.id;
   eventBus.publish({ type: "task_updated", taskId, payload: outcome.task });
-  if (outcome.openGate) {
-    eventBus.publish({ type: "gate_opened", taskId, payload: outcome.openGate });
+  for (const gate of outcome.openGates) {
+    eventBus.publish({ type: "gate_opened", taskId, payload: gate });
   }
   if (outcome.scores.length > 0) {
     eventBus.publish({ type: "scores_updated", taskId, payload: outcome.scores });
@@ -847,6 +861,20 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       }
       principal = authResult.principal;
     }
+    /** With sign-in on, the name always comes from the key, so nobody can write as someone else. */
+    const getAuthor = (claimed: string | undefined) => principal?.user ?? (claimed?.trim() || undefined);
+
+    const repoParam = url.searchParams.get("repo")?.trim();
+    const isWantedRepo = repoParam
+      ? createRepoFilter(repoParam, ({ codeForge = "github", owner, name }) => {
+          const forge = deps.codeForges?.[codeForge] ?? deps.runEngine?.getCodeForge(codeForge);
+          return owner && name ? forge?.getCloneUrl(owner, name) : undefined;
+        })
+      : undefined;
+
+    if (pathname === "/api/version" && req.method === "GET") {
+      return jsonResponse({ version: packageJson.version, features: API_FEATURES });
+    }
 
     if (pathname === "/api/factory" && req.method === "GET") {
       return jsonResponse({
@@ -904,8 +932,13 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
     }
 
     if (pathname === "/api/tasks" && req.method === "GET") {
-      const limit = Number(url.searchParams.get("limit") ?? 50);
-      const tasks = await deps.stateStore.listTasks(Number.isFinite(limit) ? limit : 50);
+      const limitParam = Number(url.searchParams.get("limit") ?? 50);
+      const limit = Number.isFinite(limitParam) ? limitParam : 50;
+      const tasks = isWantedRepo
+        ? (await deps.stateStore.listTasks(REPO_FILTER_DEPTH))
+            .filter((task) => isWantedRepo(task.triggerPayload?._repo as RunRepoSpec | undefined))
+            .slice(0, limit)
+        : await deps.stateStore.listTasks(limit);
       const items: TaskListItem[] = await Promise.all(
         tasks.map(async (task) => {
           const [runs, gates, scores] = await Promise.all([
@@ -914,15 +947,15 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             deps.stateStore.listScoresForTask(task.id),
           ]);
           const topFrame = task.scopeStack[task.scopeStack.length - 1];
+          const openGates = gates.filter((g) => g.status === "open");
           return {
             task,
             runsCount: runs.length,
             ...(topFrame ? { activeStage: topFrame.currentStage } : {}),
             stages: summarizeTaskStages(runs),
             agents: listTaskAgents(runs),
-            ...(gates.find((g) => g.status === "open")
-              ? { openGate: gates.find((g) => g.status === "open") }
-              : {}),
+            ...(openGates[0] ? { openGate: openGates[0] } : {}),
+            openGates,
             scores,
           };
         }),
@@ -1080,7 +1113,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         const answeredGate = await deps.orchestrator.respondToGate(gateId, {
           answer,
           ...(body.note?.trim() ? { note: body.note.trim() } : {}),
-          answeredBy: body.answeredBy?.trim() || principal?.user || "web-reviewer",
+          answeredBy: getAuthor(body.answeredBy) ?? "web-reviewer",
         });
 
         eventBus.publish({
@@ -1089,12 +1122,20 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           payload: answeredGate,
         });
 
+        if (url.searchParams.get("sync") === "false") {
+          executeTaskInBackground(answeredGate.taskId);
+          return jsonResponse({ gate: answeredGate }, 202);
+        }
         const outcome = await executeTaskAndBroadcast(answeredGate.taskId);
         return jsonResponse({
           gate: answeredGate,
           ...outcome,
         });
       } catch (err) {
+        if (err instanceof TaskConflictError) {
+          const gate = await deps.stateStore.getGate(gateId);
+          return jsonResponse({ error: err.message, code: err.code, gate }, 409);
+        }
         const msg = err instanceof Error ? err.message : String(err);
         const status = msg.includes("not found") ? 404 : 400;
         return jsonResponse({ error: msg }, status);
@@ -1165,6 +1206,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       const parentRunIdParam = url.searchParams.get("parentRunId");
       const standaloneParam = url.searchParams.get("standalone");
       const limitParam = Number(url.searchParams.get("limit") ?? 50);
+      const limit = Number.isFinite(limitParam) ? limitParam : 50;
 
       const runs = await deps.stateStore.listRuns({
         ...(statusParam
@@ -1173,10 +1215,12 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         ...(harnessParam ? { harnessType: harnessParam } : {}),
         ...(parentRunIdParam ? { parentRunId: parentRunIdParam } : {}),
         ...(standaloneParam === "true" ? { standaloneOnly: true } : {}),
-        limit: Number.isFinite(limitParam) ? limitParam : 50,
+        limit: isWantedRepo ? REPO_FILTER_DEPTH : limit,
       });
 
-      return jsonResponse({ runs });
+      return jsonResponse({
+        runs: isWantedRepo ? runs.filter((run) => isWantedRepo(run.repoSpec)).slice(0, limit) : runs,
+      });
     }
 
     if (pathname === "/api/v1/runs" && req.method === "POST") {
@@ -1226,7 +1270,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             triggerSource: body.triggerSource ?? "api",
             externalRef: body.externalRef,
             parentRunId: body.parentRunId,
-            author: body.author?.trim() || principal?.user,
+            author: getAuthor(body.author),
             ...(body.budget ? { budget: body.budget } : {}),
           },
           { deferWake: sync },
@@ -1400,7 +1444,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       try {
         const result = await deps.runEngine.submitFollowUp(
           runId,
-          { content: body.content, author: body.author?.trim() || principal?.user },
+          { content: body.content, author: getAuthor(body.author) },
           { deferWake: sync },
         );
         if (sync) {

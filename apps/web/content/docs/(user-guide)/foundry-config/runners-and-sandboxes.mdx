@@ -16,7 +16,7 @@ platform:
   os: linux
   arch: x86_64
   linux:
-    dockerImage: specfoundry-agents:1
+    dockerImage: specfoundry-agents:2
 setupCommands:
   - export PAGER=cat
   - corepack enable
@@ -35,7 +35,7 @@ With the `docker` provider, `instanceShape` limits each sandbox's CPUs and memor
 
 SpecFoundry reads these numbers from the Docker daemon that runs the sandboxes, so they're right for Docker-in-Docker and remote daemons too. To stop the warning, lower `instanceShape`.
 
-Without an `instanceShape`, a sandbox gets 2 CPUs and 4 GB, or [what the server's `limits` say](/docs/self-hosting/runtime-yaml#limits). Your factory's runners may ask for more than that. [A repository's own factory](/docs/self-hosting/security-and-networking#factories-that-come-from-a-repository) may not.
+Without an `instanceShape`, a sandbox gets 2 CPUs and 4 GB, or [what the server's `limits` say](/docs/self-hosting/runtime-yaml#limits). Your factory's runners may ask for more than that. [A repo's own factory](/docs/self-hosting/security-and-networking#what-its-runs-may-use) may not.
 
 The size is for one sandbox. Sandboxes that run at the same time share the host, so on a small server lower [`worker.concurrency`](/docs/concepts/cloud-agent-runs#one-limit-per-server) as well.
 
@@ -43,18 +43,18 @@ The size is for one sandbox. Sandboxes that run at the same time share the host,
 
 A run may work for 2 hours and write 10 GB of files. Change both with [`limits`](/docs/self-hosting/runtime-yaml#limits) in `runtime.yaml`, or with `SPECFOUNDRY_MAX_RUN_HOURS` and `SPECFOUNDRY_MAX_RUN_DISK_GB`.
 
-At a limit, SpecFoundry stops everything in the sandbox, saves the work and marks the run as failed. The run says which limit it reached. A reply continues from the saved files, in a new sandbox with new limits.
+At a limit, SpecFoundry stops everything in the sandbox, ends the run's [access to models](/docs/foundry-config/workers-and-harnesses#provider-keys), saves the work and marks the run as failed. The run says which limit it reached. A reply continues from the saved files, in a new sandbox with new limits.
 
 - **Time** counts from when the sandbox starts, and includes waiting for child runs. It applies to every sandbox provider.
 - **Disk** counts what the run writes, not its image. It applies to the `docker` provider only.
 
 **The disk limit isn't exact.** Most Docker installs can't hold a container to a size, so SpecFoundry measures each sandbox every few seconds. An agent that writes quickly can go past the limit before it's stopped, so keep more free space than the limit. For an exact limit, Docker needs the `overlay2` storage driver on an XFS disk mounted with `pquota`. SpecFoundry then also has Docker enforce the limit, with 1 GB on top so that work can still be saved.
 
-If Docker's disk has less than 2 GB left, SpecFoundry stops one run at a time: runs from a repository's own factory first, then the one that uses the most. This check needs [the sandbox's own network](#egressproxy-networking), so it's off with `useInternalNetwork: false`.
+If Docker's disk has less than 2 GB left, SpecFoundry stops one run at a time: runs from a repo's own factory first, then the one that uses the most. This check needs [the sandbox's own network](#egressproxy-networking), so it's off with `useInternalNetwork: false`.
 
 ## Default Sandbox Image
 
-Runs use `specfoundry-agents:1` when their runner doesn't name an image. It's built on your machine from `deploy/sandbox/Dockerfile` and isn't published anywhere. It contains Node.js 22, Git, and these agent CLIs:
+Runs use `specfoundry-agents:2` when their runner doesn't name an image. It's built on your machine from `deploy/sandbox/Dockerfile` and isn't published anywhere. It contains Node.js 22, Git, and these agent CLIs:
 
 | CLI | Version |
 | --- | --- |
@@ -62,6 +62,9 @@ Runs use `specfoundry-agents:1` when their runner doesn't name an image. It's bu
 | Codex | 0.180.0 |
 | Gemini CLI | 0.74.1 |
 | OpenCode | 1.19.6 |
+| Pi | 1.11.0 |
+
+Pi needs `specfoundry-agents:2` or later. If your runners name an older tag, change it there.
 
 `docker compose up --build` builds it for you. If you run SpecFoundry without Compose, build it once from the repository root:
 
@@ -76,7 +79,7 @@ If the image is missing, the run fails with an error that says how to build it.
 Set `dockerImage` to any image that has `sh`, `git`, and the CLIs your workers use. The simplest way is to start from the default image:
 
 ```dockerfile
-FROM specfoundry-agents:1
+FROM specfoundry-agents:2
 RUN apt-get update && apt-get install -y python3
 ```
 
@@ -163,7 +166,7 @@ The network, the forwarder and the proxy go away with the sandbox. This needs Do
 ### What Agents Can Reach
 
 - **The internet** — Over HTTP and HTTPS, for programs that use the proxy settings. `git`, `curl`, `npm`, `pip` and the agents in the default image do. Other protocols, such as SSH or a direct database connection, are blocked, so clone over `https://`.
-- **Private networks** — Blocked unless you list the host in `allowedHosts` or, for every worker, in [`sandbox.privateHosts`](/docs/self-hosting/runtime-yaml#sandbox-sandboxprovider). For [a repository's own factory](/docs/self-hosting/security-and-networking#factories-that-come-from-a-repository), only `sandbox.privateHosts` counts.
+- **Private networks** — Blocked unless you list the host in `allowedHosts` or, for every worker, in [`sandbox.privateHosts`](/docs/self-hosting/runtime-yaml#sandbox-sandboxprovider). For [a repo's own factory](/docs/self-hosting/security-and-networking#what-its-runs-may-use), only `sandbox.privateHosts` counts.
 - **The Control Plane and its host** — Only the [multi-agent tools](/docs/cloud-runs/multi-agent-orchestration) and the run's [models](/docs/foundry-config/workers-and-harnesses#provider-keys), with the run's own tokens. `allowedHosts` can't open anything else on them.
 - **Servers the agent starts** — Work as usual on `localhost`.
 

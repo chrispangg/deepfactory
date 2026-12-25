@@ -13,7 +13,7 @@ Every Blueprint task persists:
 
 - `snapshotId` — The factory [version the task started with](/docs/concepts/cloud-agent-runs#which-factory-version-a-run-uses). Its stages, retries, replies and child runs all use it.
 - `status` — `queued`, `running`, `waiting_on_gate`, `completed`, `failed`, or `cancelled`.
-- `scopeStack` — An array of `ScopeFrame` records tracking nested scopes, the active stage, the current scope worker, and resumable harness session checkpoints (`activeSessionId`, `activeCheckpointKey`).
+- `scopeStack` — An array of `ScopeFrame` records tracking nested scopes, the active stage or the ones running at the same time, the current scope worker, and resumable harness session checkpoints (`activeSessionId`, `activeCheckpointKey`).
 
 Because Blueprint stages run on top of `CloudAgentRunEngine`, every stage inherits git repo hydration, cross-stage diff snapshots, `/api/v1/runs/:id/diff` and `/files` inspection, budget guardrails, and cancellation.
 
@@ -25,6 +25,30 @@ A stage that waits for its turn is `queued`, and the app shows **Waiting to star
 
 The limit is [`worker.concurrency`](/docs/concepts/cloud-agent-runs#one-limit-per-server). A task needs a place only while an agent works, so one that waits for an approval doesn't hold up the others.
 
+## Stages That Run at the Same Time
+
+A Blueprint can [list stages that start together](/docs/foundry-config/blueprints#stages-that-run-at-the-same-time). Each gets its own sandbox, with the files as they were before the first of them. It doesn't see what the others are doing. If one is a group, the stages inside it build on each other as usual.
+
+Each agent needs [a place](#waiting-for-a-place), so with fewer free places some of them wait. The result is the same either way.
+
+**The merge.** Once all of them have finished, SpecFoundry merges their work in the order of the list:
+
+- Changes to different files, or to different parts of a text file, are combined without an agent.
+- If they conflict, an agent resolves that first. It's the worker of the group they are in, or the Blueprint's own `worker` at the top level. It gets each stage's summary and a list of the conflicts, which are the same as [between child runs](/docs/cloud-runs/multi-agent-orchestration#when-changes-conflict).
+- If conflicts are still there after that, the task goes on, and both the merge's chat and the pull request name the files.
+
+The next stage starts from the merged files, and its `inputs` hold the summary of every stage. There's still one pull request, at the end of the task.
+
+<Callout>
+The merge needs git 2.38 or newer in the sandbox image, unless the changes fit exactly. The bundled image has it. Changes that an agent makes inside a submodule can't be merged, and the merge's summary names them.
+</Callout>
+
+**Approvals.** Each stage asks for its own. Only that stage waits, while the others carry on. Several approvals can be open at once, and you can answer them in any order. The task is `waiting_on_gate` once nothing else is left to do. If you send one stage back, only that one runs again.
+
+**If one fails.** The others carry on until they have finished, and their work is kept. Then the task fails, or waits if an approval is still open. [A retry](#retrying-a-task) only repeats the stage that failed.
+
+**Going back to an earlier version.** Earlier versions run the listed stages one after another. If a task is in the middle of such a list, let it get past the merge or stop it first, because an earlier version could lose the work of some of its stages.
+
 ## Server Restarts
 
 A task carries on after its server stops, whether it crashed or you redeployed it. After a normal stop, the next server picks the task up within seconds. After a crash, it waits until the task's lease runs out (`worker.leaseTtlSec`, 60 seconds by default).
@@ -35,6 +59,8 @@ A task carries on after its server stops, whether it crashed or you redeployed i
 | While a stage was waiting for a place | The stage waits again. This doesn't count as an attempt. |
 | While a stage's agent was working | The stage starts again once, in a new sandbox, from the files it began with. Anything that attempt changed is lost, and the agent is told that this is a second attempt. |
 | During the second attempt too | The task fails, and the reason shows in the app. You can [retry it](#retrying-a-task). |
+| While several stages were working | Each one that was cut off starts again like that. Those that had finished don't. |
+| While their work was being merged | It's merged again, with the same result. If an agent was resolving conflicts, it starts again once. |
 | While waiting for an approval | The task keeps waiting. An answer already saved is used. |
 | After the last stage, before the pull request was opened | The pull request is opened. No stage runs again. |
 | While the branch was being pushed or the pull request opened | After a normal stop, the server finishes this first. After a crash, the task fails and names the branch to check, because there may already be a pull request. |
@@ -72,12 +98,14 @@ A task that failed or was stopped can go on where it ended. Select **Try again**
 specfoundry task retry <task-id> --server https://foundry.example.com --token <key>
 ```
 
-Stages that finished don't run again, and approvals you gave still count:
+Stages that finished don't run again, and approvals you gave still count. A task that waits for an approval can be retried too, if [another of its stages](#stages-that-run-at-the-same-time) failed:
 
 | The task ended | What a retry does |
 | --- | --- |
 | While a stage was working | Starts that stage again in a new sandbox, from the files the stage before it left. The agent is told that this isn't the first attempt |
-| At an approval | Asks for the same approval again |
+| While several stages were working | Starts those again that hadn't finished |
+| Because work couldn't be merged | Merges it again. If an agent failed to resolve the conflicts, another one tries |
+| At an approval | Asks for the same approval again, or for each one that was open |
 | Because its pull request couldn't be opened | Only opens the pull request. No agent runs |
 | At the [stage limit](/docs/foundry-config/blueprints#stage-limit) | Goes on with the next stage, and starts counting again |
 | At its [token or cost limit](#a-limit-for-the-whole-task) | Goes on with the next stage, if you raise the limit |
@@ -110,7 +138,7 @@ Set a limit for one task with the same flags on `specfoundry run`, or with `budg
 
 The server counts tokens and cost from the providers' replies. A run shows a warning if [the agent calls its model itself](/docs/foundry-config/workers-and-harnesses#when-the-agent-calls-its-model-itself), so that its own report is what counts, or if [a model's price isn't known](/docs/foundry-config/studio-and-analytics#run-budget-guardrails), so that a limit in dollars doesn't count it.
 
-If a repository's own factory runs the task, [stricter limits](/docs/self-hosting/runtime-yaml#limits-for-repositories) apply. They also stop agents that are working, and trying again can't raise them.
+If a repo's own factory runs the task, [stricter limits](/docs/self-hosting/runtime-yaml#limits-for-repos) apply. They also stop agents that are working, and trying again can't raise them.
 
 To see what a task has used, open **Details** in its chat and look under **Whole task**.
 
@@ -118,7 +146,7 @@ To see what a task has used, open **Details** in its chat and look under **Whole
 
 Stages in `factory.yaml` can be **leaf stages** (single worker prompt) or **scope stages** (containing their own `start` edges and child `stages`).
 
-When consecutive stages within the same scope use the **same worker**, SpecFoundry restores the worker's harness session checkpoint and resumes the existing CLI session (`--resume`), preserving conversation context and prompt-cache warmth across stages.
+When consecutive stages within the same scope use the **same worker**, SpecFoundry restores the worker's harness session checkpoint and resumes the existing CLI session (`--resume`), preserving conversation context and prompt-cache warmth across stages. Stages that run at the same time each start a new session, and so does the stage after them.
 
 ## Conditional Routing
 

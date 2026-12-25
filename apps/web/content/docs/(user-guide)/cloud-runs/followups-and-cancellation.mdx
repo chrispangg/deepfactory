@@ -37,7 +37,7 @@ It has the code changes made so far, but not the earlier messages, so repeat any
 
 - The last turn ran on a version of SpecFoundry that didn't save the conversation.
 - The session files are missing, damaged, or larger than 100 MiB in total.
-- The sandbox can't return a folder of session files. This affects `claude-code`, `codex`, and `gemini-cli` on `azure-aca-sessions`.
+- The sandbox can't return a folder of session files. This affects `claude-code`, `codex`, `gemini-cli`, and `pi` on `azure-aca-sessions`.
 
 ### In the Chat
 
@@ -84,7 +84,7 @@ specfoundry agent followup <run-id> "Add regression tests for 429 responses" \
 curl -X POST http://localhost:4310/api/v1/runs/<run-id>/followups \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer $SPECFOUNDRY_API_TOKEN" \
-  -d '{ "content": "Add regression tests for 429 responses", "author": "chris" }'
+  -d '{ "content": "Add regression tests for 429 responses" }'
 ```
 
 <Callout type="warn" title="Runs paused on a human gate">

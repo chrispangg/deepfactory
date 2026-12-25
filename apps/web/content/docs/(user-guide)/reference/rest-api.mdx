@@ -18,8 +18,23 @@ All Control Plane endpoints are served on port `4310` by default (`packages/core
 | --- | --- | --- |
 | `GET` | `/api/health` | Verifies `StateStore` connectivity; returns `factoryName`, `schemaVersion`, `authEnabled`, entity `counts`, and active `runtime` providers (`503` if DB unreachable) |
 | `GET` | `/api/auth/me` | Returns `{ authenticated, user, role, authEnabled }` for the current cookie or header credentials. Also `signInNotSetUp: true` when other machines can use the server without signing in and nobody chose that |
+| `GET` | `/api/version` | Returns [`{ version, features }`](#checking-what-a-server-supports). Needs a key when auth is on |
 | `POST` | `/api/auth/login` | Exchanges `{ apiKey }` (also accepts `key` or `token`) for a signed `HttpOnly` `sf_session` cookie (`SameSite=Lax`) |
 | `POST` | `/api/auth/logout` | Clears the `sf_session` cookie |
+
+### Checking What a Server Supports
+
+Look for a name in `features` instead of comparing versions. A server from before this endpoint returns `404`.
+
+| Feature | What you can use |
+| --- | --- |
+| `answer-in-background` | `?sync=false` when you answer a gate |
+| `repo-commit` | [`repo.commit`](/docs/cloud-runs/launching-runs#where-the-work-starts), and an error when a branch is missing |
+| `repo-filter` | [`?repo=`](#listing-one-repos-work) on tasks and runs |
+
+### Whose Name Is Saved
+
+When auth is on, `answeredBy` and `author` are always the user that the key or cookie belongs to, and the ones in the body are ignored. When auth is off, the server saves what the body says.
 
 ## Factory, Blueprints, Gates & Scores
 
@@ -27,16 +42,25 @@ All Control Plane endpoints are served on port `4310` by default (`packages/core
 | --- | --- | --- |
 | `GET` | `/api/factory` | Returns live `CompiledFactory` IR and React Flow `blueprintGraph` (`nodes`, `edges`). `scopePath` lists the groups a node is in, outermost first, and a group's last stage links to whatever follows the group |
 | `GET` | `/api/events/stream` | Global SSE stream (`connected`, `task_updated`, `run_updated`, `message_updated`, `event`, `gate_opened`, `gate_answered`, `scores_updated`). Optional `?taskId=` and `?runId=` filters |
-| `GET` | `/api/tasks` | Lists Blueprint tasks (`?limit=50`), each with its `task`, [`stages`](#task-stages), [`agents`](#agents-and-models), open gate, and scores |
+| `GET` | `/api/tasks` | Lists Blueprint tasks (`?limit=50`, [`?repo=`](#listing-one-repos-work)), each with its `task`, [`stages`](#task-stages), [`agents`](#agents-and-models), `openGates`, and scores. `openGate` is the one that has been open longest |
 | `POST` | `/api/tasks` | Starts a Blueprint task `{ prompt, startStage?, triggerSource?, repo?, budget? }`. Runs synchronously by default; pass `?sync=false` to run in background |
 | `GET` | `/api/tasks/:id` | Returns `{ task, stages, runs, gates, events, scores, usage, limit, reachedLimit? }` for one task |
 | `POST` | `/api/tasks/:id/cancel` | [Stops the task](/docs/concepts/blueprints-and-gates#stopping-a-task) and all its runs (`202`). Does nothing if it was already stopped |
-| `POST` | `/api/tasks/:id/retry` | [Retries a failed or stopped task](/docs/concepts/blueprints-and-gates#retrying-a-task) from where it ended (`202`, or `?sync=true` to wait). Optional body `{ budget? }` |
+| `POST` | `/api/tasks/:id/retry` | [Retries a failed or stopped task](/docs/concepts/blueprints-and-gates#retrying-a-task) from where it ended, or one that waits for an approval while another stage has failed (`202`, or `?sync=true` to wait). Optional body `{ budget? }` |
 | `GET` | `/api/gates` | Lists open human gates (pass `?all=true` to include answered/expired gates) |
-| `POST` | `/api/gates/:id/respond` | Answers a gate `{ answer, note?, answeredBy? }` and resumes the Blueprint task. The reply's `openGate` is the [next gate](/docs/concepts/blueprints-and-gates#where-an-answer-leads), if one opened. A gate's `stageName` is a group when the gate is on a group |
+| `POST` | `/api/gates/:id/respond` | Answers a gate `{ answer, note?, answeredBy? }` and resumes the Blueprint task. The reply's `openGates` has the [next gate](/docs/concepts/blueprints-and-gates#where-an-answer-leads), if one opened, and any others that are still open. `openGate` is the oldest of them. Pass `?sync=false` to get `{ gate }` at once (`202`) while the task carries on. If the gate isn't open any more, returns `409` with the `gate`, which says who answered it. A gate's `stageName` is a group when the gate is on a group |
 | `GET` | `/api/automations` | Lists configured automations and webhooks |
 | `POST` | `/api/automations/:name/trigger` | Manually dispatches a named automation with optional JSON body payload |
 | `GET` | `/api/scores` | Lists persisted scorer evaluations and summary (`total`, `passed`, `failed`, `passRate`, `avgScore`). Optional `?taskId=` filter |
+
+### Listing One Repo's Work
+
+`?repo=` on `/api/tasks` and `/api/v1/runs` takes either of these:
+
+- `owner/name`, which matches that name on any git host.
+- A clone address, which matches that host only. The https and SSH addresses of a repo count as the same.
+
+`limit` applies to the matches. The server looks through its newest 1,000 tasks or runs.
 
 ### Stopping, Retrying and Limits
 
@@ -45,9 +69,9 @@ All Control Plane endpoints are served on port `4310` by default (`packages/core
 | `code` | Meaning |
 | --- | --- |
 | `TASK_CONFLICT` | The task has already ended, is still working, or its pull request is being opened |
-| `TASK_LIMIT_REACHED` | The task has used up its limit. Retry it with a higher `budget`. For a repository's own factory, a higher one has no effect, and this can also mean its repository's limit for the day |
+| `TASK_LIMIT_REACHED` | The task has used up its limit. Retry it with a higher `budget`. For a repo's own factory, a higher one has no effect, and this can also mean its repo's limit for the day |
 
-`budget` is `{ maxTaskTokens?, maxTaskCostUsd? }`, the most the whole task may use in total. It goes before the limit in `runtime.yaml`, and `0` means no limit. It can't raise [the limits for repositories](/docs/self-hosting/runtime-yaml#limits-for-repositories).
+`budget` is `{ maxTaskTokens?, maxTaskCostUsd? }`, the most the whole task may use in total. It goes before the limit in `runtime.yaml`, and `0` means no limit. It can't raise [the limits for repos](/docs/self-hosting/runtime-yaml#limits-for-repos).
 
 In `GET /api/tasks/:id`, `usage` is `{ tokens, costUsd }` for all the task's runs and their child runs. `limit` is the limit that applies, and `reachedLimit` is a sentence that is only there once the task has reached it.
 
@@ -77,6 +101,8 @@ Each run records which agent did the work. In `GET /api/tasks`, `agents` lists t
 | `reportedModel` | The model the agent said it used. Missing until it says so. Some agents never do, and runs from before this field don't have it |
 
 ## Cloud Agent Runs (`/api/v1/runs`)
+
+`GET /api/v1/runs` also takes [`?repo=`](#listing-one-repos-work), to list one repo's runs.
 
 | Method | Path | Description |
 | --- | --- | --- |

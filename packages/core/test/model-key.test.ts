@@ -7,7 +7,7 @@ import { CodexHarnessAdapter } from "@specfoundry/adapter-harness-codex";
 import { DockerSandboxProvider, LocalSandboxProvider } from "@specfoundry/adapter-sandbox-docker";
 import { EnvSecretProvider } from "@specfoundry/adapter-secrets-env";
 import { LocalFsArtifactStore, SqliteStateStore } from "@specfoundry/adapter-store-drizzle";
-import type { FactorySource, HarnessAdapter, ModelRoute, SandboxProvider } from "@specfoundry/protocol";
+import type { FactorySource, HarnessAdapter, ModelRoute, SandboxHandle, SandboxProvider } from "@specfoundry/protocol";
 import type { CompiledFactory, ResolvedRunner, ResolvedWorker } from "@specfoundry/spec";
 import {
   CloudAgentRunEngine,
@@ -15,6 +15,7 @@ import {
   CustomCliHarnessAdapter,
   GeminiCliHarnessAdapter,
   OpenCodeHarnessAdapter,
+  PiHarnessAdapter,
 } from "../src/index.ts";
 import { REPLY_TEXT, startFakeProvider } from "./fake-provider.ts";
 
@@ -79,7 +80,7 @@ function createSetup(options: {
     runners: { default: runner },
     scorers: {},
   } as unknown as CompiledFactory;
-  const createEngine = () =>
+  const createEngine = (overrides: Partial<CloudAgentRunEngineOptions> = {}) =>
     new CloudAgentRunEngine({
       stateStore,
       artifactStore: new LocalFsArtifactStore(join(dir, "artifacts")),
@@ -88,6 +89,7 @@ function createSetup(options: {
       factory,
       harnesses: { [harness.type]: harness },
       ...options.engine,
+      ...overrides,
     });
   const read = async (runId: string) => {
     const events = (await stateStore.listEvents({ runId })).map(({ event }) => event);
@@ -189,6 +191,36 @@ const AGENTS: Array<
     model: "deepseek/deepseek-flash",
     secrets: { DEEPSEEK_API_KEY: KEY },
   })],
+  ["Pi with Anthropic", (url) => ({
+    harness: withUpstream(new PiHarnessAdapter(), () => url),
+    model: "anthropic/claude-sonnet-5-5",
+    secrets: { ANTHROPIC_API_KEY: KEY },
+  })],
+  ["Pi with OpenAI", (url) => ({
+    harness: withUpstream(new PiHarnessAdapter(), () => `${url}/v1`),
+    model: "openai/gpt-5.5",
+    secrets: { OPENAI_API_KEY: KEY },
+  })],
+  ["Pi with Gemini", (url) => ({
+    harness: withUpstream(new PiHarnessAdapter(), () => url),
+    model: "google/gemini-3.8-flash",
+    secrets: { GEMINI_API_KEY: KEY },
+  })],
+  ["Pi with OpenRouter", (url) => ({
+    harness: withUpstream(new PiHarnessAdapter(), () => `${url}/api/v1`),
+    model: "openrouter/deepseek/deepseek-v4-flash",
+    secrets: { OPENROUTER_API_KEY: KEY },
+  })],
+  ["Pi with Claude on OpenRouter", (url) => ({
+    harness: withUpstream(new PiHarnessAdapter(), () => `${url}/api`),
+    model: "openrouter/anthropic/claude-sonnet-5.5",
+    secrets: { OPENROUTER_API_KEY: KEY },
+  })],
+  ["Pi with DeepSeek", (url) => ({
+    harness: withUpstream(new PiHarnessAdapter(), () => url),
+    model: "deepseek/deepseek-flash",
+    secrets: { DEEPSEEK_API_KEY: KEY },
+  })],
 ];
 
 describe("a run whose model the server calls", () => {
@@ -216,6 +248,26 @@ describe("a run whose model the server calls", () => {
     expect(finished).toMatchObject({ status: "failed", errorCode: "BUDGET_EXCEEDED", usage: { inputTokens: 2000 } });
     expect(provider.requests).toHaveLength(2);
     expect((await read(run.id)).errors).toHaveLength(1);
+  });
+
+  test("can't call its model after its time limit, while its sandbox is still there", async () => {
+    const calls: number[] = [];
+    const { provider, createEngine } = createLocal({ limits: { hours: 3 / 3600 } });
+    class SlowSandbox extends LocalSandboxProvider {
+      override async release(handle: SandboxHandle): Promise<void> {
+        calls.push(provider.requests.length);
+        await Bun.sleep(500);
+        calls.push(provider.requests.length);
+        await super.release(handle);
+      }
+    }
+    const engine = createEngine({ sandboxProvider: new SlowSandbox() });
+    // It leaves something running that outlives the agent.
+    const prompt = `setsid sh -c 'for i in $(seq 100); do "$AGENT" ask again; sleep 0.05; done' > /dev/null 2>&1 & sleep 30`;
+    const { run } = await engine.enqueueRun({ prompt, worker: "coder" }, { deferWake: true });
+    expect(await engine.executeRun(run.id)).toMatchObject({ status: "failed", errorCode: "TIME_LIMIT_REACHED" });
+    expect(calls[0]).toBeGreaterThan(0);
+    expect(calls[1]).toBe(calls[0]!);
   });
 
   test("shows what the server counted, not what the agent says", async () => {
@@ -299,6 +351,7 @@ describe("which provider an agent uses", () => {
   const claude = new ClaudeCodeHarnessAdapter();
   const gemini = new GeminiCliHarnessAdapter();
   const openCode = new OpenCodeHarnessAdapter();
+  const pi = new PiHarnessAdapter();
   const codex = new CodexHarnessAdapter();
   const codexConfig = (config: object) => `${JSON.stringify({ id: 2, result: { config } })}\n`;
   const openRouter = { base_url: "https://openrouter.ai/api/v1", env_key: "OPENROUTER_API_KEY" };
@@ -315,6 +368,18 @@ describe("which provider an agent uses", () => {
       { id: "openai", upstream: "https://api.openai.com/v1" },
       { id: "deepseek", upstream: "https://api.deepseek.com" },
     ]);
+    expect(await find(pi, { ANTHROPIC_API_KEY: KEY, ANTHROPIC_AUTH_TOKEN: "first", OPENAI_API_KEY: KEY })).toEqual([
+      { id: "anthropic", api: "anthropic", upstream: "https://api.anthropic.com", keyName: "ANTHROPIC_AUTH_TOKEN" },
+      { id: "openai", api: "openai", upstream: "https://api.openai.com/v1", keyName: "OPENAI_API_KEY" },
+    ]);
+    for (const [model, api, upstream] of [
+      ["openrouter/anthropic/claude-opus-5.5:high", "anthropic", "https://openrouter.ai/api"],
+      ["openrouter/~anthropic/claude-opus-latest", "anthropic", "https://openrouter.ai/api"],
+      ["openrouter/anthropic/claude-opus-5.5:batch", "openai", "https://openrouter.ai/api/v1"],
+      ["openrouter/openai/gpt-5.5", "openai", "https://openrouter.ai/api/v1"],
+    ]) {
+      expect(await find(pi, { OPENROUTER_API_KEY: KEY }, model)).toMatchObject([{ id: "openrouter", api, upstream }]);
+    }
     expect(await find(codex, { OPENAI_API_KEY: KEY }, "", codexConfig({}))).toMatchObject([
       { id: "openai", upstream: "https://api.openai.com/v1", keyName: "OPENAI_API_KEY" },
     ]);
@@ -334,6 +399,10 @@ describe("which provider an agent uses", () => {
     ["Gemini CLI has no GEMINI_API_KEY", gemini, {}],
     ["OpenCode has no API key for 'openai'", openCode, { ANTHROPIC_API_KEY: KEY }, "openai/gpt-5.5"],
     ["the server doesn't support OpenCode's provider 'mine'", openCode, { OPENAI_API_KEY: KEY }, "mine/model"],
+    ["Pi has no API key the server knows", pi, {}, ""],
+    ["Pi has no API key for 'openai'", pi, { ANTHROPIC_API_KEY: KEY }, "openai/gpt-5.5"],
+    ["Pi signs in with a Claude subscription", pi, { ANTHROPIC_API_KEY: KEY, ANTHROPIC_OAUTH_TOKEN: "login" }, ""],
+    ["the server doesn't support Pi's provider 'mistral'", pi, { OPENAI_API_KEY: KEY }, "mistral/devstral"],
     ["Codex has no API key", codex, {}, "", codexConfig({})],
     ["Codex has no key for 'openrouter'", codex, {}, "", onOpenRouter],
     ["Codex didn't say which model provider it uses", codex, { OPENAI_API_KEY: KEY }],

@@ -131,5 +131,6 @@ test("listTaskAgents names each agent and model once, oldest first", () => {
   expect(
     listTaskAgents([{ ...plan!, ...claude }, { ...code!, ...codex }, { ...review!, ...claude }, handoff!]),
   ).toEqual([claude, codex, { harnessType: "mock" }]);
+  expect(listTaskAgents([{ ...plan!, ...codex }, { ...handoff!, inputs: { hasNoAgent: true } }])).toEqual([codex]);
   expect(listTaskAgents([])).toEqual([]);
 });

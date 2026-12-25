@@ -28,10 +28,10 @@ services:
     networks:
       - specfoundry
 
-  # Builds the default sandbox image (Claude Code, Codex, Gemini CLI and OpenCode) and exits.
+  # Builds the default sandbox image (Claude Code, Codex, Gemini CLI, OpenCode and Pi) and exits.
   # Agent sandboxes start from this image, so the exited container is expected.
   sandbox-image:
-    image: specfoundry-agents:1
+    image: specfoundry-agents:2
     build:
       context: ./deploy/sandbox
     command: ["true"]
@@ -68,7 +68,7 @@ services:
       # How long one run may work and how much disk it may fill. Empty means 2 hours and 10 GB.
       SPECFOUNDRY_MAX_RUN_HOURS: ${SPECFOUNDRY_MAX_RUN_HOURS:-}
       SPECFOUNDRY_MAX_RUN_DISK_GB: ${SPECFOUNDRY_MAX_RUN_DISK_GB:-}
-      # What a repository's own factory may use. Empty means 10 million tokens or US$20 a task, and US$50 a day.
+      # What a repo's own factory may use. Empty means 10 million tokens or US$20 a task, and US$50 a day.
       MAX_REPO_TASK_TOKENS: ${MAX_REPO_TASK_TOKENS:-}
       MAX_REPO_TASK_COST_USD: ${MAX_REPO_TASK_COST_USD:-}
       MAX_REPO_DAY_COST_USD: ${MAX_REPO_DAY_COST_USD:-}
