@@ -17,6 +17,7 @@ import type {
   RunRepoSpec,
   RunStatus,
   ScopeFrame,
+  MissingScoreRecord,
   ScoreRecord,
   StateStore,
   TaskBudget,
@@ -1059,7 +1060,8 @@ export class PgStateStore implements StateStore {
 
   async saveScore(score: ScoreRecord): Promise<void> {
     await this.pg.query(
-      `INSERT INTO scores (id, task_id, run_id, stage_name, scorer_name, label, score, passed, rationale, model_used, created_at)
+      `WITH answered AS (DELETE FROM missing_scores WHERE target_id = COALESCE($3, $2) AND scorer_name = $5)
+       INSERT INTO scores (id, task_id, run_id, stage_name, scorer_name, label, score, passed, rationale, model_used, created_at)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::timestamptz)`,
       [
         score.id,
@@ -1075,6 +1077,40 @@ export class PgStateStore implements StateStore {
         score.createdAt,
       ],
     );
+  }
+
+  async saveMissingScore(missing: MissingScoreRecord): Promise<void> {
+    await this.pg.query(
+      `INSERT INTO missing_scores (target_id, scorer_name, task_id, run_id, stage_name, model, reason, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::timestamptz)
+       ON CONFLICT (target_id, scorer_name) DO UPDATE SET
+         task_id = excluded.task_id, stage_name = excluded.stage_name, model = excluded.model,
+         reason = excluded.reason, created_at = excluded.created_at`,
+      [
+        missing.runId ?? missing.taskId ?? "",
+        missing.scorerName,
+        missing.taskId ?? null,
+        missing.runId ?? null,
+        missing.stageName ?? null,
+        missing.model ?? null,
+        missing.reason,
+        missing.createdAt,
+      ],
+    );
+  }
+
+  async listMissingScores(filter: { taskId: string } | { runId: string }): Promise<MissingScoreRecord[]> {
+    const [column, id] = "taskId" in filter ? ["task_id", filter.taskId] : ["run_id", filter.runId];
+    const res = await this.pg.query(`SELECT * FROM missing_scores WHERE ${column} = $1 ORDER BY created_at ASC`, [id]);
+    return res.rows.map((row) => ({
+      ...(row.task_id ? { taskId: String(row.task_id) } : {}),
+      ...(row.run_id ? { runId: String(row.run_id) } : {}),
+      ...(row.stage_name ? { stageName: String(row.stage_name) } : {}),
+      scorerName: String(row.scorer_name),
+      ...(row.model ? { model: String(row.model) } : {}),
+      reason: String(row.reason),
+      createdAt: asIso(row.created_at),
+    }));
   }
 
   async listScoresForTask(taskId: string): Promise<ScoreRecord[]> {
@@ -1217,8 +1253,8 @@ export class PgStateStore implements StateStore {
   async saveBenchmarkTrial(trial: BenchmarkTrialRecord): Promise<void> {
     await this.pg.query(
       `INSERT INTO benchmark_trials
-       (id, benchmark_run_id, suite_slug, config_name, task_slug, run_id, status, score, passed, rationale, duration_ms, usage, created_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13::timestamptz)`,
+       (id, benchmark_run_id, suite_slug, config_name, task_slug, run_id, status, score, passed, is_scored, rationale, duration_ms, usage, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb, $14::timestamptz)`,
       [
         trial.id,
         trial.benchmarkRunId,
@@ -1227,8 +1263,9 @@ export class PgStateStore implements StateStore {
         trial.taskSlug,
         trial.runId ?? null,
         trial.status,
-        trial.score,
-        trial.passed,
+        trial.score ?? 0,
+        trial.passed ?? false,
+        trial.score !== null,
         trial.rationale,
         trial.durationMs,
         trial.usage ? JSON.stringify(trial.usage) : null,
@@ -1250,8 +1287,8 @@ export class PgStateStore implements StateStore {
       taskSlug: String(row.task_slug),
       ...(row.run_id ? { runId: String(row.run_id) } : {}),
       status: String(row.status) as "succeeded" | "failed",
-      score: Number(row.score),
-      passed: Boolean(row.passed),
+      score: row.is_scored ? Number(row.score) : null,
+      passed: row.is_scored ? Boolean(row.passed) : null,
       rationale: String(row.rationale),
       durationMs: Number(row.duration_ms),
       ...(row.usage ? { usage: parseJson<UsageMetrics>(row.usage) } : {}),

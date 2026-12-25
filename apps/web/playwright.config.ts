@@ -52,6 +52,9 @@ function serve(
       // The sample factory's workers declare these, and only the mock agent runs without them.
       NPM_READ_TOKEN: "e2e",
       SENTRY_WEBHOOK_SECRET: "e2e",
+      // No test may ask a real model to grade its runs.
+      ANTHROPIC_API_KEY: "",
+      OPENAI_API_KEY: "",
     },
     url: `${url}/api/health`,
     reuseExistingServer: false,

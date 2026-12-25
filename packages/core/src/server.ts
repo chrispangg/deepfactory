@@ -11,6 +11,7 @@ import type {
   RunRecord,
   RunRepoSpec,
   RunStatus,
+  MissingScoreRecord,
   ScoreRecord,
   SecretProvider,
   StateStore,
@@ -447,6 +448,7 @@ export interface TaskListItem {
   /** Every open approval, oldest first. */
   openGates: GateRecord[];
   scores: ScoreRecord[];
+  missingScores: MissingScoreRecord[];
 }
 
 function publishOutcome(eventBus: ControlPlaneEventBus, outcome: RunTaskOutcome): void {
@@ -455,7 +457,7 @@ function publishOutcome(eventBus: ControlPlaneEventBus, outcome: RunTaskOutcome)
   for (const gate of outcome.openGates) {
     eventBus.publish({ type: "gate_opened", taskId, payload: gate });
   }
-  if (outcome.scores.length > 0) {
+  if (outcome.scores.length + outcome.missingScores.length > 0) {
     eventBus.publish({ type: "scores_updated", taskId, payload: outcome.scores });
   }
 }
@@ -977,10 +979,11 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         : await deps.stateStore.listTasks(limit);
       const items: TaskListItem[] = await Promise.all(
         tasks.map(async (task) => {
-          const [runs, gates, scores] = await Promise.all([
+          const [runs, gates, scores, missingScores] = await Promise.all([
             deps.stateStore.listRunsForTask(task.id),
             deps.stateStore.listGatesForTask(task.id),
             deps.stateStore.listScoresForTask(task.id),
+            deps.stateStore.listMissingScores({ taskId: task.id }),
           ]);
           const topFrame = task.scopeStack[task.scopeStack.length - 1];
           const openGates = gates.filter((g) => g.status === "open");
@@ -993,6 +996,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             ...(openGates[0] ? { openGate: openGates[0] } : {}),
             openGates,
             scores,
+            missingScores,
           };
         }),
       );
@@ -1051,14 +1055,16 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       const task = await deps.stateStore.getTask(taskId);
       if (!task) return jsonResponse({ error: `Task '${taskId}' not found.` }, 404);
 
-      const [runs, gates, events, scores, usage] = await Promise.all([
+      const [runs, gates, events, scores, missingScores, usage] = await Promise.all([
         deps.stateStore.listRunsForTask(taskId),
         deps.stateStore.listGatesForTask(taskId),
         deps.stateStore.listEvents({ taskId }),
         deps.stateStore.listScoresForTask(taskId),
+        deps.stateStore.listMissingScores({ taskId }),
         deps.orchestrator.getTaskUsage(task),
       ]);
-      return jsonResponse({ task, runs, stages: summarizeTaskStages(runs), gates, events, scores, ...usage });
+      const stages = summarizeTaskStages(runs);
+      return jsonResponse({ task, runs, stages, gates, events, scores, missingScores, ...usage });
     }
 
     const taskActionMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/(cancel|retry)$/);
@@ -1211,10 +1217,14 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         : await deps.stateStore.listTasks(100);
 
       const rows: Array<{ score: ScoreRecord; taskPrompt: string }> = [];
+      const missingRows: Array<{ missing: MissingScoreRecord; taskPrompt: string }> = [];
       for (const task of tasks) {
         const scores = await deps.stateStore.listScoresForTask(task.id);
         for (const score of scores) {
           rows.push({ score, taskPrompt: task.prompt });
+        }
+        for (const missing of await deps.stateStore.listMissingScores({ taskId: task.id })) {
+          missingRows.push({ missing, taskPrompt: task.prompt });
         }
       }
 
@@ -1225,12 +1235,14 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
 
       return jsonResponse({
         scores: rows,
+        missingScores: missingRows,
         summary: {
           total,
           passed,
           failed: total - passed,
           passRate: total > 0 ? passed / total : null,
           avgScore,
+          unscored: missingRows.length,
         },
       });
     }
@@ -1333,14 +1345,15 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       const run = await deps.stateStore.getRun(runId);
       if (!run) return jsonResponse({ error: `Run '${runId}' not found.` }, 404);
 
-      const [messages, events, scores, children, mailbox] = await Promise.all([
+      const [messages, events, scores, missingScores, children, mailbox] = await Promise.all([
         deps.stateStore.listRunMessages(runId),
         deps.stateStore.listEvents({ runId }),
         deps.stateStore.listScoresForRun(runId),
+        deps.stateStore.listMissingScores({ runId }),
         deps.stateStore.listRuns({ parentRunId: runId, limit: 50 }),
         deps.stateStore.listMailboxMessages(runId),
       ]);
-      return jsonResponse({ run, messages, eventsCount: events.length, scores, children, mailbox });
+      return jsonResponse({ run, messages, eventsCount: events.length, scores, missingScores, children, mailbox });
     }
 
     const runEventsMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/events$/);
@@ -1544,7 +1557,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       const run = await deps.stateStore.getRun(runId);
       if (!run) return jsonResponse({ error: `Run '${runId}' not found.` }, 404);
       const scores = await deps.stateStore.listScoresForRun(runId);
-      return jsonResponse({ scores });
+      return jsonResponse({ scores, missingScores: await deps.stateStore.listMissingScores({ runId }) });
     }
 
     const runScorePostMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/score$/);
@@ -1560,13 +1573,13 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
 
       const scorerEngine = deps.scorerEngine ?? new ScorerEngine({ stateStore: deps.stateStore });
       try {
-        const scores = await scorerEngine.scoreRun(currentFactory, runId, {
+        const result = await scorerEngine.scoreRun(currentFactory, runId, {
           ...(body.scorerSlug ? { scorerSlug: body.scorerSlug } : {}),
         });
-        if (scores.length > 0) {
-          eventBus.publish({ type: "scores_updated", runId, payload: scores });
+        if (result.scores.length + result.missingScores.length > 0) {
+          eventBus.publish({ type: "scores_updated", runId, payload: result.scores });
         }
-        return jsonResponse({ scores }, 201);
+        return jsonResponse(result, 201);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         return jsonResponse({ error: msg }, msg.includes("not found") ? 404 : 400);

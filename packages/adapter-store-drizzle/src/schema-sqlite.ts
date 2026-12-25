@@ -161,6 +161,22 @@ export const scores = sqliteTable(
   (t) => [index("idx_scores_task").on(t.taskId), index("idx_scores_run").on(t.runId)],
 );
 
+export const missingScores = sqliteTable(
+  "missing_scores",
+  {
+    /** The run, or the task if the scorer looks at the whole task. */
+    targetId: text("target_id").notNull(),
+    scorerName: text("scorer_name").notNull(),
+    taskId: text("task_id").references(() => tasks.id),
+    runId: text("run_id"),
+    stageName: text("stage_name"),
+    model: text("model"),
+    reason: text("reason").notNull(),
+    createdAt: text("created_at").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.targetId, t.scorerName] }), index("idx_missing_scores_task").on(t.taskId)],
+);
+
 export const runMailbox = sqliteTable(
   "run_mailbox",
   {
@@ -203,6 +219,8 @@ export const benchmarkTrials = sqliteTable(
     status: text("status").notNull(),
     score: real("score").notNull(),
     passed: integer("passed").notNull(),
+    /** 0 if the model gave no answer. `score` and `passed` mean nothing then. */
+    isScored: integer("is_scored").notNull().default(1),
     rationale: text("rationale").notNull(),
     durationMs: integer("duration_ms").notNull(),
     usageJson: text("usage_json"),

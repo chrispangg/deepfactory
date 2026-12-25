@@ -30,10 +30,12 @@ import {
 import { DEFAULT_SANDBOX_IMAGE } from "@specfoundry/protocol";
 import type {
   HarnessAdapter,
+  MissingScoreRecord,
   NormalizedEvent,
   RunRepoSpec,
   RunStatus,
   SandboxProvider,
+  ScoreRecord,
   TaskBudget,
   TaskRecord,
 } from "@specfoundry/protocol";
@@ -266,7 +268,17 @@ function parseBudgetFlags(flags: Record<string, string | boolean>): TaskBudget |
   });
 }
 
-function formatOutcome({ task, openGates, scores }: RunTaskOutcome): string {
+type ScoreLine = Pick<ScoreRecord, "scorerName" | "label" | "score" | "passed" | "rationale">;
+
+function formatRunScores(scores: ScoreLine[] = [], missingScores: MissingScoreRecord[] = []): string {
+  const lines = [
+    ...scores.map((s) => `[${s.passed ? "PASS" : "FAIL"}] ${s.scorerName}: ${s.label} (${s.score}) — ${s.rationale}`),
+    ...missingScores.map((s) => `[NO SCORE] ${s.scorerName}: ${s.reason}`),
+  ];
+  return lines.map((line) => `${line}\n`).join("");
+}
+
+function formatOutcome({ task, openGates, scores, missingScores }: RunTaskOutcome): string {
   const gates = openGates.flatMap((gate) => [
     `Task ${task.id} paused on gate ${gate.id} (${gate.gateName})`,
     `  Prompt: ${gate.prompt}`,
@@ -283,6 +295,7 @@ function formatOutcome({ task, openGates, scores }: RunTaskOutcome): string {
     ...scores.map(
       (s) => `  [score:${s.passed ? "PASS" : "FAIL"}] ${s.scorerName}: ${s.label} (${s.score}) — ${s.rationale}`,
     ),
+    ...missingScores.map((s) => `  [score:NONE] ${s.scorerName}: ${s.reason}`),
     "",
   ].join("\n");
 }
@@ -1050,7 +1063,8 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
           body: JSON.stringify(scorerSlug ? { scorerSlug } : {}),
         });
         const data = (await res.json()) as {
-          scores?: Array<{ scorerName: string; label: string; score: number; passed: boolean; rationale: string }>;
+          scores?: ScoreLine[];
+          missingScores?: MissingScoreRecord[];
           error?: string;
         };
         if (!res.ok) {
@@ -1060,9 +1074,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
         if (flags.json) {
           io.stdout(JSON.stringify(data, null, 2) + "\n");
         } else {
-          for (const s of data.scores ?? []) {
-            io.stdout(`[${s.passed ? "PASS" : "FAIL"}] ${s.scorerName}: ${s.label} (${s.score}) — ${s.rationale}\n`);
-          }
+          io.stdout(formatRunScores(data.scores, data.missingScores));
         }
         return 0;
       }
@@ -1086,17 +1098,15 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
         return 1;
       }
       try {
-        const scores = await rt.scorerEngine.scoreRun(compiled.factory, runId, {
+        const { scores, missingScores } = await rt.scorerEngine.scoreRun(compiled.factory, runId, {
           ...(scorerSlug ? { scorerSlug } : {}),
         });
         if (flags.json) {
-          io.stdout(JSON.stringify({ scores }, null, 2) + "\n");
-        } else if (scores.length === 0) {
+          io.stdout(JSON.stringify({ scores, missingScores }, null, 2) + "\n");
+        } else if (scores.length + missingScores.length === 0) {
           io.stdout("No scorers configured in factory.\n");
         } else {
-          for (const s of scores) {
-            io.stdout(`[${s.passed ? "PASS" : "FAIL"}] ${s.scorerName}: ${s.label} (${s.score}) — ${s.rationale}\n`);
-          }
+          io.stdout(formatRunScores(scores, missingScores));
         }
         return 0;
       } catch (err) {
@@ -1367,9 +1377,16 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
             `Benchmark ${result.benchmarkRun.id} (${result.benchmarkRun.suiteName}) [${result.benchmarkRun.status}]\n`,
           );
           for (const s of result.summaryByConfig) {
+            const rate = s.passRate === null ? "no scores" : `${Math.round(s.passRate * 100)}%`;
+            const average = s.avgScore === null ? "" : `, avgScore=${s.avgScore.toFixed(2)}`;
+            const unscored = s.unscored > 0 ? `, ${s.unscored} without a score` : "";
             io.stdout(
-              `  - ${s.configName}: ${s.passed}/${s.total} passed (${Math.round(s.passRate * 100)}%, avgScore=${s.avgScore.toFixed(2)}, avgMs=${s.avgDurationMs}ms)\n`,
+              `  - ${s.configName}: ${s.passed}/${s.total - s.unscored} passed (${rate}${average}, avgMs=${s.avgDurationMs}ms${unscored})\n`,
             );
+            for (const trial of result.trials) {
+              if (trial.configName !== s.configName || trial.score !== null) continue;
+              io.stdout(`      [NO SCORE] ${trial.taskSlug}: ${trial.rationale}\n`);
+            }
           }
         }
         return 0;
@@ -1611,6 +1628,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
               openGate: outcome.openGate ?? null,
               openGates: outcome.openGates,
               scores: outcome.scores,
+              missingScores: outcome.missingScores,
               events: streamedEvents,
             },
             null,
@@ -1671,7 +1689,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
           : await orchestrator.retryTask(taskId, { budget });
       const outcome: RunTaskOutcome =
         subcommand === "cancel" || flags["no-resume"]
-          ? { task, openGates: [], scores: [] }
+          ? { task, openGates: [], scores: [], missingScores: [] }
           : await orchestrator.runUntilBlocked(taskId);
       io.stdout(flags.json ? `${JSON.stringify(outcome, null, 2)}\n` : formatOutcome(outcome));
       return outcome.task.status === "failed" ? 1 : 0;
@@ -1758,7 +1776,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
         });
 
         const outcome = flags["no-resume"]
-          ? { task: (await rt.stateStore.getTask(answeredGate.taskId))!, openGates: [], scores: [] }
+          ? { task: (await rt.stateStore.getTask(answeredGate.taskId))!, openGates: [], scores: [], missingScores: [] }
           : await orchestrator.runUntilBlocked(answeredGate.taskId);
 
         if (flags.json) {
@@ -1770,6 +1788,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
                 openGate: outcome.openGate ?? null,
                 openGates: outcome.openGates,
                 scores: outcome.scores,
+                missingScores: outcome.missingScores,
               },
               null,
               2,
@@ -2238,13 +2257,21 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
           : (await rt.stateStore.listTasks(25)).map((t) => t.id);
 
       const allScores = [];
+      const missingLines = [];
       for (const tid of taskIds) {
         allScores.push(...(await rt.stateStore.listScoresForTask(tid)));
+        for (const s of await rt.stateStore.listMissingScores({ taskId: tid })) {
+          missingLines.push(
+            `[NO SCORE] task=${tid} | scorer=${s.scorerName} | stage=${s.stageName ?? "task"} — ${s.reason}\n`,
+          );
+        }
       }
 
       if (flags.json) {
         io.stdout(JSON.stringify(allScores, null, 2) + "\n");
-      } else if (allScores.length === 0) {
+        // The JSON is a list of scores, which these are not.
+        io.stderr(missingLines.join(""));
+      } else if (allScores.length + missingLines.length === 0) {
         io.stdout("No persisted scores found.\n");
       } else {
         for (const s of allScores) {
@@ -2252,6 +2279,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
             `[${s.passed ? "PASS" : "FAIL"}] task=${s.taskId} | scorer=${s.scorerName} | stage=${s.stageName ?? "task"} | label=${s.label} (${s.score}) — ${s.rationale}\n`,
           );
         }
+        io.stdout(missingLines.join(""));
       }
       return 0;
     } finally {

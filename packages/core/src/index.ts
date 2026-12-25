@@ -50,6 +50,7 @@ export {
   extractJsonObject,
   LlmBlueprintEvaluator,
   LlmScorerJudge,
+  ModelAnswerError,
   OpenAIChatClient,
   type AnthropicClientOptions,
   type LlmBlueprintEvaluatorOptions,
@@ -227,6 +228,8 @@ export {
   type ScorerGradeContext,
   type ScorerGradeResult,
   type ScorerJudge,
+  type ScorerVerdict,
+  type ScoringResult,
 } from "./scorer-engine.ts";
 export {
   aggregateSpendAnalytics,

@@ -146,6 +146,7 @@ export function DetailsPanel({
     source.kind === "task" ? source.steps.get(run.id) : source.detail;
   const messages = step?.messages ?? [];
   const scores = step?.scores ?? [];
+  const missingScores = step?.missingScores ?? [];
   const children = step?.children ?? [];
   const childAgents = summarizeAgents(children);
   const mailbox = step?.mailbox ?? [];
@@ -303,7 +304,7 @@ export function DetailsPanel({
         </Section>
       )}
 
-      {scores.length > 0 && (
+      {scores.length + missingScores.length > 0 && (
         <Section title="Scores">
           <ul className="space-y-3">
             {scores.map((score) => (
@@ -318,6 +319,16 @@ export function DetailsPanel({
                 <p className="text-xs text-zinc-500">
                   {[score.label, score.modelUsed].filter(Boolean).join(", ")}
                 </p>
+              </li>
+            ))}
+            {missingScores.map((missing) => (
+              <li key={missing.scorerName}>
+                <p className="flex justify-between gap-3 text-zinc-200">
+                  {missing.scorerName}
+                  <span className="shrink-0 text-amber-300">No score</span>
+                </p>
+                <p className="text-zinc-400">{missing.reason}</p>
+                {missing.model && <p className="text-xs text-zinc-500">{missing.model}</p>}
               </li>
             ))}
           </ul>

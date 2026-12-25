@@ -54,16 +54,16 @@ When auth is on, `answeredBy` and `author` are always the user that the key or c
 | --- | --- | --- |
 | `GET` | `/api/factory` | Returns live `CompiledFactory` IR and React Flow `blueprintGraph` (`nodes`, `edges`). `scopePath` lists the groups a node is in, outermost first, and a group's last stage links to whatever follows the group |
 | `GET` | `/api/events/stream` | Global SSE stream (`connected`, `task_updated`, `run_updated`, `message_updated`, `event`, `gate_opened`, `gate_answered`, `scores_updated`). Optional `?taskId=` and `?runId=` filters |
-| `GET` | `/api/tasks` | Lists Blueprint tasks (`?limit=50`, [`?repo=`](#listing-one-repos-work)), each with its `task`, [`stages`](#task-stages), [`agents`](#agents-and-models), `openGates`, and scores. `openGate` is the one that has been open longest |
+| `GET` | `/api/tasks` | Lists Blueprint tasks (`?limit=50`, [`?repo=`](#listing-one-repos-work)), each with its `task`, [`stages`](#task-stages), [`agents`](#agents-and-models), `openGates`, `scores` and [`missingScores`](#missing-scores). `openGate` is the one that has been open longest |
 | `POST` | `/api/tasks` | Starts a Blueprint task `{ prompt, startStage?, triggerSource?, repo?, budget? }`. Runs synchronously by default; pass `?sync=false` to run in background |
-| `GET` | `/api/tasks/:id` | Returns `{ task, stages, runs, gates, events, scores, usage, limit, reachedLimit? }` for one task |
+| `GET` | `/api/tasks/:id` | Returns `{ task, stages, runs, gates, events, scores, missingScores, usage, limit, reachedLimit? }` for one task |
 | `POST` | `/api/tasks/:id/cancel` | [Stops the task](/docs/concepts/blueprints-and-gates#stopping-a-task) and all its runs (`202`). Does nothing if it was already stopped |
 | `POST` | `/api/tasks/:id/retry` | [Retries a failed or stopped task](/docs/concepts/blueprints-and-gates#retrying-a-task) from where it ended, or one that waits for an approval while another stage has failed (`202`, or `?sync=true` to wait). Optional body `{ budget? }` |
 | `GET` | `/api/gates` | Lists open human gates (pass `?all=true` to include answered/expired gates) |
 | `POST` | `/api/gates/:id/respond` | Answers a gate `{ answer, note?, answeredBy? }` and resumes the Blueprint task. The reply's `openGates` has the [next gate](/docs/concepts/blueprints-and-gates#where-an-answer-leads), if one opened, and any others that are still open. `openGate` is the oldest of them. Pass `?sync=false` to get `{ gate }` at once (`202`) while the task carries on. If the gate isn't open any more, returns `409` with the `gate`, which says who answered it. A gate's `stageName` is a group when the gate is on a group |
 | `GET` | `/api/automations` | Lists configured automations and webhooks |
 | `POST` | `/api/automations/:name/trigger` | Manually dispatches a named automation with optional JSON body payload |
-| `GET` | `/api/scores` | Lists persisted scorer evaluations and summary (`total`, `passed`, `failed`, `passRate`, `avgScore`). Optional `?taskId=` filter |
+| `GET` | `/api/scores` | Lists persisted scorer evaluations and summary (`total`, `passed`, `failed`, `passRate`, `avgScore`, `unscored`), and [`missingScores`](#missing-scores). Optional `?taskId=` filter |
 
 ### Listing One Repo's Work
 
@@ -112,6 +112,12 @@ Each run records which agent did the work. In `GET /api/tasks`, `agents` lists t
 | `model` | The model the run asked for. Missing when the agent chooses for itself |
 | `reportedModel` | The model the agent said it used. Missing until it says so. Some agents never do, and runs from before this field don't have it |
 
+### Missing Scores
+
+`missingScores` lists scorers whose [model gave no answer](/docs/foundry-config/scorers-and-benchmarks#when-the-model-doesnt-answer), each with its `scorerName`, `model`, `reason` and `createdAt`, plus the `taskId`, `runId` and `stageName` it was about. They aren't in `scores`, and `passRate` and `avgScore` leave them out. In `GET /api/scores`, each entry is `{ missing, taskPrompt }`, and `summary.unscored` counts them.
+
+Scoring the run again replaces the entry, with a score or a newer reason.
+
 ## Cloud Agent Runs (`/api/v1/runs`)
 
 `GET /api/v1/runs` also takes [`?repo=`](#listing-one-repos-work), to list one repo's runs.
@@ -120,7 +126,7 @@ Each run records which agent did the work. In `GET /api/tasks`, `agents` lists t
 | --- | --- | --- |
 | `GET` | `/api/v1/runs` | Lists runs. Query params: `status` (CSV), `harness`, `parentRunId`, `standalone=true`, `limit` (default `50`) |
 | `POST` | `/api/v1/runs` | Enqueues a new run (`202`, or `?sync=true` for `201`). Body: `{ prompt, title?, worker?, harness?, model?, reasoningLevel?, runner?, repo?, triggerSource?, externalRef?, parentRunId?, author?, budget? }`. A `worker` that isn't in the factory is refused (`400`) |
-| `GET` | `/api/v1/runs/:id` | Returns `{ run, messages, eventsCount, scores, children, mailbox }`. `run.factorySnapshotId` names [the factory version the run uses](/docs/concepts/cloud-agent-runs#which-factory-version-a-run-uses), except for a Blueprint's stages, which use their task's `snapshotId` |
+| `GET` | `/api/v1/runs/:id` | Returns `{ run, messages, eventsCount, scores, missingScores, children, mailbox }`. `run.factorySnapshotId` names [the factory version the run uses](/docs/concepts/cloud-agent-runs#which-factory-version-a-run-uses), except for a Blueprint's stages, which use their task's `snapshotId` |
 | `GET` | `/api/v1/runs/:id/events` | Lists normalized events for a run. Optional `?afterSeq=<n>` |
 | `GET` | `/api/v1/runs/:id/stream` | Per-run SSE stream; replays backlog honoring `?afterSeq=` or `Last-Event-ID`, then streams live frames |
 | `GET` | `/api/v1/runs/:id/diff` | Returns `{ runId, snapshotKey, stats, unifiedDiff, untrackedFiles }`, compared with the commit the run's branch started from |
@@ -128,8 +134,8 @@ Each run records which agent did the work. In `GET /api/tasks`, `agents` lists t
 | `POST` | `/api/v1/runs/:id/followups` | Submits a follow-up turn `{ content, author? }` (`202`, or `?sync=true` for `200`). Returns `409` if paused on a gate |
 | `POST` | `/api/v1/runs/:id/cancel` | Requests cooperative cancellation (`202`) |
 | `POST` | `/api/v1/runs/:id/interrupt` | Interrupts an actively running turn (`202`, or `409` if not running) |
-| `GET` | `/api/v1/runs/:id/scores` | Lists scorer evaluations recorded for this run |
-| `POST` | `/api/v1/runs/:id/score` | Scores a run on demand (`201`). Optional body `{ scorerSlug? }` |
+| `GET` | `/api/v1/runs/:id/scores` | Returns `{ scores, missingScores }`, the scorer evaluations recorded for this run |
+| `POST` | `/api/v1/runs/:id/score` | Scores a run on demand (`201`), and returns the new `{ scores, missingScores }`. Optional body `{ scorerSlug? }` |
 | `GET` | `/api/v1/runs/:id/children` | Lists direct child runs (`parentRunId = :id`) |
 | `POST` | `/api/v1/runs/:id/children` | Spawns a child run (`202`, or `?sync=true` for `201`); enforces `spawnableBy` (`403` on violation) and refuses unknown workers (`400`). Without `worker`, the child gets its parent's. The child starts with [the parent's files](/docs/cloud-runs/multi-agent-orchestration#how-files-move-between-runs), or from a clean clone when the body has `repo`. The response has `start` when files were left out |
 | `GET` | `/api/v1/runs/:id/mailbox` | Lists durable inter-agent mailbox messages involving `:id` |
@@ -140,7 +146,7 @@ Each run records which agent did the work. In `GET /api/tasks`, `agents` lists t
 | Method | Path | Description |
 | --- | --- | --- |
 | `GET` | `/api/v1/benchmarks` | Lists configured benchmark suites and the 25 most recent benchmark runs with `summaryByConfig` |
-| `GET` | `/api/v1/benchmarks/runs/:id` | Returns `{ benchmarkRun, trials, summaryByConfig }` for a benchmark run |
+| `GET` | `/api/v1/benchmarks/runs/:id` | Returns `{ benchmarkRun, trials, summaryByConfig }` for a benchmark run. A trial [without a score](#missing-scores) has `score` and `passed` set to `null`, and `rationale` says why |
 | `POST` | `/api/v1/benchmarks/:slug/run` | Runs a benchmark suite (`201`). Optional body `{ configFilter?, taskFilter? }` |
 | `GET` | `/api/v1/analytics/spend` | Aggregates up to 500 recent runs into `{ totals, byWorker, byModel, byDay }` |
 | `GET` | `/api/v1/factory/files` | Lists all editable Open Factory Spec files under the factory root, or reads a single file with `?path=<relPath>` |

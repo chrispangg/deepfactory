@@ -451,7 +451,7 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
           setBanner(
             `Gate answered '${answer}'. Task ${result.task.id} ${result.task.status} (${result.scores.length} scorer verdict${
               result.scores.length === 1 ? "" : "s"
-            }).`,
+            }${result.missingScores.length > 0 ? `, ${result.missingScores.length} without a score` : ""}).`,
           );
         }
         await loadSnapshot(result.task.id);

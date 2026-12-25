@@ -3,6 +3,7 @@
 import {
   BarChart3,
   CheckCircle2,
+  CircleHelp,
   Clock,
   FlaskConical,
   Loader2,
@@ -164,20 +165,24 @@ export function BenchmarksView({
                   </span>
                   <Badge
                     className={`font-mono text-[10px] ${
-                      summary.passRate >= 0.8
+                      summary.passRate === null
+                        ? "bg-zinc-500/15 text-zinc-300"
+                        : summary.passRate >= 0.8
                         ? "bg-emerald-500/15 text-emerald-300"
                         : summary.passRate >= 0.5
                           ? "bg-amber-500/15 text-amber-300"
                           : "bg-rose-500/15 text-rose-300"
                     }`}
                   >
-                    {Math.round(summary.passRate * 100)}% pass ({summary.passed}/{summary.total})
+                    {summary.passRate === null
+                      ? "No scores"
+                      : `${Math.round(summary.passRate * 100)}% pass (${summary.passed}/${summary.passed + summary.failed})`}
                   </Badge>
                 </div>
                 <div className="grid grid-cols-3 gap-2 pt-1 font-mono text-[11px]">
                   <div>
                     <div className="text-[10px] text-zinc-500">Avg Score</div>
-                    <div className="text-zinc-200">{summary.avgScore.toFixed(2)}</div>
+                    <div className="text-zinc-200">{summary.avgScore?.toFixed(2) ?? "—"}</div>
                   </div>
                   <div>
                     <div className="text-[10px] text-zinc-500">Avg Latency</div>
@@ -190,6 +195,9 @@ export function BenchmarksView({
                     </div>
                   </div>
                 </div>
+                {summary.unscored ? (
+                  <p className="text-[11px] text-amber-300">{summary.unscored} without a score</p>
+                ) : null}
               </div>
             ))}
           </div>
@@ -230,17 +238,24 @@ export function BenchmarksView({
                             className="flex flex-col items-start gap-1 rounded-lg border border-zinc-800/80 bg-zinc-900/50 px-2.5 py-1.5 text-left hover:border-zinc-600"
                           >
                             <div className="flex items-center gap-1.5 font-mono text-[11px]">
-                              {trial.passed ? (
+                              {trial.score === null ? (
+                                <CircleHelp className="h-3.5 w-3.5 text-amber-300" />
+                              ) : trial.passed ? (
                                 <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
                               ) : (
                                 <XCircle className="h-3.5 w-3.5 text-rose-400" />
                               )}
-                              <span
-                                className={trial.passed ? "text-emerald-300" : "text-rose-300"}
-                              >
-                                {trial.passed ? "PASS" : "FAIL"} ({trial.score.toFixed(2)})
-                              </span>
+                              {trial.score === null ? (
+                                <span className="text-amber-300">NO SCORE</span>
+                              ) : (
+                                <span className={trial.passed ? "text-emerald-300" : "text-rose-300"}>
+                                  {trial.passed ? "PASS" : "FAIL"} ({trial.score.toFixed(2)})
+                                </span>
+                              )}
                             </div>
+                            {trial.score === null && (
+                              <span className="max-w-64 text-[11px] text-zinc-400">{trial.rationale}</span>
+                            )}
                             <span className="inline-flex items-center gap-1 font-mono text-[10px] text-zinc-500">
                               <Clock className="h-2.5 w-2.5" />
                               {trial.durationMs}ms

@@ -207,8 +207,8 @@ test("a sandbox's warnings show once, and don't lower the run's score", async ()
     .filter((event) => event.kind === "error" && event.code === warning.code);
   expect(errors).toEqual([{ kind: "error", ...warning, fatal: false }]);
 
-  const [score] = await new ScorerEngine({ stateStore }).scoreRun(factory, run.id);
-  expect(score).toMatchObject({ passed: true });
+  const { scores } = await new ScorerEngine({ stateStore }).scoreRun(factory, run.id);
+  expect(scores).toMatchObject([{ passed: true }]);
 });
 
 describe("the reply after a failed one", () => {

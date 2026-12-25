@@ -15,6 +15,7 @@ import type {
   RunMessageRecord,
   RunRecord,
   RunRepoSpec,
+  MissingScoreRecord,
   ScoreRecord,
   ScoresResponse,
   SpendAnalyticsResponse,
@@ -168,6 +169,7 @@ export const api = {
       task: TaskRecord;
       openGate?: GateRecord;
       scores: ScoreRecord[];
+      missingScores: MissingScoreRecord[];
     }>(`/api/gates/${encodeURIComponent(gateId)}/respond`, {
       method: "POST",
       body: JSON.stringify(body),
@@ -225,7 +227,7 @@ export const api = {
       method: "POST",
     }),
   scoreRun: (runId: string, scorerSlug?: string) =>
-    requestJson<{ scores: ScoreRecord[] }>(`/api/v1/runs/${encodeURIComponent(runId)}/score`, {
+    requestJson<{ scores: ScoreRecord[]; missingScores: MissingScoreRecord[] }>(`/api/v1/runs/${encodeURIComponent(runId)}/score`, {
       method: "POST",
       body: JSON.stringify(scorerSlug ? { scorerSlug } : {}),
     }),

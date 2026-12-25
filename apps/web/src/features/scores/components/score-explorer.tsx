@@ -1,6 +1,6 @@
 "use client";
 
-import { Award, CheckCircle2, ExternalLink, XCircle } from "lucide-react";
+import { Award, CheckCircle2, CircleHelp, ExternalLink, XCircle } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -20,6 +20,7 @@ export function ScoreExplorer({ data, onInspectTask }: ScoreExplorerProps) {
     avgScore: null,
   };
   const rows = data?.scores ?? [];
+  const missingRows = data?.missingScores ?? [];
 
   return (
     <div className="mx-auto w-full max-w-5xl space-y-6 p-4 sm:p-6">
@@ -80,7 +81,7 @@ export function ScoreExplorer({ data, onInspectTask }: ScoreExplorerProps) {
       </div>
 
       {/* Scores list */}
-      {rows.length === 0 ? (
+      {rows.length + missingRows.length === 0 ? (
         <Card className="border-dashed border-zinc-800 bg-zinc-950/60">
           <CardContent className="flex flex-col items-center justify-center py-14 text-center">
             <Award className="mb-3 h-9 w-9 text-zinc-600" />
@@ -93,6 +94,46 @@ export function ScoreExplorer({ data, onInspectTask }: ScoreExplorerProps) {
         </Card>
       ) : (
         <div className="space-y-3">
+          {missingRows.map(({ missing, taskPrompt }) => (
+            <Card
+              key={`${missing.runId ?? missing.taskId}/${missing.scorerName}`}
+              className="border-zinc-800 bg-zinc-950"
+            >
+              <CardContent className="flex flex-col gap-3 p-4 sm:flex-row sm:items-start sm:justify-between">
+                <div className="min-w-0 flex-1 space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <CircleHelp className="h-4 w-4 shrink-0 text-amber-300" />
+                    <span className="text-sm font-medium text-zinc-100">{missing.scorerName}</span>
+                    <Badge className="bg-amber-500/15 font-mono text-[10px] text-amber-300 hover:bg-amber-500/15">
+                      NO SCORE
+                    </Badge>
+                    {missing.stageName && (
+                      <Badge variant="outline" className="font-mono text-[10px]">
+                        stage:{missing.stageName}
+                      </Badge>
+                    )}
+                  </div>
+                  <p className="break-words text-xs leading-relaxed text-zinc-300">{missing.reason}</p>
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] text-zinc-500">
+                    <span>task={missing.taskId}</span>
+                    {missing.model && <span>judge={missing.model}</span>}
+                    <span className="break-words">{taskPrompt}</span>
+                  </div>
+                </div>
+                {missing.taskId && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="w-full shrink-0 text-xs sm:w-auto"
+                    onClick={() => onInspectTask(missing.taskId!, missing.stageName)}
+                  >
+                    Inspect Task
+                    <ExternalLink className="ml-1.5 h-3.5 w-3.5" />
+                  </Button>
+                )}
+              </CardContent>
+            </Card>
+          ))}
           {rows.map(({ score, taskPrompt }) => (
             <Card key={score.id} className="border-zinc-800 bg-zinc-950">
               <CardContent className="flex flex-col gap-3 p-4 sm:flex-row sm:items-start sm:justify-between">

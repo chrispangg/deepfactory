@@ -188,15 +188,14 @@ describe("Slice 9: Live LLM Blueprint Evaluator & Live LLM Scorer Judge", () => 
     });
 
     const scorer = Object.values(compiled.factory.scorers)[0]!;
-    const judge = new LlmScorerJudge({ client: openai, fallbackToHeuristic: false });
+    const judge = new LlmScorerJudge({ client: openai });
     const verdict = await judge.grade({
       scorer,
       taskPrompt: "Fix bug",
       transcript: "[assistant] Fixed bug and verified tests pass.",
       scopeLabel: "run-123",
     });
-    expect(verdict.label).toBe("approve");
-    expect(verdict.modelUsed).toBe("gpt-4o-mini");
+    expect(verdict).toMatchObject({ label: "approve", modelUsed: "gpt-4o-mini" });
   });
 
   test("a model gets a minute to pick a stage, and five to grade a long transcript", async () => {
@@ -220,7 +219,7 @@ describe("Slice 9: Live LLM Blueprint Evaluator & Live LLM Scorer Judge", () => 
     }
   });
 
-  test("LlmBlueprintEvaluator & LlmScorerJudge fall back cleanly when LLM provider fails", async () => {
+  test("LlmBlueprintEvaluator falls back cleanly when LLM provider fails", async () => {
     const failingClient = new AnthropicMessagesClient({
       apiKey: "bad-key",
       fetchImpl: async () => new Response("Unauthorized", { status: 401 }),
@@ -242,16 +241,6 @@ describe("Slice 9: Live LLM Blueprint Evaluator & Live LLM Scorer Judge", () => 
       gateAnswers: { schema_signoff: { answer: "revise" } },
     });
     expect(decision.nextStage).toBe("spec");
-
-    const judge = new LlmScorerJudge({ client: failingClient, fallbackToHeuristic: true });
-    const scorer = Object.values(compiled.factory.scorers)[0]!;
-    const verdict = await judge.grade({
-      scorer,
-      taskPrompt: "Run task",
-      transcript: "[assistant] Completed cleanly",
-      scopeLabel: "run-fallback",
-    });
-    expect(verdict.label).toBe("approve");
   });
 });
 

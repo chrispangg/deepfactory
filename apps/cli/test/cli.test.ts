@@ -23,6 +23,37 @@ function captureCli(argv: string[]) {
 }
 
 describe("apps/cli", () => {
+  test("a scorer that names a model gives no score without an API key, and the CLI says so", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "specfoundry-cli-no-score-"));
+    const keys = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "SPECFOUNDRY_LLM_PROVIDER"].map((name) => [name, process.env[name]] as const);
+    for (const [name] of keys) delete process.env[name];
+    const cli = (...args: string[]) => captureCli([...args, "--db", join(dir, "state.db"), "--artifacts", join(dir, "artifacts")]);
+    const reason = "The model didn't answer: the server has no API key for a model provider.";
+    try {
+      const mock = ["--harness", "mock", "--sandbox", "local", "--json"];
+      const started = await cli("run", "Add database schema migration for preferences", SAMPLE_FACTORY, ...mock);
+      const { openGate } = JSON.parse(started.stdout) as { openGate: { id: string } };
+      const finished = await cli("gate", "respond", openGate.id, "--answer", "approved", ...mock);
+      const { task, scores } = JSON.parse(finished.stdout) as { task: { id: string }; scores: Array<{ runId: string; modelUsed: string }> };
+      // Practice runs ask no model, and their scores say so.
+      expect(scores).toMatchObject([{ modelUsed: "heuristic" }]);
+
+      const scored = await cli("agent", "score", scores[0]!.runId, SAMPLE_FACTORY);
+      expect(scored).toMatchObject({ code: 0, stdout: `[NO SCORE] Implementation Code Quality: ${reason}\n` });
+      const asJson = await cli("agent", "score", scores[0]!.runId, SAMPLE_FACTORY, "--json");
+      expect(JSON.parse(asJson.stdout)).toMatchObject({ scores: [], missingScores: [{ reason, model: "claude-haiku-4-5" }] });
+
+      const line = `[NO SCORE] task=${task.id} | scorer=Implementation Code Quality | stage=implement — ${reason}\n`;
+      expect((await cli("scores", SAMPLE_FACTORY)).stdout).toEndWith(line);
+      const listed = await cli("scores", SAMPLE_FACTORY, "--json");
+      expect(listed.stderr).toBe(line);
+      expect(JSON.parse(listed.stdout)).toHaveLength(1);
+    } finally {
+      for (const [name, value] of keys) if (value !== undefined) process.env[name] = value;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("validate succeeds on examples/sample-factory (human and JSON output)", async () => {
     const human = await captureCli(["validate", SAMPLE_FACTORY]);
     expect(human.code).toBe(0);
@@ -601,6 +632,8 @@ describe("apps/cli", () => {
         "score",
         created.run.id,
         SAMPLE_FACTORY,
+        "--harness",
+        "mock",
         "--db",
         dbPath,
         "--json",

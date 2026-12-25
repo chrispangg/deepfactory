@@ -540,3 +540,43 @@ test("SqliteStateStore opens a database from before runs kept the model an agent
   await upgraded.updateRun("old", { reportedModel: "gpt-5-codex-1" });
   expect((await upgraded.getRun("old"))!.reportedModel).toBe("gpt-5-codex-1");
 });
+
+describe.each(DATABASES)("missing scores in %s", (database) => {
+  const missing = { taskId: "task", scorerName: "Quality", reason: "The model didn't answer.", createdAt: now };
+  const score = { label: "approve", score: 1, passed: true, rationale: "Fine", scorerName: "Quality", createdAt: now };
+
+  test("the scorer's next try for the same run or task replaces one", async () => {
+    const store = await openStore(database);
+    await createTask(store);
+    const forRun = { ...missing, runId: "run", stageName: "build", model: "judge" };
+    const other = { ...missing, scorerName: "Other", createdAt: new Date(Date.now() + 1000).toISOString() };
+    for (const record of [forRun, other, { ...forRun, reason: "Too slow." }]) await store.saveMissingScore(record);
+    expect(await store.listMissingScores({ taskId: "task" })).toEqual([{ ...forRun, reason: "Too slow." }, other]);
+    expect(await store.listMissingScores({ runId: "run" })).toHaveLength(1);
+
+    await store.saveMissingScore(missing);
+    await store.saveScore({ ...score, id: "one", taskId: "task", runId: "run" });
+    expect(await store.listMissingScores({ runId: "run" })).toEqual([]);
+    expect(await store.listMissingScores({ taskId: "task" })).toHaveLength(2);
+    await store.saveScore({ ...score, id: "two", taskId: "task" });
+    expect(await store.listMissingScores({ taskId: "task" })).toEqual([other]);
+    expect(await store.listScoresForTask("task")).toHaveLength(2);
+  });
+
+  test("a benchmark trial can go without a score, and older ones keep theirs", async () => {
+    const files = await createDatabase(database);
+    const store = await files.open();
+    await store.createBenchmarkRun({ id: "bench", suiteSlug: "s", suiteName: "S", factoryName: "f", status: "running", createdAt: now });
+    const trial = { benchmarkRunId: "bench", suiteSlug: "s", configName: "c", taskSlug: "t", status: "succeeded", rationale: "Why", durationMs: 1 } as const;
+    await store.saveBenchmarkTrial({ ...trial, id: "old", score: 0, passed: false, createdAt: now });
+    await files.exec("ALTER TABLE benchmark_trials DROP COLUMN is_scored");
+
+    const upgraded = await files.open();
+    const later = new Date(Date.now() + 1000).toISOString();
+    await upgraded.saveBenchmarkTrial({ ...trial, id: "new", score: null, passed: null, createdAt: later });
+    expect(await upgraded.listBenchmarkTrials("bench")).toMatchObject([
+      { id: "old", score: 0, passed: false },
+      { id: "new", score: null, passed: null },
+    ]);
+  });
+});

@@ -542,6 +542,19 @@ export interface ScoreRecord {
   createdAt: string;
 }
 
+/** A scorer whose model gave no answer that can be used. There's no score then, good or bad. */
+export interface MissingScoreRecord {
+  taskId?: string;
+  /** Left out when the scorer looks at the whole task. */
+  runId?: string;
+  stageName?: string;
+  scorerName: string;
+  model?: string;
+  /** Shown to people, so it never holds a key or anything the model provider sent. */
+  reason: string;
+  createdAt: string;
+}
+
 export type RunMailboxKind = "message" | "result" | "question" | "status";
 
 export interface RunMailboxMessage {
@@ -574,8 +587,10 @@ export interface BenchmarkTrialRecord {
   taskSlug: string;
   runId?: string;
   status: "succeeded" | "failed";
-  score: number;
-  passed: boolean;
+  /** Null, like `passed`, if the model that should have graded the trial gave no answer. */
+  score: number | null;
+  passed: boolean | null;
+  /** Why it got this score, or none. */
   rationale: string;
   durationMs: number;
   usage?: UsageMetrics;
@@ -730,9 +745,13 @@ export interface StateStore {
   appendEvent(event: Omit<EventRecord, "id" | "seq">): Promise<EventRecord>;
   listEvents(filter: { taskId?: string; runId?: string; stageName?: string; afterSeq?: number }): Promise<EventRecord[]>;
 
+  /** Also forgets that the scorer had no score for the same run, or for the task if there's no run. */
   saveScore(score: ScoreRecord): Promise<void>;
   listScoresForTask(taskId: string): Promise<ScoreRecord[]>;
   listScoresForRun(runId: string): Promise<ScoreRecord[]>;
+  /** Replaces what an earlier try of the scorer left for the same run or task. */
+  saveMissingScore(missing: MissingScoreRecord): Promise<void>;
+  listMissingScores(filter: { taskId: string } | { runId: string }): Promise<MissingScoreRecord[]>;
 
   postMailboxMessage(msg: Omit<RunMailboxMessage, "id">): Promise<RunMailboxMessage>;
   listMailboxMessages(runId: string): Promise<RunMailboxMessage[]>;

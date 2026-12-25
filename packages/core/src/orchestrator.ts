@@ -13,6 +13,7 @@ import type {
   RunRepoSpec,
   SandboxProvider,
   ScopeFrame,
+  MissingScoreRecord,
   ScoreRecord,
   SecretProvider,
   StateStore,
@@ -103,6 +104,7 @@ export interface RunTaskOutcome {
   /** Every open approval, oldest first. Stages that run at the same time can each have one. */
   openGates: GateRecord[];
   scores: ScoreRecord[];
+  missingScores: MissingScoreRecord[];
 }
 
 interface StageRunResult {
@@ -696,7 +698,8 @@ export class BlueprintOrchestrator {
     const gates = await this.stateStore.listGatesForTask(taskId);
     const openGates = gates.filter((gate) => gate.status === "open");
     const scores = await this.stateStore.listScoresForTask(taskId);
-    return { task, ...(openGates[0] ? { openGate: openGates[0] } : {}), openGates, scores };
+    const missingScores = await this.stateStore.listMissingScores({ taskId });
+    return { task, ...(openGates[0] ? { openGate: openGates[0] } : {}), openGates, scores, missingScores };
   }
 
   private async runLeasedTask(taskId: string, owner: string): Promise<RunTaskOutcome> {

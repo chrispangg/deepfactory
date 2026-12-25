@@ -22,6 +22,7 @@ import type {
   RunRepoSpec,
   RunStatus,
   ScopeFrame,
+  MissingScoreRecord,
   ScoreRecord,
   StateStore,
   TaskBudget,
@@ -174,6 +175,19 @@ CREATE TABLE IF NOT EXISTS scores (
 CREATE INDEX IF NOT EXISTS idx_scores_task ON scores (task_id);
 CREATE INDEX IF NOT EXISTS idx_scores_run ON scores (run_id);
 
+CREATE TABLE IF NOT EXISTS missing_scores (
+  target_id TEXT NOT NULL,
+  scorer_name TEXT NOT NULL,
+  task_id TEXT REFERENCES tasks(id),
+  run_id TEXT,
+  stage_name TEXT,
+  model TEXT,
+  reason TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (target_id, scorer_name)
+);
+CREATE INDEX IF NOT EXISTS idx_missing_scores_task ON missing_scores (task_id);
+
 CREATE TABLE IF NOT EXISTS run_mailbox (
   id TEXT PRIMARY KEY,
   from_run_id TEXT NOT NULL,
@@ -207,6 +221,7 @@ CREATE TABLE IF NOT EXISTS benchmark_trials (
   status TEXT NOT NULL,
   score REAL NOT NULL,
   passed INTEGER NOT NULL,
+  is_scored INTEGER NOT NULL DEFAULT 1,
   rationale TEXT NOT NULL,
   duration_ms INTEGER NOT NULL,
   usage_json TEXT,
@@ -241,6 +256,8 @@ const EXTRA_TASK_COLUMNS: Array<[string, string]> = [
   ["factory_source_json", "TEXT"],
   ["retried_at", "TEXT"],
 ];
+
+const EXTRA_BENCHMARK_TRIAL_COLUMNS: Array<[string, string]> = [["is_scored", "INTEGER NOT NULL DEFAULT 1"]];
 
 const EXTRA_RUN_COLUMNS: Array<[string, string]> = [
   ["title", "TEXT"],
@@ -425,6 +442,7 @@ export class SqliteStateStore implements StateStore {
     const extraColumns: Array<[table: string, columns: Array<[string, string]>]> = [
       ["runs", EXTRA_RUN_COLUMNS],
       ["tasks", EXTRA_TASK_COLUMNS],
+      ["benchmark_trials", EXTRA_BENCHMARK_TRIAL_COLUMNS],
     ];
     for (const [table, columns] of extraColumns) {
       const existing = new Set(
@@ -1218,22 +1236,63 @@ export class SqliteStateStore implements StateStore {
   }
 
   async saveScore(score: ScoreRecord): Promise<void> {
-    this.db
-      .insert(schema.scores)
-      .values({
-        id: score.id,
-        taskId: score.taskId ?? null,
-        runId: score.runId ?? null,
-        stageName: score.stageName ?? null,
-        scorerName: score.scorerName,
-        label: score.label,
-        score: score.score,
-        passed: score.passed ? 1 : 0,
-        rationale: score.rationale,
-        modelUsed: score.modelUsed ?? null,
-        createdAt: score.createdAt,
-      })
-      .run();
+    this.db.transaction((tx) => {
+      tx.insert(schema.scores)
+        .values({
+          id: score.id,
+          taskId: score.taskId ?? null,
+          runId: score.runId ?? null,
+          stageName: score.stageName ?? null,
+          scorerName: score.scorerName,
+          label: score.label,
+          score: score.score,
+          passed: score.passed ? 1 : 0,
+          rationale: score.rationale,
+          modelUsed: score.modelUsed ?? null,
+          createdAt: score.createdAt,
+        })
+        .run();
+      const { targetId, scorerName } = schema.missingScores;
+      tx.delete(schema.missingScores)
+        .where(and(eq(targetId, score.runId ?? score.taskId ?? ""), eq(scorerName, score.scorerName)))
+        .run();
+    });
+  }
+
+  async saveMissingScore(missing: MissingScoreRecord): Promise<void> {
+    const row = {
+      targetId: missing.runId ?? missing.taskId ?? "",
+      scorerName: missing.scorerName,
+      taskId: missing.taskId ?? null,
+      runId: missing.runId ?? null,
+      stageName: missing.stageName ?? null,
+      model: missing.model ?? null,
+      reason: missing.reason,
+      createdAt: missing.createdAt,
+    };
+    const { targetId, scorerName } = schema.missingScores;
+    await this.db
+      .insert(schema.missingScores)
+      .values(row)
+      .onConflictDoUpdate({ target: [targetId, scorerName], set: row });
+  }
+
+  async listMissingScores(filter: { taskId: string } | { runId: string }): Promise<MissingScoreRecord[]> {
+    const { taskId, runId, createdAt } = schema.missingScores;
+    const rows = await this.db
+      .select()
+      .from(schema.missingScores)
+      .where("taskId" in filter ? eq(taskId, filter.taskId) : eq(runId, filter.runId))
+      .orderBy(asc(createdAt));
+    return rows.map((row) => ({
+      ...(row.taskId ? { taskId: row.taskId } : {}),
+      ...(row.runId ? { runId: row.runId } : {}),
+      ...(row.stageName ? { stageName: row.stageName } : {}),
+      scorerName: row.scorerName,
+      ...(row.model ? { model: row.model } : {}),
+      reason: row.reason,
+      createdAt: row.createdAt,
+    }));
   }
 
   async listScoresForTask(taskId: string): Promise<ScoreRecord[]> {
@@ -1400,8 +1459,9 @@ export class SqliteStateStore implements StateStore {
         taskSlug: trial.taskSlug,
         runId: trial.runId ?? null,
         status: trial.status,
-        score: trial.score,
+        score: trial.score ?? 0,
         passed: trial.passed ? 1 : 0,
+        isScored: trial.score === null ? 0 : 1,
         rationale: trial.rationale,
         durationMs: trial.durationMs,
         usageJson: trial.usage ? JSON.stringify(trial.usage) : null,
@@ -1426,8 +1486,8 @@ export class SqliteStateStore implements StateStore {
       taskSlug: row.taskSlug,
       ...(row.runId ? { runId: row.runId } : {}),
       status: row.status as "succeeded" | "failed",
-      score: row.score,
-      passed: row.passed === 1,
+      score: row.isScored ? row.score : null,
+      passed: row.isScored ? row.passed === 1 : null,
       rationale: row.rationale,
       durationMs: row.durationMs,
       ...(row.usageJson ? { usage: JSON.parse(row.usageJson) as UsageMetrics } : {}),

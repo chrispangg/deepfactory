@@ -170,7 +170,21 @@ llm:
   baseUrl: https://api.anthropic.com
 ```
 
-When `llm` is omitted and harness is not `mock`, SpecFoundry auto-detects `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`.
+Without `llm.model`, the server asks `claude-haiku-4-5` with an Anthropic key, or `gpt-6-luna` with an OpenAI key.
+
+For [OpenRouter](https://openrouter.ai), use its API like this, with the key in the server's environment or `.env.secrets`:
+
+```yaml title="runtime.yaml"
+llm:
+  provider: openai
+  model: deepseek/deepseek-v4.1-flash
+  apiKeySecret: OPENROUTER_API_KEY
+  baseUrl: https://openrouter.ai/api
+```
+
+Every request goes to this one provider. If a scorer names its own `model`, write the name as this provider does, such as `anthropic/claude-haiku-4.5` for OpenRouter.
+
+When `llm` is omitted and harness is not `mock`, SpecFoundry auto-detects `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` in the server's environment. Without either, a scorer that names a `model` gives [no score](/docs/foundry-config/scorers-and-benchmarks#when-the-model-doesnt-answer). Set `provider: heuristic` to grade everything with the simple check, without a model.
 
 ### `notifiers`
 

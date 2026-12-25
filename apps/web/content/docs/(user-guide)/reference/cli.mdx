@@ -305,7 +305,7 @@ Request cooperative cancellation of a queued or running run. Supports `--server`
 
 ### `specfoundry agent score <run-id> [dir]`
 
-Run factory scorers on demand against a run. Supports `--scorer <slug>`, `--server`, `--token`, and `--json`.
+Run factory scorers on demand against a run. A scorer whose [model doesn't answer](/docs/foundry-config/scorers-and-benchmarks#when-the-model-doesnt-answer) prints `[NO SCORE]` and the reason, and is under `missingScores` in the JSON. The exit code is `0`, as it is for a failing score. Supports `--scorer <slug>`, `--server`, `--token`, and `--json`.
 
 ### `specfoundry agent spawn <parent-run-id> <prompt> [dir]`
 
@@ -368,7 +368,7 @@ List persisted Blueprint tasks and stage runs. Filter to one task with `--task <
 
 ### `specfoundry scores [dir]`
 
-List persisted scorer evaluations. Filter to one task with `--task <task-id>`.
+List persisted scorer evaluations. Filter to one task with `--task <task-id>`. A line with `[NO SCORE]` says why a scorer's [model gave no answer](/docs/foundry-config/scorers-and-benchmarks#when-the-model-doesnt-answer). With `--json`, those lines go to standard error, because the JSON is a list of scores.
 
 ### `specfoundry trigger <automation> [dir]`
 

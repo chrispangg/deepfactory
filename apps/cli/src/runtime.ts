@@ -546,13 +546,11 @@ export async function bootstrapRuntime(
 
   const scorerEngine = new ScorerEngine({
     stateStore,
-    judge: llmClient
-      ? new LlmScorerJudge({
-          client: llmClient,
-          defaultModel: llmCfg?.model,
-          fallbackToHeuristic: true,
-        })
-      : new HeuristicScorerJudge(),
+    // Without a key, a scorer that names its model has to say that it couldn't ask it.
+    judge:
+      !llmClient && (explicitProvider || forceHarnessType === "mock")
+        ? new HeuristicScorerJudge()
+        : new LlmScorerJudge({ client: llmClient, defaultModel: llmCfg?.model }),
   });
 
   const workerModeRaw = (env.SPECFOUNDRY_WORKER_MODE ?? profile.worker?.mode ?? "all").trim();

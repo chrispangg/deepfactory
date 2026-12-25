@@ -175,6 +175,22 @@ export const pgScores = pgTable(
   (t) => [index("pg_idx_scores_task").on(t.taskId), index("pg_idx_scores_run").on(t.runId)],
 );
 
+export const pgMissingScores = pgTable(
+  "missing_scores",
+  {
+    /** The run, or the task if the scorer looks at the whole task. */
+    targetId: text("target_id").notNull(),
+    scorerName: text("scorer_name").notNull(),
+    taskId: text("task_id").references(() => pgTasks.id),
+    runId: text("run_id"),
+    stageName: text("stage_name"),
+    model: text("model"),
+    reason: text("reason").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.targetId, t.scorerName] }), index("pg_idx_missing_scores_task").on(t.taskId)],
+);
+
 export const pgRunMailbox = pgTable(
   "run_mailbox",
   {
@@ -217,6 +233,8 @@ export const pgBenchmarkTrials = pgTable(
     status: text("status").notNull(),
     score: doublePrecision("score").notNull(),
     passed: boolean("passed").notNull(),
+    /** False if the model gave no answer. `score` and `passed` mean nothing then. */
+    isScored: boolean("is_scored").notNull().default(true),
     rationale: text("rationale").notNull(),
     durationMs: integer("duration_ms").notNull(),
     usage: jsonb("usage"),

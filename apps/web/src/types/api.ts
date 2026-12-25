@@ -230,6 +230,7 @@ export interface RunDetailResponse {
   messages: RunMessageRecord[];
   eventsCount: number;
   scores?: ScoreRecord[];
+  missingScores?: MissingScoreRecord[];
   children?: RunRecord[];
   mailbox?: RunMailboxMessage[];
 }
@@ -260,8 +261,9 @@ export interface BenchmarkTrialRecord {
   taskSlug: string;
   runId?: string;
   status: "succeeded" | "failed";
-  score: number;
-  passed: boolean;
+  /** Null, like `passed`, if the model gave no answer. `rationale` says why. */
+  score: number | null;
+  passed: boolean | null;
   rationale: string;
   durationMs: number;
   usage?: { inputTokens: number; outputTokens: number };
@@ -273,8 +275,10 @@ export interface BenchmarkConfigSummary {
   total: number;
   passed: number;
   failed: number;
-  passRate: number;
-  avgScore: number;
+  /** Trials the model gave no grade. `passRate` and `avgScore` leave them out. */
+  unscored?: number;
+  passRate: number | null;
+  avgScore: number | null;
   avgDurationMs: number;
   totalInputTokens: number;
   totalOutputTokens: number;
@@ -343,6 +347,17 @@ export interface ScoreRecord {
   createdAt: string;
 }
 
+/** A scorer whose model gave no answer that can be used. */
+export interface MissingScoreRecord {
+  taskId?: string;
+  runId?: string;
+  stageName?: string;
+  scorerName: string;
+  model?: string;
+  reason: string;
+  createdAt: string;
+}
+
 /** One run of a Blueprint stage. */
 /** Where a task stands on one stage. `runId` to `leaseExpiresAt` describe the stage's latest run. */
 export interface StageRun {
@@ -368,6 +383,7 @@ export interface TaskListItem {
   agents?: RunAgent[];
   openGate?: GateRecord;
   scores: ScoreRecord[];
+  missingScores?: MissingScoreRecord[];
 }
 
 export interface TaskDetailResponse {
@@ -377,6 +393,7 @@ export interface TaskDetailResponse {
   gates: GateRecord[];
   events: EventRecord[];
   scores: ScoreRecord[];
+  missingScores?: MissingScoreRecord[];
   /** What all its runs used, with their child runs. Missing for sample data. */
   usage?: { tokens: number; costUsd: number };
   limit?: TaskBudget;
@@ -393,6 +410,7 @@ export interface EnrichedGate {
 
 export interface ScoresResponse {
   scores: Array<{ score: ScoreRecord; taskPrompt: string }>;
+  missingScores?: Array<{ missing: MissingScoreRecord; taskPrompt: string }>;
   summary: {
     total: number;
     passed: number;

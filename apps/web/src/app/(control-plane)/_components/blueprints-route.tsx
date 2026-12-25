@@ -192,6 +192,11 @@ export function BlueprintsPageClient() {
                           {item.scores.filter((s) => s.passed).length}/{item.scores.length} pass
                         </span>
                       )}
+                      {item.missingScores && item.missingScores.length > 0 && (
+                        <span className="text-amber-300" title={item.missingScores.map((s) => `${s.scorerName}: ${s.reason}`).join("\n")}>
+                          {item.missingScores.length} without a score
+                        </span>
+                      )}
                     </div>
                   </button>
                 );
