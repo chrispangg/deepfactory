@@ -45,7 +45,8 @@ import {
 } from "./interactive-triggers.ts";
 import { MULTI_AGENT_MCP_PATH, MultiAgentMcpServer } from "./multi-agent-mcp.ts";
 import { TaskConflictError, type BlueprintOrchestrator, type RunTaskOutcome } from "./orchestrator.ts";
-import { createRepoFilter } from "./repo-spec.ts";
+import { RepoFactoryReader, RepoFactoryReadError } from "./repo-factory-reader.ts";
+import { createRepoFilter, findRepo } from "./repo-spec.ts";
 import { TaskRecoveryLoop } from "./task-recovery.ts";
 import { handlePlatformApiRequest } from "./platform-api.ts";
 import { ScorerEngine } from "./scorer-engine.ts";
@@ -58,7 +59,9 @@ import { verifyAndNormalizeGitHubWebhook, verifyCustomWebhook } from "./webhook-
  * What a client can count on, so it doesn't have to compare versions. Add a name when the API gains
  * something that a client must not assume, and never change what a name means.
  */
-const API_FEATURES = ["answer-in-background", "repo-commit", "repo-filter"];
+const API_FEATURES = ["answer-in-background", "repo-check", "repo-commit", "repo-filter"];
+
+const CODE_HOSTS = ["github", "gitlab", "azure-devops", "origin", "bitbucket"] as const;
 
 /** How many of the newest tasks or runs a `repo` filter looks through. */
 const REPO_FILTER_DEPTH = 1000;
@@ -467,6 +470,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
   const eventBus = deps.eventBus ?? new ControlPlaneEventBus();
   let currentFactory = deps.factory;
   let blueprintGraph = buildBlueprintGraph(currentFactory);
+  const repoReader = new RepoFactoryReader();
   const authConfig = resolveControlPlaneAuthConfig(deps.auth);
 
   const broadcastOutcome = (outcome: RunTaskOutcome) => publishOutcome(eventBus, outcome);
@@ -874,6 +878,38 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
 
     if (pathname === "/api/version" && req.method === "GET") {
       return jsonResponse({ version: packageJson.version, features: API_FEATURES });
+    }
+
+    // A POST, because an address can hold more than a log should, and viewers don't start anything.
+    if (pathname === "/api/v1/repos/check" && req.method === "POST") {
+      let body: { address?: unknown; branch?: unknown };
+      try {
+        body = (await req.json()) as typeof body;
+      } catch {
+        return jsonResponse({ error: "Invalid JSON body." }, 400);
+      }
+      const { address, branch } = body;
+      if (typeof address !== "string" || typeof branch !== "string" || !address.trim() || !branch.trim()) {
+        return jsonResponse({ error: "Fields 'address' and 'branch' are required." }, 400);
+      }
+      const forges = CODE_HOSTS.flatMap(
+        (host) => deps.codeForges?.[host] ?? deps.runEngine?.getCodeForge(host) ?? [],
+      );
+      const repo = findRepo(address, forges);
+      if (!repo) return jsonResponse({ kind: "unknown-host" });
+      const forge = forges.find((candidate) => candidate.forge === repo.codeForge)!;
+      try {
+        const { owner, name } = repo;
+        const hasBranch = await repoReader.hasBranch({ forge, owner, name, branch: branch.trim() });
+        if (!hasBranch) return jsonResponse({ kind: "no-branch", repo });
+        const headers = await forge.resolveGitAuthHeaders({ factoryName: currentFactory.name, purpose: "worker" });
+        return jsonResponse({ kind: "ok", repo, hasToken: Object.keys(headers).length > 0 });
+      } catch (err) {
+        if (err instanceof RepoFactoryReadError) {
+          return jsonResponse({ kind: "unreadable", repo, reason: err.message });
+        }
+        throw err;
+      }
     }
 
     if (pathname === "/api/factory" && req.method === "GET") {

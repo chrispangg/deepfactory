@@ -18,7 +18,7 @@ export async function ask(question: string, { isSecret = false } = {}): Promise<
   if (isSecret) process.stderr.write(question);
   try {
     return await new Promise<string>((resolve, reject) => {
-      const stop = () => reject(new CliError(`${isSecret ? "" : "\n"}Stopped. Nothing was saved.`, 130));
+      const stop = () => reject(new CliError(`${isSecret ? "" : "\n"}Stopped.`, 130));
       // The types of `Interface` leave out that it's an emitter.
       const events = terminal as unknown as NodeJS.EventEmitter;
       events.once("SIGINT", stop);
@@ -31,6 +31,8 @@ export async function ask(question: string, { isSecret = false } = {}): Promise<
   }
 }
 
-export async function confirm(question: string): Promise<boolean> {
-  return /^y(es)?$/i.test(await ask(`${question} [y/N] `));
+/** `isYes` is what pressing Enter means. */
+export async function confirm(question: string, { isYes = false } = {}): Promise<boolean> {
+  const answer = await ask(`${question} ${isYes ? "[Y/n]" : "[y/N]"} `);
+  return answer ? /^y(es)?$/i.test(answer) : isYes;
 }

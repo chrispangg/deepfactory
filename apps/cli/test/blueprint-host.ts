@@ -365,6 +365,8 @@ export async function createHost(options: HostOptions) {
   }
 
   const host = {
+    /** The bare repo that tasks start from. */
+    remote,
     forge,
     /** The factory's folder. */
     factory,
@@ -417,6 +419,8 @@ export async function createHost(options: HostOptions) {
         leaseSec?: number;
         maxSteps?: number;
         concurrency?: number;
+        /** For a server that comes back at the same address. */
+        port?: number;
         /** The agent for every new run, set the way a host would. */
         agent?: string;
       } = {},
@@ -431,7 +435,7 @@ export async function createHost(options: HostOptions) {
           "--runtime",
           runtime,
           "--port",
-          "0",
+          String(options.port ?? 0),
         ],
         {
           env: {

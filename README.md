@@ -12,6 +12,7 @@ Run the exact same declarative GitOps software factory (`factory.yaml`, `workers
 - **Scorers, Benchmarks, Spend Analytics & Factory Studio (Settings → Admin, `/settings/admin/*`)** — Grade runs with LLM rubric judges, compare worker/model matrices, track token and USD spend by worker/model/day, inspect webhook deliveries, and validate/edit Open Factory Spec files in-browser.
 - **Production Security & Budget Guardrails** — Built-in API key and `HttpOnly` session-cookie authentication with RBAC (`admin`, `operator`, `viewer`), `Sec-Fetch-Site` CSRF protection, automatic secret redaction before persistence/SSE broadcast, provider keys that stay on the server, token and USD budget caps per run and per Blueprint task that the server counts itself, and `EgressProxy` outbound `networkPolicy` enforcement.
 - **Single-Port Self-Hosting (`4310`)** — Bun serves the Control Plane API, SSE streams, Next.js 16 Web UI, and integrated Fumadocs documentation (`/docs`, `/llms.txt`, `/api/search`) from one container with zero extra proxy sidecars.
+- **Send work from your repo** — `specfoundry send "Fix the login page"` starts the server's Blueprint on your branch, shows the work in your terminal, and opens a draft pull request. The web chat shows the same work.
 
 ## 5-Minute Quickstart (Docker Compose)
 

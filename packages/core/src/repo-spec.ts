@@ -1,4 +1,4 @@
-import type { RunRepoSpec } from "@specfoundry/protocol";
+import type { CodeForgeAdapter, RunRepoSpec } from "@specfoundry/protocol";
 
 /**
  * Checks what a request says about where the work starts. A commit without a branch would leave the
@@ -12,8 +12,8 @@ export function assertRepoStart(repo: RunRepoSpec | undefined): void {
   if (!repo.baseBranch?.trim()) throw new Error("'repo.commit' also needs 'repo.baseBranch'.");
 }
 
-/** `host/path` in lower case, so that the https and SSH addresses of a repo give the same text. */
-function normalizeAddress(address: string): string {
+/** `host/path`, so that the https and SSH addresses of a repo give the same text. */
+function toPlace(address: string): string {
   const text = address.trim();
   const ssh = /^(?:[^@/\s]+@)?([^:/\s]+):(?!\/)(.+)$/.exec(text);
   let place = ssh ? `${ssh[1]}/${ssh[2]}` : text;
@@ -21,7 +21,44 @@ function normalizeAddress(address: string): string {
     const { hostname, pathname } = new URL(text);
     place = `${hostname}${pathname}`;
   }
-  return place.replace(/\/+$/, "").replace(/\.git$/i, "").toLowerCase();
+  return place.replace(/\/+$/, "").replace(/\.git$/i, "");
+}
+
+function decodePath(path: string): string {
+  try {
+    return decodeURIComponent(path);
+  } catch {
+    return "";
+  }
+}
+
+const normalizeAddress = (address: string) => toPlace(address).toLowerCase();
+
+export type KnownRepo = Required<Pick<RunRepoSpec, "codeForge" | "owner" | "name">>;
+
+/**
+ * Finds the repo at an address on one of the server's code hosts. Clone the repo by the name this
+ * returns, never by the address: only the host is compared, not the port or `http` or `https`.
+ */
+export function findRepo(address: string, forges: CodeForgeAdapter[]): KnownRepo | undefined {
+  const target = normalizeAddress(address);
+  const parts = decodePath(toPlace(address)).split("/").slice(1).filter((part) => part && part !== "_git");
+  const name = parts.pop();
+  if (!name) return undefined;
+  for (const forge of forges) {
+    // The host may keep its repos under a path, so try every place the owner can start.
+    for (let start = 0; start < parts.length; start += 1) {
+      const owner = parts.slice(start).join("/");
+      try {
+        if (normalizeAddress(forge.getCloneUrl(owner, name)) === target) {
+          return { codeForge: forge.forge, owner, name };
+        }
+      } catch {
+        // Some hosts refuse an owner that doesn't have all of its parts.
+      }
+    }
+  }
+  return undefined;
 }
 
 /**

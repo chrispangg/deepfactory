@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
+import { CLI, getEnv, runCli, runCliInTerminal, type RunOptions as CliOptions } from "./cli-process.ts";
 
-const CLI = resolve(import.meta.dir, "../src/index.ts");
 const KEYS: Record<string, { user: string; role: string }> = {
   "key-sam": { user: "sam", role: "operator" },
   "key-new": { user: "sam", role: "admin" },
@@ -65,66 +65,18 @@ function startServer({ hasSignIn = true, path = "", hostname = "127.0.0.1", heal
   return { address: `http://127.0.0.1:${server.port}${path}`, received };
 }
 
-function getEnv(extra: Record<string, string> = {}): Record<string, string | undefined> {
-  const { SPECFOUNDRY_SERVER_URL, SPECFOUNDRY_API_TOKEN, XDG_CONFIG_HOME, GIT_CONFIG_GLOBAL, ...rest } = process.env;
-  return { ...rest, HOME: home, GIT_CONFIG_NOSYSTEM: "1", TERM: "xterm", ...extra };
-}
+type RunOptions = Partial<CliOptions>;
 
-interface RunOptions {
-  cwd?: string;
-  stdin?: string;
-  env?: Record<string, string>;
-}
-
-async function run(args: string[], { cwd = repo, stdin, env }: RunOptions = {}) {
-  const proc = Bun.spawn([CLI, ...args], {
-    cwd,
-    env: getEnv(env),
-    stdin: stdin === undefined ? "ignore" : new Blob([stdin]),
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const [stdout, stderr, code] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-    proc.exited,
-  ]);
-  return { stdout, stderr, code };
-}
-
-/** Runs the command in a real terminal, and types each answer once its question shows. */
-async function runInTerminal(args: string[], answers: Array<[question: string, answer: string]>) {
-  let screen = "";
-  let seen = 0;
-  const waiting = [...answers];
-  const decoder = new TextDecoder();
-  const proc = Bun.spawn([CLI, ...args], {
-    cwd: repo,
-    env: getEnv(),
-    terminal: {
-      cols: 200,
-      rows: 40,
-      data(terminal, data) {
-        screen += decoder.decode(data, { stream: true });
-        const next = waiting[0];
-        if (!next || !screen.slice(seen).includes(next[0])) return;
-        seen = screen.length;
-        waiting.shift();
-        terminal.write(next[1]);
-      },
-    },
-  });
-  const code = await proc.exited;
-  expect(waiting).toEqual([]);
-  return { screen, code };
-}
+const run = (args: string[], options: RunOptions = {}) => runCli(args, { cwd: repo, home, ...options });
+const runInTerminal = (args: string[], answers: Array<[question: string, answer: string]>) =>
+  runCliInTerminal(args, answers, { cwd: repo, home });
 
 const add = (name: string, server: FakeServer, options?: RunOptions) =>
   run(["remote", "add", name, server.address, "--key-stdin"], { stdin: "key-sam\n", ...options });
 const readSaved = () => readFileSync(join(home, ".config/deepfactory/servers.json"), "utf8");
 const setInRepo = (key: string, value: string) => Bun.spawnSync(["git", "config", key, value], { cwd: repo });
 const readInRepo = (key: string) =>
-  Bun.spawnSync(["git", "config", key], { cwd: repo, env: getEnv() }).stdout.toString().trim();
+  Bun.spawnSync(["git", "config", key], { cwd: repo, env: getEnv({ home }) }).stdout.toString().trim();
 
 describe("connecting to a server", () => {
   test("asks for the key without showing it, and keeps it out of the repo", async () => {

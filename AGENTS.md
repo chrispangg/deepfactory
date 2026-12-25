@@ -32,6 +32,7 @@ shared (src/components/, src/lib/, src/types/)  -->  features (src/features/<fea
 - **Shared layer** (`src/components/`, `src/lib/`, `src/types/`): reusable UI primitives, API client, Fumadocs loader, shared types. Import only from other shared modules or external packages.
 - **Feature layer** (`src/features/<feature>/`): self-contained domain UI and utils (`analytics`, `auth`, `benchmarks`, `blueprints`, `changes`, `chat`, `docs`, `requests`, `scores`, `studio`). Import only from the same feature or `shared`. Never import across features (`src/features/<other>/`) or from `src/app/`; promote cross-cutting code to `shared`.
 - **App layer** (`src/app/`): Next.js App Router layouts, routes, route-group `_components/`, and `provider.tsx`. Composes `features` and `shared`.
+- **Shared with the CLI:** `apps/cli` imports the files under `exports` in `apps/web/package.json`. Those files, and what they import, use relative imports and no React or browser code.
 - **Direct imports only:** Keep zero barrel files (`index.ts` / `index.tsx`) inside `apps/web/src/`.
 - **Static-export routing:** Use query parameters (e.g., `/chat?id=...`) rather than unenumerable dynamic route segments for Control Plane deep links.
 
@@ -66,7 +67,7 @@ Paths in the right column are under `apps/web/content/docs/`:
 
 | Code Surface Changed | Required Docs Pages (under `apps/web/content/docs/`) |
 |---|---|
-| `apps/cli/src/cli.ts` (commands, flags, exit codes) | `(user-guide)/reference/cli.mdx`, `(user-guide)/quickstart.mdx`, `(user-guide)/foundry-config/validation-and-inspection.mdx` |
+| `apps/cli/src/` (commands, flags, exit codes) | `(user-guide)/reference/cli.mdx`, `(user-guide)/quickstart.mdx`, `(user-guide)/foundry-config/validation-and-inspection.mdx` |
 | `packages/core/src/server.ts`, `packages/core/src/platform-api.ts`, `packages/core/src/auth-guardrails.ts` (REST, SSE, auth/RBAC, redaction, budgets) | `(user-guide)/reference/rest-api.mdx`, `self-hosting/security-and-networking.mdx` |
 | `packages/core/src/runtime-config.ts`, `apps/cli/src/runtime.ts`, `examples/runtime.*.yaml`, `.env.example` | `self-hosting/runtime-yaml.mdx`, `(user-guide)/reference/environment-variables.mdx` |
 | `packages/spec/` (Open Factory Spec `v0.2.0` schemas, parser, compiler, inheritance) | `(user-guide)/concepts/open-factory-spec.mdx`, `(user-guide)/foundry-config/factory-yaml.mdx`, `(user-guide)/foundry-config/validation-and-inspection.mdx` |

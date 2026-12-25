@@ -29,8 +29,20 @@ Look for a name in `features` instead of comparing versions. A server from befor
 | Feature | What you can use |
 | --- | --- |
 | `answer-in-background` | `?sync=false` when you answer a gate |
+| `repo-check` | [`POST /api/v1/repos/check`](#checking-a-repo) |
 | `repo-commit` | [`repo.commit`](/docs/cloud-runs/launching-runs#where-the-work-starts), and an error when a branch is missing |
 | `repo-filter` | [`?repo=`](#listing-one-repos-work) on tasks and runs |
+
+### Checking a Repo
+
+`POST /api/v1/repos/check` says whether the server can get a repo, before you send work on it. Send `{ address, branch }`, where the address is an `https` or SSH one. It needs a key that can start work.
+
+| `kind` | Meaning |
+| --- | --- |
+| `ok` | The branch is there. `repo` has the `codeForge`, `owner` and `name` to send. `hasToken` is `false` when the server has no token for this git host, so it can't open a pull request |
+| `no-branch` | The server can read the repo, but there's no such branch |
+| `unreadable` | The server can't read the repo. `reason` says why |
+| `unknown-host` | The server isn't set up for this git host, and didn't contact it |
 
 ### Whose Name Is Saved
 

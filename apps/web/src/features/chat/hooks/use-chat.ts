@@ -14,40 +14,20 @@ import {
   type ChatSource,
   eventKey,
   loadChat,
-  loadSampleChat,
+  runsOf,
   type StepCache,
   withLiveEvents,
 } from "../utils/chat-source";
+import {
+  getStreamPath,
+  readStreamMessage,
+  RELOAD_DELAY_MS,
+  STREAM_TYPES,
+  type StreamMessage,
+} from "../utils/live-chat";
+import { loadSampleChat } from "../utils/sample-chat";
 
-const RELOAD_DELAY_MS = 150;
 const RETRY_DELAY_MS = 3_000;
-
-/** Events that also change a run, message or approval, which only a reload can show. */
-const RELOAD_KINDS = new Set([
-  "user_message",
-  "run_status",
-  "run_completed",
-  "stage_transition",
-  "gate_opened",
-  "gate_answered",
-]);
-
-interface StreamMessage {
-  taskId?: string;
-  runId?: string;
-  seq?: number;
-  ts: string;
-  payload: unknown;
-}
-
-function runsOf(source: ChatSource | null): RunRecord[] {
-  if (!source) return [];
-  return source.kind === "task" ? source.detail.runs : [source.detail.run];
-}
-
-function runIdsOf(source: ChatSource | null): Set<string> {
-  return new Set(runsOf(source).map((r) => r.id));
-}
 
 export interface Changes {
   diff: RunDiffResponse | null;
@@ -84,7 +64,7 @@ export function useChat(
         while (state.again) {
           state.again = false;
           try {
-            const next = await loadChat(id, cacheRef.current);
+            const next = await loadChat(api, id, cacheRef.current);
             setSource(next);
             const events = next.kind === "task" ? next.detail.events : next.events;
             const known = new Set(events.map(eventKey));
@@ -118,12 +98,7 @@ export function useChat(
   }, [error, reload]);
 
   // Which stream to follow is known only once the first load says whether this is a task.
-  const taskId = source?.kind === "task" ? source.detail.task.id : null;
-  const streamUrl = !source
-    ? null
-    : taskId
-      ? `/api/events/stream?${new URLSearchParams({ taskId }).toString()}`
-      : `/api/v1/runs/${encodeURIComponent(id)}/stream`;
+  const streamUrl = source && getStreamPath(source);
 
   useEffect(() => {
     if (isSampleMode || !streamUrl) return;
@@ -133,58 +108,30 @@ export function useChat(
       window.clearTimeout(timer);
       timer = window.setTimeout(() => void reload(), RELOAD_DELAY_MS);
     };
-    const parse = (event: Event) =>
-      JSON.parse((event as MessageEvent<string>).data) as StreamMessage;
-    const isOurs = (message: StreamMessage) =>
-      (taskId !== null && message.taskId === taskId) ||
-      (message.runId !== undefined && runIdsOf(sourceRef.current).has(message.runId));
-
-    // Anything sent between the first load and this connection, or while it was down, was missed.
-    stream.addEventListener("connected", reloadSoon);
     // Finds out whether the server is still there. If it isn't, the failed load says so.
     stream.addEventListener("error", reloadSoon);
-    stream.addEventListener("event", (raw) => {
-      const message = parse(raw);
-      if (!isOurs(message)) return;
-      // Steps of a task arrive wrapped with their run and step name. A run on its own doesn't.
-      const payload = message.payload as { event?: EventRecord["event"]; stageName?: string };
-      const event = payload.event ?? (message.payload as EventRecord["event"]);
-      const { seq, runId, ts } = message;
-      if (seq === undefined || RELOAD_KINDS.has(event.kind)) {
-        // A run's stream starts by replaying every event it has, which the load already covers.
-        const replayed =
-          seq !== undefined &&
-          sourceRef.current?.kind === "run" &&
-          sourceRef.current.events.some((record) => record.seq === seq);
-        if (!replayed) reloadSoon();
-        return;
-      }
-      const record: EventRecord = { seq, runId, ts, event, stageName: payload.stageName };
-      setLive((current) =>
-        current.some((known) => eventKey(known) === eventKey(record))
-          ? current
-          : [...current, record],
-      );
-    });
-    stream.addEventListener("run_updated", (raw) => {
-      const message = parse(raw);
-      const run = message.payload as RunRecord;
-      const isChild =
-        run.parentRunId !== undefined && runIdsOf(sourceRef.current).has(run.parentRunId);
-      // A finished step is only loaded again when its sub-agents change.
-      if (isChild) cacheRef.current.clear();
-      if (isOurs(message) || (taskId !== null && run.taskId === taskId) || isChild) reloadSoon();
-    });
-    for (const type of ["message_updated", "task_updated", "gate_opened", "gate_answered"]) {
+    for (const type of STREAM_TYPES) {
       stream.addEventListener(type, (raw) => {
-        if (isOurs(parse(raw))) reloadSoon();
+        if (!sourceRef.current) return;
+        const message = JSON.parse((raw as MessageEvent<string>).data) as StreamMessage;
+        const change = readStreamMessage(sourceRef.current, type, message);
+        if (change?.kind === "add") {
+          const { record } = change;
+          setLive((current) =>
+            current.some((known) => eventKey(known) === eventKey(record)) ? current : [...current, record],
+          );
+        } else if (change) {
+          // A finished step is only loaded again when its sub-agents change.
+          if (change.hasNewSubAgents) cacheRef.current.clear();
+          reloadSoon();
+        }
       });
     }
     return () => {
       window.clearTimeout(timer);
       stream.close();
     };
-  }, [isSampleMode, streamUrl, taskId, reload]);
+  }, [isSampleMode, streamUrl, reload]);
 
   const current = useMemo(() => (source ? withLiveEvents(source, live) : null), [source, live]);
   const chat = useMemo(() => (current ? buildChat(current, graph) : null), [current, graph]);

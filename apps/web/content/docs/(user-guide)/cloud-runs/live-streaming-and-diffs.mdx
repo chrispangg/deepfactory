@@ -67,6 +67,10 @@ The Control Plane exposes two Server-Sent Events endpoints:
 
 When Control Plane authentication is enabled, browser `EventSource` clients can authenticate via the signed `sf_session` cookie or `?token=<api-key>` on SSE stream routes.
 
+### In the Terminal
+
+`specfoundry follow <id>` shows a chat in the terminal and keeps it up to date, also after the server restarts. It uses the web page's own code to build the chat, so both show the same thing. See [Sending Work](/docs/reference/cli#sending-work-specfoundry-send).
+
 ### CLI Log Inspection
 
 ```bash

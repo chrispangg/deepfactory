@@ -1,4 +1,4 @@
-import type { ControlPlaneRuntimeInfo, FactoryInfo, RunAgent } from "@/types/api";
+import type { ControlPlaneRuntimeInfo, FactoryInfo, RunAgent } from "../types/api";
 
 /**
  * What people call each agent the server can run. Any other agent, such as a custom one from

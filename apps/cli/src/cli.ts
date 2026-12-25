@@ -53,6 +53,7 @@ import { COMMAND, ENV_PREFIX } from "./names.ts";
 import { resolveServer, runRemoteCommand } from "./remotes.ts";
 import { bootstrapRuntime, createHarnessesFromConfig } from "./runtime.ts";
 import { requestServer } from "./server-request.ts";
+import { runWorkCommand, WORK_COMMANDS } from "./work.ts";
 
 export interface CliIo {
   stdout: (text: string) => void;
@@ -313,13 +314,20 @@ function printHelp(io: CliIo): void {
     [
       `${COMMAND} — Open Factory Spec (v0.2.0) runtime CLI`,
       "",
-      "Usage:",
+      "Send work to a server:",
+      `  ${COMMAND} remote   [add|use|login|remove] ...      Connect to servers`,
+      `  ${COMMAND} send     "<what to do>" [--branch <name>] [--no-pr] [--pushed-only] [--detach] [--wait]  Send work on this repo, and watch it`,
+      `  ${COMMAND} follow   [id] [--wait]                   Watch work that was already sent`,
+      `  ${COMMAND} list     [--all] [--limit <n>]           List this repo's work`,
+      `  ${COMMAND} open     [id]                            Open the chat in a browser`,
+      "  All of them take --remote <name> and --json.",
+      "",
+      "Work on this machine:",
       `  ${COMMAND} validate [dir] [--json]                    Validate a Factory tree against v0.2.0 schemas & SPEC.md`,
       `  ${COMMAND} validate [server-dir] --repo <owner/name> [--branch <name>] [--forge github|gitlab|azure-devops] [--runtime <runtime.yaml>] [--json]  Check a repo's own factory against the limits, without running it`,
       `  ${COMMAND} inspect  [dir] [--worker <name>] [--json]  Print resolved effective Factory IR`,
       `  ${COMMAND} run      <prompt> [dir] [--worker <name>] [--start-stage <name>] [--runtime <runtime.yaml>] [--harness auto|claude-code|codex|opencode|gemini-cli|pi|mock] [--sandbox docker|local|azure-aca-sessions] [--max-task-tokens <n>] [--max-task-cost-usd <n>] [--db <path>] [--artifacts <dir>] [--json]`,
       `  ${COMMAND} agent    <run|list|logs|diff|followup|cancel|score|spawn|mailbox> ...  Launch & manage Cloud Agent Runs`,
-      `  ${COMMAND} remote   [add|use|login|remove] ...      Connect to servers. 'agent' and 'task' use one with --remote <name>`,
       `  ${COMMAND} benchmark <list|run> [suite] [dir] [--harness ...] [--sandbox ...] [--json]  Run Open Factory Benchmark Suites`,
       `  ${COMMAND} task cancel <task-id> [--server <url>] [--token <key>] [--dir <dir>] [--json]  Stop a task and all its runs`,
       `  ${COMMAND} task retry  <task-id> [--max-task-tokens <n>] [--max-task-cost-usd <n>] [--no-resume] [--server <url>] [--token <key>] [--dir <dir>] [--json]  Retry a failed or stopped task from where it ended`,
@@ -456,7 +464,7 @@ function formatFactorySummary(factory: CompiledFactory): string {
   return lines.join("\n") + "\n";
 }
 
-/** The commands that can work on a server. */
+/** The commands that work on a server when they're told which. */
 const SERVER_COMMANDS = new Set(["agent", "task"]);
 /** The ones that only show or change what's on this machine, where someone may expect a server's. */
 const LOCAL_RECORD_COMMANDS = new Set(["runs", "gate", "scores", "admin-key"]);
@@ -467,7 +475,7 @@ function prepareCommand(command: string, flags: Record<string, string | boolean>
   for (const flag of ["server", "token", "remote", "env-file"]) {
     if (flags[flag] === true || flags[flag] === "") return `--${flag} needs a value.`;
   }
-  const usesServer = SERVER_COMMANDS.has(command);
+  const usesServer = SERVER_COMMANDS.has(command) || WORK_COMMANDS.has(command);
   if (command === "remote" && flags.token) {
     return "A key on the command line stays in your shell's history. Leave it out to be asked for it, or use --key-stdin.";
   }
@@ -478,7 +486,7 @@ function prepareCommand(command: string, flags: Record<string, string | boolean>
 
   if (typeof flags["env-file"] === "string") {
     loadEnvFile(flags["env-file"]);
-  } else if (LOCAL_WORK_COMMANDS.has(command) || (usesServer && !resolveServer(flags).serverUrl)) {
+  } else if (LOCAL_WORK_COMMANDS.has(command) || (SERVER_COMMANDS.has(command) && !resolveServer(flags).serverUrl)) {
     const { files, signIn } = findUnusedEnvFiles();
     if (command === "serve" && signIn) {
       return `A .env file in this folder sets ${signIn}, but it's no longer read by itself, so this server would start without it. Add --env-file <file>, or set ${signIn} another way.`;
@@ -519,10 +527,11 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
   const problem = prepareCommand(command, flags, io);
   if (problem) {
     io.stderr(`${problem}\n`);
-    return 1;
+    return WORK_COMMANDS.has(command) ? 2 : 1;
   }
 
   if (command === "remote") return runRemoteCommand(io, positional, flags);
+  if (WORK_COMMANDS.has(command)) return runWorkCommand(io, command, positional, flags);
 
   // === agent <run|list|logs|diff|followup|cancel> ===
   if (command === "agent") {

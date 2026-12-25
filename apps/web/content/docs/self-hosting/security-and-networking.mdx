@@ -68,6 +68,8 @@ All key and cookie signature comparisons use constant-time `timingSafeEqual`.
 | `operator` | Full read and write access (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`) |
 | `viewer` | Read-only `GET` access; mutating requests return `403 Forbidden` |
 
+`specfoundry send` gives the server an address without a login, a branch and a commit. The server uses its own git token to read them, and only contacts [the git hosts it's set up for](/docs/reference/rest-api#checking-a-repo).
+
 Give each person their own key. Approvals and messages are saved under the name on the key, and [a request can't choose another name](/docs/reference/rest-api#whose-name-is-saved).
 
 ### Built-In CSRF Protection

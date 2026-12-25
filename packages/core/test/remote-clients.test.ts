@@ -9,12 +9,15 @@ import { LocalFsArtifactStore, SqliteStateStore } from "@specfoundry/adapter-sto
 import type { GateRecord, RunRecord, RunRepoSpec, TaskRecord } from "@specfoundry/protocol";
 import { compileFactory } from "@specfoundry/spec";
 import {
+  AzureDevOpsCodeForgeAdapter,
   BlueprintOrchestrator,
   CloudAgentRunEngine,
   createControlPlaneHandler,
   GitHubCodeForgeAdapter,
+  GitLabCodeForgeAdapter,
   hydrateWorkspaceRepo,
 } from "../src/index.ts";
+import { findRepo } from "../src/repo-spec.ts";
 
 const SAMPLE_FACTORY = resolve(import.meta.dir, "../../../examples/sample-factory");
 const KEYS = { alice: "key-alice", bob: "key-bob", vera: "key-vera" };
@@ -30,6 +33,15 @@ function createTempDir(): string {
   return dir;
 }
 
+function git(cwd: string, ...args: string[]): string {
+  const done = Bun.spawnSync(
+    ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", ...args],
+    { cwd },
+  );
+  if (done.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${done.stderr.toString()}`);
+  return done.stdout.toString().trim();
+}
+
 class SlowMockHarness extends MockHarnessAdapter {
   delaySeconds = 0;
   override buildCommand(req: Parameters<MockHarnessAdapter["buildCommand"]>[0]) {
@@ -41,7 +53,7 @@ class SlowMockHarness extends MockHarnessAdapter {
   }
 }
 
-function startServer({ hasSignIn = true } = {}) {
+function startServer({ hasSignIn = true, codeHost = "https://github.com", token = "" } = {}) {
   const dir = createTempDir();
   const compiled = compileFactory(SAMPLE_FACTORY);
   if (!compiled.ok) throw new Error("The sample factory doesn't compile.");
@@ -49,7 +61,7 @@ function startServer({ hasSignIn = true } = {}) {
   const stateStore = new SqliteStateStore(join(dir, "state.db"));
   cleanups.push(() => stateStore.close());
   const harness = new SlowMockHarness();
-  const secretProvider = new EnvSecretProvider({ env: {} });
+  const secretProvider = new EnvSecretProvider({ env: token ? { GITHUB_TOKEN: token } : {} });
   const shared = {
     stateStore,
     artifactStore: new LocalFsArtifactStore(join(dir, "artifacts")),
@@ -65,7 +77,7 @@ function startServer({ hasSignIn = true } = {}) {
     stateStore,
     orchestrator,
     runEngine,
-    codeForges: { github: new GitHubCodeForgeAdapter({ secretProvider }) },
+    codeForges: { github: new GitHubCodeForgeAdapter({ secretProvider, webBaseUrl: codeHost }) },
     auth: {
       enabled: hasSignIn,
       apiKeys: Object.entries(KEYS).map(([user, key]) => ({
@@ -106,7 +118,7 @@ describe("the server's version", () => {
       status: 200,
       data: {
         version: expect.stringMatching(/^\d+\.\d+\.\d+/),
-        features: ["answer-in-background", "repo-commit", "repo-filter"],
+        features: ["answer-in-background", "repo-check", "repo-commit", "repo-filter"],
       },
     });
   });
@@ -243,15 +255,6 @@ describe("listing one repo's work", () => {
 });
 
 describe("where the work starts", () => {
-  function git(cwd: string, ...args: string[]): string {
-    const done = Bun.spawnSync(
-      ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", ...args],
-      { cwd },
-    );
-    if (done.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${done.stderr.toString()}`);
-    return done.stdout.toString().trim();
-  }
-
   function createRepo(branch = "main") {
     const dir = createTempDir();
     const remote = join(dir, "remote.git");
@@ -363,4 +366,82 @@ describe("where the work starts", () => {
     expect(await stateStore.listTasks()).toEqual([]);
     expect(await stateStore.listRuns()).toEqual([]);
   });
+});
+
+describe("checking a repo before sending work", () => {
+  /** A code host with one repo, `acme/Shop`, that has only `main`. */
+  function createCodeHost(): string {
+    const dir = createTempDir();
+    const work = join(dir, "work");
+    const remote = join(dir, "acme", "Shop.git");
+    git(dir, "init", "--quiet", "--bare", "--initial-branch=main", remote);
+    git(dir, "init", "--quiet", "--initial-branch=main", work);
+    git(work, "commit", "--quiet", "--allow-empty", "-m", "one");
+    git(work, "push", "--quiet", remote, "main");
+    return `file://${dir}`;
+  }
+  const check = (server: ReturnType<typeof startServer>, address: string, branch = "main") =>
+    server.call("/api/v1/repos/check", { as: "alice", body: { address, branch } });
+  const repo = { codeForge: "github", owner: "acme", name: "Shop" };
+
+  test("finds it, and says whether a pull request can be opened", async () => {
+    const codeHost = createCodeHost();
+    const address = `${codeHost}/acme/Shop.git`;
+    expect((await check(startServer({ codeHost }), address)).data).toEqual({ kind: "ok", repo, hasToken: false });
+    const withToken = startServer({ codeHost, token: "secret-token" });
+    expect((await check(withToken, address)).data).toEqual({ kind: "ok", repo, hasToken: true });
+  });
+
+  test("says what's missing", async () => {
+    const codeHost = createCodeHost();
+    const server = startServer({ codeHost, token: "secret-token" });
+    expect((await check(server, `${codeHost}/acme/Shop.git`, "feature/new")).data).toEqual({ kind: "no-branch", repo });
+    const hidden = (await check(server, `${codeHost}/acme/private.git`)).data;
+    expect(hidden).toMatchObject({
+      kind: "unreadable",
+      reason: expect.stringContaining("Check the name, and that this server has access."),
+    });
+    expect(JSON.stringify(hidden)).not.toContain("secret-token");
+  });
+
+  test("never contacts a host the server isn't set up for", async () => {
+    let requests = 0;
+    const other = Bun.serve({
+      port: 0,
+      fetch: (req) => {
+        if (req.method !== "HEAD") requests += 1;
+        return new Response();
+      },
+    });
+    cleanups.push(() => other.stop(true));
+    const server = startServer({ token: "secret-token" });
+    for (const address of [`http://127.0.0.1:${other.port}/acme/shop.git`, "file:///etc", "not an address"]) {
+      expect(await check(server, address)).toEqual({ status: 200, data: { kind: "unknown-host" } });
+    }
+    expect(requests).toBe(0);
+  });
+
+  test("needs an address and a branch, and someone who may start work", async () => {
+    const { call } = startServer();
+    const body = { address: "https://github.com/acme/shop", branch: "main" };
+    expect((await call("/api/v1/repos/check", { as: "vera", body })).status).toBe(403);
+    expect((await call("/api/v1/repos/check", { as: "alice", body: { address: body.address } })).status).toBe(400);
+  });
+});
+
+test.each([
+  ["https://github.com/acme/shop", "github", "acme", "shop"],
+  ["git@github.com:acme/shop.git", "github", "acme", "shop"],
+  ["https://git.acme.dev/code/team/web/Shop.git", "gitlab", "team/web", "Shop"],
+  ["ssh://git@git.acme.dev:2222/code/team/shop.git", "gitlab", "team", "shop"],
+  ["https://dev.azure.com/acme/Web%20Shop/_git/api", "azure-devops", "acme/Web Shop", "api"],
+])("knows which code host %s is on", (address, codeForge, owner, name) => {
+  const secretProvider = new EnvSecretProvider({ env: {} });
+  const forges = [
+    new GitHubCodeForgeAdapter({ secretProvider }),
+    new GitLabCodeForgeAdapter({ secretProvider, baseUrl: "https://git.acme.dev:8443/code" }),
+    new AzureDevOpsCodeForgeAdapter({ secretProvider }),
+  ];
+  expect<unknown>(findRepo(address, forges)).toEqual({ codeForge, owner, name });
+  expect(findRepo(address.replace(/github\.com|git\.acme\.dev|dev\.azure\.com/, "evil.example"), forges)).toBeUndefined();
 });

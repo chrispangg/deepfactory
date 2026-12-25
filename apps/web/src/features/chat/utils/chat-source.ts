@@ -1,10 +1,11 @@
-import { api } from "@/lib/api-client";
-import {
-  getSampleRunDetail,
-  getSampleRunEvents,
-  getSampleTaskDetail,
-} from "@/lib/sample-data";
-import type { EventRecord, RunDetailResponse, RunRecord, TaskDetailResponse } from "@/types/api";
+import type { EventRecord, RunDetailResponse, RunRecord, TaskDetailResponse } from "../../../types/api";
+
+/** How to reach the server, which differs between the browser and the terminal. */
+export interface ChatApi {
+  getTaskDetail: (taskId: string) => Promise<TaskDetailResponse>;
+  getRunDetail: (runId: string) => Promise<RunDetailResponse>;
+  getRunEvents: (runId: string) => Promise<{ events: EventRecord[] }>;
+}
 
 /** Everything the API holds about one request, before it becomes a chat. */
 export type ChatSource =
@@ -25,7 +26,7 @@ function isSettled(run: RunRecord): boolean {
   return run.status === "succeeded" || run.status === "failed" || run.status === "cancelled";
 }
 
-async function loadStep(run: RunRecord, cache: StepCache): Promise<RunDetailResponse> {
+async function loadStep(api: ChatApi, run: RunRecord, cache: StepCache): Promise<RunDetailResponse> {
   const cached = cache.get(run.id);
   if (cached && isSettled(cached.run) && cached.run.updatedAt === run.updatedAt) return cached;
   const step = await api.getRunDetail(run.id);
@@ -33,9 +34,9 @@ async function loadStep(run: RunRecord, cache: StepCache): Promise<RunDetailResp
   return step;
 }
 
-async function loadTask(taskId: string, cache: StepCache): Promise<ChatSource> {
+async function loadTask(api: ChatApi, taskId: string, cache: StepCache): Promise<ChatSource> {
   const detail = await api.getTaskDetail(taskId);
-  const steps = await Promise.all(detail.runs.map((run) => loadStep(run, cache)));
+  const steps = await Promise.all(detail.runs.map((run) => loadStep(api, run, cache)));
   return {
     kind: "task",
     detail,
@@ -45,22 +46,17 @@ async function loadTask(taskId: string, cache: StepCache): Promise<ChatSource> {
 }
 
 /** Loads the chat for a task or a run. A run that is one step of a task loads the whole task. */
-export async function loadChat(id: string, cache: StepCache): Promise<ChatSource> {
-  if (id.startsWith("task")) return loadTask(id, cache);
+export async function loadChat(api: ChatApi, id: string, cache: StepCache): Promise<ChatSource> {
+  if (id.startsWith("task")) return loadTask(api, id, cache);
   const detail = await api.getRunDetail(id);
-  if (detail.run.taskId) return loadTask(detail.run.taskId, cache);
+  if (detail.run.taskId) return loadTask(api, detail.run.taskId, cache);
   const { events } = await api.getRunEvents(id);
   return { kind: "run", detail, events, loadedAt: Date.now() };
 }
 
-export function loadSampleChat(id: string): ChatSource | null {
-  const run = getSampleRunDetail(id);
-  if (run && !run.run.taskId) return { kind: "run", detail: run, events: getSampleRunEvents(id) };
-
-  const detail = getSampleTaskDetail(run?.run.taskId ?? id);
-  if (!detail) return null;
-  const steps = detail.runs.flatMap((step) => getSampleRunDetail(step.id) ?? []);
-  return { kind: "task", detail, steps: new Map(steps.map((step) => [step.run.id, step])) };
+export function runsOf(source: ChatSource | null): RunRecord[] {
+  if (!source) return [];
+  return source.kind === "task" ? source.detail.runs : [source.detail.run];
 }
 
 export function eventKey(record: EventRecord): string {
