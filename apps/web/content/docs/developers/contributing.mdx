@@ -41,17 +41,18 @@ Run `bun run verify` before opening or updating any pull request:
 bun run verify
 ```
 
-`bun run verify` executes nine sequential checks:
+`bun run verify` executes ten sequential checks:
 
-1. `bun run typecheck` — Workspace TypeScript check (`tsc --noEmit`) plus `next typegen && tsc --noEmit` inside `apps/web`, including its tests (`tsconfig.test.json`).
+1. `bun run typecheck` — Workspace TypeScript check (`tsc --noEmit`) plus `next typegen && tsc --noEmit` inside `apps/web`, including its tests (`tsconfig.test.json`), and checks of `demo/` and `apps/site`.
 2. `bun test` — Full unit, integration, and protocol conformance test suite across all packages.
 3. `bun run build:web` — Builds the Next.js 16 static export into `apps/web/out` (including Fumadocs MDX compilation, static search index, and `/llms.txt` / `/llms-full.txt`).
 4. `bun run build:demo` — Builds the [browser demo](#browser-demo) into `apps/web/out-demo`.
-5. `bun run docs:check` — Validates every `meta.json` (no orphan MDX pages, no missing entries) and checks all internal links and anchors via `next-validate-link`.
-6. `bun run docs:changed` — Fails when your branch changes code but no docs page. See [Docs With Every Change](#docs-with-every-change).
-7. `bun run imports:check` — Checks that imports in `apps/web/src/` only go from `app` to `features` to shared code, with no imports between features and no barrel files.
-8. `bun run validate:sample` — Validates `examples/sample-factory` against Open Factory Spec `v0.2.0`.
-9. `bun run run:sample:mock` — Runs an end-to-end smoke test of a worker execution using the `mock` harness and `local` sandbox.
+5. `bun run build:site` — Builds the [public website](#public-website) into `apps/site/out`, from the two builds before it.
+6. `bun run docs:check` — Validates every `meta.json` (no orphan MDX pages, no missing entries) and checks all internal links and anchors via `next-validate-link`.
+7. `bun run docs:changed` — Fails when your branch changes code but no docs page. See [Docs With Every Change](#docs-with-every-change).
+8. `bun run imports:check` — Checks that imports in `apps/web/src/` only go from `app` to `features` to shared code, with no imports between features and no barrel files.
+9. `bun run validate:sample` — Validates `examples/sample-factory` against Open Factory Spec `v0.2.0`.
+10. `bun run run:sample:mock` — Runs an end-to-end smoke test of a worker execution using the `mock` harness and `local` sandbox.
 
 Tests never sign their Git commits, even if your own Git config does: `test/setup.ts` turns signing off for `bun test` and for the servers the browser tests start. A test server that reads request bodies should answer `HEAD` first, because some cloud editors send one to every new port.
 
@@ -70,12 +71,12 @@ bun run build:web
 | --- | --- |
 | `types` | `bun run typecheck` |
 | `unit` | `bun test --parallel=3` |
-| `build` | `bun run build:web` and `bun run build:demo` |
+| `build` | `bun run build:web`, `bun run build:demo` and `bun run build:site` |
 | `docs` | `bun run docs:check` |
 | `docs-changed` | `bun run docs:changed`, on pull requests only |
 | `imports` | `bun run imports:check` |
 | `sample` | `bun run validate:sample` and `bun run run:sample:mock` |
-| `browser` | `bun run test:web`, on the web app and demo from `build` |
+| `browser` | `bun run test:web`, on the web app, demo and website from `build` |
 | `services` | The tests that need Docker or PostgreSQL, when sandbox, database, server or CLI code changes |
 
 To read a job's log, run `origin pr checks <number> --log <check>`.
@@ -115,6 +116,7 @@ Run it after changing anything under `apps/web/src/`. It is separate from `bun r
 bunx playwright install chromium
 bun run build:web
 bun run build:demo
+bun run build:site
 bun run test:web
 ```
 
@@ -148,6 +150,28 @@ bun run demo:record
 This runs a real server on the shop with a scripted agent, and replaces `demo/recording.json`. The prompts and the agent's name in the demo come from that file, so nothing else needs editing.
 
 To record a real agent, add `--agent claude-code` or `--agent codex`. That uses your own key and costs money, and the recording fails if the agent doesn't ask for the approvals the demo needs. Read the result before you commit it, because it will be public.
+
+### Public Website
+
+`apps/site` is the public home page, which isn't part of the app. Its build puts the home page at `/`, the [browser demo](#browser-demo) at `/demo` and these docs at `/docs`, all as plain files. Self-hosted servers and Docker images don't contain it, and only the home page downloads Three.js.
+
+```bash
+bun run build:web
+bun run build:demo
+bun run build:site   # Build it into apps/site/out
+bun run serve:site   # Open it on http://127.0.0.1:4330
+```
+
+- **Names and links** are in `apps/site/config.ts`. Until `repositoryUrl` is set, the page has no link to the code, and its install commands say `<repository-url>`.
+- **The night scene** replays the runs in `demo/recording.json`, so it changes when you record the demo again. `apps/site/src/player.ts` decides what a power cut does. Change it when the server treats an [interrupted stage](/docs/concepts/blueprints-and-gates#server-restarts) differently.
+- **Still pictures** show before the 3D loads, and instead of it when a visitor prefers less motion or has no WebGL. After changing the scene, take them again with `serve:site` running, then rebuild:
+
+```bash
+bun apps/site/stills.ts
+bun run build:site
+```
+
+The host must find `chat.html` for `/demo/chat` and `docs/quickstart.html` for `/docs/quickstart`.
 
 ### Sandbox Image
 

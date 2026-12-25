@@ -6,5 +6,7 @@ export const SCRIPTED_URL = "http://127.0.0.1:4393";
 export const APPROVALS_URL = "http://127.0.0.1:4394";
 /** Serves the public demo as plain files. It has no API. */
 export const DEMO_URL = "http://127.0.0.1:4395";
+/** Serves the public website as plain files. */
+export const SITE_URL = "http://127.0.0.1:4396";
 export const VIEWER_KEY = "e2e-viewer-key";
 export const OPERATOR_KEY = "e2e-operator-key";

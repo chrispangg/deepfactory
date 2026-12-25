@@ -92,6 +92,43 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## three.js
+
+From [mrdoob/three.js](https://github.com/mrdoob/three.js), MIT. It isn't in this repository. The public website's build bundles it into `apps/site/out`.
+
+```text
+The MIT License
+
+Copyright © 2010-2026 three.js authors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+```
+
+## IBM Plex Mono and Jersey 15
+
+From [IBM/plex](https://github.com/IBM/plex) and [scfried/soft-type-jersey](https://github.com/scfried/soft-type-jersey), SIL Open Font License 1.1. The fonts aren't in this repository. The public website's build copies them from `@fontsource/ibm-plex-mono` and `@fontsource/jersey-15` into `apps/site/out`, and its pictures show words set in Jersey 15. The license text is under [Geist](#geist).
+
+```text
+Copyright 2017 IBM Corp. All rights reserved.
+Copyright 2023 The Soft Type Project Authors (https://github.com/scfried/soft-type-jersey)
+```
+
 ## Geist
 
 From [vercel/geist-font](https://github.com/vercel/geist-font), SIL Open Font License 1.1. The font isn't in this repository. The web app's build copies its files from `@fontsource-variable/geist` into `apps/web/out`.
