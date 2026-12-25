@@ -375,7 +375,10 @@ export interface RunRecord {
   factorySource?: FactorySource;
   workerName: string;
   harnessType: string;
+  /** The model asked for. Missing when the agent was left to use its own default. */
   model?: string;
+  /** The model the agent said it used. Not every agent says. */
+  reportedModel?: string;
   reasoningLevel?: string;
   runnerName?: string;
   harnessSessionId?: string;

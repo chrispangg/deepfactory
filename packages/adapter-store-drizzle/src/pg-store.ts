@@ -102,6 +102,7 @@ function mapRunRow(row: Record<string, unknown>): RunRecord {
     workerName: String(row.worker_name),
     harnessType: String(row.harness_type),
     ...(row.model ? { model: String(row.model) } : {}),
+    ...(row.reported_model ? { reportedModel: String(row.reported_model) } : {}),
     ...(row.reasoning_level ? { reasoningLevel: String(row.reasoning_level) } : {}),
     ...(row.runner_name ? { runnerName: String(row.runner_name) } : {}),
     ...(row.harness_session_id ? { harnessSessionId: String(row.harness_session_id) } : {}),
@@ -462,8 +463,8 @@ export class PgStateStore implements StateStore {
     const now = new Date().toISOString();
     await this.pg.query(
       `INSERT INTO runs
-       (id, task_id, parent_run_id, scope_path, stage_name, title, trigger_source, external_ref, factory_name, worker_name, harness_type, model, reasoning_level, runner_name, harness_session_id, sandbox_target, repo_spec, workspace_snapshot_key, git_outcome, status, inputs, outputs, usage, lease_owner, lease_expires_at, cancel_requested_at, error_code, error_message, created_at, started_at, finished_at, updated_at, factory_snapshot_id, factory_source)
-       VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17::jsonb, $18, $19::jsonb, $20, $21::jsonb, $22::jsonb, $23::jsonb, $24, $25::timestamptz, $26::timestamptz, $27, $28, $29::timestamptz, $30::timestamptz, $31::timestamptz, $32::timestamptz, $33, $34::jsonb)`,
+       (id, task_id, parent_run_id, scope_path, stage_name, title, trigger_source, external_ref, factory_name, worker_name, harness_type, model, reasoning_level, runner_name, harness_session_id, sandbox_target, repo_spec, workspace_snapshot_key, git_outcome, status, inputs, outputs, usage, lease_owner, lease_expires_at, cancel_requested_at, error_code, error_message, created_at, started_at, finished_at, updated_at, factory_snapshot_id, reported_model, factory_source)
+       VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17::jsonb, $18, $19::jsonb, $20, $21::jsonb, $22::jsonb, $23::jsonb, $24, $25::timestamptz, $26::timestamptz, $27, $28, $29::timestamptz, $30::timestamptz, $31::timestamptz, $32::timestamptz, $33, $34, $35::jsonb)`,
       [
         run.id,
         run.taskId ?? null,
@@ -498,6 +499,7 @@ export class PgStateStore implements StateStore {
         run.finishedAt ?? null,
         run.updatedAt ?? run.startedAt ?? now,
         run.factorySnapshotId ?? null,
+        run.reportedModel ?? null,
         run.factorySource ? JSON.stringify(run.factorySource) : null,
       ],
     );
@@ -566,6 +568,10 @@ export class PgStateStore implements StateStore {
     if (patch.model !== undefined) {
       sets.push(`model = $${idx++}`);
       params.push(patch.model);
+    }
+    if (patch.reportedModel !== undefined) {
+      sets.push(`reported_model = $${idx++}`);
+      params.push(patch.reportedModel);
     }
     if (patch.reasoningLevel !== undefined) {
       sets.push(`reasoning_level = $${idx++}`);

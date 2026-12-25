@@ -84,6 +84,7 @@ CREATE TABLE IF NOT EXISTS runs (
   worker_name TEXT NOT NULL,
   harness_type TEXT NOT NULL,
   model TEXT,
+  reported_model TEXT,
   reasoning_level TEXT,
   runner_name TEXT,
   harness_session_id TEXT,
@@ -242,6 +243,7 @@ const EXTRA_RUN_COLUMNS: Array<[string, string]> = [
   ["factory_snapshot_id", "TEXT"],
   ["factory_source_json", "TEXT"],
   ["model", "TEXT"],
+  ["reported_model", "TEXT"],
   ["reasoning_level", "TEXT"],
   ["runner_name", "TEXT"],
   ["repo_spec_json", "TEXT"],
@@ -331,6 +333,7 @@ function mapRunRow(row: typeof schema.runs.$inferSelect): RunRecord {
     workerName: row.workerName,
     harnessType: row.harnessType,
     ...(row.model ? { model: row.model } : {}),
+    ...(row.reportedModel ? { reportedModel: row.reportedModel } : {}),
     ...(row.reasoningLevel ? { reasoningLevel: row.reasoningLevel } : {}),
     ...(row.runnerName ? { runnerName: row.runnerName } : {}),
     ...(row.harnessSessionId ? { harnessSessionId: row.harnessSessionId } : {}),
@@ -712,6 +715,7 @@ export class SqliteStateStore implements StateStore {
         workerName: run.workerName,
         harnessType: run.harnessType,
         model: run.model ?? null,
+        reportedModel: run.reportedModel ?? null,
         reasoningLevel: run.reasoningLevel ?? null,
         runnerName: run.runnerName ?? null,
         harnessSessionId: run.harnessSessionId ?? null,
@@ -775,6 +779,7 @@ export class SqliteStateStore implements StateStore {
     if (patch.title !== undefined) values.title = patch.title;
     if (patch.factorySnapshotId !== undefined) values.factorySnapshotId = patch.factorySnapshotId;
     if (patch.model !== undefined) values.model = patch.model;
+    if (patch.reportedModel !== undefined) values.reportedModel = patch.reportedModel;
     if (patch.reasoningLevel !== undefined) values.reasoningLevel = patch.reasoningLevel;
     if (patch.runnerName !== undefined) values.runnerName = patch.runnerName;
     if (patch.harnessSessionId !== undefined) values.harnessSessionId = patch.harnessSessionId;

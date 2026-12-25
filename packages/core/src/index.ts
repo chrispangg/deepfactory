@@ -175,7 +175,7 @@ export {
   type GeminiCliAdapterOptions,
   type OpenCodeAdapterOptions,
 } from "./custom-harnesses.ts";
-export { resolveEnvironmentAuth, resolveWorkerModel } from "./harness-launch.ts";
+export { resolveEnvironmentAuth, resolveRunAgent, resolveWorkerModel } from "./harness-launch.ts";
 export {
   buildHookStagedFiles,
   HookStagingError,
@@ -261,4 +261,4 @@ export {
   type StartServerOptions,
   type TaskListItem,
 } from "./server.ts";
-export { summarizeTaskStages, type TaskStage } from "./task-stages.ts";
+export { listTaskAgents, summarizeTaskStages, type TaskAgent, type TaskStage } from "./task-stages.ts";

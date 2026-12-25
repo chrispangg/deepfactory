@@ -3,15 +3,22 @@
 import { ChevronDown, FolderGit2, Loader2, SlidersHorizontal } from "lucide-react";
 import { type FormEvent, type ReactNode, useId, useState } from "react";
 import { Button } from "@/components/ui/button";
+import {
+  describeAgentPlan,
+  describeStagePlans,
+  getAgentModel,
+  getAgentName,
+  isPracticeAgent,
+  planAgent,
+} from "@/lib/agents";
 import { browserStorage } from "@/lib/browser-storage";
 import { getStageLabel, getStageNames, hasApprovals } from "@/lib/stages";
 import { cn } from "@/lib/utils";
-import type { BlueprintGraphPayload, FactoryInfo } from "@/types/api";
+import type { BlueprintGraphPayload, ControlPlaneRuntimeInfo, FactoryInfo } from "@/types/api";
 import {
   buildBlueprintPayload,
   buildStartPayload,
   countChangedOptions,
-  HARNESSES,
   NO_REPO,
   OTHER_REPO,
   parseRunOptions,
@@ -95,17 +102,23 @@ function describeBlueprint(graph: BlueprintGraphPayload): string {
 export function PromptBox({
   factory,
   blueprintGraph,
+  runtime,
   onStart,
   onStartBlueprint,
 }: {
   factory: FactoryInfo;
   blueprintGraph: BlueprintGraphPayload;
+  runtime: ControlPlaneRuntimeInfo | undefined;
   onStart: (payload: StartRunPayload) => Promise<void>;
   onStartBlueprint: (payload: StartBlueprintPayload) => Promise<void>;
 }) {
   const [prompt, setPrompt] = useState(process.env.NEXT_PUBLIC_DEMO_REQUEST ?? "");
+  // The practice agent does no work, so it goes last.
+  const agentTypes = [...(runtime?.harnesses ?? [])].sort(
+    (a, b) => Number(isPracticeAgent(a)) - Number(isPracticeAgent(b)),
+  );
   const [savedOptions, setOptions] = useState<RunOptions>(() =>
-    parseRunOptions(browserStorage.get(STORAGE_KEY), factory),
+    parseRunOptions(browserStorage.get(STORAGE_KEY), factory, agentTypes),
   );
   const hasBlueprint = getStageNames(blueprintGraph).length > 0;
   const options: RunOptions = hasBlueprint ? savedOptions : { ...savedOptions, mode: "agent" };
@@ -120,12 +133,24 @@ export function PromptBox({
   const setMode = (mode: RunOptions["mode"]) => {
     set("mode", mode);
     // Kept straight away, while the other choices are kept once a run starts with them.
-    const kept = parseRunOptions(browserStorage.get(STORAGE_KEY), factory);
+    const kept = parseRunOptions(browserStorage.get(STORAGE_KEY), factory, agentTypes);
     browserStorage.set(STORAGE_KEY, JSON.stringify({ ...kept, mode }));
   };
   const hasRepo = options.repo !== NO_REPO;
   const hasOptions = !isBlueprint || hasRepo;
   const changedCount = countChangedOptions(options);
+  const { worker, harness, model } = options;
+  const planned = planAgent({ factory, runtime, worker, harness, model });
+  const defaultAgent = planAgent({ factory, runtime, worker });
+  const defaultModel = getAgentModel(
+    planAgent({ factory, runtime, worker, harness }) ?? { harnessType: "" },
+  );
+  const stagePlans = blueprintGraph.nodes
+    .filter(({ kind }) => kind === "leaf")
+    .map((node) => ({
+      label: getStageLabel(blueprintGraph, node.id),
+      agent: planAgent({ factory, runtime, worker: node.worker }),
+    }));
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
@@ -231,9 +256,11 @@ export function PromptBox({
         </Button>
       </div>
 
-      {isBlueprint && (
-        <p className="px-4 pb-3.5 text-[13px] text-zinc-400">{describeBlueprint(blueprintGraph)}</p>
-      )}
+      <p className="px-4 pb-3.5 text-[13px] break-words text-zinc-400">
+        {isBlueprint
+          ? `${describeBlueprint(blueprintGraph)} ${describeStagePlans(stagePlans)}`
+          : describeAgentPlan(planned)}
+      </p>
 
       {options.repo === OTHER_REPO && (
         <div className="px-4 pb-3.5">
@@ -268,10 +295,13 @@ export function PromptBox({
                     onChange={(e) => set("harness", e.target.value)}
                     className={FIELD_CLASS}
                   >
-                    <option value="">Default</option>
-                    {HARNESSES.map((h) => (
-                      <option key={h} value={h}>
-                        {h === "mock" ? "mock (dry run)" : h}
+                    <option value="">
+                      Default{defaultAgent && ` (${getAgentName(defaultAgent.harnessType)})`}
+                    </option>
+                    {agentTypes.map((type) => (
+                      <option key={type} value={type}>
+                        {getAgentName(type)}
+                        {isPracticeAgent(type) && " (dry run)"}
                       </option>
                     ))}
                   </select>
@@ -283,7 +313,7 @@ export function PromptBox({
                     id={id}
                     value={options.model}
                     onChange={(e) => set("model", e.target.value)}
-                    placeholder="Default"
+                    placeholder={defaultModel ? `Default (${defaultModel})` : "Default"}
                     className={FIELD_CLASS}
                   />
                 )}

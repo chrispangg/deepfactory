@@ -68,8 +68,8 @@ export function RunTaskDialog({
             Launch Blueprint Task
           </DialogTitle>
           <DialogDescription className="text-xs text-zinc-400">
-            Creates a durable task snapshot in {stateStoreLabel ?? "the configured StateStore"} and
-            executes stages through the configured SandboxProvider and HarnessAdapter.
+            Saves the task in {stateStoreLabel ?? "the server's database"}, then gives each stage to
+            its agent.
           </DialogDescription>
         </DialogHeader>
 

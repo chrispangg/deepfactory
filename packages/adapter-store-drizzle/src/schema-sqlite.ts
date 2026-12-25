@@ -50,6 +50,7 @@ export const runs = sqliteTable(
     workerName: text("worker_name").notNull(),
     harnessType: text("harness_type").notNull(),
     model: text("model"),
+    reportedModel: text("reported_model"),
     reasoningLevel: text("reasoning_level"),
     runnerName: text("runner_name"),
     harnessSessionId: text("harness_session_id"),
