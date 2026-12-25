@@ -29,7 +29,7 @@ The `specfoundry` command [doesn't read a `.env` file by itself](/docs/reference
 | `SPECFOUNDRY_API_KEYS` | — | Comma-separated API keys: `<key>` (defaults to `admin`) or `<user>:<role>:<key>` where role is `admin`, `operator`, or `viewer` |
 | `SPECFOUNDRY_AUTH_ENABLED` | [Depends on the server](/docs/self-hosting/security-and-networking#when-no-keys-are-set) | Turns sign-in on (`true`) or off (`false`). When it's on without any keys, the server makes an admin key |
 | `SPECFOUNDRY_SESSION_SECRET` | Derived from keys or random | HMAC secret for signing `sf_session` HttpOnly cookies |
-| `SPECFOUNDRY_SERVER_URL` | — | Default `--server` URL for `specfoundry agent`, `task`, `send`, `follow`, `list` and `open`. Wins over the default remote |
+| `SPECFOUNDRY_SERVER_URL` | — | Default `--server` URL for `specfoundry agent`, `task` and [the commands that send and follow work](/docs/reference/cli#sending-work-specfoundry-send). Wins over the default remote |
 | `SPECFOUNDRY_API_TOKEN` | — | Default `--token` Bearer key for the same commands |
 
 ## State, Artifacts & Secrets

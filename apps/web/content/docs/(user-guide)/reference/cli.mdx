@@ -95,10 +95,14 @@ The command shows the work as it happens, in the same order as the web chat. If 
 | --- | --- |
 | `send "<what to do>"` | Sends work on this repo and branch, then follows it |
 | `follow [id]` | Shows work that was already sent, and follows it to the end |
+| `approve [id]` | Approves what's waiting for you. `--note "<text>"` adds a note |
+| `revise "<what to change>" [id]` | Asks for changes instead of approving |
+| `reply "<message>" [id]` | Tells the agent something while it works |
+| `stop [id]` | Stops the work |
 | `list` | Lists this repo's work, with what needs someone first |
 | `open [id]` | Opens the web chat in a browser, and prints its link |
 
-Without an ID, `follow` and `open` use the only work that's going on for this repo. If there are several, they list them.
+Without an ID, these commands use the only work that's going on for this repo. If there are several, they list them and do nothing. `approve` and `revise` only count work that waits for an approval.
 
 | Flag | Description |
 | --- | --- |
@@ -107,11 +111,33 @@ Without an ID, `follow` and `open` use the only work that's going on for this re
 | `--pushed-only` | With `send`: leave out what isn't pushed or committed, without asking |
 | `--detach` | With `send`: don't follow the work |
 | `--wait` | With `send` or `follow`: keep waiting at an approval, also in a script |
+| `--stage <name>` | With `approve`, `revise` or `reply`: the stage it's for, when [several run at the same time](/docs/concepts/blueprints-and-gates#stages-that-run-at-the-same-time) |
 | `--all` | With `list`: every repo's work |
 | `--limit <n>` | With `list`: how many to show (default 20) |
 | `--remote <name>` | Use this server. Without it, these commands use this repo's default [remote](#remotes-specfoundry-remote), then your global one, then the only one you have |
 | `--server <url>`, `--token <key>` | Use a server that isn't saved |
-| `--json` | Print one result at the end, with `id`, `url`, `state`, and `pr`, `error` or `question` when there is one |
+| `--json` | Print one result at the end, with `id`, `url`, `state`, and `pr`, `error` or `question` when there is one. With `send` and `follow`, `approvals` has the `stage` and `question` of every open approval. `approve`, `revise`, `reply` and `stop` print `id`, `url` and `result` |
+
+### Answering, Replying and Stopping
+
+When `send` or `follow` reaches an approval, it shows the question and how to answer. Answer in another terminal or in the web chat, and the one that's following carries on:
+
+```bash
+specfoundry approve
+specfoundry revise "Keep the old API working"
+```
+
+If stages that run at the same time each wait for an approval, say which one you mean. Without `--stage`, the commands list what's open and answer nothing:
+
+```bash
+specfoundry approve --stage frontend
+```
+
+The first answer counts. If someone else was first, the command says who and what they answered. It exits with `0` if that's the same answer, and with `2` if yours wasn't used. If the connection drops while you answer, look with `follow` before you answer again, because the next approval may be open by then.
+
+`reply` reaches the agent when it finishes [its current turn](/docs/cloud-runs/followups-and-cancellation#in-the-chat). If several agents are working, add `--stage`. It can't answer an approval, and a Blueprint that has ended can't take one.
+
+`stop` ends [the whole task](/docs/concepts/blueprints-and-gates#stopping-a-task), and keeps the work from finished stages.
 
 ### What the Server Starts From
 
@@ -127,15 +153,15 @@ If the git remote is a folder, only a server on this machine can use it, and the
 
 ### Stopping and Exit Codes
 
-Ctrl-C stops watching. The work carries on, and the command prints how to watch it again.
+Ctrl-C and `docker stop` only stop watching. The work carries on, and the command prints how to watch it again.
 
 | Code | Meaning |
 | --- | --- |
 | `0` | It's done |
 | `1` | It failed, or someone stopped it |
 | `2` | It couldn't start, or the server couldn't be reached for 10 minutes |
-| `3` | It needs an approval, and there's no terminal. The link to answer is in the output |
-| `130` | You pressed Ctrl-C |
+| `3` | It needs an approval, and there's no terminal. How to answer is in the output |
+| `130`, `143` | You pressed Ctrl-C, or something else stopped the command, such as `docker stop` |
 
 In CI, set `SPECFOUNDRY_SERVER_URL` and `SPECFOUNDRY_API_TOKEN`. They win over your remotes. Without a terminal, nothing is ever asked: the command stops and says which flag to add.
 
@@ -165,7 +191,7 @@ If the server has auth on, `remote add` asks for your key. It isn't shown, and n
 | `--key-stdin` | With `add` or `login`: read the key from standard input, for scripts |
 | `--allow-http` | With `add` or `login`: use an `http://` address on another machine. Anyone on the network can read your key |
 
-`send`, `follow`, `list` and `open` use the default. `agent` and `task` only use a remote when you add `--remote <name>`.
+The [commands that send and follow work](#sending-work-specfoundry-send) use the default. `agent` and `task` only use a remote when you add `--remote <name>`.
 
 ### Where Remotes Are Saved
 
@@ -186,7 +212,7 @@ Every `agent` subcommand works locally against `StateStore` **or** remotely agai
 
 Or use a [remote](#remotes-specfoundry-remote) with `--remote <name>`, which brings its own key and ignores both variables.
 
-`specfoundry task` takes the same flags. [`send`, `follow`, `list` and `open`](#sending-work-specfoundry-send) always use a server. Every other command works only on this machine and refuses `--server`, `--token` and `--remote`. If the server redirects to another address, the command stops and shows it, and sends nothing there.
+`specfoundry task` takes the same flags. [The commands that send and follow work](#sending-work-specfoundry-send) always use a server. Every other command works only on this machine and refuses `--server`, `--token` and `--remote`. If the server redirects to another address, the command stops and shows it, and sends nothing there.
 
 ### `specfoundry agent run <prompt> [dir]`
 

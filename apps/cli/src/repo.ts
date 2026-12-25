@@ -1,6 +1,6 @@
 import { isAbsolute, resolve } from "node:path";
 import { CliError } from "./cli-error.ts";
-import { isInRepo, readGit, runGit } from "./git.ts";
+import { isInRepo, readGit, requireRepo, runGit } from "./git.ts";
 import { cleanText } from "./servers.ts";
 
 export interface RepoAddress {
@@ -92,7 +92,7 @@ function findGitRemote(branch: string | undefined): string {
 }
 
 function findRepo(branch: string | undefined): RepoAddress & { gitRemote: string } {
-  if (!isInRepo()) throw new CliError("This folder isn't a Git repo. Go to the repo that this is about.");
+  requireRepo("Go to the repo that this is about.");
   const gitRemote = findGitRemote(branch);
   const raw = readGit("remote", "get-url", gitRemote);
   if (!raw) throw new CliError(`Git has no address for '${cleanText(gitRemote)}'.`);

@@ -13,11 +13,19 @@ import type {
   SandboxHandle,
   SandboxLimits,
 } from "@specfoundry/protocol";
-import { type BlueprintLeafStage, type CompiledFactory, compileFactory } from "@specfoundry/spec";
+import {
+  type BlueprintLeafStage,
+  type BlueprintScopeStage,
+  type CompiledFactory,
+  compileFactory,
+  type ResolvedBlueprintStage,
+} from "@specfoundry/spec";
 import {
   BlueprintOrchestrator,
   buildMultiAgentSystemPromptHint,
   CloudAgentRunEngine,
+  LlmBlueprintEvaluator,
+  OpenAIChatClient,
   parseRunLimits,
   parseRuntimeYaml,
   RunWorkerPool,
@@ -89,6 +97,36 @@ function setUp(options: { limits?: Partial<SandboxLimits>; concurrency?: number 
   return { engine, stateStore, sandbox, enqueue, repo, adapters };
 }
 
+const buildStage = (name: string): BlueprintLeafStage => ({
+  kind: "leaf",
+  name,
+  worker: "implementer",
+  prompt: "true",
+  gates: [],
+  to: [{ stage: "end" }],
+});
+
+/** A factory whose Blueprint is these stages, all at the same time. */
+function buildParallelFactory(stages: ResolvedBlueprintStage[]): CompiledFactory {
+  const compiled = compileFactory(resolve(import.meta.dir, "../../../examples/sample-factory"));
+  if (!compiled.ok) throw new Error("The sample factory doesn't compile");
+  const names = stages.map(({ name }) => name);
+  const linked = stages.map((stage, index) => ({ ...stage, to: [{ stage: names[index + 1] ?? "end" }] }));
+  return {
+    ...compiled.factory,
+    scorers: {},
+    blueprint: {
+      worker: "foreman",
+      start: [{ stage: names[0]! }],
+      stages: Object.fromEntries(linked.map((stage) => [stage.name, stage])),
+      parallel: [names],
+      stageIndex: Object.fromEntries(
+        stages.map(({ name, worker, kind }) => [name, { scopePath: [], worker, kind }]),
+      ),
+    },
+  };
+}
+
 async function waitUntil(isTrue: () => unknown): Promise<void> {
   const end = Date.now() + 5_000;
   while (!(await isTrue())) {
@@ -150,28 +188,8 @@ describe("a run", () => {
     ["what the repo spent", "addRepoSpending", SOURCE],
     ["a stage's first events", "appendEvent", undefined],
   ] as const)("of stages at the same time starts in order while the database is slow with %s (%#)", async (_, method, factorySource) => {
-    const compiled = compileFactory(resolve(import.meta.dir, "../../../examples/sample-factory"));
-    if (!compiled.ok) throw new Error("The sample factory doesn't compile");
     const names = ["api", "page", "guide"];
-    const stages = names.map((name, index): BlueprintLeafStage => ({
-      kind: "leaf",
-      name,
-      worker: "implementer",
-      prompt: "true",
-      gates: [],
-      to: [{ stage: names[index + 1] ?? "end" }],
-    }));
-    const factory: CompiledFactory = {
-      ...compiled.factory,
-      scorers: {},
-      blueprint: {
-        worker: "foreman",
-        start: [{ stage: "api" }],
-        stages: Object.fromEntries(stages.map((stage) => [stage.name, stage])),
-        parallel: [names],
-        stageIndex: Object.fromEntries(names.map((name) => [name, { scopePath: [], worker: "implementer", kind: "leaf" }])),
-      },
-    };
+    const factory = buildParallelFactory(names.map((name) => buildStage(name)));
     const { engine, stateStore, adapters } = setUp({ concurrency: 1 });
     const answer = stateStore[method].bind(stateStore) as (...args: unknown[]) => Promise<never>;
     let delayMs = 320;
@@ -185,6 +203,33 @@ describe("a run", () => {
     const runs = (await stateStore.listRunsForTask(id)).filter(({ stageName }) => stageName);
     runs.sort((a, b) => a.startedAt.localeCompare(b.startedAt));
     expect(runs.map(({ stageName }) => stageName)).toEqual(names);
+  });
+
+  // The stages after a group wait until the model has said where the group begins.
+  test.each([
+    ["and keywords pick it instead", true, ["one", "page"]],
+    ["and the group fails", false, ["page"]],
+  ])("of a stage after a group starts when the model that picks the group's start hangs, %s", async (_, fallbackToDeterministic, expected) => {
+    const group: BlueprintScopeStage = {
+      kind: "scope",
+      name: "api",
+      worker: "implementer",
+      gates: [],
+      start: [{ stage: "one", when: "The database changes" }, { stage: "two" }],
+      stages: { one: buildStage("one"), two: buildStage("two") },
+      to: [],
+    };
+    const { engine, stateStore, adapters } = setUp({ concurrency: 1 });
+    const model = Bun.serve({ port: 0, fetch: () => new Promise<Response>(() => {}) });
+    cleanups.push(() => model.stop(true));
+    const client = new OpenAIChatClient({ apiKey: "key", baseUrl: model.url.href, timeoutMs: 100 });
+    const evaluator = new LlmBlueprintEvaluator({ client, fallbackToDeterministic });
+    const orchestrator = new BlueprintOrchestrator({ ...adapters, runEngine: engine, evaluator });
+    const factory = buildParallelFactory([group, buildStage("page")]);
+    const { id } = await orchestrator.startTask(factory, { prompt: "The database changes" });
+    await orchestrator.runUntilBlocked(id);
+    const names = (await stateStore.listRunsForTask(id)).flatMap(({ stageName }) => stageName ?? []);
+    expect(names).toEqual(expected);
   });
 
   test("keeps its limits in the sandbox that opens a task's pull request", async () => {

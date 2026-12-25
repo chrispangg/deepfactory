@@ -79,6 +79,12 @@ With several servers on one PostgreSQL database, a server only takes over a task
 Select the square button in the task's chat, or run:
 
 ```bash
+specfoundry stop <task-id>
+```
+
+That uses your [remote](/docs/reference/cli#remotes-specfoundry-remote). To name the server instead:
+
+```bash
 specfoundry task cancel <task-id> --server https://foundry.example.com --token <key>
 ```
 
@@ -166,7 +172,7 @@ The same conditions work in a `start` with several choices, for the Blueprint an
 
 SpecFoundry evaluates conditional edges using:
 
-- **`LlmBlueprintEvaluator`** — Automatically active when `llm.provider` is `anthropic` or `openai` (or when `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` is set and harness is not `mock`), with automatic fallback to deterministic matching.
+- **`LlmBlueprintEvaluator`** — Automatically active when `llm.provider` is `anthropic` or `openai` (or when `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` is set and harness is not `mock`), with automatic fallback to deterministic matching if the model fails or takes longer than a minute.
 - **`DeterministicBlueprintEvaluator`** — Active in `mock` mode or when `llm.provider: heuristic` is configured; matches explicit keywords and structured outputs without external LLM calls. The condition with the largest share of its words in the text wins, and the first one on a tie.
 
 If no condition fits, the task takes the edge without a `when`, or else the first edge.
@@ -197,7 +203,9 @@ Select **Approve** on the home page or in the chat to answer `approved`.
 
 To ask for changes, open the chat and say what to change in the message box. This answers `revise` with your message as the note, and the stage runs again with it.
 
-For any other answer, use the CLI or REST API.
+From a terminal, use [`specfoundry approve` or `specfoundry revise "<what to change>"`](/docs/reference/cli#answering-replying-and-stopping). If several approvals are open, add `--stage <name>`.
+
+For any other answer, use `specfoundry gate respond` or the REST API.
 
 ### Where an Answer Leads
 

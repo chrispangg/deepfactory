@@ -1,79 +1,25 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { describe, expect, test } from "bun:test";
+import { chmodSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { buildChat } from "@specfoundry/web/chat/build-chat";
 import { loadChat } from "@specfoundry/web/chat/chat-source";
 import { toChatLines } from "../src/chat-lines.ts";
 import { describeAddress } from "../src/repo.ts";
 import { createServerApi } from "../src/server-api.ts";
-import { cleanUp, cleanups, createHost, type Host, type Server, waitFor } from "./blueprint-host.ts";
-import { type RunOptions, runCli, runCliInTerminal, startCli } from "./cli-process.ts";
+import { cleanups, type Server, waitFor } from "./blueprint-host.ts";
+import { useConnectedRepo, WITH_APPROVAL, withoutWarning } from "./connected-repo.ts";
 
 /** Sends work with the real command, to real servers that can be killed. */
-const FACTORY = `
-schemaVersion: "0.2.0"
-name: retry-factory
-repositories: []
-workerDefaults:
-  harness: { type: claude-code, model: none }
-blueprint:
-  worker: foreman
-  start: { to: code }
-  stages:
-    code: { worker: builder, prompt: Write it., to: ship }
-    ship: { worker: foreman, prompt: Ship it., to: end }
-`;
-const WITH_APPROVAL = FACTORY.replace(
-  "Write it.,",
-  "Write it., gates: { signoff: { prompt: Is it good?, outputs: \"'approved' or 'revise'\" } },",
-);
-
-let root: string;
-let home: string;
-let repo: string;
-
-beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), "specfoundry-send-"));
-  home = join(root, "home");
-  repo = join(root, "shop");
-  mkdirSync(home);
-});
-
-afterEach(async () => {
-  await cleanUp();
-  rmSync(root, { recursive: true, force: true });
-});
-
-function git(...args: string[]): string {
-  const done = Bun.spawnSync(["git", "-c", "user.name=T", "-c", "user.email=t@example.com", ...args], { cwd: repo });
-  if (done.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${done.stderr}`);
-  return done.stdout.toString().trim();
-}
+const work = useConnectedRepo();
+const { run, start, runInTerminal, git, connect } = work;
 
 function commit(file: string): string {
-  writeFileSync(join(repo, file), `${file}\n`);
+  writeFileSync(join(work.repo, file), `${file}\n`);
   git("add", file);
   git("commit", "--quiet", "-m", `Add ${file}`);
   return git("rev-parse", "HEAD");
 }
 
-const run = (args: string[], options: Partial<RunOptions> = {}) => runCli(args, { cwd: repo, home, ...options });
-const start = (args: string[]) => startCli(args, { cwd: repo, home });
-const runInTerminal = (args: string[], answers: Array<[string, string]>) =>
-  runCliInTerminal(args, answers, { cwd: repo, home });
-
-/** A server, and a clone of the repo that's connected to it. */
-async function connect(factory = FACTORY): Promise<{ host: Host; server: Server }> {
-  const host = await createHost({ factory, database: "sqlite" });
-  const server = await host.serve();
-  Bun.spawnSync(["git", "clone", "--quiet", host.remote, repo]);
-  expect(await run(["remote", "add", "local", server.url])).toMatchObject({ code: 0 });
-  return { host, server };
-}
-
-/** Without the warning that a custom agent, such as the scripted one, calls its model itself. */
-const withoutWarning = (text: string) => text.replace(/^ {2}! This agent calls its model itself.*\n/gm, "");
 const readId = (text: string) => /task-[\w-]+/.exec(text)![0];
 const listTasks = async (server: Server) => {
   const { tasks } = (await (await fetch(`${server.url}/api/tasks`)).json()) as {
@@ -148,7 +94,7 @@ describe("sending work", () => {
   test("asks before it leaves out files that aren't committed", async () => {
     const { host, server } = await connect();
     host.hold("code");
-    writeFileSync(join(repo, "draft.txt"), "draft\n");
+    writeFileSync(join(work.repo, "draft.txt"), "draft\n");
     const problem = "1 changed file isn't committed, so the server won't see it.";
     expect(await run(["send", "Fix it", "--detach"])).toMatchObject({ code: 2, stderr: expect.stringContaining(problem) });
     expect(await runInTerminal(["send", "Fix it", "--detach"], [[problem, "\r"]])).toMatchObject({ code: 2 });
@@ -217,13 +163,13 @@ describe("a repo on a git host", () => {
       },
     });
     cleanups.push(() => server.stop(true));
-    const bare = join(root, "bare.git");
+    const bare = join(work.root, "bare.git");
     Bun.spawnSync(["git", "init", "--quiet", "--bare", "--initial-branch=main", bare]);
-    Bun.spawnSync(["git", "init", "--quiet", "--initial-branch=main", repo]);
+    Bun.spawnSync(["git", "init", "--quiet", "--initial-branch=main", work.repo]);
     commit("README.md");
     git("push", "--quiet", bare, "main");
     git("remote", "add", "origin", "git@github.com:acme/shop.git");
-    const ssh = join(root, "ssh.sh");
+    const ssh = join(work.root, "ssh.sh");
     writeFileSync(ssh, `#!/bin/sh\nfor last; do :; done\nexec \${last%% *} "${bare}"\n`);
     chmodSync(ssh, 0o755);
     await run(["remote", "add", "team", `http://127.0.0.1:${server.port}`]);
@@ -319,7 +265,8 @@ describe("following work", () => {
     const id = readId(sent.stdout);
     expect(sent.code).toBe(3);
     expect(sent.stdout).toContain("Needs approval: Is it good?");
-    expect(sent.stdout).toContain(`Answer at ${server.url}/chat?id=${id}`);
+    expect(sent.stdout).toContain(`specfoundry approve ${id}\n`);
+    expect(sent.stdout).toContain(`${server.url}/chat?id=${id}`);
 
     const waiting = start(["follow", "--wait"]);
     await waitFor("the question", () => waiting.output.stdout.includes("Is it good?"));
@@ -341,16 +288,19 @@ describe("following work", () => {
     expect(stdout).toContain("\nFailed");
   }, 30_000);
 
-  test("Ctrl-C stops watching, not the work", async () => {
+  test.each([
+    ["Ctrl-C", "SIGINT", 130],
+    ["docker stop", "SIGTERM", 143],
+  ] as const)("%s stops watching, not the work", async (_name, signal, exitCode) => {
     const { host, server } = await connect();
     host.hold("code");
     const watching = start(["send", "Fix it"]);
     await host.waitForStage("code");
     await Bun.sleep(300);
-    watching.kill("SIGINT");
+    watching.kill(signal);
     const { code, stdout, stderr } = await watching.ended;
     const id = readId(stdout);
-    expect(code).toBe(130);
+    expect(code).toBe(exitCode);
     expect(stderr).toContain(`Watch again: specfoundry follow ${id}`);
     host.release("code");
     expect(await server.waitForEnd(id)).toMatchObject({ status: "completed" });
@@ -379,4 +329,27 @@ test("lists this repo's work, and never guesses between several", async () => {
   const asked = await run(["follow"]);
   expect(asked).toMatchObject({ code: 2, stderr: expect.stringContaining("Say which: specfoundry follow <id>") });
   expect(asked.stderr).toContain("First");
+}, 30_000);
+
+test("says why Git refuses a repo that another user owns", async () => {
+  const { server } = await connect();
+  // Without the repo's own settings, this one would be used instead.
+  await run(["remote", "add", "other", server.url, "--global"]);
+  const env = { GIT_TEST_ASSUME_DIFFERENT_OWNER: "1" };
+  for (const args of [["send", "Fix it"], ["list"], ["open"], ["follow", "task-1"], ["remote", "use", "local"]]) {
+    const { code, stderr } = await run(args, { env });
+    expect(code).toBe(2);
+    expect(stderr).toContain("detected dubious ownership");
+    expect(stderr).toContain("git config --global --add safe.directory");
+    expect(stderr).toContain('--user "$(id -u):$(id -g)"');
+  }
+  // As in a container, where the server comes from the environment.
+  expect(await run(["list"], { env: { ...env, SPECFOUNDRY_SERVER_URL: server.url } })).toMatchObject({
+    code: 2,
+    stderr: expect.stringContaining("detected dubious ownership"),
+  });
+  expect(await run(["list"], { cwd: work.root })).toMatchObject({
+    code: 2,
+    stderr: expect.stringContaining("This folder isn't a Git repo."),
+  });
 }, 30_000);

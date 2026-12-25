@@ -1,7 +1,7 @@
 import { canAsk, confirm } from "./ask.ts";
 import { CliError } from "./cli-error.ts";
 import type { CliIo } from "./cli.ts";
-import { isInRepo, runGit } from "./git.ts";
+import { isInRepo, requireOwnRepo, requireRepo, runGit } from "./git.ts";
 import { COMMAND, ENV_PREFIX, SETTINGS_NAME } from "./names.ts";
 import { cleanText, connect, findServer, forgetServer, normalizeAddress, parseServerAddress } from "./servers.ts";
 
@@ -30,13 +30,12 @@ function readSetting(key: string, scope?: Scope): string | undefined {
 
 function getScope(flags: Flags): Scope {
   if (flags.global) return "--global";
-  if (!isInRepo()) {
-    throw new CliError("This folder isn't a Git repo. Go to one, or add --global to use it for every repo.");
-  }
+  requireRepo("Go to one, or add --global to use it for every repo.");
   return "--local";
 }
 
 function readRemotes(): { addresses: Map<string, string>; defaultName: string | undefined } {
+  requireOwnRepo();
   const { stdout } = gitConfig(["-z", "--get-regexp", `^${SETTINGS_NAME}\\..+\\.url$`]);
   const addresses = new Map<string, string>();
   for (const entry of stdout.split("\0")) {
