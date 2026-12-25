@@ -116,7 +116,7 @@ If you start a task with `--start-stage` at a stage in the middle of a list, tha
 
 When a `to:` or `start:` has several choices, or a gate has a `when:`:
 
-- **LLM Evaluator (`LlmBlueprintEvaluator`)** — Used automatically when `llm.provider` is `anthropic` or `openai` (or when `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` is present and harness is not `mock`). Falls back to deterministic routing on API errors.
+- **LLM Evaluator (`LlmBlueprintEvaluator`)** — Used automatically when `llm.provider` is `anthropic` or `openai` (or when `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` is present and harness is not `mock`). Falls back to deterministic routing on API errors, or after a minute without an answer.
 - **Deterministic Evaluator (`DeterministicBlueprintEvaluator`)** — Used when `llm.provider: heuristic` or `SPECFOUNDRY_HARNESS=mock`.
 
 For what happens after each answer to a gate, see [Where an Answer Leads](/docs/concepts/blueprints-and-gates#where-an-answer-leads).

@@ -14,6 +14,9 @@ import {
   type ScorerJudge,
 } from "./scorer-engine.ts";
 
+/** How long a model may take to answer. Stages can be waiting for it, so a hung request has to fail. */
+const ANSWER_TIMEOUT_MS = 60_000;
+
 export type LlmFetchLike = (input: string | URL, init?: RequestInit) => Promise<Response>;
 
 export interface LlmCompletionRequest {
@@ -52,6 +55,7 @@ export interface AnthropicClientOptions {
   defaultModel?: string;
   baseUrl?: string;
   fetchImpl?: LlmFetchLike;
+  timeoutMs?: number;
 }
 
 export class AnthropicMessagesClient implements LlmCompletionClient {
@@ -62,6 +66,7 @@ export class AnthropicMessagesClient implements LlmCompletionClient {
   private readonly defaultModel: string;
   private readonly baseUrl: string;
   private readonly fetchImpl: LlmFetchLike;
+  private readonly timeoutMs: number;
 
   constructor(options: AnthropicClientOptions = {}) {
     this.apiKey = options.apiKey;
@@ -70,6 +75,7 @@ export class AnthropicMessagesClient implements LlmCompletionClient {
     this.defaultModel = options.defaultModel ?? "claude-haiku-4-5";
     this.baseUrl = (options.baseUrl ?? "https://api.anthropic.com").replace(/\/+$/, "");
     this.fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init));
+    this.timeoutMs = options.timeoutMs ?? ANSWER_TIMEOUT_MS;
   }
 
   private async resolveApiKey(): Promise<string> {
@@ -90,6 +96,7 @@ export class AnthropicMessagesClient implements LlmCompletionClient {
     const model = req.model ?? this.defaultModel;
     const res = await this.fetchImpl(`${this.baseUrl}/v1/messages`, {
       method: "POST",
+      signal: AbortSignal.timeout(this.timeoutMs),
       headers: {
         "x-api-key": apiKey,
         "anthropic-version": "2023-06-01",
@@ -127,6 +134,7 @@ export interface OpenAIClientOptions {
   defaultModel?: string;
   baseUrl?: string;
   fetchImpl?: LlmFetchLike;
+  timeoutMs?: number;
 }
 
 export class OpenAIChatClient implements LlmCompletionClient {
@@ -137,6 +145,7 @@ export class OpenAIChatClient implements LlmCompletionClient {
   private readonly defaultModel: string;
   private readonly baseUrl: string;
   private readonly fetchImpl: LlmFetchLike;
+  private readonly timeoutMs: number;
 
   constructor(options: OpenAIClientOptions = {}) {
     this.apiKey = options.apiKey;
@@ -145,6 +154,7 @@ export class OpenAIChatClient implements LlmCompletionClient {
     this.defaultModel = options.defaultModel ?? "gpt-4o-mini";
     this.baseUrl = (options.baseUrl ?? "https://api.openai.com").replace(/\/+$/, "");
     this.fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init));
+    this.timeoutMs = options.timeoutMs ?? ANSWER_TIMEOUT_MS;
   }
 
   private async resolveApiKey(): Promise<string> {
@@ -165,6 +175,7 @@ export class OpenAIChatClient implements LlmCompletionClient {
     const model = req.model ?? this.defaultModel;
     const res = await this.fetchImpl(`${this.baseUrl}/v1/chat/completions`, {
       method: "POST",
+      signal: AbortSignal.timeout(this.timeoutMs),
       headers: {
         Authorization: `Bearer ${apiKey}`,
         "content-type": "application/json",
