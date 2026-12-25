@@ -28,7 +28,7 @@ Most commands that execute runs or query `StateStore` accept these overrides (wh
 | `--db <path>` | Override SQLite database path |
 | `--artifacts <dir>` | Override local artifact storage directory |
 | `--secrets-file <path>` | Override `.env.secrets` file path |
-| `--harness <name>` | `auto`, `claude-code`, `codex`, `opencode`, `gemini-cli`, `mock`, or a custom harness type |
+| `--harness <name>` | `auto`, `claude-code`, `codex`, `opencode`, `gemini-cli`, `pi`, `mock`, or a custom harness type |
 | `--sandbox <kind>` | `docker`, `local`, or `azure-aca-sessions` |
 | `--env-file <path>` | Read variables from a file. A `.env` file [isn't read by itself](#inside-a-repository-you-dont-trust) |
 | `--json` | Emit machine-readable JSON output |
@@ -228,7 +228,7 @@ Start the Control Plane HTTP + SSE API, CronScheduler, RunWorkerPool, Multi-Agen
 | `--port <num>` | Listen port (default `4310`) |
 | `--web-dir <dir>` | Static Next.js export directory (defaults to `apps/web/out`) |
 | `--runtime <path>` | Path to `runtime.yaml` |
-| `--harness <name>` | Override default harness (`auto`, `mock`, `claude-code`, `codex`, `opencode`, `gemini-cli`) |
+| `--harness <name>` | Override default harness (`auto`, `mock`, `claude-code`, `codex`, `opencode`, `gemini-cli`, `pi`) |
 | `--sandbox <kind>` | Override sandbox provider (`docker`, `local`, `azure-aca-sessions`) |
 
 If other machines can reach a new server and no API keys are set, the first start [makes an admin key](/docs/self-hosting/security-and-networking#when-no-keys-are-set) and prints it.

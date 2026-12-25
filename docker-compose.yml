@@ -28,10 +28,10 @@ services:
     networks:
       - specfoundry
 
-  # Builds the default sandbox image (Claude Code, Codex, Gemini CLI and OpenCode) and exits.
+  # Builds the default sandbox image (Claude Code, Codex, Gemini CLI, OpenCode and Pi) and exits.
   # Agent sandboxes start from this image, so the exited container is expected.
   sandbox-image:
-    image: specfoundry-agents:1
+    image: specfoundry-agents:2
     build:
       context: ./deploy/sandbox
     command: ["true"]

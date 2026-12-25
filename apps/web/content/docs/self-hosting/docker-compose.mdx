@@ -18,13 +18,13 @@ docker compose up --build -d
 | --- | --- |
 | `postgres` | `postgres:16-alpine` with persistent `specfoundry_pgdata` volume and `pg_isready` healthcheck. Migrations run automatically on Control Plane boot. |
 | `control-plane` | Exposes `${SPECFOUNDRY_PORT:-4310}:4310`, mounts `specfoundry_data:/data` (`/data/artifacts`, `/data/repo-cache`, `/data/.env.secrets`), mounts `${SPECFOUNDRY_FACTORY_HOST_DIR:-./examples/sample-factory}:/factory:ro`, and mounts `${DOCKER_SOCKET_PATH:-/var/run/docker.sock}:/var/run/docker.sock`. |
-| `sandbox-image` | Builds the [default sandbox image](/docs/foundry-config/runners-and-sandboxes#default-sandbox-image) (`specfoundry-agents:1`, about 2.5 GB), then exits. `control-plane` starts after it. |
+| `sandbox-image` | Builds the [default sandbox image](/docs/foundry-config/runners-and-sandboxes#default-sandbox-image) (`specfoundry-agents:2`, about 2.8 GB), then exits. `control-plane` starts after it. |
 
 ### Upgrading
 
 Run `docker compose up --build -d` after every update, so the sandbox image is rebuilt along with the Control Plane. To rebuild only the sandbox image, run `docker compose build sandbox-image`.
 
-If your runners still name `node:22-bookworm`, real agents can't start, because that image has no agent CLIs. Change `dockerImage` to `specfoundry-agents:1`, or to your own image.
+If your runners still name `node:22-bookworm`, real agents can't start, because that image has no agent CLIs. Change `dockerImage` to `specfoundry-agents:2`, or to your own image.
 
 If you never set `SPECFOUNDRY_API_KEYS`, sign-in stays off after the upgrade, and the web app now warns you. See [how to turn it on](/docs/self-hosting/security-and-networking#when-no-keys-are-set).
 

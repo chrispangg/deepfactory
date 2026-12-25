@@ -11,6 +11,7 @@ const AGENT_NAMES = new Map([
   ["codex", "Codex"],
   ["opencode", "OpenCode"],
   ["gemini-cli", "Gemini CLI"],
+  ["pi", "Pi"],
   ["mock", "Practice agent"],
 ]);
 
