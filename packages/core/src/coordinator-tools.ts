@@ -24,6 +24,8 @@ export interface CoordinatorToolContext {
   orchestrator: BlueprintOrchestrator;
   factory?: CompiledFactory;
   secretRedactor?: SecretRedactor;
+  /** Optional cap on simultaneously active child runs and Blueprint tasks in this workspace. */
+  maxActiveChildrenPerWorkspace?: number;
   /** Optional hook to drive a newly started Blueprint task in the background (e.g. with SSE broadcast). */
   onTaskStarted?: (taskId: string) => void;
 }
@@ -517,6 +519,37 @@ async function assertWorkspaceTask(ctx: CoordinatorToolContext, taskId: string):
   return task;
 }
 
+const ACTIVE_CHILD_RUN_STATUSES = new Set<RunRecord["status"]>([
+  "queued",
+  "running",
+  "paused_on_gate",
+]);
+const ACTIVE_CHILD_TASK_STATUSES = new Set<TaskRecord["status"]>([
+  "queued",
+  "running",
+  "waiting_on_gate",
+]);
+
+async function assertUnderActiveChildrenCap(ctx: CoordinatorToolContext): Promise<void> {
+  const cap = ctx.maxActiveChildrenPerWorkspace;
+  if (cap === undefined || !Number.isFinite(cap) || cap <= 0) return;
+
+  const [runs, tasks] = await Promise.all([
+    ctx.stateStore.listRuns({ workspaceId: ctx.workspace.id, limit: 200 }),
+    ctx.stateStore.listTasksForWorkspace(ctx.workspace.id, 200),
+  ]);
+  const activeStandaloneRuns = runs.filter(
+    (r) => !r.taskId && ACTIVE_CHILD_RUN_STATUSES.has(r.status),
+  ).length;
+  const activeTasks = tasks.filter((t) => ACTIVE_CHILD_TASK_STATUSES.has(t.status)).length;
+  const activeTotal = activeStandaloneRuns + activeTasks;
+  if (activeTotal >= cap) {
+    throw new Error(
+      `Workspace '${ctx.workspace.id}' already has ${activeTotal} active child run(s)/task(s) (limit: ${cap}). Wait for active work to finish or stop an existing run before starting another.`,
+    );
+  }
+}
+
 export async function executeCoordinatorTool(
   ctx: CoordinatorToolContext,
   toolName: string,
@@ -530,6 +563,7 @@ export async function executeCoordinatorTool(
 
     const requestedWorker = typeof args.worker === "string" ? args.worker.trim() || undefined : undefined;
     const resolvedWorker = assertCoordinatorCanSpawnWorker(ctx.factory, requestedWorker);
+    await assertUnderActiveChildrenCap(ctx);
 
     const baseBranch = typeof args.baseBranch === "string" ? args.baseBranch.trim() || undefined : undefined;
     const openPr = typeof args.openPr === "boolean" ? args.openPr : true;
@@ -568,6 +602,7 @@ export async function executeCoordinatorTool(
         `Factory '${ctx.factory?.name ?? "default"}' does not define a blueprint. Use 'spawn_worker_run' instead.`,
       );
     }
+    await assertUnderActiveChildrenCap(ctx);
 
     const baseBranch = typeof args.baseBranch === "string" ? args.baseBranch.trim() || undefined : undefined;
     const repo = parseRepoSpecArg(args.repo, ctx.workspace.repos, {

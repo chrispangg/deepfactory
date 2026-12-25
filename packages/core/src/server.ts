@@ -493,6 +493,8 @@ export interface ControlPlaneDeps {
   enableWorker?: boolean;
   /** Whether the Foreman Coordinator workspace API & feature are enabled. Defaults to true. */
   enableCoordinator?: boolean;
+  /** Optional cap on simultaneously active child runs and Blueprint tasks per workspace. */
+  maxActiveChildrenPerWorkspace?: number;
   /** Optional extra SecretRedactor applied to persisted/streamed workspace text. */
   secretRedactor?: SecretRedactor;
   /** Shared HMAC secret for /api/v1/mcp/multi-agent run-scoped bearer tokens. */
@@ -1098,6 +1100,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         orchestrator: deps.orchestrator,
         getFactory: () => currentFactory,
         secretRedactor: deps.secretRedactor,
+        maxActiveChildrenPerWorkspace: deps.maxActiveChildrenPerWorkspace,
         onTaskStarted: executeTaskInBackground,
         tokenSecret: mcpTokenSecret,
       })

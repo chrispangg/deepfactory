@@ -6,15 +6,20 @@ import {
   type StateStore,
   type TaskBudget,
   type TaskRecord,
+  type WorkspaceRecord,
 } from "@deepagentsdk/factory-protocol";
 import { estimateHighestUse, ModelReplyReader, type ModelPrices } from "./model-usage.ts";
 import { DEFAULT_REPO_BUDGET, describeReachedDayLimit, getSpendingDay, limitRepoTask, type RepoBudget } from "./repo-budget.ts";
 import { describeReachedLimit, resolveTaskLimit, sumTaskUsage, type TaskUsage } from "./task-limit.ts";
 
 type LimitedTask = Pick<TaskRecord, "id" | "factorySource" | "budget">;
+type LimitedWorkspace = Pick<WorkspaceRecord, "id" | "factorySource">;
 
-/** The task or run that the server asks a model for. A task can be named before it's saved. */
-export type RequestedFor = { task: LimitedTask } | { run: RunRecord };
+/** The task, run, or coordinator workspace that the server asks a model for. */
+export type RequestedFor =
+  | { task: LimitedTask }
+  | { run: RunRecord }
+  | { workspace: LimitedWorkspace };
 
 export interface ServerModelRequest {
   api: ModelRoute["api"];
@@ -82,7 +87,7 @@ export class UsageLimits {
   async findReachedLimit(run: RunRecord): Promise<string | undefined> {
     const top = await this.findTop({ run });
     if ("run" in top && !top.run.factorySource) return undefined;
-    const work = "task" in top ? top.task : top.run;
+    const work = "task" in top ? top.task : "workspace" in top ? top.workspace : top.run;
     return (
       describeReachedLimit(await this.getUsage(top), this.resolveTaskLimit(work)) ??
       (await this.findReachedDayLimit(work.factorySource))
@@ -99,7 +104,8 @@ export class UsageLimits {
     { api, model, body, maxTokens }: ServerModelRequest,
   ): Promise<{ refusal: string } | { count: CountReply } | undefined> {
     const top = await this.findTop(requestedFor);
-    const { id, factorySource } = "task" in top ? top.task : top.run;
+    const subject = "task" in top ? top.task : "workspace" in top ? top.workspace : top.run;
+    const { id, factorySource } = subject;
     if (!factorySource) return undefined;
 
     const highest = estimateHighestUse(model, body, maxTokens, this.modelPrices);
@@ -114,7 +120,7 @@ export class UsageLimits {
       ]);
       return { task, spentUsd };
     };
-    const limit = this.resolveTaskLimit("task" in top ? top.task : top.run);
+    const limit = this.resolveTaskLimit(subject);
     const runs = await this.getRunUsage(top);
     const usage = addUsage(runs, await this.stateStore.addServerModelUsage(id, NOTHING));
     const spentUsd = await this.stateStore.addRepoSpending(repo, day, 0);
@@ -159,19 +165,22 @@ export class UsageLimits {
 
   private async getUsage(top: RequestedFor): Promise<TaskUsage> {
     const runs = await this.getRunUsage(top);
-    const { id, factorySource } = "task" in top ? top.task : top.run;
+    const { id, factorySource } = "task" in top ? top.task : "workspace" in top ? top.workspace : top.run;
     return factorySource ? addUsage(runs, await this.stateStore.addServerModelUsage(id, NOTHING)) : runs;
   }
 
   /** What the agents used, without the server's own requests. */
   private async getRunUsage(top: RequestedFor): Promise<TaskUsage> {
     if ("task" in top) return sumTaskUsage(await this.stateStore.listRunTree(top.task.id));
+    if ("workspace" in top) {
+      return sumTaskUsage(await this.stateStore.listRuns({ workspaceId: top.workspace.id, limit: 1000 }));
+    }
     return sumTaskUsage([top.run, ...(await this.stateStore.listRuns({ parentRunId: top.run.id, limit: 1000 }))]);
   }
 
   /** The task that a run belongs to, at any depth, or else its first run. */
   private async findTop(requestedFor: RequestedFor): Promise<RequestedFor> {
-    if ("task" in requestedFor) return requestedFor;
+    if ("task" in requestedFor || "workspace" in requestedFor) return requestedFor;
     let top = requestedFor.run;
     while (!top.taskId && top.parentRunId) {
       const parent = await this.stateStore.getRun(top.parentRunId);

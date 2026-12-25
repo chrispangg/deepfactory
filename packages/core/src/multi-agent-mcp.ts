@@ -362,6 +362,8 @@ export interface MultiAgentMcpServerOptions {
   getFactory?: () => CompiledFactory | undefined;
   /** Optional SecretRedactor applied to coordinator tool responses. */
   secretRedactor?: SecretRedactor;
+  /** Optional cap on simultaneously active child runs and Blueprint tasks per workspace. */
+  maxActiveChildrenPerWorkspace?: number;
   /** Optional callback to run newly started Blueprint tasks asynchronously (with SSE broadcasting). */
   onTaskStarted?: (taskId: string) => void;
   /** Polling interval in ms used by wait_for_children (default 200ms). */
@@ -384,6 +386,7 @@ export class MultiAgentMcpServer {
   private readonly orchestrator?: BlueprintOrchestrator;
   private readonly getFactory?: () => CompiledFactory | undefined;
   private readonly secretRedactor?: SecretRedactor;
+  private readonly maxActiveChildrenPerWorkspace?: number;
   private readonly onTaskStarted?: (taskId: string) => void;
   private readonly pollIntervalMs: number;
   private readonly maxWaitMs: number;
@@ -395,6 +398,7 @@ export class MultiAgentMcpServer {
     this.orchestrator = options.orchestrator;
     this.getFactory = options.getFactory;
     this.secretRedactor = options.secretRedactor;
+    this.maxActiveChildrenPerWorkspace = options.maxActiveChildrenPerWorkspace;
     this.onTaskStarted = options.onTaskStarted;
     this.pollIntervalMs = options.pollIntervalMs ?? 200;
     this.maxWaitMs = options.maxWaitMs ?? MAX_WAIT_SEC * 1000;
@@ -556,6 +560,7 @@ export class MultiAgentMcpServer {
         orchestrator: this.orchestrator,
         factory: this.getFactory?.(),
         secretRedactor: this.secretRedactor,
+        maxActiveChildrenPerWorkspace: this.maxActiveChildrenPerWorkspace,
         onTaskStarted: this.onTaskStarted,
       },
       toolName,

@@ -84,6 +84,7 @@ export interface BootstrappedRuntime {
   repoFactories: RepoFactories;
   evaluator: BlueprintEvaluator;
   scorerEngine: ScorerEngine;
+  usageLimits: UsageLimits;
   workerConfig: {
     mode: "all" | "api" | "worker";
     concurrency: number;
@@ -646,6 +647,7 @@ export async function bootstrapRuntime(
     repoFactories,
     evaluator,
     scorerEngine,
+    usageLimits,
     workerConfig,
     maxBlueprintSteps,
     forceHarnessType,

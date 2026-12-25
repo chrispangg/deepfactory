@@ -208,6 +208,12 @@ Both direct server-side coordinator turns and optional sandboxed turns over `POS
 - **Human-only approvals:** `answer_gate` is intentionally never exposed to the coordinator; Blueprint gates always require a human answer.
 - **Workspace isolation & HMAC role claims:** Every tool enforces `workspaceId` ownership and redacts secrets. On `POST /api/v1/mcp/multi-agent`, HMAC bearer tokens carry optional `workspaceId` and `role: "coordinator" | "worker"` claims — only coordinator-role tokens see or execute coordinator tools, while ordinary worker tokens remain limited to parent/child tools.
 
+### Turn Execution Modes, Session Rollover & Budgets
+
+- **Direct LLM loop (default, `coordinator.executionMode: "direct"`):** Executes multi-round tool calling (up to 8 rounds per wake) directly on the Control Plane against Anthropic Messages or OpenAI-compatible (OpenAI, OpenRouter, DeepSeek) endpoints configured under `llm` in `runtime.yaml`, with a deterministic offline `mock` client when running with `DEEPFACTORY_HARNESS=mock` or `llm.provider: heuristic`.
+- **Optional no-repo sandbox fallback (`coordinator.executionMode: "sandbox"`):** Runs the factory's Foreman CLI harness in a lightweight no-repo sandbox on the dedicated coordinator lane using a coordinator-scoped HMAC bearer token to `POST /api/v1/mcp/multi-agent`.
+- **Rolling session compaction & safety:** Long workspace histories compact older messages into bounded `workspaces.session_summary` checkpoints (`compacted_through_seq`), all persisted messages/tool outputs/summaries pass through `SecretRedactor`, `coordinator.maxActiveChildrenPerWorkspace` bounds active delegation fan-out, and `UsageLimits` + `budgets` enforce token/USD/daily repo-factory spend caps before every model call.
+
 ### Debounced Lifecycle Wakes & Rate Limits
 
 - `CloudAgentRunEngine` enqueues a deduplicated `child_run_finished` event whenever a standalone workspace worker run succeeds, fails, or is cancelled.
