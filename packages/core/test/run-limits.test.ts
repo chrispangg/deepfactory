@@ -13,7 +13,7 @@ import type {
   SandboxHandle,
   SandboxLimits,
 } from "@specfoundry/protocol";
-import { type CompiledFactory, compileFactory } from "@specfoundry/spec";
+import { type BlueprintLeafStage, type CompiledFactory, compileFactory } from "@specfoundry/spec";
 import {
   BlueprintOrchestrator,
   buildMultiAgentSystemPromptHint,
@@ -138,6 +138,51 @@ describe("a run", () => {
       });
     await Promise.all([execute(first), execute(second)]);
     expect(started).toEqual([first.id, second.id]);
+  });
+
+  // Each answer takes half as long as the one before it, so stages that don't wait for each other swap.
+  test.each([
+    ["the approvals", "listGatesForTask", undefined],
+    ["the runs", "listRunsForTask", undefined],
+    ["the runs", "listRunsForTask", SOURCE],
+    ["what the task used", "listRunTree", undefined],
+    ["a stage's first events", "appendEvent", undefined],
+  ] as const)("of stages at the same time starts in order while the database is slow with %s (%#)", async (_, method, factorySource) => {
+    const compiled = compileFactory(resolve(import.meta.dir, "../../../examples/sample-factory"));
+    if (!compiled.ok) throw new Error("The sample factory doesn't compile");
+    const names = ["api", "page", "guide"];
+    const stages = names.map((name, index): BlueprintLeafStage => ({
+      kind: "leaf",
+      name,
+      worker: "implementer",
+      prompt: "true",
+      gates: [],
+      to: [{ stage: names[index + 1] ?? "end" }],
+    }));
+    const factory: CompiledFactory = {
+      ...compiled.factory,
+      scorers: {},
+      blueprint: {
+        worker: "foreman",
+        start: [{ stage: "api" }],
+        stages: Object.fromEntries(stages.map((stage) => [stage.name, stage])),
+        parallel: [names],
+        stageIndex: Object.fromEntries(names.map((name) => [name, { scopePath: [], worker: "implementer", kind: "leaf" }])),
+      },
+    };
+    const { engine, stateStore, adapters } = setUp({ concurrency: 1 });
+    const answer = stateStore[method].bind(stateStore) as (...args: unknown[]) => Promise<never>;
+    let delayMs = 320;
+    stateStore[method] = async (...args: unknown[]) => {
+      await Bun.sleep((delayMs /= 2));
+      return answer(...args);
+    };
+    const orchestrator = new BlueprintOrchestrator({ ...adapters, runEngine: engine });
+    const { id } = await orchestrator.startTask(factory, { prompt: "true", factorySource });
+    expect((await orchestrator.runUntilBlocked(id)).task).toMatchObject({ status: "completed" });
+    const runs = (await stateStore.listRunsForTask(id)).filter(({ stageName }) => stageName);
+    runs.sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+    expect(runs.map(({ stageName }) => stageName)).toEqual(names);
   });
 
   test("keeps its limits in the sandbox that opens a task's pull request", async () => {
