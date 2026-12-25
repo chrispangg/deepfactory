@@ -10,10 +10,11 @@ SpecFoundry is the **open-source, self-hosted Dokploy / Coolify of Warp.dev** �
   - Bun (`packages/core/src/server.ts`) serves `apps/web/out` alongside `/api/*`, `/api/v1/*`, `/webhooks/*`, and SSE streams (`/api/events/stream`, `/api/v1/runs/:id/stream`) from one container with zero proxy buffering.
   - `NEXT_OUTPUT=standalone` switches `apps/web/next.config.mjs` to standalone Next.js SSR for hosted deployments.
 - **Core workspace commands:**
-  - `bun run verify` — Full release gate (`typecheck` -> `bun test` -> `build:web` -> `build:demo` -> `docs:check` -> `docs:changed` -> `imports:check` -> `validate:sample` -> `run:sample:mock`).
-  - `bun run typecheck` — Workspace `tsc --noEmit` plus `apps/web` `next typegen && tsc --noEmit`.
+  - `bun run verify` — Full release gate (`typecheck` -> `bun test` -> `build:web` -> `build:demo` -> `build:site` -> `docs:check` -> `docs:changed` -> `imports:check` -> `validate:sample` -> `run:sample:mock`).
+  - `bun run typecheck` — Workspace `tsc --noEmit` plus `demo`, `apps/site` and `apps/web` `next typegen && tsc --noEmit`.
   - `bun run build:web` — Build default static export (`apps/web/out`). Run `NEXT_OUTPUT=standalone bun run build:web && bun run build:web` after changing `apps/web/next.config.mjs`, docs routes, or API routes.
   - `bun run build:demo` / `serve:demo` / `demo:record` — Build, open or re-record the public browser demo in `demo/`. No normal build or image contains it.
+  - `bun run build:site` / `serve:site` — Build or open the public website in `apps/site/`: the home page, with the demo at `/demo` and the docs at `/docs`. Needs `build:web` and `build:demo` first. No image contains it.
   - `bun run docs:check` — Validate all `apps/web/content/docs/**/meta.json` entries (no orphan MDX pages) and internal doc links/anchors (`next-validate-link`).
   - `bun run serve:sample` + `bun run --cwd apps/web dev` — Local backend (`127.0.0.1:4310`) + Next.js dev server (`127.0.0.1:4311`, rewrites `/api/*` and `/webhooks/*` to `SPECFOUNDRY_API_URL`).
   - `bun run imports:check` — Check the import rules for `apps/web/src/` below.
@@ -81,7 +82,7 @@ Paths in the right column are under `apps/web/content/docs/`:
 | `packages/adapter-store-drizzle/`, `packages/adapter-secrets-env/`, `packages/adapter-azure/` | `developers/plugins/state-artifact-secrets.mdx`, `developers/plugins/code-forge-and-notifiers.mdx`, `developers/plugins/sandbox-provider.mdx`, `self-hosting/azure-aca-hybrid.mdx` |
 | `apps/web/src/` (Control Plane views, Factory Studio, Spend Analytics, Auth Gate) | `(user-guide)/foundry-config/studio-and-analytics.mdx`, `developers/extending-control-plane.mdx`, `(user-guide)/index.mdx` |
 | `Dockerfile`, `docker-compose.yml`, `deploy/docker/entrypoint.sh`, `deploy/dokploy/docker-compose.azure-aca.yml`, `deploy/azure-aca/main.bicep` | `self-hosting/index.mdx`, `self-hosting/docker-compose.mdx`, `self-hosting/dokploy-and-coolify.mdx`, `self-hosting/azure-aca-hybrid.mdx`, `self-hosting/security-and-networking.mdx` |
-| `demo/` | `developers/contributing.mdx` |
+| `demo/`, `apps/site/` | `developers/contributing.mdx` |
 | `package.json`, `apps/web/package.json`, `apps/web/next.config.mjs`, `apps/web/scripts/check-*.mjs`, `origin.ci.ts` | `developers/contributing.mdx`, `developers/index.mdx`, `developers/extending-control-plane.mdx` |
 
 ### MDX Authoring Rules

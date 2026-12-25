@@ -18,6 +18,7 @@ Run the full verification loop from the repository root (`bun` `>= 1.4` and `nod
    - zero failing `bun test` cases across all workspaces (`packages/spec`, `packages/protocol`, `packages/adapter-secrets-env`, `packages/adapter-harness-*`, `packages/adapter-sandbox-docker`, `packages/adapter-store-drizzle`, `packages/adapter-azure`, `packages/core`, `apps/cli`)
    - Next.js 16 static export succeeds (`bun run build:web` -> `apps/web/out`, compiling Control Plane routes, Fumadocs MDX, static `/api/search`, `/llms.txt`, and `/llms-full.txt`)
    - `bun run build:demo` builds the browser demo into `apps/web/out-demo`
+   - `bun run build:site` builds the public website into `apps/site/out`
    - `bun run docs:check` passes with zero broken links/anchors and zero orphan MDX files unregistered in `meta.json`
    - `bun run docs:changed` finds a docs change next to the code change, or a commit that says why none is needed
    - `bun run imports:check` finds no import that breaks the rules for `apps/web/src/` in `AGENTS.md`
@@ -89,6 +90,7 @@ What each feature's tests cover, and what `verify` doesn't check, is in one file
 | [sandboxes.md](sandboxes.md) | Docker and local sandboxes, egress, size limits, `deploy/sandbox/` |
 | [scoring-and-benchmarks.md](scoring-and-benchmarks.md) | Scorers, LLM judges, benchmarks |
 | [settings-and-admin.md](settings-and-admin.md) | `/settings`, the Admin pages, Analytics, redirects from old links |
+| [site.md](site.md) | `apps/site/`, the public home page |
 | [spec-and-cli.md](spec-and-cli.md) | `packages/spec`, `packages/protocol`, `validate`, `inspect`, `doctor` |
 | [stores-and-secrets.md](stores-and-secrets.md) | SQLite and PostgreSQL stores, migrations, artifacts, secrets |
 | [web-build-and-docs.md](web-build-and-docs.md) | The HTTP server, `next.config.mjs`, the docs site |
