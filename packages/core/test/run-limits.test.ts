@@ -118,6 +118,23 @@ describe("a run", () => {
     expect((await stateStore.listRuns({}))[0]).toMatchObject({ factorySource: SOURCE });
   });
 
+  test("keeps its limits in the sandbox that opens a task's pull request", async () => {
+    const { engine, sandbox, repo } = setUp({ limits: { diskGb: 5 } });
+    for (const factorySource of [undefined, SOURCE]) {
+      const { id } = (await engine.enqueueRun({ prompt: "echo done > work.txt", repo, factorySource })).run;
+      await engine.executeRun(id);
+      sandbox.requests.length = 0;
+      const stopHere = async () => {
+        throw new Error("Not pushed.");
+      };
+      const options = { repo, taskId: "task", onBeforePush: stopHere, onPushStarted: stopHere };
+      await expect(engine.openPullRequest(id, options)).rejects.toThrow("Not pushed.");
+      expect(sandbox.requests).toMatchObject([
+        { isServerFactory: !factorySource, limits: { vcpus: 2, memoryGb: 4, diskGb: 5, hours: 2 } },
+      ]);
+    }
+  });
+
   test("ends at its time limit, with its work saved", async () => {
     const { engine, sandbox, stateStore, repo } = setUp({ limits: { hours: 1 / 3600 } });
     const prompt = "echo done > work.txt; exec sleep 30";
