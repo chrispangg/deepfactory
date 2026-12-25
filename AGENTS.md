@@ -30,7 +30,7 @@ shared (src/components/, src/lib/, src/types/)  -->  features (src/features/<fea
 ```
 
 - **Shared layer** (`src/components/`, `src/lib/`, `src/types/`): reusable UI primitives, API client, Fumadocs loader, shared types. Import only from other shared modules or external packages.
-- **Feature layer** (`src/features/<feature>/`): self-contained domain UI and utils (`analytics`, `auth`, `benchmarks`, `blueprints`, `changes`, `chat`, `docs`, `requests`, `scores`, `studio`). Import only from the same feature or `shared`. Never import across features (`src/features/<other>/`) or from `src/app/`; promote cross-cutting code to `shared`.
+- **Feature layer** (`src/features/<feature>/`): self-contained domain UI and utils (`admin`, `analytics`, `auth`, `benchmarks`, `blueprints`, `changes`, `chat`, `docs`, `requests`, `scores`). Import only from the same feature or `shared`. Never import across features (`src/features/<other>/`) or from `src/app/`; promote cross-cutting code to `shared`.
 - **App layer** (`src/app/`): Next.js App Router layouts, routes, route-group `_components/`, and `provider.tsx`. Composes `features` and `shared`.
 - **Shared with the CLI:** `apps/cli` imports the files under `exports` in `apps/web/package.json`. Those files, and what they import, use relative imports and no React or browser code.
 - **Direct imports only:** Keep zero barrel files (`index.ts` / `index.tsx`) inside `apps/web/src/`.
@@ -82,7 +82,7 @@ Paths in the right column are under `apps/web/content/docs/`:
 | `docker-compose.dind.yml` | `self-hosting/docker-compose.mdx`, `self-hosting/security-and-networking.mdx` |
 | `packages/protocol/` (7 ports, `NormalizedEvent`, conformance suites) | `developers/protocol-ports.mdx`, `developers/plugins/overview.mdx`, `developers/plugins/conformance-testing.mdx` |
 | `packages/adapter-store-drizzle/`, `packages/adapter-secrets-env/`, `packages/adapter-azure/` | `developers/plugins/state-artifact-secrets.mdx`, `developers/plugins/code-forge-and-notifiers.mdx`, `developers/plugins/sandbox-provider.mdx`, `self-hosting/azure-aca-hybrid.mdx` |
-| `apps/web/src/` (Control Plane views, Factory Studio, Spend Analytics, Auth Gate) | `(user-guide)/foundry-config/studio-and-analytics.mdx`, `developers/extending-control-plane.mdx`, `(user-guide)/index.mdx` |
+| `apps/web/src/` (Control Plane views, Server factory, Repo secrets, Spend Analytics, Auth Gate) | `(user-guide)/foundry-config/studio-and-analytics.mdx`, `developers/extending-control-plane.mdx`, `(user-guide)/index.mdx` |
 | `Dockerfile`, `docker-compose.yml`, `deploy/docker/entrypoint.sh`, `deploy/dokploy/docker-compose.azure-aca.yml`, `deploy/azure-aca/main.bicep` | `self-hosting/index.mdx`, `self-hosting/docker-compose.mdx`, `self-hosting/dokploy-and-coolify.mdx`, `self-hosting/azure-aca-hybrid.mdx`, `self-hosting/security-and-networking.mdx` |
 | `demo/`, `apps/site/` | `developers/contributing.mdx` |
 | `package.json`, `apps/web/package.json`, `apps/web/next.config.mjs`, `apps/web/scripts/check-*.mjs`, `origin.ci.ts`, `scripts/github-sync.sh` | `developers/contributing.mdx`, `developers/index.mdx`, `developers/extending-control-plane.mdx` |

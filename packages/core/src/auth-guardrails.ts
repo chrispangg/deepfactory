@@ -398,6 +398,24 @@ export function authenticateRequest(
   return { ok: true, authEnabled: true, principal };
 }
 
+/**
+ * Enforces the `admin` role for server-level administrative operations (such as managing
+ * per-repository secrets or writing server factory files) whenever Control Plane auth is on.
+ */
+export function requireAdminRole(
+  authEnabled: boolean,
+  principal: AuthenticatedPrincipal | null,
+): { ok: true } | { ok: false; status: 403; error: string } {
+  if (!authEnabled) return { ok: true };
+  if (principal?.role === "admin") return { ok: true };
+  const role = principal?.role ?? "unauthenticated";
+  return {
+    ok: false,
+    status: 403,
+    error: `Forbidden: role '${role}' does not have admin access.`,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // 2. Secret Redaction
 // ---------------------------------------------------------------------------

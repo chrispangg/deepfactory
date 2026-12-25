@@ -18,6 +18,7 @@ import type { BenchmarksResponse } from "@/types/api";
 interface BenchmarksViewProps {
   data: BenchmarksResponse | null;
   runningSuiteSlug: string | null;
+  canWrite?: boolean;
   onRunSuite: (suiteSlug: string) => Promise<void>;
   onInspectRun: (runId: string) => void;
 }
@@ -25,6 +26,7 @@ interface BenchmarksViewProps {
 export function BenchmarksView({
   data,
   runningSuiteSlug,
+  canWrite = true,
   onRunSuite,
   onInspectRun,
 }: BenchmarksViewProps) {
@@ -102,7 +104,8 @@ export function BenchmarksView({
                   <div className="flex justify-end">
                     <Button
                       size="sm"
-                      disabled={Boolean(runningSuiteSlug)}
+                      disabled={!canWrite || Boolean(runningSuiteSlug)}
+                      title={canWrite ? undefined : "Your account has read-only access"}
                       onClick={() => void onRunSuite(suite.slug)}
                       className="h-8 bg-emerald-600 text-xs text-white hover:bg-emerald-500"
                     >

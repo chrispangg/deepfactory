@@ -64,13 +64,13 @@ With the REST API, [send `factory`](/docs/reference/rest-api#whose-factory-a-run
 
 ## Giving a Repo a Secret
 
-A repo's factory gets no secrets, not even ones the server's own factory uses. If it names one in `secrets`, it can't run until someone with access to the server gives it that secret:
+A repo's factory gets no secrets, not even ones the server's own factory uses. If it names one in `secrets`, it can't run until an administrator gives it that secret — either in **Settings → Admin → Repo secrets** (`/settings/admin/secrets`) or from the CLI on the server:
 
 ```bash
 specfoundry secrets set acme/shop NPM_READ_TOKEN --dir /srv/specfoundry/factory
 ```
 
-The command asks for the value without showing it. Use the repo's current name.
+Both the web form and the CLI store values write-only without showing them again. Use the repo's current name.
 
 If you rename a repo, remove its secrets from the old name and give them to the new one. Otherwise a new repo that takes the old name can use them.
 

@@ -56,7 +56,7 @@ blueprint:
 
 ## External Stage Prompts
 
-For longer prompts, point `prompt.file` at a Markdown file under `stages/` (editable directly in **Factory Studio**):
+For longer prompts, point `prompt.file` at a Markdown file under `stages/` (viewable in **Factory files**, and editable via PR inside runs on a repo-owned factory):
 
 ```markdown title="stages/spec.md"
 Produce a concise technical specification covering:
@@ -131,7 +131,7 @@ The task's chat and the CLI say where it stopped. If the Blueprint is meant to r
 
 ## Running and Resuming Blueprints
 
-Launch a Blueprint task from the Web Control Plane (**Run Task** in **Settings → Admin → Blueprint**, `/settings/admin/blueprint`), REST (`POST /api/tasks`), or the CLI:
+Launch a Blueprint task from the Web Control Plane (choose **Blueprint** in the prompt box on `/`), REST (`POST /api/tasks`), or the CLI:
 
 ```bash
 # Run from the default start stage

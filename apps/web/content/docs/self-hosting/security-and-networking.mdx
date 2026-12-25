@@ -64,9 +64,9 @@ All key and cookie signature comparisons use constant-time `timingSafeEqual`.
 
 | Role | Allowed Operations |
 | --- | --- |
-| `admin` | Full read and write access across runs, blueprints, gates, studio, benchmarks, and analytics |
-| `operator` | Full read and write access (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`) |
-| `viewer` | Read-only `GET` access; mutating requests return `403 Forbidden` |
+| `admin` | Full read and write access across runs, blueprints, gates, benchmarks, analytics, server factory updates (`PUT /api/v1/factory/files`), and per-repository secrets (`/api/v1/repo-secrets`) |
+| `operator` | Read and write access for runs, blueprints, gates, repo-factory PR edits, and benchmarks; cannot read or manage `/api/v1/repo-secrets` or write server factory files (`403 Forbidden`) |
+| `viewer` | Read-only `GET` access (excluding `/api/v1/repo-secrets`); mutating requests return `403 Forbidden` |
 
 `specfoundry send` gives the server an address without a login, a branch and a commit. The server uses its own git token to read them, and only contacts [the git hosts it's set up for](/docs/reference/rest-api#checking-a-repo).
 

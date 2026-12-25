@@ -211,7 +211,7 @@ export interface FactorySource {
   commit: string;
 }
 
-type RepoIdentity = Pick<FactorySource, "codeForge" | "owner" | "name">;
+export type RepoIdentity = Pick<FactorySource, "codeForge" | "owner" | "name">;
 
 export type RepoFactoryCheck =
   /** Every run uses the server's factory. */
@@ -679,4 +679,22 @@ export interface WebhookDeliveriesResponse {
   webhooks: ConfiguredWebhookSummary[];
   deliveries: WebhookDeliveryRecord[];
   totalDeliveries: number;
+}
+
+export interface RepoSecretsEntry {
+  repo: RepoIdentity;
+  secrets: string[];
+}
+
+export interface RepoSecretsListResponse {
+  repos: RepoSecretsEntry[];
+  forges: string[];
+  repoFactoriesEnabled: boolean;
+  repoFactoriesOffReason?: string;
+}
+
+export interface RepoSecretMutationResponse {
+  ok: true;
+  repo: RepoIdentity;
+  secrets: string[];
 }

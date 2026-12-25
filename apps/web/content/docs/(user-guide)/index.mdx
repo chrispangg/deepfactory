@@ -13,7 +13,7 @@ Run the exact same GitOps factory definition (`factory.yaml`, `workers/`, `runne
 - **Blueprints & Human Gates** — Execute durable database-backed multi-stage DAGs with nested scopes, conditional routing evaluators, same-worker session continuity, and stateless human approval gates.
 - **Factories in Repos** — Keep a factory in a repo's `factory/` folder, and runs on that repo [use it within the server's limits](/docs/foundry-config/repo-factories).
 - **Automations & Interactive Triggers** — Dispatch runs from GitHub webhooks, `/specfoundry` PR comments, Slack slash commands and mentions, Microsoft Teams outgoing webhooks, custom signed webhooks, or 5-field UTC cron schedules.
-- **Scorers, Benchmarks & Analytics** — Evaluate completed runs with LLM judges, run multi-configuration benchmark suites, inspect token and USD spend by worker/model/day, and edit factory files safely in Factory Studio.
+- **Scorers, Benchmarks & Analytics** — Evaluate completed runs with LLM judges, run multi-configuration benchmark suites, inspect token and USD spend by worker/model/day, inspect the server's factory and health, and manage per-repo secrets as an admin.
 - **Security & Budget Guardrails** — Built-in API key and session-cookie authentication with RBAC (`admin`, `operator`, `viewer`), automatic secret redaction before persistence or broadcast, provider keys that stay on the server, token/USD caps per run and per Blueprint task, and `EgressProxy` outbound allowlists.
 
 ## Control Plane Surfaces
@@ -25,8 +25,8 @@ The bundled Web Control Plane serves on port `4310` alongside the REST API, SSE 
 | `/` | Start a run, see what needs you, and approve Blueprint gates |
 | `/chat?id=<id>` | Follow one run or Blueprint as a chat or as terminal output, review its changes, reply, approve, or stop it |
 | `/settings` | See your account, role, and server details |
-| `/settings/admin/blueprint` | Visualize the Blueprint DAG, run tasks, and inspect per-stage transcripts |
-| `/settings/admin/studio` | Browse, validate against Open Factory Spec `v0.2.0`, and save factory files |
+| `/settings/admin/factory` | Inspect server health, runtime providers, the server's Blueprint graph, and read-only Factory files |
+| `/settings/admin/secrets` | Manage write-only per-repository secrets (admin-only when sign-in is on) |
 | `/settings/admin/scores` | Browse scorer evaluations, pass rates, and judge rationales |
 | `/settings/admin/benchmarks` | Trigger and compare multi-configuration benchmark matrix runs |
 | `/settings/admin/analytics` | Track token/USD spend by worker, model, and day plus recent webhook deliveries |

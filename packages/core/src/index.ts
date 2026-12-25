@@ -10,6 +10,7 @@ export {
   REDACTED_PLACEHOLDER,
   redactEvent,
   redactString,
+  requireAdminRole,
   resolveControlPlaneAuthConfig,
   resolveEffectiveBudget,
   SecretRedactor,
@@ -209,7 +210,7 @@ export {
   type RepoFactoriesOptions,
   type RepoFactoryCheck,
 } from "./repo-factories.ts";
-export { RepoSecretStore } from "./repo-secrets.ts";
+export { RepoSecretStore, type RepoSecretsEntry } from "./repo-secrets.ts";
 export {
   isValidRepoFactoryEditPath,
   RepoFactoryEditor,

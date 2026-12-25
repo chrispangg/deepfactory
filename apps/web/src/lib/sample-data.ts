@@ -6,6 +6,7 @@ import type {
   FactoryResponse,
   GateRecord,
   HealthResponse,
+  RepoSecretsListResponse,
   RunDetailResponse,
   RunDiffResponse,
   RunFactoryResponse,
@@ -23,7 +24,7 @@ import type {
 } from "@/types/api";
 
 export const SAMPLE_MODE_WRITE_NOTICE =
-  "Sample Data Preview is read-only. Self-host SpecFoundry (`specfoundry serve`) to run live agents, answer gates, or save factory specs.";
+  "Sample Data Preview is read-only. Self-host SpecFoundry (`specfoundry serve`) to run live agents, answer gates, or manage repo secrets.";
 
 /** Sample runs that finished by this time show in Done rather than Needs you. */
 export const SAMPLE_OPENED_BASELINE = "2026-12-22T00:00:00.000Z";
@@ -2503,3 +2504,18 @@ export function getSampleRunFactory(): RunFactoryResponse {
     filesAvailable: true,
   };
 }
+
+export const SAMPLE_REPO_SECRETS: RepoSecretsListResponse = {
+  repos: [
+    {
+      repo: { codeForge: "github", owner: "acme-eng", name: "payments-api" },
+      secrets: ["NPM_READ_TOKEN"],
+    },
+    {
+      repo: { codeForge: "github", owner: "acme-eng", name: "storefront" },
+      secrets: ["NPM_READ_TOKEN", "STAGING_PREVIEW_KEY"],
+    },
+  ],
+  forges: ["github", "gitlab", "azure-devops"],
+  repoFactoriesEnabled: true,
+};

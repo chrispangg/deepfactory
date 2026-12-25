@@ -105,8 +105,16 @@ export class RepoFactories {
     });
   }
 
+  get forgeNames(): string[] {
+    return Object.keys(this.forges);
+  }
+
   getForge(codeForge: string): CodeForgeAdapter | undefined {
     return Object.hasOwn(this.forges, codeForge) ? this.forges[codeForge] : undefined;
+  }
+
+  identify(spec: RunRepoSpec): RepoIdentity | null {
+    return identifyRepo(spec, this.forges);
   }
 
   getLimits(

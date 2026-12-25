@@ -9,7 +9,7 @@ import {
   isPracticeAgent,
   summarizeAgents,
 } from "@/lib/agents";
-import { blueprintRoute, chatRoute } from "@/lib/control-plane-routes";
+import { chatRoute } from "@/lib/control-plane-routes";
 import { useLiveClock } from "@/lib/use-live-clock";
 import type { RunDetailResponse, RunRecord, RunStatus } from "@/types/api";
 import type { ChatActions } from "../hooks/use-chat-actions";
@@ -277,11 +277,20 @@ export function DetailsPanel({
             )}
           </Row>
           <Row label="Blueprint">
-            {run.taskId && (
-              <Link href={blueprintRoute(run.taskId, run.stageName)} className={LINK_CLASS}>
-                {run.stageName ?? run.taskId}
-              </Link>
-            )}
+            {run.taskId &&
+              (onOpenFactory ? (
+                <button
+                  type="button"
+                  onClick={onOpenFactory}
+                  className={`text-left ${LINK_CLASS}`}
+                >
+                  {run.stageName ?? run.taskId}
+                </button>
+              ) : (
+                <Link href={chatRoute(run.taskId)} className={LINK_CLASS}>
+                  {run.stageName ?? run.taskId}
+                </Link>
+              ))}
           </Row>
         </dl>
         {canWrite && (isSettled || run.status === "running") && (

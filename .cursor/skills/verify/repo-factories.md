@@ -6,7 +6,7 @@
 - A renamed repo in `?repo=` and `/api/v1/repos/check`: `packages/core/test/repo-factories.test.ts`.
 - Tests that run a repo's factory without its limits in mind use `packages/core/test/allow-repo-factories.ts`. An engine without `repoFactories` refuses such a run.
 - One repo under several names, and what each code host answers: `packages/core/test/repo-name.test.ts`.
-- `validate --repo`: `apps/cli/test/check-repo.test.ts`. `secrets`, and when the feature is off: `apps/cli/test/repo-secrets.test.ts`.
+- `validate --repo`: `apps/cli/test/check-repo.test.ts`. `secrets`, and when the feature is off: `apps/cli/test/repo-secrets.test.ts`. Admin-only `/api/v1/repo-secrets` HTTP API and `RepoSecretStore.listAll()`: `packages/core/test/repo-secrets-api.test.ts`. Admin web form and role checks: `apps/web/e2e/control-plane.e2e.ts`.
 - The prompt box: `apps/web/e2e/repo-factory.e2e.ts`. Its servers have no Docker, so it answers the check itself.
 - When you add a field to `CompiledFactory`, `confineRepoFactory` drops it until you check and copy it there.
 - A run from a repo's factory is one with `factorySource`. Look at that, never at the factory's name or version, before you trust anything in it.

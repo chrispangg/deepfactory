@@ -68,7 +68,7 @@ A run keeps the factory it started with: its workers, instructions, skills and s
 
 A Blueprint's stages, their replies and their child runs use the version their task started with, and so does a retry.
 
-New runs and tasks use [the factory in their repo](/docs/foundry-config/repo-factories), read from its latest commit, or else the server's current one. A save in [Factory Studio](/docs/foundry-config/studio-and-analytics#when-a-change-takes-effect) replaces it at once. Files changed in another way are read when the server starts.
+New runs and tasks use [the factory in their repo](/docs/foundry-config/repo-factories), read from its latest commit, or else the server's current one. An admin update via [`PUT /api/v1/factory/files`](/docs/foundry-config/studio-and-analytics#when-a-change-takes-effect) replaces it at once. Files changed in another way are read when the server starts.
 
 `factorySource` on a run or task names the repo, branch and commit its factory came from. It isn't there if that's the server's.
 

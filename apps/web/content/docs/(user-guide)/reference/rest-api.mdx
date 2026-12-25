@@ -1,6 +1,6 @@
 ---
 title: REST API, SSE & Webhooks
-description: Complete HTTP endpoint reference for Control Plane auth, Cloud Agent Runs, Blueprints, Benchmarks, Spend Analytics, Factory Studio, MCP, and Webhooks.
+description: Complete HTTP endpoint reference for Control Plane auth, Cloud Agent Runs, Blueprints, Benchmarks, Spend Analytics, Repo Secrets, MCP, and Webhooks.
 ---
 
 All Control Plane endpoints are served on port `4310` by default (`packages/core/src/server.ts` and `packages/core/src/platform-api.ts`).
@@ -172,7 +172,7 @@ Scoring the run again replaces the entry, with a score or a newer reason.
 | `GET` | `/api/v1/runs/:id/mailbox` | Lists durable inter-agent mailbox messages involving `:id` |
 | `POST` | `/api/v1/runs/:id/mailbox` | Posts a mailbox message `{ toRunId, body, kind? }` (`201`) |
 
-## Benchmarks, Analytics, Studio & Webhook Inspector
+## Benchmarks, Analytics, Server Factory, Repo Secrets & Webhook Inspector
 
 | Method | Path | Description |
 | --- | --- | --- |
@@ -180,8 +180,11 @@ Scoring the run again replaces the entry, with a score or a newer reason.
 | `GET` | `/api/v1/benchmarks/runs/:id` | Returns `{ benchmarkRun, trials, summaryByConfig }` for a benchmark run. A trial [without a score](#missing-scores) has `score` and `passed` set to `null`, and `rationale` says why |
 | `POST` | `/api/v1/benchmarks/:slug/run` | Runs a benchmark suite (`201`). Optional body `{ configFilter?, taskFilter? }` |
 | `GET` | `/api/v1/analytics/spend` | Aggregates up to 500 recent runs into `{ totals, byWorker, byModel, byDay }` |
-| `GET` | `/api/v1/factory/files` | Lists all editable Open Factory Spec files under the factory root, or reads a single file with `?path=<relPath>` |
-| `PUT` | `/api/v1/factory/files` | Validates `{ path, content, validateOnly? }` against the full `v0.2.0` compiler in an isolated temp overlay; saves when `validateOnly` is false. [Whatever starts next](/docs/foundry-config/studio-and-analytics#when-a-change-takes-effect) uses the change, without a restart |
+| `GET` | `/api/v1/factory/files` | Lists all Open Factory Spec files under the server's factory root, or reads a single file with `?path=<relPath>` |
+| `PUT` | `/api/v1/factory/files` | Admin-only when auth is enabled. Validates `{ path, content, validateOnly? }` against the full `v0.2.0` compiler in an isolated temp overlay; saves when `validateOnly` is false. [Whatever starts next](/docs/foundry-config/studio-and-analytics#when-a-change-takes-effect) uses the change, without a restart |
+| `GET` | `/api/v1/repo-secrets` | Admin-only when auth is enabled (`403` for `operator` and `viewer`). Lists every repository with stored repo-factory secrets as `{ repos: [{ repo, secrets }], forges, repoFactoriesEnabled, repoFactoriesOffReason? }` — secret names only, never values |
+| `PUT` | `/api/v1/repo-secrets` | Admin-only when auth is enabled. Sets or overwrites a write-only repository secret `{ codeForge?, repo, secretName, value }` and returns `{ ok: true, repo, secrets }` |
+| `DELETE` | `/api/v1/repo-secrets` | Admin-only when auth is enabled. Removes a repository secret `{ codeForge?, repo, secretName }` (or query params `codeForge`, `repo`, `secretName`) and returns `{ ok: true, repo, secrets }` (`404` if not found) |
 | `GET` | `/api/v1/webhooks/deliveries` | Lists configured custom webhooks and recent recorded webhook deliveries (`?limit=50`, max `500`) |
 
 ## Multi-Agent MCP & External Webhooks

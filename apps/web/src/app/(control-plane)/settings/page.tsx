@@ -7,9 +7,9 @@ import { useControlPlane } from "@/app/provider";
 import { Button } from "@/components/ui/button";
 
 const ROLE_SUMMARIES = {
-  admin: "Admin. You can see and change everything.",
-  operator: "Operator. You can see and change everything.",
-  viewer: "Viewer. You can see everything but not change it.",
+  admin: "Admin. You can run agents, approve gates, run benchmarks, and manage repo secrets.",
+  operator: "Operator. You can run agents, approve gates, and run benchmarks, but not manage repo secrets.",
+  viewer: "Viewer. You can see runs and reports, but not start work or change settings.",
 } as const;
 
 function DetailRow({ label, children }: { label: string; children: ReactNode }) {

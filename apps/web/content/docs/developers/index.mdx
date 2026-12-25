@@ -35,16 +35,16 @@ apps/web/src/
 ├── lib/                # Shared API client (api-client.ts), Fumadocs source (source.ts), utils
 ├── types/              # Shared API DTO types (api.ts)
 ├── features/           # Isolated domain features (no cross-feature imports)
+│   ├── admin/          # Server factory (health, Blueprint, read-only Factory files) & Repo secrets
 │   ├── analytics/      # Spend Analytics + Webhook Deliveries Inspector
 │   ├── auth/           # Control Plane API-key Sign-In Gate
 │   ├── benchmarks/     # Benchmark matrix runner & summary view
-│   ├── blueprints/     # React Flow DAG, Stage Inspector, Run Task dialog
+│   ├── blueprints/     # React Flow Blueprint graph & layout engine
 │   ├── changes/        # A run's changes, grouped by file
-│   ├── chat/           # Chat for one run or Blueprint: conversation, message box, details
+│   ├── chat/           # Chat for one run or Blueprint: conversation, message box, factory panel, details
 │   ├── docs/           # Fumadocs provider, MDX components, static search dialog, layout options
 │   ├── requests/       # Home page and chat sidebar: prompt box, one row per request, approvals
-│   ├── scores/         # Score Explorer
-│   └── studio/         # Factory Studio editor & diagnostics panel
+│   └── scores/         # Score Explorer
 └── app/                # Next.js 16 App Router entrypoints, ControlPlaneProvider, /docs, /api/search, /llms*.txt
 ```
 

@@ -1,6 +1,6 @@
 # Blueprint graph
 
-- One graph for the chat's Blueprint/Factory panel (header **Blueprint** or All stages → Open graph) and `/settings/admin/blueprint` (`apps/web/src/features/blueprints/components/blueprint-graph.tsx`), placed by `graph-layout.ts`, with the collapsible `StageOutline` in its place on a phone.
+- One graph for the chat's Blueprint/Factory panel (header **Blueprint** or All stages → Open graph) and `/settings/admin/factory?view=blueprint` (`apps/web/src/features/blueprints/components/blueprint-graph.tsx`), placed by `graph-layout.ts`, with the collapsible `StageOutline` in its place on a phone.
 - Layout, 32-stage nested groups, send-backs and used links: `apps/web/test/graph-layout.test.ts`.
 - Opening it, inspecting stages, jumping to chat or Factory files: `apps/web/e2e/{chat,run-factory,control-plane}.e2e.ts`.
 

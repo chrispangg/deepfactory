@@ -10,6 +10,7 @@ import type {
   GateRecord,
   IncomingHttpRequest,
   NormalizedEvent,
+  RepoIdentity,
   RunMailboxKind,
   RunRecord,
   RunRepoSpec,
@@ -29,6 +30,7 @@ import {
   buildClearSessionCookieHeader,
   buildSetSessionCookieHeader,
   createSessionCookieValue,
+  requireAdminRole,
   resolveControlPlaneAuthConfig,
   verifyApiKey,
   type AuthenticatedPrincipal,
@@ -54,7 +56,7 @@ import {
   RepoFactoryEditor,
   type FactoryEditPrSummary,
 } from "./repo-factory-editor.ts";
-import { RepoFactoryReader, RepoFactoryReadError } from "./repo-factory-reader.ts";
+import { isSafePathPart, RepoFactoryReader, RepoFactoryReadError } from "./repo-factory-reader.ts";
 import { assertRepoStart, createRepoFilter, findRepo } from "./repo-spec.ts";
 import { TaskRecoveryLoop } from "./task-recovery.ts";
 import { collectFactorySourceFiles, handlePlatformApiRequest } from "./platform-api.ts";
@@ -2281,7 +2283,134 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       }
     }
 
-    // === Tier 3 Platform APIs (Spend Analytics, Run Files, Factory Studio, Webhook Deliveries) ===
+    // === Per-repository secrets API (/api/v1/repo-secrets, admin-only) ===
+    if (pathname === "/api/v1/repo-secrets") {
+      const adminCheck = requireAdminRole(authConfig.enabled, principal);
+      if (!adminCheck.ok) {
+        return jsonResponse({ error: adminCheck.error }, adminCheck.status);
+      }
+      if (!repoFactories) {
+        return jsonResponse(
+          { error: "Repository secrets are not configured on this server." },
+          501,
+        );
+      }
+
+      const parseRepoTarget = (
+        rawRepo: string | undefined,
+        rawForge: string | undefined,
+      ): { ok: true; repo: RepoIdentity } | { ok: false; error: string } => {
+        const forgeName = (rawForge?.trim() || "github").toLowerCase();
+        if (!repoFactories.getForge(forgeName)) {
+          return {
+            ok: false,
+            error: `Code host '${forgeName}' isn't configured. Choose one of: ${repoFactories.forgeNames.join(", ")}.`,
+          };
+        }
+        const trimmed = rawRepo?.trim() ?? "";
+        const slash = trimmed.lastIndexOf("/");
+        if (slash < 1 || slash === trimmed.length - 1 || trimmed.includes(":")) {
+          return { ok: false, error: "The repo must be given as owner/name." };
+        }
+        const owner = trimmed.slice(0, slash).trim();
+        const name = trimmed.slice(slash + 1).trim();
+        if (![...owner.split("/"), name].every(isSafePathPart)) {
+          return { ok: false, error: "The repo name contains an unsupported path segment." };
+        }
+        const identified = repoFactories.identify({
+          codeForge: forgeName as RunRepoSpec["codeForge"],
+          owner,
+          name,
+        });
+        if (!identified) {
+          return { ok: false, error: "The repo must be given as owner/name." };
+        }
+        return { ok: true, repo: identified };
+      };
+
+      if (req.method === "GET") {
+        return jsonResponse({
+          repos: repoFactories.secrets.listAll(),
+          forges: repoFactories.forgeNames,
+          repoFactoriesEnabled: !repoFactories.offReason,
+          ...(repoFactories.offReason ? { repoFactoriesOffReason: repoFactories.offReason } : {}),
+        });
+      }
+
+      if (req.method === "PUT") {
+        let body: { codeForge?: string; repo?: string; secretName?: string; value?: string };
+        try {
+          body = (await req.json()) as typeof body;
+        } catch {
+          return jsonResponse({ error: "Invalid JSON body." }, 400);
+        }
+        const target = parseRepoTarget(body.repo, body.codeForge);
+        if (!target.ok) return jsonResponse({ error: target.error }, 400);
+        const secretName = typeof body.secretName === "string" ? body.secretName.trim() : "";
+        const value = typeof body.value === "string" ? body.value : "";
+        if (!secretName) return jsonResponse({ error: "Field 'secretName' is required." }, 400);
+        try {
+          const canonical = await repoFactories.findCurrentName(target.repo);
+          repoFactories.secrets.set(canonical, secretName, value);
+          return jsonResponse({
+            ok: true,
+            repo: canonical,
+            secrets: repoFactories.secrets.list(canonical),
+          });
+        } catch (err) {
+          return jsonResponse({ error: err instanceof Error ? err.message : String(err) }, 400);
+        }
+      }
+
+      if (req.method === "DELETE") {
+        let body: { codeForge?: string; repo?: string; secretName?: string } = {};
+        try {
+          const text = await req.text();
+          if (text.trim()) body = JSON.parse(text) as typeof body;
+        } catch {
+          return jsonResponse({ error: "Invalid JSON body." }, 400);
+        }
+        const rawRepo = body.repo ?? url.searchParams.get("repo") ?? undefined;
+        const rawForge = body.codeForge ?? url.searchParams.get("codeForge") ?? undefined;
+        const secretName = (body.secretName ?? url.searchParams.get("secretName") ?? "").trim();
+        const target = parseRepoTarget(rawRepo, rawForge);
+        if (!target.ok) return jsonResponse({ error: target.error }, 400);
+        if (!secretName) return jsonResponse({ error: "Field 'secretName' is required." }, 400);
+
+        let removedRepo = target.repo;
+        let removed = repoFactories.secrets.remove(target.repo, secretName);
+        if (!removed) {
+          const canonical = await repoFactories.findCurrentName(target.repo);
+          if (getRepoKey(canonical) !== getRepoKey(target.repo)) {
+            removed = repoFactories.secrets.remove(canonical, secretName);
+            if (removed) removedRepo = canonical;
+          }
+        }
+        if (!removed) {
+          return jsonResponse(
+            {
+              error: `${target.repo.owner}/${target.repo.name} doesn't have a secret called ${secretName}.`,
+            },
+            404,
+          );
+        }
+        return jsonResponse({
+          ok: true,
+          repo: removedRepo,
+          secrets: repoFactories.secrets.list(removedRepo),
+        });
+      }
+
+      return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
+    }
+
+    // === Tier 3 Platform APIs (Spend Analytics, Run Files, Server Factory Files, Webhook Deliveries) ===
+    if (pathname === "/api/v1/factory/files" && req.method === "PUT") {
+      const adminCheck = requireAdminRole(authConfig.enabled, principal);
+      if (!adminCheck.ok) {
+        return jsonResponse({ error: adminCheck.error }, adminCheck.status);
+      }
+    }
     const platformResponse = await handlePlatformApiRequest(req, url, {
       getFactory: () => currentFactory,
       onFactoryReloaded: (updated) => {

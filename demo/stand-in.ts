@@ -238,6 +238,13 @@ function read(path: string, recording: Recording): Response {
       return json(getScores(frames));
     case "/api/v1/analytics/spend":
       return json(getSpending(runs));
+    case "/api/v1/repo-secrets":
+      return json({
+        repos: [],
+        forges: ["github"],
+        repoFactoriesEnabled: false,
+        repoFactoriesOffReason: "This is a browser demo.",
+      });
   }
 
   const [, taskId = "", taskPart] = /^\/api\/tasks\/([^/]+)(?:\/(factory))?$/.exec(path) ?? [];

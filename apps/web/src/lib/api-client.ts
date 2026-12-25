@@ -7,13 +7,15 @@ import type {
   FactoryEditPrRequest,
   FactoryEditPrResponse,
   FactoryEditValidationResponse,
-  FactoryFileSaveResponse,
   FactoryFilesResponse,
   FactoryResponse,
   GateRecord,
   HealthProbeResponse,
-  RunDetailResponse,
+  MissingScoreRecord,
   RepoFactoryCheck,
+  RepoSecretMutationResponse,
+  RepoSecretsListResponse,
+  RunDetailResponse,
   RunDiffResponse,
   RunFactoryResponse,
   RunFilesResponse,
@@ -21,7 +23,6 @@ import type {
   RunMessageRecord,
   RunRecord,
   RunRepoSpec,
-  MissingScoreRecord,
   ScoreRecord,
   ScoresResponse,
   SpendAnalyticsResponse,
@@ -356,50 +357,24 @@ export const api = {
   getRunFiles: (runId: string) =>
     requestJson<RunFilesResponse>(`/api/v1/runs/${encodeURIComponent(runId)}/files`),
   listFactoryFiles: () => requestJson<FactoryFilesResponse>("/api/v1/factory/files"),
-  saveFactoryFile: async (body: {
-    path: string;
-    content: string;
-    validateOnly?: boolean;
-  }): Promise<FactoryFileSaveResponse> => {
-    let res: Response;
-    try {
-      res = await fetch("/api/v1/factory/files", {
-        method: "PUT",
-        credentials: "same-origin",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(body),
-      });
-    } catch (err) {
-      throw new ApiError(
-        err instanceof Error ? err.message : "Control Plane API unreachable.",
-        { unavailable: true },
-      );
-    }
-
-    const contentType = res.headers.get("content-type") ?? "";
-    const text = await res.text();
-    const html = isHtmlPayload(contentType, text);
-    const parsed = html ? { ok: false as const } : tryParseJson(text);
-
-    if (
-      parsed.ok &&
-      typeof parsed.value === "object" &&
-      parsed.value !== null &&
-      (res.ok ||
-        (res.status === 400 &&
-          Array.isArray((parsed.value as { diagnostics?: unknown }).diagnostics)))
-    ) {
-      return parsed.value as FactoryFileSaveResponse;
-    }
-
-    const errMsg = parsed.ok
-      ? extractErrorMessage(parsed.value, res.status)
-      : `Request failed (${res.status})`;
-    throw new ApiError(errMsg, {
-      status: res.status,
-      unavailable: html || !parsed.ok,
-    });
-  },
   listWebhookDeliveries: (limit = 50) =>
     requestJson<WebhookDeliveriesResponse>(`/api/v1/webhooks/deliveries?limit=${limit}`),
+
+  // Repository secrets (/api/v1/repo-secrets, admin-only)
+  listRepoSecrets: () => requestJson<RepoSecretsListResponse>("/api/v1/repo-secrets"),
+  setRepoSecret: (body: {
+    codeForge?: string;
+    repo: string;
+    secretName: string;
+    value: string;
+  }) =>
+    requestJson<RepoSecretMutationResponse>("/api/v1/repo-secrets", {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
+  removeRepoSecret: (body: { codeForge?: string; repo: string; secretName: string }) =>
+    requestJson<RepoSecretMutationResponse>("/api/v1/repo-secrets", {
+      method: "DELETE",
+      body: JSON.stringify(body),
+    }),
 };

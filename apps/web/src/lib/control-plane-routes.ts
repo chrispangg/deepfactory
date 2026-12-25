@@ -3,8 +3,8 @@ export const HOME_ROUTE = "/";
 export const SETTINGS_ROUTE = "/settings";
 
 export const ADMIN_ROUTES = {
-  blueprint: "/settings/admin/blueprint",
-  studio: "/settings/admin/studio",
+  factory: "/settings/admin/factory",
+  secrets: "/settings/admin/secrets",
   scores: "/settings/admin/scores",
   benchmarks: "/settings/admin/benchmarks",
   analytics: "/settings/admin/analytics",
@@ -17,30 +17,43 @@ export function chatRoute(id: string): string {
   return `${CHAT_PATH}?${new URLSearchParams({ id }).toString()}`;
 }
 
-export function blueprintRoute(taskId: string, stageName?: string): string {
-  const params = new URLSearchParams({ task: taskId });
-  if (stageName) params.set("stage", stageName);
-  return `${ADMIN_ROUTES.blueprint}?${params.toString()}`;
+interface LegacyTarget {
+  path: string;
+  view?: "blueprint" | "files";
+  redirectTaskToChat?: boolean;
 }
 
-const LEGACY_PATHS: Record<string, string> = {
-  "/gates": HOME_ROUTE,
-  "/blueprints": ADMIN_ROUTES.blueprint,
-  "/studio": ADMIN_ROUTES.studio,
-  "/scores": ADMIN_ROUTES.scores,
-  "/benchmarks": ADMIN_ROUTES.benchmarks,
-  "/analytics": ADMIN_ROUTES.analytics,
+const BLUEPRINT_TARGET: LegacyTarget = {
+  path: ADMIN_ROUTES.factory,
+  view: "blueprint",
+  redirectTaskToChat: true,
 };
 
-const LEGACY_TABS: Record<string, string> = {
-  runs: HOME_ROUTE,
-  gates: HOME_ROUTE,
-  blueprint: ADMIN_ROUTES.blueprint,
-  blueprints: ADMIN_ROUTES.blueprint,
-  studio: ADMIN_ROUTES.studio,
-  scores: ADMIN_ROUTES.scores,
-  benchmarks: ADMIN_ROUTES.benchmarks,
-  analytics: ADMIN_ROUTES.analytics,
+const STUDIO_TARGET: LegacyTarget = {
+  path: ADMIN_ROUTES.factory,
+  view: "files",
+};
+
+const LEGACY_PATHS: Record<string, LegacyTarget> = {
+  "/gates": { path: HOME_ROUTE },
+  "/blueprints": BLUEPRINT_TARGET,
+  "/settings/admin/blueprint": BLUEPRINT_TARGET,
+  "/studio": STUDIO_TARGET,
+  "/settings/admin/studio": STUDIO_TARGET,
+  "/scores": { path: ADMIN_ROUTES.scores },
+  "/benchmarks": { path: ADMIN_ROUTES.benchmarks },
+  "/analytics": { path: ADMIN_ROUTES.analytics },
+};
+
+const LEGACY_TABS: Record<string, LegacyTarget> = {
+  runs: { path: HOME_ROUTE },
+  gates: { path: HOME_ROUTE },
+  blueprint: BLUEPRINT_TARGET,
+  blueprints: BLUEPRINT_TARGET,
+  studio: STUDIO_TARGET,
+  scores: { path: ADMIN_ROUTES.scores },
+  benchmarks: { path: ADMIN_ROUTES.benchmarks },
+  analytics: { path: ADMIN_ROUTES.analytics },
 };
 
 /**
@@ -65,12 +78,13 @@ export function resolveLegacyRoute(pathname: string, search: string): string | n
   // The run list, board and run page used to live at /runs, and / used to accept run links.
   if (!target && (path === "/runs" || (path === HOME_ROUTE && runId))) {
     if (runId) return chatRoute(runId);
-    target = HOME_ROUTE;
+    target = { path: HOME_ROUTE };
     params.delete("view");
   }
-  if (target === ADMIN_ROUTES.blueprint && taskId) return chatRoute(taskId);
   if (!target) return null;
+  if (target.redirectTaskToChat && taskId) return chatRoute(taskId);
+  if (target.view && !params.has("view")) params.set("view", target.view);
 
   const query = params.toString();
-  return query ? `${target}?${query}` : target;
+  return query ? `${target.path}?${query}` : target.path;
 }

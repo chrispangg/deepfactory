@@ -12,10 +12,9 @@ import {
   useState,
 } from "react";
 import { api, isApiUnavailableError, type AuthMeResponse } from "@/lib/api-client";
-import { blueprintRoute, chatRoute } from "@/lib/control-plane-routes";
+import { chatRoute } from "@/lib/control-plane-routes";
 import { RUN_LIST_LIMIT } from "@/lib/requests";
 import {
-  getSampleTaskDetail,
   SAMPLE_CLOUD_RUNS,
   SAMPLE_FACTORY,
   SAMPLE_HEALTH,
@@ -25,14 +24,12 @@ import {
 } from "@/lib/sample-data";
 import { useLeaseCheck } from "@/lib/use-lease-check";
 import type {
-  BlueprintGraphNode,
   BlueprintGraphPayload,
   EnrichedGate,
   FactoryResponse,
   HealthResponse,
   RunRecord,
   RunRepoSpec,
-  TaskDetailResponse,
   TaskListItem,
 } from "@/types/api";
 
@@ -84,18 +81,11 @@ interface ControlPlaneContextValue {
   cloudRuns: RunRecord[];
   /** When `cloudRuns` was loaded. Missing for sample data. */
   runsLoadedAt: number | undefined;
-  selectedTaskId: string | null;
-  taskDetail: TaskDetailResponse | null;
-  selectedStageId: string | null;
-  setSelectedStageId: (stageId: string | null) => void;
-  selectedStageNode: BlueprintGraphNode | null;
-  stageNames: string[];
   /** Every open approval, including ones on tasks too old to be in `tasks`. */
   gates: EnrichedGate[];
   /** Changes after every snapshot load; Admin pages refetch their own data when it does. */
   snapshotRevision: number;
   runningBenchmarkSlug: string | null;
-  submittingGateId: string | null;
   sseConnected: boolean;
   loading: boolean;
   /** Why the last action failed, or why the page didn't load. */
@@ -103,16 +93,13 @@ interface ControlPlaneContextValue {
   setError: (error: string | null) => void;
   banner: string | null;
   setBanner: (banner: string | null) => void;
-  loadSnapshot: (preferredTaskId?: string | null) => Promise<void>;
+  loadSnapshot: () => Promise<void>;
   refreshCloudRuns: () => Promise<void>;
-  handleSelectTask: (taskId: string) => Promise<void>;
-  handleCreateTask: (prompt: string, startStage?: string) => Promise<void>;
-  handleRespondGate: (gateId: string, answer: string, note?: string) => Promise<void>;
   handleCreateCloudRun: (payload: CreateCloudRunPayload) => Promise<void>;
   handleStartBlueprint: (payload: StartBlueprintPayload) => Promise<void>;
   handleRunBenchmarkSuite: (suiteSlug: string) => Promise<void>;
   openRunDetail: (runId: string) => void;
-  inspectTask: (taskId: string, stageName?: string) => void;
+  inspectTask: (taskId: string) => void;
 }
 
 const ControlPlaneContext = createContext<ControlPlaneContextValue | null>(null);
@@ -126,13 +113,9 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
   const [taskBlueprints, setTaskBlueprints] = useState<Record<string, BlueprintGraphPayload>>({});
   const [cloudRuns, setCloudRuns] = useState<RunRecord[]>([]);
   const [runsLoadedAt, setRunsLoadedAt] = useState<number>();
-  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
-  const [taskDetail, setTaskDetail] = useState<TaskDetailResponse | null>(null);
-  const [selectedStageId, setSelectedStageId] = useState<string | null>(null);
   const [gates, setGates] = useState<EnrichedGate[]>([]);
   const [snapshotRevision, setSnapshotRevision] = useState(0);
   const [runningBenchmarkSlug, setRunningBenchmarkSlug] = useState<string | null>(null);
-  const [submittingGateId, setSubmittingGateId] = useState<string | null>(null);
   const [sseConnected, setSseConnected] = useState(false);
   const [loading, setLoading] = useState(true);
   // Kept apart, so that a refresh doesn't hide that something the user did had failed.
@@ -146,50 +129,21 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
   const isSampleModeRef = useRef(false);
   const hasLiveDataRef = useRef(false);
   const tasksRef = useRef<TaskListItem[]>([]);
-  const selectedTaskIdRef = useRef<string | null>(null);
-  const selectedStageIdRef = useRef<string | null>(null);
 
   isSampleModeRef.current = isSampleMode;
   tasksRef.current = tasks;
-  selectedTaskIdRef.current = selectedTaskId;
-  selectedStageIdRef.current = selectedStageId;
 
-  const applySampleSnapshot = useCallback(
-    (preferredTaskId?: string | null) => {
-      setHealthData(SAMPLE_HEALTH);
-      setFactoryData(SAMPLE_FACTORY);
-      setTasks(SAMPLE_TASKS);
-      setGates(SAMPLE_OPEN_GATES);
-      setCloudRuns(SAMPLE_CLOUD_RUNS);
-      setRunsLoadedAt(undefined);
-      setSnapshotRevision((n) => n + 1);
-      setLoadError(null);
-
-      const nextTaskId =
-        preferredTaskId !== undefined
-          ? preferredTaskId
-          : selectedTaskIdRef.current ?? SAMPLE_TASKS[0]?.task.id ?? null;
-
-      if (nextTaskId) {
-        setSelectedTaskId(nextTaskId);
-        setTaskDetail(getSampleTaskDetail(nextTaskId));
-      } else {
-        setTaskDetail(null);
-      }
-
-      if (!selectedStageIdRef.current) {
-        const defaultStage =
-          SAMPLE_TASKS[0]?.activeStage ??
-          SAMPLE_FACTORY.blueprintGraph.nodes.find((n) => n.kind === "leaf" || n.kind === "scope")
-            ?.id ??
-          null;
-        if (defaultStage) setSelectedStageId(defaultStage);
-      }
-
-      setLoading(false);
-    },
-    [],
-  );
+  const applySampleSnapshot = useCallback(() => {
+    setHealthData(SAMPLE_HEALTH);
+    setFactoryData(SAMPLE_FACTORY);
+    setTasks(SAMPLE_TASKS);
+    setGates(SAMPLE_OPEN_GATES);
+    setCloudRuns(SAMPLE_CLOUD_RUNS);
+    setRunsLoadedAt(undefined);
+    setSnapshotRevision((n) => n + 1);
+    setLoadError(null);
+    setLoading(false);
+  }, []);
 
   const refreshCloudRuns = useCallback(async () => {
     if (isSampleModeRef.current) return;
@@ -202,67 +156,44 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  const loadSnapshot = useCallback(
-    async (preferredTaskId?: string | null) => {
-      if (isSampleModeRef.current) {
-        applySampleSnapshot(preferredTaskId);
+  const loadSnapshot = useCallback(async () => {
+    if (isSampleModeRef.current) {
+      applySampleSnapshot();
+      return;
+    }
+
+    try {
+      const [hRes, fRes, tRes, gRes, rRes] = await Promise.all([
+        api.getHealth().catch(() => null),
+        api.getFactory(),
+        api.listTasks(),
+        api.listOpenGates(),
+        api.listRuns({ limit: RUN_LIST_LIMIT }).catch(() => ({ runs: [] as RunRecord[] })),
+      ]);
+      if (hRes && !("mode" in hRes)) setHealthData(hRes);
+      setFactoryData(fRes);
+      setTasks(tRes.tasks);
+      setTaskBlueprints(tRes.blueprints ?? {});
+      setGates(gRes.gates);
+      setCloudRuns(rRes.runs);
+      setRunsLoadedAt(Date.now());
+      setSnapshotRevision((n) => n + 1);
+      setLoadError(null);
+      hasLiveDataRef.current = true;
+    } catch (err) {
+      if (isApiUnavailableError(err)) {
+        // A server that was there a moment ago is restarting or out of reach, not missing. Keep
+        // what's on screen: the event stream loads it again when it reconnects.
+        if (hasLiveDataRef.current) return;
+        setIsSampleMode(true);
+        applySampleSnapshot();
         return;
       }
-
-      try {
-        const [hRes, fRes, tRes, gRes, rRes] = await Promise.all([
-          api.getHealth().catch(() => null),
-          api.getFactory(),
-          api.listTasks(),
-          api.listOpenGates(),
-          api.listRuns({ limit: RUN_LIST_LIMIT }).catch(() => ({ runs: [] as RunRecord[] })),
-        ]);
-        if (hRes && !("mode" in hRes)) setHealthData(hRes);
-        setFactoryData(fRes);
-        setTasks(tRes.tasks);
-        setTaskBlueprints(tRes.blueprints ?? {});
-        setGates(gRes.gates);
-        setCloudRuns(rRes.runs);
-        setRunsLoadedAt(Date.now());
-        setSnapshotRevision((n) => n + 1);
-        setLoadError(null);
-        hasLiveDataRef.current = true;
-
-        const nextTaskId =
-          preferredTaskId !== undefined
-            ? preferredTaskId
-            : selectedTaskIdRef.current ?? tRes.tasks[0]?.task.id ?? null;
-
-        if (nextTaskId) {
-          setSelectedTaskId(nextTaskId);
-          const detail = await api.getTaskDetail(nextTaskId);
-          setTaskDetail(detail);
-        } else {
-          setTaskDetail(null);
-        }
-
-        if (!selectedStageIdRef.current) {
-          const firstStage = fRes.blueprintGraph.nodes.find(
-            (n) => n.kind === "leaf" || n.kind === "scope",
-          );
-          if (firstStage) setSelectedStageId(firstStage.id);
-        }
-      } catch (err) {
-        if (isApiUnavailableError(err)) {
-          // A server that was there a moment ago is restarting or out of reach, not missing. Keep
-          // what's on screen: the event stream loads it again when it reconnects.
-          if (hasLiveDataRef.current) return;
-          setIsSampleMode(true);
-          applySampleSnapshot(preferredTaskId);
-          return;
-        }
-        setLoadError(err instanceof Error ? err.message : String(err));
-      } finally {
-        setLoading(false);
-      }
-    },
-    [applySampleSnapshot],
-  );
+      setLoadError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+  }, [applySampleSnapshot]);
 
   const error = actionError ?? loadError;
   const setError = useCallback((message: string | null) => {
@@ -371,7 +302,7 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
     setAuthState(me);
     setError(null);
     setLoading(true);
-  }, []);
+  }, [setError]);
 
   const handleLogout = useCallback(async () => {
     if (isSampleModeRef.current) return;
@@ -391,85 +322,7 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
     } finally {
       setLoggingOut(false);
     }
-  }, []);
-
-  const handleSelectTask = useCallback(async (taskId: string) => {
-    setSelectedTaskId(taskId);
-    if (isSampleModeRef.current) {
-      const detail = getSampleTaskDetail(taskId);
-      setTaskDetail(detail);
-      const openGate = detail?.gates.find((g) => g.status === "open");
-      if (openGate) {
-        setSelectedStageId(openGate.stageName);
-      }
-      return;
-    }
-
-    try {
-      const detail = await api.getTaskDetail(taskId);
-      setTaskDetail(detail);
-      const openGate = detail.gates.find((g) => g.status === "open");
-      if (openGate) {
-        setSelectedStageId(openGate.stageName);
-      }
-    } catch (err) {
-      setLoadError(err instanceof Error ? err.message : String(err));
-    }
-  }, []);
-
-  const handleCreateTask = useCallback(
-    async (prompt: string, startStage?: string) => {
-      if (isSampleModeRef.current) {
-        setBanner(SAMPLE_MODE_WRITE_NOTICE);
-        return;
-      }
-      const result = await api.createTask({ prompt, startStage });
-      setSelectedTaskId(result.task.id);
-      if (result.openGate) {
-        setSelectedStageId(result.openGate.stageName);
-        setBanner(
-          `Task ${result.task.id} paused at human gate '${result.openGate.gateName}'. Approve it here or on the home page.`,
-        );
-      } else {
-        setBanner(`Task ${result.task.id} finished with status '${result.task.status}'.`);
-      }
-      router.push(blueprintRoute(result.task.id, result.openGate?.stageName));
-      await loadSnapshot(result.task.id);
-    },
-    [loadSnapshot, router],
-  );
-
-  const handleRespondGate = useCallback(
-    async (gateId: string, answer: string, note?: string) => {
-      if (isSampleModeRef.current) {
-        setBanner(SAMPLE_MODE_WRITE_NOTICE);
-        return;
-      }
-      setSubmittingGateId(gateId);
-      setError(null);
-      try {
-        const result = await api.respondToGate(gateId, { answer, note });
-        if (result.openGate) {
-          setSelectedStageId(result.openGate.stageName);
-          setBanner(
-            `Gate answered '${answer}'. Task ${result.task.id} is now waiting at gate '${result.openGate.gateName}' (${result.openGate.id}).`,
-          );
-        } else {
-          setBanner(
-            `Gate answered '${answer}'. Task ${result.task.id} ${result.task.status} (${result.scores.length} scorer verdict${
-              result.scores.length === 1 ? "" : "s"
-            }${result.missingScores.length > 0 ? `, ${result.missingScores.length} without a score` : ""}).`,
-          );
-        }
-        await loadSnapshot(result.task.id);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
-      } finally {
-        setSubmittingGateId(null);
-      }
-    },
-    [loadSnapshot],
-  );
+  }, [setError]);
 
   const handleCreateCloudRun = useCallback(
     async (payload: CreateCloudRunPayload) => {
@@ -492,7 +345,7 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
       }
       const { task } = await api.startTask(payload);
       router.push(chatRoute(task.id));
-      await loadSnapshot(task.id);
+      await loadSnapshot();
     },
     [loadSnapshot, router],
   );
@@ -510,14 +363,14 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
         setBanner(
           `Benchmark '${result.benchmarkRun.suiteName}' completed (${result.trials.length} trials).`,
         );
-        await loadSnapshot(selectedTaskIdRef.current);
+        await loadSnapshot();
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
       } finally {
         setRunningBenchmarkSlug(null);
       }
     },
-    [loadSnapshot],
+    [loadSnapshot, setError],
   );
 
   const openRunDetail = useCallback(
@@ -528,33 +381,15 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
   );
 
   const inspectTask = useCallback(
-    (taskId: string, stageName?: string) => {
-      void handleSelectTask(taskId);
-      if (stageName) setSelectedStageId(stageName);
-      router.push(blueprintRoute(taskId, stageName));
+    (taskId: string) => {
+      router.push(chatRoute(taskId));
     },
-    [handleSelectTask, router],
+    [router],
   );
 
   const { badge: stateStoreBadge, name: stateStoreName } = useMemo(
     () => formatStateStoreLabels(healthData?.runtime?.state),
     [healthData?.runtime?.state],
-  );
-
-  const selectedStageNode = useMemo(
-    () =>
-      (taskDetail?.blueprintGraph ?? factoryData?.blueprintGraph)?.nodes.find(
-        (n) => n.id === selectedStageId,
-      ) ?? null,
-    [factoryData, taskDetail, selectedStageId],
-  );
-
-  const stageNames = useMemo(
-    () =>
-      (factoryData?.blueprintGraph.nodes ?? [])
-        .filter((n) => n.kind === "leaf" || n.kind === "scope")
-        .map((n) => n.id),
-    [factoryData],
   );
 
   const value = useMemo<ControlPlaneContextValue>(
@@ -574,16 +409,9 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
       taskBlueprints,
       cloudRuns,
       runsLoadedAt,
-      selectedTaskId,
-      taskDetail,
-      selectedStageId,
-      setSelectedStageId,
-      selectedStageNode,
-      stageNames,
       gates,
       snapshotRevision,
       runningBenchmarkSlug,
-      submittingGateId,
       sseConnected,
       loading,
       error,
@@ -592,9 +420,6 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
       setBanner,
       loadSnapshot,
       refreshCloudRuns,
-      handleSelectTask,
-      handleCreateTask,
-      handleRespondGate,
       handleCreateCloudRun,
       handleStartBlueprint,
       handleRunBenchmarkSuite,
@@ -617,24 +442,16 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
       taskBlueprints,
       cloudRuns,
       runsLoadedAt,
-      selectedTaskId,
-      taskDetail,
-      selectedStageId,
-      selectedStageNode,
-      stageNames,
       gates,
       snapshotRevision,
       runningBenchmarkSlug,
-      submittingGateId,
       sseConnected,
       loading,
       error,
+      setError,
       banner,
       loadSnapshot,
       refreshCloudRuns,
-      handleSelectTask,
-      handleCreateTask,
-      handleRespondGate,
       handleCreateCloudRun,
       handleStartBlueprint,
       handleRunBenchmarkSuite,

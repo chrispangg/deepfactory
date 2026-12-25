@@ -9,7 +9,7 @@ This guide covers extending the Control Plane HTTP server, adding Web UI screens
 
 The HTTP server is split into two modules in `packages/core/src/`:
 
-- **`server.ts`** — Core routes (`/api/health`, `/api/auth/*`, `/api/factory`, `/api/events/stream`, `/api/tasks/*`, `/api/gates/*`, `/api/v1/runs/*`, `/api/v1/benchmarks/*`, `/api/v1/mcp/multi-agent`, `/webhooks/*`, static file serving).
+- **`server.ts`** — Core routes (`/api/health`, `/api/auth/*`, `/api/factory`, `/api/events/stream`, `/api/tasks/*`, `/api/gates/*`, `/api/v1/runs/*`, `/api/v1/benchmarks/*`, `/api/v1/repo-secrets`, `/api/v1/mcp/multi-agent`, `/webhooks/*`, static file serving).
 - **`platform-api.ts`** — Platform operational endpoints (`/api/v1/analytics/spend`, `/api/v1/runs/:id/files`, `/api/v1/factory/files`, `/api/v1/webhooks/deliveries`).
 
 Every route under `/api/*` and `/api/v1/*` placed after the auth middleware in `server.ts` automatically inherits:
