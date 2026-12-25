@@ -174,6 +174,7 @@ export {
   type GeminiCliAdapterOptions,
   type OpenCodeAdapterOptions,
 } from "./custom-harnesses.ts";
+export { type PiAdapterOptions, PiHarnessAdapter } from "./pi-harness.ts";
 export { resolveEnvironmentAuth, resolveRunAgent, resolveWorkerModel } from "./harness-launch.ts";
 export { MODEL_CALLED_BY_AGENT, ModelConnector, type ModelAccess } from "./model-access.ts";
 export { ModelGateway, type ModelSession } from "./model-gateway.ts";

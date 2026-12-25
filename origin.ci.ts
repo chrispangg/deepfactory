@@ -107,7 +107,7 @@ origin(({ event }) => ({
           "apk add --no-cache --initdb --root /tmp/image --keys-dir /etc/apk/keys --repositories-file /etc/apk/repositories alpine-baselayout busybox curl git nodejs",
           'tar -C /tmp/image -c . | docker import - "$SPECFOUNDRY_TEST_DOCKER_IMAGE"',
           // Stands in for the default image, which each sandbox's network forwarder runs on.
-          'docker tag "$SPECFOUNDRY_TEST_DOCKER_IMAGE" specfoundry-agents:1',
+          'docker tag "$SPECFOUNDRY_TEST_DOCKER_IMAGE" specfoundry-agents:2',
         ].join("\n"),
         "bun test --parallel=3 packages/adapter-sandbox-docker packages/core/test/session-restore.test.ts apps/cli/test/docker.test.ts",
         // The unit tests check the same cases on SQLite.

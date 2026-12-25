@@ -33,7 +33,7 @@ services:
         condition: service_healthy
     environment:
       DOCKER_HOST: unix:///run/dind/docker.sock
-    command: ["docker", "build", "-t", "specfoundry-agents:1", "/sandbox"]
+    command: ["docker", "build", "-t", "specfoundry-agents:2", "/sandbox"]
     volumes:
       - ./deploy/sandbox:/sandbox:ro
       - specfoundry_dind_socket:/run/dind

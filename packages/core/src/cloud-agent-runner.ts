@@ -1750,6 +1750,9 @@ export class CloudAgentRunEngine {
 
         let lineBuf = "";
         let exitCode = 0;
+        let stderrTail = "";
+        // The last one counts: some agents recover after they report a failure.
+        let agentResult: Extract<NormalizedEvent, { kind: "run_completed" }> | undefined;
 
         const saveReportedModel = async (reported: string | undefined) => {
           const model = reported && redactor.redactString(reported).trim();
@@ -1773,8 +1776,9 @@ export class CloudAgentRunEngine {
           if (event.kind !== "usage") await this.emit(runId, shownEvent as NormalizedEvent, emitMeta);
           if (event.kind === "session_init") sessionId = event.sessionId;
           if (event.kind === "assistant_text") lastSummary = redactor.redactString(event.text);
-          if (event.kind === "run_completed" && event.summary) {
-            lastSummary = redactor.redactString(event.summary);
+          if (event.kind === "run_completed") {
+            agentResult = event;
+            if (event.summary) lastSummary = redactor.redactString(event.summary);
           }
           if (usage && !modelAccess.endpoints) await countUsage(usage);
           return !budgetExceededReason;
@@ -1805,6 +1809,7 @@ export class CloudAgentRunEngine {
           if (!agentStarted && chunk.stream !== "exit") {
             earlyOutput = (earlyOutput + chunk.data).slice(-20_000);
           }
+          if (chunk.stream === "stderr") stderrTail = (stderrTail + chunk.data).slice(-20_000);
           if (chunk.stream === "stdout") {
             lineBuf += chunk.data;
             const lines = lineBuf.split("\n");
@@ -1842,6 +1847,8 @@ export class CloudAgentRunEngine {
           }
         }
         await flushHeldEvents();
+        // Pi, for one, exits with 0 even when its model request failed.
+        const agentFailed = exitCode !== 0 || agentResult?.status === "failed";
         await modelSession?.settle();
         await checkLease();
 
@@ -1870,9 +1877,9 @@ export class CloudAgentRunEngine {
             ? "cancelled"
             : turnInterrupted
               ? "cancelled"
-              : exitCode === 0
-                ? "completed"
-                : "failed";
+              : agentFailed
+                ? "failed"
+                : "completed";
 
         await this.stateStore.updateRunMessage(nextMsg.id, {
           status: turnStatus,
@@ -1909,13 +1916,18 @@ export class CloudAgentRunEngine {
           // Interrupt ends current turn cleanly and loops to check for next follow-up
           continue;
         }
-        if (exitCode !== 0) {
+        if (agentFailed) {
           finalStatus = "failed";
-          errorCode = "HARNESS_EXIT_NONZERO";
+          errorCode = exitCode === 0 ? "HARNESS_REPORTED_FAILURE" : "HARNESS_EXIT_NONZERO";
+          const reported = agentResult?.status === "failed" ? agentResult.summary : undefined;
+          // Redact before cutting, which could leave a part of a secret that isn't recognized.
+          const details = reported ?? redactor.redactString(stderrTail).trim().slice(-1_000);
           errorMessage =
-            exitCode === 127
-              ? `Agent '${harness.type}' exited with code 127, which usually means '${cmdSpec.cmd[0]}' is not installed in sandbox '${target.targetRef}'. Use an image that has it, such as '${DEFAULT_SANDBOX_IMAGE}'.`
-              : `Agent '${harness.type}' exited with code ${exitCode}.`;
+            exitCode === 0
+              ? `Agent '${harness.type}' failed: ${details || "it didn't say why."}`
+              : exitCode === 127
+                ? `Agent '${harness.type}' exited with code 127, which usually means '${cmdSpec.cmd[0]}' is not installed in sandbox '${target.targetRef}'. Use an image that has it, such as '${DEFAULT_SANDBOX_IMAGE}'.`
+                : `Agent '${harness.type}' exited with code ${exitCode}${details ? `: ${details}` : "."}`;
           break;
         }
       }
