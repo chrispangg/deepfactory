@@ -245,6 +245,7 @@ export type RepoFactoryCheck =
 
 export interface TaskRecord {
   id: string;
+  workspaceId?: string;
   snapshotId: string;
   /** Missing when it uses the server's own factory. */
   factorySource?: FactorySource;
@@ -310,6 +311,7 @@ export interface RunAgent {
 export interface RunRecord extends RunAgent {
   id: string;
   taskId?: string;
+  workspaceId?: string;
   parentRunId?: string;
   scopePath: string[];
   stageName?: string;
@@ -711,4 +713,91 @@ export interface RepoSecretMutationResponse {
   ok: true;
   repo: RepoIdentity;
   secrets: string[];
+}
+
+// Foreman Coordinator Workspaces (/api/v1/workspaces)
+export type WorkspaceStatus = "active" | "paused" | "archived";
+export type WorkspaceFactoryChoice = "auto" | "repo" | "server";
+export type WorkspaceMessageRole = "user" | "assistant" | "system";
+
+export interface WorkspaceRecord {
+  id: string;
+  name: string;
+  goal?: string;
+  instructions?: string;
+  factoryChoice: WorkspaceFactoryChoice;
+  factoryName?: string;
+  factorySource?: FactorySource;
+  /** 0..N attached repositories (`[]` for docs/research workspaces). */
+  repos: RunRepoSpec[];
+  status: WorkspaceStatus;
+  version: number;
+  leaseOwner?: string;
+  leaseExpiresAt?: string;
+  lastWakeAt?: string;
+  wakeCountWindow: number;
+  wakeWindowStartedAt?: string;
+  sessionSummary?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WorkspaceSummaryItem {
+  workspace: WorkspaceRecord;
+  activeRunsCount: number;
+  activeTasksCount: number;
+  openGatesCount: number;
+}
+
+export interface WorkspaceToolCallSummary {
+  id?: string;
+  name: string;
+  arguments?: Record<string, unknown>;
+  ok?: boolean;
+  resultSummary?: string;
+  error?: string;
+}
+
+export interface WorkspaceMessageRecord {
+  id: string;
+  workspaceId: string;
+  seq: number;
+  role: WorkspaceMessageRole;
+  content: string;
+  toolCalls?: WorkspaceToolCallSummary[];
+  triggerEventIds?: string[];
+  usage?: {
+    inputTokens: number;
+    outputTokens: number;
+    cachedInputTokens?: number;
+    costUsd?: number;
+  };
+  createdAt: string;
+}
+
+export interface WorkspaceDetailResponse {
+  workspace: WorkspaceRecord;
+  messages: WorkspaceMessageRecord[];
+  runs: RunRecord[];
+  tasks: TaskRecord[];
+  gates: GateRecord[];
+}
+
+export interface CreateWorkspaceRequest {
+  name: string;
+  goal?: string;
+  instructions?: string;
+  repos?: RunRepoSpec[];
+  factoryChoice?: WorkspaceFactoryChoice;
+  factoryName?: string;
+}
+
+export interface UpdateWorkspaceRequest {
+  name?: string;
+  goal?: string | null;
+  instructions?: string | null;
+  repos?: RunRepoSpec[];
+  factoryChoice?: WorkspaceFactoryChoice;
+  status?: WorkspaceStatus;
+  expectedVersion?: number;
 }

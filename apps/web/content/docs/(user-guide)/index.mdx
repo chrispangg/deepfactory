@@ -10,6 +10,7 @@ Run the exact same GitOps factory definition (`factory.yaml`, `workers/`, `runne
 ## Core Capabilities
 
 - **Cloud Agent Runs** — Launch sandboxed coding agents (`claude-code`, `codex`, `opencode`, `gemini-cli`, `pi`, `mock`, or custom CLIs) with live SSE transcripts, changes grouped by file, multi-turn follow-ups, cooperative cancellation, and opt-in pull request delivery across GitHub, GitLab, and Azure DevOps.
+- **Foreman Workspaces** — Run an always-available, non-blocking [Foreman Coordinator](/docs/cloud-runs/foreman-coordinator) at `/foreman` that delegates work to independent background workers and Blueprints, aggregates human approval gates in a docked bar, and inspects workers inline.
 - **Blueprints & Human Gates** — Execute durable database-backed multi-stage DAGs with nested scopes, [stages that run at the same time](/docs/concepts/blueprints-and-gates#stages-that-run-at-the-same-time), conditional routing evaluators, same-worker session continuity, and stateless human approval gates.
 - **Factories in Repos** — Keep a factory in a repo's `factory/` folder, and runs on that repo [use it within the server's limits](/docs/foundry-config/repo-factories).
 - **Automations & Interactive Triggers** — Dispatch runs from GitHub webhooks, `/deepfactory` PR comments, Slack slash commands and mentions, Microsoft Teams outgoing webhooks, custom signed webhooks, or 5-field UTC cron schedules.
@@ -23,7 +24,8 @@ The bundled Web Control Plane serves on port `4310` alongside the REST API, SSE 
 | Route | Purpose |
 | --- | --- |
 | `/` | Start a run, see what needs you, and approve Blueprint gates |
-| `/chat?id=<id>` | Follow one run or Blueprint as a chat or as terminal output, review its changes, reply, approve, or stop it |
+| `/foreman?id=<id>` | Coordinate async workers and Blueprints in a persistent Foreman workspace with docked multi-gate approvals and an inline worker inspector |
+| `/chat?id=<id>` | Follow one run or Blueprint as a chat or as terminal output, review its changes, reply, approve, move it to a workspace, or stop it |
 | `/settings` | See your account, role, and server details |
 | `/settings/admin/factory` | Inspect server health, runtime providers, the server's Blueprint graph, and read-only Factory files |
 | `/settings/admin/secrets` | Manage write-only per-repository secrets (admin-only when sign-in is on) |

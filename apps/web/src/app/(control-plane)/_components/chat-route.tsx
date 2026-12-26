@@ -5,6 +5,8 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import { useControlPlane } from "@/app/provider";
+import { MoveToWorkspaceDialog } from "@/components/move-to-workspace-dialog";
+import { NewWorkspaceDialog } from "@/components/new-workspace-dialog";
 import { Button } from "@/components/ui/button";
 import { BlueprintGraph } from "@/features/blueprints/components/blueprint-graph";
 import { ChangesView } from "@/features/changes/components/changes-view";
@@ -18,7 +20,7 @@ import { useAnswerGate } from "@/features/requests/hooks/use-answer-gate";
 import { useMarkOpened } from "@/features/requests/hooks/use-opened-requests";
 import { getAgentNameInText, planAgent } from "@/lib/agents";
 import { browserStorage } from "@/lib/browser-storage";
-import { HOME_ROUTE } from "@/lib/control-plane-routes";
+import { foremanRoute, HOME_ROUTE } from "@/lib/control-plane-routes";
 import { buildRequests } from "@/lib/requests";
 import { SAMPLE_MODE_WRITE_NOTICE } from "@/lib/sample-data";
 
@@ -35,15 +37,26 @@ function Message({ headerStart, children }: { headerStart: ReactNode; children: 
   );
 }
 
-function ChatLoader({ id, headerStart }: { id: string; headerStart: ReactNode }) {
+function ChatLoader({
+  id,
+  headerStart,
+  onNewWorkspace,
+}: {
+  id: string;
+  headerStart: ReactNode;
+  onNewWorkspace: () => void;
+}) {
   const {
     isSampleMode,
     authState,
     healthData,
     factoryData,
+    workspaces,
+    coordinatorEnabled,
     loadSnapshot,
     refreshCloudRuns,
     handleCreateCloudRun,
+    handleAttachToWorkspace,
     setBanner,
   } = useControlPlane();
   const { chat, source, error: loadError, reload } = useChat(
@@ -52,6 +65,8 @@ function ChatLoader({ id, headerStart }: { id: string; headerStart: ReactNode })
     factoryData?.blueprintGraph,
   );
   const [chosenBranch, setChosenBranch] = useState<string>();
+  const [moveDialogOpen, setMoveDialogOpen] = useState(false);
+
   /** Whose changes to show while stages that run at the same time each have their own. */
   const changesBranch =
     chat?.branches.find(({ name }) => name === chosenBranch) ??
@@ -116,56 +131,122 @@ function ChatLoader({ id, headerStart }: { id: string; headerStart: ReactNode })
 
   const detail = source.kind === "task" ? source.detail : undefined;
   const graph = detail?.blueprintGraph ?? factoryData?.blueprintGraph;
+  const currentWorkspaceId =
+    source.kind === "task" ? source.detail.task.workspaceId : source.detail.run.workspaceId;
+  const currentWorkspace = currentWorkspaceId
+    ? {
+        id: currentWorkspaceId,
+        name:
+          workspaces.find((w) => w.workspace.id === currentWorkspaceId)?.workspace.name ??
+          currentWorkspaceId,
+      }
+    : undefined;
+
   // The page doesn't have the factory of a repo that brought its own.
   const nextAgent =
     factoryData && !chat.usesRepoFactory
       ? planAgent({ factory: factoryData.factory, runtime: healthData?.runtime })
       : undefined;
+
   return (
-    <ChatView
-      chat={chat}
-      source={source}
-      linkedRunId={id === chat.id ? undefined : id}
-      isSampleMode={isSampleMode}
-      nextAgent={nextAgent && getAgentNameInText(nextAgent.harnessType)}
-      canWrite={authState?.role !== "viewer"}
-      answering={answering}
-      changes={totals}
-      changesBranch={changesBranch?.name}
-      onChangesBranch={setChosenBranch}
-      renderChanges={(buttons, picker) => (
-        <ChangesView diff={diff} files={files} loading={loading} actions={buttons} picker={picker} />
-      )}
-      renderGraph={(props) => <BlueprintGraph {...props} />}
-      fallbackGraph={graph}
-      fallbackFactoryName={factoryData?.factory.name}
-      runtime={healthData?.runtime}
-      headerStart={headerStart}
-      error={error}
-      isStale={loadError !== null}
-      onDismissError={() => setError(null)}
-      actions={actions}
-      onAnswer={async (gate, answer) => {
-        if (isSampleMode) {
-          showSampleNotice();
-          return false;
+    <>
+      <ChatView
+        chat={chat}
+        source={source}
+        linkedRunId={id === chat.id ? undefined : id}
+        isSampleMode={isSampleMode}
+        nextAgent={nextAgent && getAgentNameInText(nextAgent.harnessType)}
+        canWrite={authState?.role !== "viewer"}
+        answering={answering}
+        changes={totals}
+        changesBranch={changesBranch?.name}
+        onChangesBranch={setChosenBranch}
+        renderChanges={(buttons, picker) => (
+          <ChangesView
+            diff={diff}
+            files={files}
+            loading={loading}
+            actions={buttons}
+            picker={picker}
+          />
+        )}
+        renderGraph={(props) => <BlueprintGraph {...props} />}
+        fallbackGraph={graph}
+        fallbackFactoryName={factoryData?.factory.name}
+        runtime={healthData?.runtime}
+        headerStart={headerStart}
+        workspace={currentWorkspace}
+        onMoveToWorkspace={
+          coordinatorEnabled && !process.env.NEXT_PUBLIC_DEMO_REQUEST
+            ? () => setMoveDialogOpen(true)
+            : undefined
         }
-        setError(null);
-        return answerGate(gate, answer);
-      }}
-      onContinue={(text) => attempt(() => handleCreateCloudRun(buildContinuePayload(chat, text)))}
-    />
+        error={error}
+        isStale={loadError !== null}
+        onDismissError={() => setError(null)}
+        actions={actions}
+        onAnswer={async (gate, answer) => {
+          if (isSampleMode) {
+            showSampleNotice();
+            return false;
+          }
+          setError(null);
+          return answerGate(gate, answer);
+        }}
+        onContinue={(text) => attempt(() => handleCreateCloudRun(buildContinuePayload(chat, text)))}
+      />
+      <MoveToWorkspaceDialog
+        open={moveDialogOpen}
+        onOpenChange={setMoveDialogOpen}
+        workspaces={workspaces}
+        currentWorkspaceId={currentWorkspaceId}
+        itemLabel={chat.request.title}
+        onNewWorkspace={onNewWorkspace}
+        onMove={async (targetWorkspaceId) => {
+          if (isSampleMode) {
+            showSampleNotice();
+            return false;
+          }
+          const target =
+            source.kind === "task"
+              ? { taskId: source.detail.task.id }
+              : { runId: source.detail.run.id };
+          const ok = await handleAttachToWorkspace(targetWorkspaceId, target);
+          if (ok) {
+            await reload({ fresh: true });
+            const wsName =
+              workspaces.find((w) => w.workspace.id === targetWorkspaceId)?.workspace.name ??
+              targetWorkspaceId;
+            setBanner(`Moved to workspace '${wsName}'.`);
+          }
+          return ok;
+        }}
+      />
+    </>
   );
 }
 
 export function ChatPageClient() {
   const router = useRouter();
   const id = useSearchParams().get("id");
-  const { isSampleMode, authState, factoryData, cloudRuns, runsLoadedAt, tasks, taskBlueprints, gates } =
-    useControlPlane();
+  const {
+    isSampleMode,
+    authState,
+    factoryData,
+    cloudRuns,
+    runsLoadedAt,
+    tasks,
+    taskBlueprints,
+    gates,
+    workspaces,
+    coordinatorEnabled,
+    handleCreateWorkspace,
+  } = useControlPlane();
   const [isSidebarOpen, setIsSidebarOpen] = useState(
     () => browserStorage.get(SIDEBAR_KEY) !== "closed",
   );
+  const [newWorkspaceOpen, setNewWorkspaceOpen] = useState(false);
+
   const requests = useMemo(
     () =>
       buildRequests({
@@ -190,12 +271,19 @@ export function ChatPageClient() {
 
   if (!id) return null;
 
+  const canWrite = authState?.role !== "viewer";
+  const showWorkspaces = coordinatorEnabled && !process.env.NEXT_PUBLIC_DEMO_REQUEST;
+
   return (
     <div className="flex h-full">
       {isSidebarOpen && (
         <RequestSidebar
           requests={requests}
           currentId={id}
+          workspaces={workspaces}
+          showWorkspaces={showWorkspaces}
+          canCreateWorkspace={canWrite && showWorkspaces}
+          onNewWorkspace={() => setNewWorkspaceOpen(true)}
           isSampleMode={isSampleMode}
           user={authState?.authenticated ? authState.user : null}
           onCollapse={() => toggleSidebar(false)}
@@ -204,6 +292,7 @@ export function ChatPageClient() {
       <ChatLoader
         key={id}
         id={id}
+        onNewWorkspace={() => setNewWorkspaceOpen(true)}
         headerStart={
           !isSidebarOpen && (
             <Button
@@ -218,6 +307,17 @@ export function ChatPageClient() {
             </Button>
           )
         }
+      />
+      <NewWorkspaceDialog
+        open={newWorkspaceOpen}
+        onOpenChange={setNewWorkspaceOpen}
+        factory={factoryData?.factory}
+        onCreate={async (payload) => {
+          const created = await handleCreateWorkspace(payload);
+          if (!created) return false;
+          router.push(foremanRoute(created.id));
+          return true;
+        }}
       />
     </div>
   );

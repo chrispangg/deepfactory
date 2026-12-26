@@ -1805,9 +1805,11 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           answeredBy: getAuthor(body.answeredBy) ?? "web-reviewer",
         });
 
+        const parentTask = await deps.stateStore.getTask(answeredGate.taskId);
         eventBus.publish({
           type: "gate_answered",
           taskId: answeredGate.taskId,
+          ...(parentTask?.workspaceId ? { workspaceId: parentTask.workspaceId } : {}),
           payload: answeredGate,
         });
 

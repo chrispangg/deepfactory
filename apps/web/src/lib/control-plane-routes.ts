@@ -17,6 +17,13 @@ export function chatRoute(id: string): string {
   return `${CHAT_PATH}?${new URLSearchParams({ id }).toString()}`;
 }
 
+export const FOREMAN_PATH = "/foreman";
+
+/** A Foreman Coordinator workspace route (static-export compatible query parameter). */
+export function foremanRoute(id?: string): string {
+  return id ? `${FOREMAN_PATH}?${new URLSearchParams({ id }).toString()}` : FOREMAN_PATH;
+}
+
 interface LegacyTarget {
   path: string;
   view?: "blueprint" | "files";

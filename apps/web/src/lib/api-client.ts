@@ -2,6 +2,7 @@ import type {
   BenchmarkRunWithMatrix,
   BenchmarksResponse,
   BlueprintGraphPayload,
+  CreateWorkspaceRequest,
   EnrichedGate,
   EventRecord,
   FactoryEditPrRequest,
@@ -30,7 +31,12 @@ import type {
   TaskDetailResponse,
   TaskListItem,
   TaskRecord,
+  UpdateWorkspaceRequest,
   WebhookDeliveriesResponse,
+  WorkspaceDetailResponse,
+  WorkspaceMessageRecord,
+  WorkspaceRecord,
+  WorkspaceSummaryItem,
 } from "@/types/api";
 
 export interface AuthMeResponse {
@@ -372,4 +378,53 @@ export const api = {
       method: "DELETE",
       body: JSON.stringify(body),
     }),
+
+  // Foreman Coordinator Workspaces (/api/v1/workspaces)
+  listWorkspaces: (params?: { status?: string; limit?: number }) => {
+    const qs = new URLSearchParams();
+    if (params?.status) qs.set("status", params.status);
+    if (params?.limit) qs.set("limit", String(params.limit));
+    const query = qs.toString();
+    return requestJson<{ workspaces: WorkspaceSummaryItem[] }>(
+      `/api/v1/workspaces${query ? `?${query}` : ""}`,
+    );
+  },
+  createWorkspace: (body: CreateWorkspaceRequest) =>
+    requestJson<{ workspace: WorkspaceRecord }>("/api/v1/workspaces", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  getWorkspace: (workspaceId: string, params?: { messagesLimit?: number; afterSeq?: number }) => {
+    const qs = new URLSearchParams();
+    if (params?.messagesLimit) qs.set("messagesLimit", String(params.messagesLimit));
+    if (params?.afterSeq !== undefined) qs.set("afterSeq", String(params.afterSeq));
+    const query = qs.toString();
+    return requestJson<WorkspaceDetailResponse>(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}${query ? `?${query}` : ""}`,
+    );
+  },
+  updateWorkspace: (workspaceId: string, body: UpdateWorkspaceRequest) =>
+    requestJson<{ workspace: WorkspaceRecord }>(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(body),
+      },
+    ),
+  sendWorkspaceMessage: (workspaceId: string, body: { content: string; author?: string }) =>
+    requestJson<{ message: WorkspaceMessageRecord; event: Record<string, unknown> }>(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/messages`,
+      {
+        method: "POST",
+        body: JSON.stringify(body),
+      },
+    ),
+  attachToWorkspace: (workspaceId: string, body: { runId?: string; taskId?: string }) =>
+    requestJson<{ workspace: WorkspaceRecord; run?: RunRecord; task?: TaskRecord }>(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/attach`,
+      {
+        method: "POST",
+        body: JSON.stringify(body),
+      },
+    ),
 };

@@ -3,6 +3,7 @@
 import {
   ArrowUpRight,
   BookOpen,
+  FolderKanban,
   Loader2,
   RefreshCw,
   Search,
@@ -18,7 +19,7 @@ import { ThemeToggle } from "@/components/theme-toggle";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { AuthGate } from "@/features/auth/components/auth-gate";
-import { CHAT_PATH, HOME_ROUTE, SETTINGS_ROUTE } from "@/lib/control-plane-routes";
+import { CHAT_PATH, FOREMAN_PATH, HOME_ROUTE, SETTINGS_ROUTE } from "@/lib/control-plane-routes";
 import { cn } from "@/lib/utils";
 import { DemoBar } from "./demo-bar";
 
@@ -40,7 +41,7 @@ function TopBarLink({
       title={label}
       aria-current={active ? "page" : undefined}
       className={cn(
-        "flex h-8 items-center gap-1.5 rounded-[2px] border-b-2 px-2.5 font-mono text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-signal",
+        "flex h-8 items-center gap-1.5 rounded-[2px] border-b-2 px-1.5 font-mono text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-signal sm:px-2.5",
         active
           ? "border-signal bg-secondary text-foreground"
           : "border-transparent text-muted-foreground hover:bg-muted hover:text-foreground",
@@ -60,6 +61,7 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
     requiresLogin,
     handleAuthenticated,
     factoryData,
+    coordinatorEnabled,
     loading,
     error,
     setError,
@@ -121,8 +123,8 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
   }
 
   const user = authState?.authenticated ? authState.user : null;
-  // A chat has its own header and sidebar, and scrolls inside itself so its message box stays put.
-  const isChat = pathname.startsWith(CHAT_PATH);
+  // Chat and Foreman workspaces have their own header and sidebar, and scroll internally.
+  const isChat = pathname.startsWith(CHAT_PATH) || pathname.startsWith(FOREMAN_PATH);
 
   return (
     <div
@@ -144,6 +146,16 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
           </Link>
 
           <div className="ml-auto flex items-center gap-0.5 sm:gap-1">
+            {coordinatorEnabled && !process.env.NEXT_PUBLIC_DEMO_REQUEST && (
+              <TopBarLink
+                href={FOREMAN_PATH}
+                active={pathname.startsWith(FOREMAN_PATH)}
+                label="Foreman workspaces"
+              >
+                <FolderKanban className="h-4 w-4 sm:hidden" aria-hidden />
+                <span className="hidden sm:inline">Foreman</span>
+              </TopBarLink>
+            )}
             <TopBarLink href="/docs">Docs</TopBarLink>
             <TopBarLink href="/?q=" label="Search runs">
               <Search className="h-4 w-4" />

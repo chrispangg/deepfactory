@@ -18,7 +18,7 @@ import {
   summarizeInput,
   type ToolStep,
 } from "../utils/describe-steps";
-import { InlineCode, Markdown } from "./markdown";
+import { InlineCode, Markdown } from "@/components/markdown";
 
 const SUMMARY_CLASS =
   "flex w-fit max-w-full cursor-pointer list-none items-center gap-1.5 rounded-[2px] font-mono text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-signal [&::-webkit-details-marker]:hidden";

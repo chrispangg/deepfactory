@@ -1,13 +1,14 @@
-import { BookOpen, PanelLeftClose, Plus, Search, Settings } from "lucide-react";
+import { BookOpen, FolderKanban, PanelLeftClose, Plus, Search, Settings } from "lucide-react";
 import Link from "next/link";
 import { type ReactNode, useId, useMemo } from "react";
 import { BrandMark } from "@/components/brand-mark";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { Button } from "@/components/ui/button";
-import { chatRoute, HOME_ROUTE, SETTINGS_ROUTE } from "@/lib/control-plane-routes";
+import { chatRoute, foremanRoute, HOME_ROUTE, SETTINGS_ROUTE } from "@/lib/control-plane-routes";
 import { describeSubAgents, groupRequests, type RequestItem } from "@/lib/requests";
 import { countCurrent, describeStep } from "@/lib/stages";
 import { cn } from "@/lib/utils";
+import type { WorkspaceSummaryItem } from "@/types/api";
 import { useOpenedRequests } from "../hooks/use-opened-requests";
 import { REQUEST_ICONS } from "./request-row";
 
@@ -63,6 +64,11 @@ function Group({
 export function RequestSidebar({
   requests,
   currentId,
+  workspaces,
+  currentWorkspaceId = null,
+  showWorkspaces = true,
+  canCreateWorkspace = false,
+  onNewWorkspace,
   isSampleMode,
   user,
   onCollapse,
@@ -70,12 +76,21 @@ export function RequestSidebar({
   requests: RequestItem[];
   /** The open chat's task or run ID. */
   currentId: string | null;
+  workspaces?: WorkspaceSummaryItem[];
+  currentWorkspaceId?: string | null;
+  showWorkspaces?: boolean;
+  canCreateWorkspace?: boolean;
+  onNewWorkspace?: () => void;
   isSampleMode: boolean;
   user: string | null;
   onCollapse: () => void;
 }) {
   const isOpened = useOpenedRequests(requests, isSampleMode, currentId);
   const groups = useMemo(() => groupRequests(requests, isOpened), [requests, isOpened]);
+  const visibleWorkspaces = useMemo(
+    () => (workspaces ?? []).filter((item) => item.workspace.status !== "archived"),
+    [workspaces],
+  );
 
   const renderItem = (request: RequestItem, showProgress = false) => {
     const progress = showProgress ? describeProgress(request) : "";
@@ -144,6 +159,75 @@ export function RequestSidebar({
           </Link>
         </div>
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-2 pb-4">
+          {showWorkspaces && (
+            <Group
+              title="Workspaces"
+              count={visibleWorkspaces.length > 0 ? visibleWorkspaces.length : undefined}
+              signal={visibleWorkspaces.some((item) => item.openGatesCount > 0)}
+            >
+              {visibleWorkspaces.map(({ workspace, activeRunsCount, activeTasksCount, openGatesCount }) => {
+                const isCurrent = currentWorkspaceId === workspace.id;
+                const active = activeRunsCount + activeTasksCount;
+                const subtitle =
+                  workspace.status === "paused"
+                    ? "Paused"
+                    : active > 0
+                      ? `${active} running`
+                      : "";
+                return (
+                  <li key={workspace.id}>
+                    <Link
+                      href={foremanRoute(workspace.id)}
+                      title={workspace.name}
+                      aria-current={isCurrent ? "page" : undefined}
+                      className={cn(
+                        LINK_CLASS,
+                        subtitle && "h-auto items-start py-1.5",
+                        isCurrent && "border-signal bg-secondary text-foreground hover:bg-secondary",
+                      )}
+                    >
+                      <FolderKanban
+                        className={cn(
+                          "size-3.5 shrink-0",
+                          subtitle && "mt-0.5",
+                          openGatesCount > 0 ? "text-signal-text" : "text-muted-foreground",
+                        )}
+                        aria-hidden
+                      />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate font-sans text-[13px]">{workspace.name}</span>
+                        {subtitle && (
+                          <span className="block truncate font-mono text-[11px] text-muted-foreground">
+                            {subtitle}
+                          </span>
+                        )}
+                      </span>
+                      {openGatesCount > 0 && (
+                        <span
+                          aria-label={`${openGatesCount} waiting for approval`}
+                          className="shrink-0 rounded-[2px] border border-signal bg-signal-surface px-1.5 py-0.5 font-mono text-[10px] font-semibold text-signal-text tabular-nums"
+                        >
+                          {openGatesCount}
+                        </span>
+                      )}
+                    </Link>
+                  </li>
+                );
+              })}
+              {canCreateWorkspace && onNewWorkspace && (
+                <li>
+                  <button
+                    type="button"
+                    onClick={onNewWorkspace}
+                    className={cn(LINK_CLASS, "w-full font-mono text-left")}
+                  >
+                    <Plus className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+                    New workspace
+                  </button>
+                </li>
+              )}
+            </Group>
+          )}
           {groups.needsYou.length > 0 && (
             <Group title="Needs you" count={groups.needsYou.length} signal>
               {groups.needsYou.map((request) => renderItem(request, true))}

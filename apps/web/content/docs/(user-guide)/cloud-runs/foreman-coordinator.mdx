@@ -1,0 +1,61 @@
+---
+title: Foreman Coordinator Workspaces
+description: Run an always-available, non-blocking Foreman workspace at /foreman with async worker delegation, docked multi-gate approvals, and an inline worker inspector.
+---
+
+**Foreman Workspaces** (`/foreman?id=<workspaceId>`) give every project or repository a persistent, non-blocking coordinator chat. Instead of holding a sandbox container open between turns, Foreman delegates work into independent background worker runs and Blueprint tasks, stays immediately ready for your next message, and wakes automatically when children finish or open human approval gates.
+
+## Creating a Workspace (Zero YAML)
+
+Foreman is enabled by default (`coordinator.enabled: true` in `runtime.yaml`).
+
+1. Open **Workspaces** in the sidebar on `/chat` or `/foreman` (or click **Foreman** in the top bar) and choose **New workspace**.
+2. Enter a workspace **name**, optional **goal**, and optional **standing instructions**.
+3. Attach **`0`, `1`, or multiple repositories**:
+   - **0 repositories** — docs, planning, or research workspace.
+   - **1 repository** — focused project coordinator for a single codebase.
+   - **Multiple repositories** — cross-repo fan-out where each child worker targets one repository.
+4. Pick a **Factory source** (`auto`, `server`, or `repo`) and click **Create workspace**.
+
+You can update the workspace name, status (`active`, `paused`, `archived`), attached repositories, goal, or standing instructions anytime from the **Settings** panel inside `/foreman`.
+
+## Non-Blocking Chat & Activity Cards
+
+When you message Foreman, the coordinator turn executes on its own concurrency lane (using the fast server-side LLM tool-calling runner by default, or deterministic offline `mock` mode when running with `--harness mock`).
+
+- **Activity cards** appear directly inside Foreman's replies whenever Foreman invokes coordinator tools (`spawn_worker_run`, `start_blueprint_task`, `message_worker_run`, `stop_worker_run`, `stop_blueprint_task`, `list_workspace_runs`).
+- **Coalesced wake updates** (`WAKE UPDATE`) post back to the workspace stream automatically when background workers finish or Blueprint gates open, batching bursts of completions into a single coordinator turn.
+- **Pause / Resume** lets you temporarily queue wake events without running coordinator turns while keeping history and linked runs intact.
+
+## Docked Multi-Gate Approvals
+
+Foreman never bypasses human approvals (`answer_gate` is intentionally excluded from coordinator tools). Whenever one or more child Blueprint tasks in the workspace pause on a human gate:
+
+- The **Workspaces** sidebar row highlights with a Signal Red (`#ff4b2b`) approval count badge.
+- A **docked multi-gate approval bar** appears above the workspace message composer listing every open gate across all child Blueprints in the workspace.
+- From each gate you can click **See changes** (opens that run's file diffs inline), **Ask for changes** (targets the composer to send a revision note to that gate), or **Approve**.
+- **Foreman remains selectable in the composer's `To` selector** even while gates wait for approval, so you can keep coordinating other work without blocking.
+
+## Inline Side-by-Side Worker Inspector
+
+Click **Inspect** on any activity card in Foreman chat or any item in the **Workers & Blueprints** panel to open the **inline worker inspector drawer** beside the Foreman conversation:
+
+- **Transcript tab** — follows the worker's live SSE transcript, tool calls, and status, and lets you send direct follow-ups or stop the worker without leaving `/foreman`.
+- **Changes tab** — displays unified diffs and modified/untracked file counts for that worker or Blueprint stage.
+- **Open full chat** — pops the worker out into `/chat?id=<id>`, which includes a **Back to Foreman** link back to the workspace.
+
+## Moving an Existing Run Into a Workspace
+
+Any standalone run or Blueprint task started from `/` can graduate into a persistent workspace later:
+
+1. Open the run at `/chat?id=<id>`.
+2. Click **Move to workspace** in the header.
+3. Choose an active workspace (or create a new one) and confirm.
+
+The run immediately links to that workspace (`POST /api/v1/workspaces/{id}/attach`), shows a **Back to Foreman** breadcrumb in `/chat`, and appears in the workspace's **Workers & Blueprints** panel.
+
+## Related Guides
+
+- [Multi-Agent Orchestration](/docs/cloud-runs/multi-agent-orchestration) — Async coordinator tools, wake hooks, and `CoordinatorLoop` architecture.
+- [REST API Reference](/docs/reference/rest-api) — `/api/v1/workspaces` endpoints and SSE stream contract.
+- [`runtime.yaml` Configuration](/docs/self-hosting/runtime-yaml) — `coordinator` execution mode, concurrency, debounce, and wake rate limits.

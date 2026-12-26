@@ -10,10 +10,11 @@ export interface OpenApproval {
   areChangesShown: boolean;
 }
 
-/** Every open approval. Stages that run at the same time can each wait for their own answer. */
+/** Every open approval. Stages or child Blueprints that run at the same time can each wait for their own answer. */
 export function ApprovalList({
   approvals,
   note,
+  alwaysShowLabels = false,
   onApprove,
   onAskForChanges,
   onToggleChanges,
@@ -21,11 +22,14 @@ export function ApprovalList({
   approvals: OpenApproval[];
   /** What goes on in the meantime. */
   note?: string;
+  /** Always show each approval's label heading and "Ask for changes" button even when only one gate is open. */
+  alwaysShowLabels?: boolean;
   onApprove: (gate: GateRecord) => void;
   onAskForChanges: (gate: GateRecord) => void;
   onToggleChanges: (gate: GateRecord) => void;
 }) {
   const areSeveral = approvals.length > 1;
+  const showLabels = areSeveral || alwaysShowLabels;
   return (
     <div className="max-h-[45dvh] overflow-y-auto bg-signal-surface">
       {areSeveral && note && (
@@ -41,7 +45,7 @@ export function ApprovalList({
             className={cn("flex flex-col gap-3 px-4", areSeveral ? "py-3" : "py-3.5")}
           >
             <div>
-              {areSeveral && (
+              {showLabels && (
                 <h3 className="mb-1 font-mono text-xs font-semibold text-signal-text">{label}</h3>
               )}
               <Markdown text={gate.prompt} />
@@ -59,11 +63,11 @@ export function ApprovalList({
               >
                 {areChangesShown ? "Hide changes" : "See changes"}
               </Button>
-              {areSeveral && (
+              {showLabels && (
                 <Button
                   variant="outline"
                   className="px-3 text-xs"
-                  aria-label={`Ask for changes: ${label}`}
+                  aria-label={areSeveral ? `Ask for changes: ${label}` : undefined}
                   onClick={() => onAskForChanges(gate)}
                 >
                   Ask for changes

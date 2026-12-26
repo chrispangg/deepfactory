@@ -11,7 +11,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { api, isApiUnavailableError, type AuthMeResponse } from "@/lib/api-client";
+import { ApiError, api, isApiUnavailableError, type AuthMeResponse } from "@/lib/api-client";
 import { chatRoute } from "@/lib/control-plane-routes";
 import { RUN_LIST_LIMIT } from "@/lib/requests";
 import {
@@ -21,16 +21,20 @@ import {
   SAMPLE_MODE_WRITE_NOTICE,
   SAMPLE_OPEN_GATES,
   SAMPLE_TASKS,
+  SAMPLE_WORKSPACES,
 } from "@/lib/sample-data";
 import { useLeaseCheck } from "@/lib/use-lease-check";
 import type {
   BlueprintGraphPayload,
+  CreateWorkspaceRequest,
   EnrichedGate,
   FactoryResponse,
   HealthResponse,
   RunRecord,
   RunRepoSpec,
   TaskListItem,
+  WorkspaceRecord,
+  WorkspaceSummaryItem,
 } from "@/types/api";
 
 export interface CreateCloudRunPayload {
@@ -83,6 +87,9 @@ interface ControlPlaneContextValue {
   runsLoadedAt: number | undefined;
   /** Every open approval, including ones on tasks too old to be in `tasks`. */
   gates: EnrichedGate[];
+  /** Foreman Coordinator workspaces (empty when coordinator is disabled). */
+  workspaces: WorkspaceSummaryItem[];
+  coordinatorEnabled: boolean;
   /** Changes after every snapshot load; Admin pages refetch their own data when it does. */
   snapshotRevision: number;
   runningBenchmarkSlug: string | null;
@@ -95,8 +102,14 @@ interface ControlPlaneContextValue {
   setBanner: (banner: string | null) => void;
   loadSnapshot: () => Promise<void>;
   refreshCloudRuns: () => Promise<void>;
+  refreshWorkspaces: () => Promise<void>;
   handleCreateCloudRun: (payload: CreateCloudRunPayload) => Promise<void>;
   handleStartBlueprint: (payload: StartBlueprintPayload) => Promise<void>;
+  handleCreateWorkspace: (payload: CreateWorkspaceRequest) => Promise<WorkspaceRecord | null>;
+  handleAttachToWorkspace: (
+    workspaceId: string,
+    target: { runId?: string; taskId?: string },
+  ) => Promise<boolean>;
   handleRunBenchmarkSuite: (suiteSlug: string) => Promise<void>;
   openRunDetail: (runId: string) => void;
   inspectTask: (taskId: string) => void;
@@ -114,6 +127,8 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
   const [cloudRuns, setCloudRuns] = useState<RunRecord[]>([]);
   const [runsLoadedAt, setRunsLoadedAt] = useState<number>();
   const [gates, setGates] = useState<EnrichedGate[]>([]);
+  const [workspaces, setWorkspaces] = useState<WorkspaceSummaryItem[]>([]);
+  const [coordinatorEnabled, setCoordinatorEnabled] = useState(true);
   const [snapshotRevision, setSnapshotRevision] = useState(0);
   const [runningBenchmarkSlug, setRunningBenchmarkSlug] = useState<string | null>(null);
   const [sseConnected, setSseConnected] = useState(false);
@@ -139,6 +154,8 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
     setTasks(SAMPLE_TASKS);
     setGates(SAMPLE_OPEN_GATES);
     setCloudRuns(SAMPLE_CLOUD_RUNS);
+    setWorkspaces(SAMPLE_WORKSPACES);
+    setCoordinatorEnabled(true);
     setRunsLoadedAt(undefined);
     setSnapshotRevision((n) => n + 1);
     setLoadError(null);
@@ -156,6 +173,20 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const refreshWorkspaces = useCallback(async () => {
+    if (isSampleModeRef.current) return;
+    try {
+      const { workspaces: items } = await api.listWorkspaces({ limit: 50 });
+      setWorkspaces(items);
+      setCoordinatorEnabled(true);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) {
+        setCoordinatorEnabled(false);
+        setWorkspaces([]);
+      }
+    }
+  }, []);
+
   const loadSnapshot = useCallback(async () => {
     if (isSampleModeRef.current) {
       applySampleSnapshot();
@@ -163,12 +194,19 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
     }
 
     try {
-      const [hRes, fRes, tRes, gRes, rRes] = await Promise.all([
+      const [hRes, fRes, tRes, gRes, rRes, wRes] = await Promise.all([
         api.getHealth().catch(() => null),
         api.getFactory(),
         api.listTasks(),
         api.listOpenGates(),
         api.listRuns({ limit: RUN_LIST_LIMIT }).catch(() => ({ runs: [] as RunRecord[] })),
+        api
+          .listWorkspaces({ limit: 50 })
+          .then((res) => ({ enabled: true as const, workspaces: res.workspaces }))
+          .catch((err) => ({
+            enabled: !(err instanceof ApiError && err.status === 404),
+            workspaces: [] as WorkspaceSummaryItem[],
+          })),
       ]);
       if (hRes && !("mode" in hRes)) setHealthData(hRes);
       setFactoryData(fRes);
@@ -176,6 +214,8 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
       setTaskBlueprints(tRes.blueprints ?? {});
       setGates(gRes.gates);
       setCloudRuns(rRes.runs);
+      setWorkspaces(wRes.workspaces);
+      setCoordinatorEnabled(wRes.enabled);
       setRunsLoadedAt(Date.now());
       setSnapshotRevision((n) => n + 1);
       setLoadError(null);
@@ -288,6 +328,8 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
     es.addEventListener("gate_opened", refresh);
     es.addEventListener("gate_answered", refresh);
     es.addEventListener("scores_updated", refresh);
+    es.addEventListener("workspace_updated", () => void refreshWorkspaces());
+    es.addEventListener("workspace_message_updated", () => void refreshWorkspaces());
     es.onerror = () => {
       setSseConnected(false);
       missedEvents = true;
@@ -295,7 +337,7 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
     return () => {
       es.close();
     };
-  }, [authChecked, requiresLogin, isSampleMode, loadSnapshot, refreshCloudRuns]);
+  }, [authChecked, requiresLogin, isSampleMode, loadSnapshot, refreshCloudRuns, refreshWorkspaces]);
 
   useLeaseCheck(isSampleMode ? undefined : cloudRuns, refreshCloudRuns);
 
@@ -349,6 +391,35 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
       await loadSnapshot();
     },
     [loadSnapshot, router],
+  );
+
+  const handleCreateWorkspace = useCallback(
+    async (payload: CreateWorkspaceRequest): Promise<WorkspaceRecord | null> => {
+      if (isSampleModeRef.current) {
+        setBanner(SAMPLE_MODE_WRITE_NOTICE);
+        return null;
+      }
+      const { workspace } = await api.createWorkspace(payload);
+      await refreshWorkspaces();
+      return workspace;
+    },
+    [refreshWorkspaces],
+  );
+
+  const handleAttachToWorkspace = useCallback(
+    async (
+      workspaceId: string,
+      target: { runId?: string; taskId?: string },
+    ): Promise<boolean> => {
+      if (isSampleModeRef.current) {
+        setBanner(SAMPLE_MODE_WRITE_NOTICE);
+        return false;
+      }
+      await api.attachToWorkspace(workspaceId, target);
+      await loadSnapshot();
+      return true;
+    },
+    [loadSnapshot],
   );
 
   const handleRunBenchmarkSuite = useCallback(
@@ -411,6 +482,8 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
       cloudRuns,
       runsLoadedAt,
       gates,
+      workspaces,
+      coordinatorEnabled,
       snapshotRevision,
       runningBenchmarkSlug,
       sseConnected,
@@ -421,8 +494,11 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
       setBanner,
       loadSnapshot,
       refreshCloudRuns,
+      refreshWorkspaces,
       handleCreateCloudRun,
       handleStartBlueprint,
+      handleCreateWorkspace,
+      handleAttachToWorkspace,
       handleRunBenchmarkSuite,
       openRunDetail,
       inspectTask,
@@ -444,6 +520,8 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
       cloudRuns,
       runsLoadedAt,
       gates,
+      workspaces,
+      coordinatorEnabled,
       snapshotRevision,
       runningBenchmarkSlug,
       sseConnected,
@@ -453,8 +531,11 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
       banner,
       loadSnapshot,
       refreshCloudRuns,
+      refreshWorkspaces,
       handleCreateCloudRun,
       handleStartBlueprint,
+      handleCreateWorkspace,
+      handleAttachToWorkspace,
       handleRunBenchmarkSuite,
       openRunDetail,
       inspectTask,

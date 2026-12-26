@@ -51,7 +51,8 @@ export function Composer({
     (targetKey === undefined || !text ? targets[0] : undefined);
   const mustChoose = targets.length > 0 && !target;
   const update = (next: string) => {
-    if (next && target && target.key !== targetKey) onTargetChange?.(targets.length > 1 ? target.key : undefined);
+    if (next && target && target.key !== targetKey)
+      onTargetChange?.(targets.length > 1 ? target.key : undefined);
     setText(next);
     if (next) drafts.set(chatId, next);
     else drafts.delete(chatId);
@@ -97,7 +98,7 @@ export function Composer({
           >
             {mustChoose && (
               <option value="" disabled>
-                Choose a stage
+                Choose a target
               </option>
             )}
             {targets.map(({ key, label }) => (
@@ -108,7 +109,7 @@ export function Composer({
           </select>
           {mustChoose && (
             <span role="status" className="text-status-warn">
-              That stage has moved on.
+              That target has moved on.
             </span>
           )}
         </div>
@@ -162,7 +163,11 @@ export function Composer({
           </Button>
         )}
       </div>
-      {hint && <p className="border-t border-border px-3.5 py-2 font-mono text-[11px] text-muted-foreground">{hint}</p>}
+      {hint && (
+        <p className="border-t border-border px-3.5 py-2 font-mono text-[11px] text-muted-foreground">
+          {hint}
+        </p>
+      )}
     </form>
   );
 }

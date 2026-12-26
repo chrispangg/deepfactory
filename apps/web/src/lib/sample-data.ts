@@ -21,6 +21,9 @@ import type {
   TaskDetailResponse,
   TaskListItem,
   WebhookDeliveriesResponse,
+  WorkspaceDetailResponse,
+  WorkspaceMessageRecord,
+  WorkspaceSummaryItem,
 } from "@/types/api";
 
 export const SAMPLE_MODE_WRITE_NOTICE =
@@ -2521,3 +2524,145 @@ export const SAMPLE_REPO_SECRETS: RepoSecretsListResponse = {
   forges: ["github", "gitlab", "azure-devops"],
   repoFactoriesEnabled: true,
 };
+
+export const SAMPLE_WORKSPACES: WorkspaceSummaryItem[] = [
+  {
+    workspace: {
+      id: "ws-sample-storefront",
+      name: "storefront",
+      goal: "Coordinate checkout migration, EgressProxy hardening, and OAuth cleanup.",
+      instructions:
+        "Prefer small focused PRs with unit tests. Route schema migrations through the Blueprint for signoff.",
+      factoryChoice: "auto",
+      factoryName: "acme-engineering",
+      repos: [
+        { codeForge: "github", owner: "acme-eng", name: "storefront", baseBranch: "main" },
+        { codeForge: "github", owner: "acme-eng", name: "payments-api", baseBranch: "main" },
+      ],
+      status: "active",
+      version: 3,
+      lastWakeAt: "2026-12-23T09:15:00.000Z",
+      wakeCountWindow: 4,
+      wakeWindowStartedAt: "2026-12-23T09:00:00.000Z",
+      createdAt: "2026-12-22T08:00:00.000Z",
+      updatedAt: "2026-12-23T09:15:00.000Z",
+    },
+    activeRunsCount: 1,
+    activeTasksCount: 2,
+    openGatesCount: 1,
+  },
+  {
+    workspace: {
+      id: "ws-sample-notes",
+      name: "architecture-notes",
+      goal: "Zero-repo research & planning workspace for Q1 platform RFCs.",
+      factoryChoice: "server",
+      factoryName: "acme-engineering",
+      repos: [],
+      status: "active",
+      version: 1,
+      wakeCountWindow: 1,
+      createdAt: "2026-12-22T12:00:00.000Z",
+      updatedAt: "2026-12-22T12:30:00.000Z",
+    },
+    activeRunsCount: 0,
+    activeTasksCount: 0,
+    openGatesCount: 0,
+  },
+];
+
+const SAMPLE_WORKSPACE_MESSAGES: Record<string, WorkspaceMessageRecord[]> = {
+  "ws-sample-storefront": [
+    {
+      id: "wmsg_sample_01",
+      workspaceId: "ws-sample-storefront",
+      seq: 1,
+      role: "user",
+      content:
+        "Kick off the checkout currency schema migration via Blueprint, and start a standalone worker to harden EgressProxy.",
+      createdAt: "2026-12-23T08:55:00.000Z",
+    },
+    {
+      id: "wmsg_sample_02",
+      workspaceId: "ws-sample-storefront",
+      seq: 2,
+      role: "assistant",
+      content:
+        "Started both in parallel so you can keep messaging here while they run:\n\n- **Checkout currency migration** is running through the Blueprint so the `schema_signoff` gate catches migration review.\n- **EgressProxy hardening** is running as an independent background worker.",
+      toolCalls: [
+        {
+          id: "tc_sample_bp",
+          name: "start_blueprint_task",
+          arguments: { prompt: "Add multi-currency checkout schema migration" },
+          ok: true,
+          resultSummary: JSON.stringify({
+            task: { id: "task_01j9spec_checkout", status: "waiting_on_gate" },
+          }),
+        },
+        {
+          id: "tc_sample_run",
+          name: "spawn_worker_run",
+          arguments: { worker: "implementer", prompt: "Enforce EgressProxy allowlist" },
+          ok: true,
+          resultSummary: JSON.stringify({
+            run: { id: "run_01j9cloud_000", workerName: "implementer", status: "succeeded" },
+          }),
+        },
+      ],
+      triggerEventIds: ["evt_sample_01"],
+      createdAt: "2026-12-23T08:55:04.000Z",
+    },
+    {
+      id: "wmsg_sample_03",
+      workspaceId: "ws-sample-storefront",
+      seq: 3,
+      role: "assistant",
+      content:
+        "Update from workspace background work:\n- Blueprint task `task_01j9spec_checkout` opened human approval gate `schema_signoff`. Review the proposed migration diff and approve below when ready.\n- Standalone worker `run_01j9cloud_000` finished and opened PR #42.",
+      triggerEventIds: ["evt_sample_02", "evt_sample_03"],
+      createdAt: "2026-12-23T09:15:00.000Z",
+    },
+  ],
+  "ws-sample-notes": [
+    {
+      id: "wmsg_sample_notes_01",
+      workspaceId: "ws-sample-notes",
+      seq: 1,
+      role: "assistant",
+      content:
+        "Foreman is ready for zero-repo research, planning, and cross-team RFC coordination. Ask a question anytime.",
+      createdAt: "2026-12-22T12:00:05.000Z",
+    },
+  ],
+};
+
+export function getSampleWorkspaceDetail(workspaceId: string): WorkspaceDetailResponse | null {
+  const summary = SAMPLE_WORKSPACES.find((item) => item.workspace.id === workspaceId);
+  if (!summary) return null;
+  if (workspaceId === "ws-sample-storefront") {
+    const linkedTasks = SAMPLE_TASKS.filter((item) =>
+      ["task_01j9spec_checkout", "task_01j9run_egress"].includes(item.task.id),
+    ).map((item) => ({ ...item.task, workspaceId }));
+    const linkedRuns = SAMPLE_CLOUD_RUNS.filter((run) =>
+      ["run_01j9cloud_000", "run_01j9cloud_002"].includes(run.id),
+    ).map((run) => ({ ...run, workspaceId }));
+    const taskIds = new Set(linkedTasks.map((t) => t.id));
+    const linkedGates = SAMPLE_OPEN_GATES.filter((g) => taskIds.has(g.gate.taskId)).map(
+      (g) => g.gate,
+    );
+    return {
+      workspace: summary.workspace,
+      messages: SAMPLE_WORKSPACE_MESSAGES[workspaceId] ?? [],
+      runs: linkedRuns,
+      tasks: linkedTasks,
+      gates: linkedGates,
+    };
+  }
+  return {
+    workspace: summary.workspace,
+    messages: SAMPLE_WORKSPACE_MESSAGES[workspaceId] ?? [],
+    runs: [],
+    tasks: [],
+    gates: [],
+  };
+}

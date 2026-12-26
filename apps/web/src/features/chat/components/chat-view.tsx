@@ -6,6 +6,7 @@ import {
   ExternalLink,
   FileCode2,
   FileDiff,
+  FolderInput,
   GitPullRequest,
   Info,
   Maximize2,
@@ -17,11 +18,14 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ApprovalList } from "@/components/approval-list";
+import { Composer, type ComposerTarget } from "@/components/composer";
+import { Markdown } from "@/components/markdown";
 import { StageOutline } from "@/components/stage-outline";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { Button } from "@/components/ui/button";
 import { browserStorage } from "@/lib/browser-storage";
-import { chatRoute, HOME_ROUTE } from "@/lib/control-plane-routes";
+import { chatRoute, foremanRoute, HOME_ROUTE } from "@/lib/control-plane-routes";
 import { formatAge, type RequestState } from "@/lib/requests";
 import {
   fitsBlueprint,
@@ -30,6 +34,7 @@ import {
   type StageStep,
   withAnswerSent,
 } from "@/lib/stages";
+import { useFollowOutput } from "@/lib/use-follow-output";
 import { useLiveClock } from "@/lib/use-live-clock";
 import { useMediaQuery, WIDE_SCREEN } from "@/lib/use-media-query";
 import { cn } from "@/lib/utils";
@@ -39,16 +44,12 @@ import type {
   GateRecord,
 } from "@/types/api";
 import type { ChatActions } from "../hooks/use-chat-actions";
-import { useFollowOutput } from "../hooks/use-follow-output";
 import { useRunFactory } from "../hooks/use-run-factory";
 import { type Chat, repoName } from "../utils/build-chat";
 import type { ChatSource } from "../utils/chat-source";
 import { describeContinue } from "../utils/continue-run";
 import { getRaisedLimit } from "../utils/retry-task";
-import { ApprovalList } from "./approval-list";
-import { Composer, type ComposerTarget } from "./composer";
 import { DetailsPanel } from "./details-panel";
-import { Markdown } from "./markdown";
 import {
   type RunFactoryGraphProps,
   RunFactoryPanel,
@@ -111,6 +112,10 @@ interface ChatViewProps {
   runtime?: ControlPlaneRuntimeInfo;
   /** Shown first in the header, such as a button that brings the sidebar back. */
   headerStart?: ReactNode;
+  /** Foreman workspace this run or Blueprint belongs to, when attached. */
+  workspace?: { id: string; name: string };
+  /** Opens the "Move run to workspace" dialog when Foreman is enabled and the user can write. */
+  onMoveToWorkspace?: () => void;
   error: string | null;
   /** The last reload failed, so what's shown may be out of date. */
   isStale: boolean;
@@ -160,6 +165,8 @@ export function ChatView({
   fallbackFactoryName,
   runtime,
   headerStart,
+  workspace,
+  onMoveToWorkspace,
   error,
   isStale,
   onDismissError,
@@ -588,6 +595,19 @@ export function ChatView({
                 </span>
               )}
             </Button>
+            {canWrite && onMoveToWorkspace && (
+              <Button
+                type="button"
+                variant="ghost"
+                className="px-2 text-xs text-muted-foreground"
+                aria-label="Move run to workspace"
+                title="Move run to workspace"
+                onClick={onMoveToWorkspace}
+              >
+                <FolderInput />
+                <span className="max-xl:sr-only">Move to workspace</span>
+              </Button>
+            )}
             <Button
               size="icon"
               variant="ghost"
@@ -630,6 +650,17 @@ export function ChatView({
             className="relative h-full overflow-y-auto outline-none focus-visible:ring-1 focus-visible:ring-signal focus-visible:ring-inset"
           >
             <div className="mx-auto max-w-[44rem] space-y-6 px-4 py-6">
+              {workspace && (
+                <p className="font-mono text-xs text-muted-foreground">
+                  Workspace:{" "}
+                  <Link
+                    href={foremanRoute(workspace.id)}
+                    className="text-signal-text underline underline-offset-4 hover:text-foreground"
+                  >
+                    Back to Foreman ({workspace.name})
+                  </Link>
+                </p>
+              )}
               {chat.parentRunId && (
                 <p className="font-mono text-xs text-muted-foreground">
                   Another run started this one.{" "}

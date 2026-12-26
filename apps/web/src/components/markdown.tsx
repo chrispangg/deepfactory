@@ -32,7 +32,10 @@ const COMPONENTS: Components = {
     </div>
   ),
   th: ({ node: _node, ...props }) => (
-    <th {...props} className="border-b border-border-strong py-1.5 pr-4 font-mono text-xs font-semibold uppercase" />
+    <th
+      {...props}
+      className="border-b border-border-strong py-1.5 pr-4 font-mono text-xs font-semibold uppercase"
+    />
   ),
   td: ({ node: _node, ...props }) => (
     <td {...props} className="border-b border-border py-1.5 pr-4 align-top" />

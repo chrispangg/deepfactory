@@ -5,6 +5,7 @@
     "live-streaming-and-diffs",
     "followups-and-cancellation",
     "pull-request-delivery",
-    "multi-agent-orchestration"
+    "multi-agent-orchestration",
+    "foreman-coordinator"
   ]
 }
