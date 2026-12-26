@@ -138,6 +138,8 @@ jobs:
         with:
           bun-version: ${{ env.BUN_VERSION }}
       - run: bun install --frozen-lockfile
+      - run: bun run validate:factory
+      - run: bun run run:factory:mock
       - run: bun run validate:sample
       - run: bun run run:sample:mock
 
