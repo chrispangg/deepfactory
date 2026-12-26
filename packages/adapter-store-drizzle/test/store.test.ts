@@ -381,6 +381,66 @@ describe("packages/adapter-store-drizzle", () => {
     expect(closed).toBe(true);
   });
 
+  test("migratePgStateStore skips redundant DDL when _deepfactory_migrations matches and re-runs on hash or catalog drift", async () => {
+    let storedHash: string | undefined;
+    let storedCatalogHash: string | undefined;
+    let liveCatalogHash = "catalog-v1";
+    const executed: string[] = [];
+    const fakePg: PgQueryExecutor = {
+      transaction: (use) => use(fakePg),
+      async query(text, params) {
+        executed.push(text);
+        if (text.includes("to_regclass('_deepfactory_migrations')")) {
+          return { rows: [{ reg: storedHash ? "_deepfactory_migrations" : null } as never] };
+        }
+        if (text.includes("FROM _deepfactory_migrations")) {
+          return {
+            rows: storedHash
+              ? [
+                  {
+                    schema_hash: storedHash,
+                    catalog_hash: storedCatalogHash,
+                    live_catalog_hash: liveCatalogHash,
+                  } as never,
+                ]
+              : [],
+          };
+        }
+        if (text.includes("INSERT INTO _deepfactory_migrations")) {
+          storedHash = String(params?.[0] ?? "");
+          storedCatalogHash = liveCatalogHash;
+        }
+        return { rows: [] };
+      },
+      async close() {},
+    };
+
+    const firstCount = await migratePgStateStore(fakePg);
+    expect(firstCount).toBeGreaterThan(0);
+    expect(storedHash).toMatch(/^[0-9a-f]{64}$/);
+
+    executed.length = 0;
+    const secondCount = await migratePgStateStore(fakePg);
+    expect(secondCount).toBe(0);
+    expect(executed.some((s) => s.includes("CREATE TABLE"))).toBe(false);
+
+    // Simulate a dropped table or column in the live catalog
+    liveCatalogHash = "catalog-dropped-col";
+    executed.length = 0;
+    const healCount = await migratePgStateStore(fakePg);
+    expect(healCount).toBe(firstCount);
+    expect(executed.some((s) => s.includes("CREATE TABLE IF NOT EXISTS settings"))).toBe(true);
+    expect(storedCatalogHash).toBe("catalog-dropped-col");
+
+    // Simulate a database migrated with an older schema version
+    storedHash = "outdated-hash";
+    executed.length = 0;
+    const upgradeCount = await migratePgStateStore(fakePg);
+    expect(upgradeCount).toBe(firstCount);
+    expect(executed.some((s) => s.includes("CREATE TABLE IF NOT EXISTS factory_snapshots"))).toBe(true);
+    expect(storedHash).not.toBe("outdated-hash");
+  });
+
   test("SqliteStateStore supports standalone Cloud Agent Runs, run_messages, run leases, cancellation, and standalone events", async () => {
     const dir = mkdtempSync(join(tmpdir(), "deepfactory-sqlite-runs-"));
     tempDirs.push(dir);

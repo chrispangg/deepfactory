@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { SQL } from "bun";
 import migration0001 from "../drizzle/0001_init_pg.sql" with { type: "text" };
 import migration0002 from "../drizzle/0002_webhook_deliveries_pg.sql" with { type: "text" };
@@ -60,15 +61,81 @@ export function loadPgMigrationStatements(): string[] {
   return MIGRATIONS.flatMap(splitSqlStatements);
 }
 
+const MIGRATION_META_TABLE = "_deepfactory_migrations";
+const MIGRATION_SCHEMA_HASH = createHash("sha256")
+  .update(MIGRATIONS.join("\n-- next-migration --\n"))
+  .digest("hex");
+
+const CATALOG_HASH_SUBQUERY = `(
+  SELECT COALESCE(
+    md5(string_agg(c.relname || ':' || a.attname, ',' ORDER BY c.relname, a.attname)),
+    ''
+  )
+  FROM pg_class c
+  JOIN pg_namespace n ON n.oid = c.relnamespace
+  JOIN pg_attribute a ON a.attrelid = c.oid
+  WHERE n.nspname = current_schema()
+    AND c.relkind = 'r'
+    AND a.attnum > 0
+    AND NOT a.attisdropped
+    AND c.relname <> '${MIGRATION_META_TABLE}'
+)`;
+
 /**
  * Applies bundled PostgreSQL DDL migrations idempotently (`CREATE TABLE/INDEX IF NOT EXISTS`).
- * Safe to invoke on every Control Plane replica startup.
+ * Skips redundant DDL statements when `_deepfactory_migrations` already matches both the
+ * bundled migration hash and the live table/column catalog fingerprint. Safe to invoke on
+ * every Control Plane replica startup.
  */
 export async function migratePgStateStore(pg: PgQueryExecutor): Promise<number> {
+  try {
+    const reg = await pg.query<{ reg?: string | null }>(
+      `SELECT to_regclass('${MIGRATION_META_TABLE}') AS reg`,
+    );
+    if (reg.rows[0]?.reg) {
+      const existing = await pg.query<{
+        schema_hash?: string;
+        catalog_hash?: string;
+        live_catalog_hash?: string;
+      }>(
+        `SELECT schema_hash, catalog_hash, ${CATALOG_HASH_SUBQUERY} AS live_catalog_hash
+         FROM ${MIGRATION_META_TABLE}
+         WHERE id = 1`,
+      );
+      const row = existing.rows[0];
+      if (
+        row?.schema_hash === MIGRATION_SCHEMA_HASH &&
+        typeof row.catalog_hash === "string" &&
+        row.catalog_hash === row.live_catalog_hash
+      ) {
+        return 0;
+      }
+    }
+  } catch {
+    // Fall through to full idempotent migration if the fast-path probe is unsupported.
+  }
+
   const statements = loadPgMigrationStatements();
   for (const stmt of statements) {
     await pg.query(stmt);
   }
+  await pg.query(
+    `CREATE TABLE IF NOT EXISTS ${MIGRATION_META_TABLE} (
+      id INTEGER PRIMARY KEY,
+      schema_hash TEXT NOT NULL,
+      catalog_hash TEXT NOT NULL,
+      applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )`,
+  );
+  await pg.query(
+    `INSERT INTO ${MIGRATION_META_TABLE} (id, schema_hash, catalog_hash, applied_at)
+     VALUES (1, $1, ${CATALOG_HASH_SUBQUERY}, NOW())
+     ON CONFLICT (id) DO UPDATE SET
+       schema_hash = EXCLUDED.schema_hash,
+       catalog_hash = EXCLUDED.catalog_hash,
+       applied_at = NOW()`,
+    [MIGRATION_SCHEMA_HASH],
+  );
   return statements.length;
 }
 

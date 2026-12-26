@@ -198,6 +198,8 @@ export interface CloudAgentRunEngineOptions {
   forceHarnessType?: string;
   /** Lease duration in ms for worker heartbeats (default 60_000). */
   leaseTtlMs?: number;
+  /** Maximum patch size in bytes passed between parent and child runs (default `MAX_SNAPSHOT_BYTES`). */
+  maxHandoffBytes?: number;
   /** Debounce delay in ms applied to background `child_run_finished` coordinator wake events (default 3_000). */
   coordinatorDebounceMs?: number;
   /** What one run may use. Defaults to `DEFAULT_RUN_LIMITS`. */
@@ -464,6 +466,7 @@ export class CloudAgentRunEngine {
   private readonly repoCache?: RepoCacheAdapter;
   private readonly forceHarnessType?: string;
   private readonly leaseTtlMs: number;
+  private readonly maxHandoffBytes?: number;
   private readonly coordinatorDebounceMs: number;
   private readonly limits: SandboxLimits;
   private readonly budgets?: RunBudgetConfig & TaskBudget;
@@ -512,6 +515,7 @@ export class CloudAgentRunEngine {
     this.repoCache = options.repoCache;
     this.forceHarnessType = options.forceHarnessType;
     this.leaseTtlMs = options.leaseTtlMs ?? 60_000;
+    this.maxHandoffBytes = options.maxHandoffBytes;
     this.coordinatorDebounceMs = Math.max(0, options.coordinatorDebounceMs ?? DEFAULT_COORDINATOR_DEBOUNCE_MS);
     this.limits = { ...DEFAULT_RUN_LIMITS, ...options.limits };
     this.slots = new RunSlots(options.concurrency);
@@ -1420,7 +1424,7 @@ export class CloudAgentRunEngine {
         warning: "The parent's files couldn't be copied, so the child starts from a clean clone.",
       };
     }
-    assertHandoffFits(handoff);
+    assertHandoffFits(handoff, { maxBytes: this.maxHandoffBytes });
     return { snapshotKeys: [...earlierKeys, snapshotKey], leftOut: handoff.leftOut, ...(warning ? { warning } : {}) };
   }
 
@@ -1476,6 +1480,7 @@ export class CloudAgentRunEngine {
         changes: changes ?? { files: [], leftOut: [] },
         startSnapshotKeys: readStartSnapshotKeys(child),
         allowConflicts: opts.allowConflicts,
+        maxBytes: this.maxHandoffBytes,
       }),
     );
     return { ...result, leftOut: changes?.leftOut ?? [] };
@@ -1721,7 +1726,7 @@ export class CloudAgentRunEngine {
     };
 
     // Background lease heartbeat + cross-replica cancel polling
-    const heartbeatMs = Math.max(1_000, Math.floor(this.leaseTtlMs / 3));
+    const heartbeatMs = Math.max(50, Math.floor(this.leaseTtlMs / 3));
     const heartbeat = setInterval(() => {
       void (async () => {
         try {
@@ -2018,6 +2023,7 @@ export class CloudAgentRunEngine {
             snapshotKeys,
             repoMeta,
             isSameTask,
+            maxBytes: this.maxHandoffBytes,
             signal: runAbort.signal,
           });
           repoMeta = start.repoMeta;

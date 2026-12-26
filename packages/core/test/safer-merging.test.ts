@@ -465,13 +465,21 @@ for (const database of DATABASES) {
     }, 60_000);
 
     test("large files are merged, kept side by side, or refused by name", async () => {
-      const { said } = await (await setUp({ database })).run(async () => {
-        const fill = (byte: number, mib: number) => Buffer.alloc(mib * 1024 * 1024, byte);
-        fs.writeFileSync("video.bin", fill(0, 10));
-        fs.writeFileSync("log.txt", "a line of the log\n".repeat(300_000));
+      const { said } = await (
+        await setUp({ database, maxHandoffBytes: 1024 * 1024 })
+      ).run(async () => {
+        const fill = (byte: number, kib: number) => {
+          const buf = Buffer.alloc(kib * 1024, 0x41 + byte);
+          buf[0] = 0;
+          return buf;
+        };
+        fs.writeFileSync("video.bin", fill(0, 512));
+        fs.writeFileSync("log.txt", "a line of the log\n".repeat(50_000));
         const both = await spawn(
           () => {
-            fs.writeFileSync("video.bin", Buffer.alloc(12 * 1024 * 1024, 1));
+            const buf = Buffer.alloc(768 * 1024, 0x42);
+            buf[0] = 0;
+            fs.writeFileSync("video.bin", buf);
             fs.appendFileSync("log.txt", "child\n");
           },
           { wait: true },
@@ -479,12 +487,12 @@ for (const database of DATABASES) {
         const tooLarge = await spawn(
           () => {
             const crypto = process.getBuiltinModule("node:crypto");
-            fs.writeFileSync("video.bin", crypto.randomBytes(26 * 1024 * 1024));
+            fs.writeFileSync("video.bin", crypto.randomBytes(1536 * 1024));
           },
           { wait: true },
         );
         // Larger than a child's changes may be. It never leaves the parent's workspace.
-        fs.writeFileSync("video.bin", fill(2, 30));
+        fs.writeFileSync("video.bin", fill(2, 2048));
         fs.writeFileSync("log.txt", `parent\n${fs.readFileSync("log.txt", "utf8")}`);
         const applied = await call("apply_child_changes", { runId: both.id, allowConflicts: true });
         const refused = await call("apply_child_changes", { runId: tooLarge.id, allowConflicts: true });
@@ -493,8 +501,8 @@ for (const database of DATABASES) {
           child: both.id,
           applied,
           refused,
-          mine: fs.readFileSync("video.bin").equals(fill(2, 30)),
-          theirs: fs.readFileSync(`video.bin~${both.id}`).equals(fill(1, 12)),
+          mine: fs.readFileSync("video.bin").equals(fill(2, 2048)),
+          theirs: fs.readFileSync(`video.bin~${both.id}`).equals(fill(1, 768)),
           log: [log.startsWith("parent\n"), log.endsWith("child\n"), log.length],
         });
       });
@@ -503,9 +511,9 @@ for (const database of DATABASES) {
         applied: true,
         conflicts: [{ path: "video.bin", otherVersion: `video.bin~${report.child}` }],
       });
-      expect(report.refused.error).toMatch(/25 MiB limit.*video\.bin/);
+      expect(report.refused.error).toMatch(/1 MiB limit.*video\.bin/);
       expect(report).toMatchObject({ mine: true, theirs: true });
-      expect(report.log).toEqual([true, true, 18 * 300_000 + 7 + 6]);
+      expect(report.log).toEqual([true, true, 18 * 50_000 + 7 + 6]);
     }, 120_000);
 
     test("with an older git, only changes that fit exactly are applied", async () => {

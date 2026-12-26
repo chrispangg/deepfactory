@@ -136,7 +136,12 @@ class OldGitSandboxProvider extends LocalSandboxProvider {
 }
 
 export async function setUp(
-  opts: { concurrency?: number; database?: (typeof DATABASES)[number]; oldGit?: boolean } = {},
+  opts: {
+    concurrency?: number;
+    database?: (typeof DATABASES)[number];
+    oldGit?: boolean;
+    maxHandoffBytes?: number;
+  } = {},
 ) {
   const dir = mkdtempSync(join(tmpdir(), "deepfactory-handoff-"));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
@@ -193,6 +198,7 @@ export async function setUp(
       repos: [{ codeForge: "github", owner: "acme", name: "app" }],
     }),
     concurrency: opts.concurrency ?? 4,
+    ...(opts.maxHandoffBytes !== undefined ? { maxHandoffBytes: opts.maxHandoffBytes } : {}),
   });
   const server = startControlPlaneServer({
     factory: compiled.factory,

@@ -152,7 +152,7 @@ export DEEPFACTORY_TEST_POSTGRES_URL=postgres://postgres@127.0.0.1:5432/postgres
 bun test
 ```
 
-This tests with the default sandbox image. You can set another one that has `sh`, `git`, `curl` and Node.js, no entrypoint, and a tag in its name, but keep the default image too: each sandbox's network runs on it. The network tests need internet access. The tests create their own databases, so the user in the URL needs permission to do that. They use a scripted agent, so they need no model or keys.
+This tests with the default sandbox image. You can set another one that has `sh`, `git`, `curl` and Node.js, no entrypoint, and a tag in its name, but keep the default image too: each sandbox's network runs on it. The network tests need internet access. The tests create their own databases (cloning a per-process pre-migrated template database for CLI server tests and dropping it when the test worker finishes), so the user in the URL needs permission to create and drop databases. They use a scripted agent, so they need no model or keys.
 
 ### Docs With Every Change
 

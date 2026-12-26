@@ -1,3 +1,4 @@
+import { afterAll } from "bun:test";
 import { randomUUID } from "node:crypto";
 import {
   chmodSync,
@@ -38,7 +39,7 @@ const POSTGRES_URL = process.env.DEEPFACTORY_TEST_POSTGRES_URL;
  */
 export const DOCKER_IMAGE = process.env.DEEPFACTORY_TEST_DOCKER_IMAGE;
 export const DATABASES = POSTGRES_URL ? (["sqlite", "postgres"] as const) : (["sqlite"] as const);
-export const LEASE_SEC = 2;
+export const LEASE_SEC = 0.6;
 export const MCP_SECRET = "test-signing-secret";
 
 /**
@@ -106,7 +107,7 @@ export async function waitFor<T>(
   while (Date.now() < deadline) {
     const value = await check();
     if (value) return value;
-    await Bun.sleep(40);
+    await Bun.sleep(20);
   }
   throw new Error(`Timed out waiting for ${what}`);
 }
@@ -218,10 +219,124 @@ function startModel(reply: (prompt: string) => object): string {
   return `http://127.0.0.1:${server.port}`;
 }
 
+let pgTemplateDbPromise: Promise<string | null> | undefined;
+let pgTemplateCloneChain: Promise<void> = Promise.resolve();
+let pgTemplateDbName: string | undefined;
+
+async function dropPostgresTemplateDatabase(): Promise<void> {
+  const toDrop = pgTemplateDbName;
+  pgTemplateDbName = undefined;
+  pgTemplateDbPromise = undefined;
+  if (!toDrop || !POSTGRES_URL) return;
+  const admin = new SQL({ url: POSTGRES_URL, max: 1 });
+  try {
+    await admin.unsafe(`DROP DATABASE IF EXISTS ${toDrop} WITH (FORCE)`).catch(() => {});
+  } finally {
+    await admin.close().catch(() => {});
+  }
+}
+
+afterAll(dropPostgresTemplateDatabase);
+
+function isProcessAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as { code?: string }).code !== "ESRCH";
+  }
+}
+
+async function reapStaleLocalTemplates(admin: SQL): Promise<void> {
+  const host = new URL(POSTGRES_URL!).hostname;
+  if (host !== "127.0.0.1" && host !== "localhost") return;
+  const rows = await admin
+    .unsafe<Array<{ datname: string }>>(
+      "SELECT datname FROM pg_database WHERE datname LIKE 'blueprint_tpl_%'",
+    )
+    .catch(() => []);
+  for (const { datname } of rows) {
+    const match = /^blueprint_tpl_(\d+)_[0-9a-f]+$/.exec(datname);
+    if (!match) continue;
+    const pid = Number(match[1]);
+    if (pid !== process.pid && !isProcessAlive(pid)) {
+      await admin.unsafe(`DROP DATABASE IF EXISTS ${datname} WITH (FORCE)`).catch(() => {});
+    }
+  }
+}
+
+async function terminateConnections(admin: SQL, dbName: string): Promise<void> {
+  await admin
+    .unsafe(
+      `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '${dbName}' AND pid <> pg_backend_pid()`,
+    )
+    .catch(() => {});
+}
+
+async function getPostgresTemplateDatabase(): Promise<string | null> {
+  if (!pgTemplateDbPromise) {
+    pgTemplateDbPromise = (async () => {
+      const tplName = `blueprint_tpl_${process.pid}_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
+      const admin = new SQL({ url: POSTGRES_URL!, max: 1 });
+      try {
+        await reapStaleLocalTemplates(admin);
+        await admin.unsafe(`CREATE DATABASE ${tplName}`);
+        const tplUrl = new URL(POSTGRES_URL!);
+        tplUrl.pathname = `/${tplName}`;
+        const store = await connectPgStateStore(tplUrl.toString(), { maxConnections: 1 });
+        await store.close();
+        await terminateConnections(admin, tplName);
+        pgTemplateDbName = tplName;
+        return tplName;
+      } catch {
+        await admin.unsafe(`DROP DATABASE IF EXISTS ${tplName} WITH (FORCE)`).catch(() => {});
+        return null;
+      } finally {
+        await admin.close().catch(() => {});
+      }
+    })();
+  }
+  return pgTemplateDbPromise;
+}
+
 async function createPostgresDatabase(): Promise<string> {
   const name = `blueprint_${randomUUID().replaceAll("-", "")}`;
-  const admin = new SQL(POSTGRES_URL!);
-  await admin.unsafe(`CREATE DATABASE ${name}`);
+  const admin = new SQL({ url: POSTGRES_URL!, max: 1 });
+  const tplName = await getPostgresTemplateDatabase();
+
+  let createdFromTemplate = false;
+  if (tplName) {
+    // PostgreSQL refuses concurrent CREATE DATABASE ... TEMPLATE calls against the same template.
+    const previous = pgTemplateCloneChain;
+    let release!: () => void;
+    pgTemplateCloneChain = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await previous;
+    try {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          await admin.unsafe(`CREATE DATABASE ${name} TEMPLATE ${tplName}`);
+          createdFromTemplate = true;
+          break;
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          if (!message.includes("being accessed by other users") || attempt === 2) {
+            break;
+          }
+          await terminateConnections(admin, tplName);
+          await Bun.sleep(25 * (attempt + 1));
+        }
+      }
+    } finally {
+      release();
+    }
+  }
+
+  if (!createdFromTemplate) {
+    await admin.unsafe(`CREATE DATABASE ${name}`);
+  }
+
   cleanups.push(async () => {
     await admin.unsafe(`DROP DATABASE ${name} WITH (FORCE)`);
     await admin.close();
@@ -447,6 +562,7 @@ export async function createHost(options: HostOptions) {
             CRASH_AT: options.crashAt ?? "",
             DEEPFACTORY_HARNESS: options.agent ?? "scripted",
             DEEPFACTORY_WORKER_LEASE_TTL_SEC: String(options.leaseSec ?? LEASE_SEC),
+            DEEPFACTORY_WORKER_POLL_MS: "25",
             DEEPFACTORY_WORKER_MODE: options.mode ?? "all",
             DEEPFACTORY_WORKER_CONCURRENCY: String(options.concurrency ?? ""),
             DEEPFACTORY_BLUEPRINT_MAX_STEPS: String(options.maxSteps ?? ""),

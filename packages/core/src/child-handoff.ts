@@ -14,7 +14,6 @@ import { mergeTrees, PARENT_LABEL, type MergeConflict, type MovedChanges } from 
 
 const MAX_DIFF_CHARS = 30_000;
 const MAX_LISTED_FILES = 500;
-const MAX_MIB = MAX_SNAPSHOT_BYTES / 1024 / 1024;
 
 export interface Handoff {
   files: PatchFile[];
@@ -68,21 +67,25 @@ export async function readHandoff(
   };
 }
 
-function joinPatch(files: PatchFile[], { isSameTask = false }: { isSameTask?: boolean } = {}): Buffer {
+function joinPatch(
+  files: PatchFile[],
+  { isSameTask = false, maxBytes = MAX_SNAPSHOT_BYTES }: { isSameTask?: boolean; maxBytes?: number } = {},
+): Buffer {
   const patch = Buffer.concat(files.map((f) => f.patch));
-  if (isSameTask || patch.byteLength <= MAX_SNAPSHOT_BYTES) return patch;
+  if (isSameTask || patch.byteLength <= maxBytes) return patch;
   const largest = [...files]
     .sort((a, b) => b.patch.byteLength - a.patch.byteLength)
     .slice(0, 5)
     .map((f) => f.path);
+  const maxMib = maxBytes / 1024 / 1024;
   throw new Error(
-    `The changes are over the ${MAX_MIB} MiB limit for passing files between runs. Largest: ${largest.join(", ")}.`,
+    `The changes are over the ${maxMib} MiB limit for passing files between runs. Largest: ${largest.join(", ")}.`,
   );
 }
 
 /** Fails if the parent's files are too large to hand over, so that the spawn fails and not the child. */
-export function assertHandoffFits(handoff: Handoff): void {
-  joinPatch(handoff.files);
+export function assertHandoffFits(handoff: Handoff, opts?: { maxBytes?: number }): void {
+  joinPatch(handoff.files, opts);
 }
 
 /**
@@ -96,6 +99,7 @@ async function buildStartCommits(params: {
   handle: SandboxHandle;
   snapshotKeys: string[];
   isSameTask?: boolean;
+  maxBytes?: number;
   signal?: AbortSignal;
 }): Promise<{ commit: string; remoteBaseSha: string; leftOut: string[] }> {
   const { artifacts, snapshotKeys, ...target } = params;
@@ -118,6 +122,7 @@ async function buildStartCommit(params: {
   handle: SandboxHandle;
   start: Handoff & { baseSha?: string };
   isSameTask?: boolean;
+  maxBytes?: number;
   signal?: AbortSignal;
 }): Promise<string> {
   const { sandbox, handle, start, signal } = params;
@@ -150,6 +155,7 @@ export async function startFromSnapshots(params: {
   snapshotKeys: string[];
   repoMeta: HydrateRepoResult;
   isSameTask: boolean;
+  maxBytes?: number;
   signal?: AbortSignal;
 }): Promise<{ repoMeta: HydrateRepoResult; leftOut: string[] }> {
   const { repoMeta, ...source } = params;
@@ -225,14 +231,20 @@ export async function mergeChanges(params: {
   who: { ours: string; theirs: string };
   allowConflicts?: boolean;
   isSameTask?: boolean;
+  maxBytes?: number;
 }): Promise<MergeOutcome> {
-  const { artifacts, sandbox, handle, changes, startSnapshotKeys, label, who, isSameTask } = params;
+  const { artifacts, sandbox, handle, changes, startSnapshotKeys, label, who, isSameTask, maxBytes } = params;
   const patch = joinPatch(changes.files, params);
 
   // The workspace can be in a new sandbox, whose repository may lack those files.
-  await buildStartCommits({ artifacts, sandbox, handle, snapshotKeys: startSnapshotKeys, isSameTask }).catch(
-    () => {},
-  );
+  await buildStartCommits({
+    artifacts,
+    sandbox,
+    handle,
+    snapshotKeys: startSnapshotKeys,
+    isSameTask,
+    maxBytes,
+  }).catch(() => {});
 
   const shell = createWorkspaceShell(sandbox, handle);
   /** Puts the workspace as it is now in the shell's own index. */
@@ -313,6 +325,7 @@ export async function applyChildChanges(params: {
   changes: Handoff & { baseSha?: string };
   startSnapshotKeys: string[];
   allowConflicts?: boolean;
+  maxBytes?: number;
 }): Promise<ApplyResult> {
   const { childRunId, ...rest } = params;
   const files = params.changes.files.map((f) => f.path);
