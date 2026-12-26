@@ -23,7 +23,11 @@ fi
 FACTORY_DIR="$(setting FACTORY_DIR)"
 FACTORY_DIR="${FACTORY_DIR:-/factory}"
 if [[ ! -f "${FACTORY_DIR}/factory.yaml" ]]; then
-  FACTORY_DIR="/app/examples/sample-factory"
+  if [[ -f "/app/factory/factory.yaml" ]]; then
+    FACTORY_DIR="/app/factory"
+  else
+    FACTORY_DIR="/app/examples/sample-factory"
+  fi
 fi
 
 RUNTIME_FILE="$(setting RUNTIME)"

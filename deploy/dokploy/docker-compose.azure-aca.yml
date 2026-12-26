@@ -73,6 +73,7 @@ services:
       SPECFOUNDRY_SESSION_SECRET: # old name
       GITHUB_TOKEN:
       # Coding harness credentials
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
@@ -86,7 +87,7 @@ services:
       CONTROL_PLANE_URL: ${CONTROL_PLANE_URL:-http://localhost:4310}
     volumes:
       - specfoundry_data:/data
-      - ${DEEPFACTORY_FACTORY_HOST_DIR:-${SPECFOUNDRY_FACTORY_HOST_DIR:-../../examples/sample-factory}}:/factory:ro
+      - ${DEEPFACTORY_FACTORY_HOST_DIR:-${SPECFOUNDRY_FACTORY_HOST_DIR:-../../factory}}:/factory:ro
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:4310/api/health"]
       interval: 15s

@@ -1,0 +1,9 @@
+description: Standard Linux x86_64 sandbox for DeepFactory builds, tests, and contributor runs (small-VPS friendly).
+instanceShape:
+  vcpus: 2
+  memoryGb: 3
+platform:
+  os: linux
+  arch: x86_64
+  linux:
+    dockerImage: deepfactory-agents:2

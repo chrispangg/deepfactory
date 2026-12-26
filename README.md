@@ -120,7 +120,7 @@ cp .env.example .env
 docker compose up --build
 ```
 
-The first start builds the default sandbox image (`deepfactory-agents:2`, ~2.8 GB, containing Claude Code, Codex, Gemini CLI, OpenCode, and Pi), runs PostgreSQL 16 migrations automatically, and prints an initial admin key in the logs (`docker compose exec control-plane deepfactory admin-key` prints it again). The `sandbox-image` builder container exits once the image is built.
+The first start builds the default sandbox image (`deepfactory-agents:2`, ~2.8 GB, containing Claude Code, Codex, Gemini CLI, OpenCode, and Pi), mounts the repo's self-hosting [`factory/`](./factory/factory.yaml) (with Foreman enabled and `chrispangg/deepfactory` preconfigured as a selectable repository), runs PostgreSQL 16 migrations automatically, and prints an initial admin key in the logs (`docker compose exec control-plane deepfactory admin-key` prints it again). The `sandbox-image` builder container exits once the image is built.
 
 - **Control Plane UI:** `http://localhost:4310`
 - **Integrated Docs:** `http://localhost:4310/docs`
@@ -131,7 +131,7 @@ The first start builds the default sandbox image (`deepfactory-agents:2`, ~2.8 G
 ```bash
 # In .env:
 # DEEPFACTORY_HARNESS=auto
-# ANTHROPIC_API_KEY=sk-ant-...   # or OPENAI_API_KEY / GEMINI_API_KEY
+# OPENROUTER_API_KEY=sk-or-...   # used by the default factory/ (Pi + DeepSeek Flash via OpenRouter)
 docker compose up -d
 ```
 
@@ -150,8 +150,10 @@ Requires [Bun](https://bun.sh) `>= 1.4` and Node.js `>= 22` (for building the Ne
 ```bash
 bun install
 bun run build:web
-bun run serve:sample
+bun run serve -- --harness mock --sandbox local
 ```
+
+Running `deepfactory serve` (or `bun run serve`) from a repository checkout automatically loads the root [`factory/`](./factory/factory.yaml) and [`factory/runtime.yaml`](./factory/runtime.yaml) with Foreman enabled and `chrispangg/deepfactory` ready to select in the repo picker. Explicit `--factory <dir>`, `--dir <dir>`, positional `[dir]`, or `DEEPFACTORY_FACTORY_DIR` overrides always take precedence (and `bun run serve:sample` continues to run `examples/sample-factory`).
 
 To build a single self-contained `deepfactory` binary (no Bun or Node.js required on target machines) and send work directly from any repository on your machine:
 
@@ -223,6 +225,7 @@ Historical design RFCs live in [`docs/DESIGN.md`](./docs/DESIGN.md) and [`docs/C
 | `apps/cli` (`@deepagentsdk/factory-cli`) | `deepfactory` CLI, single-file binary builder, and runtime composition root |
 | `apps/web` (`@deepagentsdk/factory-web`) | Next.js 16 App Router Control Plane UI + Fumadocs docs (`/docs`), supporting static export (`apps/web/out`) and `NEXT_OUTPUT=standalone` |
 | `demo/` & `apps/site` (`@deepagentsdk/factory-site`) | Public browser demo (`bun run build:demo`) and public website with 3D factory scene (`bun run build:site`); omitted from production Docker images |
+| `factory/` | Self-hosting Open Factory Spec `v0.2.0` factory for DeepFactory itself (`factory.yaml`, `runtime.yaml`, Foreman + specialist workers, self-improvement Blueprint, repo conventions skills, and scorer) |
 | `examples/` & `deploy/` | `examples/sample-factory`, swappable `runtime.*.yaml` profiles, multi-stage `Dockerfile`, `docker-compose.yml`, `docker-compose.dind.yml`, `deploy/sandbox/Dockerfile`, Dokploy/Azure ACA Compose, and Bicep template |
 
 ## Contributing & License

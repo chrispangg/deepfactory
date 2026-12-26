@@ -73,6 +73,7 @@ describe("default sandbox image", () => {
       ["docker-compose.yml", 1],
       ["docker-compose.dind.yml", 1],
       ["package.json", 1],
+      ["factory/runners/linux-standard.yaml", 1],
       ["examples/sample-factory/runners/linux-standard.yaml", 1],
       ["origin.ci.ts", 1],
       [".github/workflows/ci.yml", 1],

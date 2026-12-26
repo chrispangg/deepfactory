@@ -22,14 +22,40 @@ bun install
 Start the backend Control Plane API on port `4310` in one terminal:
 
 ```bash
-bun run serve:sample
+bun run serve -- --harness mock --sandbox local
 ```
+
+`bun run serve` loads the repository's self-hosting `factory/` and `factory/runtime.yaml` by default (use `bun run serve:sample` for `examples/sample-factory`).
 
 Start the Next.js dev server on `http://127.0.0.1:4311` in a second terminal (`next.config.mjs` automatically rewrites `/api/:path*` and `/webhooks/:path*` to `DEEPFACTORY_API_URL`, defaulting to `http://127.0.0.1:4310`):
 
 ```bash
 bun run --cwd apps/web dev
 ```
+
+### Self-Hosting DeepFactory (`factory/`)
+
+Contributors can run DeepFactory against itself using the Open Factory Spec `v0.2.0` tree in `factory/` at the repository root:
+
+- **Default repo, harness & Foreman:** `factory/factory.yaml` configures `chrispangg/deepfactory` (`https://github.com/chrispangg/deepfactory.git`) as a default selectable repository and uses `pi` with DeepSeek Flash via OpenRouter (`openrouter/deepseek/deepseek-v4.1-flash`) as the sole default harness and model. `factory/runtime.yaml` enables the Foreman coordinator (`coordinator.enabled: true`) and routes Foreman/evaluator/scorer LLM calls through OpenRouter (`deepseek/deepseek-v4.1-flash`) with small-VPS defaults (`2 vCPUs`, `3 GB RAM`).
+- **Self-improvement Blueprint:** `investigate` (with `plan_approval` human gate) -> `implement` -> `verify` (with conditional `sensitive_change_signoff` gate for migrations, auth/RBAC, or sandbox networking) -> `handoff`.
+- **Conventions built in:** Factory-wide skills under `factory/skills/` encode Bulletproof React (`apps/web/src/`) and Variant A design tokens, PostgreSQL/SQLite migration parity, `BUN_BE_BUN=1` and compatibility-alias preservation, DCO sign-off (`git commit -s`), and mandatory docs updates.
+- **No hardcoded secrets:** Supply `OPENROUTER_API_KEY` and `GITHUB_TOKEN` (for opening PRs) via environment variables or `.env.secrets`.
+
+Run it locally or with Docker Compose:
+
+```bash
+# Local checkout (Docker sandboxes by default; pass --sandbox local if Docker isn't running)
+bun run build:web
+bun run serve
+
+# Or with Docker Compose (mounts ./factory:/factory:ro by default)
+cp .env.example .env
+# Set DEEPFACTORY_HARNESS=auto, your provider API key, and GITHUB_TOKEN in .env
+docker compose up --build
+```
+
+Explicit `--factory <dir>`, `--dir <dir>`, positional `[dir]`, `DEEPFACTORY_FACTORY_DIR`, `SPECFOUNDRY_FACTORY_DIR`, and host `/factory` container mounts always override the default `factory/`.
 
 ## Full Verification Gate
 
@@ -39,7 +65,7 @@ Run `bun run verify` before opening or updating any pull request:
 bun run verify
 ```
 
-`bun run verify` executes eleven sequential checks:
+`bun run verify` executes thirteen sequential checks:
 
 1. `bun run typecheck` — Workspace TypeScript check (`tsc --noEmit`) plus `next typegen && tsc --noEmit` inside `apps/web`, including its tests (`tsconfig.test.json`), and checks of `demo/` and `apps/site`.
 2. `bun test` — Full unit, integration, and protocol conformance test suite across all packages.
@@ -50,8 +76,10 @@ bun run verify
 7. `bun run docs:check` — Validates every `meta.json` (no orphan MDX pages, no missing entries) and checks all internal links and anchors via `next-validate-link`.
 8. `bun run docs:changed` — Fails when your branch changes code but no docs page. See [Docs With Every Change](#docs-with-every-change).
 9. `bun run imports:check` — Checks that imports in `apps/web/src/` only go from `app` to `features` to shared code, with no imports between features and no barrel files.
-10. `bun run validate:sample` — Validates `examples/sample-factory` against Open Factory Spec `v0.2.0`.
-11. `bun run run:sample:mock` — Runs an end-to-end smoke test of a worker execution using the `mock` harness and `local` sandbox.
+10. `bun run validate:factory` — Validates the default self-hosting root `factory/` against Open Factory Spec `v0.2.0`.
+11. `bun run run:factory:mock` — Runs an end-to-end smoke test of the root `factory/` `implementer` worker using the `mock` harness and `local` sandbox.
+12. `bun run validate:sample` — Validates `examples/sample-factory` against Open Factory Spec `v0.2.0`.
+13. `bun run run:sample:mock` — Runs an end-to-end smoke test of a worker execution using the `mock` harness and `local` sandbox.
 
 Tests never sign their Git commits, even if your own Git config does: `test/setup.ts` turns signing off for `bun test` and for the servers the browser tests start. A test server that reads request bodies should answer `HEAD` first, because some cloud editors send one to every new port.
 
@@ -74,7 +102,7 @@ bun run build:web
 | `docs` | `bun run docs:check` |
 | `docs-changed` | `bun run docs:changed`, on pull requests only |
 | `imports` | `bun run imports:check` |
-| `sample` | `bun run validate:sample` and `bun run run:sample:mock` |
+| `sample` | `bun run validate:factory`, `bun run run:factory:mock`, `bun run validate:sample` and `bun run run:sample:mock` |
 | `browser` | `bun run test:web`, on the web app, demo and website from `build` |
 | `services` | The tests that need Docker or PostgreSQL (`selectOn` in Origin CI; all PRs to `main` in GitHub Actions) |
 | `github-sync` | `scripts/github-sync.sh`, on Origin `main` pushes only. See [Copy of main on GitHub](#copy-of-main-on-github) |

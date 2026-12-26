@@ -32,6 +32,10 @@ harnesses:
   # Set DEEPFACTORY_HARNESS=mock for zero-API-key smoke testing.
   defaultOverride: ${DEEPFACTORY_HARNESS:-}
 
+coordinator:
+  enabled: true
+  executionMode: ${DEEPFACTORY_COORDINATOR_MODE:-direct}
+
 notifiers:
   - provider: teams
     webhookUrl: ${TEAMS_GATE_WEBHOOK_URL:-}

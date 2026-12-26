@@ -34,7 +34,12 @@ const OPENROUTER_CLAUDE = /^openrouter\/~?anthropic\/(?!.*:batch)/;
 export class PiHarnessAdapter implements HarnessAdapter {
   readonly type = "pi";
   readonly sessionStatePaths: string[];
-  readonly environmentAuthKeys = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY"];
+  readonly environmentAuthKeys = [
+    "ANTHROPIC_API_KEY",
+    "OPENAI_API_KEY",
+    "GEMINI_API_KEY",
+    "OPENROUTER_API_KEY",
+  ];
 
   private readonly runtimeDir: string;
   private readonly binary: string;

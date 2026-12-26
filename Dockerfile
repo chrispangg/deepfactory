@@ -56,6 +56,7 @@ COPY apps/cli ./apps/cli
 COPY apps/web/package.json ./apps/web/package.json
 COPY apps/web/src ./apps/web/src
 COPY --from=web-builder /app/apps/web/out ./apps/web/out
+COPY factory ./factory
 COPY examples ./examples
 COPY deploy/docker/entrypoint.sh /app/deploy/docker/entrypoint.sh
 

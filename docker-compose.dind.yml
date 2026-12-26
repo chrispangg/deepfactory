@@ -57,7 +57,7 @@ services:
     # Leaves out the host's Docker socket.
     volumes: !override
       - specfoundry_data:/data
-      - ${DEEPFACTORY_FACTORY_HOST_DIR:-${SPECFOUNDRY_FACTORY_HOST_DIR:-./examples/sample-factory}}:/factory:ro
+      - ${DEEPFACTORY_FACTORY_HOST_DIR:-${SPECFOUNDRY_FACTORY_HOST_DIR:-./factory}}:/factory:ro
       - dind_socket:/run/dind
 
 volumes:

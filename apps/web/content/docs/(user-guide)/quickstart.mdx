@@ -19,7 +19,7 @@ cd deepfactory
 cp .env.example .env
 ```
 
-`DEEPFACTORY_HARNESS` defaults to `mock` and mounts `examples/sample-factory` read-only at `/factory`.
+`DEEPFACTORY_HARNESS` defaults to `mock` and mounts the repository's self-hosting `factory/` read-only at `/factory` (with Foreman enabled and `chrispangg/deepfactory` preconfigured as a selectable repository). Set `DEEPFACTORY_FACTORY_HOST_DIR=./examples/sample-factory` if you want the sample fixture instead.
 </Step>
 
 <Step>
@@ -44,11 +44,11 @@ curl -s http://localhost:4310/api/health
 ```json title="Response"
 {
   "ok": true,
-  "factoryName": "acme-engineering",
+  "factoryName": "deepfactory",
   "schemaVersion": "0.2.0",
   "authEnabled": true,
   "counts": {
-    "workers": 3,
+    "workers": 4,
     "runners": 1,
     "stages": 4,
     "scorers": 1
@@ -74,12 +74,10 @@ Edit `.env` to use each worker's configured harness (`claude-code`, `codex`, `op
 
 ```bash title=".env"
 DEEPFACTORY_HARNESS=auto
-ANTHROPIC_API_KEY=sk-ant-...
-OPENAI_API_KEY=sk-...
-GEMINI_API_KEY=...
+OPENROUTER_API_KEY=sk-or-...
 ```
 
-You only need the keys for the agents you use. The sample factory's workers use Claude Code, so they need `ANTHROPIC_API_KEY`. They also require `NPM_READ_TOKEN`, so keep the placeholder from `.env.example` or set a real token.
+You only need the keys for the agents you use. The default self-hosting `factory/` uses Pi with DeepSeek Flash via OpenRouter (`openrouter/deepseek/deepseek-v4.1-flash`), so it only needs `OPENROUTER_API_KEY` (and `GITHUB_TOKEN` to push branches and open pull requests). If you switch to `examples/sample-factory`, its workers use Claude Code (`ANTHROPIC_API_KEY`) and also require `NPM_READ_TOKEN` (keep the placeholder from `.env.example` or set a real token).
 
 ```bash
 docker compose up -d
@@ -93,16 +91,18 @@ Requires [Bun](https://bun.sh) `>= 1.4` and Node.js `>= 22` (for building the Ne
 
 <Steps>
 <Step>
-### Install dependencies and validate the sample factory
+### Install dependencies and validate the default factory
 
 ```bash
 bun install
-bun run validate:sample
+bun run validate:factory
 ```
 
 ```text title="Output"
-Valid Open Factory Spec v0.2.0: acme-engineering (3 workers, 1 runners, 4 blueprint stages, 1 scorers)
+Valid Open Factory Spec v0.2.0: deepfactory (4 workers, 1 runners, 4 blueprint stages, 1 scorers)
 ```
+
+Commands without an explicit factory path automatically detect `./factory.yaml` or `./factory/factory.yaml`. Pass `--factory <path>`, `--dir <path>`, a positional `[dir]`, or `DEEPFACTORY_FACTORY_DIR` to target another factory (such as `examples/sample-factory`).
 </Step>
 
 <Step>
@@ -113,7 +113,6 @@ Run a standalone agent with the `mock` harness and local sandbox:
 ```bash
 ./apps/cli/src/index.ts agent run \
   "Audit retry handling in payments-api" \
-  examples/sample-factory \
   --harness mock \
   --sandbox local
 ```
@@ -126,13 +125,13 @@ Build the static web UI once, then serve the API and UI together on `http://127.
 
 ```bash
 bun run build:web
-bun run serve:sample
+bun run serve -- --harness mock --sandbox local
 ```
 
-To inspect active prerequisites and missing secrets at any time, run:
+`bun run serve` loads `factory/` and `factory/runtime.yaml` by default (use `bun run serve:sample` for `examples/sample-factory`). To inspect active prerequisites and the runtime profile at any time, run:
 
 ```bash
-./apps/cli/src/index.ts doctor examples/sample-factory --runtime examples/runtime.local.yaml
+./apps/cli/src/index.ts doctor
 ```
 </Step>
 </Steps>

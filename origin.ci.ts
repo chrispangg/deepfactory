@@ -58,7 +58,12 @@ origin(({ event, branch }) => ({
         steps: ["node apps/web/scripts/check-docs-changed.mjs HEAD^1"],
       },
     }),
-    sample: bunJob("Sample factory", ["bun run validate:sample", "bun run run:sample:mock"]),
+    sample: bunJob("Sample factory", [
+      "bun run validate:factory",
+      "bun run run:factory:mock",
+      "bun run validate:sample",
+      "bun run run:sample:mock",
+    ]),
     browser: bunJob(
       "Browser tests",
       [

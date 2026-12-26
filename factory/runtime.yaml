@@ -1,0 +1,65 @@
+# DeepFactory Self-Hosting Runtime Profile (local checkout & small-VPS friendly)
+# All credentials come from environment variables or .env.secrets (never hardcoded).
+# For PostgreSQL + Docker Compose deployments, use examples/runtime.docker-compose.yaml
+# or point DEEPFACTORY_RUNTIME at your own runtime.yaml.
+
+state:
+  provider: sqlite
+  path: ${DEEPFACTORY_STATE_DB:-.factory/state.db}
+
+artifacts:
+  provider: local-fs
+  root: ${DEEPFACTORY_ARTIFACTS_DIR:-.factory/artifacts}
+
+secrets:
+  provider: env
+  dotenvPath: ${DEEPFACTORY_SECRETS_FILE:-.env.secrets}
+
+sandbox:
+  provider: ${DEEPFACTORY_SANDBOX:-docker}
+  repoCacheDir: ${DEEPFACTORY_REPO_CACHE_DIR:-.factory/repo-cache}
+  controlPlaneContainer: ${DEEPFACTORY_CONTROL_PLANE_CONTAINER:-auto}
+  containerProxyHost: ${DEEPFACTORY_DOCKER_PROXY_HOST:-host.docker.internal}
+  useInternalNetwork: ${DEEPFACTORY_DOCKER_INTERNAL_NETWORK:-true}
+  privateHosts: ${DEEPFACTORY_SANDBOX_PRIVATE_HOSTS:-}
+
+harnesses:
+  # Leave empty (or set DEEPFACTORY_HARNESS=auto) to use each worker's configured Pi + OpenRouter harness.
+  # Set DEEPFACTORY_HARNESS=mock for zero-API-key smoke testing.
+  defaultOverride: ${DEEPFACTORY_HARNESS:-}
+
+llm:
+  # Powers Foreman (direct mode), Blueprint routing, and rubric scoring via OpenRouter.
+  # Set DEEPFACTORY_LLM_PROVIDER=heuristic for offline deterministic evaluation.
+  provider: ${DEEPFACTORY_LLM_PROVIDER:-openai}
+  model: deepseek/deepseek-v4.1-flash
+  apiKeySecret: OPENROUTER_API_KEY
+  baseUrl: https://openrouter.ai/api
+
+worker:
+  mode: all
+  concurrency: ${DEEPFACTORY_WORKER_CONCURRENCY:-2}
+  leaseTtlSec: ${DEEPFACTORY_WORKER_LEASE_TTL_SEC:-60}
+  pollIntervalMs: ${DEEPFACTORY_WORKER_POLL_MS:-500}
+
+coordinator:
+  enabled: true
+  executionMode: ${DEEPFACTORY_COORDINATOR_MODE:-direct}
+  maxConcurrentTurns: 2
+  maxWakesPerHour: 30
+  debounceMs: 3000
+  maxActiveChildrenPerWorkspace: 6
+
+limits:
+  vcpus: 2
+  memoryGb: 3
+  diskGb: 10
+  hours: 2
+
+repoFactories:
+  enabled: true
+  secretsDir: .factory/repo-secrets
+
+server:
+  host: ${DEEPFACTORY_HOST:-127.0.0.1}
+  port: ${DEEPFACTORY_PORT:-4310}

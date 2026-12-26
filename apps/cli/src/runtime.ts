@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import {
   AcaDynamicSessionsSandboxProvider,
@@ -158,7 +159,14 @@ export function resolveEffectiveRuntimeProfile(
   options: RuntimeBootstrapOptions,
 ): RuntimeProfileConfig {
   const env = options.env ?? process.env;
-  const runtimePath = options.runtimePath ?? env.DEEPFACTORY_RUNTIME;
+  const explicitRuntimePath =
+    options.runtimePath?.trim() ||
+    env.DEEPFACTORY_RUNTIME?.trim() ||
+    env.SPECFOUNDRY_RUNTIME?.trim();
+  const factoryRuntimePath = join(options.factoryDir, "runtime.yaml");
+  const runtimePath =
+    explicitRuntimePath ||
+    (!env.DATABASE_URL?.trim() && existsSync(factoryRuntimePath) ? factoryRuntimePath : undefined);
 
   let profile: RuntimeProfileConfig;
   if (runtimePath && runtimePath.trim().length > 0) {
@@ -556,35 +564,45 @@ export async function bootstrapRuntime(
   const usageLimits = new UsageLimits({ stateStore, budgets: profile.budgets, modelPrices: profile.modelPrices });
   const llmCfg = profile.llm;
   const explicitProvider = llmCfg?.provider ?? env.DEEPFACTORY_LLM_PROVIDER;
-  if (explicitProvider === "anthropic") {
-    llmClient = new AnthropicMessagesClient({
-      usageLimits,
-      secretProvider,
-      apiKeySecret: llmCfg?.apiKeySecret,
-      defaultModel: llmCfg?.model,
-      baseUrl: llmCfg?.baseUrl,
-    });
-  } else if (explicitProvider === "openai") {
-    llmClient = new OpenAIChatClient({
-      usageLimits,
-      secretProvider,
-      apiKeySecret: llmCfg?.apiKeySecret,
-      defaultModel: llmCfg?.model,
-      baseUrl: llmCfg?.baseUrl,
-    });
-  } else if (!explicitProvider && forceHarnessType !== "mock") {
-    if (env.ANTHROPIC_API_KEY?.trim()) {
+  if (forceHarnessType !== "mock") {
+    if (explicitProvider === "anthropic") {
       llmClient = new AnthropicMessagesClient({
         usageLimits,
         secretProvider,
+        apiKeySecret: llmCfg?.apiKeySecret,
         defaultModel: llmCfg?.model,
+        baseUrl: llmCfg?.baseUrl,
       });
-    } else if (env.OPENAI_API_KEY?.trim()) {
+    } else if (explicitProvider === "openai") {
       llmClient = new OpenAIChatClient({
         usageLimits,
         secretProvider,
+        apiKeySecret: llmCfg?.apiKeySecret,
         defaultModel: llmCfg?.model,
+        baseUrl: llmCfg?.baseUrl,
       });
+    } else if (!explicitProvider) {
+      if (env.ANTHROPIC_API_KEY?.trim()) {
+        llmClient = new AnthropicMessagesClient({
+          usageLimits,
+          secretProvider,
+          defaultModel: llmCfg?.model,
+        });
+      } else if (env.OPENAI_API_KEY?.trim()) {
+        llmClient = new OpenAIChatClient({
+          usageLimits,
+          secretProvider,
+          defaultModel: llmCfg?.model,
+        });
+      } else if (env.OPENROUTER_API_KEY?.trim()) {
+        llmClient = new OpenAIChatClient({
+          usageLimits,
+          secretProvider,
+          apiKeySecret: "OPENROUTER_API_KEY",
+          defaultModel: llmCfg?.model ?? "deepseek/deepseek-v4.1-flash",
+          baseUrl: llmCfg?.baseUrl ?? "https://openrouter.ai/api",
+        });
+      }
     }
   }
 

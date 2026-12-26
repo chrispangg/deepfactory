@@ -54,6 +54,7 @@ import packageJson from "../package.json";
 import { checkRepoFactory } from "./check-repo.ts";
 import { CliError } from "./cli-error.ts";
 import { findUnusedEnvFiles, loadEnvFile, useBothSettingNames } from "./env-file.ts";
+import { resolveFactoryDir } from "./factory-dir.ts";
 import { findWebApp, readLicenses } from "./included-files.ts";
 import { COMMAND, ENV_PREFIX } from "./names.ts";
 import { manageRepoSecrets, readSecret } from "./repo-secrets.ts";
@@ -82,6 +83,7 @@ const VALUE_FLAGS = new Set([
   "sandbox",
   "secrets-file",
   "dir",
+  "factory",
   "db",
   "artifacts",
   "task",
@@ -113,6 +115,21 @@ const VALUE_FLAGS = new Set([
   "max-task-tokens",
   "max-task-cost-usd",
 ]);
+
+function getExplicitFactoryFlag(flags: Record<string, string | boolean>): string | undefined {
+  if (typeof flags.factory === "string") return flags.factory;
+  if (typeof flags.dir === "string") return flags.dir;
+  return undefined;
+}
+
+function resolveCliFactoryDir(
+  flags: Record<string, string | boolean>,
+  positionalDir?: string,
+): string {
+  return resolveFactoryDir({
+    explicit: getExplicitFactoryFlag(flags) ?? positionalDir,
+  });
+}
 
 function formatExecution(exec: ExecutionModel): string {
   if (exec.kind === "model") return `model:${exec.model}`;
@@ -366,12 +383,13 @@ function printHelp(io: CliIo): void {
       `  ${COMMAND} scores   [dir] [--task <id>] [--runtime <runtime.yaml>] [--db <path>] [--json]  Inspect persisted scorer evaluations`,
       `  ${COMMAND} trigger  <automation> [dir] [--payload <json>] [--runtime <runtime.yaml>] [--harness auto|mock|claude-code|codex|opencode|gemini-cli|pi] [--sandbox local|docker|azure-aca-sessions] [--json]`,
       `  ${COMMAND} runners  build [dir] [--registry <acr.azurecr.io>] [--push] [--dry-run] [--json]`,
-      `  ${COMMAND} serve    [dir] [--runtime <runtime.yaml>] [--port 4310] [--host 0.0.0.0|127.0.0.1] [--harness auto|mock|claude-code|codex|opencode|gemini-cli|pi] [--sandbox local|docker|azure-aca-sessions] [--web-dir <dir>]`,
+      `  ${COMMAND} serve    [dir] [--factory <dir>] [--runtime <runtime.yaml>] [--port 4310] [--host 0.0.0.0|127.0.0.1] [--harness auto|mock|claude-code|codex|opencode|gemini-cli|pi] [--sandbox local|docker|azure-aca-sessions] [--web-dir <dir>]`,
       `  ${COMMAND} admin-key [dir] [--runtime <runtime.yaml>] [--db <path>]  Show the admin key the server made on its first start`,
       `  ${COMMAND} doctor   [dir] [--runtime <runtime.yaml>]  Check local prerequisites and runtime profile`,
       `  ${COMMAND} --version                               Print the version`,
       `  ${COMMAND} --licenses                              Print the licenses of this command and what's inside it`,
       "",
+      "When [dir] is omitted, commands check --factory/--dir, DEEPFACTORY_FACTORY_DIR, ./factory.yaml, then ./factory/factory.yaml.",
       "Any command takes --env-file <file> to read variables from a file. A .env file isn't read by itself.",
       "",
     ].join("\n"),
@@ -664,7 +682,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
         }
       }
 
-      const factoryDir = resolve(typeof flags.dir === "string" ? flags.dir : (positional[2] ?? "."));
+      const factoryDir = resolveCliFactoryDir(flags, positional[2]);
       const factory = loadOptionalFactory(factoryDir);
       let rt: Awaited<ReturnType<typeof bootstrapRuntime>>;
       try {
@@ -760,7 +778,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
         return 0;
       }
 
-      const factoryDir = resolve(typeof flags.dir === "string" ? flags.dir : (positional[1] ?? "."));
+      const factoryDir = resolveCliFactoryDir(flags, positional[1]);
       let rt: Awaited<ReturnType<typeof bootstrapRuntime>>;
       try {
         rt = await bootstrapRuntime({
@@ -819,7 +837,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
         return 0;
       }
 
-      const factoryDir = resolve(typeof flags.dir === "string" ? flags.dir : (positional[2] ?? "."));
+      const factoryDir = resolveCliFactoryDir(flags, positional[2]);
       let rt: Awaited<ReturnType<typeof bootstrapRuntime>>;
       try {
         rt = await bootstrapRuntime({
@@ -878,7 +896,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
         return 0;
       }
 
-      const factoryDir = resolve(typeof flags.dir === "string" ? flags.dir : (positional[2] ?? "."));
+      const factoryDir = resolveCliFactoryDir(flags, positional[2]);
       let rt: Awaited<ReturnType<typeof bootstrapRuntime>>;
       try {
         rt = await bootstrapRuntime({
@@ -949,7 +967,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
         return data.run?.status === "failed" ? 1 : 0;
       }
 
-      const factoryDir = resolve(typeof flags.dir === "string" ? flags.dir : (positional[3] ?? "."));
+      const factoryDir = resolveCliFactoryDir(flags, positional[3]);
       const factory = loadOptionalFactory(factoryDir);
       let rt: Awaited<ReturnType<typeof bootstrapRuntime>>;
       try {
@@ -1026,7 +1044,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
         return 0;
       }
 
-      const factoryDir = resolve(typeof flags.dir === "string" ? flags.dir : (positional[2] ?? "."));
+      const factoryDir = resolveCliFactoryDir(flags, positional[2]);
       let rt: Awaited<ReturnType<typeof bootstrapRuntime>>;
       try {
         rt = await bootstrapRuntime({
@@ -1092,7 +1110,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
         return 0;
       }
 
-      const factoryDir = resolve(typeof flags.dir === "string" ? flags.dir : (positional[2] ?? "."));
+      const factoryDir = resolveCliFactoryDir(flags, positional[2]);
       const compiled = compileFactory(factoryDir);
       if (!compiled.ok) {
         io.stderr(`Cannot score run without a valid factory at ${factoryDir}.\n`);
@@ -1166,7 +1184,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
         return data.run?.status === "failed" ? 1 : 0;
       }
 
-      const factoryDir = resolve(typeof flags.dir === "string" ? flags.dir : (positional[3] ?? "."));
+      const factoryDir = resolveCliFactoryDir(flags, positional[3]);
       const factory = loadOptionalFactory(factoryDir);
       let rt: Awaited<ReturnType<typeof bootstrapRuntime>>;
       try {
@@ -1265,9 +1283,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
         return 0;
       }
 
-      const factoryDir = resolve(
-        typeof flags.dir === "string" ? flags.dir : (positional[toRunId ? 3 : 2] ?? "."),
-      );
+      const factoryDir = resolveCliFactoryDir(flags, positional[toRunId ? 3 : 2]);
       let rt: Awaited<ReturnType<typeof bootstrapRuntime>>;
       try {
         rt = await bootstrapRuntime({
@@ -1319,7 +1335,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
   if (command === "benchmark") {
     const subcommand = positional[0];
     if (subcommand === "list") {
-      const factoryDir = resolve(typeof flags.dir === "string" ? flags.dir : (positional[1] ?? "."));
+      const factoryDir = resolveCliFactoryDir(flags, positional[1]);
       const compiled = compileFactory(factoryDir);
       if (!compiled.ok) {
         io.stderr(`Cannot list benchmarks for invalid factory at ${factoryDir}.\n`);
@@ -1346,7 +1362,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
         io.stderr(`Usage: ${COMMAND} benchmark run <suite-slug> [dir] [--harness mock|...] [--sandbox local|docker] [--json]\n`);
         return 1;
       }
-      const factoryDir = resolve(typeof flags.dir === "string" ? flags.dir : (positional[2] ?? "."));
+      const factoryDir = resolveCliFactoryDir(flags, positional[2]);
       const compiled = compileFactory(factoryDir);
       if (!compiled.ok) {
         io.stderr(`Cannot run benchmarks for invalid factory at ${factoryDir}.\n`);
@@ -1425,9 +1441,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
       return 1;
     }
 
-    const factoryDir = resolve(
-      typeof flags.dir === "string" ? flags.dir : (positional[1] ?? "."),
-    );
+    const factoryDir = resolveCliFactoryDir(flags, positional[1]);
     const compiled = compileFactory(factoryDir);
     if (!compiled.ok) {
       io.stderr(`Cannot run invalid factory at ${factoryDir}:\n`);
@@ -1690,7 +1704,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
       }
 
       rt = await bootstrapRuntime({
-        factoryDir: resolve(typeof flags.dir === "string" ? flags.dir : (positional[2] ?? ".")),
+        factoryDir: resolveCliFactoryDir(flags, positional[2]),
         runtimePath: resolveRuntimeFlag(flags),
         defaultSandbox: subcommand === "retry" ? "docker" : "local",
         overrides: buildRuntimeOverrides(flags),
@@ -1719,7 +1733,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
   // === gate list | gate respond ===
   if (command === "gate") {
     const subcommand = positional[0];
-    const factoryDir = resolve(typeof flags.dir === "string" ? flags.dir : (positional[1] ?? "."));
+    const factoryDir = resolveCliFactoryDir(flags, positional[1]);
 
     if (subcommand === "list") {
       let rt: Awaited<ReturnType<typeof bootstrapRuntime>>;
@@ -1763,7 +1777,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
         return 1;
       }
 
-      const dirArg = resolve(typeof flags.dir === "string" ? flags.dir : (positional[2] ?? "."));
+      const dirArg = resolveCliFactoryDir(flags, positional[2]);
       let rt: Awaited<ReturnType<typeof bootstrapRuntime>>;
       try {
         rt = await bootstrapRuntime({
@@ -1830,7 +1844,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
     let rt: Awaited<ReturnType<typeof bootstrapRuntime>>;
     try {
       rt = await bootstrapRuntime({
-        factoryDir: resolve(positional[0] ?? "."),
+        factoryDir: resolveCliFactoryDir(flags, positional[0]),
         runtimePath: resolveRuntimeFlag(flags),
         defaultSandbox: "local",
         overrides: buildRuntimeOverrides(flags),
@@ -1857,7 +1871,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
   }
 
   if (command === "runs") {
-    const factoryDir = resolve(typeof flags.dir === "string" ? flags.dir : (positional[0] ?? "."));
+    const factoryDir = resolveCliFactoryDir(flags, positional[0]);
     let rt: Awaited<ReturnType<typeof bootstrapRuntime>>;
     try {
       rt = await bootstrapRuntime({
@@ -1920,7 +1934,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
       return 1;
     }
 
-    const factoryDir = resolve(typeof flags.dir === "string" ? flags.dir : (positional[1] ?? "."));
+    const factoryDir = resolveCliFactoryDir(flags, positional[1]);
     const compiled = compileFactory(factoryDir);
     if (!compiled.ok) {
       io.stderr(`Cannot build runners for invalid factory at ${factoryDir}:\n`);
@@ -2029,7 +2043,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
       io.stderr(`Usage: ${COMMAND} trigger <automation-name> [dir] [--payload <json>]\n`);
       return 1;
     }
-    const factoryDir = resolve(typeof flags.dir === "string" ? flags.dir : (positional[1] ?? "."));
+    const factoryDir = resolveCliFactoryDir(flags, positional[1]);
     const compiled = compileFactory(factoryDir);
     if (!compiled.ok) {
       io.stderr(`Cannot trigger invalid factory at ${factoryDir}:\n`);
@@ -2093,11 +2107,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
 
   // === serve ===
   if (command === "serve") {
-    const factoryDir = resolve(
-      typeof flags.dir === "string"
-        ? flags.dir
-        : (positional[0] ?? process.env.DEEPFACTORY_FACTORY_DIR ?? "."),
-    );
+    const factoryDir = resolveCliFactoryDir(flags, positional[0]);
     const compiled = compileFactory(factoryDir);
     if (!compiled.ok) {
       io.stderr(`Cannot serve invalid factory at ${factoryDir}:\n`);
@@ -2361,7 +2371,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
 
   // === scores ===
   if (command === "scores") {
-    const factoryDir = resolve(typeof flags.dir === "string" ? flags.dir : (positional[0] ?? "."));
+    const factoryDir = resolveCliFactoryDir(flags, positional[0]);
     let rt: Awaited<ReturnType<typeof bootstrapRuntime>>;
     try {
       rt = await bootstrapRuntime({
@@ -2418,15 +2428,13 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
       repo,
       name,
       forge: typeof flags.forge === "string" ? flags.forge : "github",
-      serverDir: resolve(
-        typeof flags.dir === "string" ? flags.dir : (process.env.DEEPFACTORY_FACTORY_DIR ?? "."),
-      ),
+      serverDir: resolveCliFactoryDir(flags),
       ...(typeof flags.runtime === "string" ? { runtimePath: flags.runtime } : {}),
       isJson: Boolean(flags.json),
     });
   }
 
-  const targetDir = resolve(positional[0] ?? ".");
+  const targetDir = resolveCliFactoryDir(flags, positional[0]);
 
   if (command === "validate" && flags.repo !== undefined) {
     return checkRepoFactory(io, {
@@ -2572,9 +2580,15 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
       }
     }
 
-    if (typeof flags.runtime === "string") {
+    const doctorRuntimePath =
+      resolveRuntimeFlag(flags) ??
+      process.env.DEEPFACTORY_RUNTIME?.trim() ??
+      process.env.SPECFOUNDRY_RUNTIME?.trim() ??
+      (existsSync(join(targetDir, "runtime.yaml")) ? join(targetDir, "runtime.yaml") : undefined);
+
+    if (doctorRuntimePath) {
       try {
-        const profile = loadRuntimeProfile(resolve(flags.runtime), { strictEnv: false });
+        const profile = loadRuntimeProfile(resolve(doctorRuntimePath), { strictEnv: false });
         checks.push({
           name: "runtime-profile",
           ok: true,

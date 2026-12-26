@@ -15,9 +15,9 @@ The `deepfactory` command [doesn't read a `.env` file by itself](/docs/reference
 | --- | --- | --- |
 | `DEEPFACTORY_HOST` | `127.0.0.1` (`0.0.0.0` in Docker) | HTTP server bind address |
 | `DEEPFACTORY_PORT` | `4310` | HTTP server listen port |
-| `DEEPFACTORY_FACTORY_DIR` | `.` (`/factory` in Docker) | Default factory directory for `deepfactory serve` |
-| `DEEPFACTORY_FACTORY_HOST_DIR` | `./examples/sample-factory` | Host directory mounted at `/factory:ro` by `docker-compose.yml` |
-| `DEEPFACTORY_RUNTIME` | — | Path to a `runtime.yaml` profile |
+| `DEEPFACTORY_FACTORY_DIR` | `./factory.yaml`, `./factory/factory.yaml`, or `.` (`/factory` in Docker) | Default factory directory for CLI commands and `deepfactory serve` (explicit `--factory`, `--dir`, or positional `[dir]` wins) |
+| `DEEPFACTORY_FACTORY_HOST_DIR` | `./factory` | Host directory mounted at `/factory:ro` by `docker-compose.yml` |
+| `DEEPFACTORY_RUNTIME` | `<factory>/runtime.yaml` (when present and `DATABASE_URL` is unset) | Path to a `runtime.yaml` profile |
 | `CONTROL_PLANE_URL` | `http://localhost:4310` | Public Control Plane URL embedded in gate notification links |
 | `DEEPFACTORY_INTERNAL_URL` | `http://<host>:<port>` | Control Plane URL that sandboxes use for `/api/v1/mcp/multi-agent`. See [Sandbox Reachability](/docs/cloud-runs/multi-agent-orchestration#configuring-sandbox-reachability) |
 | `DEEPFACTORY_MCP_SECRET` | Random per boot | Shared HMAC-SHA256 secret for signing run-scoped MCP tokens across replicas |
@@ -58,12 +58,13 @@ The `deepfactory` command [doesn't read a `.env` file by itself](/docs/reference
 | `MAX_REPO_TASK_COST_USD` | `20` | US dollars one such task may cost |
 | `MAX_REPO_DAY_COST_USD` | `50` | US dollars all tasks of one repo may cost together in a day (UTC) |
 | `DEEPFACTORY_BLUEPRINT_MAX_STEPS` | `100` | Stages a Blueprint task can run without an approval before it [stops](/docs/foundry-config/blueprints#stage-limit) |
+| `OPENROUTER_API_KEY` | — | OpenRouter API key for `pi` (`openrouter/...` models, including the default root `factory/` DeepSeek Flash setup) and OpenRouter LLM evaluator/judge/Foreman |
 | `ANTHROPIC_API_KEY` | — | Anthropic API key for `claude-code` and Anthropic LLM evaluator/judge |
 | `OPENAI_API_KEY` | — | OpenAI API key for `codex` and OpenAI LLM evaluator/judge |
 | `GEMINI_API_KEY` | — | Gemini API key for `gemini-cli` |
 | `NPM_READ_TOKEN` | `placeholder` in `.env.example` | Secret the sample factory's workers require. Their runs fail while it is empty |
 
-The three provider keys stay on the server, which calls the models for the agents. `opencode` and `pi` use whichever of them are set. See [Provider Keys](/docs/foundry-config/workers-and-harnesses#provider-keys).
+These provider keys stay on the server, which calls the models for the agents. `opencode` and `pi` use whichever of them are set. See [Provider Keys](/docs/foundry-config/workers-and-harnesses#provider-keys).
 
 ## Sandboxes & Docker Networking
 

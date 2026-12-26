@@ -47,6 +47,16 @@ describe("provider keys", () => {
         OPENAI_API_KEY: "openai",
       });
     }
+    expect(
+      resolveEnvironmentAuth(new PiHarnessAdapter(), undefined, {
+        ...ENV,
+        OPENROUTER_API_KEY: "openrouter",
+      }),
+    ).toEqual({
+      ANTHROPIC_API_KEY: "anthropic",
+      OPENAI_API_KEY: "openai",
+      OPENROUTER_API_KEY: "openrouter",
+    });
   });
 
   test("a worker that logs in with a secret doesn't also get the environment's key", () => {

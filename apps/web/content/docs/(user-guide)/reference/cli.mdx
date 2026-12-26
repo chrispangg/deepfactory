@@ -45,8 +45,8 @@ Most commands that execute runs or query `StateStore` accept these overrides (wh
 
 | Flag | Description |
 | --- | --- |
-| `--runtime <path>` | Path to a `runtime.yaml` profile (falls back to `DEEPFACTORY_RUNTIME`) |
-| `--dir <path>` | Factory directory path (when not supplied positionally) |
+| `--runtime <path>` | Path to a `runtime.yaml` profile (falls back to `DEEPFACTORY_RUNTIME`, then `<factory>/runtime.yaml` when `DATABASE_URL` is unset) |
+| `--factory <path>`, `--dir <path>` | Factory directory path (when not supplied positionally). When omitted, commands check `DEEPFACTORY_FACTORY_DIR` (`SPECFOUNDRY_FACTORY_DIR`), `./factory.yaml`, then `./factory/factory.yaml` |
 | `--db <path>` | Override SQLite database path |
 | `--artifacts <dir>` | Override local artifact storage directory |
 | `--secrets-file <path>` | Override `.env.secrets` file path |

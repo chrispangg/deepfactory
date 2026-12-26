@@ -17,7 +17,7 @@ docker compose up --build -d
 | Component | Details |
 | --- | --- |
 | `postgres` | `postgres:16-alpine` with persistent `specfoundry_pgdata` volume and `pg_isready` healthcheck. Migrations run automatically on Control Plane boot. |
-| `control-plane` | Exposes `${DEEPFACTORY_PORT:-4310}:4310`, mounts `specfoundry_data:/data` (`/data/artifacts`, `/data/repo-cache`, `/data/.env.secrets`), mounts `${DEEPFACTORY_FACTORY_HOST_DIR:-./examples/sample-factory}:/factory:ro`, and mounts `${DOCKER_SOCKET_PATH:-/var/run/docker.sock}:/var/run/docker.sock`. |
+| `control-plane` | Exposes `${DEEPFACTORY_PORT:-4310}:4310`, mounts `specfoundry_data:/data` (`/data/artifacts`, `/data/repo-cache`, `/data/.env.secrets`), mounts `${DEEPFACTORY_FACTORY_HOST_DIR:-./factory}:/factory:ro`, and mounts `${DOCKER_SOCKET_PATH:-/var/run/docker.sock}:/var/run/docker.sock`. |
 | `sandbox-image` | Builds the [default sandbox image](/docs/foundry-config/runners-and-sandboxes#default-sandbox-image) (`deepfactory-agents:2`, about 2.8 GB), then exits. `control-plane` starts after it. |
 
 ### Upgrading
@@ -53,7 +53,7 @@ services:
       GITLAB_TOKEN:
 ```
 
-If `/factory/factory.yaml` is missing at container startup, `deploy/docker/entrypoint.sh` falls back automatically to `/app/examples/sample-factory`.
+If `/factory/factory.yaml` is missing at container startup, `deploy/docker/entrypoint.sh` falls back automatically to the bundled `/app/factory` (and then `/app/examples/sample-factory`). Explicit `DEEPFACTORY_FACTORY_DIR`, `SPECFOUNDRY_FACTORY_DIR`, or a host volume mounted at `/factory` always takes precedence.
 
 ## Docker-in-Docker
 

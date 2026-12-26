@@ -1,0 +1,96 @@
+schemaVersion: "0.2.0"
+name: deepfactory
+description: Self-hosting Open Factory Spec v0.2.0 factory for developing, verifying, and shipping changes to DeepFactory.
+
+codeForges:
+  - github
+
+repositories:
+  - owner: chrispangg
+    name: deepfactory
+
+networkPolicy:
+  allowedHosts:
+    - openrouter.ai
+    - github.com
+    - api.github.com
+    - codeload.github.com
+    - objects.githubusercontent.com
+    - raw.githubusercontent.com
+    - registry.npmjs.org
+    - registry.yarnpkg.com
+    - nodejs.org
+
+workerDefaults:
+  harness:
+    type: pi
+    model: openrouter/deepseek/deepseek-v4.1-flash
+    reasoningLevel: medium
+    auth:
+      source: environment
+  runner: linux-standard
+
+scorerDefaults:
+  model: deepseek/deepseek-v4.1-flash
+  runner: linux-standard
+
+blueprint:
+  worker: foreman
+  start:
+    to: investigate
+  stages:
+    investigate:
+      displayName: Investigate & Plan
+      description: Inspect the codebase, map affected packages, docs, and invariants, and propose an implementation plan.
+      worker: planner
+      outputs: Affected packages and files, root cause or design plan, database/API/security impact, required docs pages, and verification plan.
+      prompt:
+        file: stages/investigate.md
+      gates:
+        plan_approval:
+          prompt: Review the investigation findings, scope, affected docs, and verification plan before code changes begin.
+          outputs: "'approved' to proceed to implementation, or 'revise' with feedback to update the plan."
+      to:
+        - stage: implement
+          when: The plan is 'approved' and ready for implementation.
+        - stage: investigate
+          when: The reviewer returned 'revise' with requested plan changes.
+
+    implement:
+      displayName: Implement
+      description: Build the scoped change, add tests, update matching Fumadocs pages, and run local verification.
+      worker: implementer
+      inputs: Approved investigation findings, design plan, affected packages, and docs checklist.
+      outputs: Scoped diff with tests, updated docs, and local verification command output.
+      prompt:
+        file: stages/implement.md
+      to: verify
+
+    verify:
+      displayName: Verify & Review
+      description: Audit DeepFactory invariants, run verification checks, and confirm the branch is ready for pull request delivery.
+      worker: reviewer
+      inputs: Implemented diff, test output, and docs updates from the implement stage.
+      outputs: Verification report covering imports:check, typecheck, tests, web/CLI builds, docs sync, and protected invariants.
+      prompt:
+        file: stages/verify.md
+      gates:
+        sensitive_change_signoff:
+          when: The change adds or modifies database migrations, authentication or RBAC guardrails, or Docker sandbox networking.
+          prompt: Confirm that database migrations stay in sync across PostgreSQL and SQLite and that security/sandbox invariants remain intact.
+          outputs: "'approved' to deliver the pull request, or 'revise' with required fixes."
+      to:
+        - stage: handoff
+          when: Verification checks pass, any required signoff is 'approved', and the change is ready for PR handoff.
+        - stage: implement
+          when: Verification failed, required checks or docs are missing, or review returned 'revise'.
+
+    handoff:
+      displayName: PR Handoff
+      description: Summarize the verified change, verification evidence, and pull request details cleanly for maintainers.
+      worker: foreman
+      inputs: Passing verification report and summary of code, test, and docs changes.
+      outputs: Concise maintainer handoff summary with verification results and pull request link.
+      prompt:
+        file: stages/handoff.md
+      to: end
