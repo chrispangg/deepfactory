@@ -92,7 +92,7 @@ bun run build:web
 
 ### Checks on Every Pull Request
 
-[Origin CI](https://docs.grok.com/build/agents-window/origin/ci) runs these on every pull request, and again when it merges into `main` (`origin.ci.ts`). On GitHub, `.github/workflows/ci.yml` mirrors the same pull-request checks and runs only on pull requests targeting `main`:
+[Origin CI](https://docs.grok.com/build/agents-window/origin/ci) runs the full pull-request suite in `origin.ci.ts`, and on pushes to `main` runs only `github-sync` so post-merge syncs finish in seconds without re-running the PR checks or occupying repository runner slots. On GitHub, `.github/workflows/ci.yml` mirrors the same pull-request checks and runs only on pull requests targeting `main`:
 
 | Check | What it runs |
 | --- | --- |
@@ -100,7 +100,7 @@ bun run build:web
 | `unit` | `bun test --parallel=4` |
 | `build` | `bun run build:web`, `bun run build:cli`, `bun run build:demo` and `bun run build:site` |
 | `docs` | `bun run docs:check` |
-| `docs-changed` | `bun run docs:changed`, on pull requests only |
+| `docs-changed` | `bun run docs:changed`, on pull requests only (keeps `.git` for `git diff HEAD^1`) |
 | `imports` | `bun run imports:check` |
 | `sample` | `bun run validate:factory`, `bun run run:factory:mock`, `bun run validate:sample` and `bun run run:sample:mock` |
 | `browser` | `bun run test:web` (`playwright install --only-shell chromium`, 3 parallel workers), on the web app, demo and website from `build` |
@@ -109,11 +109,13 @@ bun run build:web
 
 In GitHub Actions (`.github/workflows/ci.yml`), Bun jobs cache `~/.bun/install/cache` keyed on `bun.lock`, `build` caches `apps/web/.next/cache` keyed on `bun.lock` and `apps/web/src/**`, and `browser` caches `~/.cache/ms-playwright` keyed on the resolved `@playwright/test` version in `bun.lock`. The `build` job hands off `apps/web/out`, `apps/web/out-demo`, and `apps/site/out` to `browser` in a single `build-outputs` artifact (`compression-level: 1`), and the lightweight Node-only checks (`imports` and `docs-changed`) run on `ubuntu-slim`.
 
+In `origin.ci.ts`, `types`, `unit`, `build`, `docs`, `sample`, and `browser` declare path-scoped `inputs`, `checkout: { git: false }`, `egress: { allow: [...], reproducible: true }`, and `reportWhenUnselected: "skipped"`. Unrelated docs or config changes skip unaffected heavy jobs cleanly (still counting as passing required checks), and unchanged jobs restore immediately from Origin CI's Action Cache across follow-up pushes and rebases. Lightweight jobs (`docs`, `sample`, `docs-changed`, `imports`, and `github-sync`) run on 1 vCPU / 1 GiB runners. When adding a file that a job reads from the repository root, include it in that job's `inputs` in `origin.ci.ts`.
+
 To read a job's log, run `origin pr checks <number> --log <check>`.
 
 ### Copy of main on GitHub
 
-After each merge, once the tests finish, the `github-sync` job copies `main` to a private GitHub repository (configured via `GITHUB_COPY` in `origin.ci.ts`, currently `chrispangg/deepfactory`). It copies one way and only `main`. Origin stays the source, so don't push to the copy or merge pull requests there. When merges land close together, one run copies them all.
+After each merge to `main`, the `github-sync` job copies `main` directly to a private GitHub repository (configured via `GITHUB_COPY` in `origin.ci.ts`, currently `chrispangg/deepfactory`) without waiting for PR checks to re-run. It copies one way and only `main`. Origin stays the source, so don't push to the copy or merge pull requests there. When merges land close together, one run copies them all.
 
 The job never forces a push. It fails without changing anything if `main` on GitHub has commits of its own, or if the GitHub repository is public. A failed copy doesn't fail the other checks. Until it's set up, it passes and says that it skipped.
 
