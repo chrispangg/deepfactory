@@ -63,6 +63,9 @@ const UNIT_SELECT_ON = [
 /** Where `main` is copied after each merge. The contributing guide says how to set it up. */
 const GITHUB_COPY = {
   repo: "chrispangg/deepfactory",
+  // The repository is public. This passes --allow-public so github-sync.sh accepts HTTP 200 from its
+  // pre-flight check; without it, the script refuses to copy to a public repository.
+  allowPublic: true,
   // Whether the GITHUB_SYNC_KEY secret exists. Without it, set this to false and the job only says that it
   // skipped, because Origin fails a job that names a missing secret before the job can check for it.
   hasKey: true,
@@ -105,11 +108,10 @@ origin(({ event, branch }) => {
           alwaysRun: true,
           // The checkout has the full Git history whatever this says.
           inputs: ["scripts/github-sync.sh"],
-          allowFailure: true,
           // Origin refuses a job that has secrets unless it blocks all other hosts.
           egress: { mode: "block", allow: ["github.com"], tcp: ["github.com:22"] },
           ...(GITHUB_COPY.hasKey && { secrets: ["GITHUB_SYNC_KEY"] }),
-          steps: [`sh scripts/github-sync.sh ${GITHUB_COPY.repo}`],
+          steps: [`sh scripts/github-sync.sh${GITHUB_COPY.allowPublic ? " --allow-public" : ""} ${GITHUB_COPY.repo}`],
         },
       },
     };

@@ -30,10 +30,13 @@ function commit(message: string, cwd = origin) {
 const githubRefs = () => git(github, "for-each-ref", "--format=%(refname) %(objectname)");
 
 /** Runs the script on a commit, as CI does, with a local repository in place of github.com. */
-function sync(at = "HEAD", options: { key?: string; status?: string; address?: string } = {}) {
+function sync(at = "HEAD", options: { key?: string; status?: string; address?: string; allowPublic?: boolean } = {}) {
   git(origin, "checkout", "--quiet", "--detach", at);
   const index = Number(process.env.GIT_CONFIG_COUNT ?? 0);
-  const result = sh(["sh", join(REPO, "scripts/github-sync.sh"), "owner/name"], origin, {
+  const args = ["sh", join(REPO, "scripts/github-sync.sh")];
+  if (options.allowPublic) args.push("--allow-public");
+  args.push("owner/name");
+  const result = sh(args, origin, {
     PATH: `${join(dir, "bin")}:${process.env.PATH}`,
     GITHUB_STATUS: options.status ?? "401",
     GITHUB_ADDRESS: options.address ?? "192.0.2.1 ssh-ed25519 AAAA",
@@ -132,9 +135,18 @@ describe("github-sync.sh", () => {
     expect(githubRefs()).toBe("");
   });
 
+  test("copies to a public repository when --allow-public is passed", () => {
+    const one = git(origin, "rev-parse", "HEAD");
+    const { code, output } = sync("HEAD", { status: "200", allowPublic: true });
+    expect(code).toBe(0);
+    expect(output).toBe(`Copied ${one} to main in owner/name.`);
+    expect(githubRefs()).toBe(`refs/heads/main ${one}`);
+  });
+
   test.each([
     ["a public repository", { status: "200" }, "owner/name is public"],
     ["a renamed repository", { status: "301" }, "GitHub answered 301"],
+    ["a renamed repository with --allow-public", { status: "301", allowPublic: true }, "GitHub answered 301"],
     ["no answer from GitHub", { status: "000" }, "GitHub answered 000"],
     ["no address that answers", { address: "" }, "couldn't reach GitHub over SSH"],
     ["a key that was cut short", { key: "-----BEGIN OPENSSH PRIVATE KEY-----\nabc" }, "isn't a private SSH key"],
@@ -159,11 +171,12 @@ test("only a push to main runs the sync job, and no other job gets a secret", as
   await import(path);
   const jobs = (event: string, branch: string) => config!({ event, branch }).jobs;
 
-  expect(jobs("push", "main")["github-sync"]).toMatchObject({
-    allowFailure: true,
+  const syncJob = jobs("push", "main")["github-sync"]!;
+  expect(syncJob.allowFailure ?? false).toBe(false);
+  expect(syncJob).toMatchObject({
     // Without this, Origin refuses a job that has secrets.
     egress: { mode: "block" },
-    steps: ["sh scripts/github-sync.sh chrispangg/deepfactory"],
+    steps: ["sh scripts/github-sync.sh --allow-public chrispangg/deepfactory"],
   });
   expect(jobs("pull_request", "main")).not.toHaveProperty("github-sync");
   expect(jobs("push", "feature")).not.toHaveProperty("github-sync");

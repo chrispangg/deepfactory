@@ -1,18 +1,38 @@
 #!/bin/sh
-# Copies the commit that is checked out to `main` in a private GitHub repository, such as `owner/name`.
+# Copies the commit that is checked out to `main` in a GitHub repository, such as `owner/name`.
 # The `github-sync` job in origin.ci.ts runs it after each merge. It never forces a push, so commits
 # that are only on GitHub make it fail instead of being lost.
+#
+# The history has private details, so a public repository is refused unless `--allow-public` is passed:
+#   sh scripts/github-sync.sh [--allow-public] <owner>/<name>
 set -eu
-
-repo=$1
-url="git@github.com:$repo.git"
-key=${GITHUB_SYNC_KEY-}
-unset GITHUB_SYNC_KEY
 
 fail() {
   echo "GitHub sync failed: $*" >&2
   exit 1
 }
+
+allow_public=false
+repo=
+for arg in "$@"; do
+  case $arg in
+    --allow-public) allow_public=true ;;
+    -*) fail "unknown option: $arg" ;;
+    *)
+      if [ -n "$repo" ]; then
+        fail "expected one repository, got an extra argument: $arg"
+      fi
+      repo=$arg
+      ;;
+  esac
+done
+if [ -z "$repo" ]; then
+  fail "usage: sh scripts/github-sync.sh [--allow-public] <owner>/<name>"
+fi
+
+url="git@github.com:$repo.git"
+key=${GITHUB_SYNC_KEY-}
+unset GITHUB_SYNC_KEY
 
 if [ -z "$key" ]; then
   echo "GitHub sync skipped: there is no key yet. To turn it on, follow \"Copy of main on GitHub\" in the contributing guide."
@@ -24,7 +44,11 @@ status=$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 --retry 3 \
   "https://github.com/$repo.git/info/refs?service=git-upload-pack") || true
 case $status in
   401) ;;
-  200) fail "$repo is public, and the history has private details. Make it private. Nothing was pushed." ;;
+  200)
+    if [ "$allow_public" != true ]; then
+      fail "$repo is public, and the history has private details. Make it private, or pass --allow-public to copy to a public repository. Nothing was pushed."
+    fi
+    ;;
   *) fail "couldn't check that $repo is private, because GitHub answered $status. If it was renamed, change its name in origin.ci.ts. Nothing was pushed." ;;
 esac
 

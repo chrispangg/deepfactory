@@ -115,13 +115,13 @@ To read a job's log, run `origin pr checks <number> --log <check>`.
 
 ### Copy of main on GitHub
 
-After each merge to `main`, the `github-sync` job copies `main` directly to a private GitHub repository (configured via `GITHUB_COPY` in `origin.ci.ts`, currently `chrispangg/deepfactory`) without waiting for PR checks to re-run. It copies one way and only `main`. Origin stays the source, so don't push to the copy or merge pull requests there. When merges land close together, one run copies them all.
+After each merge to `main`, the `github-sync` job copies `main` directly to a GitHub repository (configured via `GITHUB_COPY` in `origin.ci.ts`, currently the public `chrispangg/deepfactory`) without waiting for PR checks to re-run. It copies one way and only `main`. Origin stays the source, so don't push to the copy or merge pull requests there. When merges land close together, one run copies them all.
 
-The job never forces a push. It fails without changing anything if `main` on GitHub has commits of its own, or if the GitHub repository is public. A failed copy doesn't fail the other checks. Until it's set up, it passes and says that it skipped.
+The job never forces a push. It fails without changing anything if `main` on GitHub has commits of its own. It also refuses a public repository by default, because the history has private details; `allowPublic: true` in `GITHUB_COPY` passes `--allow-public` to `scripts/github-sync.sh`, which is how the current public `chrispangg/deepfactory` copy runs. A failed copy marks the Origin CI run for that push to `main` as failed, so watch that run after changing this job. Until it's set up, it passes and says that it skipped.
 
 To set it up:
 
-1. On GitHub, create an empty private repository, without a README, license or `.gitignore`. Put its name in `GITHUB_COPY` in `origin.ci.ts`.
+1. On GitHub, create an empty repository, without a README, license or `.gitignore`. Put its name in `GITHUB_COPY` in `origin.ci.ts`, and set `allowPublic: true` there only if the repository is public, which passes `--allow-public` to `scripts/github-sync.sh`.
 2. Make a key that is only for this, without a passphrase:
 
 ```bash
