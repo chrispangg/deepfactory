@@ -196,17 +196,33 @@ Both direct server-side coordinator turns and optional sandboxed turns over `POS
 
 | Tool | Arguments | Purpose |
 | --- | --- | --- |
-| `spawn_worker_run` | `prompt`, `worker?`, `title?`, `repo?`, `baseBranch?`, `openPr?` (default `true`), `prDraft?` (default `true`), `harness?`, `model?` | Start an independent workspace-linked worker run with a clean repo checkout and its own pull request |
-| `start_blueprint_task` | `prompt`, `repo?`, `baseBranch?`, `startStage?` | Start an asynchronous Blueprint task linked to the workspace (requires `blueprint:` in `factory.yaml`) |
+| `spawn_worker_run` | `prompt`, `worker?`, `title?`, `repo?`, `baseBranch?`, `openPr?` (default `true`), `prDraft?` (default `true`), `projectTaskId?`, `taskKey?`, `deliverablePaths?`, `harness?`, `model?` | Start an independent workspace-linked worker run with a clean repo checkout, its own pull request, optional board task link, and explicit writable Library deliverable paths |
+| `start_blueprint_task` | `prompt`, `repo?`, `baseBranch?`, `startStage?`, `projectTaskId?`, `taskKey?`, `deliverablePaths?` | Start an asynchronous Blueprint task linked to the workspace and optional board task (requires `blueprint:` in `factory.yaml`) |
 | `message_worker_run` | `runId`, `message`, `interrupt?` | Send a follow-up instruction to a workspace worker run, optionally interrupting an active turn first |
 | `stop_worker_run` | `runId` | Cancel a queued or running worker run belonging to the workspace |
 | `stop_blueprint_task` | `taskId` | Stop a Blueprint task and its stage runs belonging to the workspace |
 | `list_workspace_runs` | `status?`, `limit?` (default `20`, max `50`) | List recent worker runs, Blueprint tasks, and open human gates in the workspace |
 | `get_worker_status` | `runId?`, `taskId?` | Inspect compact redacted status, diff stats, git/PR outcome, and open gates for a run or task |
+| `create_task` | `title`, `description?`, `status?`, `priority?`, `parentTaskId?`, `tags?`, `notes?` | Create a board task (`DF-N`) in the workspace's Project Task Board (coordinator-only) |
+| `update_task` | `taskId?`, `taskKey?`, `title?`, `description?`, `status?`, `priority?`, `parentTaskId?`, `tags?`, `notes?`, `expectedVersion?` | Update an existing board task's status, metadata, or notes (coordinator-only) |
+| `list_tasks` | `status?`, `priority?`, `parentTaskId?`, `tag?`, `limit?` | List Project Task Board items with optional status/priority/parent/tag filters (coordinator-only) |
+| `store_list` | `prefix?`, `limit?` | List Workspace Library documents visible to the caller's role |
+| `store_read` | `path` | Read a text document from the Workspace Library (worker-authored `internal/*` docs are framed as untrusted data when read by Foreman) |
+| `store_write` | `path`, `content`, `summary?`, `expectedVersion?` | Create or update a Workspace Library document with taxonomy, secret-redaction, and role path-ACL enforcement |
 
 - **Decoupled `spawnableBy`:** In a factory with a `blueprint:`, the coordinator may dispatch any declared worker in `factory.workers` without hitting the Blueprint-derived `spawnableBy` cliff. In a blueprint-less factory, any declared worker is allowed except workers with explicit `spawnableBy: []`.
 - **Human-only approvals:** `answer_gate` is intentionally never exposed to the coordinator; Blueprint gates always require a human answer.
-- **Workspace isolation & HMAC role claims:** Every tool enforces `workspaceId` ownership and redacts secrets. On `POST /api/v1/mcp/multi-agent`, HMAC bearer tokens carry optional `workspaceId` and `role: "coordinator" | "worker"` claims — only coordinator-role tokens see or execute coordinator tools, while ordinary worker tokens remain limited to parent/child tools.
+- **Workspace isolation, HMAC role & path ACL claims:** Every tool enforces `workspaceId` ownership and redacts secrets. On `POST /api/v1/mcp/multi-agent`, HMAC bearer tokens carry optional `workspaceId`, `role: "coordinator" | "worker"`, and `allowedWritePaths` claims:
+  - Coordinator-role tokens see and execute all coordinator, board (`create_task`, `update_task`, `list_tasks`), and Workspace Library (`store_*`) tools.
+  - Workspace-linked worker tokens see the standard parent/child tools plus ACL-gated `store_list`, `store_read`, and `store_write` — never board tools or coordinator delegation tools. Workers can read `MEMORY.md`, `preferences.md`, `docs/*`, `plans/*`, and their own writes, and can write only to `` `internal/<slug>-<runId>.md` ``, `` `media/<runId>/*` ``, and Foreman-assigned `deliverablePaths` (never `MEMORY.md` or `preferences.md`).
+  - Non-workspace worker runs receive only the standard parent/child tools (`spawn_child_run`, mailbox, diffs).
+
+### Portable Sandbox Store, Auto-Context & Board Syncing
+
+- **Read-only store materialization (`putFiles`):** Workspace-linked worker runs (standalone and Blueprint stages) materialize small text Library documents (`MEMORY.md`, `preferences.md`, `plans/*`, `docs/*`) read-only at `/deepfactory/store/` outside the git checkout via `SandboxProvider.putFiles()`, keeping `git status` clean and requiring zero host bind mounts across Local, Docker/Dokploy, DinD, and Azure ACA sandboxes.
+- **Auto-injected context:** Foreman turns automatically receive active Project Task Board items and `MEMORY.md` in their system prompt; workspace worker runs automatically receive the workspace goal, standing instructions, `MEMORY.md`, `/deepfactory/store/` paths, `` `/deepfactory/store/media/<runId>/` ``, and assigned `deliverablePaths`.
+- **Binary media harvesting (`getFiles`):** Binary files written by a worker under `` `/deepfactory/store/media/<runId>/` `` are harvested after each turn via `SandboxProvider.getFiles()` into `WorkspaceLibrary` (`ArtifactStore`) with `authorKind: "worker"`, `authorRunId`, path/size/safety enforcement, and compact `project_document_updated` SSE events.
+- **Automatic board lifecycle syncing:** Linking a run or Blueprint task to a board task (`projectTaskId` / `taskKey`) automatically advances `queued` to `in_progress`, appends opened PR URLs to `prRefs`, transitions finished work to `in_review` (when a PR exists) or `done`, moves failed runs or open human Blueprint gates to `needs_you`, restores `in_progress` when gates are answered, broadcasts compact `project_task_updated` SSE events, and never clobbers human-set `done` or `cancelled` states.
 
 ### Turn Execution Modes, Session Rollover & Budgets
 

@@ -51,10 +51,17 @@ import {
   readMergedRunIds,
   splitIntoBranches,
 } from "./parallel-stages.ts";
+import {
+  syncBlueprintGateAnsweredToProjectTasks,
+  syncBlueprintGateOpenedToProjectTasks,
+  syncBlueprintTaskFinishedToProjectTasks,
+  type ProjectTaskUpdatedCallback,
+} from "./project-task-sync.ts";
 import type { RepoFactories } from "./repo-factories.ts";
 import { assertRepoStart } from "./repo-spec.ts";
 import { ScorerEngine } from "./scorer-engine.ts";
 import { describeReachedLimit, TASK_LIMIT_REACHED, type TaskUsage } from "./task-limit.ts";
+import { normalizeAllowedWritePaths } from "./workspace-library.ts";
 
 const DEFAULT_MAX_STEPS = 100;
 /** How often to look for answers while one parallel stage waits for an approval and others work. */
@@ -87,12 +94,17 @@ export interface OrchestratorOptions {
    * to 1. With 0, the task fails instead.
    */
   maxStageRestarts?: number;
+  onProjectTaskUpdated?: ProjectTaskUpdatedCallback;
 }
 
 export interface StartTaskRequest {
   prompt: string;
   /** Optional Foreman workspace ID owning this Blueprint task. */
   workspaceId?: string;
+  /** Optional Project Task Board ID linked to this Blueprint task for automatic status/PR syncing. */
+  projectTaskId?: string;
+  /** Optional explicit normalized Workspace Library paths stage runs are permitted to write. */
+  allowedWritePaths?: string[];
   triggerSource?: string;
   triggerPayload?: Record<string, unknown>;
   startStage?: string;
@@ -349,6 +361,7 @@ export class BlueprintOrchestrator {
   private readonly leases = new Set<{ taskId: string; owner: string }>();
   private readonly pushes = new Set<Promise<void>>();
   private coordinatorWakeCallback?: (workspaceId: string, delayMs: number) => void;
+  private onProjectTaskUpdated?: ProjectTaskUpdatedCallback;
   private stopped = false;
 
   constructor(options: OrchestratorOptions) {
@@ -357,6 +370,7 @@ export class BlueprintOrchestrator {
     this.scorerEngine = options.scorerEngine ?? new ScorerEngine({ stateStore: options.stateStore });
     this.notifiers = options.notifiers ?? [];
     this.onEvent = options.onEvent;
+    this.onProjectTaskUpdated = options.onProjectTaskUpdated;
     this.maxSteps = options.maxSteps ?? DEFAULT_MAX_STEPS;
     this.leaseTtlMs = options.leaseTtlMs ?? 60_000;
     this.coordinatorDebounceMs = Math.max(0, options.coordinatorDebounceMs ?? DEFAULT_COORDINATOR_DEBOUNCE_MS);
@@ -426,10 +440,19 @@ export class BlueprintOrchestrator {
       scopeStack.push(createForemanFrame(factory));
     }
 
+    const allowedWritePaths =
+      req.allowedWritePaths && req.allowedWritePaths.length > 0
+        ? normalizeAllowedWritePaths(req.allowedWritePaths)
+        : undefined;
+
     const triggerPayload =
-      req.repo || req.triggerPayload
+      req.repo || req.triggerPayload || req.projectTaskId || allowedWritePaths
         ? {
             ...(req.triggerPayload ?? {}),
+            ...(req.projectTaskId ? { _projectTaskId: req.projectTaskId } : {}),
+            ...(allowedWritePaths && allowedWritePaths.length > 0
+              ? { _allowedWritePaths: allowedWritePaths }
+              : {}),
             ...(req.repo
               ? {
                   _repo: {
@@ -495,6 +518,13 @@ export class BlueprintOrchestrator {
     );
 
     const updatedGate = (await this.stateStore.getGate(gateId))!;
+    if (task.workspaceId) {
+      try {
+        await syncBlueprintGateAnsweredToProjectTasks(this.stateStore, task, this.onProjectTaskUpdated);
+      } catch {
+        // Never fail gate response if project task sync fails.
+      }
+    }
     for (const notifier of this.notifiers) {
       if (notifier.notifyGateResolved) {
         await notifier.notifyGateResolved(updatedGate, {
@@ -536,6 +566,10 @@ export class BlueprintOrchestrator {
 
   setCoordinatorWakeCallback(fn: ((workspaceId: string, delayMs: number) => void) | undefined): void {
     this.coordinatorWakeCallback = fn;
+  }
+
+  setProjectTaskUpdatedCallback(fn: ProjectTaskUpdatedCallback | undefined): void {
+    this.onProjectTaskUpdated = fn;
   }
 
   /**
@@ -1586,6 +1620,11 @@ export class BlueprintOrchestrator {
 
   private async notifyWorkspaceGateOpened(task: TaskRecord, gate: GateRecord): Promise<void> {
     if (!task.workspaceId) return;
+    try {
+      await syncBlueprintGateOpenedToProjectTasks(this.stateStore, task, gate, this.onProjectTaskUpdated);
+    } catch {
+      // Never block Blueprint gate creation if project task sync fails.
+    }
     const nowMs = Date.now();
     const availableAt = new Date(nowMs + this.coordinatorDebounceMs).toISOString();
     const redactor = new SecretRedactor();
@@ -1622,10 +1661,21 @@ export class BlueprintOrchestrator {
     try {
       const task = await this.stateStore.getTask(taskId);
       if (!task?.workspaceId) return;
+      const runs = await this.stateStore.listRunsForTask(task.id);
+      try {
+        await syncBlueprintTaskFinishedToProjectTasks(
+          this.stateStore,
+          task,
+          status,
+          runs,
+          this.onProjectTaskUpdated,
+        );
+      } catch {
+        // Never fail Blueprint task completion if project task sync fails.
+      }
       const nowMs = Date.now();
       const availableAt = new Date(nowMs + this.coordinatorDebounceMs).toISOString();
       const redactor = new SecretRedactor();
-      const runs = await this.stateStore.listRunsForTask(task.id);
       const latestRun = runs.at(-1);
       const effectiveError = errorMessage ?? task.errorMessage;
       const event = await this.stateStore.enqueueCoordinatorEvent({
@@ -1680,12 +1730,21 @@ export class BlueprintOrchestrator {
     params: StageParams & { finished?: FinishedWork },
   ): Promise<RunRecord> {
     const { worker, scopePath, stageName, prompt } = params;
+    const projectTaskId =
+      typeof task.triggerPayload?._projectTaskId === "string"
+        ? task.triggerPayload._projectTaskId
+        : undefined;
+    const allowedWritePaths = Array.isArray(task.triggerPayload?._allowedWritePaths)
+      ? task.triggerPayload._allowedWritePaths.filter((p): p is string => typeof p === "string")
+      : undefined;
     const { run } = await this.runEngine.enqueueRun(
       {
         prompt,
         title: stageName ? `[${stageName}] ${task.prompt.slice(0, 56)}` : task.prompt.slice(0, 72),
         worker: worker.name,
         taskId: task.id,
+        ...(projectTaskId ? { projectTaskId } : {}),
+        ...(allowedWritePaths && allowedWritePaths.length > 0 ? { allowedWritePaths } : {}),
         ...(stageName ? { stageName } : {}),
         scopePath,
         triggerSource: task.triggerSource || "blueprint",

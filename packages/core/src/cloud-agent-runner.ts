@@ -75,8 +75,19 @@ import {
   MULTI_AGENT_MCP_PATH,
   MULTI_AGENT_MCP_SERVER_NAME,
 } from "./multi-agent-mcp.ts";
+import {
+  syncRunOutcomeToProjectTasks,
+  type ProjectDocumentUpdatedCallback,
+  type ProjectTaskUpdatedCallback,
+} from "./project-task-sync.ts";
 import { TASK_LIMIT_REACHED } from "./task-limit.ts";
 import { describeUnknownPrice, UsageLimits } from "./usage-limits.ts";
+import { normalizeAllowedWritePaths, WorkspaceLibrary } from "./workspace-library.ts";
+import {
+  buildWorkspaceWorkerContextSection,
+  harvestWorkspaceMediaFromSandbox,
+  materializeWorkspaceStoreInSandbox,
+} from "./workspace-store-sandbox.ts";
 import {
   captureWorkspaceSnapshot,
   execInSandbox,
@@ -113,6 +124,10 @@ export interface CreateCloudRunRequest {
   parentRunId?: string;
   /** Optional Foreman workspace ID owning this independent worker run. */
   workspaceId?: string;
+  /** Optional Project Task Board ID linked to this run for automatic status/PR syncing. */
+  projectTaskId?: string;
+  /** Optional explicit normalized Workspace Library paths this worker run is permitted to write. */
+  allowedWritePaths?: string[];
   author?: string;
   /** Optional Blueprint task ownership fields (set by BlueprintOrchestrator). */
   taskId?: string;
@@ -202,6 +217,10 @@ export interface CloudAgentRunEngineOptions {
   ) => void;
   onRunUpdated?: (run: RunRecord) => void;
   onMessageUpdated?: (message: RunMessageRecord) => void;
+  /** Optional shared WorkspaceLibrary instance (defaults to stateStore + artifactStore). */
+  workspaceLibrary?: WorkspaceLibrary;
+  onProjectTaskUpdated?: ProjectTaskUpdatedCallback;
+  onProjectDocumentUpdated?: ProjectDocumentUpdatedCallback;
 }
 
 function mergeUsage(prev: UsageMetrics | undefined, next: UsageMetrics | undefined): UsageMetrics | undefined {
@@ -430,6 +449,7 @@ export class CloudAgentRunEngine {
   private factory?: CompiledFactory;
   private readonly stateStore: StateStore;
   private readonly artifactStore: ArtifactStore;
+  private readonly workspaceLibrary: WorkspaceLibrary;
   private readonly sandboxProvider: SandboxProvider;
   private readonly secretProvider: SecretProvider;
   private readonly repoFactories?: RepoFactories;
@@ -446,6 +466,8 @@ export class CloudAgentRunEngine {
   private readonly onRunEvent?: CloudAgentRunEngineOptions["onRunEvent"];
   private readonly onRunUpdated?: CloudAgentRunEngineOptions["onRunUpdated"];
   private readonly onMessageUpdated?: CloudAgentRunEngineOptions["onMessageUpdated"];
+  private onProjectTaskUpdated?: ProjectTaskUpdatedCallback;
+  private onProjectDocumentUpdated?: ProjectDocumentUpdatedCallback;
   private readonly modelGateway: ModelGateway;
   private readonly modelConnector = new ModelConnector();
   private readonly activeControllers = new Map<string, ActiveExecutionControl>();
@@ -469,6 +491,12 @@ export class CloudAgentRunEngine {
     this.factory = options.factory;
     this.stateStore = options.stateStore;
     this.artifactStore = options.artifactStore;
+    this.workspaceLibrary =
+      options.workspaceLibrary ??
+      new WorkspaceLibrary({
+        stateStore: options.stateStore,
+        artifactStore: options.artifactStore,
+      });
     this.sandboxProvider = options.sandboxProvider;
     this.secretProvider = options.secretProvider;
     this.repoFactories = options.repoFactories;
@@ -487,6 +515,20 @@ export class CloudAgentRunEngine {
     this.onRunEvent = options.onRunEvent;
     this.onRunUpdated = options.onRunUpdated;
     this.onMessageUpdated = options.onMessageUpdated;
+    this.onProjectTaskUpdated = options.onProjectTaskUpdated;
+    this.onProjectDocumentUpdated = options.onProjectDocumentUpdated;
+  }
+
+  getWorkspaceLibrary(): WorkspaceLibrary {
+    return this.workspaceLibrary;
+  }
+
+  setProjectTaskUpdatedCallback(fn: ProjectTaskUpdatedCallback | undefined): void {
+    this.onProjectTaskUpdated = fn;
+  }
+
+  setProjectDocumentUpdatedCallback(fn: ProjectDocumentUpdatedCallback | undefined): void {
+    this.onProjectDocumentUpdated = fn;
   }
 
   /** Changes the factory for new runs. The others keep the one they started with. */
@@ -579,6 +621,11 @@ export class CloudAgentRunEngine {
         }
       : undefined;
 
+    const allowedWritePaths =
+      req.allowedWritePaths && req.allowedWritePaths.length > 0
+        ? normalizeAllowedWritePaths(req.allowedWritePaths)
+        : undefined;
+
     const run: RunRecord = {
       id: runId,
       ...(req.taskId ? { taskId: req.taskId } : {}),
@@ -616,6 +663,8 @@ export class CloudAgentRunEngine {
         ...(req.budget ? { budget: req.budget } : {}),
         ...(req.startSnapshotKeys ? { startSnapshotKeys: req.startSnapshotKeys } : {}),
         ...(req.mergedRunIds ? { mergedRunIds: req.mergedRunIds } : {}),
+        ...(req.projectTaskId ? { projectTaskId: req.projectTaskId } : {}),
+        ...(allowedWritePaths && allowedWritePaths.length > 0 ? { allowedWritePaths } : {}),
         ...(finished ? { hasNoAgent: true } : {}),
       },
       createdAt: now,
@@ -939,10 +988,15 @@ export class CloudAgentRunEngine {
     return run;
   }
 
-  /** Enqueues a deduplicated background coordinator wake event when a workspace-linked worker run finishes. */
+  /** Enqueues a deduplicated background coordinator wake event and syncs linked project_tasks when a workspace-linked worker run finishes. */
   private async notifyWorkspaceRunFinished(run: RunRecord): Promise<void> {
-    if (!run.workspaceId || run.taskId) return;
+    if (!run.workspaceId || run.taskId || run.parentRunId) return;
     if (run.status !== "succeeded" && run.status !== "failed" && run.status !== "cancelled") return;
+    try {
+      await syncRunOutcomeToProjectTasks(this.stateStore, run, this.onProjectTaskUpdated);
+    } catch {
+      // Never fail run completion if project task sync fails.
+    }
     const nowMs = Date.now();
     const finishedAt = run.finishedAt ?? new Date(nowMs).toISOString();
     const availableAt = new Date(nowMs + this.coordinatorDebounceMs).toISOString();
@@ -1830,7 +1884,18 @@ export class CloudAgentRunEngine {
       }
       const authEnv = { ...resolveEnvironmentAuth(harness, worker), ...resolvedSecrets };
 
-      // Prepare optional in-sandbox Multi-Agent MCP bridge (scoped strictly to this runId)
+      const parentTask = initialRun.taskId ? await this.stateStore.getTask(initialRun.taskId) : null;
+      const effectiveWorkspaceId = initialRun.workspaceId ?? parentTask?.workspaceId;
+      const rawAllowedWritePaths = Array.isArray(initialRun.inputs?.allowedWritePaths)
+        ? initialRun.inputs.allowedWritePaths.filter((p): p is string => typeof p === "string")
+        : [];
+      const allowedWritePaths =
+        effectiveWorkspaceId && rawAllowedWritePaths.length > 0
+          ? normalizeAllowedWritePaths(rawAllowedWritePaths)
+          : [];
+
+      // Prepare optional in-sandbox Multi-Agent MCP bridge (scoped strictly to this runId,
+      // plus workspace/role/allowedWritePaths claims for workspace-linked worker runs)
       const mcpEnabled =
         Boolean(this.multiAgentMcp?.controlPlaneUrl && this.multiAgentMcp?.tokenSecret) &&
         this.multiAgentMcp?.enabled !== false;
@@ -1839,7 +1904,18 @@ export class CloudAgentRunEngine {
         : undefined;
       const mcpRunToken =
         mcpEnabled && mcpUrl
-          ? createRunScopedToken(runId, this.multiAgentMcp!.tokenSecret)
+          ? createRunScopedToken(
+              runId,
+              this.multiAgentMcp!.tokenSecret,
+              undefined,
+              effectiveWorkspaceId
+                ? {
+                    workspaceId: effectiveWorkspaceId,
+                    role: "worker",
+                    ...(allowedWritePaths.length > 0 ? { allowedWritePaths } : {}),
+                  }
+                : undefined,
+            )
           : undefined;
       if (harness.findModelRoutes) {
         const { factorySource } = initialRun;
@@ -1974,6 +2050,33 @@ export class CloudAgentRunEngine {
           isChild: initialRun.parentRunId !== undefined && readStartSnapshotKeys(initialRun).length > 0,
           ...(initialRun.factorySource ? { maxChildRuns: initialRun.parentRunId ? 0 : MAX_CHILD_RUNS } : {}),
         })}`;
+      }
+
+      // Portable zero-bind-mount Workspace Library materialization & auto-context injection
+      if (effectiveWorkspaceId) {
+        const workspaceRecord = await this.stateStore.getWorkspace(effectiveWorkspaceId);
+        if (workspaceRecord) {
+          const materialized = await materializeWorkspaceStoreInSandbox({
+            sandbox: this.sandboxProvider,
+            handle,
+            workspaceLibrary: this.workspaceLibrary,
+            workspaceId: effectiveWorkspaceId,
+            runId,
+            redactor,
+            signal: runAbort.signal,
+          });
+          stagedSystemPrompt = `${stagedSystemPrompt.trim()}${buildWorkspaceWorkerContextSection({
+            workspace: workspaceRecord,
+            runId,
+            storeDir: materialized.storeDir,
+            mediaDir: materialized.mediaDir,
+            materializedPaths: materialized.materializedPaths,
+            memoryContent: materialized.memoryContent,
+            allowedWritePaths,
+            mcpLibraryToolsAvailable: Boolean(mcpEnabled && mcpUrl && mcpRunToken),
+            redactor,
+          })}`;
+        }
       }
 
       const workerHooks = worker?.hooks ?? [];
@@ -2223,6 +2326,17 @@ export class CloudAgentRunEngine {
 
         // Capture workspace snapshot after every turn for seamless continuation & diff inspection
         leftover = findLeftoverConflicts(await saveTurn(handle, turn));
+        if (effectiveWorkspaceId && !takenOver) {
+          await harvestWorkspaceMediaFromSandbox({
+            sandbox: this.sandboxProvider,
+            handle,
+            workspaceLibrary: this.workspaceLibrary,
+            workspaceId: effectiveWorkspaceId,
+            runId,
+            redactor,
+            onDocumentUpdated: this.onProjectDocumentUpdated,
+          }).catch(() => {});
+        }
         if (leftover) {
           const message = describeLeftoverForChat(leftover, initialRun);
           await this.emit(

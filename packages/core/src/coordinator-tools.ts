@@ -1,5 +1,10 @@
 import type {
   GateRecord,
+  ProjectDocumentRecord,
+  ProjectTaskPriority,
+  ProjectTaskPrRef,
+  ProjectTaskRecord,
+  ProjectTaskStatus,
   RunRecord,
   RunRepoSpec,
   StateStore,
@@ -10,6 +15,22 @@ import type { CompiledFactory, ResolvedWorker } from "@deepagentsdk/factory-spec
 import { SecretRedactor } from "./auth-guardrails.ts";
 import type { CloudAgentRunEngine } from "./cloud-agent-runner.ts";
 import type { BlueprintOrchestrator } from "./orchestrator.ts";
+import {
+  linkBlueprintTaskToProjectTask,
+  linkRunToProjectTask,
+  type ProjectDocumentUpdatedCallback,
+  type ProjectTaskUpdatedCallback,
+} from "./project-task-sync.ts";
+import {
+  assertWorkspaceLibraryReadAccess,
+  assertWorkspaceLibraryWriteAccess,
+  canWorkerReadLibraryPath,
+  isUntrustedWorkerDocument,
+  normalizeAllowedWritePaths,
+  wrapUntrustedWorkerDocument,
+  type WorkspaceLibrary,
+  type WorkspaceLibraryAccessRole,
+} from "./workspace-library.ts";
 
 export interface CoordinatorToolDef {
   name: string;
@@ -23,16 +44,24 @@ export interface CoordinatorToolContext {
   runEngine: CloudAgentRunEngine;
   orchestrator: BlueprintOrchestrator;
   factory?: CompiledFactory;
+  workspaceLibrary?: WorkspaceLibrary;
   secretRedactor?: SecretRedactor;
+  /** Optional coordinator run ID (set in sandboxed coordinator mode for revision provenance). */
+  authorRunId?: string;
   /** Optional cap on simultaneously active child runs and Blueprint tasks in this workspace. */
   maxActiveChildrenPerWorkspace?: number;
   /** Optional hook to drive a newly started Blueprint task in the background (e.g. with SSE broadcast). */
   onTaskStarted?: (taskId: string) => void;
+  /** Optional hook called whenever a project_tasks row is created or updated via coordinator tools. */
+  onProjectTaskUpdated?: ProjectTaskUpdatedCallback;
+  /** Optional hook called whenever a project_documents row is created or updated via store_write. */
+  onProjectDocumentUpdated?: ProjectDocumentUpdatedCallback;
 }
 
 const MAX_SUMMARY_CHARS = 1_000;
 const MAX_LIST_LIMIT = 50;
 const DEFAULT_LIST_LIMIT = 20;
+const MAX_STORE_READ_CHARS = 100_000;
 
 const VALID_RUN_STATUSES = new Set<RunRecord["status"]>([
   "queued",
@@ -43,6 +72,281 @@ const VALID_RUN_STATUSES = new Set<RunRecord["status"]>([
   "cancelling",
   "cancelled",
 ]);
+
+const VALID_PROJECT_TASK_STATUSES = new Set<ProjectTaskStatus>([
+  "queued",
+  "in_progress",
+  "needs_you",
+  "in_review",
+  "done",
+  "cancelled",
+]);
+
+const VALID_PROJECT_TASK_PRIORITIES = new Set<ProjectTaskPriority>([
+  "low",
+  "medium",
+  "high",
+  "urgent",
+]);
+
+const VALID_PR_REF_STATES = new Set<NonNullable<ProjectTaskPrRef["state"]>>([
+  "open",
+  "draft",
+  "merged",
+  "closed",
+]);
+
+/**
+ * ACL-gated Workspace Library tools shared by both the Foreman Coordinator (`role: "coordinator"`)
+ * and workspace-linked worker runs (`role: "worker"`) over HMAC-authenticated MCP.
+ */
+export const WORKSPACE_LIBRARY_TOOLS: CoordinatorToolDef[] = [
+  {
+    name: "store_list",
+    description:
+      "List documents in the workspace Library (MEMORY.md, preferences.md, docs/*, plans/*, internal/*, media/*), optionally filtered by a folder or path prefix.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        prefix: {
+          type: "string",
+          description: "Optional taxonomy prefix filter (e.g. 'docs/', 'plans/', 'internal/', 'media/').",
+        },
+        limit: {
+          type: "number",
+          description: "Maximum number of documents to return (1 to 200, default 50).",
+        },
+      },
+    },
+  },
+  {
+    name: "store_read",
+    description:
+      "Read a document from the workspace Library by normalized taxonomy path (e.g. 'MEMORY.md', 'docs/architecture.md'). Enforces role path ACLs and wraps worker-authored internal/* documents in untrusted-data framing for Foreman.",
+    inputSchema: {
+      type: "object",
+      required: ["path"],
+      properties: {
+        path: {
+          type: "string",
+          description: "Normalized Library document path (e.g. 'MEMORY.md', 'docs/spec.md', 'internal/notes-run-1.md').",
+        },
+        version: {
+          type: "number",
+          description: "Optional historical revision number to read instead of the latest version.",
+        },
+      },
+    },
+  },
+  {
+    name: "store_write",
+    description:
+      "Create or update a document in the workspace Library. Enforces role path ACLs (workers can write internal/<slug>-<runId>.md, media/<runId>/*, and assigned deliverable paths; MEMORY.md and preferences.md are coordinator/human-only), secret redaction, and rejects .env* or private key material.",
+    inputSchema: {
+      type: "object",
+      required: ["path", "content"],
+      properties: {
+        path: {
+          type: "string",
+          description: "Normalized Library document path (e.g. 'docs/design.md', 'internal/report-run-1.md').",
+        },
+        content: {
+          type: "string",
+          description: "Document content (UTF-8 text by default, or base64 when encoding is 'base64').",
+        },
+        encoding: {
+          type: "string",
+          enum: ["utf8", "base64"],
+          description: "Content encoding ('utf8' default, or 'base64' for binary payloads).",
+        },
+        contentType: {
+          type: "string",
+          description: "Optional MIME content type override (inferred from file extension when omitted).",
+        },
+        summary: {
+          type: "string",
+          description: "Optional concise revision summary describing this edit.",
+        },
+        expectedVersion: {
+          type: "number",
+          description: "Optional optimistic concurrency version check (0 asserts create-only).",
+        },
+        expectedEtag: {
+          type: "string",
+          description: "Optional optimistic concurrency ETag check.",
+        },
+      },
+    },
+  },
+];
+
+export const WORKSPACE_LIBRARY_TOOL_NAMES: ReadonlySet<string> = new Set(
+  WORKSPACE_LIBRARY_TOOLS.map((tool) => tool.name),
+);
+
+/**
+ * Project Task Board tools — strictly coordinator-only (NEVER exposed to child worker runs).
+ */
+export const BOARD_TOOLS: CoordinatorToolDef[] = [
+  {
+    name: "create_task",
+    description:
+      "Create a new task on this workspace's Project Task Board (allocates a monotonic DF-N key).",
+    inputSchema: {
+      type: "object",
+      required: ["title"],
+      properties: {
+        title: {
+          type: "string",
+          description: "Short, clear task title.",
+        },
+        description: {
+          type: "string",
+          description: "Optional detailed scope, acceptance criteria, or context.",
+        },
+        status: {
+          type: "string",
+          enum: ["queued", "in_progress", "needs_you", "in_review", "done", "cancelled"],
+          description: "Initial board status (defaults to 'queued').",
+        },
+        priority: {
+          type: "string",
+          enum: ["low", "medium", "high", "urgent"],
+          description: "Task priority (defaults to 'medium').",
+        },
+        parentTaskId: {
+          type: "string",
+          description: "Optional parent task ID or taskKey (e.g. 'DF-1') within this workspace.",
+        },
+        tags: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional list of string tags.",
+        },
+        notes: {
+          type: "string",
+          description: "Optional working notes.",
+        },
+        linkedRunIds: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional worker run IDs already linked to this task.",
+        },
+        linkedTaskIds: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional Blueprint task IDs already linked to this task.",
+        },
+      },
+    },
+  },
+  {
+    name: "update_task",
+    description:
+      "Update an existing task on this workspace's Project Task Board by task ID or taskKey (e.g. 'DF-1').",
+    inputSchema: {
+      type: "object",
+      properties: {
+        taskId: {
+          type: "string",
+          description: "Project task ID or taskKey (e.g. 'DF-1'). Required unless taskKey is provided.",
+        },
+        taskKey: {
+          type: "string",
+          description: "Optional alias for taskId (e.g. 'DF-1').",
+        },
+        title: { type: "string", description: "Updated title." },
+        description: {
+          type: ["string", "null"],
+          description: "Updated description (or null to clear).",
+        },
+        status: {
+          type: "string",
+          enum: ["queued", "in_progress", "needs_you", "in_review", "done", "cancelled"],
+          description: "Updated board status.",
+        },
+        priority: {
+          type: "string",
+          enum: ["low", "medium", "high", "urgent"],
+          description: "Updated priority.",
+        },
+        parentTaskId: {
+          type: ["string", "null"],
+          description: "Updated parent task ID or key (or null to detach).",
+        },
+        tags: {
+          type: "array",
+          items: { type: "string" },
+          description: "Replacement list of tags.",
+        },
+        notes: {
+          type: ["string", "null"],
+          description: "Updated notes (or null to clear).",
+        },
+        linkedRunIds: {
+          type: "array",
+          items: { type: "string" },
+          description: "Replacement list of linked worker run IDs.",
+        },
+        linkedTaskIds: {
+          type: "array",
+          items: { type: "string" },
+          description: "Replacement list of linked Blueprint task IDs.",
+        },
+        prRefs: {
+          type: "array",
+          items: {
+            type: "object",
+            required: ["url"],
+            properties: {
+              url: { type: "string" },
+              number: { type: "number" },
+              repo: { type: "string" },
+              title: { type: "string" },
+              state: { type: "string", enum: ["open", "draft", "merged", "closed"] },
+            },
+          },
+          description: "Replacement list of pull request references.",
+        },
+        expectedVersion: {
+          type: "number",
+          description: "Optional optimistic concurrency version check.",
+        },
+      },
+    },
+  },
+  {
+    name: "list_tasks",
+    description:
+      "List tasks on this workspace's Project Task Board with optional status, parentTaskId, or tag filters.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        status: {
+          description: "Optional status filter (single status or array of statuses).",
+          oneOf: [
+            { type: "string" },
+            { type: "array", items: { type: "string" } },
+          ],
+        },
+        parentTaskId: {
+          type: ["string", "null"],
+          description: "Optional parent task ID/key filter, or null for top-level tasks.",
+        },
+        tag: {
+          type: "string",
+          description: "Optional tag filter.",
+        },
+        limit: {
+          type: "number",
+          description: "Maximum number of tasks to return (1 to 200, default 50).",
+        },
+      },
+    },
+  },
+];
+
+export const BOARD_TOOL_NAMES: ReadonlySet<string> = new Set(BOARD_TOOLS.map((tool) => tool.name));
 
 /**
  * Pure, in-process coordinator tool schemas shared between direct server-side LLM turns (PR 1.3)
@@ -113,6 +417,19 @@ export const COORDINATOR_TOOLS: CoordinatorToolDef[] = [
           type: "string",
           description: "Optional model override.",
         },
+        projectTaskId: {
+          type: "string",
+          description: "Optional Project Task Board ID or taskKey (e.g. 'DF-1') to link this worker run to. Moves 'queued' tasks to 'in_progress' and syncs PR URLs/completion automatically.",
+        },
+        taskKey: {
+          type: "string",
+          description: "Optional alias for projectTaskId (e.g. 'DF-1').",
+        },
+        deliverablePaths: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional list of normalized Workspace Library paths (e.g. ['docs/report.md']) this worker is explicitly permitted to write via store_write. MEMORY.md and preferences.md cannot be granted.",
+        },
       },
     },
   },
@@ -157,6 +474,19 @@ export const COORDINATOR_TOOLS: CoordinatorToolDef[] = [
         startStage: {
           type: "string",
           description: "Optional Blueprint stage to start at instead of the default entry stage.",
+        },
+        projectTaskId: {
+          type: "string",
+          description: "Optional Project Task Board ID or taskKey (e.g. 'DF-1') to link this Blueprint task to. Moves 'queued' tasks to 'in_progress' and syncs gates/PR URLs/completion automatically.",
+        },
+        taskKey: {
+          type: "string",
+          description: "Optional alias for projectTaskId (e.g. 'DF-1').",
+        },
+        deliverablePaths: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional list of normalized Workspace Library paths (e.g. ['docs/report.md']) Blueprint stage runs are explicitly permitted to write via store_write. MEMORY.md and preferences.md cannot be granted.",
         },
       },
     },
@@ -251,6 +581,8 @@ export const COORDINATOR_TOOLS: CoordinatorToolDef[] = [
       },
     },
   },
+  ...BOARD_TOOLS,
+  ...WORKSPACE_LIBRARY_TOOLS,
 ];
 
 export const COORDINATOR_TOOL_NAMES: ReadonlySet<string> = new Set(
@@ -550,6 +882,333 @@ async function assertUnderActiveChildrenCap(ctx: CoordinatorToolContext): Promis
   }
 }
 
+function parseDeliverablePathsArg(raw: unknown): string[] {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) {
+    throw new Error("Tool argument 'deliverablePaths' must be an array of normalized Library path strings.");
+  }
+  const strings: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string" || !item.trim()) {
+      throw new Error("Every entry in 'deliverablePaths' must be a non-empty string.");
+    }
+    strings.push(item.trim());
+  }
+  return normalizeAllowedWritePaths(strings);
+}
+
+function parseProjectTaskStatus(raw: unknown): ProjectTaskStatus {
+  if (typeof raw !== "string" || !VALID_PROJECT_TASK_STATUSES.has(raw as ProjectTaskStatus)) {
+    throw new Error(
+      `Invalid task status '${String(raw)}'. Expected one of: ${[...VALID_PROJECT_TASK_STATUSES].join(", ")}.`,
+    );
+  }
+  return raw as ProjectTaskStatus;
+}
+
+function parseProjectTaskStatusFilter(
+  raw: unknown,
+): ProjectTaskStatus | ProjectTaskStatus[] | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  const values = Array.isArray(raw) ? raw : [raw];
+  const parsed = values.map((v) => parseProjectTaskStatus(v));
+  if (parsed.length === 0) return undefined;
+  return parsed.length === 1 ? parsed[0]! : parsed;
+}
+
+function parseProjectTaskPriority(raw: unknown): ProjectTaskPriority {
+  if (typeof raw !== "string" || !VALID_PROJECT_TASK_PRIORITIES.has(raw as ProjectTaskPriority)) {
+    throw new Error(
+      `Invalid task priority '${String(raw)}'. Expected one of: ${[...VALID_PROJECT_TASK_PRIORITIES].join(", ")}.`,
+    );
+  }
+  return raw as ProjectTaskPriority;
+}
+
+function parseStringArrayArg(raw: unknown, fieldName: string): string[] {
+  if (!Array.isArray(raw)) {
+    throw new Error(`Tool argument '${fieldName}' must be an array of strings.`);
+  }
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (typeof item !== "string") {
+      throw new Error(`Every entry in '${fieldName}' must be a string.`);
+    }
+    const trimmed = item.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out;
+}
+
+function parsePrRefsArg(raw: unknown): ProjectTaskPrRef[] {
+  if (!Array.isArray(raw)) {
+    throw new Error("Tool argument 'prRefs' must be an array of PR reference objects.");
+  }
+  const out: ProjectTaskPrRef[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      throw new Error("Every entry in 'prRefs' must be an object with a 'url' string.");
+    }
+    const obj = item as Record<string, unknown>;
+    const url = typeof obj.url === "string" ? obj.url.trim() : "";
+    if (!url) {
+      throw new Error("Every entry in 'prRefs' requires a non-empty 'url' string.");
+    }
+    if (
+      obj.state !== undefined &&
+      (typeof obj.state !== "string" ||
+        !VALID_PR_REF_STATES.has(obj.state as NonNullable<ProjectTaskPrRef["state"]>))
+    ) {
+      throw new Error(
+        `Invalid PR state '${String(obj.state)}'. Expected one of: ${[...VALID_PR_REF_STATES].join(", ")}.`,
+      );
+    }
+    out.push({
+      url,
+      ...(typeof obj.number === "number" && Number.isInteger(obj.number) ? { number: obj.number } : {}),
+      ...(typeof obj.repo === "string" && obj.repo.trim() ? { repo: obj.repo.trim() } : {}),
+      ...(typeof obj.title === "string" && obj.title.trim() ? { title: obj.title.trim() } : {}),
+      ...(typeof obj.state === "string" ? { state: obj.state as ProjectTaskPrRef["state"] } : {}),
+    });
+  }
+  return out;
+}
+
+function summarizeProjectTaskForTool(
+  task: ProjectTaskRecord,
+  redactor: SecretRedactor,
+): Record<string, unknown> {
+  return {
+    id: task.id,
+    workspaceId: task.workspaceId,
+    taskKey: task.taskKey,
+    parentTaskId: task.parentTaskId ?? null,
+    title: redactor.redactString(task.title),
+    description: task.description !== undefined ? redactor.redactString(task.description) : null,
+    status: task.status,
+    priority: task.priority,
+    tags: task.tags,
+    notes: task.notes !== undefined ? redactor.redactString(task.notes) : null,
+    linkedRunIds: task.linkedRunIds,
+    linkedTaskIds: task.linkedTaskIds,
+    prRefs: task.prRefs,
+    version: task.version,
+    createdAt: task.createdAt,
+    updatedAt: task.updatedAt,
+  };
+}
+
+function summarizeLibraryDocumentForTool(doc: ProjectDocumentRecord): Record<string, unknown> {
+  return {
+    id: doc.id,
+    workspaceId: doc.workspaceId,
+    path: doc.path,
+    contentType: doc.contentType,
+    sizeBytes: doc.sizeBytes,
+    version: doc.version,
+    etag: doc.etag,
+    authorKind: doc.authorKind,
+    authorRunId: doc.authorRunId ?? null,
+    createdAt: doc.createdAt,
+    updatedAt: doc.updatedAt,
+  };
+}
+
+export interface WorkspaceLibraryToolContext {
+  workspaceId: string;
+  role: WorkspaceLibraryAccessRole;
+  workspaceLibrary: WorkspaceLibrary;
+  runId?: string;
+  allowedWritePaths?: readonly string[];
+  secretRedactor?: SecretRedactor;
+  onProjectDocumentUpdated?: ProjectDocumentUpdatedCallback;
+}
+
+/**
+ * Shared ACL-enforcing execution engine for `store_list`, `store_read`, and `store_write`.
+ * Used by both `executeCoordinatorTool` (`role: "coordinator"`) and `MultiAgentMcpServer`
+ * (`role: "worker"` on workspace-linked worker runs).
+ */
+export async function executeWorkspaceLibraryTool(
+  ctx: WorkspaceLibraryToolContext,
+  toolName: string,
+  args: Record<string, unknown>,
+): Promise<unknown> {
+  const redactor = ctx.secretRedactor ?? new SecretRedactor();
+
+  if (toolName === "store_list") {
+    const prefix = typeof args.prefix === "string" && args.prefix.trim() ? args.prefix.trim() : undefined;
+    const rawLimit =
+      typeof args.limit === "number" && Number.isFinite(args.limit) ? Math.floor(args.limit) : 50;
+    const limit = Math.max(1, Math.min(rawLimit, 200));
+
+    const docs = await ctx.workspaceLibrary.listDocuments(ctx.workspaceId, {
+      ...(prefix !== undefined ? { prefix } : {}),
+      limit,
+    });
+    const visibleDocs =
+      ctx.role === "worker"
+        ? docs.filter((doc) =>
+            canWorkerReadLibraryPath(doc.path, ctx.runId ?? "", ctx.allowedWritePaths),
+          )
+        : docs;
+
+    return {
+      workspaceId: ctx.workspaceId,
+      documents: visibleDocs.map(summarizeLibraryDocumentForTool),
+    };
+  }
+
+  if (toolName === "store_read") {
+    const rawPath = typeof args.path === "string" ? args.path.trim() : "";
+    if (!rawPath) throw new Error("Tool argument 'path' is required.");
+
+    // Enforce ACLs before existence lookup so workers cannot probe inaccessible paths.
+    const normalizedPath = assertWorkspaceLibraryReadAccess(ctx.role, rawPath, {
+      runId: ctx.runId,
+      allowedWritePaths: ctx.allowedWritePaths,
+    });
+
+    let version: number | undefined;
+    if (args.version !== undefined && args.version !== null) {
+      if (typeof args.version !== "number" || !Number.isInteger(args.version) || args.version < 1) {
+        throw new Error("Tool argument 'version' must be a positive integer.");
+      }
+      version = args.version;
+    }
+
+    const found = await ctx.workspaceLibrary.readDocument(ctx.workspaceId, {
+      path: normalizedPath,
+      ...(version !== undefined ? { version } : {}),
+    });
+    if (!found) {
+      throw new Error(
+        version !== undefined
+          ? `Library document '${normalizedPath}' version ${version} not found in workspace '${ctx.workspaceId}'.`
+          : `Library document '${normalizedPath}' not found in workspace '${ctx.workspaceId}'.`,
+      );
+    }
+
+    if (!found.isText) {
+      return {
+        workspaceId: ctx.workspaceId,
+        document: summarizeLibraryDocumentForTool(found.document),
+        ...(found.revision ? { revision: found.revision } : {}),
+        isText: false,
+        isBinary: true,
+        untrustedData: false,
+        note: "Binary document stored in Workspace Library; raw binary bytes are omitted from inline text responses.",
+      };
+    }
+
+    const redactedText = redactor.redactString(
+      found.text ?? new TextDecoder("utf-8").decode(found.content),
+    );
+    const truncated = redactedText.length > MAX_STORE_READ_CHARS;
+    const bounded = truncated
+      ? `${redactedText.slice(0, MAX_STORE_READ_CHARS - 20)}... [truncated]`
+      : redactedText;
+
+    const untrustedData =
+      ctx.role === "coordinator" && isUntrustedWorkerDocument(found.document);
+    const content = untrustedData
+      ? wrapUntrustedWorkerDocument(bounded, {
+          path: found.document.path,
+          authorRunId: found.document.authorRunId,
+        })
+      : bounded;
+
+    return {
+      workspaceId: ctx.workspaceId,
+      document: summarizeLibraryDocumentForTool(found.document),
+      ...(found.revision ? { revision: found.revision } : {}),
+      isText: true,
+      isBinary: false,
+      untrustedData,
+      truncated,
+      content,
+    };
+  }
+
+  if (toolName === "store_write") {
+    const rawPath = typeof args.path === "string" ? args.path.trim() : "";
+    if (!rawPath) throw new Error("Tool argument 'path' is required.");
+    if (typeof args.content !== "string") {
+      throw new Error("Tool argument 'content' must be a string.");
+    }
+
+    const normalizedPath = assertWorkspaceLibraryWriteAccess(ctx.role, rawPath, {
+      runId: ctx.runId,
+      allowedWritePaths: ctx.allowedWritePaths,
+    });
+
+    const encoding =
+      args.encoding === undefined || args.encoding === "utf8"
+        ? "utf8"
+        : args.encoding === "base64"
+          ? "base64"
+          : null;
+    if (!encoding) {
+      throw new Error("Tool argument 'encoding' must be 'utf8' or 'base64'.");
+    }
+
+    const payload: string | Uint8Array =
+      encoding === "base64" ? new Uint8Array(Buffer.from(args.content, "base64")) : args.content;
+
+    let expectedVersion: number | undefined;
+    if (args.expectedVersion !== undefined && args.expectedVersion !== null) {
+      if (
+        typeof args.expectedVersion !== "number" ||
+        !Number.isInteger(args.expectedVersion) ||
+        args.expectedVersion < 0
+      ) {
+        throw new Error("Tool argument 'expectedVersion' must be a non-negative integer.");
+      }
+      expectedVersion = args.expectedVersion;
+    }
+
+    const expectedEtag =
+      typeof args.expectedEtag === "string" && args.expectedEtag.trim()
+        ? args.expectedEtag.trim()
+        : undefined;
+    const contentType =
+      typeof args.contentType === "string" && args.contentType.trim()
+        ? args.contentType.trim()
+        : undefined;
+    const summary =
+      typeof args.summary === "string" && args.summary.trim()
+        ? args.summary.trim()
+        : undefined;
+
+    const written = await ctx.workspaceLibrary.writeDocument({
+      workspaceId: ctx.workspaceId,
+      path: normalizedPath,
+      content: payload,
+      ...(contentType ? { contentType } : {}),
+      authorKind: ctx.role === "coordinator" ? "foreman" : "worker",
+      ...(ctx.runId ? { authorRunId: ctx.runId } : {}),
+      ...(summary ? { summary } : {}),
+      ...(expectedVersion !== undefined ? { expectedVersion } : {}),
+      ...(expectedEtag ? { expectedEtag } : {}),
+      redactor,
+    });
+
+    ctx.onProjectDocumentUpdated?.(written.document, written.created ? "created" : "updated");
+
+    return {
+      workspaceId: ctx.workspaceId,
+      document: summarizeLibraryDocumentForTool(written.document),
+      revision: written.revision,
+      created: written.created,
+    };
+  }
+
+  throw new Error(`Unknown Workspace Library tool '${toolName}'.`);
+}
+
 export async function executeCoordinatorTool(
   ctx: CoordinatorToolContext,
   toolName: string,
@@ -564,6 +1223,24 @@ export async function executeCoordinatorTool(
     const requestedWorker = typeof args.worker === "string" ? args.worker.trim() || undefined : undefined;
     const resolvedWorker = assertCoordinatorCanSpawnWorker(ctx.factory, requestedWorker);
     await assertUnderActiveChildrenCap(ctx);
+
+    const projectTaskRef =
+      typeof args.projectTaskId === "string" && args.projectTaskId.trim()
+        ? args.projectTaskId.trim()
+        : typeof args.taskKey === "string" && args.taskKey.trim()
+          ? args.taskKey.trim()
+          : undefined;
+    let linkedProjectTask: ProjectTaskRecord | null = null;
+    if (projectTaskRef) {
+      linkedProjectTask = await ctx.stateStore.getProjectTask(ctx.workspace.id, projectTaskRef);
+      if (!linkedProjectTask) {
+        throw new Error(
+          `Project task '${projectTaskRef}' not found in workspace '${ctx.workspace.id}'.`,
+        );
+      }
+    }
+
+    const allowedWritePaths = parseDeliverablePathsArg(args.deliverablePaths);
 
     const baseBranch = typeof args.baseBranch === "string" ? args.baseBranch.trim() || undefined : undefined;
     const openPr = typeof args.openPr === "boolean" ? args.openPr : true;
@@ -582,6 +1259,8 @@ export async function executeCoordinatorTool(
       ...(typeof args.model === "string" && args.model.trim() ? { model: args.model.trim() } : {}),
       ...(repo ? { repo } : {}),
       workspaceId: ctx.workspace.id,
+      ...(linkedProjectTask ? { projectTaskId: linkedProjectTask.id } : {}),
+      ...(allowedWritePaths.length > 0 ? { allowedWritePaths } : {}),
       parentRunId: undefined,
       triggerSource: "coordinator",
       author: "foreman",
@@ -589,8 +1268,23 @@ export async function executeCoordinatorTool(
       ...(ctx.workspace.factorySource ? { factorySource: ctx.workspace.factorySource } : {}),
     });
 
+    if (linkedProjectTask) {
+      linkedProjectTask =
+        (await linkRunToProjectTask(
+          ctx.stateStore,
+          ctx.workspace.id,
+          linkedProjectTask.id,
+          created.run.id,
+          ctx.onProjectTaskUpdated,
+        )) ?? linkedProjectTask;
+    }
+
     return {
       run: summarizeRunForCoordinator(created.run, redactor),
+      ...(linkedProjectTask
+        ? { projectTask: summarizeProjectTaskForTool(linkedProjectTask, redactor) }
+        : {}),
+      ...(allowedWritePaths.length > 0 ? { allowedWritePaths } : {}),
     };
   }
 
@@ -604,6 +1298,24 @@ export async function executeCoordinatorTool(
     }
     await assertUnderActiveChildrenCap(ctx);
 
+    const projectTaskRef =
+      typeof args.projectTaskId === "string" && args.projectTaskId.trim()
+        ? args.projectTaskId.trim()
+        : typeof args.taskKey === "string" && args.taskKey.trim()
+          ? args.taskKey.trim()
+          : undefined;
+    let linkedProjectTask: ProjectTaskRecord | null = null;
+    if (projectTaskRef) {
+      linkedProjectTask = await ctx.stateStore.getProjectTask(ctx.workspace.id, projectTaskRef);
+      if (!linkedProjectTask) {
+        throw new Error(
+          `Project task '${projectTaskRef}' not found in workspace '${ctx.workspace.id}'.`,
+        );
+      }
+    }
+
+    const allowedWritePaths = parseDeliverablePathsArg(args.deliverablePaths);
+
     const baseBranch = typeof args.baseBranch === "string" ? args.baseBranch.trim() || undefined : undefined;
     const repo = parseRepoSpecArg(args.repo, ctx.workspace.repos, {
       ...(baseBranch ? { baseBranch } : {}),
@@ -614,6 +1326,8 @@ export async function executeCoordinatorTool(
     const task = await ctx.orchestrator.startTask(ctx.factory, {
       prompt,
       workspaceId: ctx.workspace.id,
+      ...(linkedProjectTask ? { projectTaskId: linkedProjectTask.id } : {}),
+      ...(allowedWritePaths.length > 0 ? { allowedWritePaths } : {}),
       triggerSource: "coordinator",
       ...(typeof args.startStage === "string" && args.startStage.trim()
         ? { startStage: args.startStage.trim() }
@@ -621,6 +1335,17 @@ export async function executeCoordinatorTool(
       ...(repo ? { repo } : {}),
       ...(ctx.workspace.factorySource ? { factorySource: ctx.workspace.factorySource } : {}),
     });
+
+    if (linkedProjectTask) {
+      linkedProjectTask =
+        (await linkBlueprintTaskToProjectTask(
+          ctx.stateStore,
+          ctx.workspace.id,
+          linkedProjectTask.id,
+          task.id,
+          ctx.onProjectTaskUpdated,
+        )) ?? linkedProjectTask;
+    }
 
     if (ctx.onTaskStarted) {
       ctx.onTaskStarted(task.id);
@@ -630,6 +1355,10 @@ export async function executeCoordinatorTool(
 
     return {
       task: summarizeTaskForCoordinator(task, redactor),
+      ...(linkedProjectTask
+        ? { projectTask: summarizeProjectTaskForTool(linkedProjectTask, redactor) }
+        : {}),
+      ...(allowedWritePaths.length > 0 ? { allowedWritePaths } : {}),
     };
   }
 
@@ -746,6 +1475,213 @@ export async function executeCoordinatorTool(
     }
 
     return result;
+  }
+
+  if (toolName === "create_task") {
+    const rawTitle = typeof args.title === "string" ? args.title.trim() : "";
+    if (!rawTitle) throw new Error("Tool argument 'title' is required.");
+    const title = redactor.redactString(rawTitle).slice(0, 300);
+
+    const status = args.status !== undefined ? parseProjectTaskStatus(args.status) : "queued";
+    const priority = args.priority !== undefined ? parseProjectTaskPriority(args.priority) : "medium";
+    const description =
+      typeof args.description === "string" && args.description.trim()
+        ? redactor.redactString(args.description.trim())
+        : undefined;
+    const notes =
+      typeof args.notes === "string" && args.notes.trim()
+        ? redactor.redactString(args.notes.trim())
+        : undefined;
+    const tags = args.tags !== undefined ? parseStringArrayArg(args.tags, "tags") : undefined;
+    const linkedRunIds =
+      args.linkedRunIds !== undefined ? parseStringArrayArg(args.linkedRunIds, "linkedRunIds") : undefined;
+    const linkedTaskIds =
+      args.linkedTaskIds !== undefined ? parseStringArrayArg(args.linkedTaskIds, "linkedTaskIds") : undefined;
+    const prRefs = args.prRefs !== undefined ? parsePrRefsArg(args.prRefs) : undefined;
+
+    let parentTaskId: string | undefined;
+    if (typeof args.parentTaskId === "string" && args.parentTaskId.trim()) {
+      const parent = await ctx.stateStore.getProjectTask(ctx.workspace.id, args.parentTaskId.trim());
+      if (!parent) {
+        throw new Error(
+          `Parent task '${args.parentTaskId.trim()}' not found in workspace '${ctx.workspace.id}'.`,
+        );
+      }
+      parentTaskId = parent.id;
+    }
+
+    const now = new Date().toISOString();
+    const created = await ctx.stateStore.createProjectTask({
+      workspaceId: ctx.workspace.id,
+      ...(parentTaskId ? { parentTaskId } : {}),
+      title,
+      ...(description !== undefined ? { description } : {}),
+      status,
+      priority,
+      ...(tags ? { tags } : {}),
+      ...(notes !== undefined ? { notes } : {}),
+      ...(linkedRunIds ? { linkedRunIds } : {}),
+      ...(linkedTaskIds ? { linkedTaskIds } : {}),
+      ...(prRefs ? { prRefs } : {}),
+      createdAt: now,
+      updatedAt: now,
+    });
+    ctx.onProjectTaskUpdated?.(created, "created");
+
+    return {
+      task: summarizeProjectTaskForTool(created, redactor),
+    };
+  }
+
+  if (toolName === "update_task") {
+    const taskIdOrKey =
+      typeof args.taskId === "string" && args.taskId.trim()
+        ? args.taskId.trim()
+        : typeof args.taskKey === "string" && args.taskKey.trim()
+          ? args.taskKey.trim()
+          : "";
+    if (!taskIdOrKey) {
+      throw new Error("Tool argument 'taskId' (or 'taskKey') is required.");
+    }
+
+    const existing = await ctx.stateStore.getProjectTask(ctx.workspace.id, taskIdOrKey);
+    if (!existing) {
+      throw new Error(`Project task '${taskIdOrKey}' not found in workspace '${ctx.workspace.id}'.`);
+    }
+
+    const patch: Parameters<StateStore["updateProjectTask"]>[2] = {
+      updatedAt: new Date().toISOString(),
+    };
+    if (args.title !== undefined) {
+      if (typeof args.title !== "string" || !args.title.trim()) {
+        throw new Error("Tool argument 'title' must be a non-empty string.");
+      }
+      patch.title = redactor.redactString(args.title.trim()).slice(0, 300);
+    }
+    if (args.description !== undefined) {
+      if (args.description === null) {
+        patch.description = null;
+      } else if (typeof args.description === "string") {
+        patch.description = redactor.redactString(args.description);
+      } else {
+        throw new Error("Tool argument 'description' must be a string or null.");
+      }
+    }
+    if (args.status !== undefined) {
+      patch.status = parseProjectTaskStatus(args.status);
+    }
+    if (args.priority !== undefined) {
+      patch.priority = parseProjectTaskPriority(args.priority);
+    }
+    if (args.parentTaskId !== undefined) {
+      if (args.parentTaskId === null || args.parentTaskId === "") {
+        patch.parentTaskId = null;
+      } else if (typeof args.parentTaskId === "string") {
+        const parent = await ctx.stateStore.getProjectTask(ctx.workspace.id, args.parentTaskId.trim());
+        if (!parent) {
+          throw new Error(
+            `Parent task '${args.parentTaskId.trim()}' not found in workspace '${ctx.workspace.id}'.`,
+          );
+        }
+        if (parent.id === existing.id) {
+          throw new Error("A project task cannot be its own parent.");
+        }
+        patch.parentTaskId = parent.id;
+      } else {
+        throw new Error("Tool argument 'parentTaskId' must be a string or null.");
+      }
+    }
+    if (args.tags !== undefined) {
+      patch.tags = parseStringArrayArg(args.tags, "tags");
+    }
+    if (args.notes !== undefined) {
+      if (args.notes === null) {
+        patch.notes = null;
+      } else if (typeof args.notes === "string") {
+        patch.notes = redactor.redactString(args.notes);
+      } else {
+        throw new Error("Tool argument 'notes' must be a string or null.");
+      }
+    }
+    if (args.linkedRunIds !== undefined) {
+      patch.linkedRunIds = parseStringArrayArg(args.linkedRunIds, "linkedRunIds");
+    }
+    if (args.linkedTaskIds !== undefined) {
+      patch.linkedTaskIds = parseStringArrayArg(args.linkedTaskIds, "linkedTaskIds");
+    }
+    if (args.prRefs !== undefined) {
+      patch.prRefs = parsePrRefsArg(args.prRefs);
+    }
+
+    let expectedVersion: number | undefined;
+    if (args.expectedVersion !== undefined && args.expectedVersion !== null) {
+      if (
+        typeof args.expectedVersion !== "number" ||
+        !Number.isInteger(args.expectedVersion) ||
+        args.expectedVersion < 0
+      ) {
+        throw new Error("Tool argument 'expectedVersion' must be a non-negative integer.");
+      }
+      expectedVersion = args.expectedVersion;
+    }
+
+    const updated = await ctx.stateStore.updateProjectTask(
+      ctx.workspace.id,
+      existing.id,
+      patch,
+      expectedVersion,
+    );
+    if (!updated) {
+      throw new Error(`Project task '${taskIdOrKey}' not found in workspace '${ctx.workspace.id}'.`);
+    }
+    ctx.onProjectTaskUpdated?.(updated, "updated");
+
+    return {
+      task: summarizeProjectTaskForTool(updated, redactor),
+    };
+  }
+
+  if (toolName === "list_tasks") {
+    const status = parseProjectTaskStatusFilter(args.status);
+    let parentTaskId: string | null | undefined;
+    if (args.parentTaskId === null || args.parentTaskId === "root") {
+      parentTaskId = null;
+    } else if (typeof args.parentTaskId === "string" && args.parentTaskId.trim()) {
+      const parent = await ctx.stateStore.getProjectTask(ctx.workspace.id, args.parentTaskId.trim());
+      parentTaskId = parent ? parent.id : args.parentTaskId.trim();
+    }
+    const tag = typeof args.tag === "string" && args.tag.trim() ? args.tag.trim() : undefined;
+    const rawLimit =
+      typeof args.limit === "number" && Number.isFinite(args.limit) ? Math.floor(args.limit) : 50;
+    const limit = Math.max(1, Math.min(rawLimit, 200));
+
+    const tasks = await ctx.stateStore.listProjectTasks(ctx.workspace.id, {
+      ...(status !== undefined ? { status } : {}),
+      ...(parentTaskId !== undefined ? { parentTaskId } : {}),
+      ...(tag !== undefined ? { tag } : {}),
+      limit,
+    });
+
+    return {
+      workspaceId: ctx.workspace.id,
+      tasks: tasks.map((t) => summarizeProjectTaskForTool(t, redactor)),
+    };
+  }
+
+  if (WORKSPACE_LIBRARY_TOOL_NAMES.has(toolName)) {
+    const workspaceLibrary = ctx.workspaceLibrary ?? ctx.runEngine.getWorkspaceLibrary();
+    return executeWorkspaceLibraryTool(
+      {
+        workspaceId: ctx.workspace.id,
+        role: "coordinator",
+        workspaceLibrary,
+        runId: ctx.authorRunId,
+        secretRedactor: redactor,
+        onProjectDocumentUpdated: ctx.onProjectDocumentUpdated,
+      },
+      toolName,
+      args,
+    );
   }
 
   throw new Error(`Unknown coordinator tool '${toolName}'.`);

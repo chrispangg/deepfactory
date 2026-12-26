@@ -3,8 +3,19 @@ import type { RunMailboxKind, RunRecord, StateStore } from "@deepagentsdk/factor
 import type { CompiledFactory } from "@deepagentsdk/factory-spec";
 import type { SecretRedactor } from "./auth-guardrails.ts";
 import type { CloudAgentRunEngine } from "./cloud-agent-runner.ts";
-import { COORDINATOR_TOOLS, executeCoordinatorTool } from "./coordinator-tools.ts";
+import {
+  COORDINATOR_TOOLS,
+  executeCoordinatorTool,
+  executeWorkspaceLibraryTool,
+  WORKSPACE_LIBRARY_TOOL_NAMES,
+  WORKSPACE_LIBRARY_TOOLS,
+} from "./coordinator-tools.ts";
 import type { BlueprintOrchestrator } from "./orchestrator.ts";
+import type {
+  ProjectDocumentUpdatedCallback,
+  ProjectTaskUpdatedCallback,
+} from "./project-task-sync.ts";
+import { normalizeAllowedWritePaths, type WorkspaceLibrary } from "./workspace-library.ts";
 
 export const MULTI_AGENT_MCP_PATH = "/api/v1/mcp/multi-agent";
 export const MULTI_AGENT_MCP_SERVER_NAME = "deepfactory-agents";
@@ -14,6 +25,8 @@ export type RunScopedTokenRole = "coordinator" | "worker";
 export interface RunScopedTokenClaims {
   workspaceId?: string;
   role?: RunScopedTokenRole;
+  /** Optional explicit Workspace Library paths a workspace worker is permitted to write. */
+  allowedWritePaths?: string[];
 }
 
 export interface RunScopedTokenPayload {
@@ -25,6 +38,8 @@ export interface RunScopedTokenPayload {
   workspaceId?: string;
   /** Optional role claim ("coordinator" unlocks coordinator tools; defaults to "worker"). */
   role?: RunScopedTokenRole;
+  /** Optional explicit normalized Workspace Library paths permitted for worker writes. */
+  allowedWritePaths?: string[];
 }
 
 const TOKEN_PREFIX = "sf_run_";
@@ -60,12 +75,20 @@ export function createRunScopedToken(
   if (role === "coordinator" && !workspaceId) {
     throw new Error("Coordinator-scoped MCP token requires a non-empty 'workspaceId' claim.");
   }
+  let allowedWritePaths: string[] | undefined;
+  if (claims?.allowedWritePaths && claims.allowedWritePaths.length > 0) {
+    if (!workspaceId) {
+      throw new Error("MCP token 'allowedWritePaths' claim requires a non-empty 'workspaceId' claim.");
+    }
+    allowedWritePaths = normalizeAllowedWritePaths(claims.allowedWritePaths);
+  }
   const payload: RunScopedTokenPayload = {
     runId,
     iat: Date.now(),
     exp: Math.floor(Date.now() / 1000) + ttlSec,
     ...(workspaceId ? { workspaceId } : {}),
     ...(role ? { role } : {}),
+    ...(allowedWritePaths && allowedWritePaths.length > 0 ? { allowedWritePaths } : {}),
   };
   const encoded = toBase64Url(JSON.stringify(payload));
   const sig = signPayload(encoded, secret);
@@ -94,7 +117,7 @@ export function verifyRunScopedToken(
 
   try {
     const parsed = JSON.parse(fromBase64Url(encoded).toString("utf8")) as Partial<RunScopedTokenPayload>;
-    const { runId, iat, exp, workspaceId, role } = parsed;
+    const { runId, iat, exp, workspaceId, role, allowedWritePaths } = parsed;
     // Tokens from versions before `iat` could have been committed to a repository, so none are accepted.
     if (typeof runId !== "string" || typeof iat !== "number" || typeof exp !== "number") return null;
     if (exp < nowSec) return null;
@@ -107,12 +130,21 @@ export function verifyRunScopedToken(
     if (role === "coordinator" && !workspaceId) {
       return null;
     }
+    let normalizedAllowedPaths: string[] | undefined;
+    if (allowedWritePaths !== undefined) {
+      if (!workspaceId || !Array.isArray(allowedWritePaths)) return null;
+      if (!allowedWritePaths.every((p): p is string => typeof p === "string")) return null;
+      normalizedAllowedPaths = normalizeAllowedWritePaths(allowedWritePaths);
+    }
     return {
       runId,
       iat,
       exp,
       ...(workspaceId ? { workspaceId } : {}),
       ...(role ? { role } : {}),
+      ...(normalizedAllowedPaths && normalizedAllowedPaths.length > 0
+        ? { allowedWritePaths: normalizedAllowedPaths }
+        : {}),
     };
   } catch {
     return null;
@@ -360,12 +392,18 @@ export interface MultiAgentMcpServerOptions {
   orchestrator?: BlueprintOrchestrator;
   /** Optional getter for the active server CompiledFactory (used by coordinator-role MCP calls). */
   getFactory?: () => CompiledFactory | undefined;
-  /** Optional SecretRedactor applied to coordinator tool responses. */
+  /** Optional WorkspaceLibrary instance (defaults to runEngine.getWorkspaceLibrary()). */
+  workspaceLibrary?: WorkspaceLibrary;
+  /** Optional SecretRedactor applied to coordinator and Library tool responses. */
   secretRedactor?: SecretRedactor;
   /** Optional cap on simultaneously active child runs and Blueprint tasks per workspace. */
   maxActiveChildrenPerWorkspace?: number;
   /** Optional callback to run newly started Blueprint tasks asynchronously (with SSE broadcasting). */
   onTaskStarted?: (taskId: string) => void;
+  /** Optional callback invoked when coordinator tools create/update project_tasks rows. */
+  onProjectTaskUpdated?: ProjectTaskUpdatedCallback;
+  /** Optional callback invoked when coordinator or worker store_write updates project_documents rows. */
+  onProjectDocumentUpdated?: ProjectDocumentUpdatedCallback;
   /** Polling interval in ms used by wait_for_children (default 200ms). */
   pollIntervalMs?: number;
   /** Longest a spawn_child_run call with `wait` stays open. */
@@ -375,9 +413,11 @@ export interface MultiAgentMcpServerOptions {
 /**
  * Streamable HTTP JSON-RPC 2.0 MCP server enabling live agents inside any sandbox
  * (Claude Code, Codex, custom harnesses) to autonomously spawn child runs,
- * inspect child progress, wait for completion, and exchange durable mailbox messages,
- * and enabling coordinator-role tokens (`role: "coordinator"`, `workspaceId`) to invoke
- * the workspace Foreman Coordinator toolset over the exact same endpoint.
+ * inspect child progress, wait for completion, exchange durable mailbox messages,
+ * access ACL-gated Workspace Library tools (`store_list`, `store_read`, `store_write`)
+ * when running inside a workspace, and enabling coordinator-role tokens
+ * (`role: "coordinator"`, `workspaceId`) to invoke the workspace Foreman Coordinator
+ * toolset (including board tools `create_task`/`update_task`/`list_tasks`) over the same endpoint.
  */
 export class MultiAgentMcpServer {
   private readonly stateStore: StateStore;
@@ -385,9 +425,12 @@ export class MultiAgentMcpServer {
   private readonly tokenSecret: string;
   private readonly orchestrator?: BlueprintOrchestrator;
   private readonly getFactory?: () => CompiledFactory | undefined;
+  private readonly workspaceLibrary?: WorkspaceLibrary;
   private readonly secretRedactor?: SecretRedactor;
   private readonly maxActiveChildrenPerWorkspace?: number;
   private readonly onTaskStarted?: (taskId: string) => void;
+  private readonly onProjectTaskUpdated?: ProjectTaskUpdatedCallback;
+  private readonly onProjectDocumentUpdated?: ProjectDocumentUpdatedCallback;
   private readonly pollIntervalMs: number;
   private readonly maxWaitMs: number;
 
@@ -397,9 +440,12 @@ export class MultiAgentMcpServer {
     this.tokenSecret = options.tokenSecret;
     this.orchestrator = options.orchestrator;
     this.getFactory = options.getFactory;
+    this.workspaceLibrary = options.workspaceLibrary;
     this.secretRedactor = options.secretRedactor;
     this.maxActiveChildrenPerWorkspace = options.maxActiveChildrenPerWorkspace;
     this.onTaskStarted = options.onTaskStarted;
+    this.onProjectTaskUpdated = options.onProjectTaskUpdated;
+    this.onProjectDocumentUpdated = options.onProjectDocumentUpdated;
     this.pollIntervalMs = options.pollIntervalMs ?? 200;
     this.maxWaitMs = options.maxWaitMs ?? MAX_WAIT_SEC * 1000;
   }
@@ -479,6 +525,25 @@ export class MultiAgentMcpServer {
       ) {
         return jsonRpcError(null, -32001, "This token stopped working when its run ended.", 401);
       }
+
+      // When a worker token carries a workspaceId claim, verify that the run (or its Blueprint task)
+      // actually belongs to that non-archived workspace.
+      if (verified.workspaceId) {
+        const callerTask = callerRun.taskId ? await this.stateStore.getTask(callerRun.taskId) : null;
+        const effectiveWorkspaceId = callerRun.workspaceId ?? callerTask?.workspaceId;
+        if (effectiveWorkspaceId !== verified.workspaceId) {
+          return jsonRpcError(null, -32001, "Token runId does not match token workspaceId.", 401);
+        }
+        const workerWorkspace = await this.stateStore.getWorkspace(verified.workspaceId);
+        if (!workerWorkspace || workerWorkspace.status === "archived") {
+          return jsonRpcError(
+            null,
+            -32001,
+            `Workspace '${verified.workspaceId}' does not exist or is archived.`,
+            401,
+          );
+        }
+      }
     }
 
     let rpc: JsonRpcRequest;
@@ -510,7 +575,10 @@ export class MultiAgentMcpServer {
     }
 
     if (method === "tools/list") {
-      return jsonRpcOk(rpc.id, { tools: isCoordinator ? COORDINATOR_TOOLS : MULTI_AGENT_MCP_TOOLS });
+      const workerTools = verified.workspaceId
+        ? [...MULTI_AGENT_MCP_TOOLS, ...WORKSPACE_LIBRARY_TOOLS]
+        : MULTI_AGENT_MCP_TOOLS;
+      return jsonRpcOk(rpc.id, { tools: isCoordinator ? COORDINATOR_TOOLS : workerTools });
     }
 
     if (method === "tools/call") {
@@ -521,9 +589,31 @@ export class MultiAgentMcpServer {
           : {};
 
       try {
-        const result = isCoordinator
-          ? await this.invokeCoordinatorTool(coordinatorWorkspace!, toolName, args)
-          : await this.invokeTool(callerRun!, toolName, args);
+        let result: unknown;
+        if (isCoordinator) {
+          result = await this.invokeCoordinatorTool(
+            coordinatorWorkspace!,
+            verified.runId,
+            toolName,
+            args,
+          );
+        } else if (verified.workspaceId && WORKSPACE_LIBRARY_TOOL_NAMES.has(toolName)) {
+          result = await executeWorkspaceLibraryTool(
+            {
+              workspaceId: verified.workspaceId,
+              role: "worker",
+              workspaceLibrary: this.workspaceLibrary ?? this.runEngine.getWorkspaceLibrary(),
+              runId: callerRun!.id,
+              allowedWritePaths: verified.allowedWritePaths,
+              secretRedactor: this.secretRedactor,
+              onProjectDocumentUpdated: this.onProjectDocumentUpdated,
+            },
+            toolName,
+            args,
+          );
+        } else {
+          result = await this.invokeTool(callerRun!, toolName, args);
+        }
         return jsonRpcOk(rpc.id, {
           content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
           isError: false,
@@ -546,6 +636,7 @@ export class MultiAgentMcpServer {
 
   private async invokeCoordinatorTool(
     workspace: NonNullable<Awaited<ReturnType<StateStore["getWorkspace"]>>>,
+    authorRunId: string,
     toolName: string,
     args: Record<string, unknown>,
   ): Promise<unknown> {
@@ -559,9 +650,13 @@ export class MultiAgentMcpServer {
         runEngine: this.runEngine,
         orchestrator: this.orchestrator,
         factory: this.getFactory?.(),
+        workspaceLibrary: this.workspaceLibrary ?? this.runEngine.getWorkspaceLibrary(),
+        authorRunId,
         secretRedactor: this.secretRedactor,
         maxActiveChildrenPerWorkspace: this.maxActiveChildrenPerWorkspace,
         onTaskStarted: this.onTaskStarted,
+        onProjectTaskUpdated: this.onProjectTaskUpdated,
+        onProjectDocumentUpdated: this.onProjectDocumentUpdated,
       },
       toolName,
       args,

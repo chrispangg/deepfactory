@@ -13,6 +13,8 @@ import {
   CloudAgentRunEngine,
   ControlPlaneEventBus,
   CoordinatorLoop,
+  buildProjectDocumentUpdatedPayload,
+  buildProjectTaskUpdatedPayload,
   createCoordinatorTurnRunner,
   loadRuntimeProfile,
   ModelConnector,
@@ -2240,6 +2242,20 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
               workspaceId: message.workspaceId,
               seq: message.seq,
               payload: message,
+            });
+          },
+          onProjectTaskUpdated: (task, action) => {
+            eventBus.publish({
+              type: "project_task_updated",
+              workspaceId: task.workspaceId,
+              payload: buildProjectTaskUpdatedPayload(task, action),
+            });
+          },
+          onProjectDocumentUpdated: (doc, action) => {
+            eventBus.publish({
+              type: "project_document_updated",
+              workspaceId: doc.workspaceId,
+              payload: buildProjectDocumentUpdatedPayload(doc, action),
             });
           },
           onTaskStarted: (taskId) => {

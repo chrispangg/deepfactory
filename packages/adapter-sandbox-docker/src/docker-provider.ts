@@ -219,6 +219,7 @@ const PRIVILEGE_ARGS = [
 ];
 /** Where harnesses stage their config. Codex also writes here. */
 const RUNTIME_DIR = "/run/factory";
+const WORKSPACE_STORE_DIR = "/deepfactory/store";
 
 export const MISSING_DEFAULT_IMAGE = [
   `The default sandbox image '${DEFAULT_SANDBOX_IMAGE}' is not on this Docker host.`,
@@ -598,16 +599,20 @@ export class DockerSandboxProvider implements SandboxProvider {
       containerId,
       "sh",
       "-c",
-      'mkdir -p "$2" "$3" && chown "$1" "$2" "$3" && eval "echo ~$1"',
+      'mkdir -p "$2" "$3" "$4" && chown "$1" "$2" "$3" "$4" && eval "echo ~$1"',
       "sh",
       name,
       this.workspaceDir,
       RUNTIME_DIR,
+      WORKSPACE_STORE_DIR,
     ]);
     if (prepared.exitCode !== 0) {
       throw new Error(`Failed to prepare sandbox user '${name}': ${prepared.stderr.trim()}`);
     }
-    return { name, folders: [this.workspaceDir, RUNTIME_DIR, prepared.stdout.trim()] };
+    return {
+      name,
+      folders: [this.workspaceDir, RUNTIME_DIR, WORKSPACE_STORE_DIR, prepared.stdout.trim()],
+    };
   }
 
   /**

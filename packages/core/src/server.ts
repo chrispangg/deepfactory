@@ -65,6 +65,10 @@ import { MULTI_AGENT_MCP_PATH, MultiAgentMcpServer } from "./multi-agent-mcp.ts"
 import { TaskConflictError, type BlueprintOrchestrator, type RunTaskOutcome } from "./orchestrator.ts";
 import { getMergeName } from "./parallel-stages.ts";
 import {
+  buildProjectDocumentUpdatedPayload,
+  buildProjectTaskUpdatedPayload,
+} from "./project-task-sync.ts";
+import {
   RepoFactoryEditor,
   type FactoryEditPrSummary,
 } from "./repo-factory-editor.ts";
@@ -1237,10 +1241,25 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         stateStore: deps.stateStore,
         runEngine: deps.runEngine,
         orchestrator: deps.orchestrator,
+        workspaceLibrary: workspaceLibrary ?? undefined,
         getFactory: () => currentFactory,
         secretRedactor: deps.secretRedactor,
         maxActiveChildrenPerWorkspace: deps.maxActiveChildrenPerWorkspace,
         onTaskStarted: executeTaskInBackground,
+        onProjectTaskUpdated: (task, action) => {
+          eventBus.publish({
+            type: "project_task_updated",
+            workspaceId: task.workspaceId,
+            payload: buildProjectTaskUpdatedPayload(task, action),
+          });
+        },
+        onProjectDocumentUpdated: (doc, action) => {
+          eventBus.publish({
+            type: "project_document_updated",
+            workspaceId: doc.workspaceId,
+            payload: buildProjectDocumentUpdatedPayload(doc, action),
+          });
+        },
         tokenSecret: mcpTokenSecret,
       })
     : null;
@@ -4306,6 +4325,30 @@ export function startControlPlaneServer(options: StartServerOptions) {
   });
   if (options.enableWorker !== false) taskRecovery.start();
 
+  const publishProjectTaskUpdated = (
+    task: Parameters<typeof buildProjectTaskUpdatedPayload>[0],
+    action: Parameters<typeof buildProjectTaskUpdatedPayload>[1],
+  ) => {
+    eventBus.publish({
+      type: "project_task_updated",
+      workspaceId: task.workspaceId,
+      payload: buildProjectTaskUpdatedPayload(task, action),
+    });
+  };
+  const publishProjectDocumentUpdated = (
+    doc: Parameters<typeof buildProjectDocumentUpdatedPayload>[0],
+    action: Parameters<typeof buildProjectDocumentUpdatedPayload>[1],
+  ) => {
+    eventBus.publish({
+      type: "project_document_updated",
+      workspaceId: doc.workspaceId,
+      payload: buildProjectDocumentUpdatedPayload(doc, action),
+    });
+  };
+  options.runEngine?.setProjectTaskUpdatedCallback(publishProjectTaskUpdated);
+  options.runEngine?.setProjectDocumentUpdatedCallback(publishProjectDocumentUpdated);
+  options.orchestrator.setProjectTaskUpdatedCallback(publishProjectTaskUpdated);
+
   const coordinatorLoop = options.coordinatorLoop;
   if (coordinatorLoop && options.enableWorker !== false && options.enableCoordinator !== false) {
     options.runEngine?.setCoordinatorWakeCallback((_workspaceId, delayMs) =>
@@ -4322,6 +4365,9 @@ export function startControlPlaneServer(options: StartServerOptions) {
     cronScheduler?.stop();
     workerPool?.stop();
     taskRecovery.stop();
+    options.runEngine?.setProjectTaskUpdatedCallback(undefined);
+    options.runEngine?.setProjectDocumentUpdatedCallback(undefined);
+    options.orchestrator.setProjectTaskUpdatedCallback(undefined);
     if (coordinatorLoop) {
       options.runEngine?.setCoordinatorWakeCallback(undefined);
       options.orchestrator.setCoordinatorWakeCallback(undefined);

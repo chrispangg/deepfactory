@@ -23,9 +23,18 @@ You can update the workspace name, status (`active`, `paused`, `archived`), atta
 
 When you message Foreman, the coordinator turn executes on its own concurrency lane (using the fast server-side LLM tool-calling runner by default, or deterministic offline `mock` mode when running with `--harness mock`).
 
-- **Activity cards** appear directly inside Foreman's replies whenever Foreman invokes coordinator tools (`spawn_worker_run`, `start_blueprint_task`, `message_worker_run`, `stop_worker_run`, `stop_blueprint_task`, `list_workspace_runs`).
+- **Activity cards** appear directly inside Foreman's replies whenever Foreman invokes coordinator tools (`spawn_worker_run`, `start_blueprint_task`, `message_worker_run`, `stop_worker_run`, `stop_blueprint_task`, `list_workspace_runs`, `create_task`, `update_task`, `list_tasks`, `store_list`, `store_read`, `store_write`).
 - **Coalesced wake updates** (`WAKE UPDATE`) post back to the workspace stream automatically when background workers finish or Blueprint gates open, batching bursts of completions into a single coordinator turn.
 - **Pause / Resume** lets you temporarily queue wake events without running coordinator turns while keeping history and linked runs intact.
+
+## Project Task Board, Workspace Library & Portable Worker Context
+
+Every workspace ships with a durable **Project Task Board** (`DF-1`, `DF-2`, …) and a versioned **Workspace Library** (`MEMORY.md`, `preferences.md`, `plans/*`, `docs/*`, `internal/*`, `media/*`) backed by the database and `ArtifactStore`:
+
+- **Coordinator-managed board & automatic lifecycle sync:** Foreman creates and updates tasks via `create_task`, `update_task`, and `list_tasks` and passes `projectTaskId` / `taskKey` plus optional `deliverablePaths` when calling `spawn_worker_run` or `start_blueprint_task`. DeepFactory automatically links child runs and Blueprints onto the board task, moves `queued` tasks to `in_progress`, syncs opened pull request URLs into `prRefs`, transitions tasks to `in_review` (when a PR exists), `done` (when finished without a PR), or `needs_you` (when a worker fails or a human Blueprint gate opens), and never clobbers tasks already marked `done` or `cancelled` by a human.
+- **Role-gated Library ACLs:** Foreman has full read/write access across all Library paths (`store_list`, `store_read`, `store_write`). Workspace-linked workers receive `store_list`, `store_read`, and `store_write` over the `deepfactory-agents` MCP bridge with strict path ACLs: workers can read `MEMORY.md`, `preferences.md`, `docs/*`, `plans/*`, and their own writes, and can write only to `` `internal/<slug>-<runId>.md` ``, `` `media/<runId>/*` ``, and explicit `deliverablePaths` assigned by Foreman (never `MEMORY.md`, `preferences.md`, or another worker's `internal/*` or `media/*`). Workers never receive board tools (`create_task`, `update_task`, `list_tasks`).
+- **Untrusted-data framing:** When Foreman reads a worker-authored report under `internal/*` via `store_read`, DeepFactory wraps the body in explicit untrusted-data delimiters so repository content or prompt injections cannot hijack Foreman instructions.
+- **Portable zero-bind-mount sandbox integration:** Before each workspace worker run (including Blueprint stage runs), DeepFactory materializes read-only text documents from the Library into `/deepfactory/store/` via `SandboxProvider.putFiles()` (outside the git checkout, so `git status` stays clean) and auto-injects the workspace goal, standing instructions, `MEMORY.md`, and assigned deliverable paths into the worker's system prompt. Binary screenshots or recordings written into `` `/deepfactory/store/media/<runId>/` `` are harvested after each turn via `SandboxProvider.getFiles()` into `ArtifactStore` (`media/<runId>/*`), working identically across Local, Docker/Dokploy, DinD, and Azure ACA sandboxes without host bind mounts.
 
 ## Docked Multi-Gate Approvals
 
