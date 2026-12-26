@@ -74,7 +74,9 @@ const launchOptions = {
 export default defineConfig({
   testDir: "./e2e",
   testMatch: "**/*.e2e.ts",
+  fullyParallel: true,
   forbidOnly: Boolean(process.env.CI),
+  workers: Number(process.env.PLAYWRIGHT_WORKERS) || (process.env.CI ? 3 : undefined),
   reporter: "list",
   use: { baseURL: OPEN_URL, launchOptions, trace: "retain-on-failure" },
   projects: [

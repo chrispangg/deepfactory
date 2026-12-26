@@ -7,6 +7,8 @@ import { expect, expectNoSidewaysScroll, type Page, test } from "./fixtures";
 import { PARALLEL_URL } from "./servers";
 
 test.use({ baseURL: PARALLEL_URL });
+// Tests share PARALLEL_URL worker slots and cancel their started tasks in afterEach.
+test.describe.configure({ mode: "serial" });
 
 const started: string[] = [];
 

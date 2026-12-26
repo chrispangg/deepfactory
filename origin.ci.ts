@@ -67,7 +67,7 @@ origin(({ event, branch }) => ({
     browser: bunJob(
       "Browser tests",
       [
-        "cd apps/web && bunx playwright install chromium",
+        "cd apps/web && bunx playwright install --only-shell chromium",
         "bun run test:web",
       ],
       {

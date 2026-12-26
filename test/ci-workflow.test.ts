@@ -110,8 +110,15 @@ describe(".github/workflows/ci.yml", () => {
       const runs = ghJob.steps.map((step) => step.run ?? "");
       for (const step of originJob.steps ?? []) {
         if (ORIGIN_ONLY_STEP.test(step)) continue;
-        if (step === "cd apps/web && bunx playwright install chromium") {
-          expect(runs.some((run) => run.includes("playwright install") && run.includes("chromium"))).toBe(true);
+        if (step === "cd apps/web && bunx playwright install --only-shell chromium") {
+          expect(
+            runs.some(
+              (run) =>
+                run.includes("playwright install") &&
+                run.includes("--only-shell") &&
+                run.includes("chromium"),
+            ),
+          ).toBe(true);
           continue;
         }
         expect(runs.some((run) => run.includes(step))).toBe(true);

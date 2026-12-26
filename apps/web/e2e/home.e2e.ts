@@ -219,7 +219,8 @@ test("sample data shows every group and never pretends to approve", async ({ pag
   await page.getByRole("link", { name: failed, exact: true }).click();
   await page.waitForURL("**/chat?id=run_01j9cloud_004");
   await page.goBack();
-  await expect(section(page, "Done").filter({ hasText: failed })).toContainText("Failed");
+  // Three parallel workers on two CPUs can take longer than the 5s default to render the list again.
+  await expect(section(page, "Done").filter({ hasText: failed })).toContainText("Failed", { timeout: 15_000 });
 });
 
 test.describe("with sign-in on", () => {

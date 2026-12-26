@@ -103,7 +103,7 @@ bun run build:web
 | `docs-changed` | `bun run docs:changed`, on pull requests only |
 | `imports` | `bun run imports:check` |
 | `sample` | `bun run validate:factory`, `bun run run:factory:mock`, `bun run validate:sample` and `bun run run:sample:mock` |
-| `browser` | `bun run test:web`, on the web app, demo and website from `build` |
+| `browser` | `bun run test:web` (`playwright install --only-shell chromium`, 3 parallel workers), on the web app, demo and website from `build` |
 | `services` | Runs the Docker and PostgreSQL test suites concurrently at `--parallel=4` with non-durable test PostgreSQL settings (`-c fsync=off -c synchronous_commit=off -c max_connections=300`; `selectOn` in Origin CI, all PRs to `main` in GitHub Actions) |
 | `github-sync` | `scripts/github-sync.sh`, on Origin `main` pushes only. See [Copy of main on GitHub](#copy-of-main-on-github) |
 
@@ -173,14 +173,14 @@ The check passes when any page changed, so make sure yourself that it's the righ
 Run it after changing anything under `apps/web/src/`. It is separate from `bun run verify` because it needs a browser:
 
 ```bash
-bunx playwright install chromium
+bunx playwright install --only-shell chromium
 bun run build:web
 bun run build:demo
 bun run build:site
 bun run test:web
 ```
 
-To use a browser you already have, set `PLAYWRIGHT_CHROMIUM_PATH` to its executable.
+To use a browser you already have, set `PLAYWRIGHT_CHROMIUM_PATH` to its executable. Tests run in parallel (`fullyParallel: true`) with `3` workers in CI (`CI=1`) by default; override the worker count with `PLAYWRIGHT_WORKERS`.
 
 ### Browser Demo
 
