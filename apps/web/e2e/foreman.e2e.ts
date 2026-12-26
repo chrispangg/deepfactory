@@ -4,7 +4,11 @@ const foremanMessages = (page: Page) => page.getByRole("region", { name: "Forema
 const composerBox = (page: Page) =>
   page.getByRole("form", { name: "Message" }).first().getByRole("textbox");
 
-test("creates a 0..N repo workspace, spawns a worker in mock mode, and opens the inline worker inspector", async ({
+// Minimal 1x1 red PNG for Library binary media preview tests.
+const TINY_PNG_BASE64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
+
+test("creates a 0..N repo workspace via 3-field modal, spawns a worker, and opens the inline worker inspector", async ({
   page,
   isMobile,
 }, testInfo) => {
@@ -17,17 +21,23 @@ test("creates a 0..N repo workspace, spawns a worker in mock mode, and opens the
 
   const dialog = page.getByRole("dialog", { name: "New workspace" });
   await expect(dialog).toBeVisible();
-  await dialog.getByLabel("Workspace name").fill(wsName);
-  await dialog.getByLabel("Repositories (0 or more)").fill("acme-eng/storefront");
+  await dialog.getByLabel("Name", { exact: true }).fill(wsName);
+  await dialog.getByLabel("Repository(s)").selectOption("acme-eng/storefront");
+  await dialog.getByLabel("Custom repository").fill("acme-eng/payments-api");
   await dialog.getByRole("button", { name: "Add", exact: true }).click();
-  await dialog.getByLabel("Repositories (0 or more)").fill("acme-eng/payments-api");
-  await dialog.getByRole("button", { name: "Add", exact: true }).click();
-  await expect(dialog.getByRole("list", { name: "Attached repositories" }).getByRole("listitem")).toHaveCount(2);
-  await dialog.getByLabel("Goal (optional)").fill("Ship checkout and webhook reliability fixes");
+  await expect(
+    dialog.getByRole("list", { name: "Attached repositories" }).getByRole("listitem"),
+  ).toHaveCount(2);
+  await dialog
+    .getByLabel("Goal / Standing instructions")
+    .fill("Ship checkout and webhook reliability fixes\nKeep PRs small and verified.");
   await dialog.getByRole("button", { name: "Create workspace" }).click();
 
+  await expect(dialog).toBeHidden({ timeout: 10_000 });
   await page.waitForURL(/\/foreman\?id=ws-/);
-  await expect(page.getByRole("heading", { level: 1, name: wsName })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: wsName })).toBeVisible({
+    timeout: 10_000,
+  });
   await expect(page.getByRole("list", { name: "Workspace repositories" })).toContainText(
     "acme-eng/storefront",
   );
@@ -138,7 +148,6 @@ test("supports docked multi-gate approvals and moving an existing run to a works
 
   const approvals = page.getByRole("list", { name: "Approvals" });
   await expect(approvals.getByRole("listitem")).toHaveCount(2, { timeout: 10_000 });
-  // Foreman stays selectable in the composer target list while approvals wait.
   const targetSelect = page
     .getByRole("form", { name: "Message" })
     .first()
@@ -177,19 +186,287 @@ test("supports docked multi-gate approvals and moving an existing run to a works
   await page.waitForURL(`**/foreman?id=${workspace.id}`);
 
   if (isMobile) {
-    await page.getByRole("button", { name: /Workers/ }).click();
+    await page.getByRole("button", { name: /Runs/ }).click();
+  } else {
+    await page.getByRole("tab", { name: /^Runs/ }).click();
   }
-  const workersPanel = page.getByRole("complementary", { name: "Workspace workers panel" });
-  await expect(workersPanel).toContainText(standalonePrompt.slice(0, 40), { timeout: 10_000 });
+  const runsPanel = page.getByRole("complementary", { name: "Workspace runs panel" });
+  await expect(runsPanel).toContainText(standalonePrompt.slice(0, 40), { timeout: 10_000 });
   await expectNoSidewaysScroll(page);
 });
 
-test("loads sample workspace in static preview mode with zero console errors", async ({ page }) => {
+test("supports Variant A Task Board CRUD, List/Kanban toggle, live updates, and Promote to factory/ PR", async ({
+  page,
+  request,
+  isMobile,
+}, testInfo) => {
+  const wsName = `board-ws-${testInfo.project.name}-${testInfo.retry}`;
+  const wsRes = await request.post("/api/v1/workspaces", {
+    data: {
+      name: wsName,
+      goal: "Ship checkout idempotency and multi-currency ledger",
+      instructions: "Always include migration rollback tests.",
+      repos: [{ codeForge: "github", owner: "acme-eng", name: "storefront", baseBranch: "main" }],
+    },
+  });
+  expect(wsRes.status()).toBe(201);
+  const { workspace } = (await wsRes.json()) as { workspace: { id: string } };
+
+  // Seed initial tasks across states.
+  await request.post(`/api/v1/workspaces/${workspace.id}/tasks`, {
+    data: {
+      title: "Migrate ledger columns",
+      status: "in_progress",
+      priority: "high",
+      tags: ["db", "payments"],
+      notes: "Running migration dry-run",
+    },
+  });
+  await request.post(`/api/v1/workspaces/${workspace.id}/tasks`, {
+    data: {
+      title: "Sign off currency schema",
+      status: "needs_you",
+      priority: "urgent",
+      tags: ["gate"],
+      notes: "Waiting for schema review",
+    },
+  });
+  await request.post(`/api/v1/workspaces/${workspace.id}/tasks`, {
+    data: {
+      title: "Old cancelled spike",
+      status: "cancelled",
+      priority: "low",
+    },
+  });
+
+  await page.goto(`/foreman?id=${workspace.id}`);
+  if (isMobile) {
+    await page.getByRole("button", { name: /Tasks/ }).click();
+  }
+  const tasksPanel = page.getByRole("complementary", { name: "Workspace tasks panel" });
+  await expect(tasksPanel).toBeVisible();
+  await expect(tasksPanel).toContainText("DF-1");
+  await expect(tasksPanel).toContainText("Migrate ledger columns");
+  await expect(tasksPanel).toContainText("DF-2");
+  await expect(tasksPanel).not.toContainText("Old cancelled spike");
+
+  // Toggle Cancelled filter to reveal DF-3.
+  await tasksPanel.getByLabel(/Cancelled/).check();
+  await expect(tasksPanel).toContainText("Old cancelled spike");
+  await tasksPanel.getByLabel(/Cancelled/).uncheck();
+
+  // Create a new task from the UI.
+  await tasksPanel.getByRole("button", { name: "New task" }).click();
+  await tasksPanel.getByLabel("Title").fill("Add webhook replay tests");
+  await tasksPanel.getByLabel("Tags (comma-separated)").fill("webhooks, tests");
+  await tasksPanel.getByLabel("Live notes").fill("Queued behind ledger migration");
+  await tasksPanel.getByRole("button", { name: "Create task" }).click();
+  await expect(tasksPanel).toContainText("Add webhook replay tests");
+  await expect(tasksPanel).toContainText("DF-4");
+
+  // Change status via inline status select.
+  await tasksPanel.getByLabel("Status for DF-4").selectOption("done");
+  await expect(tasksPanel.getByLabel("Status for DF-4")).toHaveValue("done");
+
+  // Live SSE update from backend API appears without reloading.
+  await request.post(`/api/v1/workspaces/${workspace.id}/tasks`, {
+    data: {
+      title: "Live SSE task from Foreman",
+      status: "queued",
+      priority: "medium",
+    },
+  });
+  await expect(tasksPanel).toContainText("Live SSE task from Foreman", { timeout: 10_000 });
+
+  // Switch to 4-column Kanban mode and verify all 4 columns + zero horizontal overflow.
+  await tasksPanel.getByRole("button", { name: "Kanban" }).click();
+  for (const heading of ["Queued", "In Progress", "Needs You & Review", "Done"]) {
+    await expect(tasksPanel.getByRole("region", { name: heading })).toBeVisible();
+  }
+  await expect(tasksPanel.getByRole("region", { name: "In Progress" })).toContainText(
+    "Migrate ledger columns",
+  );
+  await expect(tasksPanel.getByRole("region", { name: "Done" })).toContainText(
+    "Add webhook replay tests",
+  );
+  await expectNoSidewaysScroll(page);
+
+  // Switch back to List view, then open Workspace Settings -> Promote to factory/ PR.
+  await tasksPanel.getByRole("button", { name: "List" }).click();
+  if (isMobile) {
+    await tasksPanel.getByRole("button", { name: "Close workspace panel" }).click();
+  }
+  await page.getByRole("button", { name: "Settings" }).click();
+  const settingsPanel = page.getByRole("complementary", { name: "Workspace settings panel" });
+  await expect(settingsPanel).toBeVisible();
+
+  await settingsPanel.getByRole("button", { name: "Promote to factory/ PR" }).click();
+  await expect(settingsPanel).toContainText("Spec valid", { timeout: 10_000 });
+  const generatedList = settingsPanel.getByRole("list", { name: "Generated factory files" });
+  await expect(generatedList).toContainText("factory.yaml");
+  await expect(generatedList).toContainText("workers/foreman/worker.md");
+  await expect(generatedList).toContainText("workers/builder/worker.md");
+  await expect(generatedList).toContainText("workers/reviewer/worker.md");
+
+  // Offline/unauthenticated server disables live PR button and explains why cleanly.
+  await expect(settingsPanel.getByRole("note")).toBeVisible();
+  await expect(settingsPanel.getByRole("button", { name: "Open factory/ PR" })).toBeDisabled();
+  const offlinePromoteRes = await request.post(
+    `/api/v1/workspaces/${workspace.id}/promote-factory-pr`,
+    { data: { dryRun: false } },
+  );
+  expect(offlinePromoteRes.status()).toBe(400);
+  const offlineBody = (await offlinePromoteRes.json()) as {
+    ok: boolean;
+    code: string;
+    files?: Array<{ path: string }>;
+  };
+  expect(offlineBody.ok).toBe(false);
+  expect(offlineBody.files?.length).toBeGreaterThanOrEqual(4);
+  await expectNoSidewaysScroll(page);
+});
+
+test("supports Library browser, Markdown & PNG previews, revision diff, rollback, and worker callout", async ({
+  page,
+  request,
+  isMobile,
+}, testInfo) => {
+  const wsName = `library-ws-${testInfo.project.name}-${testInfo.retry}`;
+  const wsRes = await request.post("/api/v1/workspaces", {
+    data: {
+      name: wsName,
+      goal: "Test Library documents, revisions, and media previews",
+      repos: [],
+    },
+  });
+  expect(wsRes.status()).toBe(201);
+  const { workspace } = (await wsRes.json()) as { workspace: { id: string } };
+
+  // Seed MEMORY.md (human), internal worker note (worker), and binary PNG in media/.
+  await request.put(`/api/v1/workspaces/${workspace.id}/documents`, {
+    data: {
+      path: "MEMORY.md",
+      content: "# Workspace Memory\n\nPrimary store is SQLite locally and Postgres in production.\n",
+      authorKind: "human",
+      summary: "Seed memory",
+    },
+  });
+  await request.put(`/api/v1/workspaces/${workspace.id}/documents`, {
+    data: {
+      path: "internal/worker-audit.md",
+      content: "# Worker Audit\n\nObserved flaky timeout on retry backoff test.\n",
+      authorKind: "worker",
+      authorRunId: "run-worker-1",
+      summary: "Worker audit report",
+    },
+  });
+  await request.put(`/api/v1/workspaces/${workspace.id}/documents`, {
+    data: {
+      path: "media/demo-capture.png",
+      content: TINY_PNG_BASE64,
+      encoding: "base64",
+      contentType: "image/png",
+      authorKind: "worker",
+      summary: "Captured verification screenshot",
+    },
+  });
+
+  await page.goto(`/foreman?id=${workspace.id}`);
+  if (isMobile) {
+    await page.getByRole("button", { name: /Library/ }).click();
+  } else {
+    await page.getByRole("tab", { name: /^Library/ }).click();
+  }
+
+  const libraryPanel = page.getByRole("complementary", { name: "Workspace library panel" });
+  await expect(libraryPanel).toBeVisible();
+  await expect(libraryPanel).toContainText("MEMORY.md");
+  await expect(libraryPanel).toContainText("worker-audit.md");
+  await expect(libraryPanel).toContainText("demo-capture.png");
+
+  // Create a new Markdown document in docs/ from the UI.
+  await libraryPanel.getByRole("button", { name: "New document" }).click();
+  await libraryPanel.getByLabel("File path inside docs/").fill("release-notes.md");
+  await libraryPanel.getByLabel("Revision summary (optional)").fill("Initial release draft");
+  await libraryPanel
+    .getByLabel("Content (Markdown / text)")
+    .fill("# Release Notes\n\n- Added Task Board\n- Added Library\n");
+  await libraryPanel.getByRole("button", { name: "Save document" }).click();
+  await expect(libraryPanel).toContainText("docs/release-notes.md");
+  await expect(libraryPanel).toContainText("Added Task Board");
+
+  // Inline edit to create v2.
+  await libraryPanel.getByRole("button", { name: "Edit" }).click();
+  await libraryPanel.getByLabel("Revision summary (optional)").fill("Add promote PR bullet");
+  await libraryPanel
+    .getByLabel("Content")
+    .fill("# Release Notes\n\n- Added Task Board\n- Added Library\n- Added Promote to factory/ PR\n");
+  await libraryPanel.getByRole("button", { name: "Save revision" }).click();
+  await expect(libraryPanel).toContainText("Added Promote to factory/ PR");
+  await expect(libraryPanel).toContainText("v2");
+
+  // Open Revision History, verify diff, and non-destructively Rollback to v1 (creating v3).
+  await libraryPanel.getByRole("button", { name: /History \(2\)/ }).click();
+  const revList = libraryPanel.getByRole("list", { name: "Document revisions" });
+  await expect(revList.getByRole("listitem")).toHaveCount(2);
+  const diffSection = libraryPanel.getByRole("region", { name: "Revision diff" });
+  await expect(diffSection).toContainText("Added Promote to factory/ PR");
+  await libraryPanel.getByRole("button", { name: "Rollback to v1" }).click();
+  await expect(libraryPanel).toContainText("Restored v1 as v3", { timeout: 10_000 });
+  await expect(revList.getByRole("listitem")).toHaveCount(3);
+
+  // Switch back to Preview and confirm v1 content is restored.
+  await libraryPanel.getByRole("button", { name: "Preview" }).click();
+  await expect(libraryPanel).toContainText("Added Task Board");
+  await expect(libraryPanel).not.toContainText("Added Promote to factory/ PR");
+
+  // Navigate back to Library browser and check untrusted worker callout on internal/ doc.
+  await libraryPanel.getByRole("button", { name: "Library", exact: true }).click();
+  await libraryPanel.getByRole("button", { name: /worker-audit\.md/ }).click();
+  await expect(libraryPanel.getByRole("note")).toContainText("Worker-authored internal note");
+
+  // Check binary PNG preview in media/.
+  await libraryPanel.getByRole("button", { name: "Library", exact: true }).click();
+  await libraryPanel.getByRole("button", { name: /demo-capture\.png/ }).click();
+  const img = libraryPanel.getByRole("img", { name: "media/demo-capture.png" });
+  await expect(img).toBeVisible();
+  await expect
+    .poll(() => img.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth > 0))
+    .toBe(true);
+
+  // Live SSE update when Foreman writes a new plan document via API.
+  await libraryPanel.getByRole("button", { name: "Library", exact: true }).click();
+  await request.put(`/api/v1/workspaces/${workspace.id}/documents`, {
+    data: {
+      path: "plans/phase2-rollout.md",
+      content: "# Phase 2 Rollout\n\nShip UI cleanly.\n",
+      authorKind: "foreman",
+    },
+  });
+  await expect(libraryPanel).toContainText("phase2-rollout.md", { timeout: 10_000 });
+  await expectNoSidewaysScroll(page);
+});
+
+test("loads sample workspace in static preview mode with Tasks, Library, and zero console errors", async ({
+  page,
+  isMobile,
+}) => {
   await useSampleData(page);
   await page.goto("/foreman?id=ws-sample-storefront");
   await expect(page.getByText("Sample Data Preview")).toBeVisible();
   await expect(page.getByRole("heading", { level: 1, name: "storefront" })).toBeVisible();
   await expect(foremanMessages(page)).toContainText("Checkout currency migration");
   await expect(page.getByRole("list", { name: "Approvals" }).getByRole("listitem")).toHaveCount(1);
+
+  if (isMobile) {
+    await page.getByRole("button", { name: /Tasks/ }).click();
+  }
+  await expect(page.getByRole("complementary", { name: "Workspace tasks panel" })).toContainText(
+    "DF-1",
+  );
+  await page.getByRole("tab", { name: /^Library/ }).click();
+  await expect(page.getByRole("complementary", { name: "Workspace library panel" })).toContainText(
+    "MEMORY.md",
+  );
   await expectNoSidewaysScroll(page);
 });

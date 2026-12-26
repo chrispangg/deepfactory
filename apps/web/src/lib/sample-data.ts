@@ -6,6 +6,10 @@ import type {
   FactoryResponse,
   GateRecord,
   HealthResponse,
+  ProjectDocumentContentResponse,
+  ProjectDocumentRecord,
+  ProjectDocumentRevisionRecord,
+  ProjectTaskRecord,
   RepoSecretsListResponse,
   RunDetailResponse,
   RunDiffResponse,
@@ -2665,4 +2669,230 @@ export function getSampleWorkspaceDetail(workspaceId: string): WorkspaceDetailRe
     tasks: [],
     gates: [],
   };
+}
+
+const SAMPLE_PROJECT_TASKS: Record<string, ProjectTaskRecord[]> = {
+  "ws-sample-storefront": [
+    {
+      id: "ptask_sample_1",
+      workspaceId: "ws-sample-storefront",
+      taskKey: "DF-1",
+      title: "Add idempotency keys & webhook retry ledger migration",
+      description: "Ensure retried checkouts never charge twice and duplicate webhooks return 200.",
+      status: "needs_you",
+      priority: "urgent",
+      tags: ["payments", "migration"],
+      notes: "Waiting on schema_signoff gate for 0014_idempotency_ledger.sql.",
+      linkedRunIds: ["run_01j9spec_002"],
+      linkedTaskIds: ["task_01j9spec_checkout"],
+      prRefs: [],
+      version: 2,
+      createdAt: "2026-12-22T21:30:00.000Z",
+      updatedAt: "2026-12-22T21:42:00.000Z",
+    },
+    {
+      id: "ptask_sample_2",
+      workspaceId: "ws-sample-storefront",
+      taskKey: "DF-2",
+      title: "Enforce EgressProxy domain allowlist telemetry",
+      description: "Emit redacted egress_blocked audit events for HTTP and CONNECT tunnels.",
+      status: "in_progress",
+      priority: "high",
+      tags: ["security", "sandbox"],
+      notes: "Implement stage running unit tests; child sub-agent added 9 IPv6/CONNECT tests.",
+      linkedRunIds: ["run_01j9cloud_002"],
+      linkedTaskIds: ["task_01j9run_egress"],
+      prRefs: [],
+      version: 3,
+      createdAt: "2026-12-22T20:00:00.000Z",
+      updatedAt: "2026-12-22T21:54:00.000Z",
+    },
+    {
+      id: "ptask_sample_3",
+      workspaceId: "ws-sample-storefront",
+      taskKey: "DF-3",
+      title: "Bump storefront base image to Node 22",
+      status: "in_review",
+      priority: "medium",
+      tags: ["infra"],
+      notes: "PR #191 opened with passing Docker build.",
+      linkedRunIds: ["run_01j9cloud_000"],
+      linkedTaskIds: [],
+      prRefs: [
+        {
+          url: "https://github.com/acme-eng/storefront/pull/191",
+          number: 191,
+          repo: "acme-eng/storefront",
+          status: "open",
+        },
+      ],
+      version: 2,
+      createdAt: "2026-12-21T22:40:00.000Z",
+      updatedAt: "2026-12-21T22:47:30.000Z",
+    },
+    {
+      id: "ptask_sample_4",
+      workspaceId: "ws-sample-storefront",
+      taskKey: "DF-4",
+      title: "Audit checkout error copy for currency mismatch edge cases",
+      status: "queued",
+      priority: "low",
+      tags: ["ux", "checkout"],
+      linkedRunIds: [],
+      linkedTaskIds: [],
+      prRefs: [],
+      version: 1,
+      createdAt: "2026-12-23T08:40:00.000Z",
+      updatedAt: "2026-12-23T08:40:00.000Z",
+    },
+  ],
+};
+
+const SAMPLE_PROJECT_DOCUMENTS: Record<string, ProjectDocumentRecord[]> = {
+  "ws-sample-storefront": [
+    {
+      id: "pdoc_sample_mem",
+      workspaceId: "ws-sample-storefront",
+      path: "MEMORY.md",
+      contentType: "text/markdown; charset=utf-8",
+      blobKey: "workspaces/ws-sample-storefront/blobs/sample-mem-v2",
+      sizeBytes: 312,
+      version: 2,
+      etag: "sample-mem-v2",
+      authorKind: "foreman",
+      createdAt: "2026-12-22T08:10:00.000Z",
+      updatedAt: "2026-12-23T09:15:00.000Z",
+    },
+    {
+      id: "pdoc_sample_pref",
+      workspaceId: "ws-sample-storefront",
+      path: "preferences.md",
+      contentType: "text/markdown; charset=utf-8",
+      blobKey: "workspaces/ws-sample-storefront/blobs/sample-pref-v1",
+      sizeBytes: 184,
+      version: 1,
+      etag: "sample-pref-v1",
+      authorKind: "human",
+      createdAt: "2026-12-22T08:05:00.000Z",
+      updatedAt: "2026-12-22T08:05:00.000Z",
+    },
+    {
+      id: "pdoc_sample_plan",
+      workspaceId: "ws-sample-storefront",
+      path: "plans/checkout-idempotency.md",
+      contentType: "text/markdown; charset=utf-8",
+      blobKey: "workspaces/ws-sample-storefront/blobs/sample-plan-v1",
+      sizeBytes: 428,
+      version: 1,
+      etag: "sample-plan-v1",
+      authorKind: "foreman",
+      createdAt: "2026-12-22T21:32:00.000Z",
+      updatedAt: "2026-12-22T21:32:00.000Z",
+    },
+    {
+      id: "pdoc_sample_internal",
+      workspaceId: "ws-sample-storefront",
+      path: "internal/egress-audit-run_01j9cloud_002.md",
+      contentType: "text/markdown; charset=utf-8",
+      blobKey: "workspaces/ws-sample-storefront/blobs/sample-internal-v1",
+      sizeBytes: 290,
+      version: 1,
+      etag: "sample-internal-v1",
+      authorKind: "worker",
+      authorRunId: "run_01j9cloud_002",
+      createdAt: "2026-12-22T21:19:00.000Z",
+      updatedAt: "2026-12-22T21:19:00.000Z",
+    },
+  ],
+};
+
+const SAMPLE_PROJECT_DOCUMENT_TEXT: Record<string, Record<number, string>> = {
+  pdoc_sample_mem: {
+    1: "# Workspace Memory\n\n- `storefront` and `payments-api` share the checkout webhook contract.\n",
+    2: "# Workspace Memory\n\n- `storefront` and `payments-api` share the checkout webhook contract.\n- Migration `0014_idempotency_ledger.sql` is awaiting `schema_signoff`.\n- EgressProxy telemetry now covers IPv6 loopback and CONNECT denials.\n",
+  },
+  pdoc_sample_pref: {
+    1: "# Preferences\n\n- Keep pull requests small and focused.\n- Route schema migrations through the Blueprint for human signoff.\n",
+  },
+  pdoc_sample_plan: {
+    1: "# Checkout Idempotency Plan\n\n1. Add `idempotency_keys` and `webhook_retry_ledger` tables using `CREATE INDEX CONCURRENTLY`.\n2. Replay cached 200 responses on duplicate `Idempotency-Key` headers.\n3. Purge ledger rows older than 30 days in batches.\n",
+  },
+  pdoc_sample_internal: {
+    1: "# EgressProxy Audit Report\n\n- Verified 9 regression cases in `test/egress-telemetry.test.ts`.\n- Confirmed query strings and `Authorization` headers are stripped from audit payloads.\n",
+  },
+};
+
+const SAMPLE_PROJECT_DOCUMENT_REVISIONS: Record<string, ProjectDocumentRevisionRecord[]> = {
+  pdoc_sample_mem: [
+    {
+      id: "prev_sample_mem_2",
+      documentId: "pdoc_sample_mem",
+      version: 2,
+      blobKey: "workspaces/ws-sample-storefront/blobs/sample-mem-v2",
+      sizeBytes: 312,
+      authorKind: "foreman",
+      summary: "Recorded migration 0014 gate and EgressProxy test status",
+      createdAt: "2026-12-23T09:15:00.000Z",
+    },
+    {
+      id: "prev_sample_mem_1",
+      documentId: "pdoc_sample_mem",
+      version: 1,
+      blobKey: "workspaces/ws-sample-storefront/blobs/sample-mem-v1",
+      sizeBytes: 102,
+      authorKind: "human",
+      summary: "Initial workspace memory",
+      createdAt: "2026-12-22T08:10:00.000Z",
+    },
+  ],
+};
+
+export function getSampleProjectTasks(workspaceId: string): ProjectTaskRecord[] {
+  return SAMPLE_PROJECT_TASKS[workspaceId] ?? [];
+}
+
+export function getSampleProjectDocuments(workspaceId: string): ProjectDocumentRecord[] {
+  return SAMPLE_PROJECT_DOCUMENTS[workspaceId] ?? [];
+}
+
+export function getSampleProjectDocumentContent(
+  workspaceId: string,
+  target: { id?: string; path?: string; version?: number },
+): ProjectDocumentContentResponse | null {
+  const docs = SAMPLE_PROJECT_DOCUMENTS[workspaceId] ?? [];
+  const doc = docs.find((d) =>
+    target.id ? d.id === target.id : target.path ? d.path === target.path : false,
+  );
+  if (!doc) return null;
+  const version = target.version ?? doc.version;
+  const text = SAMPLE_PROJECT_DOCUMENT_TEXT[doc.id]?.[version] ?? "";
+  return {
+    document: doc,
+    content: text,
+    encoding: "utf-8",
+  };
+}
+
+export function getSampleProjectDocumentRevisions(
+  workspaceId: string,
+  documentId: string,
+): ProjectDocumentRevisionRecord[] {
+  const docs = SAMPLE_PROJECT_DOCUMENTS[workspaceId] ?? [];
+  const doc = docs.find((d) => d.id === documentId);
+  if (!doc) return [];
+  return (
+    SAMPLE_PROJECT_DOCUMENT_REVISIONS[documentId] ?? [
+      {
+        id: `prev_${documentId}_1`,
+        documentId,
+        version: doc.version,
+        blobKey: doc.blobKey,
+        sizeBytes: doc.sizeBytes,
+        authorKind: doc.authorKind,
+        authorRunId: doc.authorRunId,
+        summary: "Initial version",
+        createdAt: doc.updatedAt,
+      },
+    ]
+  );
 }

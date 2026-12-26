@@ -69,6 +69,10 @@ import {
   buildProjectTaskUpdatedPayload,
 } from "./project-task-sync.ts";
 import {
+  buildRepoFactoryLimits,
+  type RepoFactoryLimits,
+} from "./repo-factory-limits.ts";
+import {
   RepoFactoryEditor,
   type FactoryEditPrSummary,
 } from "./repo-factory-editor.ts";
@@ -93,6 +97,10 @@ import {
   WorkspaceLibrary,
   WorkspaceLibraryError,
 } from "./workspace-library.ts";
+import {
+  buildWorkspaceFactoryFiles,
+  resolvePromoteTargetRepo,
+} from "./workspace-promote.ts";
 
 /**
  * What a client can count on, so it doesn't have to compare versions. Add a name when the API gains
@@ -2540,6 +2548,290 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           payload: updated,
         });
         return jsonResponse({ workspace: updated });
+      }
+
+      // === Promote Workspace to factory/ PR (/api/v1/workspaces/:id/promote-factory-pr) ===
+      const workspacePromoteMatch = pathname.match(
+        /^\/api\/v1\/workspaces\/([^/]+)\/promote-factory-pr$/,
+      );
+      if (workspacePromoteMatch && req.method === "POST") {
+        const workspaceId = decodeURIComponent(workspacePromoteMatch[1]!);
+        const workspace = await deps.stateStore.getWorkspace(workspaceId);
+        if (!workspace) {
+          return jsonResponse({ error: `Workspace '${workspaceId}' not found.` }, 404);
+        }
+
+        let body: {
+          repo?: unknown;
+          dryRun?: unknown;
+          title?: unknown;
+          body?: unknown;
+          allowConcurrentPr?: unknown;
+        } = {};
+        const rawBody = await req.text();
+        if (rawBody.trim()) {
+          try {
+            body = JSON.parse(rawBody) as typeof body;
+          } catch {
+            return jsonResponse({ error: "Invalid JSON body." }, 400);
+          }
+        }
+
+        if (body.dryRun !== undefined && typeof body.dryRun !== "boolean") {
+          return jsonResponse({ error: "Field 'dryRun' must be a boolean." }, 400);
+        }
+        if (body.title !== undefined && typeof body.title !== "string") {
+          return jsonResponse({ error: "Field 'title' must be a string." }, 400);
+        }
+        if (body.body !== undefined && typeof body.body !== "string") {
+          return jsonResponse({ error: "Field 'body' must be a string." }, 400);
+        }
+        if (body.allowConcurrentPr !== undefined && typeof body.allowConcurrentPr !== "boolean") {
+          return jsonResponse({ error: "Field 'allowConcurrentPr' must be a boolean." }, 400);
+        }
+
+        let requestedRepo: RunRepoSpec | undefined;
+        if (body.repo !== undefined) {
+          const validated = validateWorkspaceRepos([body.repo]);
+          if (!validated.ok) return jsonResponse({ error: validated.error }, 400);
+          requestedRepo = validated.repos[0];
+        }
+
+        const resolvedTarget = resolvePromoteTargetRepo(workspace, requestedRepo);
+        if (!resolvedTarget.ok) {
+          return jsonResponse(
+            { ok: false, code: "missing_repo", error: resolvedTarget.error },
+            400,
+          );
+        }
+
+        const dryRun = body.dryRun === true;
+        const redactors = await getWorkspaceRedactors();
+
+        let memoryMd: string | undefined;
+        let preferencesMd: string | undefined;
+        if (workspaceLibrary) {
+          const [memDoc, prefDoc] = await Promise.all([
+            workspaceLibrary.readDocument(workspaceId, { path: "MEMORY.md" }).catch(() => null),
+            workspaceLibrary.readDocument(workspaceId, { path: "preferences.md" }).catch(() => null),
+          ]);
+          memoryMd = memDoc?.text;
+          preferencesMd = prefDoc?.text;
+        }
+
+        const targetRepo = resolvedTarget.repo;
+        const forge = repoFactories?.getForge(targetRepo.codeForge);
+        const availableAgents =
+          deps.runtimeInfo?.harnesses && deps.runtimeInfo.harnesses.length > 0
+            ? deps.runtimeInfo.harnesses
+            : ["claude-code", "codex", "opencode", "gemini-cli", "pi", "mock"];
+
+        const buildFallbackLimits = (): RepoFactoryLimits =>
+          buildRepoFactoryLimits({
+            agents: availableAgents,
+            cloneUrl: `https://github.com/${targetRepo.owner}/${targetRepo.name}.git`,
+            serverFactory: currentFactory,
+            secrets: [],
+          });
+
+        const getLimitsForRepo = (repo: typeof targetRepo): RepoFactoryLimits => {
+          if (repoFactories && repoFactories.getForge(repo.codeForge)) {
+            return repoFactories.getLimits(repo, currentFactory);
+          }
+          return buildFallbackLimits();
+        };
+
+        const customTitle =
+          typeof body.title === "string" && body.title.trim()
+            ? await redactWorkspaceText(body.title.trim())
+            : undefined;
+        const customBody =
+          typeof body.body === "string" && body.body.trim()
+            ? await redactWorkspaceText(body.body.trim())
+            : undefined;
+
+        if (dryRun) {
+          const limits = getLimitsForRepo(targetRepo);
+          const generated = buildWorkspaceFactoryFiles({
+            workspace,
+            repo: targetRepo,
+            serverFactory: currentFactory,
+            allowedAgents: limits.agents,
+            memoryMd,
+            preferencesMd,
+            redactors,
+          });
+          const validation = await repoFactoryEditor.validate({
+            repo: targetRepo,
+            limits,
+            baseFiles: [],
+            edits: generated.edits,
+          });
+          const canOpenPr = Boolean(repoFactories && !repoFactories.offReason && forge);
+          const reason = !repoFactories
+            ? "Repo-factory PR promotion is not configured on this server."
+            : repoFactories.offReason
+              ? repoFactories.offReason
+              : !forge
+                ? `Code host "${targetRepo.codeForge}" isn't configured on this server.`
+                : undefined;
+
+          return jsonResponse({
+            ok: true,
+            dryRun: true,
+            mode: generated.mode,
+            repo: targetRepo,
+            files: generated.files,
+            validation,
+            prTitle: customTitle ?? generated.prTitle,
+            prBody: customBody ?? generated.prBody,
+            forgeConfigured: Boolean(forge),
+            canOpenPr,
+            ...(reason ? { reason } : {}),
+          });
+        }
+
+        const fallbackLimits = getLimitsForRepo(targetRepo);
+        const fallbackGenerated = buildWorkspaceFactoryFiles({
+          workspace,
+          repo: targetRepo,
+          serverFactory: currentFactory,
+          allowedAgents: fallbackLimits.agents,
+          memoryMd,
+          preferencesMd,
+          redactors,
+        });
+        const fallbackValidation = await repoFactoryEditor.validate({
+          repo: targetRepo,
+          limits: fallbackLimits,
+          baseFiles: [],
+          edits: fallbackGenerated.edits,
+        });
+
+        if (!repoFactories || repoFactories.offReason) {
+          return jsonResponse(
+            {
+              ok: false,
+              code: "not_repo_factory",
+              error:
+                repoFactories?.offReason ??
+                "Repo-factory PR promotion isn't enabled on this server. Preview or copy the generated factory/ files instead.",
+              repo: targetRepo,
+              files: fallbackGenerated.files,
+              validation: fallbackValidation,
+              prTitle: customTitle ?? fallbackGenerated.prTitle,
+              prBody: customBody ?? fallbackGenerated.prBody,
+            },
+            400,
+          );
+        }
+
+        const currentRepo = await repoFactories.findCurrentName(targetRepo);
+        const activeForge = repoFactories.getForge(currentRepo.codeForge);
+        if (!activeForge) {
+          return jsonResponse(
+            {
+              ok: false,
+              code: "forge_not_configured",
+              error: `Code host "${currentRepo.codeForge}" isn't configured on this server. Configure a forge token or copy the generated factory/ files manually.`,
+              repo: currentRepo,
+              files: fallbackGenerated.files,
+              validation: fallbackValidation,
+              prTitle: customTitle ?? fallbackGenerated.prTitle,
+              prBody: customBody ?? fallbackGenerated.prBody,
+            },
+            400,
+          );
+        }
+
+        const reading = await repoFactories.read(currentRepo, currentFactory, {
+          ...(resolvedTarget.baseBranch ? { codeBranch: resolvedTarget.baseBranch } : {}),
+        });
+        if (reading.kind === "unreadable") {
+          const message =
+            reading.problems.join(" ") || `Couldn't read ${currentRepo.owner}/${currentRepo.name}.`;
+          const isAuth = /token|auth|permission|401|403/i.test(message);
+          return jsonResponse(
+            {
+              ok: false,
+              code: isAuth ? "permission_denied" : "remote_error",
+              error: message,
+              repo: reading.repo,
+              files: fallbackGenerated.files,
+              validation: fallbackValidation,
+              prTitle: customTitle ?? fallbackGenerated.prTitle,
+              prBody: customBody ?? fallbackGenerated.prBody,
+            },
+            isAuth ? 403 : 502,
+          );
+        }
+        if (reading.kind === "no-branch") {
+          return jsonResponse(
+            {
+              ok: false,
+              code: "remote_error",
+              error: reading.branch
+                ? `Branch "${reading.branch}" wasn't found on ${reading.repo.owner}/${reading.repo.name}.`
+                : `${reading.repo.owner}/${reading.repo.name} doesn't have a default branch yet.`,
+              repo: reading.repo,
+              files: fallbackGenerated.files,
+              validation: fallbackValidation,
+              prTitle: customTitle ?? fallbackGenerated.prTitle,
+              prBody: customBody ?? fallbackGenerated.prBody,
+            },
+            400,
+          );
+        }
+
+        const baseFiles = reading.kind === "ok" ? reading.files : [];
+        const limits = repoFactories.getLimits(reading.repo, currentFactory);
+        const generated = buildWorkspaceFactoryFiles({
+          workspace,
+          repo: reading.repo,
+          serverFactory: currentFactory,
+          allowedAgents: limits.agents,
+          existingFiles: baseFiles,
+          memoryMd,
+          preferencesMd,
+          redactors,
+        });
+
+        const prResult = await repoFactoryEditor.proposePullRequest({
+          forge: activeForge,
+          repo: reading.repo,
+          limits,
+          defaultBranchHint: reading.branch,
+          pinnedCommit: reading.commit,
+          baseCommit: reading.commit,
+          baseFiles,
+          edits: generated.edits,
+          title: customTitle ?? generated.prTitle,
+          body: customBody ?? generated.prBody,
+          ...(principal?.user ? { author: principal.user } : {}),
+          ...(body.allowConcurrentPr === true ? { allowConcurrentPr: true } : {}),
+        });
+
+        if (!prResult.ok) {
+          return jsonResponse(
+            {
+              ...prResult,
+              repo: reading.repo,
+              files: generated.files,
+            },
+            prResult.status,
+          );
+        }
+
+        return jsonResponse(
+          {
+            ...prResult,
+            dryRun: false,
+            mode: generated.mode,
+            repo: reading.repo,
+            files: generated.files,
+          },
+          prResult.status,
+        );
       }
 
       // === Project Task Board (/api/v1/workspaces/:id/tasks) ===

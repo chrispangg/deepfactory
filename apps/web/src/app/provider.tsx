@@ -330,6 +330,8 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
     es.addEventListener("scores_updated", refresh);
     es.addEventListener("workspace_updated", () => void refreshWorkspaces());
     es.addEventListener("workspace_message_updated", () => void refreshWorkspaces());
+    es.addEventListener("project_task_updated", () => void refreshWorkspaces());
+    es.addEventListener("project_document_updated", () => void refreshWorkspaces());
     es.onerror = () => {
       setSseConnected(false);
       missedEvents = true;

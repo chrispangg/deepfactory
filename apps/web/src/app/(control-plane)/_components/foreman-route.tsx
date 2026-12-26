@@ -311,6 +311,9 @@ function ForemanWorkspaceLoader({
 
   const {
     detail,
+    projectTasks,
+    documents,
+    documentsRevision,
     loadError,
     actionError,
     setActionError,
@@ -322,6 +325,15 @@ function ForemanWorkspaceLoader({
     updateWorkspace,
     stopRun,
     stopTask,
+    createProjectTask,
+    updateProjectTask,
+    deleteProjectTask,
+    readDocumentContent,
+    listDocumentRevisions,
+    upsertDocument,
+    deleteDocument,
+    rollbackDocument,
+    promoteFactoryPr,
   } = useForemanWorkspace(workspaceId, isSampleMode, onWorkspaceMutated);
 
   const { answering, answerGate } = useAnswerGate({
@@ -402,6 +414,9 @@ function ForemanWorkspaceLoader({
     <ForemanView
       detail={detail}
       workspaceRequests={workspaceRequests}
+      projectTasks={projectTasks}
+      documents={documents}
+      documentsRevision={documentsRevision}
       factory={factoryData?.factory}
       isSampleMode={isSampleMode}
       canWrite={authState?.role !== "viewer"}
@@ -449,6 +464,57 @@ function ForemanWorkspaceLoader({
         setActionError(null);
         return answerGate(gate, answer);
       }}
+      onCreateProjectTask={async (body) => {
+        if (isSampleMode) {
+          showSampleNotice();
+          return { ok: false, error: SAMPLE_MODE_WRITE_NOTICE };
+        }
+        return createProjectTask(body);
+      }}
+      onUpdateProjectTask={async (taskId, patch) => {
+        if (isSampleMode) {
+          showSampleNotice();
+          return { ok: false, error: SAMPLE_MODE_WRITE_NOTICE };
+        }
+        return updateProjectTask(taskId, patch);
+      }}
+      onDeleteProjectTask={async (taskId, expectedVersion) => {
+        if (isSampleMode) {
+          showSampleNotice();
+          return { ok: false, error: SAMPLE_MODE_WRITE_NOTICE };
+        }
+        return deleteProjectTask(taskId, expectedVersion);
+      }}
+      onReadDocumentContent={readDocumentContent}
+      onListDocumentRevisions={listDocumentRevisions}
+      onUpsertDocument={async (body) => {
+        if (isSampleMode) {
+          showSampleNotice();
+          return { ok: false, error: SAMPLE_MODE_WRITE_NOTICE };
+        }
+        return upsertDocument(body);
+      }}
+      onDeleteDocument={async (target) => {
+        if (isSampleMode) {
+          showSampleNotice();
+          return { ok: false, error: SAMPLE_MODE_WRITE_NOTICE };
+        }
+        return deleteDocument(target);
+      }}
+      onRollbackDocument={async (documentId, body) => {
+        if (isSampleMode) {
+          showSampleNotice();
+          return { ok: false, error: SAMPLE_MODE_WRITE_NOTICE };
+        }
+        return rollbackDocument(documentId, body);
+      }}
+      onPromoteFactoryPr={async (body) => {
+        if (isSampleMode) {
+          showSampleNotice();
+          return null;
+        }
+        return promoteFactoryPr(body);
+      }}
       onNewWorkspace={onNewWorkspace}
       renderWorkerInspector={({ targetId, initialTab }) => (
         <InlineWorkerInspector
@@ -486,6 +552,7 @@ export function ForemanPageClient() {
     () => browserStorage.get(SIDEBAR_KEY) !== "closed",
   );
   const [newWorkspaceOpen, setNewWorkspaceOpen] = useState(false);
+  const createdNavigationRef = useRef(false);
 
   const requests = useMemo(
     () =>
@@ -505,13 +572,18 @@ export function ForemanPageClient() {
     [workspaces],
   );
 
-  // Visiting `/foreman` with no `?id=` opens the most recent active workspace when one exists.
+  // Visiting `/foreman` with no `?id=` opens the most recent active workspace when one exists,
+  // unless the user is currently creating a new workspace in the dialog.
   useEffect(() => {
-    if (id || loading || !coordinatorEnabled) return;
+    if (id) {
+      createdNavigationRef.current = false;
+      return;
+    }
+    if (loading || !coordinatorEnabled || newWorkspaceOpen || createdNavigationRef.current) return;
     if (activeWorkspaces.length > 0) {
       router.replace(foremanRoute(activeWorkspaces[0]!.workspace.id));
     }
-  }, [id, loading, coordinatorEnabled, activeWorkspaces, router]);
+  }, [id, loading, coordinatorEnabled, newWorkspaceOpen, activeWorkspaces, router]);
 
   const toggleSidebar = (isOpen: boolean) => {
     setIsSidebarOpen(isOpen);
@@ -600,8 +672,12 @@ export function ForemanPageClient() {
         onOpenChange={setNewWorkspaceOpen}
         factory={factoryData?.factory}
         onCreate={async (payload) => {
+          createdNavigationRef.current = true;
           const created = await handleCreateWorkspace(payload);
-          if (!created) return false;
+          if (!created) {
+            createdNavigationRef.current = false;
+            return false;
+          }
           router.push(foremanRoute(created.id));
           return true;
         }}

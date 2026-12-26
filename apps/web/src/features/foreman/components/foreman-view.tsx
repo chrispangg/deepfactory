@@ -3,8 +3,12 @@
 import {
   ArrowDown,
   ArrowLeft,
+  BookOpen,
   FolderGit2,
+  Kanban,
   Layers,
+  Maximize2,
+  Minimize2,
   Pause,
   Play,
   Plus,
@@ -26,16 +30,32 @@ import { useFollowOutput } from "@/lib/use-follow-output";
 import { useMediaQuery, WIDE_SCREEN } from "@/lib/use-media-query";
 import { cn } from "@/lib/utils";
 import type {
+  CreateProjectTaskRequest,
   FactoryInfo,
   GateRecord,
+  ProjectDocumentContentResponse,
+  ProjectDocumentRecord,
+  ProjectDocumentRevisionRecord,
+  ProjectTaskRecord,
+  PromoteWorkspaceFactoryPrRequest,
+  PromoteWorkspaceFactoryPrResponse,
+  RollbackProjectDocumentRequest,
+  UpdateProjectTaskRequest,
   UpdateWorkspaceRequest,
+  UpsertProjectDocumentRequest,
   WorkspaceDetailResponse,
 } from "@/types/api";
-import type { PendingWorkspaceMessage } from "../hooks/use-foreman-workspace";
+import type {
+  DocumentMutationResult,
+  PendingWorkspaceMessage,
+  TaskMutationResult,
+} from "../hooks/use-foreman-workspace";
 import { WorkerInspectorDrawer } from "./worker-inspector-drawer";
+import { WorkspaceLibraryPanel } from "./workspace-library-panel";
 import { WorkspaceMessageList } from "./workspace-message-list";
 import { WorkspaceRunsPanel } from "./workspace-runs-panel";
 import { WorkspaceSettingsPanel } from "./workspace-settings-panel";
+import { type TaskBoardViewMode, WorkspaceTasksPanel } from "./workspace-tasks-panel";
 
 const FOREMAN_TARGET_KEY = "__foreman__";
 
@@ -46,11 +66,15 @@ export interface ForemanGateAnswer {
 
 export type WorkerInspectorTab = "transcript" | "changes";
 
-type RightPanelMode = "workers" | "settings" | "inspector";
+type PrimaryPanelTab = "workers" | "tasks" | "library";
+type RightPanelMode = PrimaryPanelTab | "settings" | "inspector";
 
 export function ForemanView({
   detail,
   workspaceRequests,
+  projectTasks,
+  documents,
+  documentsRevision,
   factory,
   isSampleMode,
   canWrite,
@@ -67,11 +91,23 @@ export function ForemanView({
   onStopRun,
   onStopTask,
   onAnswerGate,
+  onCreateProjectTask,
+  onUpdateProjectTask,
+  onDeleteProjectTask,
+  onReadDocumentContent,
+  onListDocumentRevisions,
+  onUpsertDocument,
+  onDeleteDocument,
+  onRollbackDocument,
+  onPromoteFactoryPr,
   onNewWorkspace,
   renderWorkerInspector,
 }: {
   detail: WorkspaceDetailResponse;
   workspaceRequests: RequestItem[];
+  projectTasks: ProjectTaskRecord[];
+  documents: ProjectDocumentRecord[];
+  documentsRevision: number;
   factory: FactoryInfo | undefined;
   isSampleMode: boolean;
   canWrite: boolean;
@@ -88,6 +124,32 @@ export function ForemanView({
   onStopRun: (runId: string) => Promise<boolean>;
   onStopTask: (taskId: string) => Promise<boolean>;
   onAnswerGate: (gate: GateRecord, answer: ForemanGateAnswer) => Promise<boolean>;
+  onCreateProjectTask: (body: CreateProjectTaskRequest) => Promise<TaskMutationResult>;
+  onUpdateProjectTask: (
+    taskId: string,
+    patch: UpdateProjectTaskRequest,
+  ) => Promise<TaskMutationResult>;
+  onDeleteProjectTask: (taskId: string, expectedVersion?: number) => Promise<TaskMutationResult>;
+  onReadDocumentContent: (target: {
+    path?: string;
+    id?: string;
+    version?: number;
+  }) => Promise<ProjectDocumentContentResponse | null>;
+  onListDocumentRevisions: (documentId: string) => Promise<ProjectDocumentRevisionRecord[]>;
+  onUpsertDocument: (body: UpsertProjectDocumentRequest) => Promise<DocumentMutationResult>;
+  onDeleteDocument: (target: {
+    id?: string;
+    path?: string;
+    expectedVersion?: number;
+    expectedEtag?: string;
+  }) => Promise<DocumentMutationResult>;
+  onRollbackDocument: (
+    documentId: string,
+    body: RollbackProjectDocumentRequest,
+  ) => Promise<DocumentMutationResult>;
+  onPromoteFactoryPr: (
+    body: PromoteWorkspaceFactoryPrRequest,
+  ) => Promise<PromoteWorkspaceFactoryPrResponse | null>;
   onNewWorkspace?: () => void;
   renderWorkerInspector: (props: {
     targetId: string;
@@ -97,8 +159,10 @@ export function ForemanView({
 }) {
   const isWideScreen = useMediaQuery(WIDE_SCREEN);
   const [rightPanel, setRightPanel] = useState<RightPanelMode | null>(() =>
-    typeof window !== "undefined" && window.matchMedia(WIDE_SCREEN).matches ? "workers" : null,
+    typeof window !== "undefined" && window.matchMedia(WIDE_SCREEN).matches ? "tasks" : null,
   );
+  const [returnTab, setReturnTab] = useState<PrimaryPanelTab>("tasks");
+  const [taskViewMode, setTaskViewMode] = useState<TaskBoardViewMode>("list");
   const [inspectedId, setInspectedId] = useState<string | null>(null);
   const [inspectorTab, setInspectorTab] = useState<WorkerInspectorTab>("transcript");
   const [isExpanded, setIsExpanded] = useState(false);
@@ -127,6 +191,12 @@ export function ForemanView({
     [workspaceRequests],
   );
 
+  const openTaskCount = useMemo(
+    () =>
+      projectTasks.filter((t) => t.status !== "done" && t.status !== "cancelled").length,
+    [projectTasks],
+  );
+
   const { isBehind, jumpToLatest, onScroll } = useFollowOutput(
     scrollRef,
     messages,
@@ -137,11 +207,14 @@ export function ForemanView({
 
   const openInspector = useCallback(
     (id: string, tab: WorkerInspectorTab = "transcript") => {
+      if (rightPanel === "workers" || rightPanel === "tasks" || rightPanel === "library") {
+        setReturnTab(rightPanel);
+      }
       setInspectedId(id);
       setInspectorTab(tab);
       setRightPanel("inspector");
     },
-    [],
+    [rightPanel],
   );
 
   const closePanel = useCallback(() => {
@@ -150,17 +223,30 @@ export function ForemanView({
     setIsExpanded(false);
   }, []);
 
-  const togglePanel = useCallback((mode: "workers" | "settings") => {
-    setIsExpanded(false);
-    setRightPanel((current) => {
-      if (current === mode) {
-        setInspectedId(null);
-        return null;
-      }
-      if (mode !== "workers") setInspectedId(null);
-      return mode;
-    });
+  const selectPrimaryTab = useCallback((tab: PrimaryPanelTab) => {
+    setReturnTab(tab);
+    setInspectedId(null);
+    setRightPanel(tab);
+    if (tab !== "tasks" && tab !== "library") {
+      setIsExpanded(false);
+    }
   }, []);
+
+  const togglePanel = useCallback(
+    (mode: PrimaryPanelTab | "settings") => {
+      setIsExpanded(false);
+      setRightPanel((current) => {
+        if (current === mode) {
+          setInspectedId(null);
+          return null;
+        }
+        setInspectedId(null);
+        if (mode !== "settings") setReturnTab(mode);
+        return mode;
+      });
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!rightPanel) return;
@@ -171,14 +257,14 @@ export function ForemanView({
       if (rightPanel === "inspector") {
         setInspectedId(null);
         setIsExpanded(false);
-        setRightPanel(isWideScreen ? "workers" : null);
+        setRightPanel(isWideScreen ? returnTab : null);
       } else {
         closePanel();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [rightPanel, isWideScreen, closePanel]);
+  }, [rightPanel, isWideScreen, returnTab, closePanel]);
 
   const gateLabel = useCallback(
     (gate: GateRecord) => {
@@ -258,7 +344,8 @@ export function ForemanView({
             </div>
           ))}
           <p className="font-mono text-xs text-muted-foreground">
-            Your account can&apos;t approve {waitingGates.length > 1 ? "these" : "this"} or send messages.
+            Your account can&apos;t approve {waitingGates.length > 1 ? "these" : "this"} or send
+            messages.
           </p>
         </div>
       ) : (
@@ -298,7 +385,7 @@ export function ForemanView({
               (inspectedId === gate.taskId || inspectedId === gate.runId);
             if (alreadyShowing) {
               setInspectedId(null);
-              setRightPanel(isWideScreen ? "workers" : null);
+              setRightPanel(isWideScreen ? returnTab : null);
             } else {
               openInspector(target, "changes");
             }
@@ -344,7 +431,11 @@ export function ForemanView({
     );
   })();
 
-  const isWideDrawer = rightPanel === "inspector" && isExpanded;
+  const isKanbanOpen = rightPanel === "tasks" && taskViewMode === "kanban";
+  const isFullWidthPanel =
+    isExpanded && (rightPanel === "inspector" || rightPanel === "tasks" || rightPanel === "library");
+  const isPrimaryTabOpen =
+    rightPanel === "workers" || rightPanel === "tasks" || rightPanel === "library";
 
   return (
     <div className="relative flex h-full min-w-0 flex-1 bg-background text-sm leading-relaxed text-foreground">
@@ -353,7 +444,7 @@ export function ForemanView({
         className={cn(
           "@container flex min-w-0 flex-1 flex-col",
           rightPanel && "max-lg:invisible",
-          rightPanel && isWideDrawer && "lg:hidden",
+          rightPanel && isFullWidthPanel && "lg:hidden",
         )}
       >
         <header className="flex h-12 shrink-0 items-center gap-1.5 border-b border-border bg-background px-2 sm:gap-2 sm:px-3">
@@ -424,14 +515,38 @@ export function ForemanView({
               variant="ghost"
               className={cn(
                 "px-1.5 text-xs sm:px-2",
-                rightPanel === "settings" ? "bg-secondary text-foreground" : "text-muted-foreground",
+                rightPanel === "tasks" ? "bg-secondary text-foreground" : "text-muted-foreground",
               )}
-              aria-expanded={rightPanel === "settings"}
-              title="Workspace settings"
-              onClick={() => togglePanel("settings")}
+              aria-expanded={rightPanel === "tasks"}
+              onClick={() => togglePanel("tasks")}
             >
-              <SlidersHorizontal />
-              <span className="max-sm:sr-only">Settings</span>
+              <Kanban />
+              <span className="max-sm:sr-only">Tasks</span>
+              {openTaskCount > 0 && (
+                <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                  {openTaskCount}
+                </span>
+              )}
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              className={cn(
+                "px-1.5 text-xs sm:px-2",
+                rightPanel === "library"
+                  ? "bg-secondary text-foreground"
+                  : "text-muted-foreground",
+              )}
+              aria-expanded={rightPanel === "library"}
+              onClick={() => togglePanel("library")}
+            >
+              <BookOpen />
+              <span className="max-sm:sr-only">Library</span>
+              {documents.length > 0 && (
+                <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                  {documents.length}
+                </span>
+              )}
             </Button>
             <Button
               type="button"
@@ -446,12 +561,28 @@ export function ForemanView({
               onClick={() => togglePanel("workers")}
             >
               <Layers />
-              <span className="max-sm:sr-only">Workers</span>
+              <span className="max-sm:sr-only">Runs</span>
               {workspaceRequests.length > 0 && (
                 <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
                   {workspaceRequests.length}
                 </span>
               )}
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              className={cn(
+                "px-1.5 text-xs sm:px-2",
+                rightPanel === "settings"
+                  ? "bg-secondary text-foreground"
+                  : "text-muted-foreground",
+              )}
+              aria-expanded={rightPanel === "settings"}
+              title="Workspace settings"
+              onClick={() => togglePanel("settings")}
+            >
+              <SlidersHorizontal />
+              <span className="max-sm:sr-only">Settings</span>
             </Button>
             <ThemeToggle className="lg:hidden" />
           </div>
@@ -576,15 +707,21 @@ export function ForemanView({
               ? "Worker inspector panel"
               : rightPanel === "settings"
                 ? "Workspace settings panel"
-                : "Workspace workers panel"
+                : rightPanel === "tasks"
+                  ? "Workspace tasks panel"
+                  : rightPanel === "library"
+                    ? "Workspace library panel"
+                    : "Workspace runs panel"
           }
           className={cn(
             "absolute inset-0 z-20 flex min-w-0 flex-col bg-background outline-none lg:static",
-            isWideDrawer
-              ? "lg:flex-1"
-              : "lg:shrink-0 lg:border-l lg:border-border",
-            !isWideDrawer &&
-              (rightPanel === "inspector" ? "lg:w-[44%]" : "lg:w-[23rem] xl:w-[26rem]"),
+            isFullWidthPanel ? "lg:flex-1" : "lg:shrink-0 lg:border-l lg:border-border",
+            !isFullWidthPanel &&
+              (rightPanel === "inspector"
+                ? "lg:w-[44%]"
+                : isKanbanOpen
+                  ? "lg:w-[58%] xl:w-[64%]"
+                  : "lg:w-[25rem] xl:w-[28rem]"),
           )}
         >
           <div className="min-h-0 flex-1">
@@ -597,7 +734,7 @@ export function ForemanView({
                 onBack={() => {
                   setInspectedId(null);
                   setIsExpanded(false);
-                  setRightPanel("workers");
+                  setRightPanel(returnTab);
                 }}
                 onClose={closePanel}
               >
@@ -631,42 +768,148 @@ export function ForemanView({
                     factory={factory}
                     canWrite={canWrite}
                     onSave={onUpdateWorkspace}
+                    onPromoteFactoryPr={onPromoteFactoryPr}
                   />
                 </div>
               </section>
-            ) : (
-              <section aria-label="Workspace workers" className="flex h-full flex-col">
-                <div className="flex h-12 shrink-0 items-center justify-between border-b border-border pr-2 pl-4">
-                  <h2 className="font-mono text-xs font-semibold text-foreground uppercase">
-                    Workers &amp; Blueprints
-                    <span className="ml-1.5 text-muted-foreground tabular-nums">
-                      {workspaceRequests.length}
-                    </span>
-                  </h2>
-                  <Button
-                    type="button"
-                    size="icon"
-                    variant="ghost"
-                    className="text-muted-foreground"
-                    aria-label="Close workers panel"
-                    title="Close (Esc)"
-                    onClick={closePanel}
+            ) : isPrimaryTabOpen ? (
+              <section
+                aria-label="Workspace right panel"
+                className="flex h-full min-h-0 flex-col"
+              >
+                <div className="flex h-12 shrink-0 items-center gap-1 border-b border-border px-2">
+                  <div
+                    role="tablist"
+                    aria-label="Workspace panel tabs"
+                    className="flex min-w-0 items-center gap-1 font-mono text-xs"
                   >
-                    <X />
-                  </Button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={rightPanel === "workers"}
+                      onClick={() => selectPrimaryTab("workers")}
+                      className={cn(
+                        "inline-flex items-center gap-1 rounded-[2px] border px-2 py-1 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-signal",
+                        rightPanel === "workers"
+                          ? "border-foreground bg-card font-semibold text-foreground"
+                          : "border-transparent text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      Runs
+                      <span className="text-[10px] text-muted-foreground tabular-nums">
+                        {workspaceRequests.length}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={rightPanel === "tasks"}
+                      onClick={() => selectPrimaryTab("tasks")}
+                      className={cn(
+                        "inline-flex items-center gap-1 rounded-[2px] border px-2 py-1 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-signal",
+                        rightPanel === "tasks"
+                          ? "border-foreground bg-card font-semibold text-foreground"
+                          : "border-transparent text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      Tasks
+                      <span className="text-[10px] text-muted-foreground tabular-nums">
+                        {projectTasks.length}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={rightPanel === "library"}
+                      onClick={() => selectPrimaryTab("library")}
+                      className={cn(
+                        "inline-flex items-center gap-1 rounded-[2px] border px-2 py-1 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-signal",
+                        rightPanel === "library"
+                          ? "border-foreground bg-card font-semibold text-foreground"
+                          : "border-transparent text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      Library
+                      <span className="text-[10px] text-muted-foreground tabular-nums">
+                        {documents.length}
+                      </span>
+                    </button>
+                  </div>
+
+                  <div className="ml-auto flex shrink-0 items-center gap-0.5">
+                    {(rightPanel === "tasks" || rightPanel === "library") && (
+                      <Button
+                        type="button"
+                        size="icon"
+                        variant="ghost"
+                        className="hidden text-muted-foreground lg:inline-flex"
+                        aria-label={isExpanded ? "Restore split view" : "Expand panel"}
+                        title={isExpanded ? "Restore split view" : "Expand panel"}
+                        onClick={() => setIsExpanded((v) => !v)}
+                      >
+                        {isExpanded ? <Minimize2 /> : <Maximize2 />}
+                      </Button>
+                    )}
+                    <Button
+                      type="button"
+                      size="icon"
+                      variant="ghost"
+                      className="text-muted-foreground"
+                      aria-label="Close workspace panel"
+                      title="Close (Esc)"
+                      onClick={closePanel}
+                    >
+                      <X />
+                    </Button>
+                  </div>
                 </div>
+
                 <div className="min-h-0 flex-1 overflow-y-auto">
-                  <WorkspaceRunsPanel
-                    items={workspaceRequests}
-                    inspectedId={inspectedId}
-                    isSampleMode={isSampleMode}
-                    canWrite={canWrite}
-                    onInspect={(id) => openInspector(id, "transcript")}
-                    onStop={handleStopItem}
-                  />
+                  {rightPanel === "workers" ? (
+                    <WorkspaceRunsPanel
+                      items={workspaceRequests}
+                      inspectedId={inspectedId}
+                      isSampleMode={isSampleMode}
+                      canWrite={canWrite}
+                      onInspect={(id) => openInspector(id, "transcript")}
+                      onStop={handleStopItem}
+                    />
+                  ) : rightPanel === "tasks" ? (
+                    <WorkspaceTasksPanel
+                      tasks={projectTasks}
+                      workspaceRequests={workspaceRequests}
+                      runs={runs}
+                      blueprintTasks={tasks}
+                      gates={waitingGates}
+                      inspectedId={inspectedId}
+                      canWrite={canWrite}
+                      viewMode={taskViewMode}
+                      onViewModeChange={setTaskViewMode}
+                      onCreateTask={onCreateProjectTask}
+                      onUpdateTask={onUpdateProjectTask}
+                      onDeleteTask={onDeleteProjectTask}
+                      onInspect={(id) => openInspector(id, "transcript")}
+                      onApproveGate={(gate) => onAnswerGate(gate, { answer: "approved" })}
+                      onStopRun={onStopRun}
+                      onStopTask={onStopTask}
+                    />
+                  ) : (
+                    <WorkspaceLibraryPanel
+                      workspaceId={workspace.id}
+                      documents={documents}
+                      documentsRevision={documentsRevision}
+                      isSampleMode={isSampleMode}
+                      canWrite={canWrite}
+                      onReadContent={onReadDocumentContent}
+                      onListRevisions={onListDocumentRevisions}
+                      onUpsertDocument={onUpsertDocument}
+                      onDeleteDocument={onDeleteDocument}
+                      onRollbackDocument={onRollbackDocument}
+                    />
+                  )}
                 </div>
               </section>
-            )}
+            ) : null}
           </div>
           <div className="flex shrink-0 gap-2 border-t border-border p-3 lg:hidden">
             <Button type="button" variant="outline" className="flex-1" onClick={closePanel}>

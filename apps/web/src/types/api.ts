@@ -801,3 +801,184 @@ export interface UpdateWorkspaceRequest {
   status?: WorkspaceStatus;
   expectedVersion?: number;
 }
+
+// Workspace Project Task Board (/api/v1/workspaces/:id/tasks)
+export type ProjectTaskStatus =
+  | "queued"
+  | "in_progress"
+  | "needs_you"
+  | "in_review"
+  | "done"
+  | "cancelled";
+
+export type ProjectTaskPriority = "low" | "medium" | "high" | "urgent";
+
+export interface ProjectTaskPrRef {
+  url: string;
+  number?: number;
+  repo?: string;
+  status?: string;
+}
+
+export interface ProjectTaskRecord {
+  id: string;
+  workspaceId: string;
+  taskKey: string;
+  parentTaskId?: string;
+  title: string;
+  description?: string;
+  status: ProjectTaskStatus;
+  priority: ProjectTaskPriority;
+  tags: string[];
+  notes?: string;
+  linkedRunIds: string[];
+  linkedTaskIds: string[];
+  prRefs: ProjectTaskPrRef[];
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateProjectTaskRequest {
+  title: string;
+  description?: string;
+  status?: ProjectTaskStatus;
+  priority?: ProjectTaskPriority;
+  parentTaskId?: string;
+  tags?: string[];
+  notes?: string;
+  linkedRunIds?: string[];
+  linkedTaskIds?: string[];
+  prRefs?: ProjectTaskPrRef[];
+}
+
+export interface UpdateProjectTaskRequest {
+  title?: string;
+  description?: string | null;
+  status?: ProjectTaskStatus;
+  priority?: ProjectTaskPriority;
+  parentTaskId?: string | null;
+  tags?: string[];
+  notes?: string | null;
+  linkedRunIds?: string[];
+  linkedTaskIds?: string[];
+  prRefs?: ProjectTaskPrRef[];
+  expectedVersion?: number;
+}
+
+// Workspace Library (/api/v1/workspaces/:id/documents)
+export type ProjectDocumentAuthorKind = "human" | "foreman" | "worker";
+
+export interface ProjectDocumentRecord {
+  id: string;
+  workspaceId: string;
+  path: string;
+  contentType: string;
+  blobKey: string;
+  sizeBytes: number;
+  version: number;
+  etag: string;
+  authorKind: ProjectDocumentAuthorKind;
+  authorRunId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProjectDocumentRevisionRecord {
+  id: string;
+  documentId: string;
+  version: number;
+  blobKey: string;
+  sizeBytes: number;
+  authorKind: ProjectDocumentAuthorKind;
+  authorRunId?: string;
+  summary?: string;
+  createdAt: string;
+}
+
+export interface ProjectDocumentContentResponse {
+  document: ProjectDocumentRecord;
+  revision?: ProjectDocumentRevisionRecord;
+  content: string;
+  encoding: "utf-8" | "base64";
+}
+
+export interface UpsertProjectDocumentRequest {
+  path: string;
+  content: string;
+  encoding?: "utf-8" | "base64";
+  contentType?: string;
+  authorKind?: ProjectDocumentAuthorKind;
+  summary?: string;
+  expectedVersion?: number;
+  expectedEtag?: string;
+}
+
+export interface RollbackProjectDocumentRequest {
+  targetVersion: number;
+  summary?: string;
+  expectedVersion?: number;
+  expectedEtag?: string;
+}
+
+// Promote Workspace to factory/ PR (/api/v1/workspaces/:id/promote-factory-pr)
+export interface GeneratedWorkspaceFactoryFile {
+  path: string;
+  language: "yaml" | "markdown";
+  content: string;
+}
+
+export interface PromoteWorkspaceFactoryPrRequest {
+  repo?: RunRepoSpec;
+  dryRun?: boolean;
+  title?: string;
+  body?: string;
+  allowConcurrentPr?: boolean;
+}
+
+export type PromoteWorkspaceFactoryPrResponse =
+  | {
+      ok: true;
+      dryRun: true;
+      mode: "create" | "update";
+      repo: RepoIdentity;
+      files: GeneratedWorkspaceFactoryFile[];
+      validation: FactoryEditValidationResponse;
+      prTitle: string;
+      prBody: string;
+      forgeConfigured: boolean;
+      canOpenPr: boolean;
+      reason?: string;
+    }
+  | {
+      ok: true;
+      dryRun: false;
+      mode: "create" | "update";
+      repo: RepoIdentity;
+      files: GeneratedWorkspaceFactoryFile[];
+      pr: {
+        number: number;
+        url: string;
+        state: "open" | "draft" | "merged" | "closed";
+      };
+      branch: string;
+      baseBranch: string;
+      baseCommit: string;
+      pinnedCommit: string;
+      changedFiles: string[];
+      notices: string[];
+      editRevision: string;
+    }
+  | {
+      ok: false;
+      code: string;
+      error: string;
+      repo?: RepoIdentity;
+      files?: GeneratedWorkspaceFactoryFile[];
+      validation?: FactoryEditValidationResponse;
+      problems?: string[];
+      prTitle?: string;
+      prBody?: string;
+      branch?: string;
+      existingPr?: FactoryEditPrSummary;
+    };

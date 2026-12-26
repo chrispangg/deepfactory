@@ -434,3 +434,10 @@ export {
   type WorkspaceSummaryItem,
 } from "./server.ts";
 export { listTaskAgents, summarizeTaskStages, type TaskAgent, type TaskStage } from "./task-stages.ts";
+export {
+  buildWorkspaceFactoryFiles,
+  resolvePromoteTargetRepo,
+  type BuildWorkspaceFactoryFilesInput,
+  type BuildWorkspaceFactoryFilesResult,
+  type GeneratedWorkspaceFactoryFile,
+} from "./workspace-promote.ts";

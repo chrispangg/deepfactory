@@ -2,6 +2,7 @@ import type {
   BenchmarkRunWithMatrix,
   BenchmarksResponse,
   BlueprintGraphPayload,
+  CreateProjectTaskRequest,
   CreateWorkspaceRequest,
   EnrichedGate,
   EventRecord,
@@ -13,9 +14,16 @@ import type {
   GateRecord,
   HealthProbeResponse,
   MissingScoreRecord,
+  ProjectDocumentContentResponse,
+  ProjectDocumentRecord,
+  ProjectDocumentRevisionRecord,
+  ProjectTaskRecord,
+  PromoteWorkspaceFactoryPrRequest,
+  PromoteWorkspaceFactoryPrResponse,
   RepoFactoryCheck,
   RepoSecretMutationResponse,
   RepoSecretsListResponse,
+  RollbackProjectDocumentRequest,
   RunDetailResponse,
   RunDiffResponse,
   RunFactoryResponse,
@@ -31,7 +39,9 @@ import type {
   TaskDetailResponse,
   TaskListItem,
   TaskRecord,
+  UpdateProjectTaskRequest,
   UpdateWorkspaceRequest,
+  UpsertProjectDocumentRequest,
   WebhookDeliveriesResponse,
   WorkspaceDetailResponse,
   WorkspaceMessageRecord,
@@ -51,12 +61,24 @@ export interface AuthMeResponse {
 export class ApiError extends Error {
   readonly status?: number;
   readonly unavailable: boolean;
+  readonly code?: string;
+  readonly data?: Record<string, unknown>;
 
-  constructor(message: string, options?: { status?: number; unavailable?: boolean }) {
+  constructor(
+    message: string,
+    options?: {
+      status?: number;
+      unavailable?: boolean;
+      code?: string;
+      data?: Record<string, unknown>;
+    },
+  ) {
     super(message);
     this.name = "ApiError";
     this.status = options?.status;
     this.unavailable = Boolean(options?.unavailable);
+    this.code = options?.code;
+    this.data = options?.data;
   }
 }
 
@@ -120,7 +142,12 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
     const errMsg = parsed.ok
       ? extractErrorMessage(parsed.value, res.status)
       : `Request failed (${res.status})`;
-    throw new ApiError(errMsg, { status: res.status, unavailable });
+    const data =
+      parsed.ok && typeof parsed.value === "object" && parsed.value !== null
+        ? (parsed.value as Record<string, unknown>)
+        : undefined;
+    const code = typeof data?.code === "string" ? data.code : undefined;
+    throw new ApiError(errMsg, { status: res.status, unavailable, code, data });
   }
 
   if (html || !parsed.ok) {
@@ -427,4 +454,172 @@ export const api = {
         body: JSON.stringify(body),
       },
     ),
+
+  // Promote Workspace to factory/ PR (/api/v1/workspaces/:id/promote-factory-pr)
+  promoteWorkspaceFactoryPr: async (
+    workspaceId: string,
+    body: PromoteWorkspaceFactoryPrRequest = {},
+  ): Promise<PromoteWorkspaceFactoryPrResponse> => {
+    let res: Response;
+    try {
+      res = await fetch(
+        `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/promote-factory-pr`,
+        {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body),
+        },
+      );
+    } catch {
+      throw new ApiError("Can't reach the server.", { unavailable: true });
+    }
+    const contentType = res.headers.get("content-type") ?? "";
+    const text = await res.text();
+    const html = isHtmlPayload(contentType, text);
+    const parsed = html ? { ok: false as const } : tryParseJson(text);
+    if (
+      parsed.ok &&
+      typeof parsed.value === "object" &&
+      parsed.value !== null &&
+      "ok" in parsed.value &&
+      typeof (parsed.value as { ok?: unknown }).ok === "boolean"
+    ) {
+      return parsed.value as PromoteWorkspaceFactoryPrResponse;
+    }
+    const errMsg = parsed.ok
+      ? extractErrorMessage(parsed.value, res.status)
+      : `Request failed (${res.status})`;
+    throw new ApiError(errMsg, {
+      status: res.status,
+      unavailable: html || !parsed.ok,
+    });
+  },
+
+  // Workspace Project Task Board (/api/v1/workspaces/:id/tasks)
+  listProjectTasks: (
+    workspaceId: string,
+    params?: { status?: string; tag?: string; limit?: number },
+  ) => {
+    const qs = new URLSearchParams();
+    if (params?.status) qs.set("status", params.status);
+    if (params?.tag) qs.set("tag", params.tag);
+    if (params?.limit) qs.set("limit", String(params.limit));
+    const query = qs.toString();
+    return requestJson<{ tasks: ProjectTaskRecord[] }>(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/tasks${query ? `?${query}` : ""}`,
+    );
+  },
+  createProjectTask: (workspaceId: string, body: CreateProjectTaskRequest) =>
+    requestJson<{ task: ProjectTaskRecord }>(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/tasks`,
+      {
+        method: "POST",
+        body: JSON.stringify(body),
+      },
+    ),
+  updateProjectTask: (
+    workspaceId: string,
+    taskIdOrKey: string,
+    body: UpdateProjectTaskRequest,
+  ) =>
+    requestJson<{ task: ProjectTaskRecord }>(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/tasks/${encodeURIComponent(taskIdOrKey)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(body),
+      },
+    ),
+  deleteProjectTask: (
+    workspaceId: string,
+    taskIdOrKey: string,
+    expectedVersion?: number,
+  ) => {
+    const qs =
+      expectedVersion !== undefined
+        ? `?expectedVersion=${encodeURIComponent(String(expectedVersion))}`
+        : "";
+    return requestJson<{ deleted: true; id: string; taskKey: string }>(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/tasks/${encodeURIComponent(taskIdOrKey)}${qs}`,
+      { method: "DELETE" },
+    );
+  },
+
+  // Workspace Library (/api/v1/workspaces/:id/documents)
+  listProjectDocuments: (
+    workspaceId: string,
+    params?: { prefix?: string; limit?: number },
+  ) => {
+    const qs = new URLSearchParams();
+    if (params?.prefix) qs.set("prefix", params.prefix);
+    if (params?.limit) qs.set("limit", String(params.limit));
+    const query = qs.toString();
+    return requestJson<{ documents: ProjectDocumentRecord[] }>(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/documents${query ? `?${query}` : ""}`,
+    );
+  },
+  getProjectDocumentContent: (
+    workspaceId: string,
+    target: { path?: string; id?: string; version?: number },
+  ) => {
+    const qs = new URLSearchParams();
+    if (target.path !== undefined) qs.set("path", target.path);
+    if (target.id !== undefined) qs.set("id", target.id);
+    if (target.version !== undefined) qs.set("version", String(target.version));
+    return requestJson<ProjectDocumentContentResponse>(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/documents/content?${qs.toString()}`,
+    );
+  },
+  upsertProjectDocument: (workspaceId: string, body: UpsertProjectDocumentRequest) =>
+    requestJson<{
+      document: ProjectDocumentRecord;
+      revision: ProjectDocumentRevisionRecord;
+      created: boolean;
+    }>(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/documents`, {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
+  deleteProjectDocument: (
+    workspaceId: string,
+    target: { id?: string; path?: string; expectedVersion?: number; expectedEtag?: string },
+  ) =>
+    requestJson<{ deleted: true; document: ProjectDocumentRecord }>(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/documents`,
+      {
+        method: "DELETE",
+        body: JSON.stringify(target),
+      },
+    ),
+  listProjectDocumentRevisions: (workspaceId: string, documentId: string, limit = 50) =>
+    requestJson<{
+      document: ProjectDocumentRecord;
+      revisions: ProjectDocumentRevisionRecord[];
+    }>(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/documents/${encodeURIComponent(documentId)}/revisions?limit=${limit}`,
+    ),
+  rollbackProjectDocument: (
+    workspaceId: string,
+    documentId: string,
+    body: RollbackProjectDocumentRequest,
+  ) =>
+    requestJson<{
+      document: ProjectDocumentRecord;
+      revision: ProjectDocumentRevisionRecord;
+    }>(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/documents/${encodeURIComponent(documentId)}/rollback`,
+      {
+        method: "POST",
+        body: JSON.stringify(body),
+      },
+    ),
 };
+
+export function workspaceDocumentRawUrl(
+  workspaceId: string,
+  path: string,
+  version?: number,
+): string {
+  const qs = new URLSearchParams({ path, raw: "true" });
+  if (version !== undefined) qs.set("version", String(version));
+  return `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/documents/content?${qs.toString()}`;
+}

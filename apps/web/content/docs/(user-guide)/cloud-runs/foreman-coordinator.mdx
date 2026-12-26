@@ -10,14 +10,21 @@ description: Run an always-available, non-blocking Foreman workspace at /foreman
 Foreman is enabled by default (`coordinator.enabled: true` in `runtime.yaml`).
 
 1. Open **Workspaces** in the sidebar on `/chat` or `/foreman` (or click **Foreman** in the top bar) and choose **New workspace**.
-2. Enter a workspace **name**, optional **goal**, and optional **standing instructions**.
-3. Attach **`0`, `1`, or multiple repositories**:
-   - **0 repositories** — docs, planning, or research workspace.
-   - **1 repository** — focused project coordinator for a single codebase.
-   - **Multiple repositories** — cross-repo fan-out where each child worker targets one repository.
-4. Pick a **Factory source** (`auto`, `server`, or `repo`) and click **Create workspace**.
+2. Fill in the 3-field setup modal:
+   - **Name** — short workspace label (for example `storefront` or `q1-rfcs`).
+   - **Repository(s)** — choose `None` (docs/research), pick a single repository, or attach multiple repositories (`0..N`).
+   - **Goal / Standing instructions** — describe the workspace focus and durable conventions for Foreman and workers.
+3. Optionally expand **Factory source** (`auto`, `server`, or `repo`) and click **Create workspace**.
 
-You can update the workspace name, status (`active`, `paused`, `archived`), attached repositories, goal, or standing instructions anytime from the **Settings** panel inside `/foreman`.
+You can edit `name`, `status` (`active`, `paused`, `archived`), `repos`, `goal`, or `instructions` anytime from **Settings** inside `/foreman`.
+
+### Promoting a Workspace to a `factory/` PR
+
+When a zero-YAML workspace is ready to commit its conventions into Git, open **Settings** and click **Promote to factory/ PR**.
+
+- DeepFactory previews a validated Open Factory Spec `v0.2.0` `factory/` folder (`factory.yaml`, `workers/foreman/worker.md`, `workers/builder/worker.md`, and `workers/reviewer/worker.md`), merging standing instructions, `MEMORY.md`, and `preferences.md` through `SecretRedactor`.
+- If the repository already has a `factory/factory.yaml`, promotion preserves existing manifests and updates only the Foreman worker prompt.
+- Click **Open factory/ PR** to propose the pull request via `POST /api/v1/workspaces/{id}/promote-factory-pr` (or copy the generated files directly when running offline without forge credentials).
 
 ## Non-Blocking Chat & Activity Cards
 
@@ -45,9 +52,28 @@ Foreman never bypasses human approvals (`answer_gate` is intentionally excluded 
 - From each gate you can click **See changes** (opens that run's file diffs inline), **Ask for changes** (targets the composer to send a revision note to that gate), or **Approve**.
 - **Foreman remains selectable in the composer's `To` selector** even while gates wait for approval, so you can keep coordinating other work without blocking.
 
+## Right-Panel Tabs: Runs, Tasks & Library
+
+The `/foreman?id=<workspaceId>` right panel switches between **Runs**, **Tasks**, and **Library** without interrupting Foreman chat.
+
+### Variant A Task Board (`Tasks` Tab)
+
+- Switch between a dense **List** view and a wide-screen 4-column **Kanban** board (`Queued`, `In Progress`, `Needs You & Review`, `Done`), plus a toggle to show `Cancelled` tasks.
+- Each card displays its monotonic `taskKey` (`DF-1`), priority, tags, live `notes`, linked Blueprint stage track chips, and PR link chips.
+- Quick actions let you **Approve** open gates inline, **Stop** active child runs, **Inspect** a linked worker side-by-side, change status, or create and edit tasks with `expectedVersion` conflict protection.
+- Live `project_task_updated` SSE events keep the board synchronized as Foreman and workers update tasks.
+
+### Workspace Library Browser (`Library` Tab)
+
+- Browse the structured taxonomy (`MEMORY.md`, `preferences.md`, `docs/`, `plans/`, `internal/`, `media/`) with provenance badges (`human`, `foreman`, `worker`), file size, version, and updated age.
+- Preview Markdown documents with formatted prose, plain text/code files, and `media/*` images or videos streamed from `/api/v1/workspaces/{id}/documents/content?raw=true`. Worker-authored `internal/*` files display an untrusted-content callout.
+- Operators and admins can create and inline-edit text or Markdown documents with optimistic version/ETag conflict recovery; viewers have read-only access.
+- Open **History** on any document to inspect every version, view a line-by-line text diff between revisions, and run a non-destructive **Rollback** that appends a new version.
+- Live `project_document_updated` SSE events refresh open files and folders automatically.
+
 ## Inline Side-by-Side Worker Inspector
 
-Click **Inspect** on any activity card in Foreman chat or any item in the **Workers & Blueprints** panel to open the **inline worker inspector drawer** beside the Foreman conversation:
+Click **Inspect** on any activity card in Foreman chat, any card in the **Tasks** board, or any item in the **Runs** panel to open the **inline worker inspector drawer** beside the Foreman conversation:
 
 - **Transcript tab** — follows the worker's live SSE transcript, tool calls, and status, and lets you send direct follow-ups or stop the worker without leaving `/foreman`.
 - **Changes tab** — displays unified diffs and modified/untracked file counts for that worker or Blueprint stage.

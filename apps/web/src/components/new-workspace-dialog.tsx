@@ -1,6 +1,6 @@
 "use client";
 
-import { FolderGit2, Plus, X } from "lucide-react";
+import { ChevronRight, FolderGit2, Plus, X } from "lucide-react";
 import { type FormEvent, useId, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
@@ -20,9 +20,12 @@ import type {
   WorkspaceFactoryChoice,
 } from "@/types/api";
 
-const FIELD_LABEL_CLASS = "block font-mono text-xs text-muted-foreground";
+const FIELD_LABEL_CLASS = "block font-mono text-xs text-muted-foreground uppercase tracking-wider";
 const SELECT_CLASS =
   "h-9 w-full rounded-[2px] border border-border bg-background px-2.5 font-mono text-xs text-foreground focus-visible:border-signal focus-visible:outline-none [&>option]:bg-popover [&>option]:text-popover-foreground";
+
+const PICKER_NONE = "__none__";
+const PICKER_CUSTOM = "__custom__";
 
 export function formatWorkspaceRepoLabel(repo: RunRepoSpec): string {
   const base =
@@ -57,6 +60,21 @@ function repoKey(repo: RunRepoSpec): string {
   return `${repo.codeForge ?? "github"}:${repo.cloneUrl ?? ""}`;
 }
 
+function splitGoalAndInstructions(raw: string): { goal?: string; instructions?: string } {
+  const trimmed = raw.trim();
+  if (!trimmed) return {};
+  const lines = trimmed
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const firstLine = lines[0] ?? trimmed;
+  const goal = firstLine.length > 160 ? `${firstLine.slice(0, 157)}...` : firstLine;
+  return {
+    goal,
+    instructions: trimmed,
+  };
+}
+
 export function NewWorkspaceDialog({
   open,
   onOpenChange,
@@ -69,20 +87,20 @@ export function NewWorkspaceDialog({
   onCreate: (payload: CreateWorkspaceRequest) => Promise<boolean>;
 }) {
   const [name, setName] = useState("");
-  const [goal, setGoal] = useState("");
-  const [instructions, setInstructions] = useState("");
+  const [goalAndInstructions, setGoalAndInstructions] = useState("");
   const [factoryChoice, setFactoryChoice] = useState<WorkspaceFactoryChoice>("auto");
   const [repos, setRepos] = useState<RunRepoSpec[]>([]);
+  const [pickerValue, setPickerValue] = useState<string>(PICKER_NONE);
+  const [showCustomInput, setShowCustomInput] = useState(false);
   const [customRepo, setCustomRepo] = useState("");
   const [customBranch, setCustomBranch] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const nameId = useId();
-  const goalId = useId();
-  const instructionsId = useId();
   const repoPickerId = useId();
   const customRepoId = useId();
+  const goalInstructionsId = useId();
   const factoryChoiceId = useId();
 
   const knownRepos = factory?.repositories ?? [];
@@ -93,10 +111,11 @@ export function NewWorkspaceDialog({
 
   const reset = () => {
     setName("");
-    setGoal("");
-    setInstructions("");
+    setGoalAndInstructions("");
     setFactoryChoice("auto");
     setRepos([]);
+    setPickerValue(PICKER_NONE);
+    setShowCustomInput(false);
     setCustomRepo("");
     setCustomBranch("");
     setError(null);
@@ -104,7 +123,39 @@ export function NewWorkspaceDialog({
 
   const addRepo = (repo: RunRepoSpec) => {
     const key = repoKey(repo);
-    setRepos((current) => (current.some((item) => repoKey(item) === key) ? current : [...current, repo]));
+    setRepos((current) =>
+      current.some((item) => repoKey(item) === key) ? current : [...current, repo],
+    );
+  };
+
+  const handlePickerChange = (value: string) => {
+    if (value === PICKER_NONE) {
+      setPickerValue(PICKER_NONE);
+      if (repos.length <= 1) {
+        setRepos([]);
+        setShowCustomInput(false);
+      }
+      return;
+    }
+    if (value === PICKER_CUSTOM) {
+      setPickerValue(PICKER_CUSTOM);
+      setShowCustomInput(true);
+      return;
+    }
+    const selected = knownRepos.find((r) => `${r.owner}/${r.name}` === value);
+    if (!selected) return;
+    const spec: RunRepoSpec = {
+      codeForge: (selected.codeForge as RunRepoSpec["codeForge"]) ?? "github",
+      owner: selected.owner,
+      name: selected.name,
+    };
+    if (repos.length === 0) {
+      setRepos([spec]);
+      setPickerValue(value);
+    } else {
+      addRepo(spec);
+      setPickerValue(PICKER_NONE);
+    }
   };
 
   const handleAddCustomRepo = () => {
@@ -129,13 +180,15 @@ export function NewWorkspaceDialog({
         : [...repos, pendingRepo]
       : repos;
 
+    const { goal, instructions } = splitGoalAndInstructions(goalAndInstructions);
+
     setSubmitting(true);
     setError(null);
     try {
       const ok = await onCreate({
         name: trimmedName,
-        ...(goal.trim() ? { goal: goal.trim() } : {}),
-        ...(instructions.trim() ? { instructions: instructions.trim() } : {}),
+        ...(goal ? { goal } : {}),
+        ...(instructions ? { instructions } : {}),
         repos: nextRepos,
         factoryChoice,
       });
@@ -150,6 +203,21 @@ export function NewWorkspaceDialog({
     }
   };
 
+  const showSinglePickerValue =
+    repos.length === 0
+      ? showCustomInput
+        ? PICKER_CUSTOM
+        : PICKER_NONE
+      : repos.length === 1 && !showCustomInput
+        ? (() => {
+            const first = repos[0]!;
+            const match = knownRepos.find(
+              (r) => r.owner === first.owner && r.name === first.name,
+            );
+            return match ? `${match.owner}/${match.name}` : pickerValue;
+          })()
+        : PICKER_NONE;
+
   return (
     <Dialog
       open={open}
@@ -158,24 +226,27 @@ export function NewWorkspaceDialog({
         onOpenChange(next);
       }}
     >
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent className="border-2 border-border-strong sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>New workspace</DialogTitle>
-          <DialogDescription>
-            Start an always-available Foreman coordinator with zero YAML. Attach 0, 1, or multiple repositories.
+          <DialogTitle className="font-display text-[28px] font-normal tracking-normal">
+            New workspace
+          </DialogTitle>
+          <DialogDescription className="font-sans text-xs text-muted-foreground">
+            Zero-YAML Foreman workspace. Attach 0, 1, or multiple repositories and start coordinating immediately.
           </DialogDescription>
         </DialogHeader>
 
         <form onSubmit={handleSubmit} className="space-y-4">
+          {/* Field 1: Name */}
           <div className="space-y-1.5">
             <label htmlFor={nameId} className={FIELD_LABEL_CLASS}>
-              Workspace name
+              Name
             </label>
             <Input
               id={nameId}
               autoFocus
               required
-              placeholder="e.g. storefront, payments-api, or q1-notes"
+              placeholder="e.g. storefront, payments-api, or q1-rfcs"
               value={name}
               onChange={(e) => setName(e.target.value)}
               disabled={submitting}
@@ -183,17 +254,41 @@ export function NewWorkspaceDialog({
             />
           </div>
 
+          {/* Field 2: Repository(s) — default single picker with None + multi-repo support */}
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2">
-              <label htmlFor={customRepoId} className={FIELD_LABEL_CLASS}>
-                Repositories (0 or more)
+              <label htmlFor={repoPickerId} className={FIELD_LABEL_CLASS}>
+                Repository(s)
               </label>
               <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
-                {repos.length} attached
+                {repos.length === 0 ? "None" : `${repos.length} attached`}
               </span>
             </div>
 
-            {repos.length > 0 ? (
+            <select
+              id={repoPickerId}
+              value={showSinglePickerValue}
+              disabled={submitting}
+              onChange={(e) => handlePickerChange(e.target.value)}
+              className={SELECT_CLASS}
+            >
+              <option value={PICKER_NONE}>
+                {repos.length === 0
+                  ? "None — docs, planning, or research workspace"
+                  : "Add another repository from factory..."}
+              </option>
+              {(repos.length <= 1 ? knownRepos : availableFactoryRepos).map((repo) => (
+                <option
+                  key={`${repo.owner}/${repo.name}`}
+                  value={`${repo.owner}/${repo.name}`}
+                >
+                  {repo.owner}/{repo.name}
+                </option>
+              ))}
+              <option value={PICKER_CUSTOM}>Custom repository (owner/repo or URL)...</option>
+            </select>
+
+            {repos.length > 0 && (
               <ul aria-label="Attached repositories" className="flex flex-wrap gap-1.5">
                 {repos.map((repo, index) => {
                   const label = formatWorkspaceRepoLabel(repo);
@@ -207,7 +302,9 @@ export function NewWorkspaceDialog({
                       <button
                         type="button"
                         aria-label={`Remove ${label}`}
-                        onClick={() => setRepos((current) => current.filter((_, i) => i !== index))}
+                        onClick={() =>
+                          setRepos((current) => current.filter((_, i) => i !== index))
+                        }
                         className="rounded-[2px] text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-signal"
                       >
                         <X className="size-3" />
@@ -216,131 +313,103 @@ export function NewWorkspaceDialog({
                   );
                 })}
               </ul>
-            ) : (
-              <p className="rounded-[2px] border border-dashed border-border px-2.5 py-2 font-mono text-[11px] text-muted-foreground">
-                No repositories attached (docs, planning, or research workspace).
-              </p>
             )}
 
-            {availableFactoryRepos.length > 0 && (
-              <div>
-                <label htmlFor={repoPickerId} className="sr-only">
-                  Add a factory repository
-                </label>
-                <select
-                  id={repoPickerId}
-                  value=""
-                  disabled={submitting}
-                  onChange={(e) => {
-                    const selected = availableFactoryRepos.find(
-                      (r) => `${r.owner}/${r.name}` === e.target.value,
-                    );
-                    if (!selected) return;
-                    addRepo({
-                      codeForge: (selected.codeForge as RunRepoSpec["codeForge"]) ?? "github",
-                      owner: selected.owner,
-                      name: selected.name,
-                    });
+            {showCustomInput || repos.length > 0 ? (
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <Input
+                  id={customRepoId}
+                  aria-label="Custom repository"
+                  placeholder="owner/repo or https://github.com/..."
+                  value={customRepo}
+                  onChange={(e) => setCustomRepo(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      handleAddCustomRepo();
+                    }
                   }}
-                  className={SELECT_CLASS}
+                  disabled={submitting}
+                  className="flex-1 font-mono text-xs"
+                />
+                <Input
+                  aria-label="Base branch (optional)"
+                  placeholder="branch"
+                  value={customBranch}
+                  onChange={(e) => setCustomBranch(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      handleAddCustomRepo();
+                    }
+                  }}
+                  disabled={submitting}
+                  className="font-mono text-xs sm:w-28"
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={!customRepo.trim() || submitting}
+                  onClick={handleAddCustomRepo}
+                  className="shrink-0 font-mono text-xs"
                 >
-                  <option value="">Add a repository from factory...</option>
-                  {availableFactoryRepos.map((repo) => (
-                    <option key={`${repo.owner}/${repo.name}`} value={`${repo.owner}/${repo.name}`}>
-                      {repo.owner}/{repo.name}
-                    </option>
-                  ))}
-                </select>
+                  <Plus className="size-3.5" aria-hidden />
+                  Add
+                </Button>
               </div>
-            )}
-
-            <div className="flex flex-col gap-2 sm:flex-row">
-              <Input
-                id={customRepoId}
-                placeholder="owner/repo or https://github.com/..."
-                value={customRepo}
-                onChange={(e) => setCustomRepo(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    handleAddCustomRepo();
-                  }
-                }}
-                disabled={submitting}
-                className="flex-1 font-mono text-xs"
-              />
-              <Input
-                aria-label="Base branch (optional)"
-                placeholder="branch (default)"
-                value={customBranch}
-                onChange={(e) => setCustomBranch(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    handleAddCustomRepo();
-                  }
-                }}
-                disabled={submitting}
-                className="font-mono text-xs sm:w-32"
-              />
-              <Button
+            ) : (
+              <button
                 type="button"
-                variant="outline"
-                disabled={!customRepo.trim() || submitting}
-                onClick={handleAddCustomRepo}
-                className="shrink-0 font-mono text-xs"
+                onClick={() => setShowCustomInput(true)}
+                className="inline-flex items-center gap-1 font-mono text-[11px] text-muted-foreground underline-offset-4 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal"
               >
-                <Plus className="size-3.5" aria-hidden />
-                Add
-              </Button>
-            </div>
+                <Plus className="size-3" aria-hidden />
+                Attach custom or multiple repositories
+              </button>
+            )}
           </div>
 
+          {/* Field 3: Goal / Standing instructions */}
           <div className="space-y-1.5">
-            <label htmlFor={goalId} className={FIELD_LABEL_CLASS}>
-              Goal (optional)
-            </label>
-            <Input
-              id={goalId}
-              placeholder="What this workspace is focused on"
-              value={goal}
-              onChange={(e) => setGoal(e.target.value)}
-              disabled={submitting}
-              className="font-sans text-xs"
-            />
-          </div>
-
-          <div className="space-y-1.5">
-            <label htmlFor={instructionsId} className={FIELD_LABEL_CLASS}>
-              Standing instructions (optional)
+            <label htmlFor={goalInstructionsId} className={FIELD_LABEL_CLASS}>
+              Goal / Standing instructions
             </label>
             <Textarea
-              id={instructionsId}
-              rows={3}
-              placeholder="Conventions, testing expectations, or PR preferences for Foreman..."
-              value={instructions}
-              onChange={(e) => setInstructions(e.target.value)}
+              id={goalInstructionsId}
+              rows={4}
+              placeholder="What this workspace is focused on, plus durable rules, testing expectations, or PR conventions for Foreman and workers..."
+              value={goalAndInstructions}
+              onChange={(e) => setGoalAndInstructions(e.target.value)}
               disabled={submitting}
               className="font-sans text-xs"
             />
           </div>
 
-          <div className="space-y-1.5">
-            <label htmlFor={factoryChoiceId} className={FIELD_LABEL_CLASS}>
-              Factory source
-            </label>
-            <select
-              id={factoryChoiceId}
-              value={factoryChoice}
-              onChange={(e) => setFactoryChoice(e.target.value as WorkspaceFactoryChoice)}
-              disabled={submitting}
-              className={SELECT_CLASS}
-            >
-              <option value="auto">Auto (use repo factory/ when present)</option>
-              <option value="server">Server factory</option>
-              <option value="repo">Repository factory only</option>
-            </select>
-          </div>
+          <details className="group/adv rounded-[2px] border border-border bg-muted/30">
+            <summary className="flex cursor-pointer list-none items-center gap-1.5 px-2.5 py-1.5 font-mono text-[11px] text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-signal [&::-webkit-details-marker]:hidden">
+              <ChevronRight
+                className="size-3 transition-transform group-open/adv:rotate-90"
+                aria-hidden
+              />
+              Factory source: <span className="text-foreground">{factoryChoice}</span>
+            </summary>
+            <div className="border-t border-border p-2.5">
+              <label htmlFor={factoryChoiceId} className="sr-only">
+                Factory source
+              </label>
+              <select
+                id={factoryChoiceId}
+                value={factoryChoice}
+                onChange={(e) => setFactoryChoice(e.target.value as WorkspaceFactoryChoice)}
+                disabled={submitting}
+                className={SELECT_CLASS}
+              >
+                <option value="auto">Auto (use repo factory/ when present)</option>
+                <option value="server">Server factory</option>
+                <option value="repo">Repository factory only</option>
+              </select>
+            </div>
+          </details>
 
           {error && (
             <p
