@@ -17,7 +17,7 @@ docker compose up --build -d
 | Component | Details |
 | --- | --- |
 | `postgres` | `postgres:16-alpine` with persistent `specfoundry_pgdata` volume and `pg_isready` healthcheck. Migrations run automatically on Control Plane boot. |
-| `control-plane` | Exposes `${DEEPFACTORY_PORT:-4310}:4310`, mounts `specfoundry_data:/data` (`/data/artifacts`, `/data/repo-cache`, `/data/.env.secrets`), mounts `${DEEPFACTORY_FACTORY_HOST_DIR:-./factory}:/factory:ro`, and mounts `${DOCKER_SOCKET_PATH:-/var/run/docker.sock}:/var/run/docker.sock`. |
+| `control-plane` | Exposes `${DEEPFACTORY_PORT:-4310}:4310`, mounts `specfoundry_data:/data` (`/data/artifacts`, `/data/repo-cache`, `/data/.env.secrets`, and the provider credential store `/data/provider-credentials.json` with its key `/data/provider-credentials.key`), mounts `${DEEPFACTORY_FACTORY_HOST_DIR:-./factory}:/factory:ro`, and mounts `${DOCKER_SOCKET_PATH:-/var/run/docker.sock}:/var/run/docker.sock`. |
 | `sandbox-image` | Builds the [default sandbox image](/docs/foundry-config/runners-and-sandboxes#default-sandbox-image) (`deepfactory-agents:2`, about 2.8 GB), then exits. `control-plane` starts after it. |
 
 ### Upgrading
@@ -28,6 +28,8 @@ If your runners still name `node:22-bookworm`, real agents can't start, because 
 
 If you never set `DEEPFACTORY_API_KEYS`, sign-in stays off after the upgrade, and the web app now warns you. See [how to turn it on](/docs/self-hosting/security-and-networking#when-no-keys-are-set).
 
+Provider keys are now managed in **Settings → Providers** and the Compose default for `DEEPFACTORY_HARNESS` is `auto`. If your `.env` still pins `DEEPFACTORY_HARNESS=mock` (older copies of `.env.example` did), runs keep using the practice agent even after you add a key — remove the line or set it to `auto` and redeploy. With no provider key anywhere, `auto` still runs the practice agent.
+
 If your Blueprint has groups, several gates on a stage, a gate on its last stage, or conditions on a start, read [what changed](/docs/concepts/blueprints-and-gates#blueprints-written-for-earlier-versions) first.
 
 ### Mounting Your Own Factory
@@ -37,10 +39,17 @@ Point `DEEPFACTORY_FACTORY_HOST_DIR` at your GitOps factory repository in `.env`
 ```bash title=".env"
 DEEPFACTORY_FACTORY_HOST_DIR=/srv/factories/acme-engineering
 DEEPFACTORY_HARNESS=auto
-ANTHROPIC_API_KEY=sk-ant-...
 DEEPFACTORY_API_KEYS=admin:admin:sf_key_replace_me
+```
+
+Provider keys don't have to be in `.env`: add them in **Settings → Providers** (`/settings/admin/providers`) after you sign in. They are stored encrypted in `/data/provider-credentials.json` on the `specfoundry_data` volume and apply to the next run with no redeploy. If you prefer to set them here instead, list them as optional fallbacks and redeploy after each change:
+
+```bash title=".env (optional)"
+ANTHROPIC_API_KEY=sk-ant-...
 GITHUB_TOKEN=ghp_...
 ```
+
+To keep the encryption key for stored provider keys outside the volume, set `DEEPFACTORY_CREDENTIALS_KEY` in `.env` to a comma-separated `<kid>:<base64 of 32 bytes>` list. See [Rotating the Credential Key](/docs/foundry-config/providers#rotating-the-credential-key).
 
 `DEEPFACTORY_API_KEYS`, `DEEPFACTORY_SESSION_SECRET` and `GITHUB_TOKEN` reach the server only when they're set. Without API keys, a new install [makes an admin key](/docs/self-hosting/security-and-networking#when-no-keys-are-set) and prints it in the log. To check that sign-in is on, see [Checking That Auth Is On](/docs/self-hosting/security-and-networking#checking-that-auth-is-on).
 

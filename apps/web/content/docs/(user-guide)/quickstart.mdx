@@ -3,7 +3,7 @@ title: Quickstart
 description: Boot DeepFactory in under five minutes using Docker Compose or the local Bun CLI.
 ---
 
-Start DeepFactory with zero API keys using the built-in `mock` harness, then switch `DEEPFACTORY_HARNESS=auto` when you are ready to run real coding harnesses.
+Start DeepFactory without any provider keys: on a fresh install the setup wizard asks an admin for one, and until a key is added runs use the built-in practice agent (`mock`). You can skip the wizard — keys can be added later in **Settings → Providers** — and editing `.env` is optional.
 
 ## Docker Compose (Recommended)
 
@@ -19,7 +19,7 @@ cd deepfactory
 cp .env.example .env
 ```
 
-`DEEPFACTORY_HARNESS` defaults to `mock` and mounts the repository's self-hosting `factory/` read-only at `/factory`. For a zero-placeholder Gear 1 Foreman starter (`repositories: []`, no fake secrets), set `DEEPFACTORY_FACTORY_HOST_DIR=./examples/starter-project`. Set `./examples/sample-factory` for the full Blueprint fixture instead.
+`DEEPFACTORY_HARNESS` defaults to `auto`, which runs each worker's own harness, and mounts the repository's self-hosting `factory/` read-only at `/factory`. You don't need to edit `.env`: provider keys are added in the Control Plane UI (next steps). For a zero-placeholder Gear 1 Foreman starter (`repositories: []`, no fake secrets), set `DEEPFACTORY_FACTORY_HOST_DIR=./examples/starter-project`. Set `./examples/sample-factory` for the full Blueprint fixture instead.
 </Step>
 
 <Step>
@@ -64,24 +64,30 @@ docker compose exec control-plane deepfactory admin-key
 
 Open `http://localhost:4310` and sign in with that key. `http://localhost:4310/docs` has the documentation, without signing in. To choose your own keys, set [`DEEPFACTORY_API_KEYS`](/docs/self-hosting/security-and-networking#enabling-auth).
 
+If no provider key is configured yet, the [setup wizard](/docs/foundry-config/providers#first-run-setup-wizard) opens first. Add a key, test it, and pick the default agent and model — or select **Configure later** to skip it and land on the dashboard, where runs use the practice agent until you add a key.
+
 To start a run, describe the change in the prompt box and select **Start run**. The run opens straight away, and stays on the [home page](/docs/cloud-runs/launching-runs#web-control-plane) under **Working** until it finishes or needs you.
 </Step>
 
 <Step>
-### Enable real coding harnesses
+### Add provider keys
 
-Edit `.env` to use each worker's configured harness (`claude-code`, `codex`, `opencode`, `gemini-cli`, or `pi`) and restart:
+Open **Settings → Providers** (`/settings/admin/providers`) and select **Add key** for each provider you use — Anthropic, OpenAI, Google Gemini, OpenRouter, DeepSeek, plus the GitHub and npm tokens. Each key is encrypted on the server, never shown again after you save it, and takes effect on the next run with no restart and no redeploy. **Test** checks a key with a cheap request to the provider.
+
+You only need keys for the agents you use. The default self-hosting `factory/` uses Pi with DeepSeek Flash through the DeepSeek API (`deepseek/deepseek-flash`), so it only needs a DeepSeek key (and a GitHub token to push branches and open pull requests). If you switch to `examples/sample-factory`, its workers use Claude Code (`ANTHROPIC_API_KEY`) and also require `NPM_READ_TOKEN` (add a token on the same page, or keep the placeholder from `.env.example`).
+
+Prefer the environment? The same keys still work in `.env`, and are used only when no key is stored in Settings → Providers. Set them and restart:
 
 ```bash title=".env"
-DEEPFACTORY_HARNESS=auto
 DEEPSEEK_API_KEY=sk-...
+GITHUB_TOKEN=ghp_...
 ```
-
-You only need the keys for the agents you use. The default self-hosting `factory/` uses Pi with DeepSeek Flash through the DeepSeek API (`deepseek/deepseek-flash`), so it only needs `DEEPSEEK_API_KEY` (and `GITHUB_TOKEN` to push branches and open pull requests). If you switch to `examples/sample-factory`, its workers use Claude Code (`ANTHROPIC_API_KEY`) and also require `NPM_READ_TOKEN` (keep the placeholder from `.env.example` or set a real token).
 
 ```bash
 docker compose up -d
 ```
+
+See [Providers](/docs/foundry-config/providers) for the wizard, the providers page, and which providers unlock which agents.
 </Step>
 </Steps>
 
@@ -125,10 +131,10 @@ Build the static web UI once, then serve the API and UI together on `http://127.
 
 ```bash
 bun run build:web
-bun run serve -- --harness mock --sandbox local
+bun run serve -- --sandbox local
 ```
 
-`bun run serve` loads `factory/` and `factory/runtime.yaml` by default (use `bun run serve:sample` for `examples/sample-factory`). To inspect active prerequisites and the runtime profile at any time, run:
+`bun run serve` loads `factory/` and `factory/runtime.yaml` by default (use `bun run serve:sample` for `examples/sample-factory`). Add provider keys under **Settings → Providers** in the UI; until you do, runs use the practice agent. To inspect active prerequisites and the runtime profile at any time, run:
 
 ```bash
 ./apps/cli/src/index.ts doctor
@@ -147,10 +153,11 @@ deepfactory send "Fix the login page"
 
 To save your teammates the first command, [suggest the server in the repo](/docs/reference/cli#suggesting-a-server-to-your-team).
 
-The work shows in your terminal and in the web chat, and ends with a draft pull request. If it stops for an approval, run `deepfactory approve`, or `deepfactory revise "<what to change>"`. The pull request needs a git token on the server, such as `GITHUB_TOKEN`. Without one, add `--no-pr`. See [Sending Work](/docs/reference/cli#sending-work-deepfactory-send) for the `deepfactory` command and its flags.
+The work shows in your terminal and in the web chat, and ends with a draft pull request. If it stops for an approval, run `deepfactory approve`, or `deepfactory revise "<what to change>"`. The pull request needs a GitHub token on the server — add one in **Settings → Providers** or set `GITHUB_TOKEN`. Without one, add `--no-pr`. See [Sending Work](/docs/reference/cli#sending-work-deepfactory-send) for the `deepfactory` command and its flags.
 
 ## Next Steps
 
+- Add, test and replace provider keys in [Providers](/docs/foundry-config/providers).
 - Learn the split between [factory.yaml and runtime.yaml](/docs/concepts/open-factory-spec).
 - Launch runs against real repositories in [Launching Cloud Agent Runs](/docs/cloud-runs/launching-runs).
 - Deploy to a VPS with [Dokploy & Coolify](/docs/self-hosting/dokploy-and-coolify).

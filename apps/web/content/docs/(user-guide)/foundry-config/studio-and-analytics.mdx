@@ -1,19 +1,22 @@
 ---
 title: Admin, Server Factory & Spend Analytics
-description: Inspect the server's factory and health, manage per-repository secrets as an admin, and monitor token/USD spend, budgets, and webhook deliveries.
+description: Inspect the server's factory and health, manage provider keys and per-repository secrets as an admin, and monitor token/USD spend, budgets, and webhook deliveries.
 ---
 
-**Settings** (`/settings`) shows your account, your role, and details of the server you are connected to. Its **Admin** section holds the server's own factory, repo secrets, and reports:
+**Settings** (`/settings`) shows your account, your role, and details of the server you are connected to. Its **Admin** section holds the server's own factory, providers, repo secrets, and reports:
 
 | Page | Route | Purpose |
 | --- | --- | --- |
 | Server factory | `/settings/admin/factory` | Inspect server health, runtime adapters, workers, runners, scorers, the server's [Blueprint](/docs/foundry-config/blueprints) graph, and read-only **Factory files** |
+| Providers | `/settings/admin/providers` | Admin-only page to add, test and replace provider API keys, pick the default model and agent for new runs, and see which agents each key unlocks |
 | Repo secrets | `/settings/admin/secrets` | Admin-only form to add, update, or remove write-only secrets scoped to a [repository's own factory](/docs/foundry-config/repo-factories#giving-a-repo-a-secret) |
 | Scores | `/settings/admin/scores` | Browse [scorer](/docs/foundry-config/scorers-and-benchmarks) results |
 | Benchmarks | `/settings/admin/benchmarks` | Run and compare benchmark suites |
 | Analytics | `/settings/admin/analytics` | Track spend and inspect webhook deliveries |
 
-**Repo secrets** is shown only to `admin` accounts when sign-in is on, and its API (`/api/v1/repo-secrets`) returns `403 Forbidden` to `operator` and `viewer` accounts. The other Admin pages are readable by every signed-in user, and [roles](/docs/self-hosting/security-and-networking#roles) decide who can run benchmarks or start work.
+**Providers** and **Repo secrets** are shown only to `admin` accounts when sign-in is on, and their APIs (`/api/v1/providers`, `/api/v1/repo-secrets`) return `403 Forbidden` to `operator` and `viewer` accounts. The other Admin pages are readable by every signed-in user, and [roles](/docs/self-hosting/security-and-networking#roles) decide who can run benchmarks or start work.
+
+The first-run setup wizard is at `/onboarding`. It opens instead of the dashboard for an `admin` when sign-in is on and no provider key is stored or set in the environment.
 
 Old addresses continue to work:
 
@@ -50,6 +53,12 @@ With several servers, a write only reaches the one that received it. Restart the
 <Callout type="info" title="Read-only GitOps mounts">
 In Docker Compose deployments that mount the factory directory read-only (`:ro`), **Server factory → Factory files** browses files normally and `PUT /api/v1/factory/files` with `validateOnly: true` runs overlay checks, while writes fail safely at the filesystem layer.
 </Callout>
+
+## Providers (`/settings/admin/providers`)
+
+The **Providers** page sits above **Repo secrets** in the Admin section. It manages provider API keys, the default agent and model for new runs, and links to the first-run setup wizard at `/onboarding`. Keys are stored encrypted on the server and are write-only: after you save one, the page shows only its last 4 characters. It covers Anthropic, OpenAI, Google Gemini, OpenRouter, DeepSeek, and the GitHub and npm registry tokens, with a **Test** button and a model picker on each row. A key saved here beats the same environment variable and applies on the next run with no restart.
+
+When sign-in is on and no provider key exists yet, an admin is sent to `/onboarding` to add a key and choose a default. Skipping the wizard leaves runs on the practice agent (`mock`), with a banner linking back to the page. [Providers & Onboarding](/docs/foundry-config/providers) covers the wizard, the page and key rotation. Per-repo secrets below are separate and unchanged.
 
 ## Repo Secrets (`/settings/admin/secrets`)
 

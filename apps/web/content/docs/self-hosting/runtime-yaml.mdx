@@ -1,6 +1,6 @@
 ---
 title: runtime.yaml Reference
-description: Complete schema reference for runtime.yaml profiles covering state, artifacts, secrets, sandbox, harnesses, worker pool, LLM, notifiers, auth, budgets, limits, and server.
+description: Complete schema reference for runtime.yaml profiles covering state, artifacts, secrets, sandbox, harnesses, worker pool, LLM, repo factories, providers, notifiers, auth, budgets, limits, and server.
 ---
 
 A `runtime.yaml` file binds your portable Open Factory Spec directory to concrete infrastructure providers (`packages/core/src/runtime-config.ts`). Pass it via `--runtime <path>` or `DEEPFACTORY_RUNTIME`.
@@ -129,6 +129,8 @@ harnesses:
 
 `runtimeDir` must be an absolute path outside the workspace. Runs fail before the agent starts if it isn't, because the files there include the run's access token.
 
+`defaultOverride: auto` (or empty) honours each worker's own harness; with no provider key stored in **Settings → Providers** or set in the environment, `auto` runs the practice agent (`mock`).
+
 ### `worker`
 
 Control how a server picks up work:
@@ -177,7 +179,7 @@ coordinator:
     maxFileBytes: 10485760 # default max single document size in bytes (10 MB; HTTP 413 on overflow)
 ```
 
-- **`executionMode: direct`** (default) runs Foreman turns in-process using the configured [`llm`](#llm) provider, or offline `mock` mode when `harnesses.defaultOverride: mock` or `llm.provider: heuristic`. Replies return quickly without container cold-start or worker slots.
+- **`executionMode: direct`** (default) runs Foreman turns in-process using the configured [`llm`](#llm) provider, or offline `mock` mode when `harnesses.defaultOverride: mock`, `llm.provider: heuristic`, or no model provider key is configured at all. Replies return quickly without container cold-start or worker slots.
 - **`executionMode: sandbox`** runs each Foreman turn inside a no-repo CLI-harness sandbox on the coordinator lane, calling `POST /api/v1/mcp/multi-agent` with a coordinator-scoped token (`role: "coordinator"`).
 - **Quotas & spend caps** stay strictly operator-owned in `runtime.yaml`. Repo factories cannot raise or override them. Exceeding `coordinator.store` limits rejects the write cleanly without corrupting existing documents. Exceeding `maxDailySpendUsd` pauses turns and spawns until midnight UTC.
 
@@ -195,7 +197,9 @@ llm:
 
 Without `llm.model`, the server asks `claude-haiku-4-5` with an Anthropic key, or `gpt-6-luna` with an OpenAI key.
 
-For [OpenRouter](https://openrouter.ai), use its API like this, with the key in the server's environment or `.env.secrets`:
+`apiKeySecret` names the variable to resolve. A key stored for that provider in **Settings → Providers** is used first; otherwise the variable from the server's environment or `.env.secrets`.
+
+For [OpenRouter](https://openrouter.ai), use its API like this, with the key stored in **Settings → Providers**, or set in the server's environment or `.env.secrets`:
 
 ```yaml title="runtime.yaml"
 llm:
@@ -217,7 +221,7 @@ llm:
 
 Every request goes to this one provider. If a scorer names its own `model`, write the name as this provider does, such as `anthropic/claude-haiku-4.5` for OpenRouter.
 
-When `llm` is omitted and harness is not `mock`, DeepFactory auto-detects `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` in the server's environment. Without either, a scorer that names a `model` gives [no score](/docs/foundry-config/scorers-and-benchmarks#when-the-model-doesnt-answer). Set `provider: heuristic` to grade everything with the simple check, without a model.
+When `llm` is omitted and harness is not `mock`, DeepFactory auto-detects an Anthropic or OpenAI key, stored in **Settings → Providers** or set in the server's environment or `.env.secrets`. Without either, a scorer that names a `model` gives [no score](/docs/foundry-config/scorers-and-benchmarks#when-the-model-doesnt-answer). Set `provider: heuristic` to grade everything with the simple check, without a model. Under a profile with no `llm` block, the client is chosen when the server starts, so a key added in the UI later reaches the evaluator and scorer judge on the next restart.
 
 ### `repoFactories`
 
@@ -234,6 +238,19 @@ repoFactories:
 `hosts` and `images` take exact names, without `*`. They apply to every repo, so only add what you'd let anyone who can push to one of them use. A misspelt setting stops the server from starting.
 
 Keep `secretsDir` on a disk that survives a restart, and out of any repo.
+
+### `providers`
+
+Where provider keys added in **Settings → Providers** are kept. Everything here is optional:
+
+```yaml title="runtime.yaml"
+providers:
+  credentialsFile: /data/provider-credentials.json # default: .factory/provider-credentials.json in the factory folder
+```
+
+Keys are stored encrypted in that file, with their encryption key in `provider-credentials.key` beside it unless [`DEEPFACTORY_CREDENTIALS_KEY`](/docs/reference/environment-variables#state-artifacts-secrets) is set. The Docker Compose profiles set `/data/provider-credentials.json`, because `/factory` is read-only.
+
+Keep `credentialsFile` on a disk that survives a restart, and out of any repo. A misspelt setting stops the server from starting. See [Providers](/docs/foundry-config/providers).
 
 ### `notifiers`
 
