@@ -26,6 +26,20 @@ sandbox:
 # volume, because the factory folder is read-only here.
 repoFactories:
   secretsDir: /data/repo-secrets
+  # Hosts every repo's own factory may reach, on top of the package registries, GitHub and
+  # whatever the server's own factory allows. The default factory calls the DeepSeek API
+  # directly for workers, the Foreman and scorers.
+  hosts:
+    - api.deepseek.com
+
+# Powers the Foreman (direct mode), Blueprint routing, and rubric scoring via the DeepSeek API.
+# DeepSeek is OpenAI-compatible, so the provider stays "openai".
+# Set DEEPFACTORY_LLM_PROVIDER=heuristic for offline deterministic evaluation.
+llm:
+  provider: ${DEEPFACTORY_LLM_PROVIDER:-openai}
+  model: deepseek-flash
+  apiKeySecret: DEEPSEEK_API_KEY
+  baseUrl: https://api.deepseek.com
 
 harnesses:
   # Set DEEPFACTORY_HARNESS=auto (or empty) to use each worker's configured harness (claude-code / codex).

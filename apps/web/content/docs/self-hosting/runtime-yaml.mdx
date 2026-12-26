@@ -219,6 +219,8 @@ Every request goes to this one provider. If a scorer names its own `model`, writ
 
 When `llm` is omitted and harness is not `mock`, DeepFactory auto-detects `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` in the server's environment. Without either, a scorer that names a `model` gives [no score](/docs/foundry-config/scorers-and-benchmarks#when-the-model-doesnt-answer). Set `provider: heuristic` to grade everything with the simple check, without a model.
 
+The self-hosted Docker Compose profile ([`examples/runtime.docker-compose.yaml`](/docs/self-hosting/docker-compose)) wires `llm` to DeepSeek Flash through `DEEPSEEK_API_KEY` and adds `api.deepseek.com` to `repoFactories.hosts`, so the default `factory/` and a repo's own factory can call DeepSeek directly.
+
 ### `repoFactories`
 
 Set the limits for [factories that repos bring themselves](/docs/foundry-config/repo-factories). Everything here is optional:
