@@ -41,7 +41,7 @@ deepfactory validate examples/sample-factory --json
 }
 ```
 
-Keys under `x-deepfactory` that this version doesn't know give an `UNKNOWN_EXTENSION_KEY` warning, because they are ignored. `INVALID_EXTENSION` means that `x-deepfactory` isn't a mapping. `INVALID_PARALLEL_STAGES` means that a list of [stages that run at the same time](/docs/foundry-config/blueprints#stages-that-run-at-the-same-time) breaks a rule, and says which.
+Keys under `x-deepfactory` that this version doesn't know give an `UNKNOWN_EXTENSION_KEY` warning, because they are ignored. `INVALID_EXTENSION` means that `x-deepfactory` isn't a mapping. `INVALID_COORDINATOR_EXTENSION` reports invalid `x-deepfactory.coordinator` values or unknown worker names. `INVALID_PARALLEL_STAGES` reports rule violations in [stages that run at the same time](/docs/foundry-config/blueprints#stages-that-run-at-the-same-time).
 
 ### Check a repo's own factory
 

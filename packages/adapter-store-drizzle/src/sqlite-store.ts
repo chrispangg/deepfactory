@@ -2827,6 +2827,22 @@ export class SqliteStateStore implements StateStore {
     return rows.map(mapRawProjectDocumentRow);
   }
 
+  async getProjectDocumentUsage(
+    workspaceId: string,
+  ): Promise<{ fileCount: number; totalBytes: number }> {
+    const row = this.sqlite
+      .query<{ file_count: number; total_bytes: number }, [string]>(
+        `SELECT COUNT(*) AS file_count, COALESCE(SUM(size_bytes), 0) AS total_bytes
+         FROM project_documents
+         WHERE workspace_id = ?`,
+      )
+      .get(workspaceId);
+    return {
+      fileCount: Number(row?.file_count ?? 0),
+      totalBytes: Number(row?.total_bytes ?? 0),
+    };
+  }
+
   async deleteProjectDocument(
     workspaceId: string,
     target: { id?: string; path?: string },

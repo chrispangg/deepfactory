@@ -217,9 +217,22 @@ export async function harvestWorkspaceMediaFromSandbox(
   options: HarvestWorkspaceMediaOptions,
 ): Promise<HarvestWorkspaceMediaResult> {
   const { sandbox, handle, workspaceLibrary, workspaceId, runId } = options;
+  const libraryQuotas = workspaceLibrary.getQuotas();
   const maxFiles = Math.max(1, options.maxFiles ?? DEFAULT_MEDIA_HARVEST_MAX_FILES);
-  const maxFileBytes = Math.max(1024, options.maxFileBytes ?? DEFAULT_MEDIA_HARVEST_MAX_FILE_BYTES);
-  const maxTotalBytes = Math.max(maxFileBytes, options.maxTotalBytes ?? DEFAULT_MEDIA_HARVEST_MAX_TOTAL_BYTES);
+  const maxFileBytes = Math.max(
+    1,
+    Math.min(
+      options.maxFileBytes ?? DEFAULT_MEDIA_HARVEST_MAX_FILE_BYTES,
+      libraryQuotas.maxFileBytes,
+    ),
+  );
+  const maxTotalBytes = Math.max(
+    maxFileBytes,
+    Math.min(
+      options.maxTotalBytes ?? DEFAULT_MEDIA_HARVEST_MAX_TOTAL_BYTES,
+      libraryQuotas.maxTotalBytes,
+    ),
+  );
 
   const mediaDir = buildSandboxMediaDir(runId, handle.rootDir);
   let rawFiles: Record<string, Uint8Array>;

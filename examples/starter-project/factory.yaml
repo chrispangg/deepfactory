@@ -1,0 +1,42 @@
+schemaVersion: "0.2.0"
+name: starter-project
+description: Zero-placeholder Open Factory Spec v0.2.0 starter factory with Foreman Coordinator, Builder, and Reviewer (Gear 1 default; add a blueprint block when ready for Gear 2 gated workflows).
+
+codeForges:
+  - github
+
+repositories: []
+
+networkPolicy:
+  allowedHosts:
+    - openrouter.ai
+    - github.com
+    - api.github.com
+    - codeload.github.com
+    - objects.githubusercontent.com
+    - raw.githubusercontent.com
+    - registry.npmjs.org
+    - registry.yarnpkg.com
+    - nodejs.org
+
+workerDefaults:
+  harness:
+    type: pi
+    model: openrouter/deepseek/deepseek-v4.1-flash
+    reasoningLevel: medium
+    auth:
+      source: environment
+  runner: linux-standard
+
+x-deepfactory:
+  coordinator:
+    defaultDispatch: worker
+    workers:
+      - builder
+      - reviewer
+    boardColumns:
+      - queued
+      - in_progress
+      - needs_you
+      - in_review
+      - done

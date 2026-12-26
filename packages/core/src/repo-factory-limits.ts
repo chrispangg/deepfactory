@@ -1,14 +1,18 @@
 import { DEFAULT_SANDBOX_IMAGE, sandboxImageNames } from "@deepagentsdk/factory-protocol";
 import {
+  COORDINATOR_DEFAULT_DISPATCH_VALUES,
+  COORDINATOR_EXTENSION_KEYS,
   computeRunnerHash,
   type BlueprintGate,
   type CompiledFactory,
+  type CoordinatorDefaultDispatch,
   type ExecutionModel,
   type McpServerEntry,
   type NetworkPolicy,
   type RepositoryDecl,
   type ResolvedBlueprint,
   type ResolvedBlueprintStage,
+  type ResolvedCoordinatorConfig,
   type ResolvedRunner,
   type ResolvedScorer,
   type ResolvedWorker,
@@ -147,6 +151,20 @@ function isSafeName(name: string, pattern: RegExp = NAME_RE): boolean {
     !(name in Object.prototype) && name !== "prototype";
 }
 
+const MAX_COORDINATOR_BOARD_COLUMNS = 20;
+const MAX_COORDINATOR_COLUMN_LENGTH = 50;
+const VALID_COORDINATOR_DISPATCH = new Set<string>(COORDINATOR_DEFAULT_DISPATCH_VALUES);
+const ALLOWED_COORDINATOR_KEYS = new Set<string>(COORDINATOR_EXTENSION_KEYS);
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function hasParallelInside(stage: ResolvedBlueprintStage | undefined): boolean {
+  if (stage?.kind !== "scope") return false;
+  return stage.parallel !== undefined || Object.values(stage.stages).some(hasParallelInside);
+}
+
 /**
  * Checks a compiled factory against the limits and returns a new one built only from fields that
  * were checked. Run that copy, never the original.
@@ -178,6 +196,235 @@ export function confineRepoFactory(
   };
   const ignoreExtensions = (item: { extensions?: Record<string, unknown> }) => {
     if (item.extensions) notice("Settings that start with x- are ignored.");
+  };
+
+  const checkParallelExtensions = (
+    extensions: Record<string, unknown> | undefined,
+    parallel: string[][] | undefined,
+    stages: Record<string, ResolvedBlueprintStage>,
+    where: string,
+  ): { parallel?: string[][]; extensions?: Record<string, unknown> } => {
+    if (extensions) {
+      const otherTopKeys = Object.keys(extensions).filter((key) => key !== "x-deepfactory");
+      if (otherTopKeys.length > 0) {
+        notice("Settings that start with x- are ignored.");
+      }
+      const deepFactoryExt = extensions["x-deepfactory"];
+      if (deepFactoryExt !== undefined) {
+        if (!isPlainObject(deepFactoryExt)) {
+          refuse(`The x-deepfactory setting on ${where} must be a mapping.`);
+        } else {
+          const unknownKeys = Object.keys(deepFactoryExt).filter((key) => key !== "parallel");
+          if (unknownKeys.length > 0) {
+            notice("Settings that start with x- are ignored.");
+          }
+        }
+      }
+    }
+
+    const rawParallel =
+      parallel ??
+      (isPlainObject(extensions?.["x-deepfactory"])
+        ? (extensions!["x-deepfactory"] as Record<string, unknown>).parallel
+        : undefined);
+    if (rawParallel === undefined) return {};
+
+    const isValidList =
+      Array.isArray(rawParallel) &&
+      rawParallel.length > 0 &&
+      rawParallel.every(
+        (group) =>
+          Array.isArray(group) &&
+          group.length >= 2 &&
+          group.every((name) => typeof name === "string" && name.length > 0),
+      );
+    if (!isValidList) {
+      refuse(`The x-deepfactory.parallel setting on ${where} must be a list of stage lists with at least two stages each.`);
+      return {};
+    }
+
+    const seen = new Set<string>();
+    const checkedParallel: string[][] = [];
+    for (const group of rawParallel as string[][]) {
+      const checkedGroup: string[] = [];
+      for (const stageName of group) {
+        if (!Object.hasOwn(stages, stageName)) {
+          refuse(`The x-deepfactory.parallel setting on ${where} references unknown stage "${stageName}".`);
+          continue;
+        }
+        if (seen.has(stageName)) {
+          refuse(`The x-deepfactory.parallel setting on ${where} lists stage "${stageName}" more than once.`);
+          continue;
+        }
+        if (hasParallelInside(stages[stageName])) {
+          refuse(`The x-deepfactory.parallel setting on ${where} cannot include stage "${stageName}" because it contains nested parallel stages.`);
+          continue;
+        }
+        seen.add(stageName);
+        checkedGroup.push(stageName);
+      }
+      checkedParallel.push(checkedGroup);
+    }
+
+    return {
+      parallel: checkedParallel,
+      extensions: {
+        "x-deepfactory": {
+          parallel: checkedParallel.map((group) => [...group]),
+        },
+      },
+    };
+  };
+
+  const checkCoordinatorExtensions = (
+    extensions: Record<string, unknown> | undefined,
+    coordinator: ResolvedCoordinatorConfig | undefined,
+    workers: Record<string, ResolvedWorker>,
+  ): { coordinator?: ResolvedCoordinatorConfig; extensions?: Record<string, unknown> } => {
+    let rawCoordinator: unknown = coordinator;
+    if (extensions) {
+      const otherTopKeys = Object.keys(extensions).filter((key) => key !== "x-deepfactory");
+      if (otherTopKeys.length > 0) {
+        notice("Settings that start with x- are ignored.");
+      }
+      const deepFactoryExt = extensions["x-deepfactory"];
+      if (deepFactoryExt !== undefined) {
+        if (!isPlainObject(deepFactoryExt)) {
+          refuse("The x-deepfactory setting on the factory must be a mapping.");
+        } else {
+          const unknownDeepFactoryKeys = Object.keys(deepFactoryExt).filter(
+            (key) => key !== "coordinator",
+          );
+          if (unknownDeepFactoryKeys.length > 0) {
+            notice("Settings that start with x- are ignored.");
+          }
+          if ("coordinator" in deepFactoryExt) {
+            const rawExtCoord = deepFactoryExt.coordinator;
+            if (!isPlainObject(rawExtCoord)) {
+              refuse("The x-deepfactory.coordinator setting on the factory must be a mapping.");
+            } else {
+              const unknownCoordKeys = Object.keys(rawExtCoord).filter(
+                (key) => !ALLOWED_COORDINATOR_KEYS.has(key),
+              );
+              if (unknownCoordKeys.length > 0) {
+                notice(
+                  `Ignored unknown or operator-only x-deepfactory.coordinator keys (${unknownCoordKeys.join(", ")}); operator limits stay in runtime.yaml.`,
+                );
+              }
+              if (rawCoordinator === undefined) {
+                rawCoordinator = rawExtCoord;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if (rawCoordinator === undefined) return {};
+    if (!isPlainObject(rawCoordinator)) {
+      refuse("The x-deepfactory.coordinator setting on the factory must be a mapping.");
+      return {};
+    }
+
+    const unknownObjKeys = Object.keys(rawCoordinator).filter(
+      (key) => !ALLOWED_COORDINATOR_KEYS.has(key),
+    );
+    if (unknownObjKeys.length > 0) {
+      notice(
+        `Ignored unknown or operator-only x-deepfactory.coordinator keys (${unknownObjKeys.join(", ")}); operator limits stay in runtime.yaml.`,
+      );
+    }
+
+    const checked: ResolvedCoordinatorConfig = {};
+
+    if (rawCoordinator.defaultDispatch !== undefined) {
+      if (
+        typeof rawCoordinator.defaultDispatch !== "string" ||
+        !VALID_COORDINATOR_DISPATCH.has(rawCoordinator.defaultDispatch)
+      ) {
+        refuse(
+          `The x-deepfactory.coordinator.defaultDispatch value "${String(rawCoordinator.defaultDispatch)}" isn't allowed.`,
+        );
+      } else {
+        checked.defaultDispatch = rawCoordinator.defaultDispatch as CoordinatorDefaultDispatch;
+      }
+    }
+
+    if (rawCoordinator.workers !== undefined) {
+      if (!Array.isArray(rawCoordinator.workers)) {
+        refuse("The x-deepfactory.coordinator.workers setting must be a list of worker names.");
+      } else {
+        const seen = new Set<string>();
+        const checkedWorkers: string[] = [];
+        for (const entry of rawCoordinator.workers) {
+          if (typeof entry !== "string" || !entry.trim()) {
+            refuse("Every entry in x-deepfactory.coordinator.workers must be a worker name.");
+            continue;
+          }
+          const name = entry.trim();
+          if (!checkName("worker", name)) continue;
+          checkReference("worker", name, workers);
+          if (seen.has(name)) {
+            refuse(`The worker "${name}" is listed more than once in x-deepfactory.coordinator.workers.`);
+            continue;
+          }
+          seen.add(name);
+          checkedWorkers.push(name);
+        }
+        checked.workers = checkedWorkers;
+      }
+    }
+
+    if (rawCoordinator.boardColumns !== undefined) {
+      if (
+        !Array.isArray(rawCoordinator.boardColumns) ||
+        rawCoordinator.boardColumns.length === 0
+      ) {
+        refuse("The x-deepfactory.coordinator.boardColumns setting must be a non-empty list of column names.");
+      } else if (rawCoordinator.boardColumns.length > MAX_COORDINATOR_BOARD_COLUMNS) {
+        refuse(
+          `The x-deepfactory.coordinator.boardColumns setting has more than ${MAX_COORDINATOR_BOARD_COLUMNS} columns.`,
+        );
+      } else {
+        const seen = new Set<string>();
+        const checkedColumns: string[] = [];
+        for (const entry of rawCoordinator.boardColumns) {
+          if (typeof entry !== "string" || entry.trim().length === 0) {
+            refuse("Every entry in x-deepfactory.coordinator.boardColumns must be a non-empty string.");
+            continue;
+          }
+          const cleaned = cleanText(entry.trim(), MAX_COORDINATOR_COLUMN_LENGTH).trim();
+          if (!cleaned) {
+            refuse("Every entry in x-deepfactory.coordinator.boardColumns must be a non-empty string.");
+            continue;
+          }
+          if (seen.has(cleaned)) {
+            refuse(`The board column "${cleaned}" is listed more than once in x-deepfactory.coordinator.boardColumns.`);
+            continue;
+          }
+          seen.add(cleaned);
+          checkedColumns.push(cleaned);
+        }
+        checked.boardColumns = checkedColumns;
+      }
+    }
+
+    return {
+      coordinator: checked,
+      extensions: {
+        "x-deepfactory": {
+          coordinator: {
+            ...(checked.defaultDispatch !== undefined
+              ? { defaultDispatch: checked.defaultDispatch }
+              : {}),
+            ...(checked.workers !== undefined ? { workers: [...checked.workers] } : {}),
+            ...(checked.boardColumns !== undefined
+              ? { boardColumns: [...checked.boardColumns] }
+              : {}),
+          },
+        },
+      },
+    };
   };
   const isThisRepo = (repo: RepositoryDecl) =>
     repo.owner.toLowerCase() === repository.owner.toLowerCase() &&
@@ -375,7 +622,6 @@ export function confineRepoFactory(
         return checked;
       }
       if (!checkName("stage", name)) continue;
-      ignoreExtensions(stage);
       const shared = {
         name,
         ...(stage.displayName !== undefined ? { displayName: stage.displayName } : {}),
@@ -387,20 +633,31 @@ export function confineRepoFactory(
         to: copyEdges(stage.to),
       };
       stageIndex[name] = { scopePath, worker: stage.worker, kind: stage.kind };
-      checked[name] =
-        stage.kind === "scope"
-          ? {
-              kind: "scope",
-              ...shared,
-              start: copyEdges(stage.start),
-              stages: checkStages(stage.stages, [...scopePath, name]),
-            }
-          : {
-              kind: "leaf",
-              ...shared,
-              prompt: stage.prompt,
-              ...(stage.promptFile !== undefined ? { promptFile: stage.promptFile } : {}),
-            };
+      if (stage.kind === "scope") {
+        const nestedStages = checkStages(stage.stages, [...scopePath, name]);
+        const scopeParallel = checkParallelExtensions(
+          stage.extensions,
+          stage.parallel,
+          nestedStages,
+          `stage "${name}"`,
+        );
+        checked[name] = {
+          kind: "scope",
+          ...shared,
+          start: copyEdges(stage.start),
+          stages: nestedStages,
+          ...(scopeParallel.parallel ? { parallel: scopeParallel.parallel } : {}),
+          ...(scopeParallel.extensions ? { extensions: scopeParallel.extensions } : {}),
+        };
+      } else {
+        ignoreExtensions(stage);
+        checked[name] = {
+          kind: "leaf",
+          ...shared,
+          prompt: stage.prompt,
+          ...(stage.promptFile !== undefined ? { promptFile: stage.promptFile } : {}),
+        };
+      }
     }
     return checked;
   };
@@ -456,9 +713,12 @@ export function confineRepoFactory(
     return checked;
   };
 
-  ignoreExtensions(source);
+  const coordinatorCheck = checkCoordinatorExtensions(
+    source.extensions,
+    source.coordinator,
+    source.workers,
+  );
   const { blueprint } = source;
-  if (blueprint) ignoreExtensions(blueprint);
   const others = source.repositories.filter((repo) => !isThisRepo(repo));
   if (others.length > 0) {
     notice(
@@ -501,19 +761,32 @@ export function confineRepoFactory(
     runners: checkEach("runner", source.runners, checkRunner),
     skills: checkSkills(source.skills),
     ...(blueprint
-      ? {
-          blueprint: {
-            worker: checkReference("worker", blueprint.worker, source.workers),
-            start: copyEdges(blueprint.start),
-            stages: checkStages(blueprint.stages, []),
-            stageIndex,
-          },
-        }
+      ? (() => {
+          const checkedStages = checkStages(blueprint.stages, []);
+          const blueprintParallel = checkParallelExtensions(
+            blueprint.extensions,
+            blueprint.parallel,
+            checkedStages,
+            "the blueprint",
+          );
+          return {
+            blueprint: {
+              worker: checkReference("worker", blueprint.worker, source.workers),
+              start: copyEdges(blueprint.start),
+              stages: checkedStages,
+              ...(blueprintParallel.parallel ? { parallel: blueprintParallel.parallel } : {}),
+              stageIndex,
+              ...(blueprintParallel.extensions ? { extensions: blueprintParallel.extensions } : {}),
+            },
+          };
+        })()
       : {}),
+    ...(coordinatorCheck.coordinator ? { coordinator: coordinatorCheck.coordinator } : {}),
     automations: {},
     webhooks: {},
     scorers: checkEach("scorer", source.scorers, checkScorer),
     benchmarks: {},
+    ...(coordinatorCheck.extensions ? { extensions: coordinatorCheck.extensions } : {}),
   };
 
   return problems.size > 0

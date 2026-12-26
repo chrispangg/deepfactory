@@ -289,6 +289,14 @@ export interface ResolvedBenchmarkSuite {
   tasks: ResolvedBenchmarkTask[];
 }
 
+export type CoordinatorDefaultDispatch = "worker" | "blueprint" | "auto";
+
+export interface ResolvedCoordinatorConfig {
+  defaultDispatch?: CoordinatorDefaultDispatch;
+  workers?: string[];
+  boardColumns?: string[];
+}
+
 export interface CompiledFactory {
   schemaVersion: "0.2.0";
   rootDir: string;
@@ -306,6 +314,8 @@ export interface CompiledFactory {
   runners: Record<string, ResolvedRunner>;
   skills: ResolvedSkill[];
   blueprint?: ResolvedBlueprint;
+  /** Declarative Foreman Coordinator settings parsed from `x-deepfactory.coordinator`. */
+  coordinator?: ResolvedCoordinatorConfig;
   automations: Record<string, ResolvedAutomation>;
   webhooks: Record<string, ResolvedWebhook>;
   scorers: Record<string, ResolvedScorer>;

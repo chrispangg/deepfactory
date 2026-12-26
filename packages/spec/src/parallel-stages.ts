@@ -23,7 +23,9 @@ export function findUnknownExtensionKeys(raw: unknown, where: string, known: str
       message:
         key === "parallel"
           ? `'${DEEPFACTORY_EXTENSION}.parallel' on ${where} is ignored. It belongs on 'blueprint' or on a group of stages.`
-          : `'${DEEPFACTORY_EXTENSION}.${key}' on ${where} is unknown, so it's ignored.`,
+          : key === "coordinator"
+            ? `'${DEEPFACTORY_EXTENSION}.coordinator' on ${where} is ignored. It belongs at the top level of 'factory.yaml'.`
+            : `'${DEEPFACTORY_EXTENSION}.${key}' on ${where} is unknown, so it's ignored.`,
       file: "factory.yaml",
     }));
 }

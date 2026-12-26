@@ -42,6 +42,7 @@ import {
   assertCoordinatorCanSpawnWorker,
   COORDINATOR_TOOLS,
   executeCoordinatorTool,
+  findReachedWorkspaceDailySpendLimit,
   type CoordinatorToolDef,
 } from "./coordinator-tools.ts";
 import { resolveEnvironmentAuth, resolveRunAgent } from "./harness-launch.ts";
@@ -1282,6 +1283,15 @@ export function buildCoordinatorSystemPrompt(
     } else {
       sections.push("- Blueprint: none configured (use `spawn_worker_run` for delegation).");
     }
+
+    if (factory.coordinator?.defaultDispatch) {
+      sections.push(`- Preferred Dispatch Mode: \`${factory.coordinator.defaultDispatch}\``);
+    }
+    if (factory.coordinator?.boardColumns && factory.coordinator.boardColumns.length > 0) {
+      sections.push(
+        `- Board Columns: ${factory.coordinator.boardColumns.map((col) => `\`${col}\``).join(", ")}`,
+      );
+    }
   }
 
   sections.push("", "## Live Workspace Snapshot");
@@ -1590,8 +1600,10 @@ async function checkWorkspaceBudgets(options: {
   turnUsage: UsageMetrics | undefined;
   budgets?: RunBudgetConfig & TaskBudget;
   usageLimits?: UsageLimits;
+  maxDailySpendUsd?: number;
+  now?: () => number;
 }): Promise<string | undefined> {
-  const { workspace, stateStore, turnUsage, budgets, usageLimits } = options;
+  const { workspace, stateStore, turnUsage, budgets, usageLimits, maxDailySpendUsd, now } = options;
 
   // 1. Per-turn budget (maxRunTokens / maxRunCostUsd)
   const turnCheck = checkRunBudget(turnUsage, budgets);
@@ -1599,13 +1611,24 @@ async function checkWorkspaceBudgets(options: {
     return turnCheck.reason;
   }
 
-  // 2. Repo-factory daily spend cap
+  // 2. Coordinator workspace daily spend cap (runtime.yaml coordinator.maxDailySpendUsd)
+  if (maxDailySpendUsd !== undefined) {
+    const wsDailyReached = await findReachedWorkspaceDailySpendLimit(
+      stateStore,
+      workspace.id,
+      maxDailySpendUsd,
+      { now, extraCostUsd: turnUsage?.costUsd },
+    );
+    if (wsDailyReached) return wsDailyReached;
+  }
+
+  // 3. Repo-factory daily spend cap
   if (workspace.factorySource && usageLimits) {
     const dayReached = await usageLimits.findReachedDayLimit(workspace.factorySource);
     if (dayReached) return dayReached;
   }
 
-  // 3. Aggregate workspace task budget (maxTaskTokens / maxTaskCostUsd)
+  // 4. Aggregate workspace task budget (maxTaskTokens / maxTaskCostUsd)
   const taskLimit = usageLimits
     ? usageLimits.resolveTaskLimit({ factorySource: workspace.factorySource })
     : resolveTaskLimit(budgets);
@@ -1714,6 +1737,8 @@ export interface DirectCoordinatorTurnRunnerOptions {
   rolloverTokenThreshold?: number;
   maxSessionSummaryChars?: number;
   maxActiveChildrenPerWorkspace?: number;
+  maxDailySpendUsd?: number;
+  now?: () => number;
   summarizeWithLlm?: boolean;
   env?: Record<string, string | undefined>;
   /** Called immediately after an assistant workspace message is persisted (for SSE broadcast). */
@@ -1746,6 +1771,8 @@ export class DirectCoordinatorTurnRunner implements CoordinatorTurnRunner {
   private readonly rolloverTokenThreshold: number;
   private readonly maxSessionSummaryChars: number;
   private readonly maxActiveChildrenPerWorkspace?: number;
+  private readonly maxDailySpendUsd?: number;
+  private readonly now?: () => number;
   private readonly summarizeWithLlm: boolean;
   private readonly env?: Record<string, string | undefined>;
   private readonly onMessageUpdated?: (message: WorkspaceMessageRecord) => void;
@@ -1789,6 +1816,8 @@ export class DirectCoordinatorTurnRunner implements CoordinatorTurnRunner {
       options.maxSessionSummaryChars ?? DEFAULT_COORDINATOR_MAX_SUMMARY_CHARS,
     );
     this.maxActiveChildrenPerWorkspace = options.maxActiveChildrenPerWorkspace;
+    this.maxDailySpendUsd = options.maxDailySpendUsd;
+    this.now = options.now;
     this.summarizeWithLlm = options.summarizeWithLlm ?? true;
     this.env = options.env;
     this.onMessageUpdated = options.onMessageUpdated;
@@ -1863,6 +1892,8 @@ export class DirectCoordinatorTurnRunner implements CoordinatorTurnRunner {
       turnUsage: cumulativeUsage,
       budgets: this.budgets,
       usageLimits: this.usageLimits,
+      maxDailySpendUsd: this.maxDailySpendUsd,
+      now: this.now,
     });
     if (initialBudgetRefusal) {
       return finishWithBudgetRefusal(initialBudgetRefusal);
@@ -1921,6 +1952,8 @@ export class DirectCoordinatorTurnRunner implements CoordinatorTurnRunner {
         turnUsage: cumulativeUsage,
         budgets: this.budgets,
         usageLimits: this.usageLimits,
+        maxDailySpendUsd: this.maxDailySpendUsd,
+        now: this.now,
       });
       if (budgetRefusal) {
         return finishWithBudgetRefusal(budgetRefusal);
@@ -1979,6 +2012,8 @@ export class DirectCoordinatorTurnRunner implements CoordinatorTurnRunner {
               factory,
               secretRedactor: redactor,
               maxActiveChildrenPerWorkspace: this.maxActiveChildrenPerWorkspace,
+              maxDailySpendUsd: this.maxDailySpendUsd,
+              now: this.now,
               onTaskStarted: this.onTaskStarted,
               onProjectTaskUpdated: this.onProjectTaskUpdated,
               onProjectDocumentUpdated: this.onProjectDocumentUpdated,
@@ -2029,6 +2064,8 @@ export class DirectCoordinatorTurnRunner implements CoordinatorTurnRunner {
           turnUsage: cumulativeUsage,
           budgets: this.budgets,
           usageLimits: this.usageLimits,
+          maxDailySpendUsd: this.maxDailySpendUsd,
+          now: this.now,
         });
         if (!finalBudgetRefusal) {
           try {
@@ -2131,6 +2168,8 @@ export interface SandboxCoordinatorTurnRunnerOptions {
   keepRecentMessages?: number;
   rolloverTokenThreshold?: number;
   maxSessionSummaryChars?: number;
+  maxDailySpendUsd?: number;
+  now?: () => number;
   env?: Record<string, string | undefined>;
   workspaceLibrary?: WorkspaceLibrary;
   onMessageUpdated?: (message: WorkspaceMessageRecord) => void;
@@ -2158,6 +2197,8 @@ export class SandboxCoordinatorTurnRunner implements CoordinatorTurnRunner {
   private readonly keepRecentMessages: number;
   private readonly rolloverTokenThreshold: number;
   private readonly maxSessionSummaryChars: number;
+  private readonly maxDailySpendUsd?: number;
+  private readonly now?: () => number;
   private readonly env?: Record<string, string | undefined>;
   private readonly workspaceLibrary?: WorkspaceLibrary;
   private readonly onMessageUpdated?: (message: WorkspaceMessageRecord) => void;
@@ -2193,6 +2234,8 @@ export class SandboxCoordinatorTurnRunner implements CoordinatorTurnRunner {
       256,
       options.maxSessionSummaryChars ?? DEFAULT_COORDINATOR_MAX_SUMMARY_CHARS,
     );
+    this.maxDailySpendUsd = options.maxDailySpendUsd;
+    this.now = options.now;
     this.env = options.env;
     this.workspaceLibrary = options.workspaceLibrary;
     this.onMessageUpdated = options.onMessageUpdated;
@@ -2239,6 +2282,8 @@ export class SandboxCoordinatorTurnRunner implements CoordinatorTurnRunner {
       turnUsage: cumulativeUsage,
       budgets: this.budgets,
       usageLimits: this.usageLimits,
+      maxDailySpendUsd: this.maxDailySpendUsd,
+      now: this.now,
     });
     if (initialBudgetRefusal) {
       const { redactText } = await buildTurnRedactor({
@@ -2275,6 +2320,8 @@ export class SandboxCoordinatorTurnRunner implements CoordinatorTurnRunner {
             turnUsage: cumulativeUsage,
             budgets: this.budgets,
             usageLimits: this.usageLimits,
+            maxDailySpendUsd: this.maxDailySpendUsd,
+            now: this.now,
           });
           if (refusal && !budgetExceededReason) {
             budgetExceededReason = refusal;
@@ -2558,6 +2605,8 @@ export interface CreateCoordinatorTurnRunnerOptions {
   rolloverTokenThreshold?: number;
   maxSessionSummaryChars?: number;
   maxActiveChildrenPerWorkspace?: number;
+  maxDailySpendUsd?: number;
+  now?: () => number;
   summarizeWithLlm?: boolean;
   env?: Record<string, string | undefined>;
   workspaceLibrary?: WorkspaceLibrary;
@@ -2595,6 +2644,8 @@ export function createCoordinatorTurnRunner(
       keepRecentMessages: options.keepRecentMessages,
       rolloverTokenThreshold: options.rolloverTokenThreshold,
       maxSessionSummaryChars: options.maxSessionSummaryChars,
+      maxDailySpendUsd: options.maxDailySpendUsd,
+      now: options.now,
       env: options.env,
       workspaceLibrary,
       onMessageUpdated: options.onMessageUpdated,
@@ -2633,6 +2684,8 @@ export function createCoordinatorTurnRunner(
     rolloverTokenThreshold: options.rolloverTokenThreshold,
     maxSessionSummaryChars: options.maxSessionSummaryChars,
     maxActiveChildrenPerWorkspace: options.maxActiveChildrenPerWorkspace,
+    maxDailySpendUsd: options.maxDailySpendUsd,
+    now: options.now,
     summarizeWithLlm: options.summarizeWithLlm,
     env: options.env,
     workspaceLibrary,

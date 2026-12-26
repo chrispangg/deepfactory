@@ -1169,18 +1169,19 @@ describe.each(DATABASES)("Foreman Task Board & Workspace Library persistence (%s
     expect(taskB1.taskKey).toBe("DF-1");
 
     // Deleting DF-5 does NOT reuse DF-5; next task gets DF-6
+    const df1 = createdA.find((t) => t.taskKey === "DF-1")!;
     const df5 = await store.getProjectTask("ws-board-a", "DF-5");
     expect(df5).not.toBeNull();
     expect(await store.deleteProjectTask("ws-board-a", "DF-5", 0)).toBe(true);
     const df6 = await store.createProjectTask({
       workspaceId: "ws-board-a",
-      parentTaskId: createdA[0]!.id,
+      parentTaskId: df1.id,
       title: "Child of first",
       tags: ["subtask"],
       createdAt: t1,
     });
     expect(df6.taskKey).toBe("DF-6");
-    expect(df6.parentTaskId).toBe(createdA[0]!.id);
+    expect(df6.parentTaskId).toBe(df1.id);
 
     // Filtering + bounded limits
     expect(
@@ -1189,7 +1190,7 @@ describe.each(DATABASES)("Foreman Task Board & Workspace Library persistence (%s
       ),
     ).toBe(true);
     expect(
-      (await store.listProjectTasks("ws-board-a", { parentTaskId: createdA[0]!.id })).map(
+      (await store.listProjectTasks("ws-board-a", { parentTaskId: df1.id })).map(
         (t) => t.taskKey,
       ),
     ).toEqual(["DF-6"]);
@@ -1203,7 +1204,7 @@ describe.each(DATABASES)("Foreman Task Board & Workspace Library persistence (%s
     // Optimistic version updates & conflicts
     const updated = await store.updateProjectTask(
       "ws-board-a",
-      createdA[0]!.taskKey,
+      df1.taskKey,
       {
         status: "needs_you",
         notes: "Needs review",
@@ -1219,7 +1220,7 @@ describe.each(DATABASES)("Foreman Task Board & Workspace Library persistence (%s
     expect(updated?.prRefs[0]?.number).toBe(10);
 
     try {
-      await store.updateProjectTask("ws-board-a", createdA[0]!.id, { title: "Stale" }, 0);
+      await store.updateProjectTask("ws-board-a", df1.id, { title: "Stale" }, 0);
       throw new Error("Expected VersionConflictError");
     } catch (err) {
       expect(err).toBeInstanceOf(VersionConflictError);
@@ -1228,7 +1229,7 @@ describe.each(DATABASES)("Foreman Task Board & Workspace Library persistence (%s
     }
 
     await expect(
-      store.deleteProjectTask("ws-board-a", createdA[0]!.id, 0),
+      store.deleteProjectTask("ws-board-a", df1.id, 0),
     ).rejects.toBeInstanceOf(VersionConflictError);
   });
 
@@ -1353,6 +1354,14 @@ describe.each(DATABASES)("Foreman Task Board & Workspace Library persistence (%s
       "docs/a_b.md",
     ]);
     expect(await store.listProjectDocuments("ws-lib", { limit: 2 })).toHaveLength(2);
+    expect(await store.getProjectDocumentUsage!("ws-lib")).toEqual({
+      fileCount: 4,
+      totalBytes: 39,
+    });
+    expect(await store.getProjectDocumentUsage!("ws-nonexistent")).toEqual({
+      fileCount: 0,
+      totalBytes: 0,
+    });
 
     // Rollback to v1 creates v3 and preserves full history [3, 2, 1]
     await expect(
@@ -1377,6 +1386,10 @@ describe.each(DATABASES)("Foreman Task Board & Workspace Library persistence (%s
     expect(rolled?.document.version).toBe(3);
     expect(rolled?.document.blobKey).toBe("workspaces/ws-lib/blobs/aaa111");
     expect(rolled?.document.etag).toBe("aaa111");
+    expect(await store.getProjectDocumentUsage!("ws-lib")).toEqual({
+      fileCount: 4,
+      totalBytes: 27,
+    });
     expect(rolled?.revision.summary).toBe("Restore v1");
 
     const revs = await store.listProjectDocumentRevisions("ws-lib", created.document.id);

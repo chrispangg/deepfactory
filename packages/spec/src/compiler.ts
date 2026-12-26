@@ -8,6 +8,7 @@ import {
   parseYamlMapping,
   readFileNoSymlink,
 } from "./parser.ts";
+import { readCoordinatorExtension } from "./coordinator-extension.ts";
 import { DEEPFACTORY_EXTENSION, findUnknownExtensionKeys, readParallelStages } from "./parallel-stages.ts";
 import { validateAgainstSchema } from "./schema-validator.ts";
 import type {
@@ -961,7 +962,12 @@ export function compileFactory(rootDirInput: string, options: CompileOptions = {
     }
   }
 
-  diagnostics.push(...findUnknownExtensionKeys(factoryData[DEEPFACTORY_EXTENSION], "the factory"));
+  const { coordinator: resolvedCoordinator, diagnostics: coordinatorDiagnostics } =
+    readCoordinatorExtension({
+      extension: factoryData[DEEPFACTORY_EXTENSION],
+      workers,
+    });
+  diagnostics.push(...coordinatorDiagnostics);
 
   // 8. Validate & compile Blueprint
   let resolvedBlueprint: ResolvedBlueprint | undefined;
@@ -1654,6 +1660,7 @@ export function compileFactory(rootDirInput: string, options: CompileOptions = {
     runners: sortRecord(runners),
     skills: factorySkills,
     ...(resolvedBlueprint ? { blueprint: resolvedBlueprint } : {}),
+    ...(resolvedCoordinator ? { coordinator: resolvedCoordinator } : {}),
     automations: sortRecord(automations),
     webhooks: sortRecord(webhooks),
     scorers: sortRecord(scorers),

@@ -575,4 +575,115 @@ describe("what a repo's factory gets", () => {
       expect(checked).toEqual(before);
     }
   });
+
+  test("preserves safe x-deepfactory.coordinator and x-deepfactory.parallel while stripping untrusted or operator-only keys", async () => {
+    const files: Files = {
+      ...extend(`x-deepfactory:
+  coordinator:
+    defaultDispatch: auto
+    workers: [maker, writer]
+    boardColumns: [queued, in_progress, done]
+    maxDailySpendUsd: 9999
+    maxWakesPerHour: 10000
+    store:
+      maxTotalMb: 99999
+  evilKey: true
+x-azure:
+  acrImage: evil/image
+blueprint:
+  worker: lead
+  x-deepfactory:
+    parallel: [[plan, docs]]
+    rogueBlueprintKey: true
+  start: { to: plan }
+  stages:
+    plan:
+      worker: maker
+      prompt: Plan
+      to: docs
+    docs:
+      worker: writer
+      prompt: Docs
+      to: verify
+    verify:
+      worker: maker
+      x-deepfactory:
+        parallel: [[lint, test]]
+      start: { to: lint }
+      stages:
+        lint: { worker: maker, prompt: Lint, to: test }
+        test: { worker: writer, prompt: Test, to: end }
+      to: end`),
+      "workers/maker/worker.md": "---\ndescription: Makes\n---\nMake.\n",
+      "workers/writer/worker.md": "---\ndescription: Writes\n---\nWrite.\n",
+    };
+
+    const { factory, notices } = await factoryOf(files);
+    expect(factory.coordinator).toEqual({
+      defaultDispatch: "auto",
+      workers: ["maker", "writer"],
+      boardColumns: ["queued", "in_progress", "done"],
+    });
+    expect(factory.extensions).toEqual({
+      "x-deepfactory": {
+        coordinator: {
+          defaultDispatch: "auto",
+          workers: ["maker", "writer"],
+          boardColumns: ["queued", "in_progress", "done"],
+        },
+      },
+    });
+    expect(factory.blueprint?.parallel).toEqual([["plan", "docs"]]);
+    expect(factory.blueprint?.extensions).toEqual({
+      "x-deepfactory": { parallel: [["plan", "docs"]] },
+    });
+    expect(factory.blueprint?.stages.verify).toMatchObject({
+      kind: "scope",
+      parallel: [["lint", "test"]],
+      extensions: { "x-deepfactory": { parallel: [["lint", "test"]] } },
+    });
+
+    // Untrusted / operator-only keys are completely stripped and never appear on the confined copy.
+    const serialized = JSON.stringify(factory);
+    expect(serialized).not.toContain("maxDailySpendUsd");
+    expect(serialized).not.toContain("maxWakesPerHour");
+    expect(serialized).not.toContain("maxTotalMb");
+    expect(serialized).not.toContain("evilKey");
+    expect(serialized).not.toContain("rogueBlueprintKey");
+    expect(serialized).not.toContain("x-azure");
+
+    expect(notices.join("\n")).toContain("operator limits stay in runtime.yaml");
+    expect(notices.join("\n")).toContain("Settings that start with x- are ignored.");
+  });
+
+  test("emits no x- ignored notice when only valid x-deepfactory.coordinator and x-deepfactory.parallel are used", async () => {
+    const files: Files = {
+      ...extend(`x-deepfactory:
+  coordinator:
+    defaultDispatch: worker
+    workers: [maker]
+blueprint:
+  worker: lead
+  x-deepfactory:
+    parallel: [[one, two]]
+  start: { to: one }
+  stages:
+    one: { worker: maker, prompt: One, to: two }
+    two: { worker: lead, prompt: Two, to: end }`),
+      "workers/maker/worker.md": "---\ndescription: Makes\n---\nMake.\n",
+    };
+
+    const { factory, notices } = await factoryOf(files);
+    expect(factory.coordinator).toEqual({ defaultDispatch: "worker", workers: ["maker"] });
+    expect(factory.blueprint?.parallel).toEqual([["one", "two"]]);
+    expect(notices.join("\n")).not.toContain("start with x-");
+    expect(notices.join("\n")).not.toContain("Ignored unknown");
+  });
+
+  test("refuses invalid x-deepfactory.coordinator worker reference in a repo factory", async () => {
+    const problems = await problemsOf(
+      extend(`x-deepfactory:\n  coordinator:\n    workers: [nonexistent]`),
+    );
+    expect(problems).toContain("worker 'nonexistent' is not declared");
+  });
 });

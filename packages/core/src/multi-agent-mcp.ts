@@ -398,6 +398,8 @@ export interface MultiAgentMcpServerOptions {
   secretRedactor?: SecretRedactor;
   /** Optional cap on simultaneously active child runs and Blueprint tasks per workspace. */
   maxActiveChildrenPerWorkspace?: number;
+  /** Optional UTC daily spend cap (USD) per workspace across coordinator turns and workspace runs. */
+  maxDailySpendUsd?: number;
   /** Optional callback to run newly started Blueprint tasks asynchronously (with SSE broadcasting). */
   onTaskStarted?: (taskId: string) => void;
   /** Optional callback invoked when coordinator tools create/update project_tasks rows. */
@@ -428,6 +430,7 @@ export class MultiAgentMcpServer {
   private readonly workspaceLibrary?: WorkspaceLibrary;
   private readonly secretRedactor?: SecretRedactor;
   private readonly maxActiveChildrenPerWorkspace?: number;
+  private readonly maxDailySpendUsd?: number;
   private readonly onTaskStarted?: (taskId: string) => void;
   private readonly onProjectTaskUpdated?: ProjectTaskUpdatedCallback;
   private readonly onProjectDocumentUpdated?: ProjectDocumentUpdatedCallback;
@@ -443,6 +446,7 @@ export class MultiAgentMcpServer {
     this.workspaceLibrary = options.workspaceLibrary;
     this.secretRedactor = options.secretRedactor;
     this.maxActiveChildrenPerWorkspace = options.maxActiveChildrenPerWorkspace;
+    this.maxDailySpendUsd = options.maxDailySpendUsd;
     this.onTaskStarted = options.onTaskStarted;
     this.onProjectTaskUpdated = options.onProjectTaskUpdated;
     this.onProjectDocumentUpdated = options.onProjectDocumentUpdated;
@@ -654,6 +658,7 @@ export class MultiAgentMcpServer {
         authorRunId,
         secretRedactor: this.secretRedactor,
         maxActiveChildrenPerWorkspace: this.maxActiveChildrenPerWorkspace,
+        maxDailySpendUsd: this.maxDailySpendUsd,
         onTaskStarted: this.onTaskStarted,
         onProjectTaskUpdated: this.onProjectTaskUpdated,
         onProjectDocumentUpdated: this.onProjectDocumentUpdated,

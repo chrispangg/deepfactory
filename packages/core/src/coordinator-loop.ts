@@ -7,6 +7,7 @@ import type {
   WorkspaceRecord,
 } from "@deepagentsdk/factory-protocol";
 import { SecretRedactor } from "./auth-guardrails.ts";
+import { findReachedWorkspaceDailySpendLimit } from "./coordinator-tools.ts";
 import { RunSlots, type RunSlot } from "./run-slots.ts";
 
 export const DEFAULT_COORDINATOR_DEBOUNCE_MS = 3_000;
@@ -51,6 +52,8 @@ export interface CoordinatorLoopOptions {
   leaseTtlMs?: number;
   /** Per-workspace wake cap within `wakeWindowMs` (default 30/hour). */
   maxWakesPerHour?: number;
+  /** Optional per-workspace UTC daily spend cap (USD) enforced before waking a turn runner. */
+  maxDailySpendUsd?: number;
   /** Window length in ms for wake rate limiting (default 1 hour). */
   wakeWindowMs?: number;
   /** Max execution attempts before permanently failing an event (default 3). */
@@ -78,6 +81,12 @@ export interface CoordinatorLoopOptions {
     events: CoordinatorEventRecord[];
     retryAt: string;
   }) => void;
+  onBudgetExceeded?: (info: {
+    workspace: WorkspaceRecord;
+    events: CoordinatorEventRecord[];
+    reason: string;
+    retryAt: string;
+  }) => void;
 }
 
 /**
@@ -97,6 +106,7 @@ export class CoordinatorLoop {
   private readonly pollIntervalMs: number;
   private readonly leaseTtlMs: number;
   private readonly maxWakesPerHour: number;
+  private readonly maxDailySpendUsd?: number;
   private readonly wakeWindowMs: number;
   private readonly maxAttempts: number;
   private readonly retryBaseDelayMs: number;
@@ -106,6 +116,7 @@ export class CoordinatorLoop {
   private readonly onTurnCompleted?: CoordinatorLoopOptions["onTurnCompleted"];
   private readonly onTurnFailed?: CoordinatorLoopOptions["onTurnFailed"];
   private readonly onRateLimited?: CoordinatorLoopOptions["onRateLimited"];
+  private readonly onBudgetExceeded?: CoordinatorLoopOptions["onBudgetExceeded"];
 
   private slot: RunSlot | null = null;
   private inLine: AbortController | null = null;
@@ -125,6 +136,12 @@ export class CoordinatorLoop {
     this.pollIntervalMs = options.pollIntervalMs ?? 500;
     this.leaseTtlMs = options.leaseTtlMs ?? 60_000;
     this.maxWakesPerHour = Math.max(1, options.maxWakesPerHour ?? DEFAULT_COORDINATOR_MAX_WAKES_PER_HOUR);
+    this.maxDailySpendUsd =
+      options.maxDailySpendUsd !== undefined &&
+      Number.isFinite(options.maxDailySpendUsd) &&
+      options.maxDailySpendUsd > 0
+        ? options.maxDailySpendUsd
+        : undefined;
     this.wakeWindowMs = Math.max(1_000, options.wakeWindowMs ?? DEFAULT_COORDINATOR_WAKE_WINDOW_MS);
     this.maxAttempts = Math.max(1, options.maxAttempts ?? DEFAULT_COORDINATOR_MAX_ATTEMPTS);
     this.retryBaseDelayMs = Math.max(10, options.retryBaseDelayMs ?? DEFAULT_COORDINATOR_RETRY_BASE_DELAY_MS);
@@ -134,6 +151,7 @@ export class CoordinatorLoop {
     this.onTurnCompleted = options.onTurnCompleted;
     this.onTurnFailed = options.onTurnFailed;
     this.onRateLimited = options.onRateLimited;
+    this.onBudgetExceeded = options.onBudgetExceeded;
   }
 
   start(): void {
@@ -317,6 +335,27 @@ export class CoordinatorLoop {
         });
         this.onRateLimited?.({ workspace, events, retryAt });
         return;
+      }
+
+      if (this.maxDailySpendUsd !== undefined) {
+        const budgetReason = await findReachedWorkspaceDailySpendLimit(
+          this.stateStore,
+          workspace.id,
+          this.maxDailySpendUsd,
+          { now: this.now },
+        );
+        if (budgetReason) {
+          const nextUtcMidnight = new Date(nowMs);
+          nextUtcMidnight.setUTCHours(24, 0, 0, 0);
+          const retryAt = nextUtcMidnight.toISOString();
+          await this.stateStore.completeCoordinatorEvents(eventIds, {
+            status: "failed",
+            errorMessage: budgetReason,
+            retryAt,
+          });
+          this.onBudgetExceeded?.({ workspace, events, reason: budgetReason, retryAt });
+          return;
+        }
       }
 
       const nextWindowStartedAt = inWindow ? workspace.wakeWindowStartedAt! : nowIso;

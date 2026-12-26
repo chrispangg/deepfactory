@@ -1,0 +1,9 @@
+description: Standard Linux x86_64 sandbox for starter project builds, tests, and code reviews.
+instanceShape:
+  vcpus: 2
+  memoryGb: 3
+platform:
+  os: linux
+  arch: x86_64
+  linux:
+    dockerImage: deepfactory-agents:2

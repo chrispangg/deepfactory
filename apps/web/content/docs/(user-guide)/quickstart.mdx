@@ -19,7 +19,7 @@ cd deepfactory
 cp .env.example .env
 ```
 
-`DEEPFACTORY_HARNESS` defaults to `mock` and mounts the repository's self-hosting `factory/` read-only at `/factory` (with Foreman enabled and `chrispangg/deepfactory` preconfigured as a selectable repository). Set `DEEPFACTORY_FACTORY_HOST_DIR=./examples/sample-factory` if you want the sample fixture instead.
+`DEEPFACTORY_HARNESS` defaults to `mock` and mounts the repository's self-hosting `factory/` read-only at `/factory`. For a zero-placeholder Gear 1 Foreman starter (`repositories: []`, no fake secrets), set `DEEPFACTORY_FACTORY_HOST_DIR=./examples/starter-project`. Set `./examples/sample-factory` for the full Blueprint fixture instead.
 </Step>
 
 <Step>

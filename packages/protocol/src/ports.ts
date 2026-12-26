@@ -1184,6 +1184,8 @@ export interface StateStore {
     workspaceId: string,
     filter?: ProjectDocumentListFilter,
   ): Promise<ProjectDocumentRecord[]>;
+  /** Returns aggregate file count and total byte size of active Library documents in a workspace. */
+  getProjectDocumentUsage?(workspaceId: string): Promise<{ fileCount: number; totalBytes: number }>;
   /**
    * Deletes a workspace Library document (and cascades its revisions). Returns `null` if not found.
    * Throws `VersionConflictError` when `expectedVersion` or `expectedEtag` fails to match.

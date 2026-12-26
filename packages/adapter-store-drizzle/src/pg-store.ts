@@ -2456,6 +2456,22 @@ export class PgStateStore implements StateStore {
     return res.rows.map(mapProjectDocumentRow);
   }
 
+  async getProjectDocumentUsage(
+    workspaceId: string,
+  ): Promise<{ fileCount: number; totalBytes: number }> {
+    const res = await this.pg.query(
+      `SELECT COUNT(*)::int AS file_count, COALESCE(SUM(size_bytes), 0)::bigint AS total_bytes
+       FROM project_documents
+       WHERE workspace_id = $1`,
+      [workspaceId],
+    );
+    const row = res.rows[0] as { file_count?: number | string; total_bytes?: number | string } | undefined;
+    return {
+      fileCount: Number(row?.file_count ?? 0),
+      totalBytes: Number(row?.total_bytes ?? 0),
+    };
+  }
+
   async deleteProjectDocument(
     workspaceId: string,
     target: { id?: string; path?: string },

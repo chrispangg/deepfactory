@@ -76,6 +76,15 @@ export interface RuntimeBlueprintConfig {
 
 export type CoordinatorExecutionMode = "direct" | "sandbox";
 
+export interface RuntimeCoordinatorStoreConfig {
+  /** Maximum number of Library documents stored per workspace (default 500). */
+  maxFiles?: number;
+  /** Maximum total Library storage per workspace in MiB (default 100). */
+  maxTotalMb?: number;
+  /** Maximum size in bytes of a single Library document (default 10 MiB). */
+  maxFileBytes?: number;
+}
+
 export interface RuntimeCoordinatorConfig {
   /** Set to false to opt out of the Foreman Coordinator workspace API & feature (default true). */
   enabled?: boolean;
@@ -87,8 +96,12 @@ export interface RuntimeCoordinatorConfig {
   maxWakesPerHour?: number;
   /** Debounce coalescing window in ms for background wake events (default 3000; user messages use 0ms). */
   debounceMs?: number;
-  /** Optional cap on simultaneously active child runs and Blueprint tasks per workspace. */
+  /** Maximum simultaneously active child runs and Blueprint tasks per workspace (default 10). */
   maxActiveChildrenPerWorkspace?: number;
+  /** Optional UTC daily spend cap (USD) per workspace across coordinator turns and workspace runs. */
+  maxDailySpendUsd?: number;
+  /** Optional Workspace Store ("Library") per-workspace storage quotas. */
+  store?: RuntimeCoordinatorStoreConfig;
 }
 
 export interface RuntimeLlmConfig {
@@ -286,6 +299,25 @@ function normalizeInterpolatedProfile(raw: Record<string, unknown>): RuntimeProf
         profile.coordinator.maxActiveChildrenPerWorkspace = maxActiveChildren;
       }
     }
+    const rawMaxDailySpendUsd = (
+      profile.coordinator as { maxDailySpendUsd?: unknown }
+    ).maxDailySpendUsd;
+    if (rawMaxDailySpendUsd !== undefined) {
+      const maxDailySpendUsd = coerceNumber(rawMaxDailySpendUsd);
+      if (rawMaxDailySpendUsd === "") {
+        delete profile.coordinator.maxDailySpendUsd;
+      } else if (maxDailySpendUsd === undefined || maxDailySpendUsd <= 0) {
+        throw new Error(
+          `runtime.yaml 'coordinator.maxDailySpendUsd' must be a number above 0, not '${String(rawMaxDailySpendUsd)}'.`,
+        );
+      } else {
+        profile.coordinator.maxDailySpendUsd = maxDailySpendUsd;
+      }
+    }
+    const rawStore = (profile.coordinator as { store?: unknown }).store;
+    if (rawStore !== undefined) {
+      profile.coordinator.store = parseCoordinatorStoreConfig(rawStore);
+    }
   }
 
   if (profile.harnesses?.custom !== undefined) {
@@ -343,6 +375,37 @@ function normalizeInterpolatedProfile(raw: Record<string, unknown>): RuntimeProf
 
   if (profile.repoFactories) profile.repoFactories = parseRepoFactories(profile.repoFactories);
   return profile;
+}
+
+/** Strict, because a misspelt quota key would silently leave workspace Library storage uncapped. */
+function parseCoordinatorStoreConfig(raw: unknown): RuntimeCoordinatorStoreConfig {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("runtime.yaml 'coordinator.store' must be a mapping.");
+  }
+  const parsed: RuntimeCoordinatorStoreConfig = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (key !== "maxFiles" && key !== "maxTotalMb" && key !== "maxFileBytes") {
+      throw new Error(`runtime.yaml has an unknown setting: 'coordinator.store.${key}'.`);
+    }
+    if (value === undefined || value === null || value === "") continue;
+    const num = coerceNumber(value);
+    if (key === "maxTotalMb") {
+      if (num === undefined || num <= 0) {
+        throw new Error(
+          `runtime.yaml 'coordinator.store.maxTotalMb' must be a number above 0, not '${String(value)}'.`,
+        );
+      }
+      parsed.maxTotalMb = num;
+    } else {
+      if (num === undefined || !Number.isInteger(num) || num <= 0) {
+        throw new Error(
+          `runtime.yaml 'coordinator.store.${key}' must be a whole number above 0, not '${String(value)}'.`,
+        );
+      }
+      parsed[key] = num;
+    }
+  }
+  return parsed;
 }
 
 /** Strict, because a limit that is misspelt and ignored would leave repos with more than intended. */

@@ -96,6 +96,7 @@ import {
   parseIfMatchHeader,
   WorkspaceLibrary,
   WorkspaceLibraryError,
+  type WorkspaceStoreQuotas,
 } from "./workspace-library.ts";
 import {
   buildWorkspaceFactoryFiles,
@@ -535,6 +536,12 @@ export interface ControlPlaneDeps {
   enableCoordinator?: boolean;
   /** Optional cap on simultaneously active child runs and Blueprint tasks per workspace. */
   maxActiveChildrenPerWorkspace?: number;
+  /** Optional UTC daily spend cap (USD) per workspace across coordinator turns and workspace runs. */
+  maxDailySpendUsd?: number;
+  /** Optional Workspace Store ("Library") storage quotas. */
+  workspaceStoreQuotas?: WorkspaceStoreQuotas;
+  /** Optional shared WorkspaceLibrary instance (defaults to runEngine.getWorkspaceLibrary() or stateStore + artifactStore). */
+  workspaceLibrary?: WorkspaceLibrary;
   /** Optional extra SecretRedactor applied to persisted/streamed workspace text. */
   secretRedactor?: SecretRedactor;
   /** Shared HMAC secret for /api/v1/mcp/multi-agent run-scoped bearer tokens. */
@@ -907,12 +914,16 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
   const apiFeatures: string[] = coordinatorEnabled
     ? [...BASE_API_FEATURES, "foreman"]
     : [...BASE_API_FEATURES];
-  const workspaceLibrary = deps.artifactStore
-    ? new WorkspaceLibrary({
-        stateStore: deps.stateStore,
-        artifactStore: deps.artifactStore,
-      })
-    : null;
+  const workspaceLibrary =
+    deps.workspaceLibrary ??
+    deps.runEngine?.getWorkspaceLibrary() ??
+    (deps.artifactStore
+      ? new WorkspaceLibrary({
+          stateStore: deps.stateStore,
+          artifactStore: deps.artifactStore,
+          quotas: deps.workspaceStoreQuotas,
+        })
+      : null);
 
   const getWorkspaceRedactors = async (): Promise<SecretRedactor[]> => {
     const secrets: Record<string, string> = {};
@@ -1253,6 +1264,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         getFactory: () => currentFactory,
         secretRedactor: deps.secretRedactor,
         maxActiveChildrenPerWorkspace: deps.maxActiveChildrenPerWorkspace,
+        maxDailySpendUsd: deps.maxDailySpendUsd,
         onTaskStarted: executeTaskInBackground,
         onProjectTaskUpdated: (task, action) => {
           eventBus.publish({
@@ -3346,7 +3358,14 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           );
         } catch (err) {
           if (err instanceof WorkspaceLibraryError) {
-            return jsonResponse({ error: err.message, code: err.code }, err.status);
+            return jsonResponse(
+              {
+                error: err.message,
+                code: err.code,
+                ...(err.details ? { details: err.details } : {}),
+              },
+              err.status,
+            );
           }
           throw err;
         }
@@ -3510,7 +3529,14 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             );
           }
           if (err instanceof WorkspaceLibraryError) {
-            return jsonResponse({ error: err.message, code: err.code }, err.status);
+            return jsonResponse(
+              {
+                error: err.message,
+                code: err.code,
+                ...(err.details ? { details: err.details } : {}),
+              },
+              err.status,
+            );
           }
           throw err;
         }
@@ -3535,7 +3561,14 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           return jsonResponse({ documents });
         } catch (err) {
           if (err instanceof WorkspaceLibraryError) {
-            return jsonResponse({ error: err.message, code: err.code }, err.status);
+            return jsonResponse(
+              {
+                error: err.message,
+                code: err.code,
+                ...(err.details ? { details: err.details } : {}),
+              },
+              err.status,
+            );
           }
           throw err;
         }
@@ -3682,7 +3715,14 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             );
           }
           if (err instanceof WorkspaceLibraryError) {
-            return jsonResponse({ error: err.message, code: err.code }, err.status);
+            return jsonResponse(
+              {
+                error: err.message,
+                code: err.code,
+                ...(err.details ? { details: err.details } : {}),
+              },
+              err.status,
+            );
           }
           throw err;
         }
@@ -3801,7 +3841,14 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             );
           }
           if (err instanceof WorkspaceLibraryError) {
-            return jsonResponse({ error: err.message, code: err.code }, err.status);
+            return jsonResponse(
+              {
+                error: err.message,
+                code: err.code,
+                ...(err.details ? { details: err.details } : {}),
+              },
+              err.status,
+            );
           }
           throw err;
         }

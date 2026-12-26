@@ -21,6 +21,7 @@ import {
   type ProjectDocumentUpdatedCallback,
   type ProjectTaskUpdatedCallback,
 } from "./project-task-sync.ts";
+import { getSpendingDay } from "./repo-budget.ts";
 import {
   assertWorkspaceLibraryReadAccess,
   assertWorkspaceLibraryWriteAccess,
@@ -48,8 +49,12 @@ export interface CoordinatorToolContext {
   secretRedactor?: SecretRedactor;
   /** Optional coordinator run ID (set in sandboxed coordinator mode for revision provenance). */
   authorRunId?: string;
-  /** Optional cap on simultaneously active child runs and Blueprint tasks in this workspace. */
+  /** Cap on simultaneously active child runs and Blueprint tasks in this workspace (default 10). */
   maxActiveChildrenPerWorkspace?: number;
+  /** Optional UTC daily spend cap (USD) per workspace across coordinator turns and workspace runs. */
+  maxDailySpendUsd?: number;
+  /** Optional wall-clock override (ms since epoch) for deterministic daily spend tests. */
+  now?: () => number;
   /** Optional hook to drive a newly started Blueprint task in the background (e.g. with SSE broadcast). */
   onTaskStarted?: (taskId: string) => void;
   /** Optional hook called whenever a project_tasks row is created or updated via coordinator tools. */
@@ -57,6 +62,8 @@ export interface CoordinatorToolContext {
   /** Optional hook called whenever a project_documents row is created or updated via store_write. */
   onProjectDocumentUpdated?: ProjectDocumentUpdatedCallback;
 }
+
+export const DEFAULT_COORDINATOR_MAX_ACTIVE_CHILDREN_PER_WORKSPACE = 10;
 
 const MAX_SUMMARY_CHARS = 1_000;
 const MAX_LIST_LIMIT = 50;
@@ -590,6 +597,9 @@ export const COORDINATOR_TOOL_NAMES: ReadonlySet<string> = new Set(
 );
 
 function getAllowedCoordinatorWorkers(factory: CompiledFactory): string[] | undefined {
+  if (factory.coordinator?.workers !== undefined) {
+    return factory.coordinator.workers;
+  }
   const ext = factory.extensions?.["x-deepfactory"];
   if (!ext || typeof ext !== "object" || Array.isArray(ext)) return undefined;
   const coordinator = (ext as Record<string, unknown>).coordinator;
@@ -602,7 +612,9 @@ function getAllowedCoordinatorWorkers(factory: CompiledFactory): string[] | unde
 /**
  * Decoupled `spawnableBy` rule for Foreman Coordinator dispatch:
  * - Unknown workers are always refused.
- * - If `x-deepfactory.coordinator.workers` is declared, only those workers may be dispatched.
+ * - If `x-deepfactory.coordinator.workers` is declared, only those workers may be dispatched
+ *   (when `requestedWorkerName` is omitted, defaults to `factory.foreman` if listed, otherwise the
+ *   first allowed worker).
  * - In a factory WITH a `blueprint:`, any declared worker in `factory.workers` is allowed,
  *   avoiding the OFS v0.2.0 `deriveBlueprintSpawnableBy` cliff where workers outside the
  *   Blueprint graph (or in nested scopes) receive `spawnableBy: []`.
@@ -614,14 +626,31 @@ export function assertCoordinatorCanSpawnWorker(
   requestedWorkerName?: string,
 ): ResolvedWorker | undefined {
   if (!factory) return undefined;
-  const name = requestedWorkerName?.trim() || factory.foreman;
+  const explicitName = requestedWorkerName?.trim() || undefined;
+  const coordinatorAllowlist = getAllowedCoordinatorWorkers(factory);
+
+  let name: string;
+  if (explicitName) {
+    name = explicitName;
+  } else if (coordinatorAllowlist) {
+    if (coordinatorAllowlist.length === 0) {
+      throw new Error(
+        `Coordinator is not permitted to dispatch any workers (x-deepfactory.coordinator.workers is empty).`,
+      );
+    }
+    name = coordinatorAllowlist.includes(factory.foreman)
+      ? factory.foreman
+      : coordinatorAllowlist[0]!;
+  } else {
+    name = factory.foreman;
+  }
+
   if (!Object.hasOwn(factory.workers, name)) {
     const known = Object.keys(factory.workers).join(", ");
     throw new Error(`Worker '${name}' is not declared in factory '${factory.name}'. Available: ${known}.`);
   }
   const target = factory.workers[name]!;
 
-  const coordinatorAllowlist = getAllowedCoordinatorWorkers(factory);
   if (coordinatorAllowlist) {
     if (!coordinatorAllowlist.includes(name)) {
       throw new Error(
@@ -862,9 +891,82 @@ const ACTIVE_CHILD_TASK_STATUSES = new Set<TaskRecord["status"]>([
   "waiting_on_gate",
 ]);
 
+/**
+ * Computes total USD spend recorded today (UTC midnight-to-midnight) for a workspace across
+ * coordinator assistant messages, workspace worker runs, and workspace Blueprint stage runs.
+ */
+export async function computeWorkspaceDailySpendUsd(
+  stateStore: StateStore,
+  workspaceId: string,
+  options: { now?: () => number; extraCostUsd?: number } = {},
+): Promise<number> {
+  const nowDate = new Date(options.now ? options.now() : Date.now());
+  const today = getSpendingDay(nowDate);
+
+  const [directRuns, tasks, messages] = await Promise.all([
+    stateStore.listRuns({ workspaceId, limit: 1000 }),
+    stateStore.listTasksForWorkspace(workspaceId, 200),
+    stateStore.listWorkspaceMessages(workspaceId, { limit: 200 }),
+  ]);
+
+  const seenRuns = new Map<string, RunRecord>();
+  for (const run of directRuns) {
+    seenRuns.set(run.id, run);
+  }
+  if (tasks.length > 0) {
+    const taskRunsLists = await Promise.all(
+      tasks.map((task) => stateStore.listRunsForTask(task.id).catch(() => [] as RunRecord[])),
+    );
+    for (const taskRuns of taskRunsLists) {
+      for (const run of taskRuns) {
+        if (!seenRuns.has(run.id)) {
+          seenRuns.set(run.id, run);
+        }
+      }
+    }
+  }
+
+  let totalUsd = Math.max(0, options.extraCostUsd ?? 0);
+  for (const run of seenRuns.values()) {
+    const cost = run.usage?.costUsd;
+    if (typeof cost !== "number" || !Number.isFinite(cost) || cost <= 0) continue;
+    const ts = run.finishedAt ?? run.updatedAt ?? run.startedAt ?? run.createdAt;
+    if (ts && ts.slice(0, 10) === today) {
+      totalUsd += cost;
+    }
+  }
+  for (const msg of messages) {
+    const cost = msg.usage?.costUsd;
+    if (typeof cost !== "number" || !Number.isFinite(cost) || cost <= 0) continue;
+    if (msg.createdAt && msg.createdAt.slice(0, 10) === today) {
+      totalUsd += cost;
+    }
+  }
+  return totalUsd;
+}
+
+/**
+ * Returns a human-readable limit message when a workspace has reached its configured UTC daily
+ * spend cap (`coordinator.maxDailySpendUsd`), or `undefined` when spending may continue.
+ */
+export async function findReachedWorkspaceDailySpendLimit(
+  stateStore: StateStore,
+  workspaceId: string,
+  maxDailySpendUsd: number | undefined,
+  options: { now?: () => number; extraCostUsd?: number } = {},
+): Promise<string | undefined> {
+  if (maxDailySpendUsd === undefined || !Number.isFinite(maxDailySpendUsd) || maxDailySpendUsd <= 0) {
+    return undefined;
+  }
+  const spentUsd = await computeWorkspaceDailySpendUsd(stateStore, workspaceId, options);
+  if (spentUsd < maxDailySpendUsd) return undefined;
+  return `Workspace '${workspaceId}' reached its daily spend limit of $${maxDailySpendUsd.toFixed(2)} USD (spent $${spentUsd.toFixed(2)} today UTC; resets at midnight UTC).`;
+}
+
 async function assertUnderActiveChildrenCap(ctx: CoordinatorToolContext): Promise<void> {
-  const cap = ctx.maxActiveChildrenPerWorkspace;
-  if (cap === undefined || !Number.isFinite(cap) || cap <= 0) return;
+  const cap =
+    ctx.maxActiveChildrenPerWorkspace ?? DEFAULT_COORDINATOR_MAX_ACTIVE_CHILDREN_PER_WORKSPACE;
+  if (!Number.isFinite(cap) || cap <= 0) return;
 
   const [runs, tasks] = await Promise.all([
     ctx.stateStore.listRuns({ workspaceId: ctx.workspace.id, limit: 200 }),
@@ -879,6 +981,18 @@ async function assertUnderActiveChildrenCap(ctx: CoordinatorToolContext): Promis
     throw new Error(
       `Workspace '${ctx.workspace.id}' already has ${activeTotal} active child run(s)/task(s) (limit: ${cap}). Wait for active work to finish or stop an existing run before starting another.`,
     );
+  }
+}
+
+async function assertUnderWorkspaceDailySpendCap(ctx: CoordinatorToolContext): Promise<void> {
+  const reached = await findReachedWorkspaceDailySpendLimit(
+    ctx.stateStore,
+    ctx.workspace.id,
+    ctx.maxDailySpendUsd,
+    { now: ctx.now },
+  );
+  if (reached) {
+    throw new Error(reached);
   }
 }
 
@@ -1223,6 +1337,7 @@ export async function executeCoordinatorTool(
     const requestedWorker = typeof args.worker === "string" ? args.worker.trim() || undefined : undefined;
     const resolvedWorker = assertCoordinatorCanSpawnWorker(ctx.factory, requestedWorker);
     await assertUnderActiveChildrenCap(ctx);
+    await assertUnderWorkspaceDailySpendCap(ctx);
 
     const projectTaskRef =
       typeof args.projectTaskId === "string" && args.projectTaskId.trim()
@@ -1297,6 +1412,7 @@ export async function executeCoordinatorTool(
       );
     }
     await assertUnderActiveChildrenCap(ctx);
+    await assertUnderWorkspaceDailySpendCap(ctx);
 
     const projectTaskRef =
       typeof args.projectTaskId === "string" && args.projectTaskId.trim()

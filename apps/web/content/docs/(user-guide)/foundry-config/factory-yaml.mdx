@@ -85,6 +85,31 @@ DeepFactory evaluates `networkPolicy` per Open Factory Spec `v0.2.0` §5.1:
 - **`allowedHosts`** — Denies every host not listed (case-insensitive hostname matching). A host on a private network also opens this way, except for [a repo's own factory](/docs/self-hosting/security-and-networking#what-its-runs-may-use).
 - **`deniedHosts`** — Always overrides `allowedHosts`. If only `deniedHosts` is set, all non-denied hosts are allowed.
 
+## Coordinator Extension (`x-deepfactory.coordinator`)
+
+Configure optional declarative defaults for [Foreman Coordinator Workspaces](/docs/cloud-runs/foreman-coordinator) at the top level of `factory.yaml`:
+
+```yaml title="factory.yaml"
+x-deepfactory:
+  coordinator:
+    defaultDispatch: worker # "worker" | "blueprint" | "auto"
+    workers:
+      - builder
+      - reviewer
+    boardColumns:
+      - queued
+      - in_progress
+      - needs_you
+      - in_review
+      - done
+```
+
+- **`defaultDispatch`** — Preferred dispatch mode for Foreman (`"worker"`, `"blueprint"`, or `"auto"`).
+- **`workers`** — Optional allowlist of declared worker names Foreman may dispatch via `spawn_worker_run`. Unknown or duplicate names fail compilation (`INVALID_COORDINATOR_EXTENSION`). Omitting `workers` keeps Foreman decoupled so any declared worker can run.
+- **`boardColumns`** — Optional non-empty list of unique task-board column names.
+
+Cost, wake-rate, concurrency, and Library storage caps never live in `factory.yaml`; configure them under [`coordinator` in `runtime.yaml`](/docs/self-hosting/runtime-yaml#coordinator).
+
 <Callout type="info" title="Extension keys">
-DeepFactory preserves `x-*` extension fields across manifests, runners, workers, stages, webhooks, and scorers so cloud-specific metadata (such as `x-azure-aca` pool names) compiles without validation errors.
+DeepFactory preserves `x-*` extension fields across manifests, runners, workers, stages, webhooks, and scorers so cloud-specific metadata compiles without validation errors. For [repo factories](/docs/self-hosting/security-and-networking#limits-on-a-repos-own-factory), safe declarative `x-deepfactory.coordinator` and `x-deepfactory.parallel` keys are validated and preserved while all other `x-*` keys are stripped.
 </Callout>

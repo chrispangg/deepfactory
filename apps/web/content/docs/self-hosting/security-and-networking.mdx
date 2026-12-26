@@ -100,7 +100,7 @@ The factory folder you give the server is trusted. A factory from a repo's `fact
 | A larger sandbox | Lowered to the server's [`limits`](/docs/self-hosting/runtime-yaml#limits), with a note |
 | Other repositories | Left out, with a note. Only the repo itself is used |
 | Automations, webhooks, or benchmarks | Left out, with a note |
-| Settings that start with `x-` | Ignored, with a note |
+| Settings that start with `x-` | Safe declarative `x-deepfactory.coordinator` and `x-deepfactory.parallel` keys are validated and preserved; all other `x-*` and operator-cap keys are stripped, with a note |
 | Many or large files | Refused over 200 files, 1 MB, 100 stages or 10 scorers, or if reading it takes over 10 seconds |
 
 A server that can't keep sandboxes off private network addresses refuses every repo's own factory. That's the case with `local` and Azure sandboxes, with Docker on another machine, and with `useInternalNetwork: false`. No setting overrides it.

@@ -1,5 +1,10 @@
 export { compileFactory, computeRunnerHash } from "./compiler.ts";
 export {
+  COORDINATOR_DEFAULT_DISPATCH_VALUES,
+  COORDINATOR_EXTENSION_KEYS,
+  readCoordinatorExtension,
+} from "./coordinator-extension.ts";
+export {
   deepMergeExtends,
   isLocalExtendsRef,
   resolveFactoryExtends,

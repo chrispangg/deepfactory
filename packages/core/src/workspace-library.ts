@@ -12,6 +12,23 @@ import type { SecretRedactor } from "./auth-guardrails.ts";
 export const WORKSPACE_LIBRARY_ROOT_FILES = new Set(["MEMORY.md", "preferences.md"]);
 export const WORKSPACE_LIBRARY_DIRS = new Set(["docs", "plans", "internal", "media"]);
 export const DEFAULT_MAX_DOCUMENT_BYTES = 10 * 1024 * 1024; // 10 MiB
+export const DEFAULT_WORKSPACE_STORE_MAX_FILES = 500;
+export const DEFAULT_WORKSPACE_STORE_MAX_TOTAL_MB = 100; // 100 MiB
+
+export interface WorkspaceStoreQuotas {
+  /** Maximum number of documents stored per workspace in the Library (default 500). */
+  maxFiles?: number;
+  /** Maximum total stored document size per workspace in MiB (default 100). */
+  maxTotalMb?: number;
+  /** Maximum size in bytes of a single Library document (default 10 MiB). */
+  maxFileBytes?: number;
+}
+
+export const DEFAULT_WORKSPACE_STORE_QUOTAS: Required<WorkspaceStoreQuotas> = {
+  maxFiles: DEFAULT_WORKSPACE_STORE_MAX_FILES,
+  maxTotalMb: DEFAULT_WORKSPACE_STORE_MAX_TOTAL_MB,
+  maxFileBytes: DEFAULT_MAX_DOCUMENT_BYTES,
+};
 
 const MAX_PATH_LENGTH = 256;
 const MAX_PATH_SEGMENTS = 8;
@@ -59,17 +76,28 @@ export type WorkspaceLibraryErrorCode =
   | "PRIVATE_KEY_REJECTED"
   | "SECRET_IN_BINARY_REJECTED"
   | "DOCUMENT_TOO_LARGE"
+  | "QUOTA_MAX_FILES_EXCEEDED"
+  | "QUOTA_MAX_TOTAL_BYTES_EXCEEDED"
   | "BLOB_NOT_FOUND";
 
 export class WorkspaceLibraryError extends Error {
-  readonly status: 400 | 403 | 404 | 413;
+  readonly status: 400 | 403 | 404 | 413 | 422;
   readonly code: WorkspaceLibraryErrorCode;
+  readonly details?: Record<string, unknown>;
 
-  constructor(status: 400 | 403 | 404 | 413, code: WorkspaceLibraryErrorCode, message: string) {
+  constructor(
+    status: 400 | 403 | 404 | 413 | 422,
+    code: WorkspaceLibraryErrorCode,
+    message: string,
+    details?: Record<string, unknown>,
+  ) {
     super(message);
     this.name = "WorkspaceLibraryError";
     this.status = status;
     this.code = code;
+    if (details !== undefined) {
+      this.details = details;
+    }
   }
 }
 
@@ -315,6 +343,7 @@ export interface WorkspaceLibraryOptions {
   stateStore: StateStore;
   artifactStore: ArtifactStore;
   maxDocumentBytes?: number;
+  quotas?: WorkspaceStoreQuotas;
 }
 
 export interface WriteLibraryDocumentInput {
@@ -346,12 +375,104 @@ export interface ReadLibraryDocumentResult {
 export class WorkspaceLibrary {
   private readonly stateStore: StateStore;
   private readonly artifactStore: ArtifactStore;
-  private readonly maxDocumentBytes: number;
+  private readonly maxFileBytes: number;
+  private readonly maxFiles: number;
+  private readonly maxTotalMb: number;
+  private readonly maxTotalBytes: number;
 
   constructor(options: WorkspaceLibraryOptions) {
     this.stateStore = options.stateStore;
     this.artifactStore = options.artifactStore;
-    this.maxDocumentBytes = options.maxDocumentBytes ?? DEFAULT_MAX_DOCUMENT_BYTES;
+    this.maxFileBytes = Math.max(
+      1,
+      Math.floor(options.quotas?.maxFileBytes ?? options.maxDocumentBytes ?? DEFAULT_MAX_DOCUMENT_BYTES),
+    );
+    this.maxFiles = Math.max(
+      1,
+      Math.floor(options.quotas?.maxFiles ?? DEFAULT_WORKSPACE_STORE_MAX_FILES),
+    );
+    this.maxTotalMb =
+      options.quotas?.maxTotalMb !== undefined && options.quotas.maxTotalMb > 0
+        ? options.quotas.maxTotalMb
+        : DEFAULT_WORKSPACE_STORE_MAX_TOTAL_MB;
+    this.maxTotalBytes = Math.max(1, Math.floor(this.maxTotalMb * 1024 * 1024));
+  }
+
+  getQuotas(): { maxFiles: number; maxTotalMb: number; maxTotalBytes: number; maxFileBytes: number } {
+    return {
+      maxFiles: this.maxFiles,
+      maxTotalMb: this.maxTotalMb,
+      maxTotalBytes: this.maxTotalBytes,
+      maxFileBytes: this.maxFileBytes,
+    };
+  }
+
+  private async getWorkspaceUsage(
+    workspaceId: string,
+  ): Promise<{ fileCount: number; totalBytes: number }> {
+    if (this.stateStore.getProjectDocumentUsage) {
+      return this.stateStore.getProjectDocumentUsage(workspaceId);
+    }
+    const docs = await this.stateStore.listProjectDocuments(workspaceId, { limit: 200 });
+    return {
+      fileCount: docs.length,
+      totalBytes: docs.reduce((sum, doc) => sum + doc.sizeBytes, 0),
+    };
+  }
+
+  private async assertWithinQuotas(input: {
+    workspaceId: string;
+    path: string;
+    byteLength: number;
+    existing: ProjectDocumentRecord | null;
+  }): Promise<void> {
+    if (input.byteLength > this.maxFileBytes) {
+      throw new WorkspaceLibraryError(
+        413,
+        "DOCUMENT_TOO_LARGE",
+        `Document '${input.path}' is ${input.byteLength} bytes, exceeding the ${this.maxFileBytes}-byte limit.`,
+        {
+          quota: "maxFileBytes",
+          path: input.path,
+          sizeBytes: input.byteLength,
+          limitBytes: this.maxFileBytes,
+        },
+      );
+    }
+
+    const usage = await this.getWorkspaceUsage(input.workspaceId);
+
+    if (!input.existing && usage.fileCount + 1 > this.maxFiles) {
+      throw new WorkspaceLibraryError(
+        422,
+        "QUOTA_MAX_FILES_EXCEEDED",
+        `Workspace '${input.workspaceId}' reached the Workspace Library limit of ${this.maxFiles} document(s). Delete unused documents before creating '${input.path}'.`,
+        {
+          quota: "maxFiles",
+          path: input.path,
+          currentFiles: usage.fileCount,
+          limitFiles: this.maxFiles,
+        },
+      );
+    }
+
+    const previousSize = input.existing ? input.existing.sizeBytes : 0;
+    const projectedBytes = Math.max(0, usage.totalBytes - previousSize) + input.byteLength;
+    if (projectedBytes > this.maxTotalBytes) {
+      throw new WorkspaceLibraryError(
+        413,
+        "QUOTA_MAX_TOTAL_BYTES_EXCEEDED",
+        `Saving '${input.path}' (${input.byteLength} bytes) would bring workspace '${input.workspaceId}' to ${projectedBytes} bytes, exceeding the ${this.maxTotalMb} MiB (${this.maxTotalBytes} bytes) Workspace Library quota.`,
+        {
+          quota: "maxTotalMb",
+          path: input.path,
+          currentBytes: usage.totalBytes,
+          projectedBytes,
+          limitBytes: this.maxTotalBytes,
+          limitMb: this.maxTotalMb,
+        },
+      );
+    }
   }
 
   async listDocuments(
@@ -437,11 +558,17 @@ export class WorkspaceLibrary {
       bytes = input.content;
     }
 
-    if (bytes.byteLength > this.maxDocumentBytes) {
+    if (bytes.byteLength > this.maxFileBytes) {
       throw new WorkspaceLibraryError(
         413,
         "DOCUMENT_TOO_LARGE",
-        `Document '${normalizedPath}' is ${bytes.byteLength} bytes, exceeding the ${this.maxDocumentBytes}-byte limit.`,
+        `Document '${normalizedPath}' is ${bytes.byteLength} bytes, exceeding the ${this.maxFileBytes}-byte limit.`,
+        {
+          quota: "maxFileBytes",
+          path: normalizedPath,
+          sizeBytes: bytes.byteLength,
+          limitBytes: this.maxFileBytes,
+        },
       );
     }
 
@@ -481,6 +608,17 @@ export class WorkspaceLibrary {
         );
       }
     }
+
+    const existing = await this.stateStore.getProjectDocumentByPath(
+      input.workspaceId,
+      normalizedPath,
+    );
+    await this.assertWithinQuotas({
+      workspaceId: input.workspaceId,
+      path: normalizedPath,
+      byteLength: bytes.byteLength,
+      existing,
+    });
 
     const sha256 = createHash("sha256").update(bytes).digest("hex");
     const blobKey = buildWorkspaceBlobKey(input.workspaceId, sha256);
@@ -566,6 +704,12 @@ export class WorkspaceLibrary {
         `Target revision ${input.targetVersion} blob for '${doc.path}' is missing from ArtifactStore.`,
       );
     }
+    await this.assertWithinQuotas({
+      workspaceId: input.workspaceId,
+      path: doc.path,
+      byteLength: blob.byteLength,
+      existing: doc,
+    });
     const etag = createHash("sha256").update(blob).digest("hex");
     const redactors = input.redactor
       ? Array.isArray(input.redactor)

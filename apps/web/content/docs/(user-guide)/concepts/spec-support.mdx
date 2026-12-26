@@ -42,7 +42,7 @@ Each Open Factory Spec `v0.2.0` feature that DeepFactory does not execute fails 
 When a repository brings its own factory in `factory/`, the server enforces fixed sandbox limits on top of the rules above:
 
 - **Refused:** hooks, runner `setupCommands`, non-Linux runners, unapproved Docker images, unapproved network hosts, and secrets not explicitly granted to that repo.
-- **Left out (with a notice):** `automations/`, `webhooks/`, `benchmarks/`, other repositories, and `x-*` extension fields.
+- **Left out (with a notice):** `automations/`, `webhooks/`, `benchmarks/`, other repositories, and untrusted `x-*` extension fields. Safe declarative `x-deepfactory.coordinator` and `x-deepfactory.parallel` keys are validated and preserved.
 - **Capped:** sandbox CPU/memory, disk, wall time, concurrency, child runs, and per-task / daily model spend.
 
 See [A Factory in Your Repo](/docs/foundry-config/repo-factories) and [Limits on a Repo's Own Factory](/docs/self-hosting/security-and-networking#limits-on-a-repos-own-factory) for the exact numbers.
@@ -53,4 +53,5 @@ Where Open Factory Spec `v0.2.0` leaves choices to the runtime, DeepFactory foll
 
 - **Repo factories** live in `factory/` on the repository's default branch and are pinned to a commit SHA per run.
 - **Infrastructure** stays out of `factory.yaml` and lives in [`runtime.yaml`](/docs/self-hosting/runtime-yaml).
+- **Foreman Coordinator defaults** use the top-level `x-deepfactory.coordinator` extension key (`defaultDispatch`, `workers`, `boardColumns`); see [`factory.yaml`](/docs/foundry-config/factory-yaml#coordinator-extension-x-deepfactorycoordinator).
 - **Parallel Blueprint stages** use the `x-deepfactory.parallel` extension key; see [Blueprints](/docs/foundry-config/blueprints#stages-that-run-at-the-same-time).

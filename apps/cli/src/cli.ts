@@ -2150,6 +2150,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
       concurrency: rt.workerConfig.concurrency,
       leaseTtlMs: rt.workerConfig.leaseTtlMs,
       coordinatorDebounceMs: rt.profile.coordinator?.debounceMs,
+      workspaceStoreQuotas: rt.profile.coordinator?.store,
       budgets: rt.profile.budgets,
       modelPrices: rt.profile.modelPrices,
       onRunEvent: (runId, event, meta) => {
@@ -2236,6 +2237,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
           budgets: rt.profile.budgets,
           modelPrices: rt.profile.modelPrices,
           maxActiveChildrenPerWorkspace: rt.profile.coordinator?.maxActiveChildrenPerWorkspace,
+          maxDailySpendUsd: rt.profile.coordinator?.maxDailySpendUsd,
           onMessageUpdated: (message) => {
             eventBus.publish({
               type: "workspace_message_updated",
@@ -2339,6 +2341,8 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
       enableWorker,
       enableCoordinator,
       maxActiveChildrenPerWorkspace: rt.profile.coordinator?.maxActiveChildrenPerWorkspace,
+      maxDailySpendUsd: rt.profile.coordinator?.maxDailySpendUsd,
+      workspaceStoreQuotas: rt.profile.coordinator?.store,
       mcpTokenSecret: rt.profile.server?.mcpTokenSecret ?? process.env.DEEPFACTORY_MCP_SECRET,
       mcpControlPlaneUrl: rt.profile.server?.internalUrl ?? process.env.DEEPFACTORY_INTERNAL_URL,
       auth: signIn.auth,

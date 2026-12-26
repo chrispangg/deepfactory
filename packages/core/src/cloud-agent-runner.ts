@@ -82,7 +82,11 @@ import {
 } from "./project-task-sync.ts";
 import { TASK_LIMIT_REACHED } from "./task-limit.ts";
 import { describeUnknownPrice, UsageLimits } from "./usage-limits.ts";
-import { normalizeAllowedWritePaths, WorkspaceLibrary } from "./workspace-library.ts";
+import {
+  normalizeAllowedWritePaths,
+  WorkspaceLibrary,
+  type WorkspaceStoreQuotas,
+} from "./workspace-library.ts";
 import {
   buildWorkspaceWorkerContextSection,
   harvestWorkspaceMediaFromSandbox,
@@ -219,6 +223,8 @@ export interface CloudAgentRunEngineOptions {
   onMessageUpdated?: (message: RunMessageRecord) => void;
   /** Optional shared WorkspaceLibrary instance (defaults to stateStore + artifactStore). */
   workspaceLibrary?: WorkspaceLibrary;
+  /** Optional Workspace Store ("Library") storage quotas when creating the default WorkspaceLibrary. */
+  workspaceStoreQuotas?: WorkspaceStoreQuotas;
   onProjectTaskUpdated?: ProjectTaskUpdatedCallback;
   onProjectDocumentUpdated?: ProjectDocumentUpdatedCallback;
 }
@@ -496,6 +502,7 @@ export class CloudAgentRunEngine {
       new WorkspaceLibrary({
         stateStore: options.stateStore,
         artifactStore: options.artifactStore,
+        quotas: options.workspaceStoreQuotas,
       });
     this.sandboxProvider = options.sandboxProvider;
     this.secretProvider = options.secretProvider;

@@ -26,6 +26,40 @@ When a zero-YAML workspace is ready to commit its conventions into Git, open **S
 - If the repository already has a `factory/factory.yaml`, promotion preserves existing manifests and updates only the Foreman worker prompt.
 - Click **Open factory/ PR** to propose the pull request via `POST /api/v1/workspaces/{id}/promote-factory-pr` (or copy the generated files directly when running offline without forge credentials).
 
+### Starter Factory & Graduating to Gear 2
+
+Start with `examples/starter-project/` for a zero-placeholder Open Factory Spec `v0.2.0` factory (`repositories: []`, no fake secrets, `foreman`, `builder`, and `reviewer` workers using `pi` + `openrouter/deepseek/deepseek-v4.1-flash`, runnable offline with `--harness mock`).
+
+It defaults to **Gear 1** (direct Foreman-to-worker dispatch, no `blueprint:` block, no explicit `spawnableBy:` required). When you want repeatable stages and a human approval gate (**Gear 2**), append a `blueprint:` block to `examples/starter-project/factory.yaml` and switch `defaultDispatch` to `auto`:
+
+```yaml title="examples/starter-project/factory.yaml (Gear 2 upgrade)"
+x-deepfactory:
+  coordinator:
+    defaultDispatch: auto
+    workers: [builder, reviewer]
+
+blueprint:
+  worker: foreman
+  start: { to: build }
+  stages:
+    build:
+      worker: builder
+      prompt: "Implement the requested change and run tests."
+      to: review
+    review:
+      worker: reviewer
+      prompt: "Audit the diff and verify test evidence."
+      to: approve
+    approve:
+      gate:
+        prompt: "Approve this change before delivery?"
+        options:
+          - label: "Approve"
+            to: end
+          - label: "Revise"
+            to: build
+```
+
 ## Non-Blocking Chat & Activity Cards
 
 When you message Foreman, the coordinator turn executes on its own concurrency lane (using the fast server-side LLM tool-calling runner by default, or deterministic offline `mock` mode when running with `--harness mock`).
@@ -93,4 +127,4 @@ The run immediately links to that workspace (`POST /api/v1/workspaces/{id}/attac
 
 - [Multi-Agent Orchestration](/docs/cloud-runs/multi-agent-orchestration) — Async coordinator tools, wake hooks, and `CoordinatorLoop` architecture.
 - [REST API Reference](/docs/reference/rest-api) — `/api/v1/workspaces` endpoints and SSE stream contract.
-- [`runtime.yaml` Configuration](/docs/self-hosting/runtime-yaml) — `coordinator` execution mode, concurrency, debounce, and wake rate limits.
+- [`runtime.yaml` Configuration](/docs/self-hosting/runtime-yaml#coordinator) — `coordinator` execution mode, spend caps, concurrency, debounce, and Library storage quotas.
