@@ -108,7 +108,12 @@ export class OpenCodeHarnessAdapter implements HarnessAdapter {
   private readonly sessionFile: string;
   private readonly binary: string;
 
-  readonly environmentAuthKeys = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY"];
+  readonly environmentAuthKeys = [
+    "ANTHROPIC_API_KEY",
+    "OPENAI_API_KEY",
+    "GEMINI_API_KEY",
+    "DEEPSEEK_API_KEY",
+  ];
 
   constructor(options: OpenCodeAdapterOptions = {}) {
     this.runtimeDir = (options.runtimeDir ?? "/run/factory/opencode").replace(/\/+$/, "");

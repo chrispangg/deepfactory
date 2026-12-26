@@ -74,10 +74,10 @@ Edit `.env` to use each worker's configured harness (`claude-code`, `codex`, `op
 
 ```bash title=".env"
 DEEPFACTORY_HARNESS=auto
-OPENROUTER_API_KEY=sk-or-...
+DEEPSEEK_API_KEY=sk-...
 ```
 
-You only need the keys for the agents you use. The default self-hosting `factory/` uses Pi with DeepSeek Flash via OpenRouter (`openrouter/deepseek/deepseek-v4.1-flash`), so it only needs `OPENROUTER_API_KEY` (and `GITHUB_TOKEN` to push branches and open pull requests). If you switch to `examples/sample-factory`, its workers use Claude Code (`ANTHROPIC_API_KEY`) and also require `NPM_READ_TOKEN` (keep the placeholder from `.env.example` or set a real token).
+You only need the keys for the agents you use. The default self-hosting `factory/` uses Pi with DeepSeek Flash through the DeepSeek API (`deepseek/deepseek-flash`), so it only needs `DEEPSEEK_API_KEY` (and `GITHUB_TOKEN` to push branches and open pull requests). If you switch to `examples/sample-factory`, its workers use Claude Code (`ANTHROPIC_API_KEY`) and also require `NPM_READ_TOKEN` (keep the placeholder from `.env.example` or set a real token).
 
 ```bash
 docker compose up -d

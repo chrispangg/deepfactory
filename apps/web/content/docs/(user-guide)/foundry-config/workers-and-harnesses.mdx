@@ -74,8 +74,8 @@ With `auth.source: environment` (the default), a run uses its provider's key fro
 | `claude-code` | `ANTHROPIC_API_KEY` |
 | `codex` | `OPENAI_API_KEY` |
 | `gemini-cli` | `GEMINI_API_KEY` |
-| `opencode` | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` |
-| `pi` | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY` |
+| `opencode` | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `DEEPSEEK_API_KEY` |
+| `pi` | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY` |
 
 The key stays on the server. The agent sends its model requests to the server with a token that only works for its own run, and only until the run ends. The server swaps the token for the key, passes the request on, and counts what the reply used. So the worker's `networkPolicy` doesn't need the provider's host.
 
@@ -89,7 +89,7 @@ This needs no settings. DeepFactory finds out which provider the agent uses, inc
 | `opencode` | Anthropic, OpenAI, Gemini, OpenRouter and DeepSeek |
 | `pi` | Anthropic, OpenAI, Gemini, OpenRouter and DeepSeek |
 
-For a provider that isn't in the first table (or OpenRouter on `opencode`), add its key to the worker's `secrets`, for example `DEEPSEEK_API_KEY`.
+For a provider that isn't in the first table (or OpenRouter on `opencode`), add its key to the worker's `secrets`, for example `MISTRAL_API_KEY`.
 
 When a run starts in a new image, DeepFactory first starts the agent once to check that its requests reach the server. That takes a few seconds, uses no tokens, and happens again after the server restarts.
 

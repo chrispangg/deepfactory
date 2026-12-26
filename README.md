@@ -131,7 +131,7 @@ The first start builds the default sandbox image (`deepfactory-agents:2`, ~2.8 G
 ```bash
 # In .env:
 # DEEPFACTORY_HARNESS=auto
-# OPENROUTER_API_KEY=sk-or-...   # used by the default factory/ (Pi + DeepSeek Flash via OpenRouter)
+# DEEPSEEK_API_KEY=sk-...   # used by the default factory/ (Pi + DeepSeek Flash on the DeepSeek API)
 docker compose up -d
 ```
 

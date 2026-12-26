@@ -39,6 +39,7 @@ export class PiHarnessAdapter implements HarnessAdapter {
     "OPENAI_API_KEY",
     "GEMINI_API_KEY",
     "OPENROUTER_API_KEY",
+    "DEEPSEEK_API_KEY",
   ];
 
   private readonly runtimeDir: string;
