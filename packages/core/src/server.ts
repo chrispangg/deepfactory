@@ -10,6 +10,11 @@ import type {
   GateRecord,
   IncomingHttpRequest,
   NormalizedEvent,
+  ProjectDocumentAuthorKind,
+  ProjectTaskPriority,
+  ProjectTaskPrRef,
+  ProjectTaskStatus,
+  ProjectTaskUpdatePatch,
   RepoIdentity,
   RunMailboxKind,
   RunRecord,
@@ -26,7 +31,7 @@ import type {
   WorkspaceStatus,
   WorkspaceUpdatePatch,
 } from "@deepagentsdk/factory-protocol";
-import { getRepoKey } from "@deepagentsdk/factory-protocol";
+import { getRepoKey, VersionConflictError } from "@deepagentsdk/factory-protocol";
 import type { BlueprintEdge, CompiledFactory, ResolvedBlueprint } from "@deepagentsdk/factory-spec";
 import {
   authenticateCredentials,
@@ -78,6 +83,12 @@ import { removeLeftoverPushes } from "./server-push.ts";
 import { parseTaskBudget } from "./task-limit.ts";
 import { listTaskAgents, summarizeTaskStages, type TaskAgent, type TaskStage } from "./task-stages.ts";
 import { verifyAndNormalizeGitHubWebhook, verifyCustomWebhook } from "./webhook-ingress.ts";
+import {
+  normalizeWorkspaceLibraryPrefix,
+  parseIfMatchHeader,
+  WorkspaceLibrary,
+  WorkspaceLibraryError,
+} from "./workspace-library.ts";
 
 /**
  * What a client can count on, so it doesn't have to compare versions. Add a name when the API gains
@@ -88,6 +99,21 @@ const BASE_API_FEATURES = ["answer-in-background", "repo-check", "repo-commit", 
 const CODE_HOSTS = ["github", "gitlab", "azure-devops", "origin", "bitbucket"] as const;
 const WORKSPACE_STATUSES = new Set<WorkspaceStatus>(["active", "paused", "archived"]);
 const WORKSPACE_FACTORY_CHOICES = new Set<WorkspaceFactoryChoice>(["auto", "repo", "server"]);
+const PROJECT_TASK_STATUSES = new Set<ProjectTaskStatus>([
+  "queued",
+  "in_progress",
+  "needs_you",
+  "in_review",
+  "done",
+  "cancelled",
+]);
+const PROJECT_TASK_PRIORITIES = new Set<ProjectTaskPriority>(["low", "medium", "high", "urgent"]);
+const PROJECT_TASK_PR_STATES = new Set(["open", "draft", "merged", "closed"]);
+const PROJECT_DOCUMENT_AUTHOR_KINDS = new Set<ProjectDocumentAuthorKind>([
+  "human",
+  "foreman",
+  "worker",
+]);
 const ACTIVE_RUN_STATUSES = new Set<RunStatus>(["queued", "running", "paused_on_gate", "cancelling"]);
 const ACTIVE_TASK_STATUSES = new Set(["queued", "running", "waiting_on_gate"]);
 const COMMON_WORKSPACE_SECRET_NAMES = [
@@ -147,7 +173,9 @@ export interface LiveStreamMessage {
     | "gate_answered"
     | "scores_updated"
     | "workspace_updated"
-    | "workspace_message_updated";
+    | "workspace_message_updated"
+    | "project_task_updated"
+    | "project_document_updated";
   taskId?: string;
   runId?: string;
   workspaceId?: string;
@@ -547,12 +575,17 @@ const MIME_TYPES: Record<string, string> = {
   ".otf": "font/otf",
 };
 
-function jsonResponse(data: unknown, status = 200): Response {
+function jsonResponse(
+  data: unknown,
+  status = 200,
+  extraHeaders?: Record<string, string>,
+): Response {
   return new Response(JSON.stringify(data), {
     status,
     headers: {
       "content-type": "application/json; charset=utf-8",
       "cache-control": "no-store",
+      ...extraHeaders,
     },
   });
 }
@@ -753,6 +786,103 @@ function validateWorkspaceRepos(
   return { ok: true, repos };
 }
 
+function validateStringArrayField(
+  raw: unknown,
+  fieldName: string,
+): { ok: true; values: string[] } | { ok: false; error: string } {
+  if (!Array.isArray(raw)) {
+    return { ok: false, error: `Field '${fieldName}' must be an array of strings.` };
+  }
+  const values: string[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const entry = raw[i];
+    if (typeof entry !== "string" || !entry.trim()) {
+      return { ok: false, error: `Field '${fieldName}[${i}]' must be a non-empty string.` };
+    }
+    values.push(entry.trim());
+  }
+  return { ok: true, values };
+}
+
+function validateProjectTaskPrRefs(
+  raw: unknown,
+): { ok: true; prRefs: ProjectTaskPrRef[] } | { ok: false; error: string } {
+  if (!Array.isArray(raw)) {
+    return { ok: false, error: "Field 'prRefs' must be an array of pull request references." };
+  }
+  const prRefs: ProjectTaskPrRef[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const entry = raw[i];
+    if (typeof entry === "string") {
+      const trimmed = entry.trim();
+      if (!trimmed) {
+        return { ok: false, error: `Field 'prRefs[${i}]' must be a non-empty URL string or object.` };
+      }
+      prRefs.push({ url: trimmed });
+      continue;
+    }
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      return { ok: false, error: `Field 'prRefs[${i}]' must be an object with 'url'.` };
+    }
+    const obj = entry as Record<string, unknown>;
+    if (typeof obj.url !== "string" || !obj.url.trim()) {
+      return { ok: false, error: `Field 'prRefs[${i}].url' must be a non-empty string.` };
+    }
+    if (
+      obj.number !== undefined &&
+      (typeof obj.number !== "number" || !Number.isInteger(obj.number) || obj.number <= 0)
+    ) {
+      return { ok: false, error: `Field 'prRefs[${i}].number' must be a positive integer.` };
+    }
+    if (obj.repo !== undefined && typeof obj.repo !== "string") {
+      return { ok: false, error: `Field 'prRefs[${i}].repo' must be a string.` };
+    }
+    if (obj.title !== undefined && typeof obj.title !== "string") {
+      return { ok: false, error: `Field 'prRefs[${i}].title' must be a string.` };
+    }
+    if (
+      obj.state !== undefined &&
+      (typeof obj.state !== "string" || !PROJECT_TASK_PR_STATES.has(obj.state))
+    ) {
+      return {
+        ok: false,
+        error: `Field 'prRefs[${i}].state' must be one of: open, draft, merged, closed.`,
+      };
+    }
+    prRefs.push({
+      url: obj.url.trim(),
+      ...(typeof obj.number === "number" ? { number: obj.number } : {}),
+      ...(typeof obj.repo === "string" ? { repo: obj.repo } : {}),
+      ...(typeof obj.title === "string" ? { title: obj.title } : {}),
+      ...(typeof obj.state === "string"
+        ? { state: obj.state as ProjectTaskPrRef["state"] }
+        : {}),
+    });
+  }
+  return { ok: true, prRefs };
+}
+
+function parseExpectedVersionField(
+  raw: unknown,
+): { ok: true; value: number | undefined } | { ok: false; error: string } {
+  if (raw === undefined) return { ok: true, value: undefined };
+  if (typeof raw !== "number" || !Number.isInteger(raw) || raw < 0) {
+    return { ok: false, error: "Field 'expectedVersion' must be a non-negative integer." };
+  }
+  return { ok: true, value: raw };
+}
+
+function parseExpectedVersionQuery(
+  raw: string | null,
+): { ok: true; value: number | undefined } | { ok: false; error: string } {
+  if (raw === null || raw.trim() === "") return { ok: true, value: undefined };
+  const parsed = Number(raw);
+  if (!Number.isInteger(parsed) || parsed < 0) {
+    return { ok: false, error: "Query parameter 'expectedVersion' must be a non-negative integer." };
+  }
+  return { ok: true, value: parsed };
+}
+
 export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request) => Promise<Response> {
   const eventBus = deps.eventBus ?? new ControlPlaneEventBus();
   let currentFactory = deps.factory;
@@ -765,8 +895,14 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
   const apiFeatures: string[] = coordinatorEnabled
     ? [...BASE_API_FEATURES, "foreman"]
     : [...BASE_API_FEATURES];
+  const workspaceLibrary = deps.artifactStore
+    ? new WorkspaceLibrary({
+        stateStore: deps.stateStore,
+        artifactStore: deps.artifactStore,
+      })
+    : null;
 
-  const redactWorkspaceText = async (text: string): Promise<string> => {
+  const getWorkspaceRedactors = async (): Promise<SecretRedactor[]> => {
     const secrets: Record<string, string> = {};
     if (deps.secretProvider) {
       const names = new Set<string>(COMMON_WORKSPACE_SECRET_NAMES);
@@ -793,11 +929,14 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
     if (authConfig.sessionSecret) secrets.__SESSION_SECRET__ = authConfig.sessionSecret;
     if (deps.mcpTokenSecret) secrets.__MCP_TOKEN_SECRET__ = deps.mcpTokenSecret;
 
-    let out = new SecretRedactor(secrets).redactString(text);
-    if (deps.secretRedactor) {
-      out = deps.secretRedactor.redactString(out);
-    }
-    return out;
+    const list: SecretRedactor[] = [new SecretRedactor(secrets)];
+    if (deps.secretRedactor) list.push(deps.secretRedactor);
+    return list;
+  };
+
+  const redactWorkspaceText = async (text: string): Promise<string> => {
+    const redactors = await getWorkspaceRedactors();
+    return redactors.reduce((acc, r) => r.redactString(acc), text);
   };
 
   const buildEditMeta = (
@@ -2382,6 +2521,979 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           payload: updated,
         });
         return jsonResponse({ workspace: updated });
+      }
+
+      // === Project Task Board (/api/v1/workspaces/:id/tasks) ===
+      const workspaceTasksMatch = pathname.match(/^\/api\/v1\/workspaces\/([^/]+)\/tasks$/);
+      if (workspaceTasksMatch && req.method === "GET") {
+        const workspaceId = decodeURIComponent(workspaceTasksMatch[1]!);
+        const workspace = await deps.stateStore.getWorkspace(workspaceId);
+        if (!workspace) {
+          return jsonResponse({ error: `Workspace '${workspaceId}' not found.` }, 404);
+        }
+
+        const statusRaw = url.searchParams.get("status");
+        let statuses: ProjectTaskStatus[] | undefined;
+        if (statusRaw !== null && statusRaw.trim() !== "") {
+          const parsed = statusRaw
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean);
+          for (const s of parsed) {
+            if (!PROJECT_TASK_STATUSES.has(s as ProjectTaskStatus)) {
+              return jsonResponse(
+                {
+                  error: `Invalid task status '${s}'. Expected one of: queued, in_progress, needs_you, in_review, done, cancelled.`,
+                },
+                400,
+              );
+            }
+          }
+          statuses = parsed as ProjectTaskStatus[];
+        }
+
+        const parentRaw = url.searchParams.get("parentTaskId");
+        const parentTaskId =
+          parentRaw === null ? undefined : parentRaw === "" || parentRaw === "null" ? null : parentRaw;
+        const tag = url.searchParams.get("tag")?.trim() || undefined;
+        const limit = clampQueryLimit(url.searchParams.get("limit"), 50, 200);
+
+        const tasks = await deps.stateStore.listProjectTasks(workspaceId, {
+          ...(statuses ? { status: statuses } : {}),
+          ...(parentTaskId !== undefined ? { parentTaskId } : {}),
+          ...(tag ? { tag } : {}),
+          limit,
+        });
+        return jsonResponse({ tasks });
+      }
+
+      if (workspaceTasksMatch && req.method === "POST") {
+        const workspaceId = decodeURIComponent(workspaceTasksMatch[1]!);
+        const workspace = await deps.stateStore.getWorkspace(workspaceId);
+        if (!workspace) {
+          return jsonResponse({ error: `Workspace '${workspaceId}' not found.` }, 404);
+        }
+
+        let body: {
+          title?: unknown;
+          description?: unknown;
+          status?: unknown;
+          priority?: unknown;
+          parentTaskId?: unknown;
+          tags?: unknown;
+          notes?: unknown;
+          linkedRunIds?: unknown;
+          linkedTaskIds?: unknown;
+          prRefs?: unknown;
+        };
+        try {
+          body = (await req.json()) as typeof body;
+        } catch {
+          return jsonResponse({ error: "Invalid JSON body." }, 400);
+        }
+
+        if (typeof body.title !== "string" || !body.title.trim()) {
+          return jsonResponse({ error: "Field 'title' is required." }, 400);
+        }
+        if (body.description !== undefined && typeof body.description !== "string") {
+          return jsonResponse({ error: "Field 'description' must be a string." }, 400);
+        }
+        if (body.notes !== undefined && typeof body.notes !== "string") {
+          return jsonResponse({ error: "Field 'notes' must be a string." }, 400);
+        }
+
+        const status = (body.status ?? "queued") as ProjectTaskStatus;
+        if (typeof status !== "string" || !PROJECT_TASK_STATUSES.has(status)) {
+          return jsonResponse(
+            {
+              error:
+                "Field 'status' must be one of: queued, in_progress, needs_you, in_review, done, cancelled.",
+            },
+            400,
+          );
+        }
+
+        const priority = (body.priority ?? "medium") as ProjectTaskPriority;
+        if (typeof priority !== "string" || !PROJECT_TASK_PRIORITIES.has(priority)) {
+          return jsonResponse(
+            { error: "Field 'priority' must be one of: low, medium, high, urgent." },
+            400,
+          );
+        }
+
+        let parentTaskId: string | undefined;
+        if (body.parentTaskId !== undefined && body.parentTaskId !== null) {
+          if (typeof body.parentTaskId !== "string" || !body.parentTaskId.trim()) {
+            return jsonResponse({ error: "Field 'parentTaskId' must be a non-empty string." }, 400);
+          }
+          const parent = await deps.stateStore.getProjectTask(
+            workspaceId,
+            body.parentTaskId.trim(),
+          );
+          if (!parent) {
+            return jsonResponse(
+              { error: `Parent task '${body.parentTaskId}' not found in workspace '${workspaceId}'.` },
+              400,
+            );
+          }
+          parentTaskId = parent.id;
+        }
+
+        let tags: string[] = [];
+        if (body.tags !== undefined) {
+          const v = validateStringArrayField(body.tags, "tags");
+          if (!v.ok) return jsonResponse({ error: v.error }, 400);
+          tags = v.values;
+        }
+        let linkedRunIds: string[] = [];
+        if (body.linkedRunIds !== undefined) {
+          const v = validateStringArrayField(body.linkedRunIds, "linkedRunIds");
+          if (!v.ok) return jsonResponse({ error: v.error }, 400);
+          linkedRunIds = v.values;
+        }
+        let linkedTaskIds: string[] = [];
+        if (body.linkedTaskIds !== undefined) {
+          const v = validateStringArrayField(body.linkedTaskIds, "linkedTaskIds");
+          if (!v.ok) return jsonResponse({ error: v.error }, 400);
+          linkedTaskIds = v.values;
+        }
+        let prRefs: ProjectTaskPrRef[] = [];
+        if (body.prRefs !== undefined) {
+          const v = validateProjectTaskPrRefs(body.prRefs);
+          if (!v.ok) return jsonResponse({ error: v.error }, 400);
+          prRefs = v.prRefs;
+        }
+
+        const now = new Date().toISOString();
+        const title = await redactWorkspaceText(body.title.trim());
+        const description =
+          typeof body.description === "string"
+            ? await redactWorkspaceText(body.description)
+            : undefined;
+        const notes =
+          typeof body.notes === "string" ? await redactWorkspaceText(body.notes) : undefined;
+
+        const task = await deps.stateStore.createProjectTask({
+          workspaceId,
+          ...(parentTaskId ? { parentTaskId } : {}),
+          title,
+          ...(description !== undefined ? { description } : {}),
+          status,
+          priority,
+          tags,
+          ...(notes !== undefined ? { notes } : {}),
+          linkedRunIds,
+          linkedTaskIds,
+          prRefs,
+          createdAt: now,
+          updatedAt: now,
+        });
+
+        eventBus.publish({
+          type: "project_task_updated",
+          workspaceId,
+          payload: {
+            action: "created",
+            id: task.id,
+            taskKey: task.taskKey,
+            title: task.title,
+            status: task.status,
+            priority: task.priority,
+            version: task.version,
+            updatedAt: task.updatedAt,
+          },
+        });
+        return jsonResponse({ task }, 201);
+      }
+
+      const workspaceTaskSingleMatch = pathname.match(
+        /^\/api\/v1\/workspaces\/([^/]+)\/tasks\/([^/]+)$/,
+      );
+      if (workspaceTaskSingleMatch && req.method === "GET") {
+        const workspaceId = decodeURIComponent(workspaceTaskSingleMatch[1]!);
+        const taskId = decodeURIComponent(workspaceTaskSingleMatch[2]!);
+        const workspace = await deps.stateStore.getWorkspace(workspaceId);
+        if (!workspace) {
+          return jsonResponse({ error: `Workspace '${workspaceId}' not found.` }, 404);
+        }
+        const task = await deps.stateStore.getProjectTask(workspaceId, taskId);
+        if (!task) {
+          return jsonResponse({ error: `Project task '${taskId}' not found.` }, 404);
+        }
+        return jsonResponse({ task });
+      }
+
+      if (workspaceTaskSingleMatch && req.method === "PATCH") {
+        const workspaceId = decodeURIComponent(workspaceTaskSingleMatch[1]!);
+        const taskId = decodeURIComponent(workspaceTaskSingleMatch[2]!);
+        const workspace = await deps.stateStore.getWorkspace(workspaceId);
+        if (!workspace) {
+          return jsonResponse({ error: `Workspace '${workspaceId}' not found.` }, 404);
+        }
+        const existing = await deps.stateStore.getProjectTask(workspaceId, taskId);
+        if (!existing) {
+          return jsonResponse({ error: `Project task '${taskId}' not found.` }, 404);
+        }
+
+        let body: {
+          title?: unknown;
+          description?: unknown;
+          status?: unknown;
+          priority?: unknown;
+          parentTaskId?: unknown;
+          tags?: unknown;
+          notes?: unknown;
+          linkedRunIds?: unknown;
+          linkedTaskIds?: unknown;
+          prRefs?: unknown;
+          expectedVersion?: unknown;
+        };
+        try {
+          body = (await req.json()) as typeof body;
+        } catch {
+          return jsonResponse({ error: "Invalid JSON body." }, 400);
+        }
+
+        const patch: ProjectTaskUpdatePatch = {};
+        if (body.title !== undefined) {
+          if (typeof body.title !== "string" || !body.title.trim()) {
+            return jsonResponse({ error: "Field 'title' must be a non-empty string." }, 400);
+          }
+          patch.title = await redactWorkspaceText(body.title.trim());
+        }
+        if (body.description !== undefined) {
+          if (body.description !== null && typeof body.description !== "string") {
+            return jsonResponse({ error: "Field 'description' must be a string or null." }, 400);
+          }
+          patch.description =
+            typeof body.description === "string"
+              ? await redactWorkspaceText(body.description)
+              : null;
+        }
+        if (body.notes !== undefined) {
+          if (body.notes !== null && typeof body.notes !== "string") {
+            return jsonResponse({ error: "Field 'notes' must be a string or null." }, 400);
+          }
+          patch.notes =
+            typeof body.notes === "string" ? await redactWorkspaceText(body.notes) : null;
+        }
+        if (body.status !== undefined) {
+          if (typeof body.status !== "string" || !PROJECT_TASK_STATUSES.has(body.status as ProjectTaskStatus)) {
+            return jsonResponse(
+              {
+                error:
+                  "Field 'status' must be one of: queued, in_progress, needs_you, in_review, done, cancelled.",
+              },
+              400,
+            );
+          }
+          patch.status = body.status as ProjectTaskStatus;
+        }
+        if (body.priority !== undefined) {
+          if (
+            typeof body.priority !== "string" ||
+            !PROJECT_TASK_PRIORITIES.has(body.priority as ProjectTaskPriority)
+          ) {
+            return jsonResponse(
+              { error: "Field 'priority' must be one of: low, medium, high, urgent." },
+              400,
+            );
+          }
+          patch.priority = body.priority as ProjectTaskPriority;
+        }
+        if (body.parentTaskId !== undefined) {
+          if (body.parentTaskId === null) {
+            patch.parentTaskId = null;
+          } else {
+            if (typeof body.parentTaskId !== "string" || !body.parentTaskId.trim()) {
+              return jsonResponse(
+                { error: "Field 'parentTaskId' must be a non-empty string or null." },
+                400,
+              );
+            }
+            const parent = await deps.stateStore.getProjectTask(
+              workspaceId,
+              body.parentTaskId.trim(),
+            );
+            if (!parent) {
+              return jsonResponse(
+                {
+                  error: `Parent task '${body.parentTaskId}' not found in workspace '${workspaceId}'.`,
+                },
+                400,
+              );
+            }
+            if (parent.id === existing.id) {
+              return jsonResponse({ error: "A project task cannot be its own parent." }, 400);
+            }
+            patch.parentTaskId = parent.id;
+          }
+        }
+        if (body.tags !== undefined) {
+          const v = validateStringArrayField(body.tags, "tags");
+          if (!v.ok) return jsonResponse({ error: v.error }, 400);
+          patch.tags = v.values;
+        }
+        if (body.linkedRunIds !== undefined) {
+          const v = validateStringArrayField(body.linkedRunIds, "linkedRunIds");
+          if (!v.ok) return jsonResponse({ error: v.error }, 400);
+          patch.linkedRunIds = v.values;
+        }
+        if (body.linkedTaskIds !== undefined) {
+          const v = validateStringArrayField(body.linkedTaskIds, "linkedTaskIds");
+          if (!v.ok) return jsonResponse({ error: v.error }, 400);
+          patch.linkedTaskIds = v.values;
+        }
+        if (body.prRefs !== undefined) {
+          const v = validateProjectTaskPrRefs(body.prRefs);
+          if (!v.ok) return jsonResponse({ error: v.error }, 400);
+          patch.prRefs = v.prRefs;
+        }
+
+        const expectedVersionCheck = parseExpectedVersionField(body.expectedVersion);
+        if (!expectedVersionCheck.ok) {
+          return jsonResponse({ error: expectedVersionCheck.error }, 400);
+        }
+
+        try {
+          const updated = await deps.stateStore.updateProjectTask(
+            workspaceId,
+            existing.id,
+            patch,
+            expectedVersionCheck.value,
+          );
+          if (!updated) {
+            return jsonResponse({ error: `Project task '${taskId}' not found.` }, 404);
+          }
+          eventBus.publish({
+            type: "project_task_updated",
+            workspaceId,
+            payload: {
+              action: "updated",
+              id: updated.id,
+              taskKey: updated.taskKey,
+              title: updated.title,
+              status: updated.status,
+              priority: updated.priority,
+              version: updated.version,
+              updatedAt: updated.updatedAt,
+            },
+          });
+          return jsonResponse({ task: updated });
+        } catch (err) {
+          if (err instanceof VersionConflictError) {
+            const current = await deps.stateStore.getProjectTask(workspaceId, existing.id);
+            return jsonResponse(
+              {
+                error: err.message,
+                code: err.code,
+                currentVersion: err.currentVersion,
+                ...(current ? { task: current } : {}),
+              },
+              409,
+            );
+          }
+          throw err;
+        }
+      }
+
+      if (workspaceTaskSingleMatch && req.method === "DELETE") {
+        const workspaceId = decodeURIComponent(workspaceTaskSingleMatch[1]!);
+        const taskId = decodeURIComponent(workspaceTaskSingleMatch[2]!);
+        const workspace = await deps.stateStore.getWorkspace(workspaceId);
+        if (!workspace) {
+          return jsonResponse({ error: `Workspace '${workspaceId}' not found.` }, 404);
+        }
+        const existing = await deps.stateStore.getProjectTask(workspaceId, taskId);
+        if (!existing) {
+          return jsonResponse({ error: `Project task '${taskId}' not found.` }, 404);
+        }
+
+        let expectedVersion: number | undefined;
+        const queryCheck = parseExpectedVersionQuery(url.searchParams.get("expectedVersion"));
+        if (!queryCheck.ok) return jsonResponse({ error: queryCheck.error }, 400);
+        expectedVersion = queryCheck.value;
+
+        if (expectedVersion === undefined && req.headers.get("content-type")?.includes("application/json")) {
+          const text = await req.text();
+          if (text.trim()) {
+            let body: { expectedVersion?: unknown };
+            try {
+              body = JSON.parse(text) as typeof body;
+            } catch {
+              return jsonResponse({ error: "Invalid JSON body." }, 400);
+            }
+            const bodyCheck = parseExpectedVersionField(body.expectedVersion);
+            if (!bodyCheck.ok) return jsonResponse({ error: bodyCheck.error }, 400);
+            expectedVersion = bodyCheck.value;
+          }
+        }
+
+        try {
+          const deleted = await deps.stateStore.deleteProjectTask(
+            workspaceId,
+            existing.id,
+            expectedVersion,
+          );
+          if (!deleted) {
+            return jsonResponse({ error: `Project task '${taskId}' not found.` }, 404);
+          }
+          eventBus.publish({
+            type: "project_task_updated",
+            workspaceId,
+            payload: {
+              action: "deleted",
+              id: existing.id,
+              taskKey: existing.taskKey,
+              version: existing.version,
+            },
+          });
+          return jsonResponse({ deleted: true, id: existing.id, taskKey: existing.taskKey });
+        } catch (err) {
+          if (err instanceof VersionConflictError) {
+            const current = await deps.stateStore.getProjectTask(workspaceId, existing.id);
+            return jsonResponse(
+              {
+                error: err.message,
+                code: err.code,
+                currentVersion: err.currentVersion,
+                ...(current ? { task: current } : {}),
+              },
+              409,
+            );
+          }
+          throw err;
+        }
+      }
+
+      // === Workspace Library Documents (/api/v1/workspaces/:id/documents) ===
+      const workspaceDocContentMatch = pathname.match(
+        /^\/api\/v1\/workspaces\/([^/]+)\/documents\/content$/,
+      );
+      if (workspaceDocContentMatch && req.method === "GET") {
+        const workspaceId = decodeURIComponent(workspaceDocContentMatch[1]!);
+        const workspace = await deps.stateStore.getWorkspace(workspaceId);
+        if (!workspace) {
+          return jsonResponse({ error: `Workspace '${workspaceId}' not found.` }, 404);
+        }
+        if (!workspaceLibrary) {
+          return jsonResponse({ error: "ArtifactStore is not configured on this server." }, 501);
+        }
+
+        const pathParam = url.searchParams.get("path");
+        const idParam = url.searchParams.get("id");
+        const versionRaw = url.searchParams.get("version");
+        let version: number | undefined;
+        if (versionRaw !== null && versionRaw.trim() !== "") {
+          const parsed = Number(versionRaw);
+          if (!Number.isInteger(parsed) || parsed <= 0) {
+            return jsonResponse(
+              { error: "Query parameter 'version' must be a positive integer." },
+              400,
+            );
+          }
+          version = parsed;
+        }
+
+        try {
+          const result = await workspaceLibrary.readDocument(workspaceId, {
+            ...(pathParam !== null ? { path: pathParam } : {}),
+            ...(idParam !== null ? { id: idParam } : {}),
+            ...(version !== undefined ? { version } : {}),
+          });
+          if (!result) {
+            return jsonResponse({ error: "Library document not found." }, 404);
+          }
+
+          const effectiveEtag =
+            result.revision?.blobKey.split("/").pop() ?? result.document.etag;
+          const etagHeader = `"${effectiveEtag}"`;
+          if (url.searchParams.get("raw") === "true") {
+            return new Response(new Uint8Array(result.content), {
+              status: 200,
+              headers: {
+                "content-type": result.document.contentType,
+                etag: etagHeader,
+                "x-document-version": String(result.revision?.version ?? result.document.version),
+                "x-content-type-options": "nosniff",
+                "cache-control": "no-store",
+              },
+            });
+          }
+
+          return jsonResponse(
+            {
+              document: result.document,
+              ...(result.revision ? { revision: result.revision } : {}),
+              content: result.isText
+                ? result.text!
+                : Buffer.from(result.content).toString("base64"),
+              encoding: result.isText ? "utf-8" : "base64",
+            },
+            200,
+            { etag: etagHeader },
+          );
+        } catch (err) {
+          if (err instanceof WorkspaceLibraryError) {
+            return jsonResponse({ error: err.message, code: err.code }, err.status);
+          }
+          throw err;
+        }
+      }
+
+      const workspaceDocRevisionsMatch = pathname.match(
+        /^\/api\/v1\/workspaces\/([^/]+)\/documents\/([^/]+)\/revisions$/,
+      );
+      if (workspaceDocRevisionsMatch && req.method === "GET") {
+        const workspaceId = decodeURIComponent(workspaceDocRevisionsMatch[1]!);
+        const docId = decodeURIComponent(workspaceDocRevisionsMatch[2]!);
+        const workspace = await deps.stateStore.getWorkspace(workspaceId);
+        if (!workspace) {
+          return jsonResponse({ error: `Workspace '${workspaceId}' not found.` }, 404);
+        }
+        const document = await deps.stateStore.getProjectDocument(workspaceId, docId);
+        if (!document) {
+          return jsonResponse({ error: `Library document '${docId}' not found.` }, 404);
+        }
+        const limit = clampQueryLimit(url.searchParams.get("limit"), 50, 200);
+        const revisions = await deps.stateStore.listProjectDocumentRevisions(workspaceId, docId, {
+          limit,
+        });
+        return jsonResponse({ document, revisions });
+      }
+
+      const workspaceDocRollbackMatch = pathname.match(
+        /^\/api\/v1\/workspaces\/([^/]+)\/documents\/([^/]+)\/rollback$/,
+      );
+      if (workspaceDocRollbackMatch && req.method === "POST") {
+        const workspaceId = decodeURIComponent(workspaceDocRollbackMatch[1]!);
+        const docId = decodeURIComponent(workspaceDocRollbackMatch[2]!);
+        const workspace = await deps.stateStore.getWorkspace(workspaceId);
+        if (!workspace) {
+          return jsonResponse({ error: `Workspace '${workspaceId}' not found.` }, 404);
+        }
+        if (!workspaceLibrary) {
+          return jsonResponse({ error: "ArtifactStore is not configured on this server." }, 501);
+        }
+
+        let body: {
+          targetVersion?: unknown;
+          summary?: unknown;
+          authorKind?: unknown;
+          authorRunId?: unknown;
+          expectedVersion?: unknown;
+          expectedEtag?: unknown;
+        };
+        try {
+          body = (await req.json()) as typeof body;
+        } catch {
+          return jsonResponse({ error: "Invalid JSON body." }, 400);
+        }
+
+        if (
+          typeof body.targetVersion !== "number" ||
+          !Number.isInteger(body.targetVersion) ||
+          body.targetVersion <= 0
+        ) {
+          return jsonResponse(
+            { error: "Field 'targetVersion' must be a positive integer." },
+            400,
+          );
+        }
+        if (body.summary !== undefined && typeof body.summary !== "string") {
+          return jsonResponse({ error: "Field 'summary' must be a string." }, 400);
+        }
+        if (body.authorRunId !== undefined && typeof body.authorRunId !== "string") {
+          return jsonResponse({ error: "Field 'authorRunId' must be a string." }, 400);
+        }
+
+        const authorKind = (body.authorKind ?? "human") as ProjectDocumentAuthorKind;
+        if (typeof authorKind !== "string" || !PROJECT_DOCUMENT_AUTHOR_KINDS.has(authorKind)) {
+          return jsonResponse(
+            { error: "Field 'authorKind' must be one of: human, foreman, worker." },
+            400,
+          );
+        }
+
+        const expectedVersionCheck = parseExpectedVersionField(body.expectedVersion);
+        if (!expectedVersionCheck.ok) {
+          return jsonResponse({ error: expectedVersionCheck.error }, 400);
+        }
+
+        if (body.expectedEtag !== undefined && typeof body.expectedEtag !== "string") {
+          return jsonResponse({ error: "Field 'expectedEtag' must be a string." }, 400);
+        }
+        const ifMatch = parseIfMatchHeader(req.headers.get("if-match"));
+        const bodyEtag =
+          typeof body.expectedEtag === "string"
+            ? parseIfMatchHeader(body.expectedEtag)
+            : undefined;
+        if (ifMatch && bodyEtag && ifMatch !== bodyEtag) {
+          return jsonResponse(
+            { error: "Conflicting 'If-Match' header and 'expectedEtag' body values." },
+            400,
+          );
+        }
+        const expectedEtag = ifMatch ?? bodyEtag;
+
+        try {
+          const redactors = await getWorkspaceRedactors();
+          const result = await workspaceLibrary.rollbackDocument({
+            workspaceId,
+            documentId: docId,
+            targetVersion: body.targetVersion,
+            authorKind,
+            ...(typeof body.authorRunId === "string" && body.authorRunId.trim()
+              ? { authorRunId: body.authorRunId.trim() }
+              : {}),
+            ...(typeof body.summary === "string" ? { summary: body.summary } : {}),
+            ...(expectedVersionCheck.value !== undefined
+              ? { expectedVersion: expectedVersionCheck.value }
+              : {}),
+            ...(expectedEtag !== undefined ? { expectedEtag } : {}),
+            redactor: redactors,
+          });
+          if (!result) {
+            return jsonResponse(
+              {
+                error: `Library document '${docId}' or revision ${body.targetVersion} not found.`,
+              },
+              404,
+            );
+          }
+
+          eventBus.publish({
+            type: "project_document_updated",
+            workspaceId,
+            payload: {
+              action: "rolled_back",
+              id: result.document.id,
+              path: result.document.path,
+              version: result.document.version,
+              targetVersion: body.targetVersion,
+              etag: result.document.etag,
+              sizeBytes: result.document.sizeBytes,
+              contentType: result.document.contentType,
+              authorKind: result.document.authorKind,
+              updatedAt: result.document.updatedAt,
+            },
+          });
+
+          return jsonResponse(
+            { document: result.document, revision: result.revision },
+            200,
+            { etag: `"${result.document.etag}"` },
+          );
+        } catch (err) {
+          if (err instanceof VersionConflictError) {
+            const current = await deps.stateStore.getProjectDocument(workspaceId, docId);
+            return jsonResponse(
+              {
+                error: err.message,
+                code: err.code,
+                currentVersion: err.currentVersion,
+                currentEtag: err.currentEtag,
+                ...(current ? { document: current } : {}),
+              },
+              409,
+            );
+          }
+          if (err instanceof WorkspaceLibraryError) {
+            return jsonResponse({ error: err.message, code: err.code }, err.status);
+          }
+          throw err;
+        }
+      }
+
+      const workspaceDocsMatch = pathname.match(/^\/api\/v1\/workspaces\/([^/]+)\/documents$/);
+      if (workspaceDocsMatch && req.method === "GET") {
+        const workspaceId = decodeURIComponent(workspaceDocsMatch[1]!);
+        const workspace = await deps.stateStore.getWorkspace(workspaceId);
+        if (!workspace) {
+          return jsonResponse({ error: `Workspace '${workspaceId}' not found.` }, 404);
+        }
+
+        const prefixRaw = url.searchParams.get("prefix") ?? undefined;
+        const limit = clampQueryLimit(url.searchParams.get("limit"), 100, 200);
+        try {
+          const prefix = normalizeWorkspaceLibraryPrefix(prefixRaw);
+          const documents = await deps.stateStore.listProjectDocuments(workspaceId, {
+            ...(prefix !== undefined ? { prefix } : {}),
+            limit,
+          });
+          return jsonResponse({ documents });
+        } catch (err) {
+          if (err instanceof WorkspaceLibraryError) {
+            return jsonResponse({ error: err.message, code: err.code }, err.status);
+          }
+          throw err;
+        }
+      }
+
+      if (workspaceDocsMatch && req.method === "PUT") {
+        const workspaceId = decodeURIComponent(workspaceDocsMatch[1]!);
+        const workspace = await deps.stateStore.getWorkspace(workspaceId);
+        if (!workspace) {
+          return jsonResponse({ error: `Workspace '${workspaceId}' not found.` }, 404);
+        }
+        if (!workspaceLibrary) {
+          return jsonResponse({ error: "ArtifactStore is not configured on this server." }, 501);
+        }
+
+        let body: {
+          path?: unknown;
+          content?: unknown;
+          encoding?: unknown;
+          contentType?: unknown;
+          authorKind?: unknown;
+          authorRunId?: unknown;
+          summary?: unknown;
+          expectedVersion?: unknown;
+          expectedEtag?: unknown;
+        };
+        try {
+          body = (await req.json()) as typeof body;
+        } catch {
+          return jsonResponse({ error: "Invalid JSON body." }, 400);
+        }
+
+        if (typeof body.path !== "string" || !body.path) {
+          return jsonResponse({ error: "Field 'path' is required." }, 400);
+        }
+        if (typeof body.content !== "string") {
+          return jsonResponse({ error: "Field 'content' must be a string." }, 400);
+        }
+        const encoding = body.encoding ?? "utf-8";
+        if (encoding !== "utf-8" && encoding !== "base64") {
+          return jsonResponse(
+            { error: "Field 'encoding' must be either 'utf-8' or 'base64'." },
+            400,
+          );
+        }
+        if (body.contentType !== undefined && typeof body.contentType !== "string") {
+          return jsonResponse({ error: "Field 'contentType' must be a string." }, 400);
+        }
+        if (body.summary !== undefined && typeof body.summary !== "string") {
+          return jsonResponse({ error: "Field 'summary' must be a string." }, 400);
+        }
+        if (body.authorRunId !== undefined && typeof body.authorRunId !== "string") {
+          return jsonResponse({ error: "Field 'authorRunId' must be a string." }, 400);
+        }
+
+        const authorKind = (body.authorKind ?? "human") as ProjectDocumentAuthorKind;
+        if (typeof authorKind !== "string" || !PROJECT_DOCUMENT_AUTHOR_KINDS.has(authorKind)) {
+          return jsonResponse(
+            { error: "Field 'authorKind' must be one of: human, foreman, worker." },
+            400,
+          );
+        }
+
+        const expectedVersionCheck = parseExpectedVersionField(body.expectedVersion);
+        if (!expectedVersionCheck.ok) {
+          return jsonResponse({ error: expectedVersionCheck.error }, 400);
+        }
+
+        if (body.expectedEtag !== undefined && typeof body.expectedEtag !== "string") {
+          return jsonResponse({ error: "Field 'expectedEtag' must be a string." }, 400);
+        }
+        const ifMatch = parseIfMatchHeader(req.headers.get("if-match"));
+        const bodyEtag =
+          typeof body.expectedEtag === "string"
+            ? parseIfMatchHeader(body.expectedEtag)
+            : undefined;
+        if (ifMatch && bodyEtag && ifMatch !== bodyEtag) {
+          return jsonResponse(
+            { error: "Conflicting 'If-Match' header and 'expectedEtag' body values." },
+            400,
+          );
+        }
+        const expectedEtag = ifMatch ?? bodyEtag;
+
+        const payloadContent: string | Uint8Array =
+          encoding === "base64" ? new Uint8Array(Buffer.from(body.content, "base64")) : body.content;
+
+        try {
+          const redactors = await getWorkspaceRedactors();
+          const result = await workspaceLibrary.writeDocument({
+            workspaceId,
+            path: body.path,
+            content: payloadContent,
+            ...(typeof body.contentType === "string" ? { contentType: body.contentType } : {}),
+            authorKind,
+            ...(typeof body.authorRunId === "string" && body.authorRunId.trim()
+              ? { authorRunId: body.authorRunId.trim() }
+              : {}),
+            ...(typeof body.summary === "string" ? { summary: body.summary } : {}),
+            ...(expectedVersionCheck.value !== undefined
+              ? { expectedVersion: expectedVersionCheck.value }
+              : {}),
+            ...(expectedEtag !== undefined ? { expectedEtag } : {}),
+            redactor: redactors,
+          });
+
+          eventBus.publish({
+            type: "project_document_updated",
+            workspaceId,
+            payload: {
+              action: result.created ? "created" : "updated",
+              id: result.document.id,
+              path: result.document.path,
+              version: result.document.version,
+              etag: result.document.etag,
+              sizeBytes: result.document.sizeBytes,
+              contentType: result.document.contentType,
+              authorKind: result.document.authorKind,
+              updatedAt: result.document.updatedAt,
+            },
+          });
+
+          return jsonResponse(
+            {
+              document: result.document,
+              revision: result.revision,
+              created: result.created,
+            },
+            result.created ? 201 : 200,
+            { etag: `"${result.document.etag}"` },
+          );
+        } catch (err) {
+          if (err instanceof VersionConflictError) {
+            const current = await deps.stateStore.getProjectDocumentByPath(workspaceId, body.path);
+            return jsonResponse(
+              {
+                error: err.message,
+                code: err.code,
+                currentVersion: err.currentVersion,
+                currentEtag: err.currentEtag,
+                ...(current ? { document: current } : {}),
+              },
+              409,
+            );
+          }
+          if (err instanceof WorkspaceLibraryError) {
+            return jsonResponse({ error: err.message, code: err.code }, err.status);
+          }
+          throw err;
+        }
+      }
+
+      if (workspaceDocsMatch && req.method === "DELETE") {
+        const workspaceId = decodeURIComponent(workspaceDocsMatch[1]!);
+        const workspace = await deps.stateStore.getWorkspace(workspaceId);
+        if (!workspace) {
+          return jsonResponse({ error: `Workspace '${workspaceId}' not found.` }, 404);
+        }
+        if (!workspaceLibrary) {
+          return jsonResponse({ error: "ArtifactStore is not configured on this server." }, 501);
+        }
+
+        let targetPath = url.searchParams.get("path") ?? undefined;
+        let targetId = url.searchParams.get("id") ?? undefined;
+        const queryVersionCheck = parseExpectedVersionQuery(url.searchParams.get("expectedVersion"));
+        if (!queryVersionCheck.ok) return jsonResponse({ error: queryVersionCheck.error }, 400);
+        let expectedVersion = queryVersionCheck.value;
+        let bodyEtag: string | undefined;
+
+        if (req.headers.get("content-type")?.includes("application/json")) {
+          const text = await req.text();
+          if (text.trim()) {
+            let body: {
+              path?: unknown;
+              id?: unknown;
+              expectedVersion?: unknown;
+              expectedEtag?: unknown;
+            };
+            try {
+              body = JSON.parse(text) as typeof body;
+            } catch {
+              return jsonResponse({ error: "Invalid JSON body." }, 400);
+            }
+            if (body.path !== undefined) {
+              if (typeof body.path !== "string") {
+                return jsonResponse({ error: "Field 'path' must be a string." }, 400);
+              }
+              targetPath ??= body.path;
+            }
+            if (body.id !== undefined) {
+              if (typeof body.id !== "string") {
+                return jsonResponse({ error: "Field 'id' must be a string." }, 400);
+              }
+              targetId ??= body.id;
+            }
+            if (expectedVersion === undefined) {
+              const bodyVersionCheck = parseExpectedVersionField(body.expectedVersion);
+              if (!bodyVersionCheck.ok) return jsonResponse({ error: bodyVersionCheck.error }, 400);
+              expectedVersion = bodyVersionCheck.value;
+            }
+            if (body.expectedEtag !== undefined) {
+              if (typeof body.expectedEtag !== "string") {
+                return jsonResponse({ error: "Field 'expectedEtag' must be a string." }, 400);
+              }
+              bodyEtag = parseIfMatchHeader(body.expectedEtag);
+            }
+          }
+        }
+
+        const ifMatch = parseIfMatchHeader(req.headers.get("if-match"));
+        if (ifMatch && bodyEtag && ifMatch !== bodyEtag) {
+          return jsonResponse(
+            { error: "Conflicting 'If-Match' header and 'expectedEtag' body values." },
+            400,
+          );
+        }
+        const expectedEtag = ifMatch ?? bodyEtag;
+
+        try {
+          const deleted = await workspaceLibrary.deleteDocument(
+            workspaceId,
+            {
+              ...(targetId !== undefined ? { id: targetId } : {}),
+              ...(targetPath !== undefined ? { path: targetPath } : {}),
+            },
+            {
+              ...(expectedVersion !== undefined ? { expectedVersion } : {}),
+              ...(expectedEtag !== undefined ? { expectedEtag } : {}),
+            },
+          );
+          if (!deleted) {
+            return jsonResponse({ error: "Library document not found." }, 404);
+          }
+
+          eventBus.publish({
+            type: "project_document_updated",
+            workspaceId,
+            payload: {
+              action: "deleted",
+              id: deleted.id,
+              path: deleted.path,
+              version: deleted.version,
+              etag: deleted.etag,
+            },
+          });
+          return jsonResponse({ deleted: true, document: deleted });
+        } catch (err) {
+          if (err instanceof VersionConflictError) {
+            const current = targetId
+              ? await deps.stateStore.getProjectDocument(workspaceId, targetId)
+              : targetPath
+                ? await deps.stateStore.getProjectDocumentByPath(workspaceId, targetPath)
+                : null;
+            return jsonResponse(
+              {
+                error: err.message,
+                code: err.code,
+                currentVersion: err.currentVersion,
+                currentEtag: err.currentEtag,
+                ...(current ? { document: current } : {}),
+              },
+              409,
+            );
+          }
+          if (err instanceof WorkspaceLibraryError) {
+            return jsonResponse({ error: err.message, code: err.code }, err.status);
+          }
+          throw err;
+        }
       }
     }
 

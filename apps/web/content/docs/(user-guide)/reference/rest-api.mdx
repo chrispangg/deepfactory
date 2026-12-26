@@ -185,7 +185,32 @@ Enabled by default (`coordinator.enabled: true` in `runtime.yaml`, exposing `"fo
 | `PATCH` | `/api/v1/workspaces/:id` | Updates `{ name?, goal?, instructions?, repos?, factoryChoice?, status?, expectedVersion? }` (`status`: `active`, `paused`, `archived`). Returns `409` with `code: "WORKSPACE_VERSION_CONFLICT"` when `expectedVersion` does not match |
 | `POST` | `/api/v1/workspaces/:id/messages` | Appends a user message `{ content, author? }` and enqueues an immediate `user_message` coordinator wake event (`202`). Returns `409` if the workspace is `archived` |
 | `POST` | `/api/v1/workspaces/:id/attach` | Links an existing standalone `runId` and/or Blueprint `taskId` into this workspace (`200`) |
-| `GET` | `/api/v1/workspaces/:id/stream` | Workspace-scoped SSE stream; replays recent persisted messages honoring `?afterSeq=` or `Last-Event-ID`, then streams live `workspace_updated`, `workspace_message_updated`, and linked run/task frames |
+| `GET` | `/api/v1/workspaces/:id/stream` | Workspace-scoped SSE stream; replays recent persisted messages honoring `?afterSeq=` or `Last-Event-ID`, then streams live `workspace_updated`, `workspace_message_updated`, `project_task_updated`, `project_document_updated`, and linked run/task frames |
+
+### Workspace Task Board (`/api/v1/workspaces/:id/tasks`)
+
+Every workspace maintains an independent monotonic `taskKey` sequence (`DF-1`, `DF-2`, ...). Task mutations support optimistic concurrency via `expectedVersion` (returning `409` with `code: "PROJECT_TASK_VERSION_CONFLICT"` on stale writes) and redact `title`, `description`, and `notes` through `SecretRedactor`.
+
+| Method | Path | Description |
+| --- | --- | --- |
+| `GET` | `/api/v1/workspaces/:id/tasks` | Lists workspace project tasks (`?status=queued,in_progress,needs_you,in_review,done,cancelled`, `?parentTaskId=<id\|null>`, `?tag=<tag>`, `?limit=50`, max `200`) |
+| `POST` | `/api/v1/workspaces/:id/tasks` | Creates a project task (`201`) with an atomic per-workspace `taskKey`. Body: `{ title, description?, status?, priority?, parentTaskId?, tags?, notes?, linkedRunIds?, linkedTaskIds?, prRefs? }` |
+| `GET` | `/api/v1/workspaces/:id/tasks/:taskId` | Returns `{ task }`; `:taskId` accepts either the task `id` or `taskKey` (e.g. `DF-1`) |
+| `PATCH` | `/api/v1/workspaces/:id/tasks/:taskId` | Updates task fields with optional `expectedVersion` check (`409` with `PROJECT_TASK_VERSION_CONFLICT` on mismatch) and broadcasts compact `project_task_updated` SSE |
+| `DELETE` | `/api/v1/workspaces/:id/tasks/:taskId` | Deletes a task (`?expectedVersion=<n>` or JSON body `{ expectedVersion? }`; `409` on mismatch) and broadcasts `project_task_updated` |
+
+### Workspace Library (`/api/v1/workspaces/:id/documents`)
+
+Server-managed, versioned document store backed by content-addressed `ArtifactStore` blobs (`workspaces/<workspaceId>/blobs/<sha256>`). Paths are strictly validated against the taxonomy `MEMORY.md`, `preferences.md`, `docs/*`, `plans/*`, `internal/*`, and `media/*` (rejecting path traversal, absolute paths, hidden dotfiles, `.env*`, and private keys). Text writes pass through `SecretRedactor`, and mutations support optimistic concurrency via `expectedVersion` (`0` asserts create-only) and/or `If-Match` / `expectedEtag` (`409` with `code: "PROJECT_DOCUMENT_VERSION_CONFLICT"`).
+
+| Method | Path | Description |
+| --- | --- | --- |
+| `GET` | `/api/v1/workspaces/:id/documents` | Lists document metadata (`?prefix=docs/`, `?limit=100`, max `200`) |
+| `GET` | `/api/v1/workspaces/:id/documents/content` | Reads a document by `?path=<taxonomyPath>` (or `?id=<docId>`), with optional `?version=<n>` to inspect a historical revision and `?raw=true` to stream raw bytes with `Content-Type` and `ETag`. Default returns JSON `{ document, content, encoding }` |
+| `PUT` | `/api/v1/workspaces/:id/documents` | Creates (`201`) or updates (`200`) a document and appends a revision row. Body: `{ path, content, encoding?, contentType?, authorKind?, authorRunId?, summary?, expectedVersion?, expectedEtag? }` (plus optional `If-Match` header). Broadcasts compact `project_document_updated` SSE |
+| `DELETE` | `/api/v1/workspaces/:id/documents` | Deletes a document by `?path=...` or `?id=...` (or JSON body), with optional `expectedVersion` / `If-Match` check (`409` on mismatch) |
+| `GET` | `/api/v1/workspaces/:id/documents/:docId/revisions` | Lists revision history (`?limit=50`, max `200`) newest-first |
+| `POST` | `/api/v1/workspaces/:id/documents/:docId/rollback` | Rolls back a document to `{ targetVersion, summary?, authorKind?, expectedVersion?, expectedEtag? }` by appending a new monotonic revision pointing to the target revision's blob (preserving full history) |
 
 ## Benchmarks, Analytics, Server Factory, Repo Secrets & Webhook Inspector
 

@@ -1,0 +1,584 @@
+import { createHash } from "node:crypto";
+import type {
+  ArtifactStore,
+  ProjectDocumentAuthorKind,
+  ProjectDocumentListFilter,
+  ProjectDocumentRecord,
+  ProjectDocumentRevisionRecord,
+  StateStore,
+} from "@deepagentsdk/factory-protocol";
+import type { SecretRedactor } from "./auth-guardrails.ts";
+
+export const WORKSPACE_LIBRARY_ROOT_FILES = new Set(["MEMORY.md", "preferences.md"]);
+export const WORKSPACE_LIBRARY_DIRS = new Set(["docs", "plans", "internal", "media"]);
+export const DEFAULT_MAX_DOCUMENT_BYTES = 10 * 1024 * 1024; // 10 MiB
+
+const MAX_PATH_LENGTH = 256;
+const MAX_PATH_SEGMENTS = 8;
+const CONTROL_CHAR_PATTERN = /[\x00-\x1f\x7f]/;
+const WINDOWS_DRIVE_PATTERN = /^[a-zA-Z]:/;
+const PRIVATE_KEY_FILENAME_PATTERN = /\.(pem|key|p12|pfx|jks|keystore|ppk|pkcs8)$/i;
+const FORBIDDEN_SECRET_BASENAMES = new Set([
+  ".env",
+  ".npmrc",
+  ".netrc",
+  ".pypirc",
+  "credentials.json",
+  "id_rsa",
+  "id_ed25519",
+  "id_ecdsa",
+  "id_dsa",
+]);
+const PRIVATE_KEY_CONTENT_PATTERN = /-----BEGIN (?:[A-Z0-9 -]+ )?PRIVATE KEY-----/;
+
+const EXT_CONTENT_TYPES: Record<string, string> = {
+  ".md": "text/markdown; charset=utf-8",
+  ".mdx": "text/markdown; charset=utf-8",
+  ".txt": "text/plain; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".yaml": "application/yaml; charset=utf-8",
+  ".yml": "application/yaml; charset=utf-8",
+  ".csv": "text/csv; charset=utf-8",
+  ".html": "text/html; charset=utf-8",
+  ".xml": "application/xml; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".mp4": "video/mp4",
+  ".webm": "video/webm",
+  ".pdf": "application/pdf",
+};
+
+export type WorkspaceLibraryErrorCode =
+  | "INVALID_PATH"
+  | "FORBIDDEN_SECRET_PATH"
+  | "PRIVATE_KEY_REJECTED"
+  | "SECRET_IN_BINARY_REJECTED"
+  | "DOCUMENT_TOO_LARGE"
+  | "BLOB_NOT_FOUND";
+
+export class WorkspaceLibraryError extends Error {
+  readonly status: 400 | 404 | 413;
+  readonly code: WorkspaceLibraryErrorCode;
+
+  constructor(status: 400 | 404 | 413, code: WorkspaceLibraryErrorCode, message: string) {
+    super(message);
+    this.name = "WorkspaceLibraryError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+function assertSafeSegment(seg: string, rawPath: string): void {
+  if (!seg || seg === "." || seg === "..") {
+    throw new WorkspaceLibraryError(
+      400,
+      "INVALID_PATH",
+      `Invalid Library path '${rawPath}': path traversal and empty segments are not allowed.`,
+    );
+  }
+  const lower = seg.toLowerCase();
+  if (lower === ".env" || lower.startsWith(".env.")) {
+    throw new WorkspaceLibraryError(
+      400,
+      "FORBIDDEN_SECRET_PATH",
+      `Forbidden Library path '${rawPath}': environment secret files (.env*) are not allowed.`,
+    );
+  }
+  if (FORBIDDEN_SECRET_BASENAMES.has(lower) || PRIVATE_KEY_FILENAME_PATTERN.test(lower)) {
+    throw new WorkspaceLibraryError(
+      400,
+      "FORBIDDEN_SECRET_PATH",
+      `Forbidden Library path '${rawPath}': credential and private key files are not allowed.`,
+    );
+  }
+  if (seg.startsWith(".")) {
+    throw new WorkspaceLibraryError(
+      400,
+      "INVALID_PATH",
+      `Invalid Library path '${rawPath}': hidden files and folders are not allowed.`,
+    );
+  }
+}
+
+/**
+ * Strictly validates and normalizes a Workspace Library document path against the allowed taxonomy:
+ * `MEMORY.md`, `preferences.md`, `docs/*`, `plans/*`, `internal/*`, `media/*`.
+ */
+export function normalizeWorkspaceLibraryPath(rawPath: string): string {
+  if (typeof rawPath !== "string" || rawPath.length === 0) {
+    throw new WorkspaceLibraryError(400, "INVALID_PATH", "Library document path is required.");
+  }
+  if (rawPath.length > MAX_PATH_LENGTH) {
+    throw new WorkspaceLibraryError(
+      400,
+      "INVALID_PATH",
+      `Library path exceeds maximum length of ${MAX_PATH_LENGTH} characters.`,
+    );
+  }
+  if (CONTROL_CHAR_PATTERN.test(rawPath) || rawPath !== rawPath.trim()) {
+    throw new WorkspaceLibraryError(
+      400,
+      "INVALID_PATH",
+      `Invalid Library path '${rawPath}': control characters and leading/trailing whitespace are not allowed.`,
+    );
+  }
+  if (rawPath.includes("\\")) {
+    throw new WorkspaceLibraryError(
+      400,
+      "INVALID_PATH",
+      `Invalid Library path '${rawPath}': backslashes are not allowed; use forward slashes.`,
+    );
+  }
+  if (rawPath.startsWith("/") || WINDOWS_DRIVE_PATTERN.test(rawPath)) {
+    throw new WorkspaceLibraryError(
+      400,
+      "INVALID_PATH",
+      `Invalid Library path '${rawPath}': absolute paths are not allowed.`,
+    );
+  }
+  if (rawPath.endsWith("/") || rawPath.includes("//")) {
+    throw new WorkspaceLibraryError(
+      400,
+      "INVALID_PATH",
+      `Invalid Library path '${rawPath}': trailing or repeated slashes are not allowed.`,
+    );
+  }
+
+  const segments = rawPath.split("/");
+  if (segments.length > MAX_PATH_SEGMENTS) {
+    throw new WorkspaceLibraryError(
+      400,
+      "INVALID_PATH",
+      `Invalid Library path '${rawPath}': exceeds maximum nesting depth of ${MAX_PATH_SEGMENTS}.`,
+    );
+  }
+
+  for (const seg of segments) {
+    assertSafeSegment(seg, rawPath);
+  }
+
+  const first = segments[0]!;
+  if (segments.length === 1) {
+    if (!WORKSPACE_LIBRARY_ROOT_FILES.has(first)) {
+      throw new WorkspaceLibraryError(
+        400,
+        "INVALID_PATH",
+        `Invalid Library path '${rawPath}': root files must be MEMORY.md or preferences.md, or nested under docs/, plans/, internal/, or media/.`,
+      );
+    }
+    return first;
+  }
+
+  if (!WORKSPACE_LIBRARY_DIRS.has(first)) {
+    throw new WorkspaceLibraryError(
+      400,
+      "INVALID_PATH",
+      `Invalid Library path '${rawPath}': top-level folder must be one of docs/, plans/, internal/, or media/.`,
+    );
+  }
+
+  return segments.join("/");
+}
+
+/**
+ * Validates and normalizes an optional prefix filter for listing Library documents.
+ */
+export function normalizeWorkspaceLibraryPrefix(rawPrefix: string | undefined): string | undefined {
+  if (rawPrefix === undefined || rawPrefix === "") return undefined;
+  if (rawPrefix.length > MAX_PATH_LENGTH) {
+    throw new WorkspaceLibraryError(
+      400,
+      "INVALID_PATH",
+      `Library prefix exceeds maximum length of ${MAX_PATH_LENGTH} characters.`,
+    );
+  }
+  if (CONTROL_CHAR_PATTERN.test(rawPrefix) || rawPrefix !== rawPrefix.trim()) {
+    throw new WorkspaceLibraryError(
+      400,
+      "INVALID_PATH",
+      `Invalid Library prefix '${rawPrefix}'.`,
+    );
+  }
+  if (rawPrefix.includes("\\") || rawPrefix.startsWith("/") || WINDOWS_DRIVE_PATTERN.test(rawPrefix)) {
+    throw new WorkspaceLibraryError(
+      400,
+      "INVALID_PATH",
+      `Invalid Library prefix '${rawPrefix}': must be a relative taxonomy path.`,
+    );
+  }
+  if (rawPrefix.includes("//")) {
+    throw new WorkspaceLibraryError(
+      400,
+      "INVALID_PATH",
+      `Invalid Library prefix '${rawPrefix}': repeated slashes are not allowed.`,
+    );
+  }
+
+  const hasTrailingSlash = rawPrefix.endsWith("/");
+  const trimmed = hasTrailingSlash ? rawPrefix.slice(0, -1) : rawPrefix;
+  const segments = trimmed.split("/");
+  if (segments.length > MAX_PATH_SEGMENTS) {
+    throw new WorkspaceLibraryError(
+      400,
+      "INVALID_PATH",
+      `Invalid Library prefix '${rawPrefix}': exceeds maximum depth.`,
+    );
+  }
+  for (const seg of segments) {
+    assertSafeSegment(seg, rawPrefix);
+  }
+
+  const first = segments[0]!;
+  if (segments.length === 1) {
+    if (WORKSPACE_LIBRARY_ROOT_FILES.has(first)) {
+      if (hasTrailingSlash) {
+        throw new WorkspaceLibraryError(
+          400,
+          "INVALID_PATH",
+          `Invalid Library prefix '${rawPrefix}': '${first}' is a file, not a folder.`,
+        );
+      }
+      return first;
+    }
+    if (WORKSPACE_LIBRARY_DIRS.has(first)) {
+      return `${first}/`;
+    }
+    throw new WorkspaceLibraryError(
+      400,
+      "INVALID_PATH",
+      `Invalid Library prefix '${rawPrefix}': must target MEMORY.md, preferences.md, docs/, plans/, internal/, or media/.`,
+    );
+  }
+
+  if (!WORKSPACE_LIBRARY_DIRS.has(first)) {
+    throw new WorkspaceLibraryError(
+      400,
+      "INVALID_PATH",
+      `Invalid Library prefix '${rawPrefix}': top-level folder must be one of docs/, plans/, internal/, or media/.`,
+    );
+  }
+  return hasTrailingSlash ? `${segments.join("/")}/` : segments.join("/");
+}
+
+export function inferLibraryContentType(path: string, explicit?: string): string {
+  if (explicit && explicit.trim().length > 0) {
+    return explicit.trim();
+  }
+  const dotIdx = path.lastIndexOf(".");
+  if (dotIdx >= 0) {
+    const ext = path.slice(dotIdx).toLowerCase();
+    if (EXT_CONTENT_TYPES[ext]) return EXT_CONTENT_TYPES[ext]!;
+  }
+  return "application/octet-stream";
+}
+
+export function isTextContentType(contentType: string): boolean {
+  const mime = contentType.split(";")[0]?.trim().toLowerCase() ?? "";
+  return (
+    mime.startsWith("text/") ||
+    mime === "application/json" ||
+    mime === "application/xml" ||
+    mime === "application/yaml" ||
+    mime === "application/x-yaml" ||
+    mime === "application/javascript" ||
+    mime === "application/typescript" ||
+    mime === "image/svg+xml" ||
+    mime.endsWith("+json") ||
+    mime.endsWith("+xml")
+  );
+}
+
+export function buildWorkspaceBlobKey(workspaceId: string, sha256: string): string {
+  if (!workspaceId || workspaceId.includes("/") || workspaceId.includes("..") || workspaceId.includes("\\")) {
+    throw new WorkspaceLibraryError(400, "INVALID_PATH", `Invalid workspace ID '${workspaceId}'.`);
+  }
+  return `workspaces/${workspaceId}/blobs/${sha256}`;
+}
+
+export function parseIfMatchHeader(header: string | null): string | undefined {
+  if (!header) return undefined;
+  const trimmed = header.trim();
+  if (!trimmed || trimmed === "*") return undefined;
+  const withoutWeak = trimmed.startsWith("W/") ? trimmed.slice(2).trim() : trimmed;
+  if (withoutWeak.length >= 2 && withoutWeak.startsWith('"') && withoutWeak.endsWith('"')) {
+    return withoutWeak.slice(1, -1);
+  }
+  return withoutWeak;
+}
+
+export interface WorkspaceLibraryOptions {
+  stateStore: StateStore;
+  artifactStore: ArtifactStore;
+  maxDocumentBytes?: number;
+}
+
+export interface WriteLibraryDocumentInput {
+  workspaceId: string;
+  path: string;
+  content: string | Uint8Array;
+  contentType?: string;
+  authorKind: ProjectDocumentAuthorKind;
+  authorRunId?: string;
+  summary?: string;
+  expectedVersion?: number;
+  expectedEtag?: string;
+  redactor?: SecretRedactor | SecretRedactor[];
+  nowIso?: string;
+}
+
+export interface ReadLibraryDocumentResult {
+  document: ProjectDocumentRecord;
+  revision?: ProjectDocumentRevisionRecord;
+  content: Uint8Array;
+  isText: boolean;
+  text?: string;
+}
+
+/**
+ * Server-managed Workspace Store ("Library") backed by `StateStore` metadata/revisions and
+ * content-addressed `ArtifactStore` blobs (`workspaces/<wsId>/blobs/<sha256>`).
+ */
+export class WorkspaceLibrary {
+  private readonly stateStore: StateStore;
+  private readonly artifactStore: ArtifactStore;
+  private readonly maxDocumentBytes: number;
+
+  constructor(options: WorkspaceLibraryOptions) {
+    this.stateStore = options.stateStore;
+    this.artifactStore = options.artifactStore;
+    this.maxDocumentBytes = options.maxDocumentBytes ?? DEFAULT_MAX_DOCUMENT_BYTES;
+  }
+
+  async listDocuments(
+    workspaceId: string,
+    filter: ProjectDocumentListFilter = {},
+  ): Promise<ProjectDocumentRecord[]> {
+    const prefix = normalizeWorkspaceLibraryPrefix(filter.prefix);
+    return this.stateStore.listProjectDocuments(workspaceId, {
+      ...(prefix !== undefined ? { prefix } : {}),
+      ...(filter.limit !== undefined ? { limit: filter.limit } : {}),
+    });
+  }
+
+  async readDocument(
+    workspaceId: string,
+    target: { path?: string; id?: string; version?: number },
+  ): Promise<ReadLibraryDocumentResult | null> {
+    let document: ProjectDocumentRecord | null = null;
+    if (target.id) {
+      document = await this.stateStore.getProjectDocument(workspaceId, target.id);
+    } else if (target.path !== undefined) {
+      const normalized = normalizeWorkspaceLibraryPath(target.path);
+      document = await this.stateStore.getProjectDocumentByPath(workspaceId, normalized);
+    } else {
+      throw new WorkspaceLibraryError(400, "INVALID_PATH", "Either 'path' or 'id' is required.");
+    }
+
+    if (!document) return null;
+
+    let blobKey = document.blobKey;
+    let revision: ProjectDocumentRevisionRecord | undefined;
+    if (target.version !== undefined) {
+      const found = await this.stateStore.getProjectDocumentRevision(
+        workspaceId,
+        document.id,
+        target.version,
+      );
+      if (!found) return null;
+      revision = found;
+      blobKey = revision.blobKey;
+    }
+
+    const content = await this.artifactStore.get(blobKey);
+    if (!content) {
+      throw new WorkspaceLibraryError(
+        404,
+        "BLOB_NOT_FOUND",
+        `Content blob for Library document '${document.path}' is missing from ArtifactStore.`,
+      );
+    }
+
+    const isText = isTextContentType(document.contentType);
+    return {
+      document,
+      ...(revision ? { revision } : {}),
+      content,
+      isText,
+      ...(isText ? { text: new TextDecoder("utf-8").decode(content) } : {}),
+    };
+  }
+
+  async writeDocument(input: WriteLibraryDocumentInput): Promise<{
+    document: ProjectDocumentRecord;
+    revision: ProjectDocumentRevisionRecord;
+    created: boolean;
+  }> {
+    const normalizedPath = normalizeWorkspaceLibraryPath(input.path);
+    const contentType = inferLibraryContentType(normalizedPath, input.contentType);
+    const isText = isTextContentType(contentType);
+
+    let bytes: Uint8Array;
+    if (typeof input.content === "string") {
+      bytes = new TextEncoder().encode(input.content);
+    } else {
+      bytes = input.content;
+    }
+
+    if (bytes.byteLength > this.maxDocumentBytes) {
+      throw new WorkspaceLibraryError(
+        413,
+        "DOCUMENT_TOO_LARGE",
+        `Document '${normalizedPath}' is ${bytes.byteLength} bytes, exceeding the ${this.maxDocumentBytes}-byte limit.`,
+      );
+    }
+
+    const redactors = input.redactor
+      ? Array.isArray(input.redactor)
+        ? input.redactor
+        : [input.redactor]
+      : [];
+    const redactStringAll = (value: string): string =>
+      redactors.reduce((acc, r) => r.redactString(acc), value);
+
+    if (isText) {
+      const text = new TextDecoder("utf-8").decode(bytes);
+      if (PRIVATE_KEY_CONTENT_PATTERN.test(text)) {
+        throw new WorkspaceLibraryError(
+          400,
+          "PRIVATE_KEY_REJECTED",
+          `Document '${normalizedPath}' rejected: private key material cannot be stored in the workspace Library.`,
+        );
+      }
+      const redactedText = redactStringAll(text);
+      bytes = new TextEncoder().encode(redactedText);
+    } else {
+      const asciiScan = new TextDecoder("latin1").decode(bytes);
+      if (PRIVATE_KEY_CONTENT_PATTERN.test(asciiScan)) {
+        throw new WorkspaceLibraryError(
+          400,
+          "PRIVATE_KEY_REJECTED",
+          `Document '${normalizedPath}' rejected: private key material cannot be stored in the workspace Library.`,
+        );
+      }
+      if (redactors.some((r) => r.hasSecrets && r.hasSecretIn(bytes))) {
+        throw new WorkspaceLibraryError(
+          400,
+          "SECRET_IN_BINARY_REJECTED",
+          `Document '${normalizedPath}' rejected: binary payload contains a configured secret.`,
+        );
+      }
+    }
+
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    const blobKey = buildWorkspaceBlobKey(input.workspaceId, sha256);
+    const etag = sha256;
+
+    if (!(await this.artifactStore.exists(blobKey))) {
+      await this.artifactStore.put(blobKey, bytes, { contentType });
+    }
+
+    const summary = input.summary !== undefined ? redactStringAll(input.summary) : undefined;
+
+    return this.stateStore.upsertProjectDocument({
+      workspaceId: input.workspaceId,
+      path: normalizedPath,
+      contentType,
+      blobKey,
+      sizeBytes: bytes.byteLength,
+      etag,
+      authorKind: input.authorKind,
+      ...(input.authorRunId ? { authorRunId: input.authorRunId } : {}),
+      ...(summary !== undefined ? { summary } : {}),
+      ...(input.expectedVersion !== undefined ? { expectedVersion: input.expectedVersion } : {}),
+      ...(input.expectedEtag !== undefined ? { expectedEtag: input.expectedEtag } : {}),
+      ...(input.nowIso ? { nowIso: input.nowIso } : {}),
+    });
+  }
+
+  async deleteDocument(
+    workspaceId: string,
+    target: { id?: string; path?: string },
+    options?: { expectedVersion?: number; expectedEtag?: string },
+  ): Promise<ProjectDocumentRecord | null> {
+    const resolvedTarget =
+      target.id !== undefined
+        ? { id: target.id }
+        : target.path !== undefined
+          ? { path: normalizeWorkspaceLibraryPath(target.path) }
+          : null;
+    if (!resolvedTarget) {
+      throw new WorkspaceLibraryError(400, "INVALID_PATH", "Either 'path' or 'id' is required.");
+    }
+    return this.stateStore.deleteProjectDocument(workspaceId, resolvedTarget, options);
+  }
+
+  async listRevisions(
+    workspaceId: string,
+    documentId: string,
+    options?: { limit?: number },
+  ): Promise<ProjectDocumentRevisionRecord[]> {
+    return this.stateStore.listProjectDocumentRevisions(workspaceId, documentId, options);
+  }
+
+  async rollbackDocument(input: {
+    workspaceId: string;
+    documentId: string;
+    targetVersion: number;
+    authorKind: ProjectDocumentAuthorKind;
+    authorRunId?: string;
+    summary?: string;
+    expectedVersion?: number;
+    expectedEtag?: string;
+    redactor?: SecretRedactor | SecretRedactor[];
+    nowIso?: string;
+  }): Promise<{
+    document: ProjectDocumentRecord;
+    revision: ProjectDocumentRevisionRecord;
+  } | null> {
+    const doc = await this.stateStore.getProjectDocument(input.workspaceId, input.documentId);
+    if (!doc) return null;
+
+    const targetRev = await this.stateStore.getProjectDocumentRevision(
+      input.workspaceId,
+      doc.id,
+      input.targetVersion,
+    );
+    if (!targetRev) return null;
+
+    const blob = await this.artifactStore.get(targetRev.blobKey);
+    if (!blob) {
+      throw new WorkspaceLibraryError(
+        404,
+        "BLOB_NOT_FOUND",
+        `Target revision ${input.targetVersion} blob for '${doc.path}' is missing from ArtifactStore.`,
+      );
+    }
+    const etag = createHash("sha256").update(blob).digest("hex");
+    const redactors = input.redactor
+      ? Array.isArray(input.redactor)
+        ? input.redactor
+        : [input.redactor]
+      : [];
+    const summary =
+      input.summary !== undefined
+        ? redactors.reduce((acc, r) => r.redactString(acc), input.summary)
+        : undefined;
+
+    return this.stateStore.rollbackProjectDocument({
+      workspaceId: input.workspaceId,
+      documentId: doc.id,
+      targetVersion: input.targetVersion,
+      authorKind: input.authorKind,
+      ...(input.authorRunId ? { authorRunId: input.authorRunId } : {}),
+      ...(summary !== undefined ? { summary } : {}),
+      etag,
+      ...(input.expectedVersion !== undefined ? { expectedVersion: input.expectedVersion } : {}),
+      ...(input.expectedEtag !== undefined ? { expectedEtag: input.expectedEtag } : {}),
+      ...(input.nowIso ? { nowIso: input.nowIso } : {}),
+    });
+  }
+}

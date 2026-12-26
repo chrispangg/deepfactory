@@ -13,6 +13,19 @@ import type {
   FactorySourceFile,
   GateRecord,
   NormalizedEvent,
+  ProjectDocumentAuthorKind,
+  ProjectDocumentListFilter,
+  ProjectDocumentRecord,
+  ProjectDocumentRevisionRecord,
+  ProjectDocumentRollbackInput,
+  ProjectDocumentUpsertInput,
+  ProjectTaskCreateInput,
+  ProjectTaskListFilter,
+  ProjectTaskPriority,
+  ProjectTaskPrRef,
+  ProjectTaskRecord,
+  ProjectTaskStatus,
+  ProjectTaskUpdatePatch,
   RunGitOutcome,
   RunListFilter,
   RunMailboxKind,
@@ -40,7 +53,7 @@ import type {
   WorkspaceStatus,
   WorkspaceUpdatePatch,
 } from "@deepagentsdk/factory-protocol";
-import { getRepoKey } from "@deepagentsdk/factory-protocol";
+import { getRepoKey, VersionConflictError } from "@deepagentsdk/factory-protocol";
 import type { CompiledFactory } from "@deepagentsdk/factory-spec";
 
 export interface PgQueryResult<T = Record<string, unknown>> {
@@ -238,6 +251,65 @@ function mapCoordinatorEventRow(row: Record<string, unknown>): CoordinatorEventR
     ...(row.error_message != null ? { errorMessage: String(row.error_message) } : {}),
     createdAt: asIso(row.created_at),
     ...(row.processed_at != null ? { processedAt: asIso(row.processed_at) } : {}),
+  };
+}
+
+function escapeLikePattern(prefix: string): string {
+  return prefix.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+}
+
+function mapProjectTaskRow(row: Record<string, unknown>): ProjectTaskRecord {
+  return {
+    id: String(row.id),
+    workspaceId: String(row.workspace_id),
+    taskKey: String(row.task_key),
+    ...(row.parent_task_id != null ? { parentTaskId: String(row.parent_task_id) } : {}),
+    title: String(row.title),
+    ...(row.description != null ? { description: String(row.description) } : {}),
+    status: String(row.status ?? "queued") as ProjectTaskStatus,
+    priority: String(row.priority ?? "medium") as ProjectTaskPriority,
+    tags: row.tags_json != null ? parseJson<string[]>(row.tags_json) : [],
+    ...(row.notes != null ? { notes: String(row.notes) } : {}),
+    linkedRunIds: row.linked_run_ids_json != null ? parseJson<string[]>(row.linked_run_ids_json) : [],
+    linkedTaskIds:
+      row.linked_task_ids_json != null ? parseJson<string[]>(row.linked_task_ids_json) : [],
+    prRefs: row.pr_refs_json != null ? parseJson<ProjectTaskPrRef[]>(row.pr_refs_json) : [],
+    version: Number(row.version ?? 0),
+    createdAt: asIso(row.created_at),
+    updatedAt: asIso(row.updated_at),
+  };
+}
+
+function mapProjectDocumentRow(row: Record<string, unknown>): ProjectDocumentRecord {
+  return {
+    id: String(row.id),
+    workspaceId: String(row.workspace_id),
+    path: String(row.path),
+    contentType: String(row.content_type),
+    blobKey: String(row.blob_key),
+    sizeBytes: Number(row.size_bytes),
+    version: Number(row.version ?? 1),
+    etag: String(row.etag),
+    authorKind: String(row.author_kind) as ProjectDocumentAuthorKind,
+    ...(row.author_run_id != null ? { authorRunId: String(row.author_run_id) } : {}),
+    createdAt: asIso(row.created_at),
+    updatedAt: asIso(row.updated_at),
+  };
+}
+
+function mapProjectDocumentRevisionRow(
+  row: Record<string, unknown>,
+): ProjectDocumentRevisionRecord {
+  return {
+    id: String(row.id),
+    documentId: String(row.document_id),
+    version: Number(row.version),
+    blobKey: String(row.blob_key),
+    sizeBytes: Number(row.size_bytes),
+    authorKind: String(row.author_kind) as ProjectDocumentAuthorKind,
+    ...(row.author_run_id != null ? { authorRunId: String(row.author_run_id) } : {}),
+    ...(row.summary != null ? { summary: String(row.summary) } : {}),
+    createdAt: asIso(row.created_at),
   };
 }
 
@@ -1890,6 +1962,694 @@ export class PgStateStore implements StateStore {
       [workspaceId, clampLimit(limit, 50, 200)],
     );
     return res.rows.map(mapTaskRow);
+  }
+
+  async createProjectTask(input: ProjectTaskCreateInput): Promise<ProjectTaskRecord> {
+    const id = input.id ?? `ptask-${randomUUID().slice(0, 8)}`;
+    const createdAt = input.createdAt;
+    const updatedAt = input.updatedAt ?? createdAt;
+    const status: ProjectTaskStatus = input.status ?? "queued";
+    const priority: ProjectTaskPriority = input.priority ?? "medium";
+    const tags = input.tags ?? [];
+    const linkedRunIds = input.linkedRunIds ?? [];
+    const linkedTaskIds = input.linkedTaskIds ?? [];
+    const prRefs = input.prRefs ?? [];
+
+    return this.pg.transaction(async (pg) => {
+      const seqRes = await pg.query<{ next_task_seq: number }>(
+        `UPDATE workspaces SET next_task_seq = next_task_seq + 1 WHERE id = $1 RETURNING next_task_seq`,
+        [input.workspaceId],
+      );
+      if (!seqRes.rows[0]) {
+        throw new Error(`Workspace '${input.workspaceId}' not found.`);
+      }
+      const taskKey = `DF-${Number(seqRes.rows[0].next_task_seq) - 1}`;
+
+      const res = await pg.query(
+        `INSERT INTO project_tasks
+         (id, workspace_id, task_key, parent_task_id, title, description, status, priority, tags_json, notes, linked_run_ids_json, linked_task_ids_json, pr_refs_json, version, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 0, $14::timestamptz, $15::timestamptz)
+         RETURNING *`,
+        [
+          id,
+          input.workspaceId,
+          taskKey,
+          input.parentTaskId ?? null,
+          input.title,
+          input.description ?? null,
+          status,
+          priority,
+          JSON.stringify(tags),
+          input.notes ?? null,
+          JSON.stringify(linkedRunIds),
+          JSON.stringify(linkedTaskIds),
+          JSON.stringify(prRefs),
+          createdAt,
+          updatedAt,
+        ],
+      );
+      if (res.rows[0]) return mapProjectTaskRow(res.rows[0]);
+      return {
+        id,
+        workspaceId: input.workspaceId,
+        taskKey,
+        ...(input.parentTaskId ? { parentTaskId: input.parentTaskId } : {}),
+        title: input.title,
+        ...(input.description !== undefined ? { description: input.description } : {}),
+        status,
+        priority,
+        tags,
+        ...(input.notes !== undefined ? { notes: input.notes } : {}),
+        linkedRunIds,
+        linkedTaskIds,
+        prRefs,
+        version: 0,
+        createdAt,
+        updatedAt,
+      };
+    });
+  }
+
+  async getProjectTask(
+    workspaceId: string,
+    taskIdOrKey: string,
+  ): Promise<ProjectTaskRecord | null> {
+    const res = await this.pg.query(
+      `SELECT * FROM project_tasks WHERE workspace_id = $1 AND (id = $2 OR task_key = $2) LIMIT 1`,
+      [workspaceId, taskIdOrKey],
+    );
+    return res.rows[0] ? mapProjectTaskRow(res.rows[0]) : null;
+  }
+
+  async listProjectTasks(
+    workspaceId: string,
+    filter: ProjectTaskListFilter = {},
+  ): Promise<ProjectTaskRecord[]> {
+    const conds: string[] = ["workspace_id = $1"];
+    const params: unknown[] = [workspaceId];
+    let idx = 2;
+
+    if (filter.status !== undefined) {
+      if (Array.isArray(filter.status)) {
+        if (filter.status.length > 0) {
+          const placeholders = filter.status.map(() => `$${idx++}`).join(", ");
+          conds.push(`status IN (${placeholders})`);
+          params.push(...filter.status);
+        }
+      } else {
+        conds.push(`status = $${idx++}`);
+        params.push(filter.status);
+      }
+    }
+
+    if (filter.parentTaskId !== undefined) {
+      if (filter.parentTaskId === null) {
+        conds.push("parent_task_id IS NULL");
+      } else {
+        conds.push(`parent_task_id = $${idx++}`);
+        params.push(filter.parentTaskId);
+      }
+    }
+
+    if (filter.tag !== undefined && filter.tag.length > 0) {
+      conds.push(
+        `EXISTS (SELECT 1 FROM jsonb_array_elements_text(tags_json::jsonb) AS t(val) WHERE t.val = $${idx++})`,
+      );
+      params.push(filter.tag);
+    }
+
+    params.push(clampLimit(filter.limit, 50, 200));
+    const res = await this.pg.query(
+      `SELECT * FROM project_tasks
+       WHERE ${conds.join(" AND ")}
+       ORDER BY updated_at DESC, created_at DESC, id DESC
+       LIMIT $${idx}`,
+      params,
+    );
+    return res.rows.map(mapProjectTaskRow);
+  }
+
+  async updateProjectTask(
+    workspaceId: string,
+    taskIdOrKey: string,
+    patch: ProjectTaskUpdatePatch,
+    expectedVersion?: number,
+  ): Promise<ProjectTaskRecord | null> {
+    const nowIso = patch.updatedAt ?? new Date().toISOString();
+    return this.pg.transaction(async (pg) => {
+      const currentRes = await pg.query(
+        `SELECT * FROM project_tasks WHERE workspace_id = $1 AND (id = $2 OR task_key = $2) LIMIT 1 FOR UPDATE`,
+        [workspaceId, taskIdOrKey],
+      );
+      if (!currentRes.rows[0]) return null;
+
+      const current = mapProjectTaskRow(currentRes.rows[0]);
+      if (expectedVersion !== undefined && current.version !== expectedVersion) {
+        throw new VersionConflictError({
+          code: "PROJECT_TASK_VERSION_CONFLICT",
+          entityId: current.id,
+          expectedVersion,
+          currentVersion: current.version,
+          message: `Project task '${current.taskKey}' version conflict: expected ${expectedVersion}, current is ${current.version}.`,
+        });
+      }
+
+      const sets: string[] = ["version = version + 1", "updated_at = $1::timestamptz"];
+      const params: unknown[] = [nowIso];
+      let idx = 2;
+
+      if (patch.parentTaskId !== undefined) {
+        sets.push(`parent_task_id = $${idx++}`);
+        params.push(patch.parentTaskId);
+      }
+      if (patch.title !== undefined) {
+        sets.push(`title = $${idx++}`);
+        params.push(patch.title);
+      }
+      if (patch.description !== undefined) {
+        sets.push(`description = $${idx++}`);
+        params.push(patch.description);
+      }
+      if (patch.status !== undefined) {
+        sets.push(`status = $${idx++}`);
+        params.push(patch.status);
+      }
+      if (patch.priority !== undefined) {
+        sets.push(`priority = $${idx++}`);
+        params.push(patch.priority);
+      }
+      if (patch.tags !== undefined) {
+        sets.push(`tags_json = $${idx++}`);
+        params.push(JSON.stringify(patch.tags));
+      }
+      if (patch.notes !== undefined) {
+        sets.push(`notes = $${idx++}`);
+        params.push(patch.notes);
+      }
+      if (patch.linkedRunIds !== undefined) {
+        sets.push(`linked_run_ids_json = $${idx++}`);
+        params.push(JSON.stringify(patch.linkedRunIds));
+      }
+      if (patch.linkedTaskIds !== undefined) {
+        sets.push(`linked_task_ids_json = $${idx++}`);
+        params.push(JSON.stringify(patch.linkedTaskIds));
+      }
+      if (patch.prRefs !== undefined) {
+        sets.push(`pr_refs_json = $${idx++}`);
+        params.push(JSON.stringify(patch.prRefs));
+      }
+
+      const idParam = `$${idx++}`;
+      const wsParam = `$${idx++}`;
+      params.push(current.id, workspaceId);
+
+      const res = await pg.query(
+        `UPDATE project_tasks SET ${sets.join(", ")} WHERE id = ${idParam} AND workspace_id = ${wsParam} RETURNING *`,
+        params,
+      );
+      return res.rows[0] ? mapProjectTaskRow(res.rows[0]) : null;
+    });
+  }
+
+  async deleteProjectTask(
+    workspaceId: string,
+    taskIdOrKey: string,
+    expectedVersion?: number,
+  ): Promise<boolean> {
+    return this.pg.transaction(async (pg) => {
+      const currentRes = await pg.query(
+        `SELECT * FROM project_tasks WHERE workspace_id = $1 AND (id = $2 OR task_key = $2) LIMIT 1 FOR UPDATE`,
+        [workspaceId, taskIdOrKey],
+      );
+      if (!currentRes.rows[0]) return false;
+
+      const current = mapProjectTaskRow(currentRes.rows[0]);
+      if (expectedVersion !== undefined && current.version !== expectedVersion) {
+        throw new VersionConflictError({
+          code: "PROJECT_TASK_VERSION_CONFLICT",
+          entityId: current.id,
+          expectedVersion,
+          currentVersion: current.version,
+          message: `Project task '${current.taskKey}' version conflict: expected ${expectedVersion}, current is ${current.version}.`,
+        });
+      }
+
+      const res = await pg.query(
+        `DELETE FROM project_tasks WHERE id = $1 AND workspace_id = $2 RETURNING id`,
+        [current.id, workspaceId],
+      );
+      return res.rows.length > 0;
+    });
+  }
+
+  async upsertProjectDocument(
+    input: ProjectDocumentUpsertInput,
+  ): Promise<{
+    document: ProjectDocumentRecord;
+    revision: ProjectDocumentRevisionRecord;
+    created: boolean;
+  }> {
+    const nowIso = input.nowIso ?? new Date().toISOString();
+    return this.pg.transaction(async (pg) => {
+      // Lock the workspace row so concurrent creates of the same path serialize cleanly.
+      const wsRes = await pg.query(`SELECT id FROM workspaces WHERE id = $1 FOR UPDATE`, [
+        input.workspaceId,
+      ]);
+      if (!wsRes.rows[0]) {
+        throw new Error(`Workspace '${input.workspaceId}' not found.`);
+      }
+
+      const existingRes = await pg.query(
+        `SELECT * FROM project_documents WHERE workspace_id = $1 AND path = $2 LIMIT 1 FOR UPDATE`,
+        [input.workspaceId, input.path],
+      );
+
+      if (!existingRes.rows[0]) {
+        if (input.expectedVersion !== undefined && input.expectedVersion !== 0) {
+          throw new VersionConflictError({
+            code: "PROJECT_DOCUMENT_VERSION_CONFLICT",
+            entityId: input.path,
+            expectedVersion: input.expectedVersion,
+            message: `Document '${input.path}' does not exist; expected version ${input.expectedVersion}.`,
+          });
+        }
+        if (input.expectedEtag !== undefined) {
+          throw new VersionConflictError({
+            code: "PROJECT_DOCUMENT_VERSION_CONFLICT",
+            entityId: input.path,
+            expectedEtag: input.expectedEtag,
+            message: `Document '${input.path}' does not exist; expected ETag '${input.expectedEtag}'.`,
+          });
+        }
+
+        const docId = input.id ?? `pdoc-${randomUUID().slice(0, 8)}`;
+        const revId = `pdrev-${randomUUID().slice(0, 8)}`;
+
+        const docRes = await pg.query(
+          `INSERT INTO project_documents
+           (id, workspace_id, path, content_type, blob_key, size_bytes, version, etag, author_kind, author_run_id, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, 1, $7, $8, $9, $10::timestamptz, $11::timestamptz)
+           RETURNING *`,
+          [
+            docId,
+            input.workspaceId,
+            input.path,
+            input.contentType,
+            input.blobKey,
+            input.sizeBytes,
+            input.etag,
+            input.authorKind,
+            input.authorRunId ?? null,
+            nowIso,
+            nowIso,
+          ],
+        );
+
+        const revRes = await pg.query(
+          `INSERT INTO project_document_revisions
+           (id, document_id, version, blob_key, size_bytes, author_kind, author_run_id, summary, created_at)
+           VALUES ($1, $2, 1, $3, $4, $5, $6, $7, $8::timestamptz)
+           RETURNING *`,
+          [
+            revId,
+            docId,
+            input.blobKey,
+            input.sizeBytes,
+            input.authorKind,
+            input.authorRunId ?? null,
+            input.summary ?? null,
+            nowIso,
+          ],
+        );
+
+        const document = docRes.rows[0]
+          ? mapProjectDocumentRow(docRes.rows[0])
+          : {
+              id: docId,
+              workspaceId: input.workspaceId,
+              path: input.path,
+              contentType: input.contentType,
+              blobKey: input.blobKey,
+              sizeBytes: input.sizeBytes,
+              version: 1,
+              etag: input.etag,
+              authorKind: input.authorKind,
+              ...(input.authorRunId ? { authorRunId: input.authorRunId } : {}),
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            };
+        const revision = revRes.rows[0]
+          ? mapProjectDocumentRevisionRow(revRes.rows[0])
+          : {
+              id: revId,
+              documentId: docId,
+              version: 1,
+              blobKey: input.blobKey,
+              sizeBytes: input.sizeBytes,
+              authorKind: input.authorKind,
+              ...(input.authorRunId ? { authorRunId: input.authorRunId } : {}),
+              ...(input.summary !== undefined ? { summary: input.summary } : {}),
+              createdAt: nowIso,
+            };
+        return { document, revision, created: true };
+      }
+
+      const existing = mapProjectDocumentRow(existingRes.rows[0]);
+      if (input.expectedVersion !== undefined && existing.version !== input.expectedVersion) {
+        throw new VersionConflictError({
+          code: "PROJECT_DOCUMENT_VERSION_CONFLICT",
+          entityId: existing.id,
+          expectedVersion: input.expectedVersion,
+          currentVersion: existing.version,
+          currentEtag: existing.etag,
+          message: `Document '${existing.path}' version conflict: expected ${input.expectedVersion}, current is ${existing.version}.`,
+        });
+      }
+      if (input.expectedEtag !== undefined && existing.etag !== input.expectedEtag) {
+        throw new VersionConflictError({
+          code: "PROJECT_DOCUMENT_VERSION_CONFLICT",
+          entityId: existing.id,
+          expectedEtag: input.expectedEtag,
+          currentVersion: existing.version,
+          currentEtag: existing.etag,
+          message: `Document '${existing.path}' ETag conflict: expected '${input.expectedEtag}', current is '${existing.etag}'.`,
+        });
+      }
+
+      const nextVersion = existing.version + 1;
+      const revId = `pdrev-${randomUUID().slice(0, 8)}`;
+
+      const docRes = await pg.query(
+        `UPDATE project_documents
+         SET content_type = $1, blob_key = $2, size_bytes = $3, version = $4, etag = $5,
+             author_kind = $6, author_run_id = $7, updated_at = $8::timestamptz
+         WHERE id = $9 AND workspace_id = $10
+         RETURNING *`,
+        [
+          input.contentType,
+          input.blobKey,
+          input.sizeBytes,
+          nextVersion,
+          input.etag,
+          input.authorKind,
+          input.authorRunId ?? null,
+          nowIso,
+          existing.id,
+          input.workspaceId,
+        ],
+      );
+
+      const revRes = await pg.query(
+        `INSERT INTO project_document_revisions
+         (id, document_id, version, blob_key, size_bytes, author_kind, author_run_id, summary, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::timestamptz)
+         RETURNING *`,
+        [
+          revId,
+          existing.id,
+          nextVersion,
+          input.blobKey,
+          input.sizeBytes,
+          input.authorKind,
+          input.authorRunId ?? null,
+          input.summary ?? null,
+          nowIso,
+        ],
+      );
+
+      const document = docRes.rows[0]
+        ? mapProjectDocumentRow(docRes.rows[0])
+        : {
+            ...existing,
+            contentType: input.contentType,
+            blobKey: input.blobKey,
+            sizeBytes: input.sizeBytes,
+            version: nextVersion,
+            etag: input.etag,
+            authorKind: input.authorKind,
+            ...(input.authorRunId ? { authorRunId: input.authorRunId } : {}),
+            updatedAt: nowIso,
+          };
+      const revision = revRes.rows[0]
+        ? mapProjectDocumentRevisionRow(revRes.rows[0])
+        : {
+            id: revId,
+            documentId: existing.id,
+            version: nextVersion,
+            blobKey: input.blobKey,
+            sizeBytes: input.sizeBytes,
+            authorKind: input.authorKind,
+            ...(input.authorRunId ? { authorRunId: input.authorRunId } : {}),
+            ...(input.summary !== undefined ? { summary: input.summary } : {}),
+            createdAt: nowIso,
+          };
+      return { document, revision, created: false };
+    });
+  }
+
+  async getProjectDocument(
+    workspaceId: string,
+    documentId: string,
+  ): Promise<ProjectDocumentRecord | null> {
+    const res = await this.pg.query(
+      `SELECT * FROM project_documents WHERE workspace_id = $1 AND id = $2 LIMIT 1`,
+      [workspaceId, documentId],
+    );
+    return res.rows[0] ? mapProjectDocumentRow(res.rows[0]) : null;
+  }
+
+  async getProjectDocumentByPath(
+    workspaceId: string,
+    path: string,
+  ): Promise<ProjectDocumentRecord | null> {
+    const res = await this.pg.query(
+      `SELECT * FROM project_documents WHERE workspace_id = $1 AND path = $2 LIMIT 1`,
+      [workspaceId, path],
+    );
+    return res.rows[0] ? mapProjectDocumentRow(res.rows[0]) : null;
+  }
+
+  async listProjectDocuments(
+    workspaceId: string,
+    filter: ProjectDocumentListFilter = {},
+  ): Promise<ProjectDocumentRecord[]> {
+    const limit = clampLimit(filter.limit, 100, 200);
+    if (filter.prefix && filter.prefix.length > 0) {
+      const pattern = `${escapeLikePattern(filter.prefix)}%`;
+      const res = await this.pg.query(
+        `SELECT * FROM project_documents
+         WHERE workspace_id = $1 AND path LIKE $2 ESCAPE '\\'
+         ORDER BY path ASC
+         LIMIT $3`,
+        [workspaceId, pattern, limit],
+      );
+      return res.rows.map(mapProjectDocumentRow);
+    }
+
+    const res = await this.pg.query(
+      `SELECT * FROM project_documents
+       WHERE workspace_id = $1
+       ORDER BY path ASC
+       LIMIT $2`,
+      [workspaceId, limit],
+    );
+    return res.rows.map(mapProjectDocumentRow);
+  }
+
+  async deleteProjectDocument(
+    workspaceId: string,
+    target: { id?: string; path?: string },
+    options: { expectedVersion?: number; expectedEtag?: string } = {},
+  ): Promise<ProjectDocumentRecord | null> {
+    if (!target.id && !target.path) return null;
+    return this.pg.transaction(async (pg) => {
+      const res = target.id
+        ? await pg.query(
+            `SELECT * FROM project_documents WHERE workspace_id = $1 AND id = $2 LIMIT 1 FOR UPDATE`,
+            [workspaceId, target.id],
+          )
+        : await pg.query(
+            `SELECT * FROM project_documents WHERE workspace_id = $1 AND path = $2 LIMIT 1 FOR UPDATE`,
+            [workspaceId, target.path!],
+          );
+      if (!res.rows[0]) return null;
+
+      const doc = mapProjectDocumentRow(res.rows[0]);
+      if (options.expectedVersion !== undefined && doc.version !== options.expectedVersion) {
+        throw new VersionConflictError({
+          code: "PROJECT_DOCUMENT_VERSION_CONFLICT",
+          entityId: doc.id,
+          expectedVersion: options.expectedVersion,
+          currentVersion: doc.version,
+          currentEtag: doc.etag,
+          message: `Document '${doc.path}' version conflict: expected ${options.expectedVersion}, current is ${doc.version}.`,
+        });
+      }
+      if (options.expectedEtag !== undefined && doc.etag !== options.expectedEtag) {
+        throw new VersionConflictError({
+          code: "PROJECT_DOCUMENT_VERSION_CONFLICT",
+          entityId: doc.id,
+          expectedEtag: options.expectedEtag,
+          currentVersion: doc.version,
+          currentEtag: doc.etag,
+          message: `Document '${doc.path}' ETag conflict: expected '${options.expectedEtag}', current is '${doc.etag}'.`,
+        });
+      }
+
+      await pg.query(`DELETE FROM project_documents WHERE id = $1 AND workspace_id = $2`, [
+        doc.id,
+        workspaceId,
+      ]);
+      return doc;
+    });
+  }
+
+  async listProjectDocumentRevisions(
+    workspaceId: string,
+    documentId: string,
+    options: { limit?: number } = {},
+  ): Promise<ProjectDocumentRevisionRecord[]> {
+    const limit = clampLimit(options.limit, 50, 200);
+    const res = await this.pg.query(
+      `SELECT r.*
+       FROM project_document_revisions r
+       JOIN project_documents d ON d.id = r.document_id
+       WHERE d.workspace_id = $1 AND r.document_id = $2
+       ORDER BY r.version DESC
+       LIMIT $3`,
+      [workspaceId, documentId, limit],
+    );
+    return res.rows.map(mapProjectDocumentRevisionRow);
+  }
+
+  async getProjectDocumentRevision(
+    workspaceId: string,
+    documentId: string,
+    version: number,
+  ): Promise<ProjectDocumentRevisionRecord | null> {
+    const res = await this.pg.query(
+      `SELECT r.*
+       FROM project_document_revisions r
+       JOIN project_documents d ON d.id = r.document_id
+       WHERE d.workspace_id = $1 AND r.document_id = $2 AND r.version = $3
+       LIMIT 1`,
+      [workspaceId, documentId, version],
+    );
+    return res.rows[0] ? mapProjectDocumentRevisionRow(res.rows[0]) : null;
+  }
+
+  async rollbackProjectDocument(
+    input: ProjectDocumentRollbackInput,
+  ): Promise<{
+    document: ProjectDocumentRecord;
+    revision: ProjectDocumentRevisionRecord;
+  } | null> {
+    const nowIso = input.nowIso ?? new Date().toISOString();
+    return this.pg.transaction(async (pg) => {
+      const currentRes = await pg.query(
+        `SELECT * FROM project_documents WHERE workspace_id = $1 AND id = $2 LIMIT 1 FOR UPDATE`,
+        [input.workspaceId, input.documentId],
+      );
+      if (!currentRes.rows[0]) return null;
+
+      const current = mapProjectDocumentRow(currentRes.rows[0]);
+      if (input.expectedVersion !== undefined && current.version !== input.expectedVersion) {
+        throw new VersionConflictError({
+          code: "PROJECT_DOCUMENT_VERSION_CONFLICT",
+          entityId: current.id,
+          expectedVersion: input.expectedVersion,
+          currentVersion: current.version,
+          currentEtag: current.etag,
+          message: `Document '${current.path}' version conflict: expected ${input.expectedVersion}, current is ${current.version}.`,
+        });
+      }
+      if (input.expectedEtag !== undefined && current.etag !== input.expectedEtag) {
+        throw new VersionConflictError({
+          code: "PROJECT_DOCUMENT_VERSION_CONFLICT",
+          entityId: current.id,
+          expectedEtag: input.expectedEtag,
+          currentVersion: current.version,
+          currentEtag: current.etag,
+          message: `Document '${current.path}' ETag conflict: expected '${input.expectedEtag}', current is '${current.etag}'.`,
+        });
+      }
+
+      const targetRes = await pg.query(
+        `SELECT * FROM project_document_revisions WHERE document_id = $1 AND version = $2 LIMIT 1`,
+        [current.id, input.targetVersion],
+      );
+      if (!targetRes.rows[0]) return null;
+
+      const targetRev = mapProjectDocumentRevisionRow(targetRes.rows[0]);
+      const nextVersion = current.version + 1;
+      const restoredEtag = input.etag ?? targetRev.blobKey.split("/").pop() ?? targetRev.blobKey;
+      const revId = `pdrev-${randomUUID().slice(0, 8)}`;
+      const summary = input.summary ?? `Rolled back to version ${input.targetVersion}`;
+
+      const docRes = await pg.query(
+        `UPDATE project_documents
+         SET blob_key = $1, size_bytes = $2, version = $3, etag = $4,
+             author_kind = $5, author_run_id = $6, updated_at = $7::timestamptz
+         WHERE id = $8 AND workspace_id = $9
+         RETURNING *`,
+        [
+          targetRev.blobKey,
+          targetRev.sizeBytes,
+          nextVersion,
+          restoredEtag,
+          input.authorKind,
+          input.authorRunId ?? null,
+          nowIso,
+          current.id,
+          input.workspaceId,
+        ],
+      );
+
+      const revRes = await pg.query(
+        `INSERT INTO project_document_revisions
+         (id, document_id, version, blob_key, size_bytes, author_kind, author_run_id, summary, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::timestamptz)
+         RETURNING *`,
+        [
+          revId,
+          current.id,
+          nextVersion,
+          targetRev.blobKey,
+          targetRev.sizeBytes,
+          input.authorKind,
+          input.authorRunId ?? null,
+          summary,
+          nowIso,
+        ],
+      );
+
+      const document = docRes.rows[0]
+        ? mapProjectDocumentRow(docRes.rows[0])
+        : {
+            ...current,
+            blobKey: targetRev.blobKey,
+            sizeBytes: targetRev.sizeBytes,
+            version: nextVersion,
+            etag: restoredEtag,
+            authorKind: input.authorKind,
+            ...(input.authorRunId ? { authorRunId: input.authorRunId } : {}),
+            updatedAt: nowIso,
+          };
+      const revision = revRes.rows[0]
+        ? mapProjectDocumentRevisionRow(revRes.rows[0])
+        : {
+            id: revId,
+            documentId: current.id,
+            version: nextVersion,
+            blobKey: targetRev.blobKey,
+            sizeBytes: targetRev.sizeBytes,
+            authorKind: input.authorKind,
+            ...(input.authorRunId ? { authorRunId: input.authorRunId } : {}),
+            summary,
+            createdAt: nowIso,
+          };
+      return { document, revision };
+    });
   }
 
   async close(): Promise<void> {

@@ -616,6 +616,182 @@ export interface CoordinatorEventBatch {
   events: CoordinatorEventRecord[];
 }
 
+export type ProjectTaskStatus =
+  | "queued"
+  | "in_progress"
+  | "needs_you"
+  | "in_review"
+  | "done"
+  | "cancelled";
+
+export type ProjectTaskPriority = "low" | "medium" | "high" | "urgent";
+
+export interface ProjectTaskPrRef {
+  url: string;
+  number?: number;
+  repo?: string;
+  title?: string;
+  state?: "open" | "draft" | "merged" | "closed";
+}
+
+export interface ProjectTaskRecord {
+  id: string;
+  workspaceId: string;
+  /** Monotonic per-workspace key, e.g. `DF-1`, `DF-2`. */
+  taskKey: string;
+  parentTaskId?: string;
+  title: string;
+  description?: string;
+  status: ProjectTaskStatus;
+  priority: ProjectTaskPriority;
+  tags: string[];
+  notes?: string;
+  linkedRunIds: string[];
+  linkedTaskIds: string[];
+  prRefs: ProjectTaskPrRef[];
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProjectTaskCreateInput {
+  id?: string;
+  workspaceId: string;
+  parentTaskId?: string;
+  title: string;
+  description?: string;
+  status?: ProjectTaskStatus;
+  priority?: ProjectTaskPriority;
+  tags?: string[];
+  notes?: string;
+  linkedRunIds?: string[];
+  linkedTaskIds?: string[];
+  prRefs?: ProjectTaskPrRef[];
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface ProjectTaskUpdatePatch {
+  parentTaskId?: string | null;
+  title?: string;
+  description?: string | null;
+  status?: ProjectTaskStatus;
+  priority?: ProjectTaskPriority;
+  tags?: string[];
+  notes?: string | null;
+  linkedRunIds?: string[];
+  linkedTaskIds?: string[];
+  prRefs?: ProjectTaskPrRef[];
+  updatedAt?: string;
+}
+
+export interface ProjectTaskListFilter {
+  status?: ProjectTaskStatus | ProjectTaskStatus[];
+  parentTaskId?: string | null;
+  tag?: string;
+  limit?: number;
+}
+
+export type ProjectDocumentAuthorKind = "human" | "foreman" | "worker";
+
+export interface ProjectDocumentRecord {
+  id: string;
+  workspaceId: string;
+  /** Normalized workspace-relative taxonomy path (e.g. `MEMORY.md`, `docs/arch.md`). */
+  path: string;
+  contentType: string;
+  /** Content-addressed ArtifactStore key: `workspaces/<workspaceId>/blobs/<sha256>`. */
+  blobKey: string;
+  sizeBytes: number;
+  version: number;
+  etag: string;
+  authorKind: ProjectDocumentAuthorKind;
+  authorRunId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProjectDocumentRevisionRecord {
+  id: string;
+  documentId: string;
+  version: number;
+  blobKey: string;
+  sizeBytes: number;
+  authorKind: ProjectDocumentAuthorKind;
+  authorRunId?: string;
+  summary?: string;
+  createdAt: string;
+}
+
+export interface ProjectDocumentUpsertInput {
+  id?: string;
+  workspaceId: string;
+  path: string;
+  contentType: string;
+  blobKey: string;
+  sizeBytes: number;
+  etag: string;
+  authorKind: ProjectDocumentAuthorKind;
+  authorRunId?: string;
+  summary?: string;
+  /** Optional optimistic version check (`0` asserts create-only). */
+  expectedVersion?: number;
+  /** Optional optimistic ETag check (e.g. from `If-Match`). */
+  expectedEtag?: string;
+  nowIso?: string;
+}
+
+export interface ProjectDocumentListFilter {
+  prefix?: string;
+  limit?: number;
+}
+
+export interface ProjectDocumentRollbackInput {
+  workspaceId: string;
+  documentId: string;
+  targetVersion: number;
+  authorKind: ProjectDocumentAuthorKind;
+  authorRunId?: string;
+  summary?: string;
+  etag?: string;
+  expectedVersion?: number;
+  expectedEtag?: string;
+  nowIso?: string;
+}
+
+export type VersionConflictCode =
+  | "PROJECT_TASK_VERSION_CONFLICT"
+  | "PROJECT_DOCUMENT_VERSION_CONFLICT";
+
+/** Raised by StateStore mutations when optimistic `expectedVersion` or `expectedEtag` fails. */
+export class VersionConflictError extends Error {
+  readonly code: VersionConflictCode;
+  readonly entityId: string;
+  readonly expectedVersion?: number;
+  readonly currentVersion?: number;
+  readonly expectedEtag?: string;
+  readonly currentEtag?: string;
+
+  constructor(opts: {
+    code: VersionConflictCode;
+    entityId: string;
+    message: string;
+    expectedVersion?: number;
+    currentVersion?: number;
+    expectedEtag?: string;
+    currentEtag?: string;
+  }) {
+    super(opts.message);
+    this.name = "VersionConflictError";
+    this.code = opts.code;
+    this.entityId = opts.entityId;
+    this.expectedVersion = opts.expectedVersion;
+    this.currentVersion = opts.currentVersion;
+    this.expectedEtag = opts.expectedEtag;
+    this.currentEtag = opts.currentEtag;
+  }
+}
+
 export interface GateRecord {
   id: string;
   taskId: string;
@@ -963,6 +1139,81 @@ export interface StateStore {
   attachRunToWorkspace(runId: string, workspaceId: string | null): Promise<RunRecord | null>;
   attachTaskToWorkspace(taskId: string, workspaceId: string | null): Promise<TaskRecord | null>;
   listTasksForWorkspace(workspaceId: string, limit?: number): Promise<TaskRecord[]>;
+
+  createProjectTask(input: ProjectTaskCreateInput): Promise<ProjectTaskRecord>;
+  /** Looks up a project task by `id` or `taskKey` (e.g. `DF-1`) within the workspace. */
+  getProjectTask(workspaceId: string, taskIdOrKey: string): Promise<ProjectTaskRecord | null>;
+  listProjectTasks(
+    workspaceId: string,
+    filter?: ProjectTaskListFilter,
+  ): Promise<ProjectTaskRecord[]>;
+  /**
+   * Updates a project task and increments `version`. Returns `null` when the task does not exist.
+   * Throws `VersionConflictError` when `expectedVersion` does not match the current row.
+   */
+  updateProjectTask(
+    workspaceId: string,
+    taskIdOrKey: string,
+    patch: ProjectTaskUpdatePatch,
+    expectedVersion?: number,
+  ): Promise<ProjectTaskRecord | null>;
+  /**
+   * Deletes a project task. Returns `false` when the task does not exist.
+   * Throws `VersionConflictError` when `expectedVersion` does not match the current row.
+   */
+  deleteProjectTask(
+    workspaceId: string,
+    taskIdOrKey: string,
+    expectedVersion?: number,
+  ): Promise<boolean>;
+
+  /**
+   * Creates or updates a workspace Library document and appends a revision row atomically.
+   * Throws `VersionConflictError` when `expectedVersion` or `expectedEtag` fails to match.
+   */
+  upsertProjectDocument(
+    input: ProjectDocumentUpsertInput,
+  ): Promise<{
+    document: ProjectDocumentRecord;
+    revision: ProjectDocumentRevisionRecord;
+    created: boolean;
+  }>;
+  getProjectDocument(workspaceId: string, documentId: string): Promise<ProjectDocumentRecord | null>;
+  getProjectDocumentByPath(workspaceId: string, path: string): Promise<ProjectDocumentRecord | null>;
+  listProjectDocuments(
+    workspaceId: string,
+    filter?: ProjectDocumentListFilter,
+  ): Promise<ProjectDocumentRecord[]>;
+  /**
+   * Deletes a workspace Library document (and cascades its revisions). Returns `null` if not found.
+   * Throws `VersionConflictError` when `expectedVersion` or `expectedEtag` fails to match.
+   */
+  deleteProjectDocument(
+    workspaceId: string,
+    target: { id?: string; path?: string },
+    options?: { expectedVersion?: number; expectedEtag?: string },
+  ): Promise<ProjectDocumentRecord | null>;
+  listProjectDocumentRevisions(
+    workspaceId: string,
+    documentId: string,
+    options?: { limit?: number },
+  ): Promise<ProjectDocumentRevisionRecord[]>;
+  getProjectDocumentRevision(
+    workspaceId: string,
+    documentId: string,
+    version: number,
+  ): Promise<ProjectDocumentRevisionRecord | null>;
+  /**
+   * Rolls back a document to a prior revision by appending a new monotonic revision pointing to
+   * that revision's blob (preserving full revision history). Returns `null` if the document or
+   * target revision does not exist. Throws `VersionConflictError` on stale `expectedVersion`/`expectedEtag`.
+   */
+  rollbackProjectDocument(
+    input: ProjectDocumentRollbackInput,
+  ): Promise<{
+    document: ProjectDocumentRecord;
+    revision: ProjectDocumentRevisionRecord;
+  } | null>;
 }
 
 // ---------------------------------------------------------------------------

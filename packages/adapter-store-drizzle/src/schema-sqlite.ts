@@ -1,4 +1,13 @@
-import { index, integer, primaryKey, real, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
+import {
+  type AnySQLiteColumn,
+  index,
+  integer,
+  primaryKey,
+  real,
+  sqliteTable,
+  text,
+  uniqueIndex,
+} from "drizzle-orm/sqlite-core";
 import { sql } from "drizzle-orm";
 
 export const workspaces = sqliteTable(
@@ -20,10 +29,87 @@ export const workspaces = sqliteTable(
     wakeCountWindow: integer("wake_count_window").notNull().default(0),
     wakeWindowStartedAt: text("wake_window_started_at"),
     sessionSummary: text("session_summary"),
+    nextTaskSeq: integer("next_task_seq").notNull().default(1),
     createdAt: text("created_at").notNull(),
     updatedAt: text("updated_at").notNull(),
   },
   (t) => [index("idx_workspaces_status_updated").on(t.status, t.updatedAt)],
+);
+
+export const projectTasks = sqliteTable(
+  "project_tasks",
+  {
+    id: text("id").primaryKey(),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    taskKey: text("task_key").notNull(),
+    parentTaskId: text("parent_task_id").references((): AnySQLiteColumn => projectTasks.id, {
+      onDelete: "set null",
+    }),
+    title: text("title").notNull(),
+    description: text("description"),
+    status: text("status").notNull().default("queued"),
+    priority: text("priority").notNull().default("medium"),
+    tagsJson: text("tags_json").notNull().default("[]"),
+    notes: text("notes"),
+    linkedRunIdsJson: text("linked_run_ids_json").notNull().default("[]"),
+    linkedTaskIdsJson: text("linked_task_ids_json").notNull().default("[]"),
+    prRefsJson: text("pr_refs_json").notNull().default("[]"),
+    version: integer("version").notNull().default(0),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (t) => [
+    uniqueIndex("idx_project_tasks_ws_key_uniq").on(t.workspaceId, t.taskKey),
+    index("idx_project_tasks_ws_status_updated").on(t.workspaceId, t.status, t.updatedAt),
+    index("idx_project_tasks_ws_parent").on(t.workspaceId, t.parentTaskId),
+  ],
+);
+
+export const projectDocuments = sqliteTable(
+  "project_documents",
+  {
+    id: text("id").primaryKey(),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    path: text("path").notNull(),
+    contentType: text("content_type").notNull(),
+    blobKey: text("blob_key").notNull(),
+    sizeBytes: integer("size_bytes").notNull(),
+    version: integer("version").notNull().default(1),
+    etag: text("etag").notNull(),
+    authorKind: text("author_kind").notNull(),
+    authorRunId: text("author_run_id"),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (t) => [
+    uniqueIndex("idx_project_documents_ws_path_uniq").on(t.workspaceId, t.path),
+    index("idx_project_documents_ws_path").on(t.workspaceId, t.path),
+  ],
+);
+
+export const projectDocumentRevisions = sqliteTable(
+  "project_document_revisions",
+  {
+    id: text("id").primaryKey(),
+    documentId: text("document_id")
+      .notNull()
+      .references(() => projectDocuments.id, { onDelete: "cascade" }),
+    version: integer("version").notNull(),
+    blobKey: text("blob_key").notNull(),
+    sizeBytes: integer("size_bytes").notNull(),
+    authorKind: text("author_kind").notNull(),
+    authorRunId: text("author_run_id"),
+    summary: text("summary"),
+    createdAt: text("created_at").notNull(),
+  },
+  (t) => [
+    uniqueIndex("idx_project_doc_revisions_doc_ver_uniq").on(t.documentId, t.version),
+    index("idx_project_doc_revisions_doc_ver").on(t.documentId, t.version),
+  ],
 );
 
 export const workspaceMessages = sqliteTable(

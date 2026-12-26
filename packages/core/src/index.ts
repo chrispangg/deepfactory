@@ -349,6 +349,23 @@ export {
   type WebhookDeliveriesPayload,
 } from "./platform-api.ts";
 export {
+  buildWorkspaceBlobKey,
+  DEFAULT_MAX_DOCUMENT_BYTES,
+  inferLibraryContentType,
+  isTextContentType,
+  normalizeWorkspaceLibraryPath,
+  normalizeWorkspaceLibraryPrefix,
+  parseIfMatchHeader,
+  WORKSPACE_LIBRARY_DIRS,
+  WORKSPACE_LIBRARY_ROOT_FILES,
+  WorkspaceLibrary,
+  WorkspaceLibraryError,
+  type ReadLibraryDocumentResult,
+  type WorkspaceLibraryErrorCode,
+  type WorkspaceLibraryOptions,
+  type WriteLibraryDocumentInput,
+} from "./workspace-library.ts";
+export {
   buildBlueprintGraph,
   ControlPlaneEventBus,
   createControlPlaneHandler,

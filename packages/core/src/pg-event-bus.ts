@@ -69,6 +69,8 @@ const FORWARDED_STREAM_TYPES = new Set<LiveStreamMessage["type"]>([
   "scores_updated",
   "workspace_updated",
   "workspace_message_updated",
+  "project_task_updated",
+  "project_document_updated",
 ]);
 
 function serializeEnvelopeSafely(envelope: PgEventBusEnvelope): string {

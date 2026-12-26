@@ -9,6 +9,7 @@ import {
   assertArtifactStoreConformance,
   type StateStore,
   type TaskStatus,
+  VersionConflictError,
 } from "@deepagentsdk/factory-protocol";
 import { compileFactory, type CompiledFactory } from "@deepagentsdk/factory-spec";
 import {
@@ -370,6 +371,10 @@ describe("packages/adapter-store-drizzle", () => {
     expect(executed.some((s) => s.includes("CREATE TABLE IF NOT EXISTS coordinator_events"))).toBe(true);
     expect(executed.some((s) => s.includes("runs ADD COLUMN IF NOT EXISTS workspace_id"))).toBe(true);
     expect(executed.some((s) => s.includes("tasks ADD COLUMN IF NOT EXISTS workspace_id"))).toBe(true);
+    expect(executed.some((s) => s.includes("workspaces ADD COLUMN IF NOT EXISTS next_task_seq"))).toBe(true);
+    expect(executed.some((s) => s.includes("CREATE TABLE IF NOT EXISTS project_tasks"))).toBe(true);
+    expect(executed.some((s) => s.includes("CREATE TABLE IF NOT EXISTS project_documents"))).toBe(true);
+    expect(executed.some((s) => s.includes("CREATE TABLE IF NOT EXISTS project_document_revisions"))).toBe(true);
 
     const store = new PgStateStore(fakePg);
     await store.close();
@@ -1029,5 +1034,457 @@ describe.each(DATABASES)("Foreman workspace persistence (%s)", (database) => {
     expect((await pgStore.attachTaskToWorkspace("task-legacy", "ws-after-upgrade"))?.workspaceId).toBe(
       "ws-after-upgrade",
     );
+  });
+});
+
+describe("PgStateStore SQL locking for Task Board & Library", () => {
+  test("atomically increments workspaces.next_task_seq and uses FOR UPDATE for optimistic conflict checks", async () => {
+    const queries: Array<{ text: string; params?: unknown[] }> = [];
+    let nextSeq = 1;
+    const fakePg: PgQueryExecutor = {
+      transaction: (use) => use(fakePg),
+      async query(text, params) {
+        queries.push({ text, params });
+        if (text.includes("UPDATE workspaces SET next_task_seq = next_task_seq + 1")) {
+          nextSeq += 1;
+          return { rows: [{ next_task_seq: nextSeq } as never] };
+        }
+        if (text.includes("INSERT INTO project_tasks")) {
+          return {
+            rows: [
+              {
+                id: params?.[0],
+                workspace_id: params?.[1],
+                task_key: params?.[2],
+                parent_task_id: params?.[3],
+                title: params?.[4],
+                description: params?.[5],
+                status: params?.[6],
+                priority: params?.[7],
+                tags_json: params?.[8],
+                notes: params?.[9],
+                linked_run_ids_json: params?.[10],
+                linked_task_ids_json: params?.[11],
+                pr_refs_json: params?.[12],
+                version: 0,
+                created_at: params?.[13],
+                updated_at: params?.[14],
+              } as never,
+            ],
+          };
+        }
+        if (text.includes("SELECT * FROM project_tasks") && text.includes("FOR UPDATE")) {
+          return {
+            rows: [
+              {
+                id: "ptask-1",
+                workspace_id: "ws-pg",
+                task_key: "DF-1",
+                title: "Initial",
+                status: "queued",
+                priority: "medium",
+                tags_json: "[]",
+                linked_run_ids_json: "[]",
+                linked_task_ids_json: "[]",
+                pr_refs_json: "[]",
+                version: 2,
+                created_at: "2026-12-26T00:00:00.000Z",
+                updated_at: "2026-12-26T00:00:00.000Z",
+              } as never,
+            ],
+          };
+        }
+        if (text.includes("SELECT id FROM workspaces WHERE id = $1 FOR UPDATE")) {
+          return { rows: [{ id: params?.[0] } as never] };
+        }
+        return { rows: [] };
+      },
+    };
+
+    const pgStore = new PgStateStore(fakePg);
+    const created = await pgStore.createProjectTask({
+      id: "ptask-1",
+      workspaceId: "ws-pg",
+      title: "Initial",
+      createdAt: "2026-12-26T00:00:00.000Z",
+    });
+    expect(created.taskKey).toBe("DF-1");
+    expect(
+      queries.some((q) => q.text.includes("UPDATE workspaces SET next_task_seq = next_task_seq + 1")),
+    ).toBe(true);
+
+    await expect(
+      pgStore.updateProjectTask("ws-pg", "ptask-1", { title: "Stale" }, 1),
+    ).rejects.toBeInstanceOf(VersionConflictError);
+    expect(queries.some((q) => q.text.includes("FOR UPDATE"))).toBe(true);
+  });
+});
+
+describe.each(DATABASES)("Foreman Task Board & Workspace Library persistence (%s)", (database) => {
+  test("creates monotonic per-workspace task keys safely under concurrency, filters, and enforces optimistic version locks", async () => {
+    const store = await openWorkspaceTestStore(database);
+    const t0 = "2026-12-26T00:00:00.000Z";
+    const t1 = "2026-12-26T00:01:00.000Z";
+
+    await store.createWorkspace({
+      id: "ws-board-a",
+      name: "Board A",
+      factoryChoice: "auto",
+      repos: [],
+      status: "active",
+      createdAt: t0,
+      updatedAt: t0,
+    });
+    await store.createWorkspace({
+      id: "ws-board-b",
+      name: "Board B",
+      factoryChoice: "auto",
+      repos: [],
+      status: "active",
+      createdAt: t0,
+      updatedAt: t0,
+    });
+
+    // Concurrent creates in WS A allocate unique monotonic DF-1..DF-5
+    const createdA = await Promise.all(
+      [1, 2, 3, 4, 5].map((n) =>
+        store.createProjectTask({
+          workspaceId: "ws-board-a",
+          title: `Task ${n}`,
+          status: n <= 2 ? "queued" : "in_progress",
+          priority: n === 1 ? "urgent" : "medium",
+          tags: n % 2 === 0 ? ["even", "api"] : ["odd"],
+          createdAt: t0,
+        }),
+      ),
+    );
+    expect(createdA.map((t) => t.taskKey).sort()).toEqual(["DF-1", "DF-2", "DF-3", "DF-4", "DF-5"]);
+
+    // Separate workspace starts independently at DF-1
+    const taskB1 = await store.createProjectTask({
+      workspaceId: "ws-board-b",
+      title: "WS B Task 1",
+      createdAt: t0,
+    });
+    expect(taskB1.taskKey).toBe("DF-1");
+
+    // Deleting DF-5 does NOT reuse DF-5; next task gets DF-6
+    const df5 = await store.getProjectTask("ws-board-a", "DF-5");
+    expect(df5).not.toBeNull();
+    expect(await store.deleteProjectTask("ws-board-a", "DF-5", 0)).toBe(true);
+    const df6 = await store.createProjectTask({
+      workspaceId: "ws-board-a",
+      parentTaskId: createdA[0]!.id,
+      title: "Child of first",
+      tags: ["subtask"],
+      createdAt: t1,
+    });
+    expect(df6.taskKey).toBe("DF-6");
+    expect(df6.parentTaskId).toBe(createdA[0]!.id);
+
+    // Filtering + bounded limits
+    expect(
+      (await store.listProjectTasks("ws-board-a", { status: "queued" })).every(
+        (t) => t.status === "queued",
+      ),
+    ).toBe(true);
+    expect(
+      (await store.listProjectTasks("ws-board-a", { parentTaskId: createdA[0]!.id })).map(
+        (t) => t.taskKey,
+      ),
+    ).toEqual(["DF-6"]);
+    expect(
+      (await store.listProjectTasks("ws-board-a", { tag: "api" })).every((t) =>
+        t.tags.includes("api"),
+      ),
+    ).toBe(true);
+    expect(await store.listProjectTasks("ws-board-a", { limit: 2 })).toHaveLength(2);
+
+    // Optimistic version updates & conflicts
+    const updated = await store.updateProjectTask(
+      "ws-board-a",
+      createdA[0]!.taskKey,
+      {
+        status: "needs_you",
+        notes: "Needs review",
+        linkedRunIds: ["run-1"],
+        linkedTaskIds: ["task-1"],
+        prRefs: [{ url: "https://github.com/acme/repo/pull/10", number: 10, state: "open" }],
+        updatedAt: t1,
+      },
+      0,
+    );
+    expect(updated?.version).toBe(1);
+    expect(updated?.status).toBe("needs_you");
+    expect(updated?.prRefs[0]?.number).toBe(10);
+
+    try {
+      await store.updateProjectTask("ws-board-a", createdA[0]!.id, { title: "Stale" }, 0);
+      throw new Error("Expected VersionConflictError");
+    } catch (err) {
+      expect(err).toBeInstanceOf(VersionConflictError);
+      expect((err as VersionConflictError).code).toBe("PROJECT_TASK_VERSION_CONFLICT");
+      expect((err as VersionConflictError).currentVersion).toBe(1);
+    }
+
+    await expect(
+      store.deleteProjectTask("ws-board-a", createdA[0]!.id, 0),
+    ).rejects.toBeInstanceOf(VersionConflictError);
+  });
+
+  test("persists Library documents, revision history, prefix queries, optimistic locks, and non-destructive rollback", async () => {
+    const store = await openWorkspaceTestStore(database);
+    const t0 = "2026-12-26T00:00:00.000Z";
+    const t1 = "2026-12-26T00:01:00.000Z";
+    const t2 = "2026-12-26T00:02:00.000Z";
+
+    await store.createWorkspace({
+      id: "ws-lib",
+      name: "Library WS",
+      factoryChoice: "auto",
+      repos: [],
+      status: "active",
+      createdAt: t0,
+      updatedAt: t0,
+    });
+
+    // Create v1 with expectedVersion: 0
+    const created = await store.upsertProjectDocument({
+      workspaceId: "ws-lib",
+      path: "docs/arch.md",
+      contentType: "text/markdown; charset=utf-8",
+      blobKey: "workspaces/ws-lib/blobs/aaa111",
+      sizeBytes: 12,
+      etag: "aaa111",
+      authorKind: "human",
+      summary: "v1 draft",
+      expectedVersion: 0,
+      nowIso: t0,
+    });
+    expect(created.created).toBe(true);
+    expect(created.document.version).toBe(1);
+    expect(created.revision.version).toBe(1);
+
+    // Create-only expectedVersion: 0 now conflicts
+    await expect(
+      store.upsertProjectDocument({
+        workspaceId: "ws-lib",
+        path: "docs/arch.md",
+        contentType: "text/markdown; charset=utf-8",
+        blobKey: "workspaces/ws-lib/blobs/bbb222",
+        sizeBytes: 14,
+        etag: "bbb222",
+        authorKind: "human",
+        expectedVersion: 0,
+      }),
+    ).rejects.toBeInstanceOf(VersionConflictError);
+
+    // Update v2 with expectedEtag
+    const updated = await store.upsertProjectDocument({
+      workspaceId: "ws-lib",
+      path: "docs/arch.md",
+      contentType: "text/markdown; charset=utf-8",
+      blobKey: "workspaces/ws-lib/blobs/bbb222",
+      sizeBytes: 24,
+      etag: "bbb222",
+      authorKind: "foreman",
+      summary: "v2 expanded",
+      expectedEtag: "aaa111",
+      nowIso: t1,
+    });
+    expect(updated.created).toBe(false);
+    expect(updated.document.version).toBe(2);
+    expect(updated.revision.version).toBe(2);
+
+    // Stale ETag throws VersionConflictError
+    await expect(
+      store.upsertProjectDocument({
+        workspaceId: "ws-lib",
+        path: "docs/arch.md",
+        contentType: "text/markdown; charset=utf-8",
+        blobKey: "workspaces/ws-lib/blobs/ccc333",
+        sizeBytes: 30,
+        etag: "ccc333",
+        authorKind: "worker",
+        authorRunId: "run-w1",
+        expectedEtag: "aaa111",
+      }),
+    ).rejects.toBeInstanceOf(VersionConflictError);
+
+    // Prefix listing & wildcard escaping
+    await store.upsertProjectDocument({
+      workspaceId: "ws-lib",
+      path: "docs/a_b.md",
+      contentType: "text/markdown; charset=utf-8",
+      blobKey: "workspaces/ws-lib/blobs/ddd444",
+      sizeBytes: 5,
+      etag: "ddd444",
+      authorKind: "human",
+      nowIso: t1,
+    });
+    await store.upsertProjectDocument({
+      workspaceId: "ws-lib",
+      path: "docs/axb.md",
+      contentType: "text/markdown; charset=utf-8",
+      blobKey: "workspaces/ws-lib/blobs/eee555",
+      sizeBytes: 5,
+      etag: "eee555",
+      authorKind: "human",
+      nowIso: t1,
+    });
+    await store.upsertProjectDocument({
+      workspaceId: "ws-lib",
+      path: "plans/p2.md",
+      contentType: "text/markdown; charset=utf-8",
+      blobKey: "workspaces/ws-lib/blobs/fff666",
+      sizeBytes: 5,
+      etag: "fff666",
+      authorKind: "foreman",
+      nowIso: t1,
+    });
+
+    expect((await store.listProjectDocuments("ws-lib", { prefix: "docs/" })).map((d) => d.path)).toEqual([
+      "docs/a_b.md",
+      "docs/arch.md",
+      "docs/axb.md",
+    ]);
+    // Literal underscore must not match 'x'
+    expect((await store.listProjectDocuments("ws-lib", { prefix: "docs/a_" })).map((d) => d.path)).toEqual([
+      "docs/a_b.md",
+    ]);
+    expect(await store.listProjectDocuments("ws-lib", { limit: 2 })).toHaveLength(2);
+
+    // Rollback to v1 creates v3 and preserves full history [3, 2, 1]
+    await expect(
+      store.rollbackProjectDocument({
+        workspaceId: "ws-lib",
+        documentId: created.document.id,
+        targetVersion: 1,
+        authorKind: "human",
+        expectedVersion: 1,
+      }),
+    ).rejects.toBeInstanceOf(VersionConflictError);
+
+    const rolled = await store.rollbackProjectDocument({
+      workspaceId: "ws-lib",
+      documentId: created.document.id,
+      targetVersion: 1,
+      authorKind: "human",
+      summary: "Restore v1",
+      expectedVersion: 2,
+      nowIso: t2,
+    });
+    expect(rolled?.document.version).toBe(3);
+    expect(rolled?.document.blobKey).toBe("workspaces/ws-lib/blobs/aaa111");
+    expect(rolled?.document.etag).toBe("aaa111");
+    expect(rolled?.revision.summary).toBe("Restore v1");
+
+    const revs = await store.listProjectDocumentRevisions("ws-lib", created.document.id);
+    expect(revs.map((r) => r.version)).toEqual([3, 2, 1]);
+
+    // Delete respects optimistic version and cascades revisions
+    await expect(
+      store.deleteProjectDocument("ws-lib", { path: "docs/arch.md" }, { expectedVersion: 2 }),
+    ).rejects.toBeInstanceOf(VersionConflictError);
+    const deleted = await store.deleteProjectDocument(
+      "ws-lib",
+      { path: "docs/arch.md" },
+      { expectedVersion: 3 },
+    );
+    expect(deleted?.id).toBe(created.document.id);
+    expect(await store.getProjectDocumentByPath("ws-lib", "docs/arch.md")).toBeNull();
+    expect(await store.listProjectDocumentRevisions("ws-lib", created.document.id)).toEqual([]);
+  });
+
+  test("upgrades a pre-0018 database cleanly and enables Task Board + Library on existing workspaces", async () => {
+    const now = "2026-12-26T00:00:00.000Z";
+    if (database === "sqlite") {
+      const dir = mkdtempSync(join(tmpdir(), "deepfactory-0018-upgrade-"));
+      tempDirs.push(dir);
+      const dbPath = join(dir, "state.db");
+      new SqliteStateStore(dbPath).close();
+
+      const legacy = new Database(dbPath);
+      legacy.exec(`
+        PRAGMA foreign_keys = OFF;
+        DROP TABLE IF EXISTS project_document_revisions;
+        DROP TABLE IF EXISTS project_documents;
+        DROP TABLE IF EXISTS project_tasks;
+        ALTER TABLE workspaces DROP COLUMN next_task_seq;
+        INSERT INTO workspaces (id, name, factory_choice, repos_json, status, version, wake_count_window, created_at, updated_at)
+          VALUES ('ws-pre18', 'Legacy WS', 'auto', '[]', 'active', 0, 0, '${now}', '${now}');
+      `);
+      legacy.close();
+
+      const upgraded = new SqliteStateStore(dbPath);
+      cleanups.push(() => upgraded.close());
+      const task = await upgraded.createProjectTask({
+        workspaceId: "ws-pre18",
+        title: "First upgraded task",
+        createdAt: now,
+      });
+      expect(task.taskKey).toBe("DF-1");
+      const doc = await upgraded.upsertProjectDocument({
+        workspaceId: "ws-pre18",
+        path: "MEMORY.md",
+        contentType: "text/markdown; charset=utf-8",
+        blobKey: "workspaces/ws-pre18/blobs/abc",
+        sizeBytes: 3,
+        etag: "abc",
+        authorKind: "foreman",
+        nowIso: now,
+      });
+      expect(doc.document.version).toBe(1);
+      return;
+    }
+
+    const dbName = `ws_0018_${randomUUID().replaceAll("-", "")}`;
+    const admin = new SQL(POSTGRES_URL!);
+    await admin.unsafe(`CREATE DATABASE ${dbName}`);
+    const url = new URL(POSTGRES_URL!);
+    url.pathname = `/${dbName}`;
+    cleanups.push(async () => {
+      await admin.unsafe(`DROP DATABASE ${dbName} WITH (FORCE)`);
+      await admin.close();
+    });
+
+    const executor = new BunPgQueryExecutor({ url: url.toString() });
+    cleanups.push(() => executor.close());
+    const drizzleDir = join(import.meta.dir, "../drizzle");
+    const pre0018Files = readdirSync(drizzleDir)
+      .filter((f) => f.endsWith(".sql") && f < "0018_")
+      .sort();
+    for (const file of pre0018Files) {
+      for (const stmt of splitSqlStatements(readFileSync(join(drizzleDir, file), "utf8"))) {
+        await executor.query(stmt);
+      }
+    }
+    await executor.query(
+      `INSERT INTO workspaces (id, name, factory_choice, repos_json, status, version, wake_count_window, created_at, updated_at)
+       VALUES ('ws-pre18', 'Legacy PG WS', 'auto', '[]', 'active', 0, 0, $1::timestamptz, $1::timestamptz)`,
+      [now],
+    );
+
+    await migratePgStateStore(executor);
+    await migratePgStateStore(executor);
+
+    const pgStore = new PgStateStore(executor);
+    const task = await pgStore.createProjectTask({
+      workspaceId: "ws-pre18",
+      title: "First upgraded PG task",
+      createdAt: now,
+    });
+    expect(task.taskKey).toBe("DF-1");
+    const doc = await pgStore.upsertProjectDocument({
+      workspaceId: "ws-pre18",
+      path: "MEMORY.md",
+      contentType: "text/markdown; charset=utf-8",
+      blobKey: "workspaces/ws-pre18/blobs/abc",
+      sizeBytes: 3,
+      etag: "abc",
+      authorKind: "foreman",
+      nowIso: now,
+    });
+    expect(doc.document.version).toBe(1);
   });
 });

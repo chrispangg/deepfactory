@@ -18,6 +18,19 @@ import type {
   FactorySourceFile,
   GateRecord,
   NormalizedEvent,
+  ProjectDocumentAuthorKind,
+  ProjectDocumentListFilter,
+  ProjectDocumentRecord,
+  ProjectDocumentRevisionRecord,
+  ProjectDocumentRollbackInput,
+  ProjectDocumentUpsertInput,
+  ProjectTaskCreateInput,
+  ProjectTaskListFilter,
+  ProjectTaskPriority,
+  ProjectTaskPrRef,
+  ProjectTaskRecord,
+  ProjectTaskStatus,
+  ProjectTaskUpdatePatch,
   RunGitOutcome,
   RunListFilter,
   RunMailboxKind,
@@ -45,7 +58,7 @@ import type {
   WorkspaceStatus,
   WorkspaceUpdatePatch,
 } from "@deepagentsdk/factory-protocol";
-import { getRepoKey } from "@deepagentsdk/factory-protocol";
+import { getRepoKey, VersionConflictError } from "@deepagentsdk/factory-protocol";
 import type { CompiledFactory } from "@deepagentsdk/factory-spec";
 import * as schema from "./schema-sqlite.ts";
 
@@ -71,10 +84,64 @@ CREATE TABLE IF NOT EXISTS workspaces (
   wake_count_window INTEGER NOT NULL DEFAULT 0,
   wake_window_started_at TEXT,
   session_summary TEXT,
+  next_task_seq INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_workspaces_status_updated ON workspaces (status, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS project_tasks (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+  task_key TEXT NOT NULL,
+  parent_task_id TEXT REFERENCES project_tasks(id) ON DELETE SET NULL,
+  title TEXT NOT NULL,
+  description TEXT,
+  status TEXT NOT NULL DEFAULT 'queued',
+  priority TEXT NOT NULL DEFAULT 'medium',
+  tags_json TEXT NOT NULL DEFAULT '[]',
+  notes TEXT,
+  linked_run_ids_json TEXT NOT NULL DEFAULT '[]',
+  linked_task_ids_json TEXT NOT NULL DEFAULT '[]',
+  pr_refs_json TEXT NOT NULL DEFAULT '[]',
+  version INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE (workspace_id, task_key)
+);
+CREATE INDEX IF NOT EXISTS idx_project_tasks_ws_status_updated ON project_tasks (workspace_id, status, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_project_tasks_ws_parent ON project_tasks (workspace_id, parent_task_id);
+
+CREATE TABLE IF NOT EXISTS project_documents (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+  path TEXT NOT NULL,
+  content_type TEXT NOT NULL,
+  blob_key TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL,
+  version INTEGER NOT NULL DEFAULT 1,
+  etag TEXT NOT NULL,
+  author_kind TEXT NOT NULL,
+  author_run_id TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE (workspace_id, path)
+);
+CREATE INDEX IF NOT EXISTS idx_project_documents_ws_path ON project_documents (workspace_id, path);
+
+CREATE TABLE IF NOT EXISTS project_document_revisions (
+  id TEXT PRIMARY KEY,
+  document_id TEXT NOT NULL REFERENCES project_documents(id) ON DELETE CASCADE,
+  version INTEGER NOT NULL,
+  blob_key TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL,
+  author_kind TEXT NOT NULL,
+  author_run_id TEXT,
+  summary TEXT,
+  created_at TEXT NOT NULL,
+  UNIQUE (document_id, version)
+);
+CREATE INDEX IF NOT EXISTS idx_project_doc_revisions_doc_ver ON project_document_revisions (document_id, version DESC);
 
 CREATE TABLE IF NOT EXISTS workspace_messages (
   id TEXT PRIMARY KEY,
@@ -321,6 +388,10 @@ CREATE TABLE IF NOT EXISTS server_model_usage (
   cost_usd REAL NOT NULL
 );
 `;
+
+const EXTRA_WORKSPACE_COLUMNS: Array<[string, string]> = [
+  ["next_task_seq", "INTEGER NOT NULL DEFAULT 1"],
+];
 
 const EXTRA_TASK_COLUMNS: Array<[string, string]> = [
   ["workspace_id", "TEXT"],
@@ -571,6 +642,118 @@ function mapCoordinatorEventRow(
   };
 }
 
+function escapeLikePattern(prefix: string): string {
+  return prefix.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+}
+
+function mapProjectTaskRow(row: typeof schema.projectTasks.$inferSelect): ProjectTaskRecord {
+  return {
+    id: row.id,
+    workspaceId: row.workspaceId,
+    taskKey: row.taskKey,
+    ...(row.parentTaskId != null ? { parentTaskId: row.parentTaskId } : {}),
+    title: row.title,
+    ...(row.description != null ? { description: row.description } : {}),
+    status: row.status as ProjectTaskStatus,
+    priority: row.priority as ProjectTaskPriority,
+    tags: JSON.parse(row.tagsJson || "[]") as string[],
+    ...(row.notes != null ? { notes: row.notes } : {}),
+    linkedRunIds: JSON.parse(row.linkedRunIdsJson || "[]") as string[],
+    linkedTaskIds: JSON.parse(row.linkedTaskIdsJson || "[]") as string[],
+    prRefs: JSON.parse(row.prRefsJson || "[]") as ProjectTaskPrRef[],
+    version: row.version,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+function mapRawProjectTaskRow(row: Record<string, unknown>): ProjectTaskRecord {
+  return {
+    id: String(row.id),
+    workspaceId: String(row.workspace_id),
+    taskKey: String(row.task_key),
+    ...(row.parent_task_id != null ? { parentTaskId: String(row.parent_task_id) } : {}),
+    title: String(row.title),
+    ...(row.description != null ? { description: String(row.description) } : {}),
+    status: String(row.status) as ProjectTaskStatus,
+    priority: String(row.priority) as ProjectTaskPriority,
+    tags: JSON.parse(String(row.tags_json || "[]")) as string[],
+    ...(row.notes != null ? { notes: String(row.notes) } : {}),
+    linkedRunIds: JSON.parse(String(row.linked_run_ids_json || "[]")) as string[],
+    linkedTaskIds: JSON.parse(String(row.linked_task_ids_json || "[]")) as string[],
+    prRefs: JSON.parse(String(row.pr_refs_json || "[]")) as ProjectTaskPrRef[],
+    version: Number(row.version ?? 0),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
+function mapProjectDocumentRow(row: typeof schema.projectDocuments.$inferSelect): ProjectDocumentRecord {
+  return {
+    id: row.id,
+    workspaceId: row.workspaceId,
+    path: row.path,
+    contentType: row.contentType,
+    blobKey: row.blobKey,
+    sizeBytes: row.sizeBytes,
+    version: row.version,
+    etag: row.etag,
+    authorKind: row.authorKind as ProjectDocumentAuthorKind,
+    ...(row.authorRunId != null ? { authorRunId: row.authorRunId } : {}),
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+function mapRawProjectDocumentRow(row: Record<string, unknown>): ProjectDocumentRecord {
+  return {
+    id: String(row.id),
+    workspaceId: String(row.workspace_id),
+    path: String(row.path),
+    contentType: String(row.content_type),
+    blobKey: String(row.blob_key),
+    sizeBytes: Number(row.size_bytes),
+    version: Number(row.version),
+    etag: String(row.etag),
+    authorKind: String(row.author_kind) as ProjectDocumentAuthorKind,
+    ...(row.author_run_id != null ? { authorRunId: String(row.author_run_id) } : {}),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
+function mapProjectDocumentRevisionRow(
+  row: typeof schema.projectDocumentRevisions.$inferSelect,
+): ProjectDocumentRevisionRecord {
+  return {
+    id: row.id,
+    documentId: row.documentId,
+    version: row.version,
+    blobKey: row.blobKey,
+    sizeBytes: row.sizeBytes,
+    authorKind: row.authorKind as ProjectDocumentAuthorKind,
+    ...(row.authorRunId != null ? { authorRunId: row.authorRunId } : {}),
+    ...(row.summary != null ? { summary: row.summary } : {}),
+    createdAt: row.createdAt,
+  };
+}
+
+function mapRawProjectDocumentRevisionRow(
+  row: Record<string, unknown>,
+): ProjectDocumentRevisionRecord {
+  return {
+    id: String(row.id),
+    documentId: String(row.document_id),
+    version: Number(row.version),
+    blobKey: String(row.blob_key),
+    sizeBytes: Number(row.size_bytes),
+    authorKind: String(row.author_kind) as ProjectDocumentAuthorKind,
+    ...(row.author_run_id != null ? { authorRunId: String(row.author_run_id) } : {}),
+    ...(row.summary != null ? { summary: String(row.summary) } : {}),
+    createdAt: String(row.created_at),
+  };
+}
+
 export class SqliteStateStore implements StateStore {
   readonly id = "sqlite";
   private readonly sqlite: Database;
@@ -588,6 +771,7 @@ export class SqliteStateStore implements StateStore {
 
   private ensureLegacyColumns(): void {
     const extraColumns: Array<[table: string, columns: Array<[string, string]>]> = [
+      ["workspaces", EXTRA_WORKSPACE_COLUMNS],
       ["factory_snapshots", [["files_json", "TEXT"]]],
       ["runs", EXTRA_RUN_COLUMNS],
       ["tasks", EXTRA_TASK_COLUMNS],
@@ -2186,5 +2370,648 @@ export class SqliteStateStore implements StateStore {
       .limit(clampLimit(limit, 50, 200))
       .all();
     return rows.map(mapTaskRow);
+  }
+
+  async createProjectTask(input: ProjectTaskCreateInput): Promise<ProjectTaskRecord> {
+    const id = input.id ?? `ptask-${randomUUID().slice(0, 8)}`;
+    const createdAt = normalizeIso(input.createdAt);
+    const updatedAt = normalizeIso(input.updatedAt ?? createdAt);
+    const status: ProjectTaskStatus = input.status ?? "queued";
+    const priority: ProjectTaskPriority = input.priority ?? "medium";
+    const tags = input.tags ?? [];
+    const linkedRunIds = input.linkedRunIds ?? [];
+    const linkedTaskIds = input.linkedTaskIds ?? [];
+    const prRefs = input.prRefs ?? [];
+
+    const tx = this.sqlite.transaction((): ProjectTaskRecord => {
+      const seqRow = this.sqlite
+        .query<{ next_task_seq: number }, [string]>(
+          `UPDATE workspaces SET next_task_seq = next_task_seq + 1 WHERE id = ? RETURNING next_task_seq`,
+        )
+        .get(input.workspaceId);
+      if (!seqRow) {
+        throw new Error(`Workspace '${input.workspaceId}' not found.`);
+      }
+      const taskKey = `DF-${seqRow.next_task_seq - 1}`;
+
+      this.db
+        .insert(schema.projectTasks)
+        .values({
+          id,
+          workspaceId: input.workspaceId,
+          taskKey,
+          parentTaskId: input.parentTaskId ?? null,
+          title: input.title,
+          description: input.description ?? null,
+          status,
+          priority,
+          tagsJson: JSON.stringify(tags),
+          notes: input.notes ?? null,
+          linkedRunIdsJson: JSON.stringify(linkedRunIds),
+          linkedTaskIdsJson: JSON.stringify(linkedTaskIds),
+          prRefsJson: JSON.stringify(prRefs),
+          version: 0,
+          createdAt,
+          updatedAt,
+        })
+        .run();
+
+      const saved = this.db
+        .select()
+        .from(schema.projectTasks)
+        .where(eq(schema.projectTasks.id, id))
+        .get();
+      return mapProjectTaskRow(saved!);
+    });
+    return tx.immediate();
+  }
+
+  async getProjectTask(
+    workspaceId: string,
+    taskIdOrKey: string,
+  ): Promise<ProjectTaskRecord | null> {
+    const row = this.sqlite
+      .query<Record<string, unknown>, [string, string, string]>(
+        `SELECT * FROM project_tasks WHERE workspace_id = ? AND (id = ? OR task_key = ?) LIMIT 1`,
+      )
+      .get(workspaceId, taskIdOrKey, taskIdOrKey);
+    return row ? mapRawProjectTaskRow(row) : null;
+  }
+
+  async listProjectTasks(
+    workspaceId: string,
+    filter: ProjectTaskListFilter = {},
+  ): Promise<ProjectTaskRecord[]> {
+    const conds: string[] = ["workspace_id = ?"];
+    const params: Array<string | number> = [workspaceId];
+
+    if (filter.status !== undefined) {
+      if (Array.isArray(filter.status)) {
+        if (filter.status.length > 0) {
+          const placeholders = filter.status.map(() => "?").join(", ");
+          conds.push(`status IN (${placeholders})`);
+          params.push(...filter.status);
+        }
+      } else {
+        conds.push("status = ?");
+        params.push(filter.status);
+      }
+    }
+
+    if (filter.parentTaskId !== undefined) {
+      if (filter.parentTaskId === null) {
+        conds.push("parent_task_id IS NULL");
+      } else {
+        conds.push("parent_task_id = ?");
+        params.push(filter.parentTaskId);
+      }
+    }
+
+    if (filter.tag !== undefined && filter.tag.length > 0) {
+      conds.push("EXISTS (SELECT 1 FROM json_each(tags_json) WHERE value = ?)");
+      params.push(filter.tag);
+    }
+
+    const limit = clampLimit(filter.limit, 50, 200);
+    params.push(limit);
+
+    const rows = this.sqlite
+      .query<Record<string, unknown>, Array<string | number>>(
+        `SELECT * FROM project_tasks
+         WHERE ${conds.join(" AND ")}
+         ORDER BY updated_at DESC, created_at DESC, id DESC
+         LIMIT ?`,
+      )
+      .all(...params);
+    return rows.map(mapRawProjectTaskRow);
+  }
+
+  async updateProjectTask(
+    workspaceId: string,
+    taskIdOrKey: string,
+    patch: ProjectTaskUpdatePatch,
+    expectedVersion?: number,
+  ): Promise<ProjectTaskRecord | null> {
+    const nowIso = normalizeIso(patch.updatedAt ?? new Date().toISOString());
+    const tx = this.sqlite.transaction((): ProjectTaskRecord | null => {
+      const currentRow = this.sqlite
+        .query<Record<string, unknown>, [string, string, string]>(
+          `SELECT * FROM project_tasks WHERE workspace_id = ? AND (id = ? OR task_key = ?) LIMIT 1`,
+        )
+        .get(workspaceId, taskIdOrKey, taskIdOrKey);
+      if (!currentRow) return null;
+
+      const current = mapRawProjectTaskRow(currentRow);
+      if (expectedVersion !== undefined && current.version !== expectedVersion) {
+        throw new VersionConflictError({
+          code: "PROJECT_TASK_VERSION_CONFLICT",
+          entityId: current.id,
+          expectedVersion,
+          currentVersion: current.version,
+          message: `Project task '${current.taskKey}' version conflict: expected ${expectedVersion}, current is ${current.version}.`,
+        });
+      }
+
+      const sets: string[] = ["version = version + 1", "updated_at = ?"];
+      const params: Array<string | number | null> = [nowIso];
+
+      if (patch.parentTaskId !== undefined) {
+        sets.push("parent_task_id = ?");
+        params.push(patch.parentTaskId);
+      }
+      if (patch.title !== undefined) {
+        sets.push("title = ?");
+        params.push(patch.title);
+      }
+      if (patch.description !== undefined) {
+        sets.push("description = ?");
+        params.push(patch.description);
+      }
+      if (patch.status !== undefined) {
+        sets.push("status = ?");
+        params.push(patch.status);
+      }
+      if (patch.priority !== undefined) {
+        sets.push("priority = ?");
+        params.push(patch.priority);
+      }
+      if (patch.tags !== undefined) {
+        sets.push("tags_json = ?");
+        params.push(JSON.stringify(patch.tags));
+      }
+      if (patch.notes !== undefined) {
+        sets.push("notes = ?");
+        params.push(patch.notes);
+      }
+      if (patch.linkedRunIds !== undefined) {
+        sets.push("linked_run_ids_json = ?");
+        params.push(JSON.stringify(patch.linkedRunIds));
+      }
+      if (patch.linkedTaskIds !== undefined) {
+        sets.push("linked_task_ids_json = ?");
+        params.push(JSON.stringify(patch.linkedTaskIds));
+      }
+      if (patch.prRefs !== undefined) {
+        sets.push("pr_refs_json = ?");
+        params.push(JSON.stringify(patch.prRefs));
+      }
+
+      params.push(current.id, workspaceId);
+      this.sqlite
+        .query(`UPDATE project_tasks SET ${sets.join(", ")} WHERE id = ? AND workspace_id = ?`)
+        .run(...params);
+
+      const updated = this.db
+        .select()
+        .from(schema.projectTasks)
+        .where(eq(schema.projectTasks.id, current.id))
+        .get();
+      return updated ? mapProjectTaskRow(updated) : null;
+    });
+    return tx.immediate();
+  }
+
+  async deleteProjectTask(
+    workspaceId: string,
+    taskIdOrKey: string,
+    expectedVersion?: number,
+  ): Promise<boolean> {
+    const tx = this.sqlite.transaction((): boolean => {
+      const currentRow = this.sqlite
+        .query<Record<string, unknown>, [string, string, string]>(
+          `SELECT * FROM project_tasks WHERE workspace_id = ? AND (id = ? OR task_key = ?) LIMIT 1`,
+        )
+        .get(workspaceId, taskIdOrKey, taskIdOrKey);
+      if (!currentRow) return false;
+
+      const current = mapRawProjectTaskRow(currentRow);
+      if (expectedVersion !== undefined && current.version !== expectedVersion) {
+        throw new VersionConflictError({
+          code: "PROJECT_TASK_VERSION_CONFLICT",
+          entityId: current.id,
+          expectedVersion,
+          currentVersion: current.version,
+          message: `Project task '${current.taskKey}' version conflict: expected ${expectedVersion}, current is ${current.version}.`,
+        });
+      }
+
+      const res = this.sqlite
+        .query(`DELETE FROM project_tasks WHERE id = ? AND workspace_id = ?`)
+        .run(current.id, workspaceId);
+      return res.changes > 0;
+    });
+    return tx.immediate();
+  }
+
+  async upsertProjectDocument(
+    input: ProjectDocumentUpsertInput,
+  ): Promise<{
+    document: ProjectDocumentRecord;
+    revision: ProjectDocumentRevisionRecord;
+    created: boolean;
+  }> {
+    const nowIso = normalizeIso(input.nowIso ?? new Date().toISOString());
+    const tx = this.sqlite.transaction(() => {
+      const ws = this.sqlite
+        .query<{ id: string }, [string]>(`SELECT id FROM workspaces WHERE id = ? LIMIT 1`)
+        .get(input.workspaceId);
+      if (!ws) {
+        throw new Error(`Workspace '${input.workspaceId}' not found.`);
+      }
+
+      const existingRow = this.sqlite
+        .query<Record<string, unknown>, [string, string]>(
+          `SELECT * FROM project_documents WHERE workspace_id = ? AND path = ? LIMIT 1`,
+        )
+        .get(input.workspaceId, input.path);
+
+      if (!existingRow) {
+        if (input.expectedVersion !== undefined && input.expectedVersion !== 0) {
+          throw new VersionConflictError({
+            code: "PROJECT_DOCUMENT_VERSION_CONFLICT",
+            entityId: input.path,
+            expectedVersion: input.expectedVersion,
+            message: `Document '${input.path}' does not exist; expected version ${input.expectedVersion}.`,
+          });
+        }
+        if (input.expectedEtag !== undefined) {
+          throw new VersionConflictError({
+            code: "PROJECT_DOCUMENT_VERSION_CONFLICT",
+            entityId: input.path,
+            expectedEtag: input.expectedEtag,
+            message: `Document '${input.path}' does not exist; expected ETag '${input.expectedEtag}'.`,
+          });
+        }
+
+        const docId = input.id ?? `pdoc-${randomUUID().slice(0, 8)}`;
+        const revId = `pdrev-${randomUUID().slice(0, 8)}`;
+        this.db
+          .insert(schema.projectDocuments)
+          .values({
+            id: docId,
+            workspaceId: input.workspaceId,
+            path: input.path,
+            contentType: input.contentType,
+            blobKey: input.blobKey,
+            sizeBytes: input.sizeBytes,
+            version: 1,
+            etag: input.etag,
+            authorKind: input.authorKind,
+            authorRunId: input.authorRunId ?? null,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          })
+          .run();
+
+        this.db
+          .insert(schema.projectDocumentRevisions)
+          .values({
+            id: revId,
+            documentId: docId,
+            version: 1,
+            blobKey: input.blobKey,
+            sizeBytes: input.sizeBytes,
+            authorKind: input.authorKind,
+            authorRunId: input.authorRunId ?? null,
+            summary: input.summary ?? null,
+            createdAt: nowIso,
+          })
+          .run();
+
+        const savedDoc = this.db
+          .select()
+          .from(schema.projectDocuments)
+          .where(eq(schema.projectDocuments.id, docId))
+          .get();
+        const savedRev = this.db
+          .select()
+          .from(schema.projectDocumentRevisions)
+          .where(eq(schema.projectDocumentRevisions.id, revId))
+          .get();
+        return {
+          document: mapProjectDocumentRow(savedDoc!),
+          revision: mapProjectDocumentRevisionRow(savedRev!),
+          created: true,
+        };
+      }
+
+      const existing = mapRawProjectDocumentRow(existingRow);
+      if (input.expectedVersion !== undefined && existing.version !== input.expectedVersion) {
+        throw new VersionConflictError({
+          code: "PROJECT_DOCUMENT_VERSION_CONFLICT",
+          entityId: existing.id,
+          expectedVersion: input.expectedVersion,
+          currentVersion: existing.version,
+          currentEtag: existing.etag,
+          message: `Document '${existing.path}' version conflict: expected ${input.expectedVersion}, current is ${existing.version}.`,
+        });
+      }
+      if (input.expectedEtag !== undefined && existing.etag !== input.expectedEtag) {
+        throw new VersionConflictError({
+          code: "PROJECT_DOCUMENT_VERSION_CONFLICT",
+          entityId: existing.id,
+          expectedEtag: input.expectedEtag,
+          currentVersion: existing.version,
+          currentEtag: existing.etag,
+          message: `Document '${existing.path}' ETag conflict: expected '${input.expectedEtag}', current is '${existing.etag}'.`,
+        });
+      }
+
+      const nextVersion = existing.version + 1;
+      const revId = `pdrev-${randomUUID().slice(0, 8)}`;
+
+      this.sqlite
+        .query(
+          `UPDATE project_documents
+           SET content_type = ?, blob_key = ?, size_bytes = ?, version = ?, etag = ?,
+               author_kind = ?, author_run_id = ?, updated_at = ?
+           WHERE id = ? AND workspace_id = ?`,
+        )
+        .run(
+          input.contentType,
+          input.blobKey,
+          input.sizeBytes,
+          nextVersion,
+          input.etag,
+          input.authorKind,
+          input.authorRunId ?? null,
+          nowIso,
+          existing.id,
+          input.workspaceId,
+        );
+
+      this.db
+        .insert(schema.projectDocumentRevisions)
+        .values({
+          id: revId,
+          documentId: existing.id,
+          version: nextVersion,
+          blobKey: input.blobKey,
+          sizeBytes: input.sizeBytes,
+          authorKind: input.authorKind,
+          authorRunId: input.authorRunId ?? null,
+          summary: input.summary ?? null,
+          createdAt: nowIso,
+        })
+        .run();
+
+      const savedDoc = this.db
+        .select()
+        .from(schema.projectDocuments)
+        .where(eq(schema.projectDocuments.id, existing.id))
+        .get();
+      const savedRev = this.db
+        .select()
+        .from(schema.projectDocumentRevisions)
+        .where(eq(schema.projectDocumentRevisions.id, revId))
+        .get();
+      return {
+        document: mapProjectDocumentRow(savedDoc!),
+        revision: mapProjectDocumentRevisionRow(savedRev!),
+        created: false,
+      };
+    });
+    return tx.immediate();
+  }
+
+  async getProjectDocument(
+    workspaceId: string,
+    documentId: string,
+  ): Promise<ProjectDocumentRecord | null> {
+    const row = this.sqlite
+      .query<Record<string, unknown>, [string, string]>(
+        `SELECT * FROM project_documents WHERE workspace_id = ? AND id = ? LIMIT 1`,
+      )
+      .get(workspaceId, documentId);
+    return row ? mapRawProjectDocumentRow(row) : null;
+  }
+
+  async getProjectDocumentByPath(
+    workspaceId: string,
+    path: string,
+  ): Promise<ProjectDocumentRecord | null> {
+    const row = this.sqlite
+      .query<Record<string, unknown>, [string, string]>(
+        `SELECT * FROM project_documents WHERE workspace_id = ? AND path = ? LIMIT 1`,
+      )
+      .get(workspaceId, path);
+    return row ? mapRawProjectDocumentRow(row) : null;
+  }
+
+  async listProjectDocuments(
+    workspaceId: string,
+    filter: ProjectDocumentListFilter = {},
+  ): Promise<ProjectDocumentRecord[]> {
+    const limit = clampLimit(filter.limit, 100, 200);
+    if (filter.prefix && filter.prefix.length > 0) {
+      const pattern = `${escapeLikePattern(filter.prefix)}%`;
+      const rows = this.sqlite
+        .query<Record<string, unknown>, [string, string, number]>(
+          `SELECT * FROM project_documents
+           WHERE workspace_id = ? AND path LIKE ? ESCAPE '\\'
+           ORDER BY path ASC
+           LIMIT ?`,
+        )
+        .all(workspaceId, pattern, limit);
+      return rows.map(mapRawProjectDocumentRow);
+    }
+
+    const rows = this.sqlite
+      .query<Record<string, unknown>, [string, number]>(
+        `SELECT * FROM project_documents
+         WHERE workspace_id = ?
+         ORDER BY path ASC
+         LIMIT ?`,
+      )
+      .all(workspaceId, limit);
+    return rows.map(mapRawProjectDocumentRow);
+  }
+
+  async deleteProjectDocument(
+    workspaceId: string,
+    target: { id?: string; path?: string },
+    options: { expectedVersion?: number; expectedEtag?: string } = {},
+  ): Promise<ProjectDocumentRecord | null> {
+    if (!target.id && !target.path) return null;
+    const tx = this.sqlite.transaction((): ProjectDocumentRecord | null => {
+      const row = target.id
+        ? this.sqlite
+            .query<Record<string, unknown>, [string, string]>(
+              `SELECT * FROM project_documents WHERE workspace_id = ? AND id = ? LIMIT 1`,
+            )
+            .get(workspaceId, target.id)
+        : this.sqlite
+            .query<Record<string, unknown>, [string, string]>(
+              `SELECT * FROM project_documents WHERE workspace_id = ? AND path = ? LIMIT 1`,
+            )
+            .get(workspaceId, target.path!);
+      if (!row) return null;
+
+      const doc = mapRawProjectDocumentRow(row);
+      if (options.expectedVersion !== undefined && doc.version !== options.expectedVersion) {
+        throw new VersionConflictError({
+          code: "PROJECT_DOCUMENT_VERSION_CONFLICT",
+          entityId: doc.id,
+          expectedVersion: options.expectedVersion,
+          currentVersion: doc.version,
+          currentEtag: doc.etag,
+          message: `Document '${doc.path}' version conflict: expected ${options.expectedVersion}, current is ${doc.version}.`,
+        });
+      }
+      if (options.expectedEtag !== undefined && doc.etag !== options.expectedEtag) {
+        throw new VersionConflictError({
+          code: "PROJECT_DOCUMENT_VERSION_CONFLICT",
+          entityId: doc.id,
+          expectedEtag: options.expectedEtag,
+          currentVersion: doc.version,
+          currentEtag: doc.etag,
+          message: `Document '${doc.path}' ETag conflict: expected '${options.expectedEtag}', current is '${doc.etag}'.`,
+        });
+      }
+
+      this.sqlite
+        .query(`DELETE FROM project_documents WHERE id = ? AND workspace_id = ?`)
+        .run(doc.id, workspaceId);
+      return doc;
+    });
+    return tx.immediate();
+  }
+
+  async listProjectDocumentRevisions(
+    workspaceId: string,
+    documentId: string,
+    options: { limit?: number } = {},
+  ): Promise<ProjectDocumentRevisionRecord[]> {
+    const limit = clampLimit(options.limit, 50, 200);
+    const rows = this.sqlite
+      .query<Record<string, unknown>, [string, string, number]>(
+        `SELECT r.*
+         FROM project_document_revisions r
+         JOIN project_documents d ON d.id = r.document_id
+         WHERE d.workspace_id = ? AND r.document_id = ?
+         ORDER BY r.version DESC
+         LIMIT ?`,
+      )
+      .all(workspaceId, documentId, limit);
+    return rows.map(mapRawProjectDocumentRevisionRow);
+  }
+
+  async getProjectDocumentRevision(
+    workspaceId: string,
+    documentId: string,
+    version: number,
+  ): Promise<ProjectDocumentRevisionRecord | null> {
+    const row = this.sqlite
+      .query<Record<string, unknown>, [string, string, number]>(
+        `SELECT r.*
+         FROM project_document_revisions r
+         JOIN project_documents d ON d.id = r.document_id
+         WHERE d.workspace_id = ? AND r.document_id = ? AND r.version = ?
+         LIMIT 1`,
+      )
+      .get(workspaceId, documentId, version);
+    return row ? mapRawProjectDocumentRevisionRow(row) : null;
+  }
+
+  async rollbackProjectDocument(
+    input: ProjectDocumentRollbackInput,
+  ): Promise<{
+    document: ProjectDocumentRecord;
+    revision: ProjectDocumentRevisionRecord;
+  } | null> {
+    const nowIso = normalizeIso(input.nowIso ?? new Date().toISOString());
+    const tx = this.sqlite.transaction(() => {
+      const currentRow = this.sqlite
+        .query<Record<string, unknown>, [string, string]>(
+          `SELECT * FROM project_documents WHERE workspace_id = ? AND id = ? LIMIT 1`,
+        )
+        .get(input.workspaceId, input.documentId);
+      if (!currentRow) return null;
+
+      const current = mapRawProjectDocumentRow(currentRow);
+      if (input.expectedVersion !== undefined && current.version !== input.expectedVersion) {
+        throw new VersionConflictError({
+          code: "PROJECT_DOCUMENT_VERSION_CONFLICT",
+          entityId: current.id,
+          expectedVersion: input.expectedVersion,
+          currentVersion: current.version,
+          currentEtag: current.etag,
+          message: `Document '${current.path}' version conflict: expected ${input.expectedVersion}, current is ${current.version}.`,
+        });
+      }
+      if (input.expectedEtag !== undefined && current.etag !== input.expectedEtag) {
+        throw new VersionConflictError({
+          code: "PROJECT_DOCUMENT_VERSION_CONFLICT",
+          entityId: current.id,
+          expectedEtag: input.expectedEtag,
+          currentVersion: current.version,
+          currentEtag: current.etag,
+          message: `Document '${current.path}' ETag conflict: expected '${input.expectedEtag}', current is '${current.etag}'.`,
+        });
+      }
+
+      const targetRow = this.sqlite
+        .query<Record<string, unknown>, [string, number]>(
+          `SELECT * FROM project_document_revisions WHERE document_id = ? AND version = ? LIMIT 1`,
+        )
+        .get(current.id, input.targetVersion);
+      if (!targetRow) return null;
+
+      const targetRev = mapRawProjectDocumentRevisionRow(targetRow);
+      const nextVersion = current.version + 1;
+      const restoredEtag = input.etag ?? targetRev.blobKey.split("/").pop() ?? targetRev.blobKey;
+      const revId = `pdrev-${randomUUID().slice(0, 8)}`;
+      const summary = input.summary ?? `Rolled back to version ${input.targetVersion}`;
+
+      this.sqlite
+        .query(
+          `UPDATE project_documents
+           SET blob_key = ?, size_bytes = ?, version = ?, etag = ?,
+               author_kind = ?, author_run_id = ?, updated_at = ?
+           WHERE id = ? AND workspace_id = ?`,
+        )
+        .run(
+          targetRev.blobKey,
+          targetRev.sizeBytes,
+          nextVersion,
+          restoredEtag,
+          input.authorKind,
+          input.authorRunId ?? null,
+          nowIso,
+          current.id,
+          input.workspaceId,
+        );
+
+      this.db
+        .insert(schema.projectDocumentRevisions)
+        .values({
+          id: revId,
+          documentId: current.id,
+          version: nextVersion,
+          blobKey: targetRev.blobKey,
+          sizeBytes: targetRev.sizeBytes,
+          authorKind: input.authorKind,
+          authorRunId: input.authorRunId ?? null,
+          summary,
+          createdAt: nowIso,
+        })
+        .run();
+
+      const savedDoc = this.db
+        .select()
+        .from(schema.projectDocuments)
+        .where(eq(schema.projectDocuments.id, current.id))
+        .get();
+      const savedRev = this.db
+        .select()
+        .from(schema.projectDocumentRevisions)
+        .where(eq(schema.projectDocumentRevisions.id, revId))
+        .get();
+      return {
+        document: mapProjectDocumentRow(savedDoc!),
+        revision: mapProjectDocumentRevisionRow(savedRev!),
+      };
+    });
+    return tx.immediate();
   }
 }
