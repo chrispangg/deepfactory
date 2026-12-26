@@ -14,6 +14,7 @@ interface OriginJob {
 }
 
 interface WorkflowStep {
+  id?: string;
   name?: string;
   uses?: string;
   with?: Record<string, unknown>;
@@ -124,23 +125,91 @@ describe(".github/workflows/ci.yml", () => {
       true,
     );
 
-    const buildUploads = workflow.jobs.build!.steps
-      .filter((step) => step.uses?.startsWith("actions/upload-artifact@"))
-      .map((step) => ({ name: step.with?.name, path: step.with?.path }));
-    const browserDownloads = workflow.jobs.browser!.steps
-      .filter((step) => step.uses?.startsWith("actions/download-artifact@"))
-      .map((step) => ({ name: step.with?.name, path: step.with?.path }));
+    const buildUploads = workflow.jobs.build!.steps.filter((step) =>
+      step.uses?.startsWith("actions/upload-artifact@"),
+    );
+    const browserDownloads = workflow.jobs.browser!.steps.filter((step) =>
+      step.uses?.startsWith("actions/download-artifact@"),
+    );
 
     const needs = Array.isArray(workflow.jobs.browser!.needs)
       ? workflow.jobs.browser!.needs
       : [workflow.jobs.browser!.needs];
     expect(needs).toContain("build");
-    expect(buildUploads).toEqual([
-      { name: "web-out", path: "apps/web/out" },
-      { name: "demo-out", path: "apps/web/out-demo" },
-      { name: "site-out", path: "apps/site/out" },
-    ]);
-    expect(browserDownloads).toEqual(buildUploads);
+
+    expect(buildUploads).toHaveLength(1);
+    const upload = buildUploads[0]!;
+    expect(upload.with?.name).toBe("build-outputs");
+    expect(upload.with?.["compression-level"]).toBe(1);
+    expect(upload.with?.["retention-days"]).toBe(1);
+    expect(upload.with?.["if-no-files-found"]).toBe("error");
+    const uploadPaths = String(upload.with?.path ?? "")
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean);
+    expect(uploadPaths).toEqual(["apps/web/out", "apps/web/out-demo", "apps/site/out"]);
+
+    expect(browserDownloads).toHaveLength(1);
+    expect(browserDownloads[0]!.with).toEqual({
+      name: "build-outputs",
+      path: "apps",
+    });
+  });
+
+  test("uses ubuntu-slim for lightweight Node-only checks and ubuntu-latest for heavier jobs", () => {
+    const workflow = loadWorkflow();
+    const slimJobs = new Set(["imports", "docs-changed"]);
+    for (const [id, job] of Object.entries(workflow.jobs)) {
+      expect(job["runs-on"]).toBe(slimJobs.has(id) ? "ubuntu-slim" : "ubuntu-latest");
+    }
+  });
+
+  test("caches Bun packages, Next.js build cache, and Playwright browsers with actions/cache@v4", () => {
+    const workflow = loadWorkflow();
+
+    for (const [id, job] of Object.entries(workflow.jobs)) {
+      const installIndex = job.steps.findIndex((step) => step.run === "bun install --frozen-lockfile");
+      if (installIndex === -1) continue;
+
+      const bunCacheIndex = job.steps.findIndex(
+        (step) => step.uses === "actions/cache@v4" && step.with?.path === "~/.bun/install/cache",
+      );
+      expect(bunCacheIndex, `${id} should cache ~/.bun/install/cache before bun install`).toBeGreaterThan(-1);
+      expect(bunCacheIndex).toBeLessThan(installIndex);
+      const bunCache = job.steps[bunCacheIndex]!;
+      expect(String(bunCache.with?.key ?? "")).toContain("hashFiles('bun.lock')");
+      expect(String(bunCache.with?.["restore-keys"] ?? "")).toContain("bun-${{ runner.os }}-");
+    }
+
+    const buildSteps = workflow.jobs.build!.steps;
+    const nextCache = buildSteps.find(
+      (step) => step.uses === "actions/cache@v4" && step.with?.path === "apps/web/.next/cache",
+    );
+    expect(nextCache).toBeDefined();
+    expect(String(nextCache!.with?.key ?? "")).toContain("hashFiles('bun.lock')");
+    expect(String(nextCache!.with?.key ?? "")).toContain("hashFiles('apps/web/src/**')");
+    expect(String(nextCache!.with?.["restore-keys"] ?? "")).toContain("nextjs-${{ runner.os }}-");
+
+    const browserSteps = workflow.jobs.browser!.steps;
+    const versionStepIndex = browserSteps.findIndex((step) => step.id === "playwright-version");
+    const playwrightCacheIndex = browserSteps.findIndex(
+      (step) => step.uses === "actions/cache@v4" && step.with?.path === "~/.cache/ms-playwright",
+    );
+    const playwrightInstallIndex = browserSteps.findIndex(
+      (step) => step.run?.includes("playwright install") && step.run.includes("chromium"),
+    );
+
+    expect(versionStepIndex).toBeGreaterThan(-1);
+    expect(playwrightCacheIndex).toBeGreaterThan(versionStepIndex);
+    expect(playwrightInstallIndex).toBeGreaterThan(playwrightCacheIndex);
+
+    const versionStep = browserSteps[versionStepIndex]!;
+    expect(versionStep.run).toContain("bun.lock");
+    const lockfile = readFileSync(join(REPO, "bun.lock"), "utf8");
+    expect(lockfile).toMatch(/"@playwright\/test@([^"]+)"/);
+
+    const playwrightCache = browserSteps[playwrightCacheIndex]!;
+    expect(String(playwrightCache.with?.key ?? "")).toContain("steps.playwright-version.outputs.version");
   });
 
   test("configures PostgreSQL 17 and Docker test image for the services job", async () => {

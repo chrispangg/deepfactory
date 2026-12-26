@@ -29,6 +29,13 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ env.BUN_VERSION }}
+      - name: Cache Bun packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ env.BUN_VERSION }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-${{ env.BUN_VERSION }}-
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
 
@@ -44,6 +51,13 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ env.BUN_VERSION }}
+      - name: Cache Bun packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ env.BUN_VERSION }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-${{ env.BUN_VERSION }}-
       - run: bun install --frozen-lockfile
       - run: bun test --parallel=3
 
@@ -59,30 +73,35 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ env.BUN_VERSION }}
+      - name: Cache Bun packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ env.BUN_VERSION }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-${{ env.BUN_VERSION }}-
+      - name: Cache Next.js build
+        uses: actions/cache@v4
+        with:
+          path: apps/web/.next/cache
+          key: nextjs-${{ runner.os }}-${{ hashFiles('bun.lock') }}-${{ hashFiles('apps/web/src/**') }}
+          restore-keys: |
+            nextjs-${{ runner.os }}-${{ hashFiles('bun.lock') }}-
+            nextjs-${{ runner.os }}-
       - run: bun install --frozen-lockfile
       - run: bun run build:web
       - run: bun run build:cli
       - run: bun run build:demo
       - run: bun run build:site
-      - name: Upload web build
+      - name: Upload build outputs
         uses: actions/upload-artifact@v4
         with:
-          name: web-out
-          path: apps/web/out
-          retention-days: 1
-          if-no-files-found: error
-      - name: Upload demo build
-        uses: actions/upload-artifact@v4
-        with:
-          name: demo-out
-          path: apps/web/out-demo
-          retention-days: 1
-          if-no-files-found: error
-      - name: Upload site build
-        uses: actions/upload-artifact@v4
-        with:
-          name: site-out
-          path: apps/site/out
+          name: build-outputs
+          path: |
+            apps/web/out
+            apps/web/out-demo
+            apps/site/out
+          compression-level: 1
           retention-days: 1
           if-no-files-found: error
 
@@ -98,12 +117,19 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ env.BUN_VERSION }}
+      - name: Cache Bun packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ env.BUN_VERSION }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-${{ env.BUN_VERSION }}-
       - run: bun install --frozen-lockfile
       - run: bun run docs:check
 
   imports:
     name: Web import check
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
@@ -114,7 +140,7 @@ jobs:
 
   docs-changed:
     name: Docs change check
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
@@ -137,6 +163,13 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ env.BUN_VERSION }}
+      - name: Cache Bun packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ env.BUN_VERSION }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-${{ env.BUN_VERSION }}-
       - run: bun install --frozen-lockfile
       - run: bun run validate:factory
       - run: bun run run:factory:mock
@@ -156,22 +189,34 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ env.BUN_VERSION }}
+      - name: Cache Bun packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ env.BUN_VERSION }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-${{ env.BUN_VERSION }}-
       - run: bun install --frozen-lockfile
-      - name: Download web build
+      # Multi-path upload-artifact strips the shared `apps` ancestor, so extract back into `apps`.
+      - name: Download build outputs
         uses: actions/download-artifact@v4
         with:
-          name: web-out
-          path: apps/web/out
-      - name: Download demo build
-        uses: actions/download-artifact@v4
+          name: build-outputs
+          path: apps
+      - name: Resolve Playwright version
+        id: playwright-version
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const match = fs.readFileSync("bun.lock", "utf8").match(/"@playwright\/test@([^"]+)"/);
+            if (!match) process.exit(1);
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `version=${match[1]}\n`);
+          '
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
         with:
-          name: demo-out
-          path: apps/web/out-demo
-      - name: Download site build
-        uses: actions/download-artifact@v4
-        with:
-          name: site-out
-          path: apps/site/out
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}
       - run: cd apps/web && bunx playwright install --with-deps chromium
       - run: bun run test:web
 
@@ -202,6 +247,13 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ env.BUN_VERSION }}
+      - name: Cache Bun packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ env.BUN_VERSION }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-${{ env.BUN_VERSION }}-
       - run: bun install --frozen-lockfile
       - name: Build lightweight sandbox test image
         run: |

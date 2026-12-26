@@ -107,6 +107,8 @@ bun run build:web
 | `services` | The tests that need Docker or PostgreSQL (`selectOn` in Origin CI; all PRs to `main` in GitHub Actions) |
 | `github-sync` | `scripts/github-sync.sh`, on Origin `main` pushes only. See [Copy of main on GitHub](#copy-of-main-on-github) |
 
+In GitHub Actions (`.github/workflows/ci.yml`), Bun jobs cache `~/.bun/install/cache` keyed on `bun.lock`, `build` caches `apps/web/.next/cache` keyed on `bun.lock` and `apps/web/src/**`, and `browser` caches `~/.cache/ms-playwright` keyed on the resolved `@playwright/test` version in `bun.lock`. The `build` job hands off `apps/web/out`, `apps/web/out-demo`, and `apps/site/out` to `browser` in a single `build-outputs` artifact (`compression-level: 1`), and the lightweight Node-only checks (`imports` and `docs-changed`) run on `ubuntu-slim`.
+
 To read a job's log, run `origin pr checks <number> --log <check>`.
 
 ### Copy of main on GitHub
