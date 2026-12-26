@@ -97,14 +97,14 @@ bun run build:web
 | Check | What it runs |
 | --- | --- |
 | `types` | `bun run typecheck` |
-| `unit` | `bun test --parallel=3` |
+| `unit` | `bun test --parallel=4` |
 | `build` | `bun run build:web`, `bun run build:cli`, `bun run build:demo` and `bun run build:site` |
 | `docs` | `bun run docs:check` |
 | `docs-changed` | `bun run docs:changed`, on pull requests only |
 | `imports` | `bun run imports:check` |
 | `sample` | `bun run validate:factory`, `bun run run:factory:mock`, `bun run validate:sample` and `bun run run:sample:mock` |
 | `browser` | `bun run test:web`, on the web app, demo and website from `build` |
-| `services` | The tests that need Docker or PostgreSQL (`selectOn` in Origin CI; all PRs to `main` in GitHub Actions) |
+| `services` | Runs the Docker and PostgreSQL test suites concurrently at `--parallel=4` with non-durable test PostgreSQL settings (`-c fsync=off -c synchronous_commit=off -c max_connections=300`; `selectOn` in Origin CI, all PRs to `main` in GitHub Actions) |
 | `github-sync` | `scripts/github-sync.sh`, on Origin `main` pushes only. See [Copy of main on GitHub](#copy-of-main-on-github) |
 
 To read a job's log, run `origin pr checks <number> --log <check>`.

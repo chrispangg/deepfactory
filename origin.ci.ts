@@ -32,8 +32,8 @@ origin(({ event, branch }) => ({
   on: { pull_request: true, push: { branches: ["main"] } },
   jobs: {
     types: bunJob("Types", ["bun run typecheck"]),
-    // Most tests wait for servers and timers, so three files at a time fit on the job's two CPUs.
-    unit: bunJob("Unit tests", ["bun test --parallel=3"]),
+    // Most tests wait for servers and timers, so four files at a time fit on the job's two CPUs.
+    unit: bunJob("Unit tests", ["bun test --parallel=4"]),
     // The command as one file takes its list of licenses from the web app's build, so it comes right after it.
     build: bunJob("Web build", ["bun run build:web", "bun run build:cli", "bun run build:demo", "bun run build:site"], {
       outputs: ["apps/web/out/**", "apps/web/out-demo/**", "apps/site/out/**"],
@@ -111,7 +111,7 @@ origin(({ event, branch }) => ({
           "mkdir -p /run/postgresql /tmp/postgres",
           "chown postgres /run/postgresql /tmp/postgres",
           'su postgres -c "initdb -D /tmp/postgres -A trust --no-sync"',
-          'su postgres -c "pg_ctl -D /tmp/postgres -l /tmp/postgres/log -o \'-c fsync=off\' -w start"',
+          'su postgres -c "pg_ctl -D /tmp/postgres -l /tmp/postgres/log -o \'-c fsync=off -c synchronous_commit=off -c max_connections=300\' -w start"',
         ].join("\n"),
         // This machine drops forwarded packets in the old iptables, where Docker's rules for its networks
         // aren't. Without this, that includes packets from one container to another.
@@ -123,9 +123,24 @@ origin(({ event, branch }) => ({
           // Stands in for the default image, which each sandbox's network forwarder runs on.
           'docker tag "$DEEPFACTORY_TEST_DOCKER_IMAGE" deepfactory-agents:2',
         ].join("\n"),
-        "bun test --parallel=3 packages/adapter-sandbox-docker packages/core/test/session-restore.test.ts apps/cli/test/docker.test.ts",
-        // The unit tests check the same cases on SQLite.
-        "bun test --parallel=3 packages/adapter-store-drizzle apps/cli/test -t postgres",
+        // Docker and PostgreSQL tests use isolated containers and databases, so they overlap cleanly;
+        // buffer each stream so logs stay readable and propagate both exit codes.
+        [
+          "log_dir=$(mktemp -d)",
+          'bun test --parallel=4 packages/adapter-sandbox-docker packages/core/test/session-restore.test.ts apps/cli/test/docker-blueprint.test.ts apps/cli/test/docker-parallel.test.ts apps/cli/test/docker-recovery.test.ts >"$log_dir/docker.log" 2>&1 &',
+          "docker_pid=$!",
+          // The unit tests check the same cases on SQLite.
+          'bun test --parallel=4 packages/adapter-store-drizzle apps/cli/test -t postgres >"$log_dir/postgres.log" 2>&1 &',
+          "postgres_pid=$!",
+          'docker_rc=0; wait "$docker_pid" || docker_rc=$?',
+          'postgres_rc=0; wait "$postgres_pid" || postgres_rc=$?',
+          'echo "=== Docker tests (exit $docker_rc) ==="',
+          'cat "$log_dir/docker.log"',
+          'echo "=== PostgreSQL tests (exit $postgres_rc) ==="',
+          'cat "$log_dir/postgres.log"',
+          'rm -rf "$log_dir"',
+          '[ "$docker_rc" -eq 0 ] && [ "$postgres_rc" -eq 0 ]',
+        ].join("\n"),
       ],
     },
     // A pull request could edit this condition, so the secret's own setting must also release it only to main.
