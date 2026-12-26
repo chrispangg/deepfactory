@@ -64,7 +64,7 @@ bun run build:web
 
 ### Checks on Every Pull Request
 
-[Origin CI](https://docs.grok.com/build/agents-window/origin/ci) runs these on every pull request, and again when it merges into `main`. The jobs are in `origin.ci.ts` at the root of the repository:
+[Origin CI](https://docs.grok.com/build/agents-window/origin/ci) runs these on every pull request, and again when it merges into `main` (`origin.ci.ts`). On GitHub, `.github/workflows/ci.yml` mirrors the same pull-request checks and runs only on pull requests targeting `main`:
 
 | Check | What it runs |
 | --- | --- |
@@ -76,8 +76,8 @@ bun run build:web
 | `imports` | `bun run imports:check` |
 | `sample` | `bun run validate:sample` and `bun run run:sample:mock` |
 | `browser` | `bun run test:web`, on the web app, demo and website from `build` |
-| `services` | The tests that need Docker or PostgreSQL, when sandbox, database, server or CLI code changes |
-| `github-sync` | `scripts/github-sync.sh`, on `main` only. See [Copy of main on GitHub](#copy-of-main-on-github) |
+| `services` | The tests that need Docker or PostgreSQL (`selectOn` in Origin CI; all PRs to `main` in GitHub Actions) |
+| `github-sync` | `scripts/github-sync.sh`, on Origin `main` pushes only. See [Copy of main on GitHub](#copy-of-main-on-github) |
 
 To read a job's log, run `origin pr checks <number> --log <check>`.
 

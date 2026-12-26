@@ -21,8 +21,11 @@ function createDir(files: Record<string, string> = {}) {
   return { dir, write };
 }
 
-function run(script: string, args: string[], cwd: string) {
-  const proc = Bun.spawnSync(["node", join(REPO, "apps/web/scripts", script), ...args], { cwd });
+function run(script: string, args: string[], cwd: string, env: Record<string, string> = {}) {
+  const proc = Bun.spawnSync(["node", join(REPO, "apps/web/scripts", script), ...args], {
+    cwd,
+    env: { ...process.env, ...env },
+  });
   return { passed: proc.exitCode === 0, output: `${proc.stdout}${proc.stderr}` };
 }
 
@@ -75,7 +78,7 @@ describe("docs:changed", () => {
     git("init", "--quiet", "--initial-branch=main");
     commit("Start", "apps/cli/src/cli.ts", PAGE);
     git("switch", "--quiet", "-c", "branch");
-    return { write, git, commit, check: (base = "main") => run("check-docs-changed.mjs", [base], dir) };
+    return { dir, write, git, commit, check: (base = "main") => run("check-docs-changed.mjs", [base], dir) };
   }
 
   test("flags code without docs, and names the pages", () => {
@@ -138,6 +141,15 @@ describe("docs:changed", () => {
     git("switch", "--quiet", "--detach", "main");
     git("merge", "--quiet", "--no-edit", "branch");
     expect(check("HEAD^1")).toMatchObject({ passed: true });
+  });
+
+  test("uses GITHUB_BASE_REF when no base argument is passed", () => {
+    const { git, commit, dir } = createRepo();
+    git("update-ref", "refs/remotes/origin/release", "main");
+    commit("Add a flag", "apps/cli/src/cli.ts");
+    const result = run("check-docs-changed.mjs", [], dir, { GITHUB_BASE_REF: "release" });
+    expect(result.passed).toBe(false);
+    expect(result.output).toContain("apps/cli/src/cli.ts");
   });
 
   test("the table in AGENTS.md names real files", () => {

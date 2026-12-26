@@ -5,7 +5,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
-const base = process.argv[2] ?? "origin/main";
+const base = process.argv[2] ?? (process.env.GITHUB_BASE_REF ? `origin/${process.env.GITHUB_BASE_REF}` : "origin/main");
 const DOCS = "apps/web/content/docs/";
 const TEST = /(^|\/)(test|e2e)\/|\.test\.tsx?$/;
 

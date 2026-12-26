@@ -75,6 +75,7 @@ describe("default sandbox image", () => {
       ["package.json", 1],
       ["examples/sample-factory/runners/linux-standard.yaml", 1],
       ["origin.ci.ts", 1],
+      [".github/workflows/ci.yml", 1],
       ["apps/web/content/docs/developers/contributing.mdx", 1],
       ["apps/web/content/docs/self-hosting/security-and-networking.mdx", 3],
     ] as const) {

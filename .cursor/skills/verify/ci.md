@@ -1,6 +1,8 @@
 # Checks on every pull request
 
 - `origin.ci.ts` runs types, unit tests, the web build, the docs check, the import check (`apps/web/scripts/check-imports.mjs`), the docs change check (`check-docs-changed.mjs`, pull requests only), the sample factory and the browser tests on Origin CI, for every pull request and every push to `main`.
+- `.github/workflows/ci.yml` mirrors every pull-request job from `origin.ci.ts` on GitHub Actions and runs strictly on `pull_request` targeting `main`. `test/ci-workflow.test.ts` checks YAML syntax, trigger/permissions/concurrency, Bun version, and 1:1 job/command parity with `origin.ci.ts`.
+- When you add or change a job in `origin.ci.ts`, update `.github/workflows/ci.yml` in the same PR so `test/ci-workflow.test.ts` stays green.
 - Read results with `origin pr checks <number>`, and a job's log with `--log <check>`. If a pull request has no checks at all, see whether it conflicts with `main`: Origin started none for one that did.
 - `apps/web/test/check-scripts.test.ts` runs the import and docs change checks on small made-up projects, and checks that every path in the table in `AGENTS.md` exists. The docs change check reads that table.
 - `services` starts a Docker daemon and PostgreSQL and runs the tests the other checks skip, but only when a file in its `selectOn` list changes. Add new code that those tests cover to that list. It doesn't build or test the default sandbox image, or start a real agent.

@@ -1,0 +1,212 @@
+name: CI
+
+on:
+  pull_request:
+    branches:
+      - main
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  BUN_VERSION: "1.5.0"
+  NEXT_TELEMETRY_DISABLED: "1"
+
+jobs:
+  types:
+    name: Types
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+
+  unit:
+    name: Unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - run: bun install --frozen-lockfile
+      - run: bun test --parallel=3
+
+  build:
+    name: Web build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - run: bun install --frozen-lockfile
+      - run: bun run build:web
+      - run: bun run build:cli
+      - run: bun run build:demo
+      - run: bun run build:site
+      - name: Upload web build
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-out
+          path: apps/web/out
+          retention-days: 1
+          if-no-files-found: error
+      - name: Upload demo build
+        uses: actions/upload-artifact@v4
+        with:
+          name: demo-out
+          path: apps/web/out-demo
+          retention-days: 1
+          if-no-files-found: error
+      - name: Upload site build
+        uses: actions/upload-artifact@v4
+        with:
+          name: site-out
+          path: apps/site/out
+          retention-days: 1
+          if-no-files-found: error
+
+  docs:
+    name: Docs check
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - run: bun install --frozen-lockfile
+      - run: bun run docs:check
+
+  imports:
+    name: Web import check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: node apps/web/scripts/check-imports.mjs
+
+  docs-changed:
+    name: Docs change check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: node apps/web/scripts/check-docs-changed.mjs HEAD^1
+
+  sample:
+    name: Sample factory
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - run: bun install --frozen-lockfile
+      - run: bun run validate:sample
+      - run: bun run run:sample:mock
+
+  browser:
+    name: Browser tests
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - run: bun install --frozen-lockfile
+      - name: Download web build
+        uses: actions/download-artifact@v4
+        with:
+          name: web-out
+          path: apps/web/out
+      - name: Download demo build
+        uses: actions/download-artifact@v4
+        with:
+          name: demo-out
+          path: apps/web/out-demo
+      - name: Download site build
+        uses: actions/download-artifact@v4
+        with:
+          name: site-out
+          path: apps/site/out
+      - run: cd apps/web && bunx playwright install --with-deps chromium
+      - run: bun run test:web
+
+  services:
+    name: Docker and PostgreSQL
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DEEPFACTORY_TEST_DOCKER_IMAGE: deepfactory-test:1
+      DEEPFACTORY_TEST_POSTGRES_URL: postgres://postgres@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - run: bun install --frozen-lockfile
+      - name: Build lightweight sandbox test image
+        run: |
+          docker build -t "$DEEPFACTORY_TEST_DOCKER_IMAGE" - <<'EOF'
+          FROM alpine:3.21
+          RUN apk add --no-cache curl git nodejs
+          EOF
+          docker tag "$DEEPFACTORY_TEST_DOCKER_IMAGE" deepfactory-agents:2
+      - run: bun test --parallel=3 packages/adapter-sandbox-docker packages/core/test/session-restore.test.ts apps/cli/test/docker.test.ts
+      - run: bun test --parallel=3 packages/adapter-store-drizzle apps/cli/test -t postgres
