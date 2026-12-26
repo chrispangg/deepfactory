@@ -9,7 +9,7 @@ import {
  * Shared helpers for Blueprint tests that run on real `deepfactory serve` processes
  * and a real Docker daemon. Set `DEEPFACTORY_TEST_DOCKER_IMAGE` to turn them on.
  */
-export const TEST_TIMEOUT_MS = 60_000;
+export const TEST_TIMEOUT_MS = 120_000;
 export const DATABASE = DATABASES.at(-1)!;
 
 export const FACTORY = `
@@ -71,20 +71,28 @@ function removeAfterTest(runId: string): void {
 
 /** Waits until the agent of a task's newest run is at the "wait" stage, and returns that run. */
 export async function waitForAgent(server: Server, taskId: string, attempt = 1) {
-  const run = await waitFor("the run", async () => {
-    const waiting = (await server.listRuns(taskId)).filter((run) => run.stageName === "wait");
-    return waiting.length === attempt && waiting.at(-1);
-  });
+  const run = await waitFor(
+    "the run",
+    async () => {
+      const waiting = (await server.listRuns(taskId)).filter((run) => run.stageName === "wait");
+      return waiting.length === attempt && waiting.at(-1);
+    },
+    60_000,
+  );
   await waitForContainer(run.id);
   return run;
 }
 
 export async function waitForContainer(runId: string): Promise<void> {
   removeAfterTest(runId);
-  await waitFor("the agent to start in its container", () => {
-    const [id] = listContainers(runId);
-    return id && Bun.spawnSync(["docker", "exec", id, "test", "-e", "/tmp/waiting"]).exitCode === 0;
-  });
+  await waitFor(
+    "the agent to start in its container",
+    () => {
+      const [id] = listContainers(runId);
+      return id && Bun.spawnSync(["docker", "exec", id, "test", "-e", "/tmp/waiting"]).exitCode === 0;
+    },
+    60_000,
+  );
 }
 
 export function letAgentFinish(runId: string): void {

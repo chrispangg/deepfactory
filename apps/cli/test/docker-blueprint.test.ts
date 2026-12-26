@@ -23,7 +23,7 @@ describe.skipIf(!DOCKER_IMAGE)("a Blueprint task on real Docker", () => {
       const taskId = await server.start();
       letAgentFinish((await waitForAgent(server, taskId)).id);
 
-      expect((await server.waitForEnd(taskId)).status).toBe("completed");
+      expect((await server.waitForEnd(taskId, 90_000)).status).toBe("completed");
       expect(host.pushedWork(taskId)).toEqual(["code", "wait", "ship"]);
       expect([host.forge.pushes, host.forge.opened.length]).toEqual([1, 1]);
       const runs = await server.listRuns(taskId);
@@ -49,10 +49,12 @@ describe.skipIf(!DOCKER_IMAGE)("a Blueprint task on real Docker", () => {
       }
 
       await server.stopTask(taskId);
-      expect((await server.waitForEnd(taskId)).status).toBe("cancelled");
+      expect((await server.waitForEnd(taskId, 90_000)).status).toBe("cancelled");
       for (const runId of [parent.id, childId]) {
-        await waitFor("the container and network to be removed", () =>
-          [...listContainers(runId), ...listNetworks(runId)].length === 0,
+        await waitFor(
+          "the container and network to be removed",
+          () => [...listContainers(runId), ...listNetworks(runId)].length === 0,
+          60_000,
         );
       }
       expect(listContainers(other.id)).toHaveLength(CONTAINERS_PER_RUN);

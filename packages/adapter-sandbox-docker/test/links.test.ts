@@ -112,7 +112,7 @@ for (const [name, create] of sandboxes) {
         inSandbox(create(), async (sandbox, handle, sh) => {
           await sh(script);
           expect(await sandbox.getFiles(handle, [path])).toEqual({});
-        }));
+        }), 30_000);
     }
 
     test("putFiles replaces a link instead of writing through it", () =>
@@ -125,7 +125,7 @@ for (const [name, create] of sandboxes) {
           dangling: "mine",
         });
         expect(hostFiles()).toEqual(before);
-      }));
+      }), 30_000);
 
     test("putFiles writes nothing to the host when a parent folder is a link", () =>
       inSandbox(create(), async (sandbox, handle, sh) => {
@@ -135,7 +135,7 @@ for (const [name, create] of sandboxes) {
           await sandbox.putFiles(handle, { [path]: "mine" }).catch(() => {});
         }
         expect(hostFiles()).toEqual(before);
-      }));
+      }), 30_000);
 
     test("folders come back whole, without what isn't a regular file", () =>
       inSandbox(create(), async (sandbox, handle, sh) => {
@@ -163,7 +163,7 @@ for (const [name, create] of sandboxes) {
           "/root/.agent/sessions/héllo wörld.json": "accents",
           "work/empty": "",
         });
-      }), 15_000);
+      }), 30_000);
   });
 }
 

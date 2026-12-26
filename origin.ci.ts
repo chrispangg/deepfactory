@@ -320,17 +320,15 @@ origin(({ event, branch }) => {
             // Stands in for the default image, which each sandbox's network forwarder runs on.
             'docker tag "$DEEPFACTORY_TEST_DOCKER_IMAGE" deepfactory-agents:2',
           ].join("\n"),
-          // Docker and PostgreSQL tests use isolated containers and databases, so they overlap cleanly;
-          // buffer each stream so logs stay readable and propagate both exit codes.
+          // The Docker suite starts containers, so it and the PostgreSQL suite run one after the other:
+          // on a two-CPU runner, overlapping them made the Docker tests miss their timeouts. Each suite
+          // writes to its own log so both exit codes are reported, and the Docker suite runs two files
+          // at a time because each one is mostly waiting on containers.
           [
             "log_dir=$(mktemp -d)",
-            'bun test --parallel=4 packages/adapter-sandbox-docker packages/core/test/session-restore.test.ts apps/cli/test/docker-blueprint.test.ts apps/cli/test/docker-parallel.test.ts apps/cli/test/docker-recovery.test.ts >"$log_dir/docker.log" 2>&1 &',
-            "docker_pid=$!",
+            'docker_rc=0; bun test --parallel=2 packages/adapter-sandbox-docker packages/core/test/session-restore.test.ts apps/cli/test/docker-blueprint.test.ts apps/cli/test/docker-parallel.test.ts apps/cli/test/docker-recovery.test.ts --timeout 30000 >"$log_dir/docker.log" 2>&1 || docker_rc=$?',
             // The unit tests check the same cases on SQLite.
-            'bun test --parallel=4 packages/adapter-store-drizzle apps/cli/test -t postgres >"$log_dir/postgres.log" 2>&1 &',
-            "postgres_pid=$!",
-            'docker_rc=0; wait "$docker_pid" || docker_rc=$?',
-            'postgres_rc=0; wait "$postgres_pid" || postgres_rc=$?',
+            'postgres_rc=0; bun test --parallel=4 packages/adapter-store-drizzle apps/cli/test -t postgres --timeout 30000 >"$log_dir/postgres.log" 2>&1 || postgres_rc=$?',
             'echo "=== Docker tests (exit $docker_rc) ==="',
             'cat "$log_dir/docker.log"',
             'echo "=== PostgreSQL tests (exit $postgres_rc) ==="',

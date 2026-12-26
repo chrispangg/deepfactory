@@ -29,7 +29,7 @@ describe.skipIf(!DOCKER_IMAGE)("Docker Blueprint recovery after a killed server"
       expect(listContainers(interrupted.id)).toEqual([]);
       letAgentFinish(retry.id);
 
-      expect((await second.waitForEnd(taskId)).status).toBe("completed");
+      expect((await second.waitForEnd(taskId, 90_000)).status).toBe("completed");
       expect(host.pushedWork(taskId)).toEqual(["code", "wait", "ship"]);
       expect([host.forge.pushes, host.forge.opened.length]).toEqual([1, 1]);
     },

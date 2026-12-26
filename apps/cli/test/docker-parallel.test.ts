@@ -19,7 +19,7 @@ describe.skipIf(!DOCKER_IMAGE)("parallel Blueprint stages on real Docker", () =>
       const taskId = await server.start();
 
       // It starts six sandboxes, one after another for the most part.
-      const task = await server.waitForEnd(taskId, 50_000);
+      const task = await server.waitForEnd(taskId, 90_000);
       expect([task.status, task.errorMessage]).toEqual(["completed", undefined]);
       expect(host.pushedWork(taskId)).toEqual(["plan", "ship"]);
       for (const stage of ["own-api", "own-page"]) {

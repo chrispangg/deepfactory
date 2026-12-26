@@ -104,7 +104,7 @@ bun run build:web
 | `imports` | `bun run imports:check` |
 | `sample` | `bun run validate:factory`, `bun run run:factory:mock`, `bun run validate:sample` and `bun run run:sample:mock` |
 | `browser` | `bun run test:web` (`playwright install --only-shell chromium`, 3 parallel workers), on the web app, demo and website from `build` |
-| `services` | Runs the Docker and PostgreSQL test suites concurrently at `--parallel=4` with non-durable test PostgreSQL settings (`-c fsync=off -c synchronous_commit=off -c max_connections=300`; `selectOn` in Origin CI, all PRs to `main` in GitHub Actions) |
+| `services` | Runs the Docker suite at `--parallel=2`, then the PostgreSQL suite at `--parallel=4` (one after the other, so containers don't starve the PostgreSQL tests on a two-CPU runner), with non-durable test PostgreSQL settings (`-c fsync=off -c synchronous_commit=off -c max_connections=300`; `selectOn` in Origin CI, all PRs to `main` in GitHub Actions) |
 | `github-sync` | `scripts/github-sync.sh`, on Origin `main` pushes only. See [Copy of main on GitHub](#copy-of-main-on-github) |
 
 In GitHub Actions (`.github/workflows/ci.yml`), Bun jobs cache `~/.bun/install/cache` keyed on `bun.lock`, `build` caches `apps/web/.next/cache` keyed on `bun.lock` and `apps/web/src/**`, and `browser` caches `~/.cache/ms-playwright` keyed on the resolved `@playwright/test` version in `bun.lock`. The `build` job hands off `apps/web/out`, `apps/web/out-demo`, and `apps/site/out` to `browser` in a single `build-outputs` artifact (`compression-level: 1`), and the lightweight Node-only checks (`imports` and `docs-changed`) run on `ubuntu-slim`.
