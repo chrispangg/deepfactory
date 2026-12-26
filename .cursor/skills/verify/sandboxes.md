@@ -23,7 +23,7 @@ If the network checks fail with "can't reach this server" or time out, container
 
 ## A whole task
 
-- A Blueprint task that clones, works and opens its one pull request from containers, recovery after its server is killed, and Stop with a child run and another task's sandbox next to it: `apps/cli/test/docker.test.ts`.
+- A Blueprint task that clones, works and opens its one pull request from containers, parallel merges, recovery after its server is killed, and Stop with a child run and another task's sandbox next to it: `apps/cli/test/docker-blueprint.test.ts`, `apps/cli/test/docker-parallel.test.ts`, and `apps/cli/test/docker-recovery.test.ts`.
 
 ## Size
 

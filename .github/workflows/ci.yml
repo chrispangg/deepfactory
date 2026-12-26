@@ -45,7 +45,7 @@ jobs:
         with:
           bun-version: ${{ env.BUN_VERSION }}
       - run: bun install --frozen-lockfile
-      - run: bun test --parallel=3
+      - run: bun test --parallel=4
 
   build:
     name: Web build
@@ -182,6 +182,7 @@ jobs:
     services:
       postgres:
         image: postgres:17-alpine
+        command: postgres -c fsync=off -c synchronous_commit=off -c max_connections=300
         env:
           POSTGRES_HOST_AUTH_METHOD: trust
         ports:
@@ -210,5 +211,18 @@ jobs:
           RUN apk add --no-cache curl git nodejs
           EOF
           docker tag "$DEEPFACTORY_TEST_DOCKER_IMAGE" deepfactory-agents:2
-      - run: bun test --parallel=3 packages/adapter-sandbox-docker packages/core/test/session-restore.test.ts apps/cli/test/docker.test.ts
-      - run: bun test --parallel=3 packages/adapter-store-drizzle apps/cli/test -t postgres
+      - name: Run Docker and PostgreSQL tests in parallel
+        run: |
+          log_dir=$(mktemp -d)
+          bun test --parallel=4 packages/adapter-sandbox-docker packages/core/test/session-restore.test.ts apps/cli/test/docker-blueprint.test.ts apps/cli/test/docker-parallel.test.ts apps/cli/test/docker-recovery.test.ts >"$log_dir/docker.log" 2>&1 &
+          docker_pid=$!
+          bun test --parallel=4 packages/adapter-store-drizzle apps/cli/test -t postgres >"$log_dir/postgres.log" 2>&1 &
+          postgres_pid=$!
+          docker_rc=0; wait "$docker_pid" || docker_rc=$?
+          postgres_rc=0; wait "$postgres_pid" || postgres_rc=$?
+          echo "=== Docker tests (exit $docker_rc) ==="
+          cat "$log_dir/docker.log"
+          echo "=== PostgreSQL tests (exit $postgres_rc) ==="
+          cat "$log_dir/postgres.log"
+          rm -rf "$log_dir"
+          [ "$docker_rc" -eq 0 ] && [ "$postgres_rc" -eq 0 ]

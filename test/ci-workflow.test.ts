@@ -26,7 +26,10 @@ interface WorkflowJob {
   "runs-on": string;
   "timeout-minutes"?: number;
   env?: Record<string, string>;
-  services?: Record<string, { image: string; ports?: string[]; env?: Record<string, string>; options?: string }>;
+  services?: Record<
+    string,
+    { image: string; command?: string; ports?: string[]; env?: Record<string, string>; options?: string }
+  >;
   steps: WorkflowStep[];
 }
 
@@ -150,9 +153,19 @@ describe(".github/workflows/ci.yml", () => {
 
     expect(services.env).toEqual(originJobs.services!.env);
     expect(services.services?.postgres?.image).toMatch(/^postgres:17\b/);
+    expect(services.services?.postgres?.command).toContain("-c fsync=off");
+    expect(services.services?.postgres?.command).toContain("-c synchronous_commit=off");
+    expect(services.services?.postgres?.command).toContain("-c max_connections=300");
     expect(services.services?.postgres?.ports).toContain("5432:5432");
     expect(
       services.steps.some((step) => step.run?.includes('docker tag "$DEEPFACTORY_TEST_DOCKER_IMAGE" deepfactory-agents:2')),
     ).toBe(true);
+    const testStep = services.steps.find((step) => step.run?.includes("packages/adapter-sandbox-docker"))?.run ?? "";
+    expect(testStep).toContain("bun test --parallel=4 packages/adapter-sandbox-docker");
+    expect(testStep).toContain("apps/cli/test/docker-blueprint.test.ts");
+    expect(testStep).toContain("apps/cli/test/docker-parallel.test.ts");
+    expect(testStep).toContain("apps/cli/test/docker-recovery.test.ts");
+    expect(testStep).toContain("bun test --parallel=4 packages/adapter-store-drizzle apps/cli/test -t postgres");
+    expect(workflow.jobs.unit!.steps.some((step) => step.run === "bun test --parallel=4")).toBe(true);
   });
 });
