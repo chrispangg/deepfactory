@@ -3,7 +3,7 @@ description: Implements scoped code, test, and documentation changes for DeepFac
 workerRole: implement
 harness:
   type: pi
-  model: openrouter/deepseek/deepseek-v4.1-flash
+  model: deepseek/deepseek-flash
   reasoningLevel: high
   auth:
     source: environment

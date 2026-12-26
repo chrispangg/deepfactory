@@ -205,6 +205,16 @@ llm:
   baseUrl: https://openrouter.ai/api
 ```
 
+For [DeepSeek](https://api.deepseek.com), use its OpenAI-compatible API directly:
+
+```yaml title="runtime.yaml"
+llm:
+  provider: openai
+  model: deepseek-flash
+  apiKeySecret: DEEPSEEK_API_KEY
+  baseUrl: https://api.deepseek.com
+```
+
 Every request goes to this one provider. If a scorer names its own `model`, write the name as this provider does, such as `anthropic/claude-haiku-4.5` for OpenRouter.
 
 When `llm` is omitted and harness is not `mock`, DeepFactory auto-detects `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` in the server's environment. Without either, a scorer that names a `model` gives [no score](/docs/foundry-config/scorers-and-benchmarks#when-the-model-doesnt-answer). Set `provider: heuristic` to grade everything with the simple check, without a model.

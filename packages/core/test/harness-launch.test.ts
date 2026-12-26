@@ -57,6 +57,26 @@ describe("provider keys", () => {
       OPENAI_API_KEY: "openai",
       OPENROUTER_API_KEY: "openrouter",
     });
+    expect(
+      resolveEnvironmentAuth(new PiHarnessAdapter(), undefined, {
+        ...ENV,
+        DEEPSEEK_API_KEY: "deepseek",
+      }),
+    ).toEqual({
+      ANTHROPIC_API_KEY: "anthropic",
+      OPENAI_API_KEY: "openai",
+      DEEPSEEK_API_KEY: "deepseek",
+    });
+    expect(
+      resolveEnvironmentAuth(new OpenCodeHarnessAdapter(), undefined, {
+        ...ENV,
+        DEEPSEEK_API_KEY: "deepseek",
+      }),
+    ).toEqual({
+      ANTHROPIC_API_KEY: "anthropic",
+      OPENAI_API_KEY: "openai",
+      DEEPSEEK_API_KEY: "deepseek",
+    });
   });
 
   test("a worker that logs in with a secret doesn't also get the environment's key", () => {

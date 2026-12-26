@@ -11,7 +11,7 @@ repositories:
 
 networkPolicy:
   allowedHosts:
-    - openrouter.ai
+    - api.deepseek.com
     - github.com
     - api.github.com
     - codeload.github.com
@@ -24,14 +24,14 @@ networkPolicy:
 workerDefaults:
   harness:
     type: pi
-    model: openrouter/deepseek/deepseek-v4.1-flash
+    model: deepseek/deepseek-flash
     reasoningLevel: medium
     auth:
       source: environment
   runner: linux-standard
 
 scorerDefaults:
-  model: deepseek/deepseek-v4.1-flash
+  model: deepseek-flash
   runner: linux-standard
 
 blueprint:
