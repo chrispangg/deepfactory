@@ -2,22 +2,25 @@
  * A stand-in agent for browser tests. Unlike the mock agent it can stay busy, fail or use tokens:
  * "keep working" in the prompt makes it run a command until it is stopped or interrupted, "fail"
  * makes it fail, "use 600 tokens" makes it report those, and "print a long log" makes it run a command
- * with 3,000 lines of colours, screen commands and HTML. It says it uses the model "scripted-1".
+ * with 3,000 lines of colours, screen commands and HTML. "change the same file" makes every stage write
+ * its own version of `cart.txt`. It says it uses the model "scripted-1".
  *
  * With "at Ship", as in "fail at Ship", only the stage whose prompt starts with "Ship" does so, and
- * only until someone tries it again.
+ * only until someone tries it again. "Merge" is the merge of stages that ran at the same time.
  */
 export {};
 
 const prompt = Bun.argv[2] ?? "";
 const emit = (event: Record<string, unknown>) => console.log(JSON.stringify(event));
 
+const isMerge = prompt.includes("Resolve every conflict");
+const ownWork = isMerge ? "Merge the change." : (/^\w+ the change\./m.exec(prompt)?.[0] ?? "");
 const isTriedAgain = prompt.includes("someone asked to try it again");
 const isAskedTo = (what: string) => {
   const match = new RegExp(`\\b${what}\\b(?: at (\\w+))?`, "i").exec(prompt);
   if (!match) return false;
   const [, stage] = match;
-  return !stage || (!isTriedAgain && prompt.includes(`${stage} the change.`));
+  return !stage || (!isTriedAgain && ownWork === `${stage} the change.`);
 };
 const tokens = /use (\d+) tokens/i.exec(prompt)?.[1];
 
@@ -35,6 +38,8 @@ if (isAskedTo("print a long log")) {
   emit({ kind: "tool_use", callId: "log", name: "Bash", input: { command: "bun test --all" } });
   emit({ kind: "tool_result", callId: "log", output: log.join("\n") });
 }
+
+if (/change the same file/i.test(prompt)) await Bun.write("cart.txt", `${ownWork}\n`);
 
 if (isAskedTo("keep working")) {
   emit({ kind: "assistant_text", text: "Reading the cart code first." });

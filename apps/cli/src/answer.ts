@@ -112,7 +112,7 @@ export async function reply(context: Context, content: string, id?: string): Pro
     throw new CliError(`${chat.id} is waiting for an approval. Answer it with:\n${describeHowToAnswer(chat, open, server.sameServer)}`);
   }
   if (chat.request.state === "stopping") throw new CliError(`${chat.id} is stopping, so it can't take a message.`);
-  const working = chat.runs.filter(({ status }) => status === "running" || status === "queued");
+  const working = chat.activeRuns.filter(({ status }) => status !== "cancelling");
   const [activeRun, another] = stage === undefined ? working : working.filter(({ stageName }) => stageName === stage);
   if (another || (stage !== undefined && !activeRun)) {
     const names = working.flatMap(({ stageName }) => (stageName ? [cleanText(stageName)] : [])).join(", ");

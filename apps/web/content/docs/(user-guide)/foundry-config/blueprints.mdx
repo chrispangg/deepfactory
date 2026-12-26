@@ -95,7 +95,7 @@ blueprint:
     test: { worker: task-worker, prompt: Run all the tests and fix what fails., to: end }
 ```
 
-If the server has too few [free places](/docs/concepts/cloud-agent-runs#one-limit-per-server) for all of them, they start in the order of the list. Each works on its own copy of the files. DeepFactory merges their work before the next stage starts, as [Blueprints & Human Gates](/docs/concepts/blueprints-and-gates#stages-that-run-at-the-same-time) describes.
+If the server has too few [free places](/docs/concepts/cloud-agent-runs#one-limit-per-server) for all of them, they start in the order of the list. Each works on its own copy of the files. DeepFactory merges their work before the next stage starts, as [Blueprints & Human Gates](/docs/concepts/blueprints-and-gates#stages-that-run-at-the-same-time) describes. The app shows this as a step called **Merge**, which you don't write in the factory.
 
 Put a stage that runs the tests after them, as above. Work can merge without a conflict and still not work together.
 

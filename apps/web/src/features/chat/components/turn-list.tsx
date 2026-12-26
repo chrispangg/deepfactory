@@ -6,6 +6,7 @@ import { useLiveClock } from "@/lib/use-live-clock";
 import { cn } from "@/lib/utils";
 import {
   type Activity,
+  type LiveWork,
   splitTurn,
   type Turn,
   type TurnLead,
@@ -158,6 +159,7 @@ function Lead({ lead }: { lead: TurnLead }) {
   const by = lead.by ? ` by ${lead.by}` : "";
   const question = lead.question && (
     <div className="mb-4 border-l-2 border-signal pl-3 text-muted-foreground">
+      {lead.stage && <p className="font-mono text-xs text-foreground">{lead.stage}</p>}
       <Markdown text={lead.question} />
     </div>
   );
@@ -194,7 +196,7 @@ export function StageHeading({ stage }: { stage: TurnStage }) {
   return (
     <div className="flex items-center gap-3 pt-1 font-mono text-[11px] tracking-wider text-muted-foreground uppercase after:h-px after:min-w-4 after:flex-1 after:bg-border">
       <h3
-        id={stageHeadingId(stage.runId)}
+        id={stage.isContinued ? undefined : stageHeadingId(stage.runId)}
         tabIndex={-1}
         className="scroll-mt-5 rounded-[2px] font-medium text-foreground outline-none focus-visible:ring-2 focus-visible:ring-signal"
       >
@@ -208,13 +210,16 @@ export function StageHeading({ stage }: { stage: TurnStage }) {
 export const TurnList = memo(function TurnList({
   turns,
   isOpen,
+  isTimed,
 }: {
   turns: Turn[];
   /** Whether the last turn still has its work in view. */
   isOpen: boolean;
+  /** False for sample data, whose clock stopped long ago. */
+  isTimed: boolean;
 }) {
   return turns.map((turn, index) => {
-    const isCurrent = isOpen && index === turns.length - 1;
+    const isCurrent = turn.live !== undefined || (isOpen && index === turns.length - 1);
     const { work, closing } = isCurrent ? { work: [], closing: turn.activity } : splitTurn(turn);
     const duration = Date.parse(turn.endedAt) - Date.parse(turn.startedAt);
     return (
@@ -229,10 +234,21 @@ export const TurnList = memo(function TurnList({
           </Fold>
         )}
         <ActivityList items={closing} />
+        {turn.live && <LiveTurnLine live={turn.live} isTimed={isTimed} />}
       </div>
     );
   });
 });
+
+const LIVE_LABELS: Record<LiveWork["status"], string> = {
+  queued: "Waiting to start",
+  running: "Working",
+  cancelling: "Stopping",
+};
+
+export function LiveTurnLine({ live, isTimed }: { live: LiveWork; isTimed: boolean }) {
+  return <LiveLine label={LIVE_LABELS[live.status]} step={live.step} isTimed={isTimed} />;
+}
 
 /** What is happening now, with how long the current tool call has been going. */
 export function LiveLine({

@@ -158,9 +158,26 @@ blueprint:
 
 See [Stage Limit](/docs/foundry-config/blueprints#stage-limit) for what counts.
 
+### `coordinator`
+
+Configure the Foreman Coordinator workspace API, `"foreman"` capability flag, turn execution mode, and background wake loop:
+
+```yaml title="runtime.yaml"
+coordinator:
+  enabled: true # default; set to false to disable /api/v1/workspaces
+  executionMode: direct # "direct" (default server-side LLM tool-calling loop) | "sandbox" (no-repo CLI harness over MCP)
+  maxConcurrentTurns: 4 # dedicated coordinator lane concurrency (isolated from worker.concurrency)
+  maxWakesPerHour: 30 # per-workspace hourly wake rate limit before circuit-breaker deferral
+  debounceMs: 3000 # coalescing window in ms for background run/Blueprint wake events (user messages use 0ms)
+  maxActiveChildrenPerWorkspace: 10 # optional cap on simultaneously active child runs/tasks per workspace
+```
+
+- **`executionMode: direct`** (default) runs Foreman turns in-process on the Control Plane using the configured [`llm`](#llm) provider (Anthropic, OpenAI, OpenRouter, DeepSeek, or any OpenAI-compatible gateway) — or deterministic offline `mock` mode when `harnesses.defaultOverride: mock` or `llm.provider: heuristic`. Replies arrive in 1–3 seconds with zero container cold-start and never consume coding worker slots.
+- **`executionMode: sandbox`** runs each Foreman turn inside a lightweight no-repo CLI-harness sandbox on the dedicated coordinator concurrency lane, authenticated to `POST /api/v1/mcp/multi-agent` with a coordinator-scoped HMAC token (`role: "coordinator"`).
+
 ### `llm`
 
-Configure the LLM client powering `LlmBlueprintEvaluator` and `LlmScorerJudge`:
+Configure the LLM client powering the Foreman Coordinator (`executionMode: direct`), `LlmBlueprintEvaluator`, and `LlmScorerJudge`:
 
 ```yaml title="runtime.yaml"
 llm:

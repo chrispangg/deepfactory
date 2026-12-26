@@ -48,6 +48,7 @@ Type in the message box and press `Ctrl` or `⌘` + `Enter`. What happens depend
 | Working | Waits until the current turn finishes. Select **Send now** to interrupt the turn and send it straight away |
 | Waiting for approval | [Asks for changes](/docs/concepts/blueprints-and-gates#answering-an-approval) instead of approving |
 | Finished, failed or stopped | Continues the run. After a failure, **Try again** asks the agent to diagnose and fix the error |
+| At several stages at once | Goes to the stage chosen in **To**. If that stage finishes while you type, choose again before you send |
 | A Blueprint that has ended | Starts a new run, as described below |
 
 The square button stops the run. For a Blueprint, it stops [the whole task](/docs/concepts/blueprints-and-gates#stopping-a-task).
@@ -63,7 +64,7 @@ Either way the agent doesn't see the earlier chat, so say what you need in full.
 
 ### Replying to a Blueprint's Stage
 
-The CLI and REST can also send a follow-up to one stage's run. If its task is still going, the follow-up waits until the task ends, unless the request waits for the result.
+The CLI and REST can also send a follow-up to one stage's run. If its task is still going, the follow-up waits until the task ends, unless the request waits for the result. The same happens to a message from the chat if its stage finishes just before it arrives. The chat then says "Sends when the whole task ends".
 
 The follow-up works from the files that stage saved. It doesn't change the task's status or run later stages again.
 

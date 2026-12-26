@@ -1,0 +1,46 @@
+schemaVersion: "0.2.0"
+name: parallel-factory
+repositories: []
+workerDefaults:
+  harness: { type: claude-code, model: none }
+blueprint:
+  worker: foreman
+  start: { to: plan }
+  stages:
+    plan: { worker: builder, prompt: Plan the change., to: build }
+    build:
+      worker: crew
+      x-deepfactory:
+        parallel:
+          - [backend, frontend, order_emails]
+      start: { to: feature_flag }
+      stages:
+        feature_flag: { worker: builder, prompt: Flag the change., to: backend }
+        backend:
+          worker: lead
+          start: { to: database_migration }
+          stages:
+            database_migration:
+              worker: builder
+              prompt: Migrate the change.
+              gates:
+                schema: { prompt: Is the **currency table** safe to add?, outputs: "'approved' or 'revise'" }
+              to: payments_api
+            payments_api: { worker: builder, prompt: Serve the change., to: end }
+          to: frontend
+        frontend:
+          worker: lead
+          start: { to: checkout_page }
+          stages:
+            checkout_page: { worker: builder, prompt: Draw the change., to: design_check }
+            design_check:
+              worker: builder
+              prompt: Check the change.
+              gates:
+                design: { prompt: Do **long prices** look right on a phone?, outputs: "'approved' or 'revise'" }
+              to: end
+          to: order_emails
+        order_emails: { worker: builder, prompt: Mail the change., to: integrate }
+        integrate: { worker: builder, prompt: Integrate the change., to: end }
+      to: ship
+    ship: { worker: builder, prompt: Ship the change., to: end }

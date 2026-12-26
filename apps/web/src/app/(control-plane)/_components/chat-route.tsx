@@ -51,7 +51,17 @@ function ChatLoader({ id, headerStart }: { id: string; headerStart: ReactNode })
     isSampleMode,
     factoryData?.blueprintGraph,
   );
-  const { diff, files, loading } = useChanges(chat?.changesRun, isSampleMode);
+  const [chosenBranch, setChosenBranch] = useState<string>();
+  /** Whose changes to show while stages that run at the same time each have their own. */
+  const changesBranch =
+    chat?.branches.find(({ name }) => name === chosenBranch) ??
+    chat?.branches.find(({ run }) => run.id === chat.request.gate?.runId) ??
+    chat?.branches.find(({ changesRun }) => changesRun.id === chat.changesRun?.id) ??
+    chat?.branches[0];
+  const { diff, files, loading } = useChanges(
+    changesBranch?.changesRun ?? chat?.changesRun,
+    isSampleMode,
+  );
   const totals = useMemo(() => countChanges(buildFileChanges(diff, files)), [diff, files]);
 
   const showSampleNotice = useCallback(() => setBanner(SAMPLE_MODE_WRITE_NOTICE), [setBanner]);
@@ -119,11 +129,12 @@ function ChatLoader({ id, headerStart }: { id: string; headerStart: ReactNode })
       isSampleMode={isSampleMode}
       nextAgent={nextAgent && getAgentNameInText(nextAgent.harnessType)}
       canWrite={authState?.role !== "viewer"}
-      // The answer is saved long before its request ends, so stop waiting once the gate closes.
-      pendingAnswer={chat.gate && answering.get(chat.gate.id)}
+      answering={answering}
       changes={totals}
-      renderChanges={(buttons) => (
-        <ChangesView diff={diff} files={files} loading={loading} actions={buttons} />
+      changesBranch={changesBranch?.name}
+      onChangesBranch={setChosenBranch}
+      renderChanges={(buttons, picker) => (
+        <ChangesView diff={diff} files={files} loading={loading} actions={buttons} picker={picker} />
       )}
       renderGraph={(props) => <BlueprintGraph {...props} />}
       fallbackGraph={graph}

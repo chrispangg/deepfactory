@@ -61,33 +61,82 @@ describe("summarizeTaskStages", () => {
   });
 });
 
+describe("stages that run at the same time", () => {
+  /** Merges the latest run of each of these stages. */
+  const merge = (before: RunRecord[], ...stages: string[]): RunRecord => ({
+    ...before[0]!,
+    id: `merge-${before.length}`,
+    scopePath: ["build"],
+    stageName: undefined,
+    inputs: { mergedRunIds: stages.map((name) => before.filter((run) => run.stageName === name).at(-1)!.id) },
+  });
+  const nameVisits = (stages: ReturnType<typeof summarizeTaskStages>) =>
+    stages.map(({ name, visits, sentBackBy }) => [name, visits, sentBackBy].filter((part) => part !== undefined));
+
+  test("merging them is a stage of its own, and only a later stage sends them back", () => {
+    const [plan, ...both] = runs("plan", "api", "web");
+    const first = [plan!, ...both, merge([plan!, ...both], "api", "web")];
+    const again = runs("plan", "api", "web", "review", "api", "web").slice(3);
+    const all = [...first, ...again];
+    all.push(merge(all, "api", "web"));
+    expect(nameVisits(summarizeTaskStages(all))).toEqual([
+      ["plan", 1],
+      ["api", 2, "review"],
+      ["web", 2, "review"],
+      ["merge:api+web", 2],
+      ["review", 1],
+    ]);
+  });
+
+  test("one that repeats while another works wasn't sent back by it", () => {
+    const branches = ["api", "web"].map((stage) => ({ stage, scopeStack: [], lastRunId: null }));
+    const frame = { scopePath: ["build"], currentStage: "api", scopeWorker: "w" };
+    const summary = summarizeTaskStages(runs("plan", "api", "web", "api"), [
+      { ...frame, parallel: { startRunId: "r0", branches } },
+    ]);
+    expect(nameVisits(summary)).toEqual([["plan", 1], ["api", 2], ["web", 1]]);
+  });
+});
+
+const leaf = (
+  name: string,
+  to: ResolvedBlueprintStage["to"],
+  displayName?: string,
+): ResolvedBlueprintStage => ({
+  kind: "leaf",
+  name,
+  displayName,
+  worker: "w",
+  prompt: name,
+  gates: [],
+  to,
+});
+const group = (
+  name: string,
+  stages: ResolvedBlueprintStage[],
+  to: ResolvedBlueprintStage["to"],
+): ResolvedBlueprintStage => ({
+  kind: "scope",
+  name,
+  worker: "w",
+  start: [{ stage: stages[0]!.name }],
+  stages: Object.fromEntries(stages.map((stage) => [stage.name, stage])),
+  gates: [],
+  to,
+});
+const buildGraph = (stages: ResolvedBlueprintStage[], parallel?: string[][]) =>
+  buildBlueprintGraph({
+    foreman: "w",
+    workers: {},
+    blueprint: {
+      worker: "w",
+      start: [{ stage: stages[0]!.name }],
+      stages: Object.fromEntries(stages.map((stage) => [stage.name, stage])),
+      parallel,
+    },
+  } as unknown as CompiledFactory);
+
 test("the last stages of a group link to what follows the group", () => {
-  const leaf = (
-    name: string,
-    to: ResolvedBlueprintStage["to"],
-    displayName?: string,
-  ): ResolvedBlueprintStage => ({
-    kind: "leaf",
-    name,
-    displayName,
-    worker: "w",
-    prompt: name,
-    gates: [],
-    to,
-  });
-  const group = (
-    name: string,
-    stages: ResolvedBlueprintStage[],
-    to: ResolvedBlueprintStage["to"],
-  ): ResolvedBlueprintStage => ({
-    kind: "scope",
-    name,
-    worker: "w",
-    start: [{ stage: stages[0]!.name }],
-    stages: Object.fromEntries(stages.map((stage) => [stage.name, stage])),
-    gates: [],
-    to,
-  });
   const stages = [
     group(
       "outer",
@@ -102,15 +151,7 @@ test("the last stages of a group link to what follows the group", () => {
     ),
     leaf("release", [{ stage: "end" }]),
   ];
-  const { nodes, edges } = buildBlueprintGraph({
-    foreman: "w",
-    workers: {},
-    blueprint: {
-      worker: "w",
-      start: [{ stage: "outer" }],
-      stages: Object.fromEntries(stages.map((stage) => [stage.name, stage])),
-    },
-  } as unknown as CompiledFactory);
+  const { nodes, edges } = buildGraph(stages);
 
   expect(nodes.find((node) => node.id === "code")?.displayName).toBe("Write the code");
   expect(nodes.find((node) => node.id === "release")).not.toHaveProperty("displayName");
@@ -120,6 +161,38 @@ test("the last stages of a group link to what follows the group", () => {
   ]);
   expect(edges.filter((edge) => edge.source === "outer").map((edge) => edge.target)).toEqual(
     expect.arrayContaining(["release", "__end__"]),
+  );
+  expect(new Set(edges.map((edge) => edge.id)).size).toBe(edges.length);
+});
+
+test("parallel stages all start from the stage before them and meet in their merge", () => {
+  const { nodes, edges } = buildGraph(
+    [
+      leaf("api", [{ stage: "docs", when: "It is approved." }, { stage: "api", when: "It isn't." }]),
+      leaf("review", [{ stage: "api", when: "It is bad." }, { stage: "end", when: "It is good." }]),
+      group("docs", [leaf("guide", [{ stage: "end" }])], [{ stage: "review" }]),
+    ],
+    [["api", "docs"]],
+  );
+  // The factory lists the review between the two, which run side by side.
+  expect(nodes.map((node) => node.id)).toEqual([
+    "__start__", "api", "docs", "guide", "merge:api+docs", "review", "__end__",
+  ]);
+  expect(nodes.find((node) => node.kind === "merge")).toMatchObject({ label: "Merge", merges: ["api", "docs"] });
+  expect(edges.map(({ source, target, when }) => [source, target, when].filter(Boolean).join(" > ")).sort()).toEqual(
+    [
+      "__start__ > api",
+      "__start__ > docs",
+      "api > api > It isn't.",
+      "api > merge:api+docs > It is approved.",
+      "docs > guide",
+      "docs > merge:api+docs",
+      "guide > merge:api+docs",
+      "merge:api+docs > review",
+      "review > __end__ > It is good.",
+      "review > api > It is bad.",
+      "review > docs > It is bad.",
+    ].sort(),
   );
   expect(new Set(edges.map((edge) => edge.id)).size).toBe(edges.length);
 });

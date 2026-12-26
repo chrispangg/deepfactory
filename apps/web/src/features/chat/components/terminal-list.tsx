@@ -7,7 +7,7 @@ import {
   removeControlCharacters,
   takeEnd,
 } from "../utils/parse-terminal-output";
-import { StageHeading } from "./turn-list";
+import { LiveTurnLine, StageHeading } from "./turn-list";
 
 const SHOWN_AT_FIRST = 2_000;
 const SHOWN_PER_CLICK = 100_000;
@@ -143,7 +143,10 @@ function Lead({ lead }: { lead: TurnLead }) {
   return (
     <>
       {lead.kind === "answer" && lead.question && (
-        <div className="text-muted-foreground">{removeControlCharacters(lead.question)}</div>
+        <div className="text-muted-foreground">
+          {lead.stage && `${lead.stage}: `}
+          {removeControlCharacters(lead.question)}
+        </div>
       )}
       <div className="font-medium text-foreground">
         <h3 className="sr-only">You said</h3>
@@ -156,7 +159,14 @@ function Lead({ lead }: { lead: TurnLead }) {
 }
 
 /** The same turns as `TurnList`, shown the way a terminal would print them. */
-export const TerminalList = memo(function TerminalList({ turns }: { turns: Turn[] }) {
+export const TerminalList = memo(function TerminalList({
+  turns,
+  isTimed,
+}: {
+  turns: Turn[];
+  /** False for sample data, whose clock stopped long ago. */
+  isTimed: boolean;
+}) {
   return (
     <div className="df-terminal space-y-3 font-mono text-xs leading-5 whitespace-pre-wrap [overflow-wrap:anywhere]">
       {turns.map((turn) => (
@@ -166,6 +176,7 @@ export const TerminalList = memo(function TerminalList({ turns }: { turns: Turn[
           {turn.activity.map((item) => (
             <Entry key={item.id} item={item} />
           ))}
+          {turn.live && <LiveTurnLine live={turn.live} isTimed={isTimed} />}
         </div>
       ))}
     </div>

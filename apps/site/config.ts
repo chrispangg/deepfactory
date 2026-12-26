@@ -7,8 +7,8 @@ export const site = {
   family: "deepagentsdk",
   familyUrl: "https://deepagentsdk.dev",
   /**
-   * The public repository. Until it's set, the page has no GitHub link, and the install commands say
+   * The GitHub repository. If empty, the page omits the GitHub link and the install commands say
    * `<repository-url>`.
    */
-  repositoryUrl: "",
+  repositoryUrl: "https://github.com/chrispangg/deepfactory",
 };

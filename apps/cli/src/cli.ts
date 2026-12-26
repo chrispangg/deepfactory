@@ -12,6 +12,8 @@ import {
   BlueprintOrchestrator,
   CloudAgentRunEngine,
   ControlPlaneEventBus,
+  CoordinatorLoop,
+  createCoordinatorTurnRunner,
   loadRuntimeProfile,
   ModelConnector,
   ModelGateway,
@@ -2135,6 +2137,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
       forceHarnessType: rt.forceHarnessType,
       concurrency: rt.workerConfig.concurrency,
       leaseTtlMs: rt.workerConfig.leaseTtlMs,
+      coordinatorDebounceMs: rt.profile.coordinator?.debounceMs,
       budgets: rt.profile.budgets,
       modelPrices: rt.profile.modelPrices,
       onRunEvent: (runId, event, meta) => {
@@ -2147,7 +2150,12 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
         });
       },
       onRunUpdated: (run) => {
-        eventBus.publish({ type: "run_updated", runId: run.id, payload: run });
+        eventBus.publish({
+          type: "run_updated",
+          runId: run.id,
+          ...(run.workspaceId ? { workspaceId: run.workspaceId } : {}),
+          payload: run,
+        });
       },
       onMessageUpdated: (message) => {
         eventBus.publish({ type: "message_updated", runId: message.runId, payload: message });
@@ -2169,6 +2177,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
       scorerEngine: rt.scorerEngine,
       notifiers: rt.notifiers,
       leaseTtlMs: rt.workerConfig.leaseTtlMs,
+      coordinatorDebounceMs: rt.profile.coordinator?.debounceMs,
       onEvent: (taskId, event, meta) => {
         eventBus.publish({ type: "event", taskId, runId: meta.runId, payload: { event, ...meta } });
         if (event.kind !== "gate_opened") return;
@@ -2195,6 +2204,92 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
     });
 
     const enableWorker = rt.workerConfig.mode !== "api";
+    const enableCoordinator = rt.profile.coordinator?.enabled ?? true;
+    const coordinatorExecutionMode = rt.profile.coordinator?.executionMode ?? "direct";
+    let activeFactory = compiled.factory;
+
+    const coordinatorTurnRunner = enableCoordinator
+      ? createCoordinatorTurnRunner({
+          executionMode: coordinatorExecutionMode,
+          stateStore: rt.stateStore,
+          runEngine,
+          orchestrator,
+          getFactory: () => activeFactory,
+          llm: rt.profile.llm,
+          forceHarnessType: rt.forceHarnessType,
+          sandboxProvider: rt.sandboxProvider,
+          harnesses: rt.harnesses,
+          secretProvider: rt.secretProvider,
+          usageLimits: rt.usageLimits,
+          budgets: rt.profile.budgets,
+          modelPrices: rt.profile.modelPrices,
+          maxActiveChildrenPerWorkspace: rt.profile.coordinator?.maxActiveChildrenPerWorkspace,
+          onMessageUpdated: (message) => {
+            eventBus.publish({
+              type: "workspace_message_updated",
+              workspaceId: message.workspaceId,
+              seq: message.seq,
+              payload: message,
+            });
+          },
+          onTaskStarted: (taskId) => {
+            void orchestrator
+              .runUntilBlocked(taskId)
+              .then((outcome) => {
+                const wsMeta = outcome.task.workspaceId
+                  ? { workspaceId: outcome.task.workspaceId }
+                  : {};
+                eventBus.publish({
+                  type: "task_updated",
+                  taskId: outcome.task.id,
+                  ...wsMeta,
+                  payload: outcome.task,
+                });
+                for (const gate of outcome.openGates) {
+                  eventBus.publish({
+                    type: "gate_opened",
+                    taskId: outcome.task.id,
+                    ...wsMeta,
+                    payload: gate,
+                  });
+                }
+                if (outcome.scores.length + outcome.missingScores.length > 0) {
+                  eventBus.publish({
+                    type: "scores_updated",
+                    taskId: outcome.task.id,
+                    payload: outcome.scores,
+                  });
+                }
+              })
+              .catch(() => {});
+          },
+        })
+      : undefined;
+
+    const coordinatorLoop = coordinatorTurnRunner
+      ? new CoordinatorLoop({
+          stateStore: rt.stateStore,
+          turnRunner: coordinatorTurnRunner,
+          maxConcurrentTurns: rt.profile.coordinator?.maxConcurrentTurns,
+          maxWakesPerHour: rt.profile.coordinator?.maxWakesPerHour,
+          leaseTtlMs: rt.workerConfig.leaseTtlMs,
+          pollIntervalMs: rt.workerConfig.pollIntervalMs,
+          onTurnCompleted: ({ workspace }) => {
+            void rt.stateStore
+              .getWorkspace(workspace.id)
+              .then((latest) => {
+                if (latest) {
+                  eventBus.publish({
+                    type: "workspace_updated",
+                    workspaceId: latest.id,
+                    payload: latest,
+                  });
+                }
+              })
+              .catch(() => {});
+          },
+        })
+      : undefined;
 
     const signIn = await setUpSignIn({
       config: rt.profile.auth,
@@ -2204,6 +2299,9 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
 
     const server = startControlPlaneServer({
       factory: compiled.factory,
+      onFactoryReloaded: (updated) => {
+        activeFactory = updated;
+      },
       stateStore: rt.stateStore,
       artifactStore: rt.artifactStore,
       orchestrator,
@@ -2211,7 +2309,10 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
       scorerEngine: rt.scorerEngine,
       benchmarkEngine,
       workerPool,
+      coordinatorLoop,
       enableWorker,
+      enableCoordinator,
+      maxActiveChildrenPerWorkspace: rt.profile.coordinator?.maxActiveChildrenPerWorkspace,
       mcpTokenSecret: rt.profile.server?.mcpTokenSecret ?? process.env.DEEPFACTORY_MCP_SECRET,
       mcpControlPlaneUrl: rt.profile.server?.internalUrl ?? process.env.DEEPFACTORY_INTERNAL_URL,
       auth: signIn.auth,
@@ -2236,6 +2337,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
         `  Artifacts: ${rt.artifactStore.id} | Secrets: ${rt.secretProvider.id}`,
         `  Sandbox:   ${rt.sandboxProvider.id} | Harness: ${rt.forceHarnessType ?? "auto (per-worker spec)"}`,
         `  Worker:    mode=${rt.workerConfig.mode} concurrency=${rt.workerConfig.concurrency}`,
+        `  Foreman:   ${enableCoordinator ? `enabled (mode=${coordinatorExecutionMode})` : "disabled"}`,
         `  Factories: ${rt.repoFactories.withSignIn(signIn.auth.enabled).offReason ?? "a repo with its own factory/ folder uses that, within limits"}`,
         `  Sign-in:   ${describeSignIn(signIn)}`,
         ...(staticDir ? [`  Web UI:    ${isWebAppInFile ? "included" : staticDir}`] : ["  Web UI:    API-only (run apps/web dev or build apps/web)"]),

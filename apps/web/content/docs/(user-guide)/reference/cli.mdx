@@ -179,6 +179,8 @@ If stages that run at the same time each wait for an approval, say which one you
 deepfactory approve --stage frontend
 ```
 
+`follow` prints a **Merge** heading before what an agent does to combine the work of those stages.
+
 The first answer counts. If someone else was first, the command says who and what they answered. It exits with `0` if that's the same answer, and with `2` if yours wasn't used. If the connection drops while you answer, look with `follow` before you answer again, because the next approval may be open by then.
 
 `reply` reaches the agent when it finishes [its current turn](/docs/cloud-runs/followups-and-cancellation#in-the-chat). If several agents are working, add `--stage`. It can't answer an approval, and a Blueprint that has ended can't take one.

@@ -228,6 +228,8 @@ interface ChangesViewProps {
   loading?: boolean;
   /** Extra header controls, such as a PR link or a close button. */
   actions?: ReactNode;
+  /** Chooses whose changes these are, under the header. */
+  picker?: ReactNode;
 }
 
 /**
@@ -239,6 +241,7 @@ export const ChangesView = memo(function ChangesView({
   files,
   loading = false,
   actions,
+  picker,
 }: ChangesViewProps) {
   const changes = useMemo(() => buildFileChanges(diff, files), [diff, files]);
   const initiallyOpen = useMemo(() => getInitiallyOpenPaths(changes), [changes]);
@@ -334,6 +337,7 @@ export const ChangesView = memo(function ChangesView({
           {actions}
         </div>
       </div>
+      {picker}
       <div className="min-h-0 flex-1 overflow-y-auto">{body}</div>
     </section>
   );

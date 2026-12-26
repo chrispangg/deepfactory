@@ -7,4 +7,6 @@
 - In those tests, stages share `work.txt` unless `host.writeTo` gives them a file of their own. Sharing it makes them conflict.
 - One merge without conflicts in real containers: `apps/cli/test/docker.test.ts`.
 - The limits of the sandbox that merges, and no half-finished merge when it reaches one: `packages/core/test/run-limits.test.ts`.
-- Not checked: how well a real model resolves a conflict, and how the app shows several stages at once.
+- What the app shows: several current stages, approvals and the merge's name are worked out in `apps/web/src/lib/{stages,requests}.ts` and `apps/web/src/features/chat/utils/build-chat.ts`, tested in `apps/web/test/{stages,requests,chat,graph-layout}.test.ts` with `parallel-fixtures.ts`.
+- The home list, chat, Changes panel, All stages and graph, with real conflicts in a local repository: `apps/web/e2e/parallel-stages.e2e.ts` with `apps/web/e2e/parallel-factory`.
+- Not checked: how well a real model resolves a conflict.

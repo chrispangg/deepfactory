@@ -53,7 +53,7 @@ export function toChatLines(chat: Chat): ChatLine[] {
     heading: headings.get(chat.gates.find(({ id }) => id === gateId)?.runId ?? ""),
   });
 
-  for (const { id, lead, stage, activity, running } of chat.turns) {
+  for (const { id, lead, stage, activity, live } of chat.turns) {
     if (lead?.kind === "answer") {
       const question = lead.question ? toQuestion(lead.gateId, lead.question) : undefined;
       if (question) lines.push(question);
@@ -66,7 +66,7 @@ export function toChatLines(chat: Chat): ChatLine[] {
       heading = { id: stage.runId, text: `\n${text}` };
       headings.set(stage.runId, heading);
     }
-    const work = [...activity.flatMap(toActivityLines), ...(running ? toStepLines(running) : [])];
+    const work = [...activity.flatMap(toActivityLines), ...(live?.step ? toStepLines(live.step) : [])];
     lines.push(...work.map((line) => ({ ...line, ...(heading ? { heading } : {}) })));
   }
   for (const { id, prompt, status } of chat.gates) if (status === "open") lines.push(toQuestion(id, prompt));

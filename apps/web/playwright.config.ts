@@ -10,6 +10,7 @@ import {
   DEMO_URL,
   OPEN_URL,
   OPERATOR_KEY,
+  PARALLEL_URL,
   SCRIPTED_URL,
   SITE_URL,
   VIEWER_KEY,
@@ -19,7 +20,7 @@ const repoRoot = resolve(import.meta.dirname, "../..");
 
 function serve(
   url: string,
-  { apiKeys = "", agent = "mock", factory = "examples/sample-factory" } = {},
+  { apiKeys = "", agent = "mock", factory = "examples/sample-factory", concurrency = 4 } = {},
 ) {
   const state = mkdtempSync(join(tmpdir(), "deepfactory-e2e-"));
   const runtime = join(state, "runtime.yaml");
@@ -51,6 +52,7 @@ function serve(
     cwd: repoRoot,
     env: {
       DEEPFACTORY_API_KEYS: apiKeys,
+      DEEPFACTORY_WORKER_CONCURRENCY: String(concurrency),
       // The sample factory's workers declare these, and only the mock agent runs without them.
       NPM_READ_TOKEN: "e2e",
       SENTRY_WEBHOOK_SECRET: "e2e",
@@ -89,6 +91,7 @@ export default defineConfig({
     }),
     serve(SCRIPTED_URL, { agent: "scripted" }),
     serve(APPROVALS_URL, { agent: "scripted", factory: "apps/web/e2e/approvals-factory" }),
+    serve(PARALLEL_URL, { agent: "scripted", factory: "apps/web/e2e/parallel-factory", concurrency: 16 }),
     {
       command: "bun demo/serve.ts",
       cwd: repoRoot,

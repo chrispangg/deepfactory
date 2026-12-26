@@ -8,12 +8,85 @@ import {
   primaryKey,
   text,
   timestamp,
+  uniqueIndex,
 } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
 
 /**
  * PostgreSQL Drizzle schema matching schema-sqlite.ts for cloud deployments
  * (e.g. Azure Database for PostgreSQL + multi-replica Azure Container Apps).
  */
+export const pgWorkspaces = pgTable(
+  "workspaces",
+  {
+    id: text("id").primaryKey(),
+    name: text("name").notNull(),
+    goal: text("goal"),
+    instructions: text("instructions"),
+    factoryChoice: text("factory_choice").notNull().default("auto"),
+    factoryName: text("factory_name"),
+    factorySourceJson: text("factory_source_json"),
+    reposJson: text("repos_json").notNull().default("[]"),
+    status: text("status").notNull().default("active"),
+    version: integer("version").notNull().default(0),
+    leaseOwner: text("lease_owner"),
+    leaseExpiresAt: timestamp("lease_expires_at", { withTimezone: true }),
+    lastWakeAt: timestamp("last_wake_at", { withTimezone: true }),
+    wakeCountWindow: integer("wake_count_window").notNull().default(0),
+    wakeWindowStartedAt: timestamp("wake_window_started_at", { withTimezone: true }),
+    sessionSummary: text("session_summary"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("idx_workspaces_status_updated").on(t.status, t.updatedAt)],
+);
+
+export const pgWorkspaceMessages = pgTable(
+  "workspace_messages",
+  {
+    id: text("id").primaryKey(),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => pgWorkspaces.id, { onDelete: "cascade" }),
+    seq: integer("seq").notNull(),
+    role: text("role").notNull(),
+    content: text("content").notNull(),
+    toolCallsJson: text("tool_calls_json"),
+    triggerEventIdsJson: text("trigger_event_ids_json"),
+    usageJson: text("usage_json"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("idx_workspace_messages_ws_seq_uniq").on(t.workspaceId, t.seq),
+    index("idx_workspace_messages_ws_seq").on(t.workspaceId, t.seq),
+  ],
+);
+
+export const pgCoordinatorEvents = pgTable(
+  "coordinator_events",
+  {
+    id: text("id").primaryKey(),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => pgWorkspaces.id, { onDelete: "cascade" }),
+    kind: text("kind").notNull(),
+    dedupeKey: text("dedupe_key"),
+    payloadJson: text("payload_json").notNull(),
+    status: text("status").notNull().default("pending"),
+    attempts: integer("attempts").notNull().default(0),
+    availableAt: timestamp("available_at", { withTimezone: true }).notNull().defaultNow(),
+    errorMessage: text("error_message"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    processedAt: timestamp("processed_at", { withTimezone: true }),
+  },
+  (t) => [
+    index("idx_coord_events_ws_status_avail").on(t.workspaceId, t.status, t.availableAt),
+    uniqueIndex("idx_coord_events_dedupe")
+      .on(t.workspaceId, t.dedupeKey)
+      .where(sql`${t.dedupeKey} IS NOT NULL`),
+  ],
+);
+
 export const pgFactorySnapshots = pgTable("factory_snapshots", {
   id: text("id").primaryKey(),
   factoryName: text("factory_name").notNull(),
@@ -30,6 +103,7 @@ export const pgTasks = pgTable(
     snapshotId: text("snapshot_id")
       .notNull()
       .references(() => pgFactorySnapshots.id),
+    workspaceId: text("workspace_id").references(() => pgWorkspaces.id, { onDelete: "set null" }),
     triggerSource: text("trigger_source").notNull(),
     triggerPayload: jsonb("trigger_payload"),
     prompt: text("prompt").notNull(),
@@ -45,7 +119,10 @@ export const pgTasks = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("pg_idx_tasks_status_updated").on(t.status, t.updatedAt)],
+  (t) => [
+    index("pg_idx_tasks_status_updated").on(t.status, t.updatedAt),
+    index("idx_tasks_workspace").on(t.workspaceId, t.updatedAt),
+  ],
 );
 
 export const pgRuns = pgTable(
@@ -53,6 +130,7 @@ export const pgRuns = pgTable(
   {
     id: text("id").primaryKey(),
     taskId: text("task_id").references(() => pgTasks.id),
+    workspaceId: text("workspace_id").references(() => pgWorkspaces.id, { onDelete: "set null" }),
     parentRunId: text("parent_run_id"),
     scopePath: jsonb("scope_path").notNull(),
     stageName: text("stage_name"),
@@ -92,6 +170,7 @@ export const pgRuns = pgTable(
     index("pg_idx_runs_task").on(t.taskId),
     index("pg_idx_runs_status_updated").on(t.status, t.updatedAt),
     index("pg_idx_runs_parent").on(t.parentRunId),
+    index("idx_runs_workspace").on(t.workspaceId, t.updatedAt),
   ],
 );
 

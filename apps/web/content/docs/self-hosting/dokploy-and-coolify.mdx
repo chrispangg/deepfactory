@@ -13,7 +13,7 @@ DeepFactory's single-port (`4310`) Compose stack drops directly into **Dokploy**
 
 In Dokploy, create a new **Compose** service inside your project:
 
-- **Source**: The Git repository you were given access to, or your own copy of it. DeepFactory doesn't have a public repository yet.
+- **Source**: `https://github.com/chrispangg/deepfactory.git` (or your own copy of it).
 - **Compose Path**:
   - `docker-compose.yml` for all-in-one VPS Docker sandboxes.
   - `deploy/dokploy/docker-compose.azure-aca.yml` for hybrid Azure ACA Dynamic Sessions (no Docker socket mount).
@@ -106,7 +106,7 @@ You don't need to edit the sample factory's runner, which asks for 4 CPUs and 8 
 <Step>
 ### Add a Docker Compose resource
 
-In Coolify, create a **Docker Compose** resource pointing to the DeepFactory repository with Compose file `docker-compose.yml` (or `deploy/dokploy/docker-compose.azure-aca.yml`).
+In Coolify, create a **Docker Compose** resource pointing to `https://github.com/chrispangg/deepfactory.git` with Compose file `docker-compose.yml` (or `deploy/dokploy/docker-compose.azure-aca.yml`).
 </Step>
 
 <Step>

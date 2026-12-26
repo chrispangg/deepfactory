@@ -17,6 +17,8 @@ import type {
   RunRecord,
 } from "@/types/api";
 
+const listFormat = new Intl.ListFormat("en-GB");
+
 const STEP_STATE_LABELS: Record<StageState, string> = {
   done: "Finished",
   working: "Working",
@@ -91,7 +93,7 @@ export function RunStageInspector({
   const latestRun = stageRuns.at(-1);
   const plannedAgent =
     factory && workerName ? planAgent({ factory, runtime, worker: workerName }) : undefined;
-  const agentDescription = latestRun
+  const agentDescription = latestRun && !latestRun.inputs?.hasNoAgent
     ? describeAgent(latestRun)
     : plannedAgent
       ? describeAgent(plannedAgent)
@@ -144,6 +146,16 @@ export function RunStageInspector({
               </div>
             )}
           </div>
+
+          {stage.merges && (
+            <Section title="What it does">
+              <p className="text-foreground">
+                Combines the work of{" "}
+                {listFormat.format(stage.merges.map((name) => getStageLabel(graph, name)))}, which run
+                at the same time. An agent only works on it when their changes conflict.
+              </p>
+            </Section>
+          )}
 
           {/* Instructions */}
           {(stage.prompt || stage.promptFile) && (

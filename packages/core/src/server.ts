@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { extname, join, resolve, sep } from "node:path";
 import type {
@@ -21,9 +21,13 @@ import type {
   StateStore,
   TaskBudget,
   TaskRecord,
+  WorkspaceFactoryChoice,
+  WorkspaceRecord,
+  WorkspaceStatus,
+  WorkspaceUpdatePatch,
 } from "@deepagentsdk/factory-protocol";
 import { getRepoKey } from "@deepagentsdk/factory-protocol";
-import type { BlueprintEdge, CompiledFactory, ResolvedBlueprintStage } from "@deepagentsdk/factory-spec";
+import type { BlueprintEdge, CompiledFactory, ResolvedBlueprint } from "@deepagentsdk/factory-spec";
 import {
   authenticateCredentials,
   authenticateRequest,
@@ -32,6 +36,7 @@ import {
   createSessionCookieValue,
   requireAdminRole,
   resolveControlPlaneAuthConfig,
+  SecretRedactor,
   verifyApiKey,
   type AuthenticatedPrincipal,
   type ControlPlaneAuthConfig,
@@ -41,6 +46,7 @@ import packageJson from "../package.json";
 import { AutomationDispatcher } from "./automation-dispatcher.ts";
 import { summarizeBenchmarkTrials, type BenchmarkEngine } from "./benchmark-engine.ts";
 import { type CloudAgentRunEngine, type RunWorkerPool, UnknownWorkerError } from "./cloud-agent-runner.ts";
+import type { CoordinatorLoop } from "./coordinator-loop.ts";
 import { CronScheduler } from "./cron.ts";
 import {
   explainIgnoredComment,
@@ -52,6 +58,7 @@ import {
 } from "./interactive-triggers.ts";
 import { MULTI_AGENT_MCP_PATH, MultiAgentMcpServer } from "./multi-agent-mcp.ts";
 import { TaskConflictError, type BlueprintOrchestrator, type RunTaskOutcome } from "./orchestrator.ts";
+import { getMergeName } from "./parallel-stages.ts";
 import {
   RepoFactoryEditor,
   type FactoryEditPrSummary,
@@ -76,9 +83,23 @@ import { verifyAndNormalizeGitHubWebhook, verifyCustomWebhook } from "./webhook-
  * What a client can count on, so it doesn't have to compare versions. Add a name when the API gains
  * something that a client must not assume, and never change what a name means.
  */
-const API_FEATURES = ["answer-in-background", "repo-check", "repo-commit", "repo-filter"];
+const BASE_API_FEATURES = ["answer-in-background", "repo-check", "repo-commit", "repo-filter"] as const;
 
 const CODE_HOSTS = ["github", "gitlab", "azure-devops", "origin", "bitbucket"] as const;
+const WORKSPACE_STATUSES = new Set<WorkspaceStatus>(["active", "paused", "archived"]);
+const WORKSPACE_FACTORY_CHOICES = new Set<WorkspaceFactoryChoice>(["auto", "repo", "server"]);
+const ACTIVE_RUN_STATUSES = new Set<RunStatus>(["queued", "running", "paused_on_gate", "cancelling"]);
+const ACTIVE_TASK_STATUSES = new Set(["queued", "running", "waiting_on_gate"]);
+const COMMON_WORKSPACE_SECRET_NAMES = [
+  "ANTHROPIC_API_KEY",
+  "OPENAI_API_KEY",
+  "GEMINI_API_KEY",
+  "GITHUB_TOKEN",
+  "GITLAB_TOKEN",
+  "AZURE_DEVOPS_TOKEN",
+  "ORIGIN_TOKEN",
+  "BITBUCKET_TOKEN",
+];
 
 /** How many of the newest tasks or runs a `repo` filter looks through. */
 const REPO_FILTER_DEPTH = 1000;
@@ -88,7 +109,10 @@ export interface BlueprintGraphNode {
   label: string;
   /** The stage's `displayName` in factory.yaml. */
   displayName?: string;
-  kind: "start" | "end" | "leaf" | "scope";
+  /** `merge` is where the work of stages that ran at the same time comes together. */
+  kind: "start" | "end" | "leaf" | "scope" | "merge";
+  /** Only for `merge`: the stages whose work it combines. */
+  merges?: string[];
   worker?: string;
   scopePath: string[];
   gates: Array<{ name: string; prompt: string; outputs: string; when?: string }>;
@@ -121,12 +145,22 @@ export interface LiveStreamMessage {
     | "event"
     | "gate_opened"
     | "gate_answered"
-    | "scores_updated";
+    | "scores_updated"
+    | "workspace_updated"
+    | "workspace_message_updated";
   taskId?: string;
   runId?: string;
+  workspaceId?: string;
   seq?: number;
   payload: unknown;
   ts: string;
+}
+
+export interface WorkspaceSummaryItem {
+  workspace: WorkspaceRecord;
+  activeRunsCount: number;
+  activeTasksCount: number;
+  openGatesCount: number;
 }
 
 export class ControlPlaneEventBus {
@@ -180,7 +214,14 @@ export function buildBlueprintGraph(factory: CompiledFactory): BlueprintGraphPay
   ];
   const edges: BlueprintGraphEdge[] = [];
 
-  for (const edge of factory.blueprint.start) {
+  /** Work that goes on to the first of the parallel stages starts all of them. */
+  const enter = (to: BlueprintEdge[], parallel: string[][] = []): BlueprintEdge[] =>
+    to.flatMap((edge) => {
+      const together = parallel.find(([first]) => first === edge.stage) ?? [edge.stage];
+      return together.map((stage) => ({ ...edge, stage }));
+    });
+
+  for (const edge of enter(factory.blueprint.start, factory.blueprint.parallel)) {
     edges.push({
       id: `e-__start__-${edge.stage}`,
       source: "__start__",
@@ -201,12 +242,36 @@ export function buildBlueprintGraph(factory: CompiledFactory): BlueprintGraphPay
     });
 
   const walkStages = (
-    stages: Record<string, ResolvedBlueprintStage>,
+    { stages, parallel = [], worker }: Omit<ResolvedBlueprint, "start" | "stageIndex">,
     scopePath: string[],
     /** Where the work goes once this scope reaches its `end`. */
     afterScope: BlueprintEdge[],
   ) => {
-    for (const stage of Object.values(stages)) {
+    const addEdges = (source: string, to: BlueprintEdge[]) =>
+      leaveScope(to, afterScope).forEach((edge, idx) => {
+        edges.push({
+          id: `e-${source}-${edge.stage}-${idx}`,
+          source,
+          target: edge.stage,
+          ...(edge.when ? { when: edge.when } : {}),
+          conditional: Boolean(edge.when),
+        });
+      });
+    // The file links parallel stages one after another, for servers that don't know `parallel`.
+    const inOrder = Object.values(stages).flatMap((stage) => {
+      const together = parallel.find((names) => names.includes(stage.name));
+      if (!together) return [stage];
+      return together[0] === stage.name ? together.map((name) => stages[name]!) : [];
+    });
+    for (const stage of inOrder) {
+      const together = parallel.find((names) => names.includes(stage.name));
+      const isLast = together?.at(-1) === stage.name;
+      const repeats = stage.to.filter((edge) => edge.stage === stage.name);
+      const onward = stage.to.filter((edge) => edge.stage !== stage.name);
+      const mergeName = together && getMergeName(together);
+      const to = mergeName
+        ? [...repeats, ...(isLast ? [{ stage: mergeName }] : onward.map((edge) => ({ ...edge, stage: mergeName })))]
+        : enter(stage.to, parallel);
       if (stage.kind === "leaf") {
         nodes.push({
           id: stage.name,
@@ -241,7 +306,7 @@ export function buildBlueprintGraph(factory: CompiledFactory): BlueprintGraphPay
             ...(g.when ? { when: g.when } : {}),
           })),
         });
-        for (const innerStart of stage.start) {
+        for (const innerStart of enter(stage.start, stage.parallel)) {
           edges.push({
             id: `e-${stage.name}-entry-${innerStart.stage}`,
             source: stage.name,
@@ -250,22 +315,18 @@ export function buildBlueprintGraph(factory: CompiledFactory): BlueprintGraphPay
             conditional: Boolean(innerStart.when),
           });
         }
-        walkStages(stage.stages, [...scopePath, stage.name], leaveScope(stage.to, afterScope));
+        walkStages(stage, [...scopePath, stage.name], leaveScope(to, afterScope));
       }
 
-      leaveScope(stage.to, afterScope).forEach((edge, idx) => {
-        edges.push({
-          id: `e-${stage.name}-${edge.stage}-${idx}`,
-          source: stage.name,
-          target: edge.stage,
-          ...(edge.when ? { when: edge.when } : {}),
-          conditional: Boolean(edge.when),
-        });
-      });
+      addEdges(stage.name, to);
+      if (mergeName && isLast) {
+        nodes.push({ id: mergeName, label: "Merge", kind: "merge", merges: together, worker, scopePath, gates: [] });
+        addEdges(mergeName, enter(onward, parallel));
+      }
     }
   };
 
-  walkStages(factory.blueprint.stages, [], [{ stage: "__end__" }]);
+  walkStages(factory.blueprint, [], [{ stage: "__end__" }]);
   nodes.push({ id: "__end__", label: "End", kind: "end", scopePath: [], gates: [] });
 
   return {
@@ -423,11 +484,19 @@ export interface ControlPlaneDeps {
   benchmarkEngine?: BenchmarkEngine;
   /** Optional background RunWorkerPool managed by startControlPlaneServer. */
   workerPool?: RunWorkerPool;
+  /** Optional background CoordinatorLoop managed by startControlPlaneServer. */
+  coordinatorLoop?: CoordinatorLoop;
   /**
    * Whether startControlPlaneServer starts workerPool when provided, and carries on with Blueprint
    * tasks that a stopped server left unfinished. Defaults to true.
    */
   enableWorker?: boolean;
+  /** Whether the Foreman Coordinator workspace API & feature are enabled. Defaults to true. */
+  enableCoordinator?: boolean;
+  /** Optional cap on simultaneously active child runs and Blueprint tasks per workspace. */
+  maxActiveChildrenPerWorkspace?: number;
+  /** Optional extra SecretRedactor applied to persisted/streamed workspace text. */
+  secretRedactor?: SecretRedactor;
   /** Shared HMAC secret for /api/v1/mcp/multi-agent run-scoped bearer tokens. */
   mcpTokenSecret?: string;
   /** Control plane base URL reachable from inside sandboxes for /api/v1/mcp/multi-agent. */
@@ -609,9 +678,10 @@ export interface TaskListItem {
 
 function publishOutcome(eventBus: ControlPlaneEventBus, outcome: RunTaskOutcome): void {
   const taskId = outcome.task.id;
-  eventBus.publish({ type: "task_updated", taskId, payload: outcome.task });
+  const workspaceMeta = outcome.task.workspaceId ? { workspaceId: outcome.task.workspaceId } : {};
+  eventBus.publish({ type: "task_updated", taskId, ...workspaceMeta, payload: outcome.task });
   for (const gate of outcome.openGates) {
-    eventBus.publish({ type: "gate_opened", taskId, payload: gate });
+    eventBus.publish({ type: "gate_opened", taskId, ...workspaceMeta, payload: gate });
   }
   if (outcome.scores.length + outcome.missingScores.length > 0) {
     eventBus.publish({ type: "scores_updated", taskId, payload: outcome.scores });
@@ -624,6 +694,65 @@ function answerUnknownWorker(err: unknown) {
   return { ok: true as const, status: 200, body: { type: "message", text: err.message } };
 }
 
+function clampQueryLimit(raw: string | null, defaultLimit: number, maxLimit = 200): number {
+  if (raw === null || raw.trim() === "") return defaultLimit;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) return defaultLimit;
+  return Math.max(1, Math.min(Math.floor(parsed), maxLimit));
+}
+
+function validateWorkspaceRepos(
+  raw: unknown,
+): { ok: true; repos: RunRepoSpec[] } | { ok: false; error: string } {
+  if (!Array.isArray(raw)) {
+    return { ok: false, error: "Field 'repos' must be an array of repository specifications." };
+  }
+  const repos: RunRepoSpec[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const entry = raw[i];
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      return { ok: false, error: `Field 'repos[${i}]' must be an object.` };
+    }
+    const obj = entry as Record<string, unknown>;
+    if (obj.codeForge !== undefined) {
+      if (
+        typeof obj.codeForge !== "string" ||
+        !(CODE_HOSTS as readonly string[]).includes(obj.codeForge)
+      ) {
+        return {
+          ok: false,
+          error: `Field 'repos[${i}].codeForge' must be one of: ${CODE_HOSTS.join(", ")}.`,
+        };
+      }
+    }
+    for (const strKey of ["owner", "name", "cloneUrl", "baseBranch", "commit", "workingBranch"] as const) {
+      if (obj[strKey] !== undefined && typeof obj[strKey] !== "string") {
+        return { ok: false, error: `Field 'repos[${i}].${strKey}' must be a string.` };
+      }
+    }
+    for (const boolKey of ["autoCreatePr", "prDraft"] as const) {
+      if (obj[boolKey] !== undefined && typeof obj[boolKey] !== "boolean") {
+        return { ok: false, error: `Field 'repos[${i}].${boolKey}' must be a boolean.` };
+      }
+    }
+    const spec: RunRepoSpec = {
+      ...(typeof obj.codeForge === "string"
+        ? { codeForge: obj.codeForge as RunRepoSpec["codeForge"] }
+        : {}),
+      ...(typeof obj.owner === "string" ? { owner: obj.owner } : {}),
+      ...(typeof obj.name === "string" ? { name: obj.name } : {}),
+      ...(typeof obj.cloneUrl === "string" ? { cloneUrl: obj.cloneUrl } : {}),
+      ...(typeof obj.baseBranch === "string" ? { baseBranch: obj.baseBranch } : {}),
+      ...(typeof obj.commit === "string" ? { commit: obj.commit } : {}),
+      ...(typeof obj.workingBranch === "string" ? { workingBranch: obj.workingBranch } : {}),
+      ...(typeof obj.autoCreatePr === "boolean" ? { autoCreatePr: obj.autoCreatePr } : {}),
+      ...(typeof obj.prDraft === "boolean" ? { prDraft: obj.prDraft } : {}),
+    };
+    repos.push(spec);
+  }
+  return { ok: true, repos };
+}
+
 export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request) => Promise<Response> {
   const eventBus = deps.eventBus ?? new ControlPlaneEventBus();
   let currentFactory = deps.factory;
@@ -632,6 +761,44 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
   const repoFactoryEditor = new RepoFactoryEditor();
   const authConfig = resolveControlPlaneAuthConfig(deps.auth);
   const repoFactories = deps.repoFactories?.withSignIn(authConfig.enabled);
+  const coordinatorEnabled = deps.enableCoordinator !== false;
+  const apiFeatures: string[] = coordinatorEnabled
+    ? [...BASE_API_FEATURES, "foreman"]
+    : [...BASE_API_FEATURES];
+
+  const redactWorkspaceText = async (text: string): Promise<string> => {
+    const secrets: Record<string, string> = {};
+    if (deps.secretProvider) {
+      const names = new Set<string>(COMMON_WORKSPACE_SECRET_NAMES);
+      for (const worker of Object.values(currentFactory.workers)) {
+        for (const name of worker.secrets) names.add(name);
+      }
+      const results = await Promise.allSettled(
+        [...names].map((name) =>
+          deps.secretProvider!.resolve([name], {
+            factoryName: currentFactory.name,
+            purpose: "worker",
+          }),
+        ),
+      );
+      for (const result of results) {
+        if (result.status === "fulfilled") {
+          Object.assign(secrets, result.value);
+        }
+      }
+    }
+    authConfig.apiKeys.forEach((entry, idx) => {
+      if (entry.key) secrets[`__API_KEY_${idx}__`] = entry.key;
+    });
+    if (authConfig.sessionSecret) secrets.__SESSION_SECRET__ = authConfig.sessionSecret;
+    if (deps.mcpTokenSecret) secrets.__MCP_TOKEN_SECRET__ = deps.mcpTokenSecret;
+
+    let out = new SecretRedactor(secrets).redactString(text);
+    if (deps.secretRedactor) {
+      out = deps.secretRedactor.redactString(out);
+    }
+    return out;
+  };
 
   const buildEditMeta = (
     factorySource: FactorySource | undefined,
@@ -930,6 +1097,11 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
     ? new MultiAgentMcpServer({
         stateStore: deps.stateStore,
         runEngine: deps.runEngine,
+        orchestrator: deps.orchestrator,
+        getFactory: () => currentFactory,
+        secretRedactor: deps.secretRedactor,
+        maxActiveChildrenPerWorkspace: deps.maxActiveChildrenPerWorkspace,
+        onTaskStarted: executeTaskInBackground,
         tokenSecret: mcpTokenSecret,
       })
     : null;
@@ -1279,7 +1451,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
 
     const repoParam = url.searchParams.get("repo")?.trim();
     if (pathname === "/api/version" && req.method === "GET") {
-      return jsonResponse({ version: packageJson.version, features: API_FEATURES });
+      return jsonResponse({ version: packageJson.version, features: apiFeatures });
     }
 
     // A POST, because an address can hold more than a log should, and viewers don't start anything.
@@ -1322,6 +1494,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
     if (pathname === "/api/events/stream" && req.method === "GET") {
       const taskFilter = url.searchParams.get("taskId");
       const runFilter = url.searchParams.get("runId");
+      const workspaceFilter = url.searchParams.get("workspaceId");
       const encoder = new TextEncoder();
       let unsubscribe: (() => void) | undefined;
       let heartbeat: ReturnType<typeof setInterval> | undefined;
@@ -1331,6 +1504,9 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           const send = (msg: LiveStreamMessage) => {
             if (taskFilter && msg.taskId && msg.taskId !== taskFilter) return;
             if (runFilter && msg.runId && msg.runId !== runFilter) return;
+            if (workspaceFilter && msg.type !== "connected" && msg.workspaceId !== workspaceFilter) {
+              return;
+            }
             const idLine = msg.seq !== undefined ? `id: ${msg.seq}\n` : "";
             const payload = `${idLine}event: ${msg.type}\ndata: ${JSON.stringify(msg)}\n\n`;
             controller.enqueue(encoder.encode(payload));
@@ -1412,7 +1588,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             task,
             runsCount: runs.length,
             ...(topFrame ? { activeStage: topFrame.currentStage } : {}),
-            stages: summarizeTaskStages(runs),
+            stages: summarizeTaskStages(runs, task.scopeStack),
             agents: listTaskAgents(runs),
             ...(openGates[0] ? { openGate: openGates[0] } : {}),
             openGates,
@@ -1496,7 +1672,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       return jsonResponse({
         task,
         runs,
-        stages: summarizeTaskStages(runs),
+        stages: summarizeTaskStages(runs, task.scopeStack),
         gates,
         events,
         scores,
@@ -1716,6 +1892,495 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           unscored: missingRows.length,
         },
       });
+    }
+
+    // === Foreman Workspaces API (/api/v1/workspaces) ===
+    if (pathname === "/api/v1/workspaces" || pathname.startsWith("/api/v1/workspaces/")) {
+      if (!coordinatorEnabled) {
+        return jsonResponse({ error: "Foreman coordinator is disabled on this server." }, 404);
+      }
+
+      if (pathname === "/api/v1/workspaces" && req.method === "GET") {
+        const statusRaw = url.searchParams.get("status");
+        let statuses: WorkspaceStatus[] | undefined;
+        if (statusRaw !== null && statusRaw.trim() !== "") {
+          const parsed = statusRaw
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean);
+          for (const s of parsed) {
+            if (!WORKSPACE_STATUSES.has(s as WorkspaceStatus)) {
+              return jsonResponse(
+                { error: `Invalid workspace status '${s}'. Expected one of: active, paused, archived.` },
+                400,
+              );
+            }
+          }
+          statuses = parsed as WorkspaceStatus[];
+        }
+        const limit = clampQueryLimit(url.searchParams.get("limit"), 50, 200);
+        const [workspaces, allOpenGates] = await Promise.all([
+          deps.stateStore.listWorkspaces({ ...(statuses ? { status: statuses } : {}), limit }),
+          deps.stateStore.listOpenGates(),
+        ]);
+
+        const items: WorkspaceSummaryItem[] = await Promise.all(
+          workspaces.map(async (workspace) => {
+            const [runs, tasks] = await Promise.all([
+              deps.stateStore.listRuns({ workspaceId: workspace.id, limit: 200 }),
+              deps.stateStore.listTasksForWorkspace(workspace.id, 200),
+            ]);
+            const taskIds = new Set(tasks.map((t) => t.id));
+            const runIds = new Set(runs.map((r) => r.id));
+            const activeRunsCount = runs.filter((r) => ACTIVE_RUN_STATUSES.has(r.status)).length;
+            const activeTasksCount = tasks.filter((t) => ACTIVE_TASK_STATUSES.has(t.status)).length;
+            const openGatesCount = allOpenGates.filter(
+              (g) => taskIds.has(g.taskId) || runIds.has(g.runId),
+            ).length;
+            return { workspace, activeRunsCount, activeTasksCount, openGatesCount };
+          }),
+        );
+        return jsonResponse({ workspaces: items });
+      }
+
+      if (pathname === "/api/v1/workspaces" && req.method === "POST") {
+        let body: {
+          name?: unknown;
+          goal?: unknown;
+          instructions?: unknown;
+          repos?: unknown;
+          factoryChoice?: unknown;
+          factoryName?: unknown;
+        };
+        try {
+          body = (await req.json()) as typeof body;
+        } catch {
+          return jsonResponse({ error: "Invalid JSON body." }, 400);
+        }
+
+        if (typeof body.name !== "string" || !body.name.trim()) {
+          return jsonResponse({ error: "Field 'name' is required." }, 400);
+        }
+        if (body.goal !== undefined && typeof body.goal !== "string") {
+          return jsonResponse({ error: "Field 'goal' must be a string." }, 400);
+        }
+        if (body.instructions !== undefined && typeof body.instructions !== "string") {
+          return jsonResponse({ error: "Field 'instructions' must be a string." }, 400);
+        }
+        if (body.factoryName !== undefined && typeof body.factoryName !== "string") {
+          return jsonResponse({ error: "Field 'factoryName' must be a string." }, 400);
+        }
+        const factoryChoice = (body.factoryChoice ?? "auto") as WorkspaceFactoryChoice;
+        if (
+          typeof factoryChoice !== "string" ||
+          !WORKSPACE_FACTORY_CHOICES.has(factoryChoice as WorkspaceFactoryChoice)
+        ) {
+          return jsonResponse(
+            { error: "Field 'factoryChoice' must be one of: auto, repo, server." },
+            400,
+          );
+        }
+
+        let repos: RunRepoSpec[] = [];
+        if (body.repos !== undefined) {
+          const validated = validateWorkspaceRepos(body.repos);
+          if (!validated.ok) return jsonResponse({ error: validated.error }, 400);
+          repos = validated.repos;
+        }
+
+        const now = new Date().toISOString();
+        const goal =
+          typeof body.goal === "string" && body.goal.trim()
+            ? await redactWorkspaceText(body.goal.trim())
+            : undefined;
+        const instructions =
+          typeof body.instructions === "string" && body.instructions.trim()
+            ? await redactWorkspaceText(body.instructions.trim())
+            : undefined;
+
+        const workspace = await deps.stateStore.createWorkspace({
+          id: `ws-${randomUUID().slice(0, 8)}`,
+          name: body.name.trim(),
+          ...(goal !== undefined ? { goal } : {}),
+          ...(instructions !== undefined ? { instructions } : {}),
+          factoryChoice,
+          factoryName:
+            typeof body.factoryName === "string" && body.factoryName.trim()
+              ? body.factoryName.trim()
+              : currentFactory.name,
+          repos,
+          status: "active",
+          createdAt: now,
+          updatedAt: now,
+        });
+
+        eventBus.publish({
+          type: "workspace_updated",
+          workspaceId: workspace.id,
+          payload: workspace,
+        });
+        return jsonResponse({ workspace }, 201);
+      }
+
+      const workspaceMessagesMatch = pathname.match(/^\/api\/v1\/workspaces\/([^/]+)\/messages$/);
+      if (workspaceMessagesMatch && req.method === "POST") {
+        const workspaceId = decodeURIComponent(workspaceMessagesMatch[1]!);
+        const workspace = await deps.stateStore.getWorkspace(workspaceId);
+        if (!workspace) {
+          return jsonResponse({ error: `Workspace '${workspaceId}' not found.` }, 404);
+        }
+        if (workspace.status === "archived") {
+          return jsonResponse(
+            { error: "Cannot post messages to an archived workspace." },
+            409,
+          );
+        }
+
+        let body: { content?: unknown; author?: unknown };
+        try {
+          body = (await req.json()) as typeof body;
+        } catch {
+          return jsonResponse({ error: "Invalid JSON body." }, 400);
+        }
+        if (typeof body.content !== "string" || !body.content.trim()) {
+          return jsonResponse({ error: "Field 'content' is required." }, 400);
+        }
+        if (body.author !== undefined && typeof body.author !== "string") {
+          return jsonResponse({ error: "Field 'author' must be a string." }, 400);
+        }
+
+        const now = new Date().toISOString();
+        const redactedContent = await redactWorkspaceText(body.content.trim());
+        const author = getAuthor(typeof body.author === "string" ? body.author : undefined);
+
+        const message = await deps.stateStore.appendWorkspaceMessage({
+          workspaceId,
+          role: "user",
+          content: redactedContent,
+          createdAt: now,
+        });
+
+        const event = await deps.stateStore.enqueueCoordinatorEvent({
+          workspaceId,
+          kind: "user_message",
+          dedupeKey: `user_message:${message.id}`,
+          payload: {
+            messageId: message.id,
+            seq: message.seq,
+            ...(author ? { author } : {}),
+            content: redactedContent,
+          },
+          availableAt: now,
+          createdAt: now,
+        });
+
+        eventBus.publish({
+          type: "workspace_message_updated",
+          workspaceId,
+          seq: message.seq,
+          payload: message,
+        });
+
+        // User messages wake the coordinator immediately (0ms debounce delay).
+        deps.coordinatorLoop?.wake(0);
+
+        return jsonResponse({ message, event }, 202);
+      }
+
+      const workspaceAttachMatch = pathname.match(/^\/api\/v1\/workspaces\/([^/]+)\/attach$/);
+      if (workspaceAttachMatch && req.method === "POST") {
+        const workspaceId = decodeURIComponent(workspaceAttachMatch[1]!);
+        const workspace = await deps.stateStore.getWorkspace(workspaceId);
+        if (!workspace) {
+          return jsonResponse({ error: `Workspace '${workspaceId}' not found.` }, 404);
+        }
+
+        let body: { runId?: unknown; taskId?: unknown };
+        try {
+          body = (await req.json()) as typeof body;
+        } catch {
+          return jsonResponse({ error: "Invalid JSON body." }, 400);
+        }
+
+        const runId = typeof body.runId === "string" ? body.runId.trim() : "";
+        const taskId = typeof body.taskId === "string" ? body.taskId.trim() : "";
+        if (!runId && !taskId) {
+          return jsonResponse({ error: "At least one of 'runId' or 'taskId' is required." }, 400);
+        }
+
+        let attachedRun: RunRecord | undefined;
+        let attachedTask: TaskRecord | undefined;
+
+        if (runId) {
+          const updatedRun = await deps.stateStore.attachRunToWorkspace(runId, workspaceId);
+          if (!updatedRun) {
+            return jsonResponse({ error: `Run '${runId}' not found.` }, 404);
+          }
+          attachedRun = updatedRun;
+          eventBus.publish({
+            type: "run_updated",
+            runId: updatedRun.id,
+            workspaceId,
+            payload: updatedRun,
+          });
+        }
+
+        if (taskId) {
+          const updatedTask = await deps.stateStore.attachTaskToWorkspace(taskId, workspaceId);
+          if (!updatedTask) {
+            return jsonResponse({ error: `Task '${taskId}' not found.` }, 404);
+          }
+          attachedTask = updatedTask;
+          eventBus.publish({
+            type: "task_updated",
+            taskId: updatedTask.id,
+            workspaceId,
+            payload: updatedTask,
+          });
+        }
+
+        eventBus.publish({
+          type: "workspace_updated",
+          workspaceId,
+          payload: workspace,
+        });
+
+        return jsonResponse({
+          workspace,
+          ...(attachedRun ? { run: attachedRun } : {}),
+          ...(attachedTask ? { task: attachedTask } : {}),
+        });
+      }
+
+      const workspaceStreamMatch = pathname.match(/^\/api\/v1\/workspaces\/([^/]+)\/stream$/);
+      if (workspaceStreamMatch && req.method === "GET") {
+        const workspaceId = decodeURIComponent(workspaceStreamMatch[1]!);
+        const workspace = await deps.stateStore.getWorkspace(workspaceId);
+        if (!workspace) {
+          return jsonResponse({ error: `Workspace '${workspaceId}' not found.` }, 404);
+        }
+
+        const headerLastId = req.headers.get("last-event-id");
+        const afterSeqRaw = url.searchParams.get("afterSeq") ?? headerLastId;
+        const afterSeqParsed = afterSeqRaw !== null ? Number(afterSeqRaw) : undefined;
+        const afterSeq =
+          afterSeqParsed !== undefined && Number.isFinite(afterSeqParsed)
+            ? afterSeqParsed
+            : undefined;
+        const backlog = await deps.stateStore.listWorkspaceMessages(workspaceId, {
+          ...(afterSeq !== undefined ? { afterSeq } : {}),
+          limit: 200,
+        });
+
+        const encoder = new TextEncoder();
+        let unsubscribe: (() => void) | undefined;
+        let heartbeat: ReturnType<typeof setInterval> | undefined;
+
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            const send = (msg: LiveStreamMessage) => {
+              if (msg.workspaceId && msg.workspaceId !== workspaceId) return;
+              const idLine = msg.seq !== undefined ? `id: ${msg.seq}\n` : "";
+              const payload = `${idLine}event: ${msg.type}\ndata: ${JSON.stringify(msg)}\n\n`;
+              controller.enqueue(encoder.encode(payload));
+            };
+
+            send({
+              type: "connected",
+              workspaceId,
+              payload: { workspaceId, status: workspace.status },
+              ts: new Date().toISOString(),
+            });
+
+            for (const msg of backlog) {
+              send({
+                type: "workspace_message_updated",
+                workspaceId,
+                seq: msg.seq,
+                payload: msg,
+                ts: msg.createdAt,
+              });
+            }
+
+            unsubscribe = eventBus.subscribe((msg) => {
+              if (msg.workspaceId !== workspaceId) return;
+              send(msg);
+            });
+            heartbeat = setInterval(() => {
+              try {
+                controller.enqueue(encoder.encode(": keep-alive\n\n"));
+              } catch {
+                if (heartbeat) clearInterval(heartbeat);
+              }
+            }, 15_000);
+          },
+          cancel() {
+            unsubscribe?.();
+            if (heartbeat) clearInterval(heartbeat);
+          },
+        });
+
+        return new Response(stream, {
+          status: 200,
+          headers: {
+            "content-type": "text/event-stream; charset=utf-8",
+            "cache-control": "no-cache, no-transform",
+            connection: "keep-alive",
+          },
+        });
+      }
+
+      const workspaceSingleMatch = pathname.match(/^\/api\/v1\/workspaces\/([^/]+)$/);
+      if (workspaceSingleMatch && req.method === "GET") {
+        const workspaceId = decodeURIComponent(workspaceSingleMatch[1]!);
+        const workspace = await deps.stateStore.getWorkspace(workspaceId);
+        if (!workspace) {
+          return jsonResponse({ error: `Workspace '${workspaceId}' not found.` }, 404);
+        }
+
+        const messagesLimit = clampQueryLimit(
+          url.searchParams.get("messagesLimit") ?? url.searchParams.get("limit"),
+          100,
+          200,
+        );
+        const afterSeqRaw = url.searchParams.get("afterSeq");
+        const afterSeqParsed = afterSeqRaw !== null ? Number(afterSeqRaw) : undefined;
+        const afterSeq =
+          afterSeqParsed !== undefined && Number.isFinite(afterSeqParsed)
+            ? afterSeqParsed
+            : undefined;
+
+        const [messages, runs, tasks, allOpenGates] = await Promise.all([
+          deps.stateStore.listWorkspaceMessages(workspaceId, {
+            limit: messagesLimit,
+            ...(afterSeq !== undefined ? { afterSeq } : {}),
+          }),
+          deps.stateStore.listRuns({ workspaceId, limit: 100 }),
+          deps.stateStore.listTasksForWorkspace(workspaceId, 100),
+          deps.stateStore.listOpenGates(),
+        ]);
+
+        const taskIds = new Set(tasks.map((t) => t.id));
+        const runIds = new Set(runs.map((r) => r.id));
+        const gates = allOpenGates.filter((g) => taskIds.has(g.taskId) || runIds.has(g.runId));
+
+        return jsonResponse({ workspace, messages, runs, tasks, gates });
+      }
+
+      if (workspaceSingleMatch && req.method === "PATCH") {
+        const workspaceId = decodeURIComponent(workspaceSingleMatch[1]!);
+        const existing = await deps.stateStore.getWorkspace(workspaceId);
+        if (!existing) {
+          return jsonResponse({ error: `Workspace '${workspaceId}' not found.` }, 404);
+        }
+
+        let body: {
+          name?: unknown;
+          goal?: unknown;
+          instructions?: unknown;
+          repos?: unknown;
+          factoryChoice?: unknown;
+          status?: unknown;
+          expectedVersion?: unknown;
+        };
+        try {
+          body = (await req.json()) as typeof body;
+        } catch {
+          return jsonResponse({ error: "Invalid JSON body." }, 400);
+        }
+
+        const patch: WorkspaceUpdatePatch = {};
+        if (body.name !== undefined) {
+          if (typeof body.name !== "string" || !body.name.trim()) {
+            return jsonResponse({ error: "Field 'name' must be a non-empty string." }, 400);
+          }
+          patch.name = body.name.trim();
+        }
+        if (body.goal !== undefined) {
+          if (body.goal !== null && typeof body.goal !== "string") {
+            return jsonResponse({ error: "Field 'goal' must be a string or null." }, 400);
+          }
+          patch.goal =
+            typeof body.goal === "string" ? await redactWorkspaceText(body.goal) : null;
+        }
+        if (body.instructions !== undefined) {
+          if (body.instructions !== null && typeof body.instructions !== "string") {
+            return jsonResponse({ error: "Field 'instructions' must be a string or null." }, 400);
+          }
+          patch.instructions =
+            typeof body.instructions === "string"
+              ? await redactWorkspaceText(body.instructions)
+              : null;
+        }
+        if (body.repos !== undefined) {
+          const validated = validateWorkspaceRepos(body.repos);
+          if (!validated.ok) return jsonResponse({ error: validated.error }, 400);
+          patch.repos = validated.repos;
+        }
+        if (body.factoryChoice !== undefined) {
+          if (
+            typeof body.factoryChoice !== "string" ||
+            !WORKSPACE_FACTORY_CHOICES.has(body.factoryChoice as WorkspaceFactoryChoice)
+          ) {
+            return jsonResponse(
+              { error: "Field 'factoryChoice' must be one of: auto, repo, server." },
+              400,
+            );
+          }
+          patch.factoryChoice = body.factoryChoice as WorkspaceFactoryChoice;
+        }
+        if (body.status !== undefined) {
+          if (
+            typeof body.status !== "string" ||
+            !WORKSPACE_STATUSES.has(body.status as WorkspaceStatus)
+          ) {
+            return jsonResponse(
+              { error: "Field 'status' must be one of: active, paused, archived." },
+              400,
+            );
+          }
+          patch.status = body.status as WorkspaceStatus;
+        }
+
+        let expectedVersion: number | undefined;
+        if (body.expectedVersion !== undefined) {
+          if (
+            typeof body.expectedVersion !== "number" ||
+            !Number.isInteger(body.expectedVersion) ||
+            body.expectedVersion < 0
+          ) {
+            return jsonResponse(
+              { error: "Field 'expectedVersion' must be a non-negative integer." },
+              400,
+            );
+          }
+          expectedVersion = body.expectedVersion;
+        }
+
+        const updated = await deps.stateStore.updateWorkspace(workspaceId, patch, expectedVersion);
+        if (!updated) {
+          const current = await deps.stateStore.getWorkspace(workspaceId);
+          if (!current) {
+            return jsonResponse({ error: `Workspace '${workspaceId}' not found.` }, 404);
+          }
+          return jsonResponse(
+            {
+              error: `Workspace '${workspaceId}' version conflict: expected ${expectedVersion}, current is ${current.version}.`,
+              code: "WORKSPACE_VERSION_CONFLICT",
+              currentVersion: current.version,
+              workspace: current,
+            },
+            409,
+          );
+        }
+
+        eventBus.publish({
+          type: "workspace_updated",
+          workspaceId: updated.id,
+          payload: updated,
+        });
+        return jsonResponse({ workspace: updated });
+      }
     }
 
     // === Cloud Agent Runs API (/api/v1/runs) ===
@@ -2527,11 +3192,27 @@ export function startControlPlaneServer(options: StartServerOptions) {
   });
   if (options.enableWorker !== false) taskRecovery.start();
 
+  const coordinatorLoop = options.coordinatorLoop;
+  if (coordinatorLoop && options.enableWorker !== false && options.enableCoordinator !== false) {
+    options.runEngine?.setCoordinatorWakeCallback((_workspaceId, delayMs) =>
+      coordinatorLoop.wake(delayMs),
+    );
+    options.orchestrator.setCoordinatorWakeCallback((_workspaceId, delayMs) =>
+      coordinatorLoop.wake(delayMs),
+    );
+    coordinatorLoop.start();
+  }
+
   const origStop = server.stop.bind(server);
   server.stop = (closeActiveConnections?: boolean) => {
     cronScheduler?.stop();
     workerPool?.stop();
     taskRecovery.stop();
+    if (coordinatorLoop) {
+      options.runEngine?.setCoordinatorWakeCallback(undefined);
+      options.orchestrator.setCoordinatorWakeCallback(undefined);
+      void coordinatorLoop.stop();
+    }
     return origStop(closeActiveConnections);
   };
 

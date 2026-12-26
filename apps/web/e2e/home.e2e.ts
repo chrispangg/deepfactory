@@ -25,7 +25,7 @@ async function holdApproval(page: Page, reply: (route: Route) => Promise<void>) 
   const released = new Promise<void>((resolve) => {
     release = resolve;
   });
-  await page.route("**/api/gates/*/respond", async (route) => {
+  await page.route("**/api/gates/*/respond*", async (route) => {
     await released;
     await reply(route);
   });
@@ -142,7 +142,7 @@ test("an approval that never arrived can be tried again", async ({
   request,
   consoleErrors,
 }) => {
-  await page.route("**/api/gates/*/respond", (route) => route.abort(), { times: 1 });
+  await page.route("**/api/gates/*/respond*", (route) => route.abort(), { times: 1 });
   await createWaitingTask(request);
   await page.goto(searchFor(title));
   const approve = page.getByRole("button", { name: `Approve: ${title}`, exact: true });

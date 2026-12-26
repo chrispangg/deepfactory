@@ -13,4 +13,4 @@
 - Folding, skipped and stalled stages: `apps/web/test/{stages,requests}.test.ts`.
 - The track, the list and jumping to a stage: `apps/web/e2e/{home,chat}.e2e.ts`.
 
-The browser tests use the 4-stage sample, so also open a Blueprint with nested groups after changing the layout.
+Most browser tests use the 4-stage sample, so also open a Blueprint with nested groups after changing the layout.

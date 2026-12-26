@@ -29,7 +29,7 @@ test("prints only what's new, and names the stage again when the work goes back 
 
 test("shows a tool call once, from when it starts until it fails", () => {
   const step = { id: "4", name: "Bash", input: { command: "bun test\nmore" }, startedAt: AT };
-  const running = toChat({ ...inStage("Web"), running: step });
+  const running = toChat({ ...inStage("Web"), live: { status: "running", step } });
   const failed = toChat(inStage("Web", { kind: "tools", id: "4", at: AT, steps: [{ ...step, output: "", isError: true }] }));
   expect(print(running, failed)).toBe("\nWeb\n  $ bun test\n  ! Failed\n");
 });

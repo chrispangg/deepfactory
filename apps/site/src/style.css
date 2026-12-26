@@ -103,7 +103,7 @@ h1 { font-size: clamp(56px, min(7.6vw, 12.2svh), 128px); max-width: 7.4em; }
 .install { padding: clamp(80px, 10vw, 150px) var(--gutter); display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 34px clamp(30px, 6vw, 100px); align-items: center; }
 .install p { margin-top: 16px; max-width: 48ch; }
 .commands { background: var(--paper); color: var(--ink); padding: 26px 28px 28px; }
-.commands pre { font: clamp(14px, 1.3vw, 19px)/1.9 var(--mono); white-space: pre-wrap; }
+.commands pre { font: clamp(14px, 1.3vw, 19px)/1.9 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .commands button { margin-top: 14px; border: 0; background: var(--ink); color: var(--paper); padding: 9px 18px 10px; }
 .commands button:hover { background: var(--signal); color: var(--ink); }
 

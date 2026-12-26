@@ -61,6 +61,15 @@ export class RunSlots {
     }
   }
 
+  /** Takes a free place immediately if one is available, without joining the wait line. */
+  tryTake(repo?: string): RunSlot | null {
+    if (this.busyCount >= this.limit) return null;
+    const own = [...this.taken].filter((slot) => !slot.isLent).length;
+    if (own >= this.limit) return null;
+    if (repo && this.isFull(repo)) return null;
+    return this.add(false, repo);
+  }
+
   /** Takes a place that is lent to child runs, if there is one. Only use it for `waitingRunIds`. */
   takeLent(): RunSlot | null {
     return this.waits.size > 0 && this.busyCount < this.limit ? this.add(true) : null;

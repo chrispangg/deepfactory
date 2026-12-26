@@ -4,9 +4,19 @@ import { StageIcon, StageTrack } from "@/components/stage-track";
 import { SubAgentProgressBar } from "@/components/sub-agent-progress";
 import { formatDuration } from "@/lib/format-duration";
 import type { SubAgentProgress } from "@/lib/requests";
-import { describeStep, getCurrentSteps, getTrackMarks, type StageStep } from "@/lib/stages";
+import {
+  countCurrent,
+  describePlace,
+  describeStep,
+  getCurrentSteps,
+  getTrackMarks,
+  type StageStep,
+} from "@/lib/stages";
 import { useLiveClock } from "@/lib/use-live-clock";
 import { cn } from "@/lib/utils";
+
+/** With more stages at work than this, say how many. The outline names them. */
+const MAX_NAMED = 3;
 
 /** A Blueprint's top level, where the work is inside it, and how far its sub-agents are. */
 export function StageStrip({
@@ -112,13 +122,20 @@ export function StageStrip({
             steps ? "-mt-0.5 pb-2.5" : "py-2.5",
           )}
         >
-          {nested.map((step) => {
+          {nested.length > MAX_NAMED
+            ? countCurrent(current).map(({ state, text }) => (
+                <p key={state} className="flex items-center gap-1.5 text-foreground">
+                  <StageIcon state={state} />
+                  {text}
+                </p>
+              ))
+            : nested.map((step) => {
             const note = [describeStep(step), workedFor(step)].filter(Boolean).join(", ");
             return (
               <p key={step.name} className="flex min-w-0 items-baseline gap-1.5 text-muted-foreground">
-                <StageIcon state={step.state} className="self-center max-sm:mt-1 max-sm:self-start" />
+                <StageIcon state={step.state} className="self-center max-sm:mt-px max-sm:self-start" />
                 <span className="min-w-0">
-                  {step.path.slice(1).map((group) => `${group} › `)}
+                  {describePlace(step, nested).slice(0, -step.label.length)}
                   <span className="font-medium text-foreground">{step.label}</span>
                   {note && <span className="tabular-nums"> {note}</span>}
                   {step.sentBackBy && `. Sent back by ${step.sentBackBy}`}

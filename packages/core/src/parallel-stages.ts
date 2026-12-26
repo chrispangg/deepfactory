@@ -11,6 +11,9 @@ export function joinNames(names: string[]): string {
   return names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : (names[0] ?? "");
 }
 
+/** What to call the step that merges these stages. The Blueprint has no name for it. */
+export const getMergeName = (stages: string[]): string => `merge:${stages.join("+")}`;
+
 /** The stages that start together when the work gets to this one, if the Blueprint says so. */
 export function findParallelStages(
   blueprint: ResolvedBlueprint,
@@ -45,6 +48,16 @@ export function splitIntoBranches(
 export function readMergedRunIds(run: RunRecord | undefined): string[] {
   const ids = run?.inputs?.mergedRunIds;
   return Array.isArray(ids) ? ids.map(String) : [];
+}
+
+/** The stages that ran at the same time whose work this run merged, or none if it's a stage's own run. */
+export function readMergedStages(run: RunRecord, runs: RunRecord[]): string[] {
+  return readMergedRunIds(run).flatMap((id) => {
+    const merged = runs.find((other) => other.id === id);
+    // A group's last run belongs to a stage inside it.
+    const stage = merged && (merged.scopePath[run.scopePath.length] ?? merged.stageName);
+    return stage ? [stage] : [];
+  });
 }
 
 /** What a run did, for the next agent and for reviewers. After a merge, that's what each stage did. */

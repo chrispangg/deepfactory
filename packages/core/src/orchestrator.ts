@@ -32,6 +32,7 @@ import type {
   ResolvedWorker,
 } from "@deepagentsdk/factory-spec";
 import { CloudAgentRunEngine, type FinishedWork } from "./cloud-agent-runner.ts";
+import { DEFAULT_COORDINATOR_DEBOUNCE_MS } from "./coordinator-loop.ts";
 import {
   DeterministicBlueprintEvaluator,
   type BlueprintEvaluator,
@@ -79,6 +80,8 @@ export interface OrchestratorOptions {
   maxSteps?: number;
   /** How long a task stays with this server after it stops responding. Defaults to 60 seconds. */
   leaseTtlMs?: number;
+  /** Debounce delay in ms applied to Blueprint coordinator wake events (default 3_000). */
+  coordinatorDebounceMs?: number;
   /**
    * How often a stage starts again after the server stopped while its agent was working. Defaults
    * to 1. With 0, the task fails instead.
@@ -88,6 +91,8 @@ export interface OrchestratorOptions {
 
 export interface StartTaskRequest {
   prompt: string;
+  /** Optional Foreman workspace ID owning this Blueprint task. */
+  workspaceId?: string;
   triggerSource?: string;
   triggerPayload?: Record<string, unknown>;
   startStage?: string;
@@ -339,9 +344,11 @@ export class BlueprintOrchestrator {
   private readonly onEvent?: OrchestratorOptions["onEvent"];
   private readonly maxSteps: number;
   readonly leaseTtlMs: number;
+  private readonly coordinatorDebounceMs: number;
   private readonly maxStageRestarts: number;
   private readonly leases = new Set<{ taskId: string; owner: string }>();
   private readonly pushes = new Set<Promise<void>>();
+  private coordinatorWakeCallback?: (workspaceId: string, delayMs: number) => void;
   private stopped = false;
 
   constructor(options: OrchestratorOptions) {
@@ -352,6 +359,7 @@ export class BlueprintOrchestrator {
     this.onEvent = options.onEvent;
     this.maxSteps = options.maxSteps ?? DEFAULT_MAX_STEPS;
     this.leaseTtlMs = options.leaseTtlMs ?? 60_000;
+    this.coordinatorDebounceMs = Math.max(0, options.coordinatorDebounceMs ?? DEFAULT_COORDINATOR_DEBOUNCE_MS);
     this.maxStageRestarts = options.maxStageRestarts ?? 1;
     this.runEngine =
       options.runEngine ??
@@ -436,6 +444,7 @@ export class BlueprintOrchestrator {
     const task: Omit<TaskRecord, "version"> = {
       id: taskId,
       snapshotId,
+      ...(req.workspaceId ? { workspaceId: req.workspaceId } : {}),
       ...(req.factorySource ? { factorySource: req.factorySource } : {}),
       triggerSource: req.triggerSource ?? "cli",
       ...(triggerPayload ? { triggerPayload } : {}),
@@ -521,7 +530,12 @@ export class BlueprintOrchestrator {
     for (const run of await this.stateStore.listRunTree(taskId)) {
       if (run.status === "queued" || run.status === "running") await this.runEngine.cancelRun(run.id);
     }
+    await this.notifyWorkspaceTaskFinished(taskId, "cancelled");
     return task;
+  }
+
+  setCoordinatorWakeCallback(fn: ((workspaceId: string, delayMs: number) => void) | undefined): void {
+    this.coordinatorWakeCallback = fn;
   }
 
   /**
@@ -759,6 +773,7 @@ export class BlueprintOrchestrator {
       { kind: "error", code: "TASK_FAILED", message, fatal: true },
       lastRun ? { runId: lastRun.id, stageName: lastRun.stageName } : {},
     );
+    await this.notifyWorkspaceTaskFinished(taskId, "failed", message);
     return true;
   }
 
@@ -878,8 +893,10 @@ export class BlueprintOrchestrator {
     } while (stop.reason === "approval" && (await this.stateStore.getTask(taskId))?.status === "running");
     if (stop.reason === "approval") return;
 
-    const fail = (errorMessage?: string) =>
-      position.save({ task: { status: "failed", ...(errorMessage ? { errorMessage } : {}) } });
+    const fail = async (errorMessage?: string) => {
+      await position.save({ task: { status: "failed", ...(errorMessage ? { errorMessage } : {}) } });
+      await this.notifyWorkspaceTaskFinished(taskId, "failed", errorMessage);
+    };
     if (stop.reason === "failed") return fail(stop.problem);
     if (factory.blueprint && stop.runId) {
       if (task.scopeStack.length > 0) await position.save();
@@ -889,6 +906,7 @@ export class BlueprintOrchestrator {
     position.scopeStack = [];
     await position.save({ task: { status: "completed" } });
     await this.scorerEngine.scoreCompletedTask(factory, taskId);
+    await this.notifyWorkspaceTaskFinished(taskId, "completed");
   }
 
   private async runPosition(leased: LeasedTask, position: Position): Promise<Stop> {
@@ -1555,6 +1573,7 @@ export class BlueprintOrchestrator {
     );
 
     const pausedTask = (await this.stateStore.getTask(taskId))!;
+    await this.notifyWorkspaceGateOpened(pausedTask, gate);
     for (const notifier of this.notifiers) {
       await notifier.notifyGateOpened(gate, {
         id: pausedTask.id,
@@ -1562,6 +1581,73 @@ export class BlueprintOrchestrator {
         prompt: pausedTask.prompt,
         status: pausedTask.status,
       });
+    }
+  }
+
+  private async notifyWorkspaceGateOpened(task: TaskRecord, gate: GateRecord): Promise<void> {
+    if (!task.workspaceId) return;
+    const nowMs = Date.now();
+    const availableAt = new Date(nowMs + this.coordinatorDebounceMs).toISOString();
+    const redactor = new SecretRedactor();
+    try {
+      const event = await this.stateStore.enqueueCoordinatorEvent({
+        workspaceId: task.workspaceId,
+        kind: "blueprint_gate_opened",
+        dedupeKey: `gate:${gate.id}:opened`,
+        payload: {
+          taskId: task.id,
+          gateId: gate.id,
+          runId: gate.runId,
+          stageName: gate.stageName,
+          gateName: gate.gateName,
+          prompt: redactor.redactString(gate.prompt).slice(0, 500),
+          expectedOutputs: redactor.redactString(gate.expectedOutputs).slice(0, 300),
+        },
+        availableAt,
+        createdAt: new Date(nowMs).toISOString(),
+      });
+      if (event) {
+        this.coordinatorWakeCallback?.(task.workspaceId, this.coordinatorDebounceMs);
+      }
+    } catch {
+      // Never block Blueprint gate creation if workspace event enqueue fails.
+    }
+  }
+
+  private async notifyWorkspaceTaskFinished(
+    taskId: string,
+    status: "completed" | "failed" | "cancelled",
+    errorMessage?: string,
+  ): Promise<void> {
+    try {
+      const task = await this.stateStore.getTask(taskId);
+      if (!task?.workspaceId) return;
+      const nowMs = Date.now();
+      const availableAt = new Date(nowMs + this.coordinatorDebounceMs).toISOString();
+      const redactor = new SecretRedactor();
+      const runs = await this.stateStore.listRunsForTask(task.id);
+      const latestRun = runs.at(-1);
+      const effectiveError = errorMessage ?? task.errorMessage;
+      const event = await this.stateStore.enqueueCoordinatorEvent({
+        workspaceId: task.workspaceId,
+        kind: "blueprint_task_finished",
+        dedupeKey: `task:${task.id}:${status}:${task.updatedAt}`,
+        payload: {
+          taskId: task.id,
+          status,
+          prompt: redactor.redactString(task.prompt).slice(0, 400),
+          ...(effectiveError ? { errorMessage: redactor.redactString(effectiveError).slice(0, 500) } : {}),
+          ...(latestRun?.gitOutcome ? { gitOutcome: latestRun.gitOutcome } : {}),
+          updatedAt: task.updatedAt,
+        },
+        availableAt,
+        createdAt: new Date(nowMs).toISOString(),
+      });
+      if (event) {
+        this.coordinatorWakeCallback?.(task.workspaceId, this.coordinatorDebounceMs);
+      }
+    } catch {
+      // Never fail Blueprint task completion if workspace event enqueue fails.
     }
   }
 

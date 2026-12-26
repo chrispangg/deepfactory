@@ -185,3 +185,38 @@ curl -X POST http://localhost:4310/api/v1/runs/<parent-run-id>/mailbox \
 ```
 
 In the [chat](/docs/cloud-runs/live-streaming-and-diffs#the-chat-page), **Details** lists a run's sub-agents, which agent each one uses and the messages between them, and lets you start another sub-agent. A sub-agent's own chat links back to the run that started it.
+
+## Foreman Coordinator Async Delegation & Lifecycle Wakes
+
+Workspaces run an always-available Foreman Coordinator alongside ordinary parent/child runs. Instead of blocking inside `wait_for_children`, the coordinator dispatches independent background worker runs and Blueprint tasks and wakes automatically when children finish or pause for human approval.
+
+### Coordinator Toolset
+
+Both direct server-side coordinator turns and optional sandboxed turns over `POST /api/v1/mcp/multi-agent` share the same in-process tool contract:
+
+| Tool | Arguments | Purpose |
+| --- | --- | --- |
+| `spawn_worker_run` | `prompt`, `worker?`, `title?`, `repo?`, `baseBranch?`, `openPr?` (default `true`), `prDraft?` (default `true`), `harness?`, `model?` | Start an independent workspace-linked worker run with a clean repo checkout and its own pull request |
+| `start_blueprint_task` | `prompt`, `repo?`, `baseBranch?`, `startStage?` | Start an asynchronous Blueprint task linked to the workspace (requires `blueprint:` in `factory.yaml`) |
+| `message_worker_run` | `runId`, `message`, `interrupt?` | Send a follow-up instruction to a workspace worker run, optionally interrupting an active turn first |
+| `stop_worker_run` | `runId` | Cancel a queued or running worker run belonging to the workspace |
+| `stop_blueprint_task` | `taskId` | Stop a Blueprint task and its stage runs belonging to the workspace |
+| `list_workspace_runs` | `status?`, `limit?` (default `20`, max `50`) | List recent worker runs, Blueprint tasks, and open human gates in the workspace |
+| `get_worker_status` | `runId?`, `taskId?` | Inspect compact redacted status, diff stats, git/PR outcome, and open gates for a run or task |
+
+- **Decoupled `spawnableBy`:** In a factory with a `blueprint:`, the coordinator may dispatch any declared worker in `factory.workers` without hitting the Blueprint-derived `spawnableBy` cliff. In a blueprint-less factory, any declared worker is allowed except workers with explicit `spawnableBy: []`.
+- **Human-only approvals:** `answer_gate` is intentionally never exposed to the coordinator; Blueprint gates always require a human answer.
+- **Workspace isolation & HMAC role claims:** Every tool enforces `workspaceId` ownership and redacts secrets. On `POST /api/v1/mcp/multi-agent`, HMAC bearer tokens carry optional `workspaceId` and `role: "coordinator" | "worker"` claims — only coordinator-role tokens see or execute coordinator tools, while ordinary worker tokens remain limited to parent/child tools.
+
+### Turn Execution Modes, Session Rollover & Budgets
+
+- **Direct LLM loop (default, `coordinator.executionMode: "direct"`):** Executes multi-round tool calling (up to 8 rounds per wake) directly on the Control Plane against Anthropic Messages or OpenAI-compatible (OpenAI, OpenRouter, DeepSeek) endpoints configured under `llm` in `runtime.yaml`, with a deterministic offline `mock` client when running with `DEEPFACTORY_HARNESS=mock` or `llm.provider: heuristic`.
+- **Optional no-repo sandbox fallback (`coordinator.executionMode: "sandbox"`):** Runs the factory's Foreman CLI harness in a lightweight no-repo sandbox on the dedicated coordinator lane using a coordinator-scoped HMAC bearer token to `POST /api/v1/mcp/multi-agent`.
+- **Rolling session compaction & safety:** Long workspace histories compact older messages into bounded `workspaces.session_summary` checkpoints (`compacted_through_seq`), all persisted messages/tool outputs/summaries pass through `SecretRedactor`, `coordinator.maxActiveChildrenPerWorkspace` bounds active delegation fan-out, and `UsageLimits` + `budgets` enforce token/USD/daily repo-factory spend caps before every model call.
+
+### Debounced Lifecycle Wakes & Rate Limits
+
+- `CloudAgentRunEngine` enqueues a deduplicated `child_run_finished` event whenever a standalone workspace worker run succeeds, fails, or is cancelled.
+- `BlueprintOrchestrator` enqueues deduplicated `blueprint_gate_opened` and `blueprint_task_finished` events for workspace-linked Blueprint tasks.
+- `CoordinatorLoop` runs on its own concurrency lane (isolated from coding worker `RunSlots`), wakes immediately (`0ms`) on `user_message` events, coalesces background events arriving within `coordinator.debounceMs` (default `3000ms`) into one turn, serializes turns per workspace via database leases, skips `paused`/`archived` workspaces, backs off failed turns (up to 3 attempts), and enforces `coordinator.maxWakesPerHour` (default `30`).
+

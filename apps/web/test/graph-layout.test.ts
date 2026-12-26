@@ -8,6 +8,7 @@ import {
 import { SAMPLE_FACTORY } from "../src/lib/sample-data";
 import { getSendBacks } from "../src/lib/stages";
 import type { BlueprintGraphPayload } from "../src/types/api";
+import { MERGE, PARALLEL_GRAPH, scopeOf } from "./parallel-fixtures";
 
 function makeGraph(
   nodes: Record<string, string[]>,
@@ -53,6 +54,27 @@ function expectNoOverlap(stages: PlacedStage[]) {
       if (a.id >= b.id || a.isGroup || b.isGroup) continue;
       const isApart = right(a) <= b.x || right(b) <= a.x || bottom(a) <= b.y || bottom(b) <= a.y;
       expect(isApart, `${a.id} and ${b.id}`).toBe(true);
+    }
+  }
+}
+
+/** Lines only touch the edges of the stages they join, and of the groups those are in. */
+function expectNoLineOverStages({ stages, links }: GraphLayout) {
+  const isInside = (inner: PlacedStage, outer: PlacedStage) =>
+    inner.x > outer.x && right(inner) < right(outer) && inner.y > outer.y && bottom(inner) < bottom(outer);
+  for (const { id, points } of links) {
+    const source = stages.find((stage) => stage.id === id.split(">")[0])!;
+    for (const [index, to] of points.slice(1).entries()) {
+      const from = points[index]!;
+      for (const stage of stages) {
+        if (isInside(source, stage)) continue;
+        const isOver =
+          Math.max(from.x, to.x) > stage.x &&
+          Math.min(from.x, to.x) < right(stage) &&
+          Math.max(from.y, to.y) > stage.y &&
+          Math.min(from.y, to.y) < bottom(stage);
+        expect(isOver, `${id} over ${stage.id}`).toBe(false);
+      }
     }
   }
 }
@@ -161,6 +183,28 @@ describe("layoutBlueprint", () => {
     const laneOf = (id: string) => link(layout, id)!.points[1]!.x;
     expect(laneOf("c>a:back")).toBeGreaterThan(laneOf("b>a:back"));
     expect(laneOf("c>a:back")).toBeLessThan(right(find(layout, "group")));
+  });
+
+  test("no line crosses a stage beside the one it leaves or reaches", () => {
+    const names = ["first", "left", "middle", "right", "last"];
+    const graph = makeGraph(
+      { group: [], ...Object.fromEntries(names.map((name) => [name, ["group"]])) },
+      [
+        "group>first",
+        ...["left", "middle", "right"].flatMap((name) => [
+          `first>${name}`,
+          `${name}>last`,
+          `${name}>${name}`,
+          `${name}>first`,
+          `last>${name}`,
+        ]),
+        "first>last",
+      ],
+    );
+    const layout = layoutBlueprint({ graph });
+    expect(layout.links).toHaveLength(16);
+    expectNoLineOverStages(layout);
+    expectNoLineOverStages(layoutBlueprint({ graph: grouped }));
   });
 
   test("lays out a 32-stage nested grouped Blueprint without overlaps and classifies send-backs", () => {
@@ -280,4 +324,55 @@ test("toPath rounds corners and drops repeated points", () => {
   ];
   expect(toPath(straight)).toBe("M0 0L20 0");
   expect(toPath([...straight, { x: 20, y: 20 }])).toBe("M0 0L14 0Q20 0 20 6L20 20");
+});
+
+describe("stages that run at the same time", () => {
+  const visit = (stageName: string, status = "succeeded") => ({ stageName, status, scopePath: scopeOf(stageName) });
+  const used = (names: string[]) =>
+    layoutBlueprint({ graph: PARALLEL_GRAPH, visits: names.map((name) => visit(name)) })
+      .links.filter(({ isUsed }) => isUsed)
+      .map(({ id }) => id)
+      .sort();
+
+  test("are side by side, between the stage before them and their merge", () => {
+    const layout = layoutBlueprint({ graph: PARALLEL_GRAPH });
+    const [backend, frontend, emails, merge, integrate] = ["backend", "frontend", "emails", MERGE, "integrate"].map(
+      (id) => find(layout, id),
+    ) as [PlacedStage, PlacedStage, PlacedStage, PlacedStage, PlacedStage];
+    expect([frontend.y, emails.y]).toEqual([backend.y, backend.y]);
+    expect(right(backend)).toBeLessThan(frontend.x);
+    expect(right(frontend)).toBeLessThan(emails.x);
+    expect(merge.label).toBe("Merge");
+    expect(merge.y).toBeGreaterThan(bottom(frontend));
+    expect(integrate.y).toBeGreaterThan(bottom(merge));
+    expectNoOverlap(layout.stages);
+    for (const id of ["backend", "frontend", "emails"]) {
+      expect(link(layout, `${id}>${MERGE}`)?.isSendBack).toBe(false);
+      expect(link(layout, `integrate>${id}:back`)?.isSendBack).toBe(true);
+    }
+  });
+
+  test("are sent back by one line, which goes around them", () => {
+    const layout = layoutBlueprint({ graph: PARALLEL_GRAPH });
+    expectNoLineOverStages(layout);
+    const lanes = ["backend", "frontend", "emails"].map(
+      (id) => link(layout, `integrate>${id}:back`)!.points[1]!.x,
+    );
+    expect(new Set(lanes).size).toBe(1);
+  });
+
+  test("follow their own lines, whatever order they ran in", () => {
+    expect(used(["plan", "emails", "migration", "page", "api"])).toEqual(["migration>api", "plan>build"]);
+    expect(used(["plan", "page", "migration", "check", "emails", "api", MERGE, "integrate"])).toEqual(
+      [
+        "plan>build",
+        "migration>api",
+        "page>check",
+        `backend>${MERGE}`,
+        `frontend>${MERGE}`,
+        `emails>${MERGE}`,
+        `${MERGE}>integrate`,
+      ].sort(),
+    );
+  });
 });

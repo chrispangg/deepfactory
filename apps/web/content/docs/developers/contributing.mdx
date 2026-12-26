@@ -11,10 +11,8 @@ description: Local development setup (Bun + Node.js 22), running the full verifi
 
 ## Local Development Workflow
 
-DeepFactory doesn't have a public repository yet. Replace `<repository-url>` with the address of the repository you were given access to.
-
 ```bash
-git clone <repository-url> deepfactory
+git clone https://github.com/chrispangg/deepfactory.git deepfactory
 cd deepfactory
 bun install
 ```
@@ -85,7 +83,7 @@ To read a job's log, run `origin pr checks <number> --log <check>`.
 
 ### Copy of main on GitHub
 
-After each merge, once the tests finish, the `github-sync` job copies `main` to a private GitHub repository. It copies one way and only `main`. Origin stays the source, so don't push to the copy or merge pull requests there. When merges land close together, one run copies them all.
+After each merge, once the tests finish, the `github-sync` job copies `main` to a private GitHub repository (configured via `GITHUB_COPY` in `origin.ci.ts`, currently `chrispangg/deepfactory`). It copies one way and only `main`. Origin stays the source, so don't push to the copy or merge pull requests there. When merges land close together, one run copies them all.
 
 The job never forces a push. It fails without changing anything if `main` on GitHub has commits of its own, or if the GitHub repository is public. A failed copy doesn't fail the other checks. Until it's set up, it passes and says that it skipped.
 
@@ -110,7 +108,7 @@ To check it, compare the two commits. They match after the job finishes:
 
 ```bash
 git ls-remote origin main
-git ls-remote git@github.com:<owner>/<name>.git main
+git ls-remote git@github.com:chrispangg/deepfactory.git main
 ```
 
 ### Docker and PostgreSQL Tests
@@ -194,7 +192,7 @@ bun run build:site   # Build it into apps/site/out
 bun run serve:site   # Open it on http://127.0.0.1:4330
 ```
 
-- **Names and links** are in `apps/site/config.ts`. Until `repositoryUrl` is set, the page has no link to the code, and its install commands say `<repository-url>`.
+- **Names and links** are in `apps/site/config.ts` (including `repositoryUrl`, set to `https://github.com/chrispangg/deepfactory`; if left empty, the page omits the GitHub link and its install commands say `<repository-url>`).
 - **The night scene** replays the runs in `demo/recording.json`, so it changes when you record the demo again. `apps/site/src/player.ts` decides what a power cut does. Change it when the server treats an [interrupted stage](/docs/concepts/blueprints-and-gates#server-restarts) differently.
 - **Still pictures** show before the 3D loads, and instead of it when a visitor prefers less motion or has no WebGL. After changing the scene, take them again with `serve:site` running, then rebuild:
 

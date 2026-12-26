@@ -12,6 +12,7 @@ import {
   type ToolStep,
 } from "../src/features/chat/utils/describe-steps";
 import { SAMPLE_CLOUD_RUNS, SAMPLE_FACTORY, SAMPLE_TASKS } from "../src/lib/sample-data";
+import { MERGE, PARALLEL_GRAPH, scopeOf } from "./parallel-fixtures";
 import type { EventRecord, GateRecord, RunMessageRecord, RunRecord, TaskBudget, TaskRecord } from "../src/types/api";
 
 const at = (second: number) => new Date(Date.UTC(2026, 11, 22, 10, 0, second)).toISOString();
@@ -169,9 +170,9 @@ describe("a run on its own", () => {
   test("shows an unfinished tool call as running only while the run works", () => {
     const events = [event("r1", 1, 2, use("c1", "Bash", { command: "bun test" }))];
     const working = buildChat(standalone(run("r1", { status: "running" }), [], events));
-    expect(working.turns[0]).toMatchObject({ running: { name: "Bash" }, activity: [] });
+    expect(working.turns[0]).toMatchObject({ live: { step: { name: "Bash" } }, activity: [] });
     const stopped = buildChat(standalone(run("r1", { status: "cancelled" }), [], events));
-    expect(stopped.turns[0]!.running).toBeUndefined();
+    expect(stopped.turns[0]!.live).toBeUndefined();
     expect(stopped.turns[0]!.activity).toHaveLength(1);
   });
 
@@ -230,7 +231,7 @@ describe("a Blueprint task", () => {
     );
     expect(leads(source)).toEqual(["Add saved carts", "revise: Smaller", "approved: "]);
     const chat = buildChat(source);
-    expect(chat.gate?.id).toBe("g1");
+    expect(chat.request.gate?.id).toBe("g1");
     expect(chat.request.state).toBe("approval");
     expect(chat.turns.map((t) => t.lead)).toMatchObject([
       {},
@@ -599,4 +600,155 @@ test("every sample run and task opens as a chat", () => {
     expect(chat.turns.length, id).toBeGreaterThan(0);
   }
   expect(loadSampleChat("run_missing")).toBeNull();
+});
+
+describe("stages that run at the same time", () => {
+  const stage = (id: string, stageName: string, second: number, patch: Partial<RunRecord> = {}) => ({
+    run: run(id, { taskId: "t1", stageName, scopePath: scopeOf(stageName), startedAt: at(second), ...patch }),
+  });
+  /** A branch whose latest run is at work hasn't finished, unless it's in `finished`. */
+  const splitAt = (source: ChatSource, mergeRunId?: string, finished: string[] = []) => {
+    if (source.kind !== "task") throw new Error("Expected a task");
+    const { runs } = source.detail;
+    const branches = ["backend", "frontend", "emails"].map((name) => {
+      const last = runs.filter((r) => r.stageName === name || r.scopePath.includes(name)).at(-1);
+      const isOver = !last?.stageName || last.status === "succeeded" || finished.includes(name);
+      const place = { scopePath: ["build"], currentStage: last?.stageName ?? name, scopeWorker: "b" };
+      return { stage: name, scopeStack: isOver ? [] : [place], lastRunId: last?.id ?? null };
+    });
+    source.detail.task.scopeStack = [
+      { scopePath: ["build"], currentStage: "backend", scopeWorker: "b", parallel: { branches, mergeRunId } },
+    ];
+    return buildChat(source, PARALLEL_GRAPH);
+  };
+  const outline = (chat: ReturnType<typeof buildChat>) =>
+    chat.turns.map((turn) => [
+      turn.stage?.label ?? turn.lead?.kind,
+      turn.activity.map((item) => (item.kind === "tools" ? `${item.steps.length} steps` : item.text)).join(", "),
+      turn.live?.step?.name ?? turn.live?.status,
+    ]);
+
+  test("each keep what they say together, and say what they do now", () => {
+    const working = { status: "running" } as const;
+    const chat = splitAt(
+      blueprint(
+        "running",
+        [
+          stage("r1", "plan", 1),
+          stage("r2", "migration", 5, working),
+          stage("r3", "page", 5, working),
+          stage("r4", "emails", 5, { status: "queued" }),
+        ],
+        [
+          event("r1", 1, 2, say("Planned")),
+          event("r2", 1, 6, say("Adding a table")),
+          event("r3", 1, 7, say("Drawing")),
+          event("r2", 2, 8, say("Adding a column")),
+          event("r3", 2, 9, use("c1", "Bash")),
+        ],
+      ),
+    );
+    expect(outline(chat)).toEqual([
+      ["Plan", "Planned", undefined],
+      ["Build › Backend › Migration", "Adding a table, Adding a column", "running"],
+      ["Build › Frontend › Page", "Drawing", "Bash"],
+      ["Build › Emails", "", "queued"],
+    ]);
+    expect(chat.activeRuns.map(({ id }) => id)).toEqual(["r2", "r3", "r4"]);
+    expect(chat.branches.map(({ label, run }) => [label, run.id])).toEqual([
+      ["Backend", "r2"],
+      ["Frontend", "r3"],
+      ["Emails", "r4"],
+    ]);
+  });
+
+  test("put a message under the stage it was sent to, and not under the one that spoke last", () => {
+    const chat = splitAt(
+      blueprint(
+        "running",
+        [
+          {
+            ...stage("r2", "migration", 5, { status: "running" }),
+            messages: [message("r2", 1, 5), message("r2", 2, 8)],
+          },
+          stage("r3", "page", 5, { status: "running" }),
+        ],
+        [
+          event("r2", 1, 6, say("One")),
+          event("r3", 1, 7, say("Two")),
+          event("r3", 2, 9, say("Three")),
+          event("r2", 2, 10, say("Four")),
+        ],
+      ),
+    );
+    expect(outline(chat)).toEqual([
+      ["Build › Backend › Migration", "One", undefined],
+      ["Build › Frontend › Page", "Two, Three", "running"],
+      ["Build › Backend › Migration", "Four", "running"],
+    ]);
+    expect(chat.turns[2]).toMatchObject({ lead: { text: "r2 message 2" }, stage: { isContinued: true } });
+  });
+
+  test("aren't at work again because of a message that waits for the task to end", () => {
+    const chat = splitAt(
+      blueprint(
+        "running",
+        [
+          stage("r2", "migration", 5, { status: "running" }),
+          {
+            ...stage("r4", "emails", 5, { status: "queued" }),
+            messages: [message("r4", 1, 5), { ...message("r4", 2, 9), status: "queued" as const }],
+          },
+        ],
+        [event("r2", 1, 6, say("One")), event("r4", 1, 7, say("Wrote the emails"))],
+      ),
+      undefined,
+      ["emails"],
+    );
+    expect(chat.activeRuns.map(({ id }) => id)).toEqual(["r2"]);
+    expect(chat.queued.map(({ content }) => content)).toEqual(["r4 message 2"]);
+    expect(outline(chat)).toEqual([
+      ["Build › Backend › Migration", "One", "running"],
+      ["Build › Emails", "Wrote the emails", undefined],
+    ]);
+  });
+
+  test("name the stage of each answer", () => {
+    const asked: GateRecord = { ...gate, stageName: "check", runId: "r3", status: "answered" };
+    const chat = splitAt(
+      blueprint(
+        "running",
+        [stage("r3", "check", 5)],
+        [event("r3", 1, 9, { kind: "gate_answered", gateId: gate.id, answer: "approved" })],
+        [asked],
+      ),
+    );
+    expect(chat.turns.at(-1)!.lead).toMatchObject({ stage: "Build › Frontend › Check", answer: "approved" });
+  });
+
+  test("are merged under a heading of its own, with one set of changes from then on", () => {
+    const merge = {
+      run: run("r5", {
+        taskId: "t1",
+        scopePath: ["build"],
+        startedAt: at(20),
+        status: "running",
+        inputs: { mergedRunIds: ["r2", "r3", "r4"] },
+      }),
+    };
+    const chat = splitAt(
+      blueprint(
+        "running",
+        [stage("r2", "api", 5), stage("r3", "check", 5), stage("r4", "emails", 5), merge],
+        [event("r4", 1, 10, say("Wrote the emails")), event("r5", 1, 21, say("Both changed cart.ts"))],
+      ),
+      "r5",
+    );
+    expect(chat.runs.at(-1)!.stageName).toBe(MERGE);
+    expect(outline(chat)).toEqual([
+      ["Build › Emails", "Wrote the emails", undefined],
+      ["Build › Merge", "Both changed cart.ts", "running"],
+    ]);
+    expect(chat.branches).toEqual([]);
+  });
 });

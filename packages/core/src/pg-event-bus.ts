@@ -29,6 +29,7 @@ export type PgEventBusEnvelope =
         type: BridgeableStreamEventType;
         taskId?: string;
         runId?: string;
+        workspaceId?: string;
         seq?: number;
         payload: unknown;
         ts?: string;
@@ -66,6 +67,8 @@ const FORWARDED_STREAM_TYPES = new Set<LiveStreamMessage["type"]>([
   "gate_opened",
   "gate_answered",
   "scores_updated",
+  "workspace_updated",
+  "workspace_message_updated",
 ]);
 
 function serializeEnvelopeSafely(envelope: PgEventBusEnvelope): string {
@@ -84,6 +87,7 @@ function serializeEnvelopeSafely(envelope: PgEventBusEnvelope): string {
         type: envelope.message.type,
         ...(envelope.message.taskId ? { taskId: envelope.message.taskId } : {}),
         ...(envelope.message.runId ? { runId: envelope.message.runId } : {}),
+        ...(envelope.message.workspaceId ? { workspaceId: envelope.message.workspaceId } : {}),
         ...(envelope.message.seq !== undefined ? { seq: envelope.message.seq } : {}),
         payload: { truncated: true },
         ...(envelope.message.ts ? { ts: envelope.message.ts } : {}),
@@ -153,6 +157,7 @@ export class PgEventBusBridge {
           type: msg.type as BridgeableStreamEventType,
           ...(msg.taskId !== undefined ? { taskId: msg.taskId } : {}),
           ...(msg.runId !== undefined ? { runId: msg.runId } : {}),
+          ...(msg.workspaceId !== undefined ? { workspaceId: msg.workspaceId } : {}),
           ...(msg.seq !== undefined ? { seq: msg.seq } : {}),
           payload: msg.payload,
           ts: msg.ts,
@@ -239,6 +244,7 @@ export class PgEventBusBridge {
           type: msg.type,
           ...(msg.taskId !== undefined ? { taskId: msg.taskId } : {}),
           ...(msg.runId !== undefined ? { runId: msg.runId } : {}),
+          ...(msg.workspaceId !== undefined ? { workspaceId: msg.workspaceId } : {}),
           ...(msg.seq !== undefined ? { seq: msg.seq } : {}),
           payload: msg.payload,
         });

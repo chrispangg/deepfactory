@@ -1,15 +1,30 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type { RunMailboxKind, RunRecord, StateStore } from "@deepagentsdk/factory-protocol";
+import type { CompiledFactory } from "@deepagentsdk/factory-spec";
+import type { SecretRedactor } from "./auth-guardrails.ts";
 import type { CloudAgentRunEngine } from "./cloud-agent-runner.ts";
+import { COORDINATOR_TOOLS, executeCoordinatorTool } from "./coordinator-tools.ts";
+import type { BlueprintOrchestrator } from "./orchestrator.ts";
 
 export const MULTI_AGENT_MCP_PATH = "/api/v1/mcp/multi-agent";
 export const MULTI_AGENT_MCP_SERVER_NAME = "deepfactory-agents";
+
+export type RunScopedTokenRole = "coordinator" | "worker";
+
+export interface RunScopedTokenClaims {
+  workspaceId?: string;
+  role?: RunScopedTokenRole;
+}
 
 export interface RunScopedTokenPayload {
   runId: string;
   /** When the token was issued, in milliseconds. It stops working once the run ends after this. */
   iat: number;
   exp: number;
+  /** Optional workspace scope for Foreman Coordinator or workspace-linked turns. */
+  workspaceId?: string;
+  /** Optional role claim ("coordinator" unlocks coordinator tools; defaults to "worker"). */
+  role?: RunScopedTokenRole;
 }
 
 const TOKEN_PREFIX = "sf_run_";
@@ -29,19 +44,28 @@ function signPayload(encodedPayload: string, secret: string): string {
 }
 
 /**
- * Mints a stateless HMAC-SHA256 bearer token scoped strictly to a single Cloud Agent Run.
+ * Mints a stateless HMAC-SHA256 bearer token scoped strictly to a single Cloud Agent Run
+ * (or to a Foreman Coordinator workspace when `claims.role === "coordinator"`).
  * Passed into the sandbox's `deepfactory-agents` MCP headers so an in-sandbox agent
- * can spawn children and exchange mailbox messages without being able to spoof another runId.
+ * can call its allowed tools without being able to spoof another runId or workspaceId.
  */
 export function createRunScopedToken(
   runId: string,
   secret: string,
   ttlSec = 24 * 60 * 60,
+  claims?: RunScopedTokenClaims,
 ): string {
+  const workspaceId = claims?.workspaceId?.trim() || undefined;
+  const role = claims?.role;
+  if (role === "coordinator" && !workspaceId) {
+    throw new Error("Coordinator-scoped MCP token requires a non-empty 'workspaceId' claim.");
+  }
   const payload: RunScopedTokenPayload = {
     runId,
     iat: Date.now(),
     exp: Math.floor(Date.now() / 1000) + ttlSec,
+    ...(workspaceId ? { workspaceId } : {}),
+    ...(role ? { role } : {}),
   };
   const encoded = toBase64Url(JSON.stringify(payload));
   const sig = signPayload(encoded, secret);
@@ -70,11 +94,26 @@ export function verifyRunScopedToken(
 
   try {
     const parsed = JSON.parse(fromBase64Url(encoded).toString("utf8")) as Partial<RunScopedTokenPayload>;
-    const { runId, iat, exp } = parsed;
+    const { runId, iat, exp, workspaceId, role } = parsed;
     // Tokens from versions before `iat` could have been committed to a repository, so none are accepted.
     if (typeof runId !== "string" || typeof iat !== "number" || typeof exp !== "number") return null;
     if (exp < nowSec) return null;
-    return { runId, iat, exp };
+    if (workspaceId !== undefined && (typeof workspaceId !== "string" || !workspaceId.trim())) {
+      return null;
+    }
+    if (role !== undefined && role !== "coordinator" && role !== "worker") {
+      return null;
+    }
+    if (role === "coordinator" && !workspaceId) {
+      return null;
+    }
+    return {
+      runId,
+      iat,
+      exp,
+      ...(workspaceId ? { workspaceId } : {}),
+      ...(role ? { role } : {}),
+    };
   } catch {
     return null;
   }
@@ -317,6 +356,16 @@ export interface MultiAgentMcpServerOptions {
   stateStore: StateStore;
   runEngine: CloudAgentRunEngine;
   tokenSecret: string;
+  /** Optional BlueprintOrchestrator enabling coordinator-role MCP calls to manage Blueprint tasks. */
+  orchestrator?: BlueprintOrchestrator;
+  /** Optional getter for the active server CompiledFactory (used by coordinator-role MCP calls). */
+  getFactory?: () => CompiledFactory | undefined;
+  /** Optional SecretRedactor applied to coordinator tool responses. */
+  secretRedactor?: SecretRedactor;
+  /** Optional cap on simultaneously active child runs and Blueprint tasks per workspace. */
+  maxActiveChildrenPerWorkspace?: number;
+  /** Optional callback to run newly started Blueprint tasks asynchronously (with SSE broadcasting). */
+  onTaskStarted?: (taskId: string) => void;
   /** Polling interval in ms used by wait_for_children (default 200ms). */
   pollIntervalMs?: number;
   /** Longest a spawn_child_run call with `wait` stays open. */
@@ -326,12 +375,19 @@ export interface MultiAgentMcpServerOptions {
 /**
  * Streamable HTTP JSON-RPC 2.0 MCP server enabling live agents inside any sandbox
  * (Claude Code, Codex, custom harnesses) to autonomously spawn child runs,
- * inspect child progress, wait for completion, and exchange durable mailbox messages.
+ * inspect child progress, wait for completion, and exchange durable mailbox messages,
+ * and enabling coordinator-role tokens (`role: "coordinator"`, `workspaceId`) to invoke
+ * the workspace Foreman Coordinator toolset over the exact same endpoint.
  */
 export class MultiAgentMcpServer {
   private readonly stateStore: StateStore;
   private readonly runEngine: CloudAgentRunEngine;
   private readonly tokenSecret: string;
+  private readonly orchestrator?: BlueprintOrchestrator;
+  private readonly getFactory?: () => CompiledFactory | undefined;
+  private readonly secretRedactor?: SecretRedactor;
+  private readonly maxActiveChildrenPerWorkspace?: number;
+  private readonly onTaskStarted?: (taskId: string) => void;
   private readonly pollIntervalMs: number;
   private readonly maxWaitMs: number;
 
@@ -339,6 +395,11 @@ export class MultiAgentMcpServer {
     this.stateStore = options.stateStore;
     this.runEngine = options.runEngine;
     this.tokenSecret = options.tokenSecret;
+    this.orchestrator = options.orchestrator;
+    this.getFactory = options.getFactory;
+    this.secretRedactor = options.secretRedactor;
+    this.maxActiveChildrenPerWorkspace = options.maxActiveChildrenPerWorkspace;
+    this.onTaskStarted = options.onTaskStarted;
     this.pollIntervalMs = options.pollIntervalMs ?? 200;
     this.maxWaitMs = options.maxWaitMs ?? MAX_WAIT_SEC * 1000;
   }
@@ -374,18 +435,50 @@ export class MultiAgentMcpServer {
       return jsonRpcError(null, -32001, "Missing or invalid run-scoped MCP Bearer token.", 401);
     }
 
-    const callerRun = await this.stateStore.getRun(verified.runId);
-    if (!callerRun) {
-      return jsonRpcError(null, -32001, `Caller run '${verified.runId}' no longer exists.`, 401);
-    }
+    const isCoordinator = verified.role === "coordinator";
+    let callerRun: RunRecord | null = null;
+    let coordinatorWorkspace = null;
 
-    // A finished run can start again for a reply, with a new token. `finishedAt` still holds the
-    // previous end then, which keeps the old token from working again.
-    if (
-      isTerminalStatus(callerRun.status) ||
-      (callerRun.finishedAt && verified.iat <= Date.parse(callerRun.finishedAt))
-    ) {
-      return jsonRpcError(null, -32001, "This token stopped working when its run ended.", 401);
+    if (isCoordinator) {
+      if (!verified.workspaceId) {
+        return jsonRpcError(null, -32001, "Coordinator token requires a workspaceId claim.", 401);
+      }
+      coordinatorWorkspace = await this.stateStore.getWorkspace(verified.workspaceId);
+      if (!coordinatorWorkspace || coordinatorWorkspace.status === "archived") {
+        return jsonRpcError(
+          null,
+          -32001,
+          `Coordinator workspace '${verified.workspaceId}' does not exist or is archived.`,
+          401,
+        );
+      }
+      // If the coordinator turn is also backed by a RunRecord, enforce the same liveness & workspace bounds.
+      callerRun = await this.stateStore.getRun(verified.runId);
+      if (callerRun) {
+        if (callerRun.workspaceId && callerRun.workspaceId !== coordinatorWorkspace.id) {
+          return jsonRpcError(null, -32001, "Token runId does not match token workspaceId.", 401);
+        }
+        if (
+          isTerminalStatus(callerRun.status) ||
+          (callerRun.finishedAt && verified.iat <= Date.parse(callerRun.finishedAt))
+        ) {
+          return jsonRpcError(null, -32001, "This token stopped working when its run ended.", 401);
+        }
+      }
+    } else {
+      callerRun = await this.stateStore.getRun(verified.runId);
+      if (!callerRun) {
+        return jsonRpcError(null, -32001, `Caller run '${verified.runId}' no longer exists.`, 401);
+      }
+
+      // A finished run can start again for a reply, with a new token. `finishedAt` still holds the
+      // previous end then, which keeps the old token from working again.
+      if (
+        isTerminalStatus(callerRun.status) ||
+        (callerRun.finishedAt && verified.iat <= Date.parse(callerRun.finishedAt))
+      ) {
+        return jsonRpcError(null, -32001, "This token stopped working when its run ended.", 401);
+      }
     }
 
     let rpc: JsonRpcRequest;
@@ -417,7 +510,7 @@ export class MultiAgentMcpServer {
     }
 
     if (method === "tools/list") {
-      return jsonRpcOk(rpc.id, { tools: MULTI_AGENT_MCP_TOOLS });
+      return jsonRpcOk(rpc.id, { tools: isCoordinator ? COORDINATOR_TOOLS : MULTI_AGENT_MCP_TOOLS });
     }
 
     if (method === "tools/call") {
@@ -428,7 +521,9 @@ export class MultiAgentMcpServer {
           : {};
 
       try {
-        const result = await this.invokeTool(callerRun, toolName, args);
+        const result = isCoordinator
+          ? await this.invokeCoordinatorTool(coordinatorWorkspace!, toolName, args)
+          : await this.invokeTool(callerRun!, toolName, args);
         return jsonRpcOk(rpc.id, {
           content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
           isError: false,
@@ -447,6 +542,30 @@ export class MultiAgentMcpServer {
     }
 
     return jsonRpcError(rpc.id, -32601, `Method '${method}' not found.`);
+  }
+
+  private async invokeCoordinatorTool(
+    workspace: NonNullable<Awaited<ReturnType<StateStore["getWorkspace"]>>>,
+    toolName: string,
+    args: Record<string, unknown>,
+  ): Promise<unknown> {
+    if (!this.orchestrator) {
+      throw new Error("BlueprintOrchestrator is not configured for coordinator MCP tools.");
+    }
+    return executeCoordinatorTool(
+      {
+        workspace,
+        stateStore: this.stateStore,
+        runEngine: this.runEngine,
+        orchestrator: this.orchestrator,
+        factory: this.getFactory?.(),
+        secretRedactor: this.secretRedactor,
+        maxActiveChildrenPerWorkspace: this.maxActiveChildrenPerWorkspace,
+        onTaskStarted: this.onTaskStarted,
+      },
+      toolName,
+      args,
+    );
   }
 
   private waitForChild(callerRunId: string, childRunId: string): Promise<RunRecord | null> {

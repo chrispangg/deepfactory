@@ -11,6 +11,7 @@ import {
 } from "@/lib/agents";
 import { chatRoute } from "@/lib/control-plane-routes";
 import { formatDuration } from "@/lib/format-duration";
+import { isMergeStage, stageLabel, withMergeNames } from "@/lib/stages";
 import { useLiveClock } from "@/lib/use-live-clock";
 import type { RunDetailResponse, RunRecord, RunStatus } from "@/types/api";
 import type { ChatActions } from "../hooks/use-chat-actions";
@@ -42,6 +43,10 @@ function formatTime(iso: string | undefined): string | undefined {
   return Number.isNaN(date.getTime())
     ? iso
     : date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "medium" });
+}
+
+function stepName(run: RunRecord): string | undefined {
+  return isMergeStage(run.stageName) ? stageLabel(run.stageName!) : run.stageName;
 }
 
 function repoLabel(run: RunRecord): string | undefined {
@@ -137,7 +142,7 @@ export function DetailsPanel({
   const [busy, setBusy] = useState<"score" | "interrupt" | "subAgent" | null>(null);
   const [subAgentPrompt, setSubAgentPrompt] = useState("");
 
-  const runs = source.kind === "task" ? source.detail.runs : [source.detail.run];
+  const runs = source.kind === "task" ? withMergeNames(source.detail.runs) : [source.detail.run];
   const run = runs.find((r) => r.id === runId) ?? runs.at(-1);
   const isLive = run?.status === "running" || run?.status === "cancelling";
   const nowMs = useLiveClock(isLive && !isSampleMode);
@@ -160,6 +165,7 @@ export function DetailsPanel({
       : source.events;
 
   const { usage, gitOutcome } = run;
+  const hasNoAgent = run.inputs?.hasNoAgent === true;
   const isSettled = run.status === "succeeded" || run.status === "failed";
   const end = run.finishedAt ? Date.parse(run.finishedAt) : isLive && !isSampleMode ? nowMs : NaN;
   const duration = end - Date.parse(run.startedAt);
@@ -192,7 +198,7 @@ export function DetailsPanel({
             >
               {runs.map((r, i) => (
                 <option key={r.id} value={r.id}>
-                  {i + 1}. {r.stageName ?? r.title ?? r.id} ({STATUS_LABELS[r.status]})
+                  {i + 1}. {stepName(r) ?? r.title ?? r.id} ({STATUS_LABELS[r.status]})
                 </option>
               ))}
             </select>
@@ -210,11 +216,14 @@ export function DetailsPanel({
           </Row>
           <Row label="Cost">{usage?.costUsd !== undefined && formatCost(usage.costUsd)}</Row>
           <Row label="Agent">
-            {getAgentName(run.harnessType)}
-            {isPracticeAgent(run.harnessType) && ", which uses no model and changes nothing"}
+            {hasNoAgent ? "None. The server merged the work itself." : getAgentName(run.harnessType)}
+            {!hasNoAgent &&
+              isPracticeAgent(run.harnessType) &&
+              ", which uses no model and changes nothing"}
           </Row>
           <Row label="Model">
-            {!isPracticeAgent(run.harnessType) &&
+            {!hasNoAgent &&
+              !isPracticeAgent(run.harnessType) &&
               [
                 getAgentModel(run) ?? "Not known, because the agent didn't say",
                 run.reasoningLevel && `${run.reasoningLevel} reasoning`,
@@ -284,11 +293,11 @@ export function DetailsPanel({
                   onClick={onOpenFactory}
                   className={`text-left font-mono text-xs ${LINK_CLASS}`}
                 >
-                  {run.stageName ?? run.taskId}
+                  {stepName(run) ?? run.taskId}
                 </button>
               ) : (
                 <Link href={chatRoute(run.taskId)} className={`font-mono text-xs ${LINK_CLASS}`}>
-                  {run.stageName ?? run.taskId}
+                  {stepName(run) ?? run.taskId}
                 </Link>
               ))}
           </Row>

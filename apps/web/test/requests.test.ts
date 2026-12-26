@@ -24,6 +24,7 @@ import {
   parseRunOptions,
 } from "../src/features/requests/utils/run-options";
 import { SAMPLE_FACTORY } from "../src/lib/sample-data";
+import { MERGE, PARALLEL_GRAPH, scopeOf } from "./parallel-fixtures";
 import type { GateRecord, RepoFactoryCheck, RunRecord, TaskListItem } from "../src/types/api";
 
 const at = (minute: number) => new Date(Date.UTC(2026, 11, 22, 10, minute)).toISOString();
@@ -518,4 +519,91 @@ test.each([
   [60 * 24 * 3, "3 days"],
 ])("%i minutes ago reads %s", (minutes, expected) => {
   expect(formatAge(at(0), Date.parse(at(0)) + minutes * 60_000)).toBe(expected);
+});
+
+describe("stages that run at the same time", () => {
+  const stage = (name: string, status: RunRecord["status"] = "succeeded") => ({
+    name,
+    scopePath: scopeOf(name),
+    visits: 1,
+    runId: `run-${name}`,
+    status,
+    startedAt: at(1),
+  });
+  const open = (name: string, minute: number): GateRecord => ({
+    ...gate,
+    id: `gate-${name}`,
+    stageName: name,
+    runId: `run-${name}`,
+    createdAt: at(minute),
+  });
+  /** `places` is where each branch is, or undefined once it has finished. */
+  const build = (
+    status: TaskListItem["task"]["status"],
+    stages: ReturnType<typeof stage>[],
+    places: Record<string, string | undefined>,
+    openGates: GateRecord[] = [],
+    runs: RunRecord[] = [],
+  ) => {
+    const item = task("t1", status, { stages, openGates, openGate: openGates[0] });
+    const branches = Object.entries(places).map(([name, place]) => ({
+      stage: name,
+      scopeStack: place ? [{ scopePath: [], currentStage: place, scopeWorker: "builder" }] : [],
+      lastRunId: `run-${place ?? name}`,
+    }));
+    item.task.scopeStack = [
+      { scopePath: ["build"], currentStage: "backend", scopeWorker: "builder", parallel: { branches } },
+    ];
+    return buildRequests({ tasks: [item], runs, openGates: [], graph: PARALLEL_GRAPH })[0]!;
+  };
+  const current = (request: ReturnType<typeof build>) =>
+    request.currentStages.map(({ name, state }) => `${name} ${state}`);
+
+  test("need you while any of them waits, with every approval listed oldest first", () => {
+    const request = build(
+      "running",
+      [stage("plan"), stage("migration"), stage("page"), stage("check"), stage("emails", "running")],
+      { backend: "migration", frontend: "check", emails: "emails" },
+      [open("check", 3), open("migration", 4)],
+    );
+    expect(request.state).toBe("approval");
+    expect(request.gates.map(({ id }) => id)).toEqual(["gate-check", "gate-migration"]);
+    expect(request.gate?.id).toBe("gate-check");
+    expect(current(request)).toEqual(["migration approval", "check approval", "emails working"]);
+  });
+
+  test("keep every open approval of a task the server lists them for one by one", () => {
+    const enriched = [open("migration", 4), open("check", 3)].map((item) => ({ gate: item, taskPrompt: "Task", taskStatus: "waiting" }));
+    const [request] = buildRequests({ tasks: [], runs: [], openGates: enriched });
+    expect(request!.gates.map(({ id }) => id)).toEqual(["gate-check", "gate-migration"]);
+  });
+
+  test("show the one that failed and the ones that carry on", () => {
+    const request = build(
+      "running",
+      [stage("plan"), stage("migration", "failed"), stage("page", "running"), stage("emails")],
+      { backend: "migration", frontend: "page", emails: undefined },
+      [],
+      [run("run-page", { taskId: "t1", stageName: "page", scopePath: scopeOf("page"), status: "running" })],
+    );
+    expect(request.state).toBe("working");
+    expect(current(request)).toEqual(["migration failed", "page working"]);
+  });
+
+  test("are over once finished, even if someone writes to one of them after that", () => {
+    const request = build(
+      "waiting_on_gate",
+      [stage("plan"), stage("migration"), stage("check"), stage("emails", "queued")],
+      { backend: "migration", frontend: undefined, emails: undefined },
+      [open("migration", 4)],
+      [run("run-emails", { taskId: "t1", stageName: "emails", scopePath: scopeOf("emails"), status: "queued" })],
+    );
+    expect(current(request)).toEqual(["migration approval"]);
+  });
+
+  test("are at their merge once all of them have finished", () => {
+    const stages = [stage("plan"), stage("api"), stage("check"), stage("emails"), stage(MERGE, "running")];
+    const request = build("running", stages, { backend: undefined, frontend: undefined, emails: undefined });
+    expect(request.currentStages).toMatchObject([{ name: MERGE, label: "Merge", state: "working" }]);
+  });
 });

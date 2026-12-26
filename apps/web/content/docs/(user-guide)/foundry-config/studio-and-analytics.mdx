@@ -27,7 +27,7 @@ Old addresses continue to work:
 The **Server factory** page inspects the default factory loaded by the server — used for runs on repositories without their own `factory/` folder (or when a run explicitly selects the server factory). It has three tabs:
 
 - **Overview** — Server health status, sign-in and repo-factory status, configured runtime providers (database, artifacts, secrets, sandboxes, agents), worker/runner/stage/scorer counts, and tables for workers, runners, default repositories, and scorers.
-- **Blueprint** (`?view=blueprint`) — Read-only visualization of the server's Blueprint graph (collapsible stage outline on phones) and stage details (instructions, inputs/outputs, approvals, worker, planned agent, and next transitions).
+- **Blueprint** (`?view=blueprint`) — Read-only visualization of the server's Blueprint graph (collapsible stage outline on phones) and stage details (instructions, inputs/outputs, approvals, worker, planned agent, and next transitions). [Stages that run at the same time](/docs/foundry-config/blueprints#stages-that-run-at-the-same-time) are drawn side by side and meet at **Merge**.
 - **Factory files** (`?view=files`) — Read-only viewer of every Open Factory Spec file under the server's factory root (`factory.yaml`, `workers/`, `stages/`, `scorers/`, `runners/`, `automations/`, `webhooks/`, `skills/`, `benchmarks/`).
 
 To propose changes to a repository's own `factory/` files, open **Factory files** inside any run on that repository and [open a pull request](/docs/foundry-config/repo-factories#editing-a-repos-factory-from-a-run).

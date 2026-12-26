@@ -120,8 +120,8 @@ export function RequestsHome({
       isSampleMode={isSampleMode}
       nowMs={nowMs}
       canApprove={canWrite}
-      isApproving={Boolean(request.gate && approvingGateIds.has(request.gate.id))}
-      onApprove={({ gate }) => gate && onApprove(gate)}
+      approvingGateIds={approvingGateIds}
+      onApprove={onApprove}
     />
   );
 

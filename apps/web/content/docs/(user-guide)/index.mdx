@@ -10,7 +10,7 @@ Run the exact same GitOps factory definition (`factory.yaml`, `workers/`, `runne
 ## Core Capabilities
 
 - **Cloud Agent Runs** — Launch sandboxed coding agents (`claude-code`, `codex`, `opencode`, `gemini-cli`, `pi`, `mock`, or custom CLIs) with live SSE transcripts, changes grouped by file, multi-turn follow-ups, cooperative cancellation, and opt-in pull request delivery across GitHub, GitLab, and Azure DevOps.
-- **Blueprints & Human Gates** — Execute durable database-backed multi-stage DAGs with nested scopes, conditional routing evaluators, same-worker session continuity, and stateless human approval gates.
+- **Blueprints & Human Gates** — Execute durable database-backed multi-stage DAGs with nested scopes, [stages that run at the same time](/docs/concepts/blueprints-and-gates#stages-that-run-at-the-same-time), conditional routing evaluators, same-worker session continuity, and stateless human approval gates.
 - **Factories in Repos** — Keep a factory in a repo's `factory/` folder, and runs on that repo [use it within the server's limits](/docs/foundry-config/repo-factories).
 - **Automations & Interactive Triggers** — Dispatch runs from GitHub webhooks, `/deepfactory` PR comments, Slack slash commands and mentions, Microsoft Teams outgoing webhooks, custom signed webhooks, or 5-field UTC cron schedules.
 - **Scorers, Benchmarks & Analytics** — Evaluate completed runs with LLM judges, run multi-configuration benchmark suites, inspect token and USD spend by worker/model/day, inspect the server's factory and health, and manage per-repo secrets as an admin.
