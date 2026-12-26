@@ -6,6 +6,7 @@ import { cp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { unpack } from "../../demo/recording";
 import { site } from "./config";
+import { renderHomeHtml } from "./render";
 import { runsOf } from "./runs";
 
 const here = import.meta.dir;
@@ -60,25 +61,8 @@ const policy = [
   "base-uri 'none'",
   "form-action 'none'",
 ].join("; ");
-const values: Record<string, string> = {
-  ...site,
-  entry,
-  policy,
-  style,
-  clone: site.repositoryUrl
-    ? site.repositoryUrl.endsWith(".git")
-      ? site.repositoryUrl
-      : `${site.repositoryUrl}.git`
-    : "<repository-url>",
-};
 const template = await Bun.file(join(here, "src/index.html")).text();
-const html = template
-  .replace(/<!--repository-->(.*?)<!--\/repository-->/gs, site.repositoryUrl ? "$1" : "")
-  .replace(/{{(\w+)}}/g, (_, key: string) => {
-    const value = values[key];
-    if (value === undefined) throw new Error(`index.html asks for ${key}, which build.ts doesn't have.`);
-    return key === "style" ? value : value.replaceAll("<", "&lt;");
-  });
+const html = renderHomeHtml(template, site, { entry, policy, style });
 await Bun.write(join(out, "index.html"), html);
 
 for (const { path } of bundle.outputs) {

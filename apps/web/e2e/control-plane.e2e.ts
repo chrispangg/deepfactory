@@ -171,6 +171,7 @@ test("warns when anyone who can reach the server can use it", async ({ page }) =
 
 test("defaults to dark theme and syncs the light mode toggle across Control Plane and docs", async ({
   page,
+  isMobile,
 }) => {
   await page.goto("/");
   await expect(page.getByRole("button", { name: "Start run" })).toBeVisible();
@@ -185,6 +186,13 @@ test("defaults to dark theme and syncs the light mode toggle across Control Plan
   await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
   await expect(html).not.toHaveClass(/\bdark\b/);
   await expectNoSidewaysScroll(page);
+
+  if (isMobile) {
+    await page.getByRole("button", { name: "Open Sidebar" }).click();
+  }
+  await expect(
+    page.getByRole("link", { name: "GitHub" }).and(page.locator('[href="https://github.com/chrispangg/deepfactory"]')).first(),
+  ).toBeVisible();
 
   await page.reload();
   await expect(html).not.toHaveClass(/\bdark\b/);

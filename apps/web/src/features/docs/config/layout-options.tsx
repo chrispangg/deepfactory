@@ -2,7 +2,8 @@ import type { BaseLayoutProps } from "fumadocs-ui/layouts/shared";
 import { Bot } from "lucide-react";
 import { BrandMark } from "@/components/brand-mark";
 
-const GITHUB_URL = process.env.NEXT_PUBLIC_GITHUB_URL || undefined;
+const DEFAULT_GITHUB_URL = "https://github.com/chrispangg/deepfactory";
+const GITHUB_URL = (process.env.NEXT_PUBLIC_GITHUB_URL ?? DEFAULT_GITHUB_URL).trim() || undefined;
 
 export function docsLayoutOptions(): BaseLayoutProps {
   return {

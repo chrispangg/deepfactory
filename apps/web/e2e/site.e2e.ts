@@ -133,6 +133,24 @@ test("without WebGL, the page shows a picture and the buttons work", async ({ pa
   await expect(story(page)).toContainText("Lights out.");
 });
 
+test("the page links to the GitHub repository and uses the real clone URL", async ({ page }) => {
+  await page.goto("/");
+
+  const commands = page.locator("#commands");
+  await expect(commands).toContainText("git clone https://github.com/chrispangg/deepfactory.git deepfactory");
+  const html = await page.content();
+  expect(html).not.toContain("<repository-url>");
+  expect(html).not.toContain("&lt;repository-url>");
+
+  const navLink = page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "GitHub" });
+  await expect(navLink).toBeVisible();
+  await expect(navLink).toHaveAttribute("href", "https://github.com/chrispangg/deepfactory");
+
+  const footerLink = page.locator("footer").getByRole("link", { name: "GitHub" });
+  await expect(footerLink).toBeVisible();
+  await expect(footerLink).toHaveAttribute("href", "https://github.com/chrispangg/deepfactory");
+});
+
 test("the page fits narrow screens, and its docs open", async ({ page }) => {
   await page.goto("/");
   await expectNoSidewaysScroll(page);
