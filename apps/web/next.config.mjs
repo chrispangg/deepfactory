@@ -10,6 +10,10 @@ const demoRequest = process.env.NEXT_PUBLIC_DEMO_REQUEST ?? "";
 
 const nextConfig = {
   reactStrictMode: true,
+  typescript: {
+    // CI's `build` job sets this because the required `types` job already runs full TypeScript checks.
+    ignoreBuildErrors: process.env.DEEPFACTORY_SKIP_NEXT_TYPECHECK === "1",
+  },
   env: {
     // Always defined, because the build drops code behind an empty setting but not a missing one.
     NEXT_PUBLIC_DEMO_REQUEST: demoRequest,

@@ -244,4 +244,25 @@ describe(".github/workflows/ci.yml", () => {
     expect(testStep).toContain("bun test --parallel=4 packages/adapter-store-drizzle apps/cli/test -t postgres");
     expect(workflow.jobs.unit!.steps.some((step) => step.run === "bun test --parallel=4")).toBe(true);
   });
+
+  test("skips redundant Next.js typecheck in CI build and builds web before CLI/demo", async () => {
+    const workflow = loadWorkflow();
+    const originJobs = await loadOriginPrJobs();
+
+    expect(originJobs.build!.env).toEqual({
+      NEXT_TELEMETRY_DISABLED: "1",
+      DEEPFACTORY_SKIP_NEXT_TYPECHECK: "1",
+    });
+    expect(workflow.jobs.build!.env).toEqual({
+      DEEPFACTORY_SKIP_NEXT_TYPECHECK: "1",
+    });
+
+    const buildRuns = workflow.jobs.build!.steps.map((step) => step.run ?? "");
+    const webIndex = buildRuns.findIndex((run) => run.includes("bun run build:web"));
+    const parallelIndex = buildRuns.findIndex(
+      (run) => run.includes("bun run build:cli") && run.includes("bun run build:demo") && run.includes("bun run build:site"),
+    );
+    expect(webIndex).toBeGreaterThan(-1);
+    expect(parallelIndex).toBeGreaterThan(webIndex);
+  });
 });

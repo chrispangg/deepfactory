@@ -65,6 +65,8 @@ jobs:
     name: Web build
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      DEEPFACTORY_SKIP_NEXT_TYPECHECK: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -90,9 +92,15 @@ jobs:
             nextjs-${{ runner.os }}-
       - run: bun install --frozen-lockfile
       - run: bun run build:web
-      - run: bun run build:cli
-      - run: bun run build:demo
-      - run: bun run build:site
+      - name: Build CLI, demo, and site in parallel
+        run: |
+          bun apps/cli/scripts/build-file.ts --licenses-only dist/LICENSES.txt || exit $?
+          bun run build:cli -- --licenses dist/LICENSES.txt & pid_cli=$!
+          (bun run build:demo && bun run build:site) & pid_demo=$!
+          status=0
+          wait "$pid_cli" || status=$?
+          wait "$pid_demo" || status=$?
+          exit "$status"
       - name: Upload build outputs
         uses: actions/upload-artifact@v4
         with:

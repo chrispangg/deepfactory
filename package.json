@@ -13,7 +13,7 @@
     "apps/*"
   ],
   "scripts": {
-    "typecheck": "bunx tsc --noEmit -p tsconfig.json && bunx tsc --noEmit -p demo/tsconfig.json && bunx tsc --noEmit -p apps/site/tsconfig.json && bun run --cwd apps/web typecheck",
+    "typecheck": "bun scripts/typecheck.ts",
     "test": "bun test",
     "build:web": "bun run --cwd apps/web build",
     "build:cli": "bun apps/cli/scripts/build-file.ts",

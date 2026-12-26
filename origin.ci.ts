@@ -44,6 +44,7 @@ const UNIT_SELECT_ON = [
   "factory/**",
   "examples/**",
   "scripts/github-sync.sh",
+  "scripts/typecheck.ts",
   "AGENTS.md",
   "LICENSE",
   "THIRD_PARTY_NOTICES.md",
@@ -74,14 +75,15 @@ const installBun = [
 
 /** A cacheable job with Bun and the packages from bun.lock installed. */
 function bunJob(name: string, steps: string[], options: Partial<JobSpec> = {}): JobSpec {
+  const { env, ...rest } = options;
   return {
     name,
     timeout: "20m",
     egress: { allow: [NPM], reproducible: true },
     checkout: { git: false },
     reportWhenUnselected: "skipped",
-    env: { NEXT_TELEMETRY_DISABLED: "1" },
-    ...options,
+    ...rest,
+    env: { NEXT_TELEMETRY_DISABLED: "1", ...env },
     steps: [...installBun, "bun install --frozen-lockfile", ...steps],
   };
 }
@@ -120,6 +122,7 @@ origin(({ event, branch }) => {
         inputs: [
           ...WORKSPACE_MANIFESTS,
           "tsconfig.json",
+          "scripts/**/*.ts",
           "test/**/*.ts",
           "packages/*/src/**",
           "packages/*/test/**",
@@ -147,36 +150,53 @@ origin(({ event, branch }) => {
         // `apps/web/test/check-scripts.test.ts` checks that every docs page listed in AGENTS.md exists.
         inputs: [...UNIT_SELECT_ON, "apps/web/content/docs/**"],
       }),
-      // The command as one file takes its list of licenses from the web app's build, so it comes right after it.
-      build: bunJob("Web build", ["bun run build:web", "bun run build:cli", "bun run build:demo", "bun run build:site"], {
-        inputs: [
-          ...WORKSPACE_MANIFESTS,
-          "tsconfig.json",
-          ...CORE_SRC,
-          "apps/cli/scripts/**",
-          "apps/cli/licenses/**",
-          "apps/web/next.config.mjs",
-          "apps/web/postcss.config.mjs",
-          "apps/web/tsconfig.json",
-          "apps/web/components.json",
-          "apps/web/src/**",
-          "apps/web/content/docs/**",
-          "demo/tsconfig.json",
-          "demo/build.ts",
-          "demo/recording.ts",
-          "demo/recording.json",
-          "demo/stand-in.ts",
-          "apps/site/tsconfig.json",
-          "apps/site/build.ts",
-          "apps/site/config.ts",
-          "apps/site/render.ts",
-          "apps/site/runs.ts",
-          "apps/site/src/**",
-          "LICENSE",
-          "THIRD_PARTY_NOTICES.md",
+      // Collect web licenses right after `build:web` (before `build:demo` rewrites `apps/web/.next`),
+      // then compile the CLI in parallel with `build:demo && build:site`. `types` already checks TS.
+      build: bunJob(
+        "Web build",
+        [
+          "bun run build:web",
+          [
+            "bun apps/cli/scripts/build-file.ts --licenses-only dist/LICENSES.txt || exit $?",
+            "bun run build:cli -- --licenses dist/LICENSES.txt & pid_cli=$!",
+            "(bun run build:demo && bun run build:site) & pid_demo=$!",
+            "status=0",
+            'wait "$pid_cli" || status=$?',
+            'wait "$pid_demo" || status=$?',
+            'exit "$status"',
+          ].join("\n"),
         ],
-        outputs: ["apps/web/out/**", "apps/web/out-demo/**", "apps/site/out/**"],
-      }),
+        {
+          env: { DEEPFACTORY_SKIP_NEXT_TYPECHECK: "1" },
+          inputs: [
+            ...WORKSPACE_MANIFESTS,
+            "tsconfig.json",
+            ...CORE_SRC,
+            "apps/cli/scripts/**",
+            "apps/cli/licenses/**",
+            "apps/web/next.config.mjs",
+            "apps/web/postcss.config.mjs",
+            "apps/web/tsconfig.json",
+            "apps/web/components.json",
+            "apps/web/src/**",
+            "apps/web/content/docs/**",
+            "demo/tsconfig.json",
+            "demo/build.ts",
+            "demo/recording.ts",
+            "demo/recording.json",
+            "demo/stand-in.ts",
+            "apps/site/tsconfig.json",
+            "apps/site/build.ts",
+            "apps/site/config.ts",
+            "apps/site/render.ts",
+            "apps/site/runs.ts",
+            "apps/site/src/**",
+            "LICENSE",
+            "THIRD_PARTY_NOTICES.md",
+          ],
+          outputs: ["apps/web/out/**", "apps/web/out-demo/**", "apps/site/out/**"],
+        },
+      ),
       docs: bunJob("Docs check", ["bun run docs:check"], {
         platform: LIGHT_PLATFORM,
         inputs: [

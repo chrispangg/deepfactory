@@ -1,6 +1,8 @@
 # Checks on every pull request
 
 - `origin.ci.ts` runs types, unit tests, the web build, the docs check, the import check (`apps/web/scripts/check-imports.mjs`), the docs change check (`check-docs-changed.mjs`, pull requests only), the sample factory and the browser tests on Origin CI, for every pull request and every push to `main`.
+- `types` runs `bun run typecheck` (`scripts/typecheck.ts`), which checks root, `demo/`, `apps/site/`, and `apps/web/` (`next typegen`, then `tsconfig.json` and `tsconfig.test.json`) concurrently.
+- `build` sets `DEEPFACTORY_SKIP_NEXT_TYPECHECK=1` (local builds and `bun run verify` keep Next.js TypeScript checking on), runs `bun run build:web`, collects web + CLI licenses right away before `build:demo` rewrites `apps/web/.next`, and then runs `build:cli` in parallel with `build:demo && build:site`.
 - `.github/workflows/ci.yml` mirrors every pull-request job from `origin.ci.ts` on GitHub Actions and runs strictly on `pull_request` targeting `main`. `test/ci-workflow.test.ts` checks YAML syntax, trigger/permissions/concurrency, Bun version, and 1:1 job/command parity with `origin.ci.ts`.
 - When you add or change a job in `origin.ci.ts`, update `.github/workflows/ci.yml` in the same PR so `test/ci-workflow.test.ts` stays green.
 - Read results with `origin pr checks <number>`, and a job's log with `--log <check>`. If a pull request has no checks at all, see whether it conflicts with `main`: Origin started none for one that did.

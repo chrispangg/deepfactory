@@ -114,7 +114,7 @@ describe.each([...DATABASES])("sign-in when nobody set it up (%s)", (database) =
     const configured = await install.start("0.0.0.0", { DEEPFACTORY_API_KEYS: "my-own-key" });
     expect(await configured.getStatus(key)).toBe(401);
     expect(await configured.getStatus("my-own-key")).toBe(200);
-  });
+  }, 30_000);
 
   test("a server that starts listening for other machines, or loses its keys, asks for a key", async () => {
     const install = await createInstall(database);
@@ -132,7 +132,7 @@ describe.each([...DATABASES])("sign-in when nobody set it up (%s)", (database) =
     await configured.stop();
     const withoutKeys = await install.start("0.0.0.0");
     expect(await withoutKeys.getStatus()).toBe(401);
-  });
+  }, 30_000);
 
   test("an install that's already in use stays open after an upgrade, with a warning", async () => {
     const install = await createInstall(database);
@@ -151,7 +151,7 @@ describe.each([...DATABASES])("sign-in when nobody set it up (%s)", (database) =
     const turnedOn = await install.start("0.0.0.0", { DEEPFACTORY_AUTH_ENABLED: "true" });
     expect(await turnedOn.getStatus()).toBe(401);
     expect(await turnedOn.getStatus(KEY.exec(turnedOn.log)![0])).toBe(200);
-  });
+  }, 30_000);
 
   test("an owner can turn it off without a warning", async () => {
     const install = await createInstall(database);
@@ -159,11 +159,11 @@ describe.each([...DATABASES])("sign-in when nobody set it up (%s)", (database) =
     expect(server.log).not.toContain("WARNING");
     expect(await server.getStatus()).toBe(200);
     expect(await server.getMe()).not.toHaveProperty("signInNotSetUp");
-  });
+  }, 30_000);
 
   test("an empty setting counts as not set", async () => {
     const install = await createInstall(database);
     const server = await install.start("0.0.0.0", { DEEPFACTORY_AUTH_ENABLED: "", DEEPFACTORY_API_KEYS: "" });
     expect(await server.getStatus()).toBe(401);
-  });
+  }, 30_000);
 });

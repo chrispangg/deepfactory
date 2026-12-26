@@ -67,7 +67,7 @@ bun run verify
 
 `bun run verify` executes thirteen sequential checks:
 
-1. `bun run typecheck` — Workspace TypeScript check (`tsc --noEmit`) plus `next typegen && tsc --noEmit` inside `apps/web`, including its tests (`tsconfig.test.json`), and checks of `demo/` and `apps/site`.
+1. `bun run typecheck` — Runs the workspace TypeScript targets (`tsconfig.json`, `demo/tsconfig.json`, `apps/site/tsconfig.json`, and `apps/web` `next typegen` followed by `tsconfig.json` and `tsconfig.test.json`) concurrently via `scripts/typecheck.ts` with prefixed error output.
 2. `bun test` — Full unit, integration, and protocol conformance test suite across all packages.
 3. `bun run build:web` — Builds the Next.js 16 static export into `apps/web/out` (including Fumadocs MDX compilation, static search index, and `/llms.txt` / `/llms-full.txt`).
 4. `bun run build:cli` — Builds [the command as one file](#the-command-as-one-file) into `dist/`, and fails if a package in it has no license file.
@@ -98,7 +98,7 @@ bun run build:web
 | --- | --- |
 | `types` | `bun run typecheck` |
 | `unit` | `bun test --parallel=4` |
-| `build` | `bun run build:web`, `bun run build:cli`, `bun run build:demo` and `bun run build:site` |
+| `build` | `bun run build:web` first, then `bun run build:cli` in parallel with `bun run build:demo && bun run build:site` (with `DEEPFACTORY_SKIP_NEXT_TYPECHECK=1`, since `types` already checks all TypeScript configs; local builds and `bun run verify` still run Next.js TypeScript checks) |
 | `docs` | `bun run docs:check` |
 | `docs-changed` | `bun run docs:changed`, on pull requests only (keeps `.git` for `git diff HEAD^1`) |
 | `imports` | `bun run imports:check` |
@@ -252,6 +252,8 @@ Nothing from this repository is on disk next to that file. If the command needs 
 The build also collects the licenses of the npm packages in the command and the web app, from what the two builds used. `apps/cli/licenses/` has Bun's own.
 
 After raising the version of Bun, save its new `LICENSE.md` there under the new version. `build:cli --all` stops until you do.
+
+`bun run build:cli -- --all` cross-compiles and packages all release targets (`darwin-arm64`, `linux-arm64`, `linux-x64`) concurrently in isolated staging and temp directories, then writes deterministic `dist/SHA256SUMS`.
 
 ### Other Checks
 
