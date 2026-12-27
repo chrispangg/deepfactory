@@ -163,7 +163,8 @@ describe("reading a repo's factory", () => {
       await problemsOf({ "factory.yaml": "name: [" });
       expect(left()).toEqual(before);
     } finally {
-      process.env.TMPDIR = previous;
+      if (previous === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = previous;
       rmSync(own, { recursive: true, force: true });
     }
   });
