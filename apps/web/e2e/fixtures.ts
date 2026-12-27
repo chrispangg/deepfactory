@@ -3,7 +3,7 @@ import { test as base, expect, type Page } from "@playwright/test";
 export { expect, type Page };
 
 /** Fails a test on any browser console error it hasn't cleared. */
-export const test = base.extend<{ consoleErrors: string[] }>({
+export const test = base.extend<{ consoleErrors: string[]; settleRoutes: void }>({
   consoleErrors: [
     async ({ page }, use) => {
       const errors: string[] = [];
@@ -13,6 +13,16 @@ export const test = base.extend<{ consoleErrors: string[] }>({
       page.on("pageerror", (error) => errors.push(error.message));
       await use(errors);
       expect(errors, "browser console errors").toEqual([]);
+    },
+    { auto: true },
+  ],
+  // A route handler can still be fetching a response when the test ends — a request the page made
+  // is answered after the page is gone. route.fetch() then rejects with "Test ended" and Playwright
+  // reports the run as failed, even though every test passed. Let those in-flight routes go.
+  settleRoutes: [
+    async ({ page }, use) => {
+      await use();
+      await page.unrouteAll({ behavior: "ignoreErrors" }).catch(() => {});
     },
     { auto: true },
   ],
