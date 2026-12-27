@@ -104,7 +104,7 @@ flowchart TB
 - **Durable Blueprints, Parallel Stages & Stateless Gates** — Run database-backed multi-stage DAGs with nested scopes, LLM or deterministic routing evaluators, same-worker session continuity, parallel stage groups (`x-deepfactory.parallel`) merged into one pull request, configurable loop limits (`DEEPFACTORY_BLUEPRINT_MAX_STEPS`), crash recovery without repeating finished stages, and zero-idle-sandbox approval gates. ([Blueprints & Gates](./apps/web/content/docs/(user-guide)/concepts/blueprints-and-gates.mdx))
 - **Pluggable Multi-Harness & Multi-Agent Runtime** — Mix `claude-code`, `codex`, `opencode`, `gemini-cli`, `pi`, `mock`, and custom CLI harnesses across workers in the same Blueprint. Every sandbox receives a run-scoped Streamable HTTP MCP bridge (`POST /api/v1/mcp/multi-agent`) so agents can spawn `spawnableBy` child runs, wait on results, and exchange durable `run_mailbox` messages. ([Workers & Harnesses](./apps/web/content/docs/(user-guide)/foundry-config/workers-and-harnesses.mdx) · [Multi-Agent Orchestration](./apps/web/content/docs/(user-guide)/cloud-runs/multi-agent-orchestration.mdx))
 - **Control Plane + Single-File `deepfactory` CLI** — Launch and follow runs from the Web UI (chat or terminal view, grouped file diffs, multi-turn follow-ups, cooperative cancellation), REST, GitHub PR comments (`/deepfactory`), Slack, Microsoft Teams, webhooks, cron, or your terminal (`deepfactory send`, `approve`, `revise`, `reply`, `stop`). Build `dist/deepfactory` as a single self-contained binary with zero runtime dependencies. ([CLI Reference](./apps/web/content/docs/(user-guide)/reference/cli.mdx))
-- **Security, Repo Secrets & Spend Analytics** — Built-in API key and `HttpOnly` session-cookie auth with RBAC (`admin`, `operator`, `viewer`), `Sec-Fetch-Site` CSRF protection, write-only per-repo secrets (`/settings/admin/secrets`), `EgressProxy` `networkPolicy` enforcement, server-counted token/USD budget caps per run and per Blueprint task, LLM rubric scorers, benchmark matrices, and spend analytics (`/settings/admin/analytics`). ([Security & Networking](./apps/web/content/docs/self-hosting/security-and-networking.mdx) · [Admin & Analytics](./apps/web/content/docs/(user-guide)/foundry-config/studio-and-analytics.mdx))
+- **Security, Repo Secrets & Spend Analytics** — Built-in API key and `HttpOnly` session-cookie auth with RBAC (`admin`, `operator`, `viewer`), `Sec-Fetch-Site` CSRF protection, provider API keys managed in **Settings → Providers** (encrypted at rest, env vars as optional fallbacks), write-only per-repo secrets (`/settings/admin/secrets`), `EgressProxy` `networkPolicy` enforcement, server-counted token/USD budget caps per run and per Blueprint task, LLM rubric scorers, benchmark matrices, and spend analytics (`/settings/admin/analytics`). ([Security & Networking](./apps/web/content/docs/self-hosting/security-and-networking.mdx) · [Admin & Analytics](./apps/web/content/docs/(user-guide)/foundry-config/studio-and-analytics.mdx))
 - **Strict Open Factory Spec `v0.2.0` Conformance** — Bundles the published `v0.2.0` JSON Schemas verbatim and fails closed with clear compile diagnostics on unsupported fields instead of silently ignoring them. ([Spec Support Matrix](./apps/web/content/docs/(user-guide)/concepts/spec-support.mdx))
 
 ## 5-Minute Quickstart
@@ -126,11 +126,10 @@ The first start builds the default sandbox image (`deepfactory-agents:2`, ~2.8 G
 - **Integrated Docs:** `http://localhost:4310/docs`
 - **Health Check:** `http://localhost:4310/api/health`
 
-`DEEPFACTORY_HARNESS` defaults to `mock` for zero-key first boot so you can test runs, Blueprints, gates, scorers, repo secrets, and analytics immediately. To run real coding agents, set `DEEPFACTORY_HARNESS=auto` and add the API keys you use in `.env`, then restart:
+`DEEPFACTORY_HARNESS` defaults to `auto`, and the first boot with no provider keys runs the built-in practice agent (`mock`) so you can test runs, Blueprints, gates, scorers, repo secrets, and analytics immediately. To run real coding agents, sign in and add the API keys you use in **Settings → Providers** (`/settings/admin/providers`): keys are stored encrypted on the server and take effect on the next run with no restart and no redeploy. The optional `.env` route still works as a fallback — set the keys there and restart:
 
 ```bash
-# In .env:
-# DEEPFACTORY_HARNESS=auto
+# In .env (optional — a key saved in Settings → Providers wins):
 # DEEPSEEK_API_KEY=sk-...   # used by the default factory/ (Pi + DeepSeek Flash on the DeepSeek API)
 docker compose up -d
 ```
@@ -150,7 +149,7 @@ Requires [Bun](https://bun.sh) `>= 1.4` and Node.js `>= 22` (for building the Ne
 ```bash
 bun install
 bun run build:web
-bun run serve -- --harness mock --sandbox local
+bun run serve -- --sandbox local
 ```
 
 Running `deepfactory serve` (or `bun run serve`) from a repository checkout automatically loads the root [`factory/`](./factory/factory.yaml) and [`factory/runtime.yaml`](./factory/runtime.yaml) with Foreman enabled and `chrispangg/deepfactory` ready to select in the repo picker. Explicit `--factory <dir>`, `--dir <dir>`, positional `[dir]`, or `DEEPFACTORY_FACTORY_DIR` overrides always take precedence (and `bun run serve:sample` continues to run `examples/sample-factory`).
@@ -167,7 +166,7 @@ deepfactory send "Fix the login page"
 deepfactory approve
 ```
 
-> These local examples default to `mock`. To run real agents in Docker without Compose, build the sandbox image once with `bun run sandbox:build`.
+> With no provider key stored or set in the environment, `bun run serve` runs the practice agent (`mock`) and the examples below stay on it with `--harness mock`. Add a key in **Settings → Providers** to run the factory's real agent. To run real agents in Docker without Compose, build the sandbox image once with `bun run sandbox:build`.
 
 <details>
 <summary>Common CLI workflows against <code>examples/sample-factory</code></summary>

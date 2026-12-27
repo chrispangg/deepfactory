@@ -5,6 +5,8 @@ description: Every environment variable supported by the DeepFactory Control Pla
 
 Environment variables configure both the default runtime bootstrap (when no `runtime.yaml` is passed) and `${VAR:-default}` placeholders inside `runtime.yaml` and `docker-compose.yml`.
 
+Provider API keys are the exception: add them in **Settings → Providers** in the Control Plane UI. The [`OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY` and other provider variables](#provider-credentials-optional-fallbacks) are optional fallbacks for when you keep keys in the environment instead.
+
 With Docker Compose, Dokploy or Coolify, the server only gets variables that the Compose file lists under `environment:` in the `control-plane` service. Setting any other one in `.env` or an **Environment** tab does nothing until you [add it there](/docs/self-hosting/dokploy-and-coolify#raw-compose-files).
 
 The `deepfactory` command [doesn't read a `.env` file by itself](/docs/reference/cli#inside-a-repository-you-dont-trust). Docker Compose reads its own `.env` as before. Without Compose, add `--env-file .env`.
@@ -41,12 +43,13 @@ The `deepfactory` command [doesn't read a `.env` file by itself](/docs/reference
 | `DEEPFACTORY_STATE_DB` | `<factory>/.factory/state.db` | SQLite database path when `DATABASE_URL` is unset |
 | `DEEPFACTORY_ARTIFACTS_DIR` | `<factory>/.factory/artifacts` | Local filesystem `ArtifactStore` root (`/data/artifacts` in Docker) |
 | `DEEPFACTORY_SECRETS_FILE` | `<factory>/.env.secrets` | Dotenv secrets file read by `EnvSecretProvider` (`/data/.env.secrets` in Docker) |
+| `DEEPFACTORY_CREDENTIALS_KEY` | Generated in `provider-credentials.key` | Optional encryption keyring for keys stored in **Settings → Providers**: a comma-separated `<kid>:<base64 of 32 bytes>` list, first entry active, the rest for decryption only. When set, the key file next to the [credential store](/docs/self-hosting/runtime-yaml#providers) is neither read nor written. A bad value stops the server at startup. Changing it needs a restart. See [Rotating the Credential Key](/docs/foundry-config/providers#rotating-the-credential-key) |
 
 ## Worker Pool, Harnesses & LLM Evaluators
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `DEEPFACTORY_HARNESS` | `auto` (`mock` in Compose) | Override harness for all workers (`auto`, `mock`, `claude-code`, `codex`, `opencode`, `gemini-cli`, `pi`, or custom type) |
+| `DEEPFACTORY_HARNESS` | `auto` | Override harness for all workers (`auto`, `mock`, `claude-code`, `codex`, `opencode`, `gemini-cli`, `pi`, or custom type). With `auto`, each worker's own harness runs, or the default harness saved in **Settings → Providers**. When no provider key is stored or in the environment, `auto` runs the practice agent (`mock`) and nothing calls a model. Setting `DEEPFACTORY_HARNESS=mock` (or `harnesses.defaultOverride` in `runtime.yaml`) still forces the practice agent |
 | `DEEPFACTORY_LLM_PROVIDER` | Auto-detected | Evaluator & scorer judge provider (`anthropic`, `openai`, `heuristic`). With `heuristic`, or in `mock` mode, no model is asked |
 | `DEEPFACTORY_WORKER_MODE` | `all` | Run mode: `all` (API + worker pool), `api` (enqueue only), or `worker` (poll & execute only). Servers in `api` mode don't continue runs or Blueprint tasks after a restart |
 | `DEEPFACTORY_WORKER_CONCURRENCY` | `4` | How many agents one server runs at once. Queued runs, child runs and Blueprint stages [share it](/docs/concepts/cloud-agent-runs#one-limit-per-server) |
@@ -58,14 +61,39 @@ The `deepfactory` command [doesn't read a `.env` file by itself](/docs/reference
 | `MAX_REPO_TASK_COST_USD` | `20` | US dollars one such task may cost |
 | `MAX_REPO_DAY_COST_USD` | `50` | US dollars all tasks of one repo may cost together in a day (UTC) |
 | `DEEPFACTORY_BLUEPRINT_MAX_STEPS` | `100` | Stages a Blueprint task can run without an approval before it [stops](/docs/foundry-config/blueprints#stage-limit) |
-| `OPENROUTER_API_KEY` | — | OpenRouter API key for `pi` and `opencode` (`openrouter/...` models) and the OpenRouter LLM evaluator/judge/Foreman |
-| `DEEPSEEK_API_KEY` | — | DeepSeek API key for `pi` and `opencode` (`deepseek/...` models, including the default root `factory/` DeepSeek Flash setup) and the DeepSeek LLM evaluator/judge/Foreman |
-| `ANTHROPIC_API_KEY` | — | Anthropic API key for `claude-code` and Anthropic LLM evaluator/judge |
-| `OPENAI_API_KEY` | — | OpenAI API key for `codex` and OpenAI LLM evaluator/judge |
-| `GEMINI_API_KEY` | — | Gemini API key for `gemini-cli` |
-| `NPM_READ_TOKEN` | `placeholder` in `.env.example` | Secret the sample factory's workers require. Their runs fail while it is empty |
 
-These provider keys stay on the server, which calls the models for the agents. `opencode` and `pi` use whichever of them are set. See [Provider Keys](/docs/foundry-config/workers-and-harnesses#provider-keys).
+## Provider Credentials (Optional Fallbacks)
+
+Provider API keys are managed in **Settings → Providers** (`/settings/admin/providers`) — see [Providers](/docs/foundry-config/providers). The variables below are optional fallbacks for deployments that keep keys in the environment or `.env` instead.
+
+| Variable | Provider | Description |
+| --- | --- | --- |
+| `ANTHROPIC_API_KEY` | Anthropic | Optional fallback. Unlocks `claude-code`, `opencode` and `pi`, and the Anthropic LLM evaluator/judge/Foreman |
+| `OPENAI_API_KEY` | OpenAI | Optional fallback. Unlocks `codex`, `opencode` and `pi`, and the OpenAI LLM evaluator/judge/Foreman |
+| `GEMINI_API_KEY` | Google Gemini | Optional fallback. Unlocks `gemini-cli`, `opencode` and `pi` |
+| `OPENROUTER_API_KEY` | OpenRouter | Optional fallback. Unlocks `opencode` and `pi` (`openrouter/...` models), and the OpenRouter LLM evaluator/judge/Foreman |
+| `DEEPSEEK_API_KEY` | DeepSeek | Optional fallback. Unlocks `opencode` and `pi` (`deepseek/...` models, including the default root `factory/` DeepSeek Flash setup), and the DeepSeek LLM evaluator/judge/Foreman |
+| `NPM_READ_TOKEN` | npm registry | Optional fallback. Secret the sample factory's workers require. Their runs fail while it is empty (`placeholder` in `.env.example`) |
+
+`GITHUB_TOKEN` in [Code Forges, Webhooks & Cloud Providers](#code-forges-webhooks-cloud-providers) is the GitHub fallback, stored in the same place. `GH_TOKEN` stays environment-only.
+
+### Precedence
+
+A key stored in **Settings → Providers** wins over the same variable in the environment:
+
+1. A key stored in **Settings → Providers**.
+2. The environment: `process.env`, then the profile's `.env.secrets` file.
+3. Neither: the provider is unavailable.
+
+A stored key applies to the next run, and to the next model call the server makes, with no restart and no redeploy. Removing a stored key falls back to the environment on the very next run. A change to any of these environment variables needs a restart — in Docker Compose, `docker compose up -d` after editing `.env`, or a redeploy.
+
+Precedence covers harness auth, a factory's `secrets:` lookups, the server's own LLM calls, GitHub tokens and redaction. With no stored key, behaviour is unchanged.
+
+A key added in **Settings → Providers** is picked up by runs, the Foreman coordinator and any LLM client built from a `llm:` block in `runtime.yaml`. Under a profile with no `llm:` block, the evaluator and scorer judge client is chosen when the server starts, so a key added later in the UI reaches them on the next restart.
+
+These keys stay on the server, which calls the models for the agents. `pi` and `opencode` use whichever of them are available. See [Provider Keys](/docs/foundry-config/workers-and-harnesses#provider-keys).
+
+Stored keys are encrypted at rest; see [Security & Networking](/docs/self-hosting/security-and-networking#stored-provider-credentials) and [`DEEPFACTORY_CREDENTIALS_KEY`](#state-artifacts-secrets).
 
 ## Sandboxes & Docker Networking
 
@@ -84,7 +112,7 @@ These provider keys stay on the server, which calls the models for the agents. `
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `GITHUB_TOKEN` / `GH_TOKEN` | — | GitHub PAT for private clones, PR creation, and PR comment replies. Sent [only to GitHub](/docs/cloud-runs/pull-request-delivery#where-the-token-goes) |
+| `GITHUB_TOKEN` / `GH_TOKEN` | — | GitHub PAT for private clones, PR creation, and PR comment replies. Sent [only to GitHub](/docs/cloud-runs/pull-request-delivery#where-the-token-goes). `GITHUB_TOKEN` is an optional fallback for the GitHub token stored in **Settings → Providers**; `GH_TOKEN` is environment-only |
 | `GITLAB_TOKEN` / `GITLAB_BASE_URL` | `https://gitlab.com` | GitLab access token and optional self-hosted instance URL. The token is sent only to that address |
 | `AZURE_DEVOPS_PAT` / `AZURE_DEVOPS_BASE_URL` / `AZURE_DEVOPS_PROJECT` | `https://dev.azure.com` | Azure DevOps PAT, base URL, and optional default project. The PAT is sent only to that address |
 | `GITHUB_WEBHOOK_SECRET` | — | HMAC-SHA256 secret for `POST /webhooks/github` |

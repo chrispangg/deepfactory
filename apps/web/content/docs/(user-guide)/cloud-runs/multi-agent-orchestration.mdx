@@ -226,7 +226,7 @@ Both direct server-side coordinator turns and optional sandboxed turns over `POS
 
 ### Turn Execution Modes, Session Rollover & Budgets
 
-- **Direct LLM loop (default, `coordinator.executionMode: "direct"`):** Executes multi-round tool calling (up to 8 rounds per wake) directly on the Control Plane against Anthropic Messages or OpenAI-compatible (OpenAI, OpenRouter, DeepSeek) endpoints configured under `llm` in `runtime.yaml`, with a deterministic offline `mock` client when running with `DEEPFACTORY_HARNESS=mock` or `llm.provider: heuristic`.
+- **Direct LLM loop (default, `coordinator.executionMode: "direct"`):** Executes multi-round tool calling (up to 8 rounds per wake) directly on the Control Plane against Anthropic Messages or OpenAI-compatible (OpenAI, OpenRouter, DeepSeek) endpoints configured under `llm` in `runtime.yaml`, with a deterministic offline `mock` client when running with `DEEPFACTORY_HARNESS=mock`, `llm.provider: heuristic`, or no model provider key configured in **Settings → Providers** or the environment.
 - **Optional no-repo sandbox fallback (`coordinator.executionMode: "sandbox"`):** Runs the factory's Foreman CLI harness in a lightweight no-repo sandbox on the dedicated coordinator lane using a coordinator-scoped HMAC bearer token to `POST /api/v1/mcp/multi-agent`.
 - **Rolling session compaction & safety:** Long workspace histories compact older messages into bounded `workspaces.session_summary` checkpoints (`compacted_through_seq`), all persisted messages/tool outputs/summaries pass through `SecretRedactor`, `coordinator.maxActiveChildrenPerWorkspace` bounds active delegation fan-out, and `UsageLimits` + `budgets` enforce token/USD/daily repo-factory spend caps before every model call.
 

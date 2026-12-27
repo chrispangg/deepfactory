@@ -40,7 +40,7 @@ Contributors can run DeepFactory against itself using the Open Factory Spec `v0.
 - **Default repo, harness & Foreman:** `factory/factory.yaml` configures `chrispangg/deepfactory` (`https://github.com/chrispangg/deepfactory.git`) as a default selectable repository and uses `pi` with DeepSeek Flash through the DeepSeek API (`deepseek/deepseek-flash`) as the sole default harness and model. `factory/runtime.yaml` enables the Foreman coordinator (`coordinator.enabled: true`) and routes Foreman/evaluator/scorer LLM calls to the DeepSeek API (`deepseek-flash`) with small-VPS defaults (`2 vCPUs`, `3 GB RAM`).
 - **Self-improvement Blueprint:** `investigate` (with `plan_approval` human gate) -> `implement` -> `verify` (with conditional `sensitive_change_signoff` gate for migrations, auth/RBAC, or sandbox networking) -> `handoff`.
 - **Conventions built in:** Factory-wide skills under `factory/skills/` encode Bulletproof React (`apps/web/src/`) and Variant A design tokens, PostgreSQL/SQLite migration parity, `BUN_BE_BUN=1` and compatibility-alias preservation, DCO sign-off (`git commit -s`), and mandatory docs updates.
-- **No hardcoded secrets:** Supply `DEEPSEEK_API_KEY` and `GITHUB_TOKEN` (for opening PRs) via environment variables or `.env.secrets`.
+- **No hardcoded secrets:** Add a DeepSeek key and a GitHub token (for opening PRs) in **Settings → Providers** in the Control Plane UI, or supply `DEEPSEEK_API_KEY` and `GITHUB_TOKEN` as optional fallbacks via environment variables or `.env.secrets`.
 
 Run it locally or with Docker Compose:
 
@@ -51,7 +51,7 @@ bun run serve
 
 # Or with Docker Compose (mounts ./factory:/factory:ro by default)
 cp .env.example .env
-# Set DEEPFACTORY_HARNESS=auto, your provider API key, and GITHUB_TOKEN in .env
+# Add a DeepSeek key and a GitHub token in Settings → Providers after sign-in
 docker compose up --build
 ```
 
