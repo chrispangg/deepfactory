@@ -299,6 +299,35 @@
   text-decoration: none;
 }
 
+/* /blog renders the same MDX prose as /docs, without the docs sidebar around it. */
+.df-blog .prose :is(h1, h2, h3, h4) {
+  font-family: var(--font-display);
+  font-weight: 400;
+  font-size: 1.75rem;
+  line-height: 1;
+  letter-spacing: 0.01em;
+}
+
+.df-blog .prose :is(code, pre) {
+  font-family: var(--font-mono);
+  border-radius: 2px;
+}
+
+.df-blog .prose a {
+  color: var(--signal-text);
+  text-decoration-color: color-mix(in srgb, var(--signal-text) 45%, transparent);
+  text-underline-offset: 4px;
+}
+
+.df-blog .prose a:hover {
+  text-decoration-color: var(--signal-text);
+}
+
+.df-blog .prose :is(h1, h2, h3, h4) a {
+  color: inherit;
+  text-decoration: none;
+}
+
 #nd-docs-layout [class*="rounded-xl"],
 #nd-docs-layout [class*="rounded-lg"],
 #nd-docs-layout [class*="rounded-md"] {
