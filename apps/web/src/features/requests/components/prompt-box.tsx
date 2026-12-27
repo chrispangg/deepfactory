@@ -14,7 +14,12 @@ import {
 import { browserStorage } from "@/lib/browser-storage";
 import { getStageLabel, getStageNames, hasApprovals } from "@/lib/stages";
 import { cn } from "@/lib/utils";
-import type { BlueprintGraphPayload, ControlPlaneRuntimeInfo, FactoryInfo } from "@/types/api";
+import type {
+  BlueprintGraphPayload,
+  ControlPlaneRuntimeInfo,
+  FactoryInfo,
+  ProviderDefaults,
+} from "@/types/api";
 import { useRepoFactory } from "../hooks/use-repo-factory";
 import {
   buildBlueprintPayload,
@@ -109,6 +114,7 @@ export function PromptBox({
   factory: serverFactory,
   blueprintGraph: serverGraph,
   runtime,
+  providerDefaults,
   renderGraph,
   onStart,
   onStartBlueprint,
@@ -116,6 +122,8 @@ export function PromptBox({
   factory: FactoryInfo;
   blueprintGraph: BlueprintGraphPayload;
   runtime: ControlPlaneRuntimeInfo | undefined;
+  /** The admin's stored run defaults, when the server has any (`/api/health` → `providers.defaults`). */
+  providerDefaults?: ProviderDefaults | null;
   renderGraph: (graph: BlueprintGraphPayload) => ReactNode;
   onStart: (payload: StartRunPayload) => Promise<void>;
   onStartBlueprint: (payload: StartBlueprintPayload) => Promise<void>;
@@ -164,16 +172,16 @@ export function PromptBox({
   const changedCount = countChangedOptions(options, own);
   const canStart = Boolean(prompt.trim()) && !starting && !(own && isBlocked(own));
   const { worker, harness, model } = options;
-  const planned = planAgent({ factory, runtime, worker, harness, model });
-  const defaultAgent = planAgent({ factory, runtime, worker });
+  const planned = planAgent({ factory, runtime, worker, harness, model, providerDefaults });
+  const defaultAgent = planAgent({ factory, runtime, worker, providerDefaults });
   const defaultModel = getAgentModel(
-    planAgent({ factory, runtime, worker, harness }) ?? { harnessType: "" },
+    planAgent({ factory, runtime, worker, harness, providerDefaults }) ?? { harnessType: "" },
   );
   const stagePlans = blueprintGraph.nodes
     .filter(({ kind }) => kind === "leaf")
     .map((node) => ({
       label: getStageLabel(blueprintGraph, node.id),
-      agent: planAgent({ factory, runtime, worker: node.worker }),
+      agent: planAgent({ factory, runtime, worker: node.worker, providerDefaults }),
     }));
   const agentNote = isBlueprint ? describeStagePlans(stagePlans) : describeAgentPlan(planned);
   const serverNote = [isBlueprint && describeBlueprint(serverGraph), agentNote].filter(Boolean).join(" ");

@@ -19,6 +19,7 @@ import {
   SAMPLE_FACTORY,
   SAMPLE_HEALTH,
   SAMPLE_MODE_WRITE_NOTICE,
+  SAMPLE_ONBOARDING,
   SAMPLE_OPEN_GATES,
   SAMPLE_TASKS,
   SAMPLE_WORKSPACES,
@@ -30,6 +31,8 @@ import type {
   EnrichedGate,
   FactoryResponse,
   HealthResponse,
+  OnboardingStatus,
+  ProviderDefaults,
   RunRecord,
   RunRepoSpec,
   TaskListItem,
@@ -77,6 +80,12 @@ interface ControlPlaneContextValue {
   handleLogout: () => Promise<void>;
   healthData: HealthResponse | null;
   factoryData: FactoryResponse | null;
+  /** The admin's stored run defaults (harness + model), from `/api/health`. Null when unset. */
+  providerDefaults: ProviderDefaults | null;
+  /** First-run setup state, from `/api/v1/onboarding`. Null until loaded. */
+  onboarding: OnboardingStatus | null;
+  /** Reloads `/api/v1/onboarding`; call after any provider credential change. */
+  refreshOnboarding: () => Promise<void>;
   stateStoreBadge: string;
   stateStoreName: string;
   tasks: TaskListItem[];
@@ -140,6 +149,7 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
   const [authState, setAuthState] = useState<AuthMeResponse | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
+  const [onboarding, setOnboarding] = useState<OnboardingStatus | null>(null);
 
   const isSampleModeRef = useRef(false);
   const hasLiveDataRef = useRef(false);
@@ -160,6 +170,19 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
     setSnapshotRevision((n) => n + 1);
     setLoadError(null);
     setLoading(false);
+    setOnboarding(SAMPLE_ONBOARDING);
+  }, []);
+
+  const refreshOnboarding = useCallback(async () => {
+    if (isSampleModeRef.current) {
+      setOnboarding(SAMPLE_ONBOARDING);
+      return;
+    }
+    try {
+      setOnboarding(await api.getOnboarding());
+    } catch {
+      // The first-run state is advisory: a server without the endpoint keeps whatever it had.
+    }
   }, []);
 
   const refreshCloudRuns = useCallback(async () => {
@@ -294,6 +317,18 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
     void loadSnapshot();
   }, [authChecked, requiresLogin, isSampleMode, loadSnapshot]);
 
+  // Runs in parallel with the snapshot load, after /api/auth/me resolves; never blocks health.
+  // Only a server that has the provider-credential feature answers `/api/v1/onboarding`; the
+  // `providers` block in `/api/health` is that feature's signal (the spec adds it when the
+  // credential store is wired). Without it the first-run state stays null and no request is
+  // sent to a route the server doesn't serve.
+  const providerFeatureReady =
+    isSampleMode || (healthData !== null && healthData.providers !== undefined);
+  useEffect(() => {
+    if (!authChecked || requiresLogin || !providerFeatureReady) return;
+    void refreshOnboarding();
+  }, [authChecked, requiresLogin, providerFeatureReady, refreshOnboarding]);
+
   // Single stable SSE connection shared across all Control Plane routes (live backend only)
   useEffect(() => {
     if (!authChecked || requiresLogin || isSampleMode) return;
@@ -343,11 +378,17 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
 
   useLeaseCheck(isSampleMode ? undefined : cloudRuns, refreshCloudRuns);
 
-  const handleAuthenticated = useCallback((me: AuthMeResponse) => {
-    setAuthState(me);
-    setError(null);
-    setLoading(true);
-  }, [setError]);
+  const handleAuthenticated = useCallback(
+    (me: AuthMeResponse) => {
+      setAuthState(me);
+      setError(null);
+      setLoading(true);
+      // The first-run wizard depends on who just signed in (admin or not), so reload it now
+      // rather than waiting for the `requiresLogin` effect to flip.
+      void refreshOnboarding();
+    },
+    [refreshOnboarding, setError],
+  );
 
   const handleLogout = useCallback(async () => {
     if (isSampleModeRef.current) return;
@@ -356,6 +397,7 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
       await api.logout();
       setSseConnected(false);
       setFactoryData(null);
+      setOnboarding(null);
       setAuthState({
         authenticated: false,
         user: null,
@@ -466,6 +508,11 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
     [healthData?.runtime?.state],
   );
 
+  const providerDefaults = useMemo(
+    () => healthData?.providers?.defaults ?? null,
+    [healthData?.providers?.defaults],
+  );
+
   const value = useMemo<ControlPlaneContextValue>(
     () => ({
       isSampleMode,
@@ -477,6 +524,9 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
       handleLogout,
       healthData,
       factoryData,
+      providerDefaults,
+      onboarding,
+      refreshOnboarding,
       stateStoreBadge,
       stateStoreName,
       tasks,
@@ -515,6 +565,9 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
       handleLogout,
       healthData,
       factoryData,
+      providerDefaults,
+      onboarding,
+      refreshOnboarding,
       stateStoreBadge,
       stateStoreName,
       tasks,

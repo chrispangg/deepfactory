@@ -120,6 +120,12 @@ export interface RuntimeRepoFactoriesConfig extends RepoFactorySettings {
   secretsDir?: string;
 }
 
+/** Global provider credentials saved from Settings → Providers. */
+export interface RuntimeProvidersConfig {
+  /** Where the encrypted credentials file lives (default `.factory/provider-credentials.json`). */
+  credentialsFile?: string;
+}
+
 export interface RuntimeProfileConfig {
   state: RuntimeStateConfig;
   artifacts: RuntimeArtifactConfig;
@@ -142,6 +148,7 @@ export interface RuntimeProfileConfig {
   /** Prices by model name, in US dollars for a million tokens, for models DeepFactory doesn't know. */
   modelPrices?: ModelPrices;
   repoFactories?: RuntimeRepoFactoriesConfig;
+  providers?: RuntimeProvidersConfig;
   server?: {
     host?: string;
     port?: number;
@@ -374,6 +381,7 @@ function normalizeInterpolatedProfile(raw: Record<string, unknown>): RuntimeProf
   }
 
   if (profile.repoFactories) profile.repoFactories = parseRepoFactories(profile.repoFactories);
+  if (profile.providers !== undefined) profile.providers = parseProviders(profile.providers);
   return profile;
 }
 
@@ -428,6 +436,25 @@ function parseRepoFactories(raw: object): RuntimeRepoFactoriesConfig {
     } else {
       throw new Error(`runtime.yaml has an unknown setting: 'repoFactories.${key}'.`);
     }
+  }
+  return parsed;
+}
+
+/** Strict, because a misspelt credentials path would silently leave the key in a read-only folder. */
+function parseProviders(raw: unknown): RuntimeProvidersConfig {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("runtime.yaml 'providers' must be a mapping.");
+  }
+  const parsed: RuntimeProvidersConfig = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (key !== "credentialsFile") {
+      throw new Error(`runtime.yaml has an unknown setting: 'providers.${key}'.`);
+    }
+    if (value === undefined || value === null || value === "") continue;
+    if (typeof value !== "string" || !value.trim()) {
+      throw new Error("runtime.yaml 'providers.credentialsFile' must be a file path.");
+    }
+    parsed.credentialsFile = value.trim();
   }
   return parsed;
 }

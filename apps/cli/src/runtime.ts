@@ -20,11 +20,14 @@ import {
 import {
   AnthropicMessagesClient,
   AzureDevOpsCodeForgeAdapter,
+  createProviderCredentialStore,
   CustomCliHarnessAdapter,
   DeterministicBlueprintEvaluator,
   GeminiCliHarnessAdapter,
+  getActiveProviderCredentialStore,
   GitHubCodeForgeAdapter,
   GitLabCodeForgeAdapter,
+  hasModelProviderCredential,
   HeuristicScorerJudge,
   LlmBlueprintEvaluator,
   LlmScorerJudge,
@@ -35,13 +38,17 @@ import {
   PiHarnessAdapter,
   OpenAIChatClient,
   OpenCodeHarnessAdapter,
+  providerAuthEnv,
   RepoFactories,
   RepoSecretStore,
   ScorerEngine,
+  setActiveProviderCredentialStore,
   UsageLimits,
+  withProviderCredentials,
   type BlueprintEvaluator,
   type ControlPlaneRuntimeInfo,
   type LlmCompletionClient,
+  type ProviderCredentialStore,
   type RuntimeProfileConfig,
 } from "@deepagentsdk/factory-core";
 import type {
@@ -78,6 +85,8 @@ export interface BootstrappedRuntime {
   stateStore: StateStore;
   artifactStore: ArtifactStore;
   secretProvider: SecretProvider;
+  /** Credentials saved in Settings → Providers (encrypted file); resolves ahead of the environment. */
+  providerCredentials: ProviderCredentialStore;
   sandboxProvider: SandboxProvider;
   notifiers: GateNotifier[];
   harnesses: Record<string, HarnessAdapter>;
@@ -314,22 +323,27 @@ export function createSecretProvider(
   factoryDir: string,
   env: Record<string, string | undefined>,
   getAzureTokenProvider = () => new ManagedIdentityTokenProvider({ env }),
+  providerCredentials: ProviderCredentialStore | undefined = getActiveProviderCredentialStore(),
 ): SecretProvider {
+  let inner: SecretProvider;
   if (profile.secrets.provider === "env") {
     const dotenvPath = profile.secrets.dotenvPath
       ? resolveMaybeRelative(factoryDir, profile.secrets.dotenvPath)
       : join(factoryDir, ".env.secrets");
-    return new EnvSecretProvider({ env, dotenvPath });
-  }
-  if (profile.secrets.provider === "azure-key-vault") {
-    return new AzureKeyVaultSecretProvider({
+    inner = new EnvSecretProvider({ env, dotenvPath });
+  } else if (profile.secrets.provider === "azure-key-vault") {
+    inner = new AzureKeyVaultSecretProvider({
       vaultUrl: profile.secrets.vaultUrl,
       tokenProvider: getAzureTokenProvider(),
     });
+  } else {
+    throw new Error(
+      `Unsupported secrets provider '${(profile.secrets as { provider: string }).provider}'.`,
+    );
   }
-  throw new Error(
-    `Unsupported secrets provider '${(profile.secrets as { provider: string }).provider}'.`,
-  );
+  // Stored provider credentials answer their own env names (DEEPSEEK_API_KEY, …); everything else
+  // still goes to the profile's own secrets provider, whose id and errors stay as they were.
+  return providerCredentials ? withProviderCredentials(inner, providerCredentials) : inner;
 }
 
 export function createCodeForges(
@@ -472,10 +486,21 @@ export async function bootstrapRuntime(
     );
   }
 
-  // 3. SecretProvider
+  // 3. Provider credentials (Settings → Providers), then the SecretProvider that consults them.
+  // The store resolves ahead of the environment everywhere (`providerAuthEnv`, the decorator
+  // below) and is the active store for harness launches and the run agent resolver.
+  const providerCredentials = createProviderCredentialStore(profile, options.factoryDir, env);
+  setActiveProviderCredentialStore(providerCredentials);
+
   let secretProvider: SecretProvider;
   try {
-    secretProvider = createSecretProvider(profile, options.factoryDir, env, getAzureTokenProvider);
+    secretProvider = createSecretProvider(
+      profile,
+      options.factoryDir,
+      env,
+      getAzureTokenProvider,
+      providerCredentials,
+    );
   } catch (error) {
     await closeStateStore();
     throw error;
@@ -564,6 +589,8 @@ export async function bootstrapRuntime(
   const usageLimits = new UsageLimits({ stateStore, budgets: profile.budgets, modelPrices: profile.modelPrices });
   const llmCfg = profile.llm;
   const explicitProvider = llmCfg?.provider ?? env.DEEPFACTORY_LLM_PROVIDER;
+  // Keys saved in Settings → Providers count for the auto-detected LLM client just like env keys.
+  const llmEnv = providerAuthEnv(env, providerCredentials);
   if (forceHarnessType !== "mock") {
     if (explicitProvider === "anthropic") {
       llmClient = new AnthropicMessagesClient({
@@ -581,20 +608,20 @@ export async function bootstrapRuntime(
         defaultModel: llmCfg?.model,
         baseUrl: llmCfg?.baseUrl,
       });
-    } else if (!explicitProvider) {
-      if (env.ANTHROPIC_API_KEY?.trim()) {
+    } else if (!explicitProvider && providerCredentials.hasModelProviderCredential()) {
+      if (llmEnv.ANTHROPIC_API_KEY?.trim()) {
         llmClient = new AnthropicMessagesClient({
           usageLimits,
           secretProvider,
           defaultModel: llmCfg?.model,
         });
-      } else if (env.OPENAI_API_KEY?.trim()) {
+      } else if (llmEnv.OPENAI_API_KEY?.trim()) {
         llmClient = new OpenAIChatClient({
           usageLimits,
           secretProvider,
           defaultModel: llmCfg?.model,
         });
-      } else if (env.OPENROUTER_API_KEY?.trim()) {
+      } else if (llmEnv.OPENROUTER_API_KEY?.trim()) {
         llmClient = new OpenAIChatClient({
           usageLimits,
           secretProvider,
@@ -658,6 +685,7 @@ export async function bootstrapRuntime(
     stateStore,
     artifactStore,
     secretProvider,
+    providerCredentials,
     sandboxProvider,
     notifiers,
     harnesses,

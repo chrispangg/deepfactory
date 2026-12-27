@@ -4,6 +4,7 @@
     "factory-yaml",
     "repo-factories",
     "workers-and-harnesses",
+    "providers",
     "runners-and-sandboxes",
     "blueprints",
     "automations-and-webhooks",

@@ -40,6 +40,11 @@ llm:
   apiKeySecret: DEEPSEEK_API_KEY
   baseUrl: https://api.deepseek.com
 
+# Provider keys saved in Settings → Providers live encrypted on the data volume too (the factory
+# folder is read-only here). The encryption key sits beside it unless DEEPFACTORY_CREDENTIALS_KEY is set.
+providers:
+  credentialsFile: /data/provider-credentials.json
+
 harnesses:
   # Set DEEPFACTORY_HARNESS=auto (or empty) to use each worker's configured harness (claude-code / codex).
   # Set DEEPFACTORY_HARNESS=mock for zero-API-key smoke testing.

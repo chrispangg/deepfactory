@@ -11,15 +11,22 @@ import {
   XCircle,
 } from "lucide-react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
-import type { ReactNode } from "react";
+import { usePathname, useRouter } from "next/navigation";
+import { type ReactNode, useEffect } from "react";
 import { useControlPlane } from "@/app/provider";
 import { BrandMark } from "@/components/brand-mark";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { AuthGate } from "@/features/auth/components/auth-gate";
-import { CHAT_PATH, FOREMAN_PATH, HOME_ROUTE, SETTINGS_ROUTE } from "@/lib/control-plane-routes";
+import {
+  ADMIN_ROUTES,
+  CHAT_PATH,
+  FOREMAN_PATH,
+  HOME_ROUTE,
+  ONBOARDING_ROUTE,
+  SETTINGS_ROUTE,
+} from "@/lib/control-plane-routes";
 import { cn } from "@/lib/utils";
 import { DemoBar } from "./demo-bar";
 
@@ -54,6 +61,7 @@ function TopBarLink({
 
 export function ControlPlaneShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
+  const router = useRouter();
   const {
     isSampleMode,
     authState,
@@ -68,7 +76,32 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
     banner,
     setBanner,
     loadSnapshot,
+    onboarding,
   } = useControlPlane();
+
+  const normalizedPathname = pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
+  const isOnboarding = normalizedPathname === ONBOARDING_ROUTE;
+
+  // First-run routing: an admin who has not finished or skipped setup is sent to the wizard.
+  // `in_progress` counts as unfinished even after a key is stored (required becomes false then),
+  // so an abandoned wizard still resumes. `/settings/admin/providers` is exempt so an admin who
+  // navigates straight there is never bounced. Non-admins and servers with credentials never
+  // satisfy this because the server only sets `required` / `in_progress` routing for admins.
+  const wizardPending =
+    !isSampleMode &&
+    authChecked &&
+    !requiresLogin &&
+    onboarding !== null &&
+    onboarding.canManage &&
+    (onboarding.required || onboarding.status === "in_progress");
+  const redirectingToOnboarding =
+    wizardPending &&
+    normalizedPathname !== ONBOARDING_ROUTE &&
+    normalizedPathname !== ADMIN_ROUTES.providers;
+
+  useEffect(() => {
+    if (redirectingToOnboarding) router.replace(ONBOARDING_ROUTE);
+  }, [redirectingToOnboarding, router]);
 
   if (!authChecked) {
     return (
@@ -122,20 +155,33 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
     );
   }
 
+  if (redirectingToOnboarding) {
+    return (
+      <div className="flex h-screen items-center justify-center bg-background text-muted-foreground">
+        <div className="flex items-center gap-2.5 font-mono text-xs">
+          <Loader2 className="h-4 w-4 animate-spin text-signal-text" />
+          Setting up DeepFactory...
+        </div>
+      </div>
+    );
+  }
+
   const user = authState?.authenticated ? authState.user : null;
   // Chat and Foreman workspaces have their own header and sidebar, and scroll internally.
   const isChat = pathname.startsWith(CHAT_PATH) || pathname.startsWith(FOREMAN_PATH);
+  // The onboarding wizard is full-screen too: no header, no page chrome.
+  const isFullScreen = isChat || isOnboarding;
 
   return (
     <div
       className={cn(
         "flex flex-col bg-background text-foreground",
-        isChat
+        isFullScreen
           ? "h-dvh overflow-hidden"
           : "min-h-screen overflow-x-hidden lg:h-screen lg:overflow-hidden",
       )}
     >
-      {!isChat && (
+      {!isFullScreen && (
         <header className="flex h-12 shrink-0 items-center gap-1 border-b border-border bg-background px-2 sm:px-4">
           <Link
             href={HOME_ROUTE}
@@ -214,7 +260,7 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
         </div>
       )}
 
-      {authState?.signInNotSetUp && (
+      {!isOnboarding && authState?.signInNotSetUp && (
         <div
           role="alert"
           className="shrink-0 border-b border-status-warn/40 bg-status-warn-surface px-4 py-1.5 font-mono text-xs text-status-warn"
@@ -225,6 +271,26 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
             className="underline underline-offset-4 hover:text-foreground"
           >
             Turn it on
+          </Link>
+        </div>
+      )}
+
+      {/* No provider configured: persistent for admins until a key is added (stored or env). */}
+      {!isSampleMode && !isOnboarding && onboarding?.showBanner && (
+        <div
+          role="status"
+          data-slot="no-provider-banner"
+          className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-status-warn/40 bg-status-warn-surface px-4 py-1.5 font-mono text-xs text-status-warn"
+        >
+          <span>
+            No model provider is configured. Runs use the practice agent, and agents can&apos;t
+            call models until you add a key.
+          </span>
+          <Link
+            href={ADMIN_ROUTES.providers}
+            className="shrink-0 underline underline-offset-4 hover:text-foreground"
+          >
+            Configure providers
           </Link>
         </div>
       )}
@@ -257,7 +323,7 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
       )}
 
       {/* Main Content */}
-      <main className={cn("min-h-0 flex-1 lg:overflow-hidden", isChat && "overflow-hidden")}>
+      <main className={cn("min-h-0 flex-1 lg:overflow-hidden", isFullScreen && "overflow-hidden")}>
         {children}
       </main>
     </div>

@@ -62,7 +62,7 @@ blueprint:
 
 ## Non-Blocking Chat & Activity Cards
 
-When you message Foreman, the coordinator turn executes on its own concurrency lane (using the fast server-side LLM tool-calling runner by default, or deterministic offline `mock` mode when running with `--harness mock`).
+When you message Foreman, the coordinator turn executes on its own concurrency lane (using the fast server-side LLM tool-calling runner by default, or deterministic offline `mock` mode when running with `--harness mock` or with no model provider key configured).
 
 - **Activity cards** appear directly inside Foreman's replies whenever Foreman invokes coordinator tools (`spawn_worker_run`, `start_blueprint_task`, `message_worker_run`, `stop_worker_run`, `stop_blueprint_task`, `list_workspace_runs`, `create_task`, `update_task`, `list_tasks`, `store_list`, `store_read`, `store_write`).
 - **Coalesced wake updates** (`WAKE UPDATE`) post back to the workspace stream automatically when background workers finish or Blueprint gates open, batching bursts of completions into a single coordinator turn.

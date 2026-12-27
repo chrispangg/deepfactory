@@ -1,0 +1,144 @@
+---
+title: Providers & Onboarding
+description: Add provider API keys, pick the default agent and model, and run the first-time setup wizard from the Control Plane UI.
+---
+
+Provider keys, the default agent and the first-run wizard live in the Control Plane UI, so nobody has to edit `.env`. Keys are stored encrypted on the server, never shown again after you save them, and apply to the next run with no restart and no redeploy. Environment variables still work as optional fallbacks — see [Environment Variables](/docs/reference/environment-variables#provider-credentials-optional-fallbacks).
+
+## Provider Keys in the UI
+
+- **Settings → Providers** (`/settings/admin/providers`) holds a key for each provider: Anthropic, OpenAI, Google Gemini, OpenRouter, DeepSeek, and the GitHub and npm registry tokens. When sign-in is on, only `admin` accounts see the page or can call `/api/v1/providers`.
+- A stored key beats the environment. For every provider, DeepFactory uses the key stored in **Settings → Providers** first, then the same variable from the server's environment (or its `.env.secrets` file), then nothing.
+- A key stored in **Settings → Providers** takes effect on the next run, and on the next model call the server makes, without a restart or redeploy. Removing a stored key falls back to the environment variable on the very next run; if that isn't set either, the provider is unavailable. Changing an environment variable needs a restart — in Docker Compose, `docker compose up -d` or a redeploy.
+- Stored keys are write-only. No API response, error or log line contains a key: the page shows at most its last 4 characters, and a key is never prefilled into a form.
+- Precedence covers harness auth, a factory's `secrets:` lookups, the server's own model calls (evaluator, scorer judge, Foreman) and GitHub tokens.
+- Keys are encrypted with AES-256-GCM and kept in `provider-credentials.json` on the server's data volume — not in the state database. See [Stored Provider Credentials](/docs/self-hosting/security-and-networking#stored-provider-credentials).
+
+<Callout type="info" title="Per-repo secrets are separate">
+[Repo secrets](/docs/foundry-config/studio-and-analytics#repo-secrets-settingsadminsecrets) at `/settings/admin/secrets` are unchanged: they belong to one repository's own factory, are not used as provider keys, and are not encrypted by this store.
+</Callout>
+
+## First-Run Setup Wizard
+
+The wizard lives at `/onboarding`. It opens instead of the dashboard only when all of these are true:
+
+- sign-in is on,
+- the signed-in user is an `admin`,
+- no provider key is stored in **Settings → Providers** and no provider variable is set in the environment or `.env.secrets`, and
+- the wizard has not already been finished or skipped.
+
+It never appears for `operator` or `viewer` accounts, when sign-in is off, or when any key already exists. The Providers page is always reachable, so an admin can go straight there instead.
+
+| Step | What you do |
+| --- | --- |
+| 1. Sign in | The existing sign-in screen. The wizard only appears after you are signed in |
+| 2. Add a provider key | Pick a provider, paste its key, select **Save key**, then optionally **Test key** |
+| 3. Choose the default agent and model | Only agents that a configured provider unlocks are offered, with the models that key unlocks, plus the **Practice agent (no key)** |
+| 4. Done | Select **Go to dashboard** or **Manage providers** |
+
+- **Resumable.** Progress is saved on the server, so an abandoned wizard opens on the same step next time, from any browser.
+- **Skippable.** **Configure later** on steps 2–4 marks the wizard skipped and takes you to the dashboard. It creates no credential.
+- The wizard never displays a saved key.
+
+## When No Key Is Configured
+
+If you skip the wizard, or remove the last stored key, and no provider variable is set:
+
+- Runs use the practice agent (`mock`), which calls no model and spends nothing. The Foreman coordinator, Blueprint evaluator and scorer judge ask no model either. Everything else — runs, Blueprints, gates, scorers, repo secrets, analytics — stays usable.
+- A banner stays at the top of every page: “No model provider is configured. Runs use the practice agent, and agents can't call models until you add a key.”, with a **Configure providers** link to `/settings/admin/providers`. It has no dismiss button; it goes away once any provider key is stored or set in the environment.
+- Adding a key switches the next run to a real agent with no restart. Removing the last key switches back to the practice agent on the next run.
+- An explicit `DEEPFACTORY_HARNESS` (such as `mock`) or `harnesses.defaultOverride` in `runtime.yaml` still wins over this fallback.
+
+## Providers Page (`/settings/admin/providers`)
+
+**Settings → Providers** sits above **Repo secrets** in the Admin section. Each row is one provider, in the order Anthropic, OpenAI, Google Gemini, OpenRouter, DeepSeek, then the GitHub and npm registry tokens under **Repository & registry tokens**.
+
+| Column | What it shows |
+| --- | --- |
+| Provider | The provider's name and the environment variable it falls back to |
+| Key | `••••` and the last 4 characters when a key is stored; **From environment** when only the variable is set; **Not configured** otherwise |
+| Status | **Tested OK**, **Error** with the provider's message, or **Not tested**. `—` when no key is stored |
+| Added | Who added the key and when |
+| Default model | The model chosen for this provider, with the string a harness receives |
+| Unlocks | The agents this provider's key enables |
+
+Row actions:
+
+- **Add key** / **Replace key** — a write-only password field. The key is stored encrypted on the server and never shown again after you save it. Saving a replacement resets the test status.
+- **Test** — a cheap authenticated request to the provider. Shows **Tested OK** or the provider's error text, which never includes the key. The npm token has no test request.
+- **Remove** — asks for confirmation. The row then falls back to the environment variable if one is set.
+- **Model picker** — the provider's own model list when it offers one, otherwise the built-in list below. **Refresh models** fetches the live list again; **Not set** clears the choice.
+
+Above the table, the **Run defaults** card sets the agent and model for new runs and factories:
+
+- **Harness** lists the agents a configured provider unlocks, disabled ones showing which providers they need, plus **Practice agent (no key)**.
+- **Provider** and **Model** narrow to the chosen agent's providers and that provider's model list.
+- The preview line reads, for example, “New runs will use Pi with `deepseek/deepseek-flash`.” Select **Save defaults** to keep it.
+
+Stored defaults apply when a run's request or worker doesn't name a harness or model. Server-side model calls for the evaluator, scorer judge and Foreman stay configured by the [`llm` block](/docs/self-hosting/runtime-yaml#llm) in `runtime.yaml`.
+
+In sample mode (no backend), the page renders sample rows and every button that would save a key or default is disabled with “Sample data is read-only.”.
+
+Which providers unlock which agents, from each harness's own list, is on [Workers & Harnesses](/docs/foundry-config/workers-and-harnesses#provider-keys).
+
+## Built-In Model Lists
+
+When a live model list can't be fetched — no key yet, the provider has no `/models`, or the request fails — the model picker offers a built-in list. The first entry is the recommended default.
+
+| Provider | Built-in models |
+| --- | --- |
+| Anthropic | `claude-sonnet-4-6`, `claude-opus-4-6`, `claude-haiku-4-5` |
+| OpenAI | `gpt-5.4`, `gpt-5.5`, `gpt-5.4-mini`, `gpt-5.3-codex` |
+| Google Gemini | `gemini-3.8-flash`, `gemini-3.7-flash`, `gemini-3.1-pro-preview`, `gemini-2.5-flash` |
+| OpenRouter | `deepseek/deepseek-v4.1-flash`, `anthropic/claude-sonnet-4.6`, `openai/gpt-5.4` |
+| DeepSeek | `deepseek-flash`, `deepseek-v4-flash`, `deepseek-v4-pro` |
+
+The GitHub and npm tokens have no model list.
+
+## Rotating the Credential Key
+
+Stored keys are encrypted with a 32-byte key. By default it is generated in `provider-credentials.key`, beside the credential store.
+
+<Steps>
+<Step>
+### Make a new key and its id
+
+```bash
+NEW=$(openssl rand -base64 32)
+KID="k$(printf %s "$NEW" | base64 -d | sha256sum | cut -c1-8)"
+echo "$KID:$NEW"
+```
+</Step>
+
+<Step>
+### Put the new entry first
+
+Keep the old entries after it:
+
+- **`DEEPFACTORY_CREDENTIALS_KEY`** — a comma-separated `<kid>:<base64 of 32 bytes>` list, first entry active. Restart after changing it.
+- **`provider-credentials.key`** — set `active` to the new id and add it to `keys`. The file is picked up without a restart.
+</Step>
+
+<Step>
+### Rotate
+
+Call rotate as an admin. Every stored key encrypted under an older key is re-encrypted with the active one:
+
+```bash
+curl -s -X POST http://localhost:4310/api/v1/providers/rotate \
+  -H "Authorization: Bearer $DEEPFACTORY_API_TOKEN"
+```
+
+The reply is `{"ok":true,"rotated":3,"activeKid":"k…"}`. A record it can't decrypt is left as it is and not counted in `rotated`.
+</Step>
+
+<Step>
+### Retire the old key
+
+When `rotated` is `0`, remove the old entry from the keyring. Restart again if it was an environment change.
+</Step>
+</Steps>
+
+Losing the key rewrites nothing: records become undecryptable (`status: "error"`) and providers fall back to env. Recovery = re-enter the keys in the UI.
+
+Point the store at a folder on a disk that survives restarts and stays out of any repository with [`providers.credentialsFile`](/docs/self-hosting/runtime-yaml#providers).

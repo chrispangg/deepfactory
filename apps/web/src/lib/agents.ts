@@ -1,4 +1,4 @@
-import type { ControlPlaneRuntimeInfo, FactoryInfo, RunAgent } from "../types/api";
+import type { ControlPlaneRuntimeInfo, FactoryInfo, ProviderDefaults, RunAgent } from "../types/api";
 
 /**
  * What people call each agent the server can run. Any other agent, such as a custom one from
@@ -94,26 +94,35 @@ export function planAgent({
   worker: workerName,
   harness,
   model,
+  providerDefaults,
 }: {
   factory: FactoryInfo;
   runtime: ControlPlaneRuntimeInfo | undefined;
   worker?: string;
   harness?: string;
   model?: string;
+  /** The admin's stored run defaults (`/api/health` → `providers.defaults`), when any. */
+  providerDefaults?: ProviderDefaults | null;
 }): RunAgent | undefined {
-  if (!harness && !runtime) return undefined;
+  if (!harness && !runtime && !providerDefaults) return undefined;
   const execution = (factory.workers[workerName ?? ""] ?? factory.workers[factory.foreman])?.execution;
   const own = execution?.kind === "harness" ? execution.harness : undefined;
-  const harnessType = harness || runtime?.defaultHarnessOverride || own?.type || "claude-code";
+  const stored = providerDefaults?.harness;
+  const harnessType = harness || runtime?.defaultHarnessOverride || own?.type || stored || "claude-code";
   const workerModel =
     execution?.kind === "model"
       ? execution.model
       : harnessType === own?.type
         ? own.model
         : undefined;
+  // The stored model is composed for the stored harness only, and only when that harness wins.
+  const storedModel =
+    stored && stored === harnessType ? (providerDefaults?.modelString ?? undefined) : undefined;
   return {
     harnessType,
-    model: model?.trim() || (isPracticeAgent(harnessType) ? undefined : workerModel),
+    model:
+      model?.trim() ||
+      (isPracticeAgent(harnessType) ? undefined : (workerModel ?? storedModel)),
   };
 }
 
