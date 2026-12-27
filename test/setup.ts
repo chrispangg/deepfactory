@@ -17,6 +17,12 @@ for (const [name, value] of Object.entries(process.env)) {
   }
 }
 
+// A developer's own provider keys must not change which paths tests exercise, the same reason the
+// browser tests pin theirs empty in apps/web/playwright.config.ts.
+for (const name of ["OPENAI_API_KEY", "DEEPSEEK_API_KEY", "OPENROUTER_API_KEY"]) {
+  process.env[name] = "";
+}
+
 // Without `env`, Bun starts a process with the variables it had at launch, not the ones set above.
 if (typeof Bun !== "undefined") {
   for (const name of ["spawn", "spawnSync"] as const) {

@@ -17,6 +17,21 @@ afterEach(async () => {
   await Promise.all(proxies.splice(0).map((proxy) => proxy.stop()));
 });
 
+/** Ambient proxy settings, especially NO_PROXY, would bypass the explicit proxy under test. */
+async function withoutProxyEnv<T>(run: () => Promise<T>): Promise<T> {
+  const names = ["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"] as const;
+  const saved = names.map((name) => [name, process.env[name]] as const);
+  for (const [name] of saved) delete process.env[name];
+  try {
+    return await run();
+  } finally {
+    for (const [name, value] of saved) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+}
+
 async function startProxy(allowedHosts: string[], options: EgressProxyOptions = {}): Promise<EgressProxy> {
   const proxy = new EgressProxy({ allowedHosts }, options);
   proxies.push(proxy);
@@ -78,26 +93,28 @@ describe("a run's proxy password", () => {
   });
   const serverUrls = [`http://127.0.0.1:${upstream.port}/mcp`];
 
-  test("keeps other runs out of it", async () => {
-    const strict = await startProxy(["nothing.example"], { serverUrls });
-    const loose = await startProxy([PRIVATE_NAME], { serverUrls, trustsAllowedHosts: true });
-    for (const url of [`http://127.0.0.1:${loose.port}`, strict.getUrl()]) {
-      expect(await ask(loose, PRIVATE_NAME, url)).toContain("407 Proxy Authentication Required");
-      const proxy = url.replace(String(strict.port), String(loose.port));
-      expect((await fetch(serverUrls[0]!, { proxy })).status).toBe(407);
-    }
+  test("keeps other runs out of it", () =>
+    withoutProxyEnv(async () => {
+      const strict = await startProxy(["nothing.example"], { serverUrls });
+      const loose = await startProxy([PRIVATE_NAME], { serverUrls, trustsAllowedHosts: true });
+      for (const url of [`http://127.0.0.1:${loose.port}`, strict.getUrl()]) {
+        expect(await ask(loose, PRIVATE_NAME, url)).toContain("407 Proxy Authentication Required");
+        const proxy = url.replace(String(strict.port), String(loose.port));
+        expect((await fetch(serverUrls[0]!, { proxy })).status).toBe(407);
+      }
 
-    const [others] = strict.getServerUrls(`http://127.0.0.1:${loose.port}`);
-    expect((await fetch(others!)).status).toBe(403);
-    const [own] = loose.getServerUrls(`http://127.0.0.1:${loose.port}`);
-    expect(await (await fetch(own!)).json()).toEqual({ auth: null, path: "/mcp" });
-  });
+      const [others] = strict.getServerUrls(`http://127.0.0.1:${loose.port}`);
+      expect((await fetch(others!)).status).toBe(403);
+      const [own] = loose.getServerUrls(`http://127.0.0.1:${loose.port}`);
+      expect(await (await fetch(own!)).json()).toEqual({ auth: null, path: "/mcp" });
+    }));
 
-  test("isn't passed on", async () => {
-    const proxy = await startProxy([], { serverUrls });
-    const res = await fetch(serverUrls[0]!, { proxy: proxy.getUrl() });
-    expect(await res.json()).toEqual({ auth: null, path: "/mcp" });
-  });
+  test("isn't passed on", () =>
+    withoutProxyEnv(async () => {
+      const proxy = await startProxy([], { serverUrls });
+      const res = await fetch(serverUrls[0]!, { proxy: proxy.getUrl() });
+      expect(await res.json()).toEqual({ auth: null, path: "/mcp" });
+    }));
 });
 
 test("this machine stays closed to every run", async () => {

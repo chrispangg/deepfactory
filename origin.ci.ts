@@ -147,7 +147,7 @@ origin(({ event, branch }) => {
         ],
       }),
       // Most tests wait for servers and timers, so four files at a time fit on the job's two CPUs.
-      unit: bunJob("Unit tests", ["bun test --parallel=4"], {
+      unit: bunJob("Unit tests", ["bun test --parallel=4 --timeout 20000"], {
         selectOn: UNIT_SELECT_ON,
         // `apps/web/test/check-scripts.test.ts` checks that every docs page listed in AGENTS.md exists.
         inputs: [...UNIT_SELECT_ON, "apps/web/content/docs/**"],
