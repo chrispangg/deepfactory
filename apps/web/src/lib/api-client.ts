@@ -14,12 +14,21 @@ import type {
   GateRecord,
   HealthProbeResponse,
   MissingScoreRecord,
+  OnboardingStatus,
+  OnboardingUpdateRequest,
   ProjectDocumentContentResponse,
   ProjectDocumentRecord,
   ProjectDocumentRevisionRecord,
   ProjectTaskRecord,
   PromoteWorkspaceFactoryPrRequest,
   PromoteWorkspaceFactoryPrResponse,
+  ProviderDefaultsRequest,
+  ProviderDefaultsResponse,
+  ProviderModelsResponse,
+  ProviderMutationResponse,
+  ProviderRemoveResponse,
+  ProvidersListResponse,
+  ProviderTestResponse,
   RepoFactoryCheck,
   RepoSecretMutationResponse,
   RepoSecretsListResponse,
@@ -403,6 +412,43 @@ export const api = {
   removeRepoSecret: (body: { codeForge?: string; repo: string; secretName: string }) =>
     requestJson<RepoSecretMutationResponse>("/api/v1/repo-secrets", {
       method: "DELETE",
+      body: JSON.stringify(body),
+    }),
+
+  // Provider credentials (/api/v1/providers, admin-only, write-only secrets)
+  listProviders: () => requestJson<ProvidersListResponse>("/api/v1/providers"),
+  setProviderKey: (provider: string, value: string) =>
+    requestJson<ProviderMutationResponse>(`/api/v1/providers/${encodeURIComponent(provider)}`, {
+      method: "PUT",
+      body: JSON.stringify({ value }),
+    }),
+  setProviderDefaultModel: (provider: string, defaultModel: string | null) =>
+    requestJson<ProviderMutationResponse>(`/api/v1/providers/${encodeURIComponent(provider)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ defaultModel }),
+    }),
+  removeProviderKey: (provider: string) =>
+    requestJson<ProviderRemoveResponse>(`/api/v1/providers/${encodeURIComponent(provider)}`, {
+      method: "DELETE",
+    }),
+  testProvider: (provider: string) =>
+    requestJson<ProviderTestResponse>(`/api/v1/providers/${encodeURIComponent(provider)}/test`, {
+      method: "POST",
+    }),
+  getProviderModels: (provider: string, refresh = false) =>
+    requestJson<ProviderModelsResponse>(
+      `/api/v1/providers/${encodeURIComponent(provider)}/models${refresh ? "?refresh=1" : ""}`,
+    ),
+  getProviderDefaults: () => requestJson<ProviderDefaultsResponse>("/api/v1/providers/defaults"),
+  setProviderDefaults: (body: ProviderDefaultsRequest) =>
+    requestJson<ProviderDefaultsResponse>("/api/v1/providers/defaults", {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
+  getOnboarding: () => requestJson<OnboardingStatus>("/api/v1/onboarding"),
+  putOnboarding: (body: OnboardingUpdateRequest) =>
+    requestJson<OnboardingStatus>("/api/v1/onboarding", {
+      method: "PUT",
       body: JSON.stringify(body),
     }),
 

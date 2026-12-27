@@ -4,11 +4,15 @@ export const SETTINGS_ROUTE = "/settings";
 
 export const ADMIN_ROUTES = {
   factory: "/settings/admin/factory",
+  providers: "/settings/admin/providers",
   secrets: "/settings/admin/secrets",
   scores: "/settings/admin/scores",
   benchmarks: "/settings/admin/benchmarks",
   analytics: "/settings/admin/analytics",
 } as const;
+
+/** The first-run setup wizard (admin-only, full-screen). */
+export const ONBOARDING_ROUTE = "/onboarding";
 
 export const CHAT_PATH = "/chat";
 
