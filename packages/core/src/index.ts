@@ -252,7 +252,56 @@ export {
   type OpenCodeAdapterOptions,
 } from "./custom-harnesses.ts";
 export { type PiAdapterOptions, PiHarnessAdapter } from "./pi-harness.ts";
-export { resolveEnvironmentAuth, resolveRunAgent, resolveWorkerModel } from "./harness-launch.ts";
+export {
+  resolveEnvironmentAuth,
+  resolveRunAgent,
+  resolveWorkerModel,
+  type ResolveRunAgentOptions,
+} from "./harness-launch.ts";
+export {
+  clearProviderModelsCache,
+  fetchProviderModels,
+  getProvider,
+  harnessesUnlockedBy,
+  HARNESS_OPTIONS,
+  isModelProviderId,
+  isProviderId,
+  modelForHarness,
+  MODEL_PROVIDER_IDS_LIST,
+  ProviderCatalogueError,
+  PROVIDER_CATALOGUE,
+  PROVIDER_IDS,
+  redactSecretFromText,
+  sanitiseProviderError,
+  testProviderConnection,
+  type HarnessOption,
+  type ProviderCatalogueEntry,
+  type ProviderHttpOptions,
+  type ProviderId,
+  type ProviderKind,
+  type ProviderModelsResult,
+  type ProviderModelOption,
+  type ProviderTestResult,
+} from "./provider-catalogue.ts";
+export {
+  createProviderCredentialStore,
+  getActiveProviderCredentialStore,
+  hasActiveProviderCredentialStore,
+  hasModelProviderCredential,
+  providerAuthEnv,
+  ProviderCredentialError,
+  ProviderCredentialStore,
+  setActiveProviderCredentialStore,
+  withProviderCredentials,
+  type CredentialSource,
+  type CredentialStatus,
+  type OnboardingState,
+  type OnboardingStatus,
+  type OnboardingStep,
+  type ProviderCredentialRecord,
+  type ProviderCredentialStoreOptions,
+  type ProviderDefaults,
+} from "./provider-credentials.ts";
 export { MODEL_CALLED_BY_AGENT, ModelConnector, type ModelAccess } from "./model-access.ts";
 export { ModelGateway, type ModelSession } from "./model-gateway.ts";
 export type { ModelCall, ModelPrice, ModelPrices } from "./model-usage.ts";
@@ -311,6 +360,7 @@ export {
   type RuntimeLlmConfig,
   type RuntimeNotifierConfig,
   type RuntimeProfileConfig,
+  type RuntimeProvidersConfig,
   type RuntimeRepoFactoriesConfig,
   type RuntimeSandboxConfig,
   type RuntimeSecretConfig,

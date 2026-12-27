@@ -61,8 +61,10 @@ services:
       DEEPFACTORY_SECRETS_FILE: /data/.env.secrets
       # Override sandbox provider if desired: docker | local | azure-aca-sessions
       DEEPFACTORY_SANDBOX: ${DEEPFACTORY_SANDBOX:-${SPECFOUNDRY_SANDBOX:-}}
-      # Default to "mock" for zero-key first boot; set to "auto" to use each worker's spec harness (claude-code / codex)
-      DEEPFACTORY_HARNESS: ${DEEPFACTORY_HARNESS:-${SPECFOUNDRY_HARNESS:-mock}}
+      # "auto" uses each worker's spec harness (claude-code / codex). With no provider key anywhere a
+      # run falls back to the practice agent (mock), so zero-key first boot still works, and a key
+      # added in Settings → Providers takes effect without editing this file.
+      DEEPFACTORY_HARNESS: ${DEEPFACTORY_HARNESS:-${SPECFOUNDRY_HARNESS:-auto}}
       # How many stages a Blueprint task may run without an approval
       DEEPFACTORY_BLUEPRINT_MAX_STEPS: ${DEEPFACTORY_BLUEPRINT_MAX_STEPS:-${SPECFOUNDRY_BLUEPRINT_MAX_STEPS:-100}}
       # How long one run may work and how much disk it may fill. Empty means 2 hours and 10 GB.
@@ -87,6 +89,9 @@ services:
       SPECFOUNDRY_AUTH_ENABLED: # old name
       DEEPFACTORY_SESSION_SECRET:
       SPECFOUNDRY_SESSION_SECRET: # old name
+      # Optional external key for encrypting stored provider credentials. Unset means DeepFactory makes
+      # one in /data/provider-credentials.key (both live on the data volume, both 0600).
+      DEEPFACTORY_CREDENTIALS_KEY:
       GITHUB_TOKEN:
       # Coding harness credentials (used by every harness except mock)
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}

@@ -52,6 +52,7 @@ import {
 import { DEFAULT_COORDINATOR_DEBOUNCE_MS } from "./coordinator-loop.ts";
 import { saveFactoryVersion } from "./factory-version.ts";
 import { resolveEnvironmentAuth, resolveRunAgent } from "./harness-launch.ts";
+import { providerAuthEnv, type ProviderCredentialStore } from "./provider-credentials.ts";
 import {
   buildHookStagedFiles,
   HookStagingError,
@@ -196,6 +197,8 @@ export interface CloudAgentRunEngineOptions {
   repoCache?: RepoCacheAdapter;
   /** Optional global harness override (e.g. "mock"). */
   forceHarnessType?: string;
+  /** Credentials saved in Settings → Providers. Without it, the active store is used if one is set. */
+  providerCredentials?: ProviderCredentialStore;
   /** Lease duration in ms for worker heartbeats (default 60_000). */
   leaseTtlMs?: number;
   /** Maximum patch size in bytes passed between parent and child runs (default `MAX_SNAPSHOT_BYTES`). */
@@ -465,6 +468,7 @@ export class CloudAgentRunEngine {
   private readonly codeForges: Record<string, CodeForgeAdapter>;
   private readonly repoCache?: RepoCacheAdapter;
   private readonly forceHarnessType?: string;
+  private readonly providerCredentials?: ProviderCredentialStore;
   private readonly leaseTtlMs: number;
   private readonly maxHandoffBytes?: number;
   private readonly coordinatorDebounceMs: number;
@@ -514,6 +518,7 @@ export class CloudAgentRunEngine {
     this.codeForges = options.codeForges ?? {};
     this.repoCache = options.repoCache;
     this.forceHarnessType = options.forceHarnessType;
+    this.providerCredentials = options.providerCredentials;
     this.leaseTtlMs = options.leaseTtlMs ?? 60_000;
     this.maxHandoffBytes = options.maxHandoffBytes;
     this.coordinatorDebounceMs = Math.max(0, options.coordinatorDebounceMs ?? DEFAULT_COORDINATOR_DEBOUNCE_MS);
@@ -598,6 +603,7 @@ export class CloudAgentRunEngine {
       req,
       worker,
       this.forceHarnessType,
+      { credentials: this.providerCredentials },
     );
     if (!this.harnesses[harnessType]) {
       throw new Error(
@@ -1894,7 +1900,10 @@ export class CloudAgentRunEngine {
             : await this.secretProvider.resolve([...secretNames], secretScope);
         }
       }
-      const authEnv = { ...resolveEnvironmentAuth(harness, worker), ...resolvedSecrets };
+      const authEnv = {
+        ...resolveEnvironmentAuth(harness, worker, providerAuthEnv(process.env, this.providerCredentials)),
+        ...resolvedSecrets,
+      };
 
       const parentTask = initialRun.taskId ? await this.stateStore.getTask(initialRun.taskId) : null;
       const effectiveWorkspaceId = initialRun.workspaceId ?? parentTask?.workspaceId;

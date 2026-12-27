@@ -71,6 +71,9 @@ services:
       SPECFOUNDRY_AUTH_ENABLED: # old name
       DEEPFACTORY_SESSION_SECRET:
       SPECFOUNDRY_SESSION_SECRET: # old name
+      # Optional external key for provider keys saved in Settings → Providers. Unset means one is made
+      # in /data/provider-credentials.key beside the encrypted credentials file (both 0600).
+      DEEPFACTORY_CREDENTIALS_KEY:
       GITHUB_TOKEN:
       # Coding harness credentials
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
