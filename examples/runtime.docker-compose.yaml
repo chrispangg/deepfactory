@@ -30,6 +30,16 @@ repoFactories:
   hosts:
     - api.deepseek.com
 
+# Powers the Foreman (direct mode), Blueprint routing, and rubric scoring via the DeepSeek API.
+# DeepSeek is OpenAI-compatible, so the provider stays "openai". Without this block the server
+# auto-detects ANTHROPIC_API_KEY / OPENAI_API_KEY, which on a self-hosted box may point elsewhere.
+# Set DEEPFACTORY_LLM_PROVIDER=heuristic for offline deterministic evaluation.
+llm:
+  provider: ${DEEPFACTORY_LLM_PROVIDER:-openai}
+  model: deepseek-flash
+  apiKeySecret: DEEPSEEK_API_KEY
+  baseUrl: https://api.deepseek.com
+
 harnesses:
   # Set DEEPFACTORY_HARNESS=auto (or empty) to use each worker's configured harness (claude-code / codex).
   # Set DEEPFACTORY_HARNESS=mock for zero-API-key smoke testing.
