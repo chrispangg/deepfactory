@@ -90,6 +90,8 @@ docker compose exec control-plane deepfactory secrets set acme/shop NPM_READ_TOK
 
 The last one gives a secret to [a repo's own factory](/docs/foundry-config/repo-factories). It's kept in `/data/repo-secrets`. With your own `runtime.yaml`, set `repoFactories.secretsDir` to that folder, because `/factory` is read-only.
 
+The shipped `/app/examples/runtime.docker-compose.yaml` also sets `repoFactories.hosts` to `api.deepseek.com`: the default factory's Pi workers call DeepSeek directly, and a repo's own factory only reaches the hosts on that list. Add any other host your repos' factories need there.
+
 To run a command without starting the server, put it after the image's name:
 
 ```bash

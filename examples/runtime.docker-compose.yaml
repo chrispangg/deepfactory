@@ -23,9 +23,12 @@ sandbox:
   privateHosts: ${DEEPFACTORY_SANDBOX_PRIVATE_HOSTS:-}
 
 # Limits for factories that repos bring themselves. The secrets each repo was given live on the data
-# volume, because the factory folder is read-only here.
+# volume, because the factory folder is read-only here. A repo's factory may call the same LLM host
+# the default factory does (DeepSeek), so it goes on the list too.
 repoFactories:
   secretsDir: /data/repo-secrets
+  hosts:
+    - api.deepseek.com
 
 harnesses:
   # Set DEEPFACTORY_HARNESS=auto (or empty) to use each worker's configured harness (claude-code / codex).
