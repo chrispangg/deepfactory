@@ -397,7 +397,7 @@ describe("running a repo's factory", () => {
   });
 
   test("a stored global credential never satisfies a repo factory's secrets — only the repo's own secret does", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "deepfactory-repo-factory-provider-"));
+    const dir = mkdtempSync(join(tmpdir(), "deepfactory-provider-repo-factory-"));
     cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
     const providerCredentials = new ProviderCredentialStore({
       filePath: join(dir, "provider-credentials.json"),
