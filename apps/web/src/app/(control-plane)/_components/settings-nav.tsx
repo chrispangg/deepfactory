@@ -6,6 +6,7 @@ import {
   BarChart3,
   FlaskConical,
   KeyRound,
+  KeySquare,
   type LucideIcon,
   Server,
   User,
@@ -29,6 +30,7 @@ const SECTIONS: { title: string; items: NavItem[] }[] = [
     title: "Admin",
     items: [
       { href: ADMIN_ROUTES.factory, label: "Server factory", icon: Server },
+      { href: ADMIN_ROUTES.providers, label: "Providers", icon: KeySquare, adminOnly: true },
       { href: ADMIN_ROUTES.secrets, label: "Repo secrets", icon: KeyRound, adminOnly: true },
       { href: ADMIN_ROUTES.scores, label: "Scores", icon: Award },
       { href: ADMIN_ROUTES.benchmarks, label: "Benchmarks", icon: FlaskConical },
