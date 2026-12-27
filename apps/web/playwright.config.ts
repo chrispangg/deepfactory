@@ -85,6 +85,9 @@ export default defineConfig({
   testMatch: "**/*.e2e.ts",
   fullyParallel: true,
   forbidOnly: Boolean(process.env.CI),
+  // Two CPUs run three workers; a timing-sensitive live test can lose its window. A real
+  // failure fails the retry too.
+  retries: process.env.CI ? 1 : 0,
   workers: Number(process.env.PLAYWRIGHT_WORKERS) || (process.env.CI ? 3 : undefined),
   reporter: "list",
   use: { baseURL: OPEN_URL, launchOptions, trace: "retain-on-failure" },

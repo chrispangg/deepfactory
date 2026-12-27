@@ -223,7 +223,10 @@ test("sample data shows every group and never pretends to approve", async ({ pag
   // window: the home list can take well over the 5s default to hydrate again on the phone project.
   // Wait for the section itself first, so a slow hydration fails with a clear message.
   await expect(section(page, "Done")).toBeVisible({ timeout: 30_000 });
-  await expect(section(page, "Done").filter({ hasText: failed })).toContainText("Failed", { timeout: 10_000 });
+  // The section can paint before the sample rows hydrate; wait for the row itself before its text.
+  const failedRow = section(page, "Done").filter({ hasText: failed });
+  await expect(failedRow).toBeVisible({ timeout: 30_000 });
+  await expect(failedRow).toContainText("Failed", { timeout: 10_000 });
 });
 
 test.describe("with sign-in on", () => {
