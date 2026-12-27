@@ -552,7 +552,9 @@ test("Configure later shows the persistent banner, its link opens Providers, and
   await expect(page.getByRole("heading", { name: "Providers", exact: true })).toBeVisible();
 
   // Adding a key on the providers page makes the banner disappear without a reload.
-  const row = page.locator('[data-slot="provider-row"]').filter({ hasText: "DeepSeek" });
+  const row = page
+    .locator('[data-slot="provider-row"]')
+    .filter({ has: page.getByRole("heading", { name: "DeepSeek", exact: true }) });
   await row.getByRole("button", { name: "Add key" }).click();
   const dialog = page.locator('[data-slot="provider-key-dialog"]');
   await dialog.getByLabel(/DeepSeek API key/i).fill(secret);
