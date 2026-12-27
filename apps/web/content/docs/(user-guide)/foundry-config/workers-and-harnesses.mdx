@@ -67,15 +67,40 @@ The [default sandbox image](/docs/foundry-config/runners-and-sandboxes#default-s
 
 ### Provider Keys
 
-With `auth.source: environment` (the default), a run uses its provider's key from the Control Plane's environment. No other variables are passed on.
+With `auth.source: environment` (the default), a run uses its provider's key. DeepFactory takes a key stored in **Settings → Providers** (`/settings/admin/providers`) first, and otherwise the variable from the Control Plane's environment or its `.env.secrets` file. No other variables are passed on.
 
-| Harness | Keys |
+| Harness | Keys it reads |
 | --- | --- |
 | `claude-code` | `ANTHROPIC_API_KEY` |
 | `codex` | `OPENAI_API_KEY` |
 | `gemini-cli` | `GEMINI_API_KEY` |
-| `opencode` | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `DEEPSEEK_API_KEY` |
+| `opencode` | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY` |
 | `pi` | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY` |
+
+#### Which Providers Unlock Which Harnesses
+
+A provider unlocks a harness when it is in that harness's row above and its key is configured — stored in **Settings → Providers** or set in the environment. The [Providers](/docs/foundry-config/providers) page shows the agents each configured key unlocks.
+
+| Provider | Variable | Unlocks |
+| --- | --- | --- |
+| Anthropic | `ANTHROPIC_API_KEY` | `claude-code`, `opencode`, `pi` |
+| OpenAI | `OPENAI_API_KEY` | `codex`, `opencode`, `pi` |
+| Google Gemini | `GEMINI_API_KEY` | `gemini-cli`, `opencode`, `pi` |
+| OpenRouter | `OPENROUTER_API_KEY` | `opencode`, `pi` |
+| DeepSeek | `DEEPSEEK_API_KEY` | `opencode`, `pi` |
+| GitHub | `GITHUB_TOKEN` | None — a git token for clones and pull requests, not a model provider |
+| npm registry | `NPM_READ_TOKEN` | None — a secret for the sample factory's workers |
+
+| Harness | Needs a key for |
+| --- | --- |
+| `claude-code` | Anthropic |
+| `codex` | OpenAI |
+| `gemini-cli` | Google Gemini |
+| `opencode` | Any of Anthropic, OpenAI, Google Gemini, OpenRouter, DeepSeek |
+| `pi` | Any of Anthropic, OpenAI, Google Gemini, OpenRouter, DeepSeek |
+| `mock` | Nothing. This is the practice agent |
+
+A provider with no key unlocks nothing. DeepFactory doesn't switch to another provider on its own: a run whose harness has no usable key fails with a message saying which key is missing. With no model provider key anywhere, `auto` uses the practice agent instead.
 
 The key stays on the server. The agent sends its model requests to the server with a token that only works for its own run, and only until the run ends. The server swaps the token for the key, passes the request on, and counts what the reply used. So the worker's `networkPolicy` doesn't need the provider's host.
 
@@ -89,7 +114,7 @@ This needs no settings. DeepFactory finds out which provider the agent uses, inc
 | `opencode` | Anthropic, OpenAI, Gemini, OpenRouter and DeepSeek |
 | `pi` | Anthropic, OpenAI, Gemini, OpenRouter and DeepSeek |
 
-For a provider that isn't in the first table (or OpenRouter on `opencode`), add its key to the worker's `secrets`, for example `MISTRAL_API_KEY`.
+For a provider that isn't in the first table, add its key to the worker's `secrets`, for example `MISTRAL_API_KEY`.
 
 When a run starts in a new image, DeepFactory first starts the agent once to check that its requests reach the server. That takes a few seconds, uses no tokens, and happens again after the server restarts.
 
@@ -99,7 +124,7 @@ Some agents can't work through the server. They still run, but the key or login 
 
 - **A subscription login**, such as `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_OAUTH_TOKEN` for Pi, or a login saved in the image. It only works for the agent that signed in.
 - **Amazon Bedrock, Google Vertex AI or Microsoft Foundry**, which don't sign in with a simple key.
-- **A key that is part of the sandbox image.** Move it to the server's environment or the worker's `secrets`.
+- **A key that is part of the sandbox image.** Move it to **Settings → Providers**, the server's environment, or the worker's `secrets`.
 - **Custom agents**, because DeepFactory doesn't know how to give them another address.
 - **Azure Container Apps sandboxes**, which can't reach the server.
 - **An agent whose test request didn't reach the server.** The warning shows the last thing it said.

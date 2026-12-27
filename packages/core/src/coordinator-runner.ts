@@ -46,6 +46,11 @@ import {
   type CoordinatorToolDef,
 } from "./coordinator-tools.ts";
 import { resolveEnvironmentAuth, resolveRunAgent } from "./harness-launch.ts";
+import {
+  getActiveProviderCredentialStore,
+  providerAuthEnv,
+  type ProviderCredentialStore,
+} from "./provider-credentials.ts";
 import { ModelAnswerError, type LlmFetchLike } from "./llm-judge.ts";
 import { ModelConnector, type ModelAccess } from "./model-access.ts";
 import { ModelGateway, type ModelSession } from "./model-gateway.ts";
@@ -1021,6 +1026,8 @@ export interface ResolveCoordinatorLlmClientOptions {
   modelPrices?: ModelPrices;
   fetchImpl?: LlmFetchLike;
   env?: Record<string, string | undefined>;
+  /** Credentials saved in Settings → Providers; without it, the active store is used if one is set. */
+  providerCredentials?: ProviderCredentialStore;
 }
 
 /**
@@ -1067,6 +1074,13 @@ export function resolveCoordinatorLlmClient(
   }
 
   if (options.forceHarnessType === "mock") {
+    return new MockCoordinatorLlmClient();
+  }
+
+  // With a credential store and no key anywhere (stored, process.env or .env.secrets), the
+  // coordinator answers with a dry run instead of failing on every turn.
+  const credentials = options.providerCredentials ?? getActiveProviderCredentialStore();
+  if (credentials && !credentials.hasModelProviderCredential()) {
     return new MockCoordinatorLlmClient();
   }
 
@@ -1122,7 +1136,7 @@ export function resolveCoordinatorLlmClient(
       }
 
       throw new ModelAnswerError(
-        "The model didn't answer: the server has no API key configured for a model provider (set ANTHROPIC_API_KEY, OPENAI_API_KEY, OPENROUTER_API_KEY, or configure 'llm' in runtime.yaml).",
+        "The model didn't answer: the server has no API key configured for a model provider (set ANTHROPIC_API_KEY, OPENAI_API_KEY, OPENROUTER_API_KEY or DEEPSEEK_API_KEY, add a key in Settings → Providers, or configure 'llm' in runtime.yaml).",
       );
     },
   };
@@ -1741,6 +1755,8 @@ export interface DirectCoordinatorTurnRunnerOptions {
   now?: () => number;
   summarizeWithLlm?: boolean;
   env?: Record<string, string | undefined>;
+  /** Credentials saved in Settings → Providers. */
+  providerCredentials?: ProviderCredentialStore;
   /** Called immediately after an assistant workspace message is persisted (for SSE broadcast). */
   onMessageUpdated?: (message: WorkspaceMessageRecord) => void;
   /** Optional hook to drive newly started Blueprint tasks asynchronously with SSE broadcasting. */
@@ -1775,6 +1791,7 @@ export class DirectCoordinatorTurnRunner implements CoordinatorTurnRunner {
   private readonly now?: () => number;
   private readonly summarizeWithLlm: boolean;
   private readonly env?: Record<string, string | undefined>;
+  private readonly providerCredentials?: ProviderCredentialStore;
   private readonly onMessageUpdated?: (message: WorkspaceMessageRecord) => void;
   private readonly onTaskStarted?: (taskId: string) => void;
   private readonly workspaceLibrary: WorkspaceLibrary;
@@ -1820,6 +1837,7 @@ export class DirectCoordinatorTurnRunner implements CoordinatorTurnRunner {
     this.now = options.now;
     this.summarizeWithLlm = options.summarizeWithLlm ?? true;
     this.env = options.env;
+    this.providerCredentials = options.providerCredentials;
     this.onMessageUpdated = options.onMessageUpdated;
     this.onTaskStarted = options.onTaskStarted;
     this.workspaceLibrary = options.workspaceLibrary ?? options.runEngine.getWorkspaceLibrary();
@@ -2159,6 +2177,8 @@ export interface SandboxCoordinatorTurnRunnerOptions {
   getFactory: () => CompiledFactory | undefined;
   getMcpConfig: () => MultiAgentMcpConfig | undefined;
   forceHarnessType?: string;
+  /** Credentials saved in Settings → Providers. */
+  providerCredentials?: ProviderCredentialStore;
   secretProvider?: SecretProvider;
   secretRedactor?: SecretRedactor;
   usageLimits?: UsageLimits;
@@ -2200,6 +2220,7 @@ export class SandboxCoordinatorTurnRunner implements CoordinatorTurnRunner {
   private readonly maxDailySpendUsd?: number;
   private readonly now?: () => number;
   private readonly env?: Record<string, string | undefined>;
+  private readonly providerCredentials?: ProviderCredentialStore;
   private readonly workspaceLibrary?: WorkspaceLibrary;
   private readonly onMessageUpdated?: (message: WorkspaceMessageRecord) => void;
 
@@ -2237,6 +2258,7 @@ export class SandboxCoordinatorTurnRunner implements CoordinatorTurnRunner {
     this.maxDailySpendUsd = options.maxDailySpendUsd;
     this.now = options.now;
     this.env = options.env;
+    this.providerCredentials = options.providerCredentials;
     this.workspaceLibrary = options.workspaceLibrary;
     this.onMessageUpdated = options.onMessageUpdated;
   }
@@ -2254,7 +2276,9 @@ export class SandboxCoordinatorTurnRunner implements CoordinatorTurnRunner {
     }
 
     const foremanWorker = factory ? factory.workers[factory.foreman] : undefined;
-    const agent = resolveRunAgent({}, foremanWorker, this.forceHarnessType);
+    const agent = resolveRunAgent({}, foremanWorker, this.forceHarnessType, {
+      credentials: this.providerCredentials,
+    });
     const harness = this.harnesses[agent.harnessType];
     if (!harness) {
       throw new Error(
@@ -2268,7 +2292,11 @@ export class SandboxCoordinatorTurnRunner implements CoordinatorTurnRunner {
       role: "coordinator",
     });
 
-    const authEnv = resolveEnvironmentAuth(harness, foremanWorker, this.env ?? process.env);
+    const authEnv = resolveEnvironmentAuth(
+      harness,
+      foremanWorker,
+      providerAuthEnv(this.env ?? process.env, this.providerCredentials),
+    );
     let modelSession: ModelSession | undefined;
     let handle: SandboxHandle | undefined;
     let cumulativeUsage: UsageMetrics | undefined;
@@ -2609,6 +2637,8 @@ export interface CreateCoordinatorTurnRunnerOptions {
   now?: () => number;
   summarizeWithLlm?: boolean;
   env?: Record<string, string | undefined>;
+  /** Credentials saved in Settings → Providers. */
+  providerCredentials?: ProviderCredentialStore;
   workspaceLibrary?: WorkspaceLibrary;
   onMessageUpdated?: (message: WorkspaceMessageRecord) => void;
   onTaskStarted?: (taskId: string) => void;
@@ -2635,6 +2665,7 @@ export function createCoordinatorTurnRunner(
       getFactory: options.getFactory,
       getMcpConfig: options.getMcpConfig ?? (() => options.runEngine.getMultiAgentMcpConfig()),
       forceHarnessType: options.forceHarnessType,
+      providerCredentials: options.providerCredentials,
       secretProvider: options.secretProvider,
       secretRedactor: options.secretRedactor,
       usageLimits: options.usageLimits,
@@ -2662,6 +2693,7 @@ export function createCoordinatorTurnRunner(
       modelPrices: options.modelPrices,
       fetchImpl: options.fetchImpl,
       env: options.env,
+      providerCredentials: options.providerCredentials,
     });
 
   return new DirectCoordinatorTurnRunner({
@@ -2688,6 +2720,7 @@ export function createCoordinatorTurnRunner(
     now: options.now,
     summarizeWithLlm: options.summarizeWithLlm,
     env: options.env,
+    providerCredentials: options.providerCredentials,
     workspaceLibrary,
     onMessageUpdated: options.onMessageUpdated,
     onTaskStarted: options.onTaskStarted,

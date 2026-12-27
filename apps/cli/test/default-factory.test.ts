@@ -80,6 +80,15 @@ describe("self-hosting root factory/", () => {
         },
       });
     }
+    // The implementer asks for more reasoning than the shared workerDefaults give.
+    expect(result.factory.workers.implementer!.execution).toMatchObject({
+      kind: "harness",
+      harness: { reasoningLevel: "high" },
+    });
+    expect(result.factory.workers.planner!.execution).toMatchObject({
+      kind: "harness",
+      harness: { reasoningLevel: "medium" },
+    });
 
     expect(result.factory.scorers["deepfactory-quality"]?.model).toBe("deepseek-flash");
     expect(result.factory.networkPolicy?.allowedHosts).toContain("api.deepseek.com");
@@ -146,8 +155,8 @@ describe("self-hosting root factory/", () => {
     expect(profile.limits?.memoryGb).toBe(3);
 
     const pi = new PiHarnessAdapter();
-    const authEnv = resolveEnvironmentAuth(pi, undefined, { DEEPSEEK_API_KEY: "sk-test" });
-    expect(authEnv).toEqual({ DEEPSEEK_API_KEY: "sk-test" });
+    const authEnv = resolveEnvironmentAuth(pi, undefined, { DEEPSEEK_API_KEY: "deepseek-test-key-0123" });
+    expect(authEnv).toEqual({ DEEPSEEK_API_KEY: "deepseek-test-key-0123" });
     const routes = await pi.findModelRoutes({
       env: authEnv,
       model: "deepseek/deepseek-flash",

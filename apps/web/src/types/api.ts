@@ -82,6 +82,11 @@ export interface HealthResponse {
     scorers: number;
   };
   runtime?: ControlPlaneRuntimeInfo;
+  /** Present only when the server has a provider credential store wired. Never includes a secret. */
+  providers?: {
+    configured: number;
+    defaults: ProviderDefaults | null;
+  };
 }
 
 export interface StaticPreviewHealthResponse {
@@ -713,6 +718,120 @@ export interface RepoSecretMutationResponse {
   ok: true;
   repo: RepoIdentity;
   secrets: string[];
+}
+
+// Provider credentials (/api/v1/providers, admin-only, secrets are write-only)
+export type ProviderId = "anthropic" | "openai" | "google" | "openrouter" | "deepseek" | "github" | "npm";
+
+/** Where a provider's key comes from: the encrypted store, the environment, or nowhere. */
+export type ProviderSource = "stored" | "env" | "none";
+
+export type ProviderKind = "model-provider" | "service";
+
+export type ProviderCredentialStatus = "untested" | "ok" | "error";
+
+export interface ProviderRow {
+  id: ProviderId;
+  label: string;
+  kind: ProviderKind;
+  envVar: string;
+  source: ProviderSource;
+  /** Last 4 characters only (`••••9f3c`); null unless `source === "stored"`. */
+  masked: string | null;
+  status: ProviderCredentialStatus | null;
+  lastTestedAt: string | null;
+  lastError: string | null;
+  addedBy: string | null;
+  addedAt: string | null;
+  defaultModel: string | null;
+  isDefault: boolean;
+  /** Harness ids this provider's key unlocks (server-derived). */
+  unlocks: string[];
+  testable: boolean;
+  hasModelCatalogue: boolean;
+}
+
+export interface ProviderDefaults {
+  harness: string;
+  provider: ProviderId | null;
+  model: string | null;
+  /** The model string a harness receives, e.g. `deepseek/deepseek-flash`. Null for the practice agent. */
+  modelString: string | null;
+}
+
+export interface HarnessOption {
+  id: string;
+  name: string;
+  providers: ProviderId[];
+  available: boolean;
+}
+
+export interface ProvidersListResponse {
+  providers: ProviderRow[];
+  defaults: ProviderDefaults | null;
+  harnesses: HarnessOption[];
+}
+
+export interface ProviderMutationResponse {
+  provider: ProviderRow;
+}
+
+export interface ProviderRemoveResponse {
+  ok: true;
+  provider: ProviderRow;
+}
+
+export interface ProviderTestResponse {
+  ok: boolean;
+  persisted: boolean;
+  checkedAt: string;
+  provider: ProviderRow;
+  error?: string | null;
+}
+
+export interface ProviderModelOption {
+  id: string;
+  name?: string;
+}
+
+export interface ProviderModelsResponse {
+  provider: ProviderId;
+  source: "live" | "builtin";
+  fetchedAt: string;
+  models: ProviderModelOption[];
+  /** Why the built-in list was used; absent when `source === "live"`. */
+  fallbackReason?: string;
+}
+
+export interface ProviderDefaultsResponse {
+  defaults: ProviderDefaults | null;
+}
+
+/** Body of `PUT /api/v1/providers/defaults`: a harness+provider+model, the practice agent, or null to clear. */
+export type ProviderDefaultsRequest =
+  | { harness: "mock" }
+  | { harness: null }
+  | { harness: string; provider: ProviderId; model: string };
+
+export type OnboardingState = "pending" | "in_progress" | "done" | "skipped";
+
+export type OnboardingStep = "add-key" | "choose-default" | "done" | null;
+
+export interface OnboardingStatus {
+  authEnabled: boolean;
+  required: boolean;
+  showBanner: boolean;
+  canManage: boolean;
+  status: OnboardingState;
+  step: OnboardingStep;
+  hasStoredCredential: boolean;
+  hasEnvCredential: boolean;
+  configuredProviders: number;
+}
+
+export interface OnboardingUpdateRequest {
+  status: "in_progress" | "done" | "skipped";
+  step?: "add-key" | "choose-default" | "done";
 }
 
 // Foreman Coordinator Workspaces (/api/v1/workspaces)

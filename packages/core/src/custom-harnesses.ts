@@ -112,6 +112,7 @@ export class OpenCodeHarnessAdapter implements HarnessAdapter {
     "ANTHROPIC_API_KEY",
     "OPENAI_API_KEY",
     "GEMINI_API_KEY",
+    "OPENROUTER_API_KEY",
     "DEEPSEEK_API_KEY",
   ];
 

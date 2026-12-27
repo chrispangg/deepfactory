@@ -138,6 +138,69 @@ describe("what a new run will use", () => {
     expect(describeAgentPlan(undefined)).toBe("The server doesn't say which agent it will use.");
   });
 
+  test("uses the admin's stored defaults when nothing else picks an agent", () => {
+    // A factory whose workers don't pin an agent, so the stored default decides.
+    const bare = {
+      ...factory,
+      workers: Object.fromEntries(
+        Object.values(factory.workers).map(({ execution: _execution, ...worker }) => [
+          worker.name,
+          worker,
+        ]),
+      ),
+    } as FactoryInfo;
+    const deepseek = {
+      harness: "pi",
+      provider: "deepseek" as const,
+      model: "deepseek-flash",
+      modelString: "deepseek/deepseek-flash",
+    };
+
+    expect(planAgent({ factory: bare, runtime, providerDefaults: deepseek })).toEqual({
+      harnessType: "pi",
+      model: "deepseek/deepseek-flash",
+    });
+    // Also without runtime info: the stored defaults alone are enough to plan.
+    expect(planAgent({ factory: bare, runtime: undefined, providerDefaults: deepseek })).toEqual({
+      harnessType: "pi",
+      model: "deepseek/deepseek-flash",
+    });
+    // A harness asked for by name or by the server's override still wins, with its own model.
+    expect(planAgent({ factory: bare, runtime, harness: "codex", providerDefaults: deepseek })).toEqual({
+      harnessType: "codex",
+      model: undefined,
+    });
+    expect(
+      planAgent({
+        factory: bare,
+        runtime: { ...runtime, defaultHarnessOverride: "mock" },
+        providerDefaults: deepseek,
+      }),
+    ).toEqual({ harnessType: "mock", model: undefined });
+    // A model asked for by name wins over the stored one.
+    expect(planAgent({ factory: bare, runtime, model: "my-model", providerDefaults: deepseek })).toEqual({
+      harnessType: "pi",
+      model: "my-model",
+    });
+    // The stored model is only for the stored harness.
+    expect(
+      planAgent({
+        factory: bare,
+        runtime,
+        harness: "pi",
+        providerDefaults: { ...deepseek, harness: "opencode" },
+      }),
+    ).toEqual({ harnessType: "pi", model: undefined });
+    // Practice agent defaults carry no model.
+    expect(
+      planAgent({
+        factory: bare,
+        runtime,
+        providerDefaults: { harness: "mock", provider: null, model: null, modelString: null },
+      }),
+    ).toEqual({ harnessType: "mock", model: undefined });
+  });
+
   test("reads as a sentence", () => {
     expect(describeAgentPlan(claude)).toBe("Uses Claude Code with claude-opus-4-6.");
     expect(describeAgentPlan({ harnessType: "codex" })).toBe("Uses Codex with its default model.");

@@ -20,6 +20,7 @@ export function HomePageClient() {
     authState,
     healthData,
     factoryData,
+    providerDefaults,
     tasks,
     taskBlueprints,
     cloudRuns,
@@ -78,6 +79,7 @@ export function HomePageClient() {
         <BlueprintGraph graph={graph} canSelect={() => false} onSelect={() => {}} />
       )}
       runtime={healthData?.runtime}
+      providerDefaults={providerDefaults}
       isSampleMode={isSampleMode}
       canWrite={authState?.role !== "viewer"}
       approvingGateIds={answering}

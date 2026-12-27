@@ -1,6 +1,6 @@
 ---
 title: REST API, SSE & Webhooks
-description: Complete HTTP endpoint reference for Control Plane auth, Cloud Agent Runs, Blueprints, Benchmarks, Spend Analytics, Repo Secrets, MCP, and Webhooks.
+description: Complete HTTP endpoint reference for Control Plane auth, Cloud Agent Runs, Blueprints, Benchmarks, Spend Analytics, Repo Secrets, Provider Credentials, MCP, and Webhooks.
 ---
 
 All Control Plane endpoints are served on port `4310` by default (`packages/core/src/server.ts` and `packages/core/src/platform-api.ts`).
@@ -16,7 +16,7 @@ All Control Plane endpoints are served on port `4310` by default (`packages/core
 
 | Method | Path | Description |
 | --- | --- | --- |
-| `GET` | `/api/health` | Verifies `StateStore` connectivity; returns `factoryName`, `schemaVersion`, `authEnabled`, entity `counts`, and active `runtime` providers, with `repoFactories` and, if that's `false`, `repoFactoriesOffReason` (`503` if DB unreachable) |
+| `GET` | `/api/health` | Verifies `StateStore` connectivity; returns `factoryName`, `schemaVersion`, `authEnabled`, entity `counts`, and active `runtime` providers, with `repoFactories` and, if that's `false`, `repoFactoriesOffReason`, and a `providers` block (`configured` count plus `defaults`, or `null`) when provider credentials are wired (`503` if DB unreachable) |
 | `GET` | `/api/auth/me` | Returns `{ authenticated, user, role, authEnabled }` for the current cookie or header credentials. Also `signInNotSetUp: true` when other machines can use the server without signing in and nobody chose that |
 | `GET` | `/api/version` | Returns [`{ version, features }`](#checking-what-a-server-supports). Needs a key when auth is on |
 | `POST` | `/api/auth/login` | Exchanges `{ apiKey }` (also accepts `key` or `token`) for a signed `HttpOnly` `sf_session` cookie (`SameSite=Lax`) |
@@ -33,6 +33,7 @@ Look for a name in `features` instead of comparing versions. A server from befor
 | `repo-commit` | [`repo.commit`](/docs/cloud-runs/launching-runs#where-the-work-starts), and an error when a branch is missing |
 | `repo-filter` | [`?repo=`](#listing-one-repos-work) on tasks and runs |
 | `foreman` | [Foreman Workspaces (`/api/v1/workspaces`)](#foreman-workspaces-apiv1workspaces) and workspace SSE streams (enabled by default; opt out via `coordinator.enabled: false` in `runtime.yaml`) |
+| `provider-credentials` | [Provider Credentials & Onboarding](#provider-credentials-onboarding-apiv1providers-apiv1onboarding) and the `providers` block in `/api/health` |
 
 ### Checking a Repo
 
@@ -227,6 +228,26 @@ Server-managed, versioned document store backed by content-addressed `ArtifactSt
 | `PUT` | `/api/v1/repo-secrets` | Admin-only when auth is enabled. Sets or overwrites a write-only repository secret `{ codeForge?, repo, secretName, value }` and returns `{ ok: true, repo, secrets }` |
 | `DELETE` | `/api/v1/repo-secrets` | Admin-only when auth is enabled. Removes a repository secret `{ codeForge?, repo, secretName }` (or query params `codeForge`, `repo`, `secretName`) and returns `{ ok: true, repo, secrets }` (`404` if not found) |
 | `GET` | `/api/v1/webhooks/deliveries` | Lists configured custom webhooks and recent recorded webhook deliveries (`?limit=50`, max `500`) |
+
+## Provider Credentials & Onboarding (`/api/v1/providers`, `/api/v1/onboarding`)
+
+Every `/api/v1/providers*` route is admin-only when sign-in is on (`403` for `operator` and `viewer`, like `/api/v1/repo-secrets`), and open to everyone when sign-in is off. Keys are write-only: `value` is accepted only in a JSON body, no response or error contains it, and a row shows at most `••••` and the last 4 characters. A key set here beats the environment variable for the same provider. See [Providers](/docs/foundry-config/providers).
+
+| Method | Path | Description |
+| --- | --- | --- |
+| `GET` | `/api/v1/providers` | Lists all seven providers in catalogue order (`anthropic`, `openai`, `google`, `openrouter`, `deepseek`, `github`, `npm`) as `{ providers, defaults, harnesses }`. A row carries `id`, `label`, `kind`, `envVar`, `source` (`stored` \| `env` \| `none`), `masked`, `status`, `lastTestedAt`, `lastError`, `addedBy`, `addedAt`, `defaultModel`, `isDefault`, `unlocks`, `testable` and `hasModelCatalogue` |
+| `PUT` | `/api/v1/providers/:id` | Admin-only. Creates or replaces a provider's key with `{ value }` and returns `{ provider }` (the row above). Resets its status to `untested`. `400` on a missing, empty, under-8-character or over-4096-character value or one with control characters; `404` on an unknown provider |
+| `PATCH` | `/api/v1/providers/:id` | Admin-only. Sets the provider's `defaultModel` (`{ defaultModel: "deepseek-flash" }` or `{ defaultModel: null }`) and returns `{ provider }`. Also updates `defaults.model` when this provider is the default |
+| `DELETE` | `/api/v1/providers/:id` | Admin-only. Removes a stored key and returns `{ ok: true, provider }`, where the row reflects the state after removal (`env` or `none`). `404` when no stored key exists. The environment variable, if set, is used again from the next resolution |
+| `POST` | `/api/v1/providers/:id/test` | Admin-only. Sends one cheap authenticated request to the provider with its stored key (or the environment value when nothing is stored) and returns `{ ok, persisted, checkedAt, provider, error? }`. `ok: false` still answers `200`, with sanitised provider error text that never contains the key. `409` when the provider has no key in either place; `400` for `npm`, which has no test request |
+| `GET` | `/api/v1/providers/:id/models` | Admin-only. Returns `{ provider, source: "live" \| "builtin", fetchedAt, models: [{ id, name? }], fallbackReason? }`. Live lists are cached for 10 minutes per key; `?refresh=1` bypasses the cache. A failed or impossible fetch answers `200` with the built-in list and a `fallbackReason`. `400` for `github` and `npm`, which have no model list |
+| `GET` | `/api/v1/providers/defaults` | Admin-only. Returns `{ defaults }`: `{ harness, provider, model, modelString }`, or `null` when unset |
+| `PUT` | `/api/v1/providers/defaults` | Admin-only. Sets the default agent and model for new runs with `{ harness, provider, model }`, `{ harness: "mock" }` for the practice agent, or `{ harness: null }` to clear, and returns `{ defaults }`. `400` when the harness is unknown, the provider is unknown or has no key, the provider doesn't unlock that harness, or the model is missing |
+| `POST` | `/api/v1/providers/rotate` | Admin-only. Re-encrypts every stored key that isn't under the active encryption key and returns `{ ok: true, rotated, activeKid }` |
+| `GET` | `/api/v1/onboarding` | Any signed-in role (and open when sign-in is off), because the UI calls it on every page load. Returns `{ authEnabled, required, showBanner, canManage, status, step, hasStoredCredential, hasEnvCredential, configuredProviders }`. `required` is true only for an admin, with sign-in on, no stored or environment key, and `status` neither `done` nor `skipped` |
+| `PUT` | `/api/v1/onboarding` | Admin-only. Saves wizard progress: `{ status: "in_progress", step: "add-key" \| "choose-default" }`, `{ status: "done", step: "done" }` or `{ status: "skipped" }`. Returns the same shape as `GET`. Never touches credentials |
+
+Endpoint errors use `{ error }`. Unknown paths and methods on a known path are `404` and `405`. Provider error text is redacted of the key, stripped of control characters and capped at 300 characters.
 
 ## Multi-Agent MCP & External Webhooks
 

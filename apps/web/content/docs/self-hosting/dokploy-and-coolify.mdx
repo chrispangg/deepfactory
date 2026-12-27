@@ -37,19 +37,24 @@ CONTROL_PLANE_URL=https://foundry.example.com
 DEEPFACTORY_API_KEYS=admin:admin:<32-char-secret>,ops:operator:<32-char-secret>,ro:viewer:<32-char-secret>
 DEEPFACTORY_SESSION_SECRET=<64-hex-random-secret>
 
-# Harness & provider keys
+# Harness — optional provider keys
+# Default root factory/ uses Pi with DeepSeek Flash on the DeepSeek API.
+# Provider keys are best added in Settings → Providers after sign-in; the variables
+# below are optional fallbacks (a stored key wins) and need a redeploy after each change.
 DEEPFACTORY_HARNESS=auto
-ANTHROPIC_API_KEY=sk-ant-...
-OPENAI_API_KEY=sk-...
-GEMINI_API_KEY=...
-GITHUB_TOKEN=ghp_...
-# The sample factory's workers need this, even as a placeholder
+# ANTHROPIC_API_KEY=sk-ant-...
+# OPENAI_API_KEY=sk-...
+# GEMINI_API_KEY=...
+# GITHUB_TOKEN=ghp_...
+# The sample factory's workers need NPM_READ_TOKEN, even as a placeholder
 NPM_READ_TOKEN=placeholder
 GITHUB_WEBHOOK_SECRET=<webhook-secret>
 
 # Optional: mount your factory repo on the VPS host
 DEEPFACTORY_FACTORY_HOST_DIR=/srv/factories/acme-engineering
 ```
+
+Provider keys are optional here: after the first deploy, sign in and open **Settings → Providers** (`/settings/admin/providers`) to add, test and replace them. That needs no environment edit and no redeploy, and stored keys are kept encrypted in `/data/provider-credentials.json` on the persistent volume. A variable set in the Environment tab is a fallback, used only when no key is stored in **Settings → Providers**; redeploy after changing one.
 </Step>
 
 <Step>
@@ -113,7 +118,7 @@ In Coolify, create a **Docker Compose** resource pointing to `https://github.com
 ### Set service domain & environment variables
 
 1. Assign your FQDN (`https://foundry.example.com:4310`) to the `control-plane` service in Coolify so Caddy/Traefik terminates TLS and forwards to container port `4310`.
-2. Add the same environment variables shown above (`POSTGRES_PASSWORD`, `DEEPFACTORY_API_KEYS`, `DEEPFACTORY_SESSION_SECRET`, `GITHUB_TOKEN`, `DEEPFACTORY_HARNESS=auto`, and harness API keys).
+2. Add the same environment variables shown above (`POSTGRES_PASSWORD`, `DEEPFACTORY_API_KEYS`, `DEEPFACTORY_SESSION_SECRET`, `DEEPFACTORY_HARNESS=auto`, and `GITHUB_TOKEN` if you don't add it in the UI). Provider keys can be added later in **Settings → Providers** instead of here.
 3. Ensure `specfoundry_pgdata` and `specfoundry_data` remain persistent volumes across redeployments.
 </Step>
 
@@ -142,6 +147,7 @@ When using `docker-compose.yml` on Linux VPS hosts, verify `DEEPFACTORY_CONTROL_
 - **Failed tasks** — Tasks that failed before the upgrade can be [retried](/docs/concepts/blueprints-and-gates#retrying-a-task) too. If you go back to an earlier version, limits for whole tasks no longer apply. Retried tasks carry on, unless the server stopped before the retried stage was saved. Those fail again.
 - **Sandbox network** — Every Docker sandbox now [reaches the internet only through its proxy](/docs/foundry-config/runners-and-sandboxes#what-agents-can-reach), also without a `networkPolicy`. If your agents use a host on your private network that isn't in `allowedHosts`, add it to `DEEPFACTORY_SANDBOX_PRIVATE_HOSTS`. In a Compose file of your own, list that variable under `control-plane`. Docker Engine 20.10 or later is required.
 - **Model keys** — Provider keys now [stay on the server](/docs/foundry-config/workers-and-harnesses#provider-keys), without any change to your settings. If a run shows `MODEL_CALLED_BY_AGENT`, its agent still works as before, and the warning says why. If tests or scripts in your repository call a model with the agent's key, give them a different key as one of the worker's `secrets`, because the agent's is now a token for that run.
+- **Providers** — Provider keys can now be added in **Settings → Providers** (`/settings/admin/providers`) instead of the Environment tab, and the Compose default for `DEEPFACTORY_HARNESS` is `auto`. Remove `DEEPFACTORY_HARNESS=mock` from the Environment tab if you set it there, or runs stay on the practice agent even when a key exists. Stored keys live in `/data/provider-credentials.json` on the `specfoundry_data` volume, so back that volume up too.
 - **Token counts and limits** — The server now counts every model reply. Claude Code's tokens weren't counted before, so its runs may now reach limits they used to pass. A run also stops at its own limit partway through a turn, not at the end.
 - **Sandbox privileges** — Docker sandboxes now have [fewer privileges and a process limit](/docs/foundry-config/runners-and-sandboxes#privileges-and-processes). If your own sandbox image relies on `sudo`, move those commands to the runner's `setupCommands`.
 - **Time and disk limits** — Every run now stops after 2 hours or 10 GB of files, [with its work saved](/docs/foundry-config/runners-and-sandboxes#time-and-disk). If your runs need more, set `DEEPFACTORY_MAX_RUN_HOURS` or `DEEPFACTORY_MAX_RUN_DISK_GB` before you upgrade. In a Compose file of your own, list them under `control-plane`. Runners without an `instanceShape` now get 2 CPUs and 4 GB instead of the whole server.

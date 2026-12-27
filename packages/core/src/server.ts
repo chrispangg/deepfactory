@@ -50,6 +50,23 @@ import {
 import packageJson from "../package.json";
 import { AutomationDispatcher } from "./automation-dispatcher.ts";
 import { summarizeBenchmarkTrials, type BenchmarkEngine } from "./benchmark-engine.ts";
+import {
+  fetchProviderModels,
+  getProvider,
+  HARNESS_OPTIONS,
+  isProviderId,
+  isModelProviderId,
+  modelForHarness,
+  ProviderCatalogueError,
+  PROVIDER_IDS,
+  testProviderConnection,
+  type ProviderId,
+} from "./provider-catalogue.ts";
+import {
+  ProviderCredentialError,
+  type OnboardingStep,
+  type ProviderCredentialStore,
+} from "./provider-credentials.ts";
 import { type CloudAgentRunEngine, type RunWorkerPool, UnknownWorkerError } from "./cloud-agent-runner.ts";
 import type { CoordinatorLoop } from "./coordinator-loop.ts";
 import { CronScheduler } from "./cron.ts";
@@ -107,7 +124,13 @@ import {
  * What a client can count on, so it doesn't have to compare versions. Add a name when the API gains
  * something that a client must not assume, and never change what a name means.
  */
-const BASE_API_FEATURES = ["answer-in-background", "repo-check", "repo-commit", "repo-filter"] as const;
+const BASE_API_FEATURES = [
+  "answer-in-background",
+  "provider-credentials",
+  "repo-check",
+  "repo-commit",
+  "repo-filter",
+] as const;
 
 const CODE_HOSTS = ["github", "gitlab", "azure-devops", "origin", "bitbucket"] as const;
 const WORKSPACE_STATUSES = new Set<WorkspaceStatus>(["active", "paused", "archived"]);
@@ -133,11 +156,14 @@ const COMMON_WORKSPACE_SECRET_NAMES = [
   "ANTHROPIC_API_KEY",
   "OPENAI_API_KEY",
   "GEMINI_API_KEY",
+  "OPENROUTER_API_KEY",
+  "DEEPSEEK_API_KEY",
   "GITHUB_TOKEN",
   "GITLAB_TOKEN",
   "AZURE_DEVOPS_TOKEN",
   "ORIGIN_TOKEN",
   "BITBUCKET_TOKEN",
+  "NPM_READ_TOKEN",
 ];
 
 /** How many of the newest tasks or runs a `repo` filter looks through. */
@@ -553,6 +579,10 @@ export interface ControlPlaneDeps {
   /** Optional CodeForge adapters (e.g. GitHub PR comment replies). */
   codeForges?: Record<string, CodeForgeAdapter>;
   secretProvider?: SecretProvider;
+  /** Global provider credentials (Settings → Providers). Without it the provider API answers 501. */
+  providerCredentials?: ProviderCredentialStore;
+  /** For tests: stands in for fetch when testing a provider key or listing its models. */
+  providerFetch?: typeof fetch;
   /** Lets a run use the factory in its repo. Without it, everything uses `factory`. */
   repoFactories?: RepoFactories;
   eventBus?: ControlPlaneEventBus;
@@ -902,6 +932,476 @@ function parseExpectedVersionQuery(
   return { ok: true, value: parsed };
 }
 
+// ---------------------------------------------------------------------------
+// Provider credentials API (/api/v1/providers, /api/v1/onboarding)
+//
+// Secrets are write-only: `value` is accepted only in a JSON request body, and no response, error
+// message or log line ever carries the value, its ciphertext, the key or anything past the last 4
+// characters. Rows go through `providerRow`, which copies whitelisted public fields only.
+// ---------------------------------------------------------------------------
+
+const PROVIDER_BODY_LIMIT_BYTES = 8192;
+const PROVIDER_MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:/~@-]{0,199}$/;
+
+export interface ProviderRowPayload {
+  id: ProviderId;
+  label: string;
+  kind: "model-provider" | "service";
+  envVar: string;
+  source: "stored" | "env" | "none";
+  masked: string | null;
+  status: "untested" | "ok" | "error" | null;
+  lastTestedAt: string | null;
+  lastError: string | null;
+  addedBy: string | null;
+  addedAt: string | null;
+  defaultModel: string | null;
+  isDefault: boolean;
+  unlocks: string[];
+  testable: boolean;
+  hasModelCatalogue: boolean;
+}
+
+function providerRow(store: ProviderCredentialStore, id: ProviderId): ProviderRowPayload {
+  const entry = getProvider(id)!;
+  const record = store.get(id);
+  const source: ProviderRowPayload["source"] = record
+    ? "stored"
+    : store.sourceOf(id) === "env"
+      ? "env"
+      : "none";
+  return {
+    id: entry.id,
+    label: entry.label,
+    kind: entry.kind,
+    envVar: entry.envVar,
+    source,
+    masked: record ? (record.maskLast4 ? `••••${record.maskLast4}` : "••••") : null,
+    status: record ? record.status : null,
+    lastTestedAt: record ? record.lastTestedAt : null,
+    lastError: record ? record.lastError : null,
+    addedBy: record ? record.addedBy : null,
+    addedAt: record ? record.addedAt : null,
+    defaultModel: store.defaultModelOf(id),
+    isDefault: store.defaults()?.provider === id,
+    unlocks: [...entry.unlocks],
+    testable: entry.testable,
+    hasModelCatalogue: entry.hasModelCatalogue,
+  };
+}
+
+function providerDefaultsPayload(store: ProviderCredentialStore): {
+  harness: string;
+  provider: ProviderId | null;
+  model: string | null;
+  modelString: string | null;
+} | null {
+  const defaults = store.defaults();
+  if (!defaults) return null;
+  const modelString =
+    defaults.harness === "mock" || !defaults.provider || !defaults.model
+      ? null
+      : modelForHarness(defaults.provider, defaults.model, defaults.harness);
+  return {
+    harness: defaults.harness,
+    provider: defaults.provider,
+    model: defaults.model,
+    modelString,
+  };
+}
+
+function providerHarnessOptions(store: ProviderCredentialStore) {
+  return HARNESS_OPTIONS.map((harness) => ({
+    id: harness.id,
+    name: harness.name,
+    providers: [...harness.providers],
+    available:
+      harness.providers.length === 0 ||
+      harness.providers.some((provider) => store.sourceOf(provider) !== "none"),
+  }));
+}
+
+function providerListPayload(store: ProviderCredentialStore) {
+  return {
+    providers: PROVIDER_IDS.map((id) => providerRow(store, id)),
+    defaults: providerDefaultsPayload(store),
+    harnesses: providerHarnessOptions(store),
+  };
+}
+
+function providerHealthPayload(store: ProviderCredentialStore) {
+  return { configured: store.configuredCount(), defaults: providerDefaultsPayload(store) };
+}
+
+function onboardingPayload(
+  store: ProviderCredentialStore,
+  authEnabled: boolean,
+  principal: AuthenticatedPrincipal | null,
+) {
+  const canManage = !authEnabled || principal?.role === "admin";
+  const hasStoredCredential = PROVIDER_IDS.some((id) => store.sourceOf(id) === "stored");
+  const hasEnvCredential = PROVIDER_IDS.some((id) => store.envSecret(id) !== undefined);
+  const state = store.onboarding();
+  const everConfigured = store.everConfigured;
+  const required =
+    authEnabled &&
+    canManage &&
+    !hasStoredCredential &&
+    !hasEnvCredential &&
+    !everConfigured &&
+    state.status !== "done" &&
+    state.status !== "skipped";
+  const showBanner = canManage && !hasStoredCredential && !hasEnvCredential && !required;
+  return {
+    authEnabled,
+    required,
+    showBanner,
+    canManage,
+    status: state.status,
+    step: state.step,
+    hasStoredCredential,
+    hasEnvCredential,
+    configuredProviders: store.configuredCount(),
+  };
+}
+
+type ProviderBodyRead = { ok: true; body: Record<string, unknown> } | { ok: false; response: Response };
+
+async function readProviderJsonBody(req: Request): Promise<ProviderBodyRead> {
+  const declared = req.headers.get("content-length");
+  if (declared !== null && declared.trim() !== "" && Number(declared) > PROVIDER_BODY_LIMIT_BYTES) {
+    return { ok: false, response: jsonResponse({ error: "Request body is too large." }, 413) };
+  }
+  let text: string;
+  try {
+    text = await req.text();
+  } catch {
+    return { ok: false, response: jsonResponse({ error: "Invalid JSON body." }, 400) };
+  }
+  if (Buffer.byteLength(text, "utf8") > PROVIDER_BODY_LIMIT_BYTES) {
+    return { ok: false, response: jsonResponse({ error: "Request body is too large." }, 413) };
+  }
+  let parsed: unknown;
+  try {
+    parsed = text.trim() ? JSON.parse(text) : {};
+  } catch {
+    return { ok: false, response: jsonResponse({ error: "Invalid JSON body." }, 400) };
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { ok: false, response: jsonResponse({ error: "Invalid JSON body." }, 400) };
+  }
+  return { ok: true, body: parsed as Record<string, unknown> };
+}
+
+interface ProviderApiContext {
+  store: ProviderCredentialStore;
+  principal: AuthenticatedPrincipal | null;
+  fetchImpl?: typeof fetch;
+  /** Registered harness ids: the six built-ins plus any custom harness from runtime.yaml. */
+  harnessIds: readonly string[];
+}
+
+function providerActor(principal: AuthenticatedPrincipal | null): string {
+  return principal?.user ?? "local";
+}
+
+function providerStorageFailure(action: string, provider: string, actor: string, err: unknown): Response {
+  const message = err instanceof ProviderCredentialError ? err.message : "The credential store could not be written.";
+  console.warn(`[providers] ${action} provider=${provider} actor=${actor} outcome=error`);
+  return jsonResponse({ error: `Couldn't save the credential: ${message}` }, 500);
+}
+
+/** `/api/v1/providers*` — every route here is behind `requireAdminRole` in the caller. */
+async function handleProviderCredentialsApi(
+  req: Request,
+  url: URL,
+  pathname: string,
+  ctx: ProviderApiContext,
+): Promise<Response> {
+  const { store } = ctx;
+  const actor = providerActor(ctx.principal);
+  const methodNotAllowed = () => jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
+
+  if (pathname === "/api/v1/providers") {
+    if (req.method !== "GET") return methodNotAllowed();
+    return jsonResponse(providerListPayload(store));
+  }
+
+  const segments = pathname.slice("/api/v1/providers/".length).split("/");
+  const [first, ...tail] = segments;
+
+  // Literal routes come before `:id`. Rotate is an action, so POST is the documented verb; PUT is
+  // accepted too because the route table lists it and some clients send it.
+  if (tail.length === 0 && first === "rotate") {
+    if (req.method !== "POST" && req.method !== "PUT") return methodNotAllowed();
+    try {
+      const result = store.rotate();
+      console.info(`[providers] rotate provider=- actor=${actor} outcome=ok rotated=${result.rotated}`);
+      return jsonResponse({ ok: true, rotated: result.rotated, activeKid: result.activeKid });
+    } catch (err) {
+      if (err instanceof ProviderCredentialError) return providerStorageFailure("rotate", "-", actor, err);
+      throw err;
+    }
+  }
+
+  if (tail.length === 0 && first === "defaults") {
+    if (req.method === "GET") return jsonResponse({ defaults: providerDefaultsPayload(store) });
+    if (req.method !== "PUT") return methodNotAllowed();
+    const parsed = await readProviderJsonBody(req);
+    if (!parsed.ok) return parsed.response;
+    const body = parsed.body;
+    const harnessRaw = body.harness;
+    try {
+      if (harnessRaw === null) {
+        store.setDefaults(null);
+      } else {
+        if (typeof harnessRaw !== "string" || !ctx.harnessIds.includes(harnessRaw)) {
+          const shown = typeof harnessRaw === "string" ? harnessRaw : "";
+          return jsonResponse({ error: `Unknown harness '${shown}'.` }, 400);
+        }
+        const harness = harnessRaw;
+        const providerRaw = body.provider;
+        const modelRaw = body.model;
+        if (harness === "mock") {
+          if (
+            (providerRaw !== undefined && providerRaw !== null) ||
+            (modelRaw !== undefined && modelRaw !== null)
+          ) {
+            return jsonResponse({ error: "The practice agent has no provider or model." }, 400);
+          }
+          store.setDefaults({ harness, provider: null, model: null });
+        } else {
+          if (typeof providerRaw !== "string" || !isModelProviderId(providerRaw)) {
+            return jsonResponse(
+              { error: `Unknown provider '${typeof providerRaw === "string" ? providerRaw : ""}'.` },
+              400,
+            );
+          }
+          const provider = providerRaw as ProviderId;
+          if (store.sourceOf(provider) === "none") {
+            return jsonResponse(
+              { error: `'${provider}' has no credential, so ${harness} can't use it.` },
+              400,
+            );
+          }
+          const harnessOption = HARNESS_OPTIONS.find((option) => option.id === harness);
+          if (harnessOption && !harnessOption.providers.includes(provider)) {
+            return jsonResponse({ error: `'${provider}' doesn't unlock ${harness}.` }, 400);
+          }
+          const model = typeof modelRaw === "string" ? modelRaw.trim() : "";
+          if (!model || model.length > 200) {
+            return jsonResponse({ error: "Field 'model' is required." }, 400);
+          }
+          store.setDefaults({ harness, provider, model });
+        }
+      }
+    } catch (err) {
+      if (err instanceof ProviderCredentialError) return providerStorageFailure("defaults", "-", actor, err);
+      throw err;
+    }
+    console.info(`[providers] defaults provider=- actor=${actor} outcome=stored`);
+    return jsonResponse({ defaults: providerDefaultsPayload(store) });
+  }
+
+  if (!first || !isProviderId(first)) {
+    return jsonResponse({ error: `Unknown provider '${first ?? ""}'.` }, 404);
+  }
+  const id: ProviderId = first;
+  const entry = getProvider(id)!;
+
+  if (tail.length === 0) {
+    if (req.method === "PUT") {
+      const parsed = await readProviderJsonBody(req);
+      if (!parsed.ok) return parsed.response;
+      const value = parsed.body.value;
+      if (typeof value !== "string") {
+        return jsonResponse({ error: "Field 'value' is required and must be a string." }, 400);
+      }
+      try {
+        store.set(id, value, actor);
+      } catch (err) {
+        if (err instanceof ProviderCredentialError) {
+          if (err.kind === "validation") return jsonResponse({ error: err.message }, 400);
+          return providerStorageFailure("set", id, actor, err);
+        }
+        throw err;
+      }
+      console.info(`[providers] set provider=${id} actor=${actor} outcome=stored`);
+      return jsonResponse({ provider: providerRow(store, id) });
+    }
+
+    if (req.method === "PATCH") {
+      const parsed = await readProviderJsonBody(req);
+      if (!parsed.ok) return parsed.response;
+      const rawModel = parsed.body.defaultModel;
+      if (rawModel !== null && (typeof rawModel !== "string" || !PROVIDER_MODEL_ID_RE.test(rawModel))) {
+        return jsonResponse(
+          {
+            error:
+              "Field 'defaultModel' must be null or a model id (letters, digits, . _ : / ~ @ -, up to 200 characters).",
+          },
+          400,
+        );
+      }
+      try {
+        store.setDefaultModel(id, rawModel);
+      } catch (err) {
+        if (err instanceof ProviderCredentialError) return providerStorageFailure("setDefaultModel", id, actor, err);
+        throw err;
+      }
+      console.info(`[providers] setDefaultModel provider=${id} actor=${actor} outcome=stored`);
+      return jsonResponse({ provider: providerRow(store, id) });
+    }
+
+    if (req.method === "DELETE") {
+      let removed: boolean;
+      try {
+        removed = store.remove(id);
+      } catch (err) {
+        if (err instanceof ProviderCredentialError) return providerStorageFailure("remove", id, actor, err);
+        throw err;
+      }
+      if (!removed) {
+        const envSet = store.sourceOf(id) === "env";
+        const error = envSet
+          ? `No stored credential for '${id}'. ${entry.envVar} is set in the environment.`
+          : `No stored credential for '${id}'.`;
+        return jsonResponse({ error }, 404);
+      }
+      console.info(`[providers] remove provider=${id} actor=${actor} outcome=removed`);
+      return jsonResponse({ ok: true, provider: providerRow(store, id) });
+    }
+
+    return methodNotAllowed();
+  }
+
+  if (tail.length === 1 && tail[0] === "test") {
+    if (req.method !== "POST") return methodNotAllowed();
+    if (!entry.testable) {
+      return jsonResponse({ error: `${entry.id} tokens have no test endpoint.` }, 400);
+    }
+    const storedSecret = store.resolveSecret(id);
+    const secret = storedSecret ?? store.envSecret(id);
+    if (secret === undefined) {
+      return jsonResponse(
+        { error: `'${id}' has no stored credential and ${entry.envVar} is not set.` },
+        409,
+      );
+    }
+    const persisted = storedSecret !== undefined;
+    let result: { ok: boolean; status?: number; error?: string };
+    try {
+      result = await testProviderConnection(id, secret, {
+        ...(ctx.fetchImpl ? { fetchImpl: ctx.fetchImpl } : {}),
+      });
+    } catch (err) {
+      if (err instanceof ProviderCatalogueError) return jsonResponse({ error: err.message }, 400);
+      throw err;
+    }
+    if (persisted) {
+      try {
+        store.setStatus(id, result.ok ? "ok" : "error", result.ok ? null : (result.error ?? null));
+      } catch (err) {
+        if (err instanceof ProviderCredentialError) return providerStorageFailure("test", id, actor, err);
+        throw err;
+      }
+    }
+    console.info(`[providers] test provider=${id} actor=${actor} outcome=${result.ok ? "ok" : "error"}`);
+    if (!result.ok) {
+      console.warn(`[providers] test failed provider=${id} status=${result.status ?? "network"}`);
+    }
+    return jsonResponse({
+      ok: result.ok,
+      persisted,
+      checkedAt: new Date().toISOString(),
+      provider: providerRow(store, id),
+      ...(result.ok ? {} : { error: result.error ?? "The provider rejected the key." }),
+    });
+  }
+
+  if (tail.length === 1 && tail[0] === "models") {
+    if (req.method !== "GET") return methodNotAllowed();
+    if (!entry.hasModelCatalogue) {
+      return jsonResponse({ error: `'${entry.id}' has no model catalogue.` }, 400);
+    }
+    const fetchedAt = new Date().toISOString();
+    const builtin = (fallbackReason: string) => ({
+      provider: id,
+      source: "builtin" as const,
+      fetchedAt,
+      models: entry.builtinModels.map((model) => ({ ...model })),
+      fallbackReason,
+    });
+    const secret = store.resolveSecret(id) ?? store.envSecret(id);
+    if (secret === undefined) {
+      return jsonResponse(builtin(`No credential is configured for '${id}'.`));
+    }
+    const refresh = url.searchParams.get("refresh") === "1";
+    try {
+      const result = await fetchProviderModels(id, secret, {
+        ...(ctx.fetchImpl ? { fetchImpl: ctx.fetchImpl } : {}),
+        refresh,
+      });
+      if (result.ok && result.models) {
+        return jsonResponse({ provider: id, source: "live", fetchedAt, models: result.models });
+      }
+      return jsonResponse(builtin(result.reason ?? "The provider's model list could not be read."));
+    } catch (err) {
+      if (err instanceof ProviderCatalogueError) return jsonResponse({ error: err.message }, 400);
+      return jsonResponse(builtin("The provider's model list could not be read."));
+    }
+  }
+
+  return jsonResponse({ error: "Not found." }, 404);
+}
+
+/** `/api/v1/onboarding` — GET for any signed-in role, PUT for admins only. */
+async function handleOnboardingApi(
+  req: Request,
+  ctx: ProviderApiContext & { authEnabled: boolean },
+): Promise<Response> {
+  const { store } = ctx;
+  if (req.method === "GET") {
+    return jsonResponse(onboardingPayload(store, ctx.authEnabled, ctx.principal));
+  }
+  const adminCheck = requireAdminRole(ctx.authEnabled, ctx.principal);
+  if (!adminCheck.ok) return jsonResponse({ error: adminCheck.error }, adminCheck.status);
+  if (req.method !== "PUT") {
+    return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
+  }
+  const parsed = await readProviderJsonBody(req);
+  if (!parsed.ok) return parsed.response;
+  const status = parsed.body.status;
+  if (status !== "in_progress" && status !== "done" && status !== "skipped") {
+    return jsonResponse({ error: "Field 'status' must be 'in_progress', 'done' or 'skipped'." }, 400);
+  }
+  let step: OnboardingStep | null = null;
+  if (status === "in_progress") {
+    const rawStep = parsed.body.step;
+    if (rawStep !== "add-key" && rawStep !== "choose-default") {
+      return jsonResponse(
+        { error: "Field 'step' must be 'add-key' or 'choose-default' while in progress." },
+        400,
+      );
+    }
+    step = rawStep;
+  } else if (status === "done") {
+    if (parsed.body.step !== "done") {
+      return jsonResponse({ error: "Status 'done' requires step 'done'." }, 400);
+    }
+    step = "done";
+  }
+  try {
+    store.setOnboarding({ status, step }, providerActor(ctx.principal));
+  } catch (err) {
+    if (err instanceof ProviderCredentialError) {
+      return providerStorageFailure("onboarding", "-", providerActor(ctx.principal), err);
+    }
+    throw err;
+  }
+  return jsonResponse(onboardingPayload(store, ctx.authEnabled, ctx.principal));
+}
+
 export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request) => Promise<Response> {
   const eventBus = deps.eventBus ?? new ControlPlaneEventBus();
   let currentFactory = deps.factory;
@@ -914,6 +1414,9 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
   const apiFeatures: string[] = coordinatorEnabled
     ? [...BASE_API_FEATURES, "foreman"]
     : [...BASE_API_FEATURES];
+  const providerHarnessIds = [
+    ...new Set([...HARNESS_OPTIONS.map((harness) => harness.id), ...(deps.runtimeInfo?.harnesses ?? [])]),
+  ];
   const workspaceLibrary =
     deps.workspaceLibrary ??
     deps.runEngine?.getWorkspaceLibrary() ??
@@ -1507,6 +2010,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
               },
             }
           : {}),
+        ...(deps.providerCredentials ? { providers: providerHealthPayload(deps.providerCredentials) } : {}),
       });
     }
 
@@ -4539,6 +5043,36 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       }
 
       return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
+    }
+
+    // === Provider credentials API (/api/v1/providers, /api/v1/onboarding) ===
+    if (pathname === "/api/v1/providers" || pathname.startsWith("/api/v1/providers/")) {
+      const adminCheck = requireAdminRole(authConfig.enabled, principal);
+      if (!adminCheck.ok) return jsonResponse({ error: adminCheck.error }, adminCheck.status);
+      const providerCredentials = deps.providerCredentials;
+      if (!providerCredentials) {
+        return jsonResponse({ error: "Provider credentials are not configured on this server." }, 501);
+      }
+      return handleProviderCredentialsApi(req, url, pathname, {
+        store: providerCredentials,
+        principal,
+        ...(deps.providerFetch ? { fetchImpl: deps.providerFetch } : {}),
+        harnessIds: providerHarnessIds,
+      });
+    }
+
+    if (pathname === "/api/v1/onboarding") {
+      const providerCredentials = deps.providerCredentials;
+      if (!providerCredentials) {
+        return jsonResponse({ error: "Provider credentials are not configured on this server." }, 501);
+      }
+      return handleOnboardingApi(req, {
+        store: providerCredentials,
+        principal,
+        authEnabled: authConfig.enabled,
+        ...(deps.providerFetch ? { fetchImpl: deps.providerFetch } : {}),
+        harnessIds: providerHarnessIds,
+      });
     }
 
     // === Tier 3 Platform APIs (Spend Analytics, Run Files, Server Factory Files, Webhook Deliveries) ===

@@ -219,8 +219,11 @@ test("sample data shows every group and never pretends to approve", async ({ pag
   await page.getByRole("link", { name: failed, exact: true }).click();
   await page.waitForURL("**/chat?id=run_01j9cloud_004");
   await page.goBack();
-  // Three parallel workers on two CPUs can take longer than the 5s default to render the list again.
-  await expect(section(page, "Done").filter({ hasText: failed })).toContainText("Failed", { timeout: 15_000 });
+  // Three Playwright workers share two CPUs, and the onboarding/providers suites run in the same
+  // window: the home list can take well over the 5s default to hydrate again on the phone project.
+  // Wait for the section itself first, so a slow hydration fails with a clear message.
+  await expect(section(page, "Done")).toBeVisible({ timeout: 30_000 });
+  await expect(section(page, "Done").filter({ hasText: failed })).toContainText("Failed", { timeout: 10_000 });
 });
 
 test.describe("with sign-in on", () => {

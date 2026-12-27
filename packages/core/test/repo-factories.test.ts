@@ -14,6 +14,7 @@ import {
   CustomCliHarnessAdapter,
   GitLabCodeForgeAdapter,
   identifyRepo,
+  ProviderCredentialStore,
   RepoFactories,
   RepoSecretStore,
   type RunTaskOutcome,
@@ -47,7 +48,13 @@ function createServer({
   script = "true",
   offReason,
   isSignInOn = true,
-}: { script?: string; offReason?: string; isSignInOn?: boolean } = {}) {
+  providerCredentials,
+}: {
+  script?: string;
+  offReason?: string;
+  isSignInOn?: boolean;
+  providerCredentials?: ProviderCredentialStore;
+} = {}) {
   const dir = mkdtempSync(join(tmpdir(), "deepfactory-repo-factories-"));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
   const compiled = compileFactory(SAMPLE_FACTORY);
@@ -83,6 +90,7 @@ function createServer({
       }),
     },
     forceHarnessType: "claude-code",
+    ...(providerCredentials ? { providerCredentials } : {}),
   };
   const createEngine = (used: RepoFactories | undefined) =>
     new CloudAgentRunEngine({ ...options, factory, ...(used ? { repoFactories: used } : {}) });
@@ -386,6 +394,38 @@ describe("running a repo's factory", () => {
       const run = await server.run({ repo: repoOf(repo) });
       expect(run.outputs?.summary).toContain(`length ${value.length}`);
     }
+  });
+
+  test("a stored global credential never satisfies a repo factory's secrets — only the repo's own secret does", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "deepfactory-provider-repo-factory-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const providerCredentials = new ProviderCredentialStore({
+      filePath: join(dir, "provider-credentials.json"),
+      env: {},
+    });
+    const globalToken = "npm_stored_global_token_1234";
+    providerCredentials.set("npm", globalToken, "ada");
+    const server = createServer({ providerCredentials, script: 'echo "token=$NPM_READ_TOKEN"' });
+    const files = { ...BASE, "factory.yaml": `${FACTORY}secrets: [NPM_READ_TOKEN]\n` };
+    const repo = createRepo(files);
+
+    // The repo hasn't been given NPM_READ_TOKEN: the server's stored token is not a fallback.
+    const refusal = await server.run({ repo: repoOf(repo) }).catch((error: unknown) => error);
+    expect(refusal).toBeInstanceOf(Error);
+    const refusalMessage = (refusal as Error).message;
+    expect(refusalMessage).toContain("REPO_FACTORY_REFUSED");
+    expect(refusalMessage).toContain("NPM_READ_TOKEN");
+    expect(refusalMessage).toContain("hasn't been given to this repo.");
+    expect(refusalMessage).not.toContain(globalToken);
+
+    // Given its own secret, the repo factory runs — and sees only its own value, redacted.
+    server.secrets.set({ codeForge: "github", owner: "acme", name: repo.name }, "NPM_READ_TOKEN", "repo-own-token");
+    const allowed = await server.run({ repo: repoOf(repo) });
+    expect(allowed.status).toBe("succeeded");
+    const log = JSON.stringify(await server.store.listEvents({ runId: allowed.id }));
+    expect(log).toContain("token=");
+    expect(log).not.toContain(globalToken);
+    expect(log).not.toContain("repo-own-token");
   });
 
   test("a finished Blueprint carries on with the factory the repo has now", async () => {

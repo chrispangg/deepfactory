@@ -27,6 +27,11 @@ sandbox:
 harnesses:
   defaultOverride: ${DEEPFACTORY_HARNESS:-}
 
+# Provider keys saved in Settings → Providers live encrypted on the data volume. The encryption key
+# sits beside it unless DEEPFACTORY_CREDENTIALS_KEY is set.
+providers:
+  credentialsFile: /data/provider-credentials.json
+
 notifiers:
   - provider: teams
     webhookUrl: ${TEAMS_GATE_WEBHOOK_URL:-}
