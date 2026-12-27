@@ -118,7 +118,14 @@ describe("the server's version", () => {
       status: 200,
       data: {
         version: expect.stringMatching(/^\d+\.\d+\.\d+/),
-        features: ["answer-in-background", "repo-check", "repo-commit", "repo-filter", "foreman"],
+        features: [
+          "answer-in-background",
+          "provider-credentials",
+          "repo-check",
+          "repo-commit",
+          "repo-filter",
+          "foreman",
+        ],
       },
     });
   });

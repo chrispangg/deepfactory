@@ -15,11 +15,14 @@ import {
   GeminiCliHarnessAdapter,
   GitHubCodeForgeAdapter,
   MODEL_CALLED_BY_AGENT,
+  MockCoordinatorLlmClient,
   ModelConnector,
+  OpenAICoordinatorLlmClient,
   OpenCodeHarnessAdapter,
   PiHarnessAdapter,
   ProviderCredentialStore,
   providerAuthEnv,
+  resolveCoordinatorLlmClient,
   resolveEnvironmentAuth,
   resolveRunAgent,
   setActiveProviderCredentialStore,
@@ -326,6 +329,78 @@ describe("the server calls the model for a stored key", () => {
 });
 
 describe("end to end: a run resolves stored keys with an empty environment", () => {
+  test("acceptance #46: adding a key makes the next run resolve the real harness + stored key, no env edit or restart", async () => {
+    const store = tempStore();
+    const env: Record<string, string> = {};
+
+    // Before any key: the practice agent, and Pi has no route to offer.
+    expect(resolveRunAgent({}, undefined, undefined, { credentials: store })).toEqual({ harnessType: "mock" });
+
+    // What the wizard's save does: store the key, then the default harness + model.
+    store.set("deepseek", SECRET, "ada");
+    store.setDefaults({ harness: "pi", provider: "deepseek", model: "deepseek-flash" });
+
+    const plan = resolveRunAgent({}, undefined, undefined, { credentials: store });
+    expect(plan).toEqual({ harnessType: "pi", model: "deepseek/deepseek-flash" });
+
+    const auth = resolveEnvironmentAuth(new PiHarnessAdapter(), undefined, providerAuthEnv(env, store));
+    expect(auth).toEqual({ DEEPSEEK_API_KEY: SECRET });
+
+    const routes = await new PiHarnessAdapter().findModelRoutes!({
+      env: auth,
+      model: plan.model!,
+      run: async () => "",
+    });
+    expect(routes.map((route) => route.id)).toEqual(["deepseek"]);
+    expect(routes[0]!.keyName).toBe("DEEPSEEK_API_KEY");
+
+    // Removing the key takes the next run straight back to the practice agent.
+    store.remove("deepseek");
+    expect(resolveRunAgent({}, undefined, undefined, { credentials: store })).toEqual({ harnessType: "mock" });
+  });
+
+  test("coordinator: no credentials gives the mock client, a stored DeepSeek key feeds the OpenAI-compatible client", async () => {
+    // The shipped runtime.yaml llm block: an OpenAI-compatible call whose key is DEEPSEEK_API_KEY.
+    const llm = { provider: "openai", apiKeySecret: "DEEPSEEK_API_KEY" } as const;
+
+    const empty = tempStore();
+    // No explicit llm.provider: zero credentials anywhere -> the mock client.
+    expect(resolveCoordinatorLlmClient({ env: {}, providerCredentials: empty })).toBeInstanceOf(
+      MockCoordinatorLlmClient,
+    );
+    setActiveProviderCredentialStore(empty);
+    expect(resolveCoordinatorLlmClient({ env: {} })).toBeInstanceOf(MockCoordinatorLlmClient);
+
+    const store = tempStore();
+    store.set("deepseek", SECRET, "ada");
+    setActiveProviderCredentialStore(store);
+
+    let seenAuth = "";
+    const client = resolveCoordinatorLlmClient({
+      llm,
+      env: {},
+      secretProvider: withProviderCredentials(new EnvSecretProvider({ env: {} }), store),
+      providerCredentials: store,
+      fetchImpl: (async (_input: string, init?: RequestInit) => {
+        seenAuth = ((init?.headers ?? {}) as Record<string, string>).Authorization ?? "";
+        return Response.json({
+          model: "deepseek-flash",
+          choices: [{ finish_reason: "stop", message: { role: "assistant", content: "Coordinator OK" } }],
+          usage: { prompt_tokens: 10, completion_tokens: 4 },
+        });
+      }) as unknown as typeof fetch,
+    });
+    expect(client).toBeInstanceOf(OpenAICoordinatorLlmClient);
+    const reply = await client.chat({
+      system: "Sys",
+      messages: [{ role: "user", content: "Ping" }],
+      tools: [],
+    });
+    expect(reply.text).toBe("Coordinator OK");
+    // The key came from the wrapped SecretProvider (stored credential), not process.env.
+    expect(seenAuth).toBe(`Bearer ${SECRET}`);
+  });
+
   test("harness auth and factory secrets: both come from the credential store", async () => {
     const dir = mkdtempSync(join(tmpdir(), "deepfactory-provider-e2e-"));
     cleanups.push(() => rmSync(dir, { recursive: true, force: true }));

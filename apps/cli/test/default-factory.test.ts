@@ -75,14 +75,24 @@ describe("self-hosting root factory/", () => {
         kind: "harness",
         harness: {
           type: "pi",
-          model: "openrouter/deepseek/deepseek-v4.1-flash",
+          model: "deepseek/deepseek-flash",
           auth: { source: "environment" },
         },
       });
     }
+    // The implementer asks for more reasoning than the shared workerDefaults give.
+    expect(result.factory.workers.implementer!.execution).toMatchObject({
+      kind: "harness",
+      harness: { reasoningLevel: "high" },
+    });
+    expect(result.factory.workers.planner!.execution).toMatchObject({
+      kind: "harness",
+      harness: { reasoningLevel: "medium" },
+    });
 
-    expect(result.factory.scorers["deepfactory-quality"]?.model).toBe("deepseek/deepseek-v4.1-flash");
-    expect(result.factory.networkPolicy?.allowedHosts).toContain("openrouter.ai");
+    expect(result.factory.scorers["deepfactory-quality"]?.model).toBe("deepseek-flash");
+    expect(result.factory.networkPolicy?.allowedHosts).toContain("api.deepseek.com");
+    expect(result.factory.networkPolicy?.allowedHosts).not.toContain("openrouter.ai");
     expect(result.factory.networkPolicy?.allowedHosts).not.toContain("api.anthropic.com");
     expect(result.factory.networkPolicy?.allowedHosts).not.toContain("api.openai.com");
     expect(result.factory.networkPolicy?.allowedHosts).not.toContain("generativelanguage.googleapis.com");
@@ -129,15 +139,15 @@ describe("self-hosting root factory/", () => {
     }
   });
 
-  test("loads factory/runtime.yaml cleanly with Foreman, OpenRouter DeepSeek Flash LLM, and env-var overrides", async () => {
+  test("loads factory/runtime.yaml cleanly with Foreman, the DeepSeek LLM, and env-var overrides", async () => {
     const profile = loadRuntimeProfile(join(ROOT_FACTORY, "runtime.yaml"), { env: {} });
     expect(profile.coordinator?.enabled).toBe(true);
     expect(profile.coordinator?.executionMode).toBe("direct");
     expect(profile.llm).toEqual({
       provider: "openai",
-      model: "deepseek/deepseek-v4.1-flash",
-      apiKeySecret: "OPENROUTER_API_KEY",
-      baseUrl: "https://openrouter.ai/api",
+      model: "deepseek-flash",
+      apiKeySecret: "DEEPSEEK_API_KEY",
+      baseUrl: "https://api.deepseek.com",
     });
     expect(profile.state.provider).toBe("sqlite");
     expect(profile.secrets.provider).toBe("env");
@@ -145,19 +155,19 @@ describe("self-hosting root factory/", () => {
     expect(profile.limits?.memoryGb).toBe(3);
 
     const pi = new PiHarnessAdapter();
-    const authEnv = resolveEnvironmentAuth(pi, undefined, { OPENROUTER_API_KEY: "sk-or-test" });
-    expect(authEnv).toEqual({ OPENROUTER_API_KEY: "sk-or-test" });
+    const authEnv = resolveEnvironmentAuth(pi, undefined, { DEEPSEEK_API_KEY: "deepseek-test-key-0123" });
+    expect(authEnv).toEqual({ DEEPSEEK_API_KEY: "deepseek-test-key-0123" });
     const routes = await pi.findModelRoutes({
       env: authEnv,
-      model: "openrouter/deepseek/deepseek-v4.1-flash",
+      model: "deepseek/deepseek-flash",
       run: async () => "",
     });
     expect(routes).toEqual([
       {
-        id: "openrouter",
+        id: "deepseek",
         api: "openai",
-        upstream: "https://openrouter.ai/api/v1",
-        keyName: "OPENROUTER_API_KEY",
+        upstream: "https://api.deepseek.com",
+        keyName: "DEEPSEEK_API_KEY",
       },
     ]);
 

@@ -608,6 +608,80 @@ test("abandoning at step 3 and signing in again resumes there with the stored pr
   await expect(page.getByRole("button", { name: "Start run" })).toBeVisible();
 });
 
+test("step 3 offers only harnesses the stored keys unlock and providers that fit the harness", async ({
+  page,
+}) => {
+  // Two stored model providers: Anthropic (claude-code, opencode, pi) and DeepSeek (opencode, pi).
+  const backend = await installFakeBackend(page, {
+    status: "in_progress",
+    step: "choose-default",
+    everConfigured: true,
+    keys: {
+      anthropic: { masked: "••••7Qk2", status: "ok", lastError: null, lastTestedAt: "2026-12-27T01:00:00.000Z" },
+      deepseek: { masked: "••••9f3c", status: "ok", lastError: null, lastTestedAt: "2026-12-27T01:00:00.000Z" },
+    },
+  });
+
+  await page.goto("/");
+  await page.waitForURL(`${OPEN_URL}/onboarding`);
+  await expect(page.getByRole("heading", { name: "Choose your default model" })).toBeVisible();
+
+  const harness = page.getByLabel("Default harness");
+  const provider = page.getByLabel("Default provider");
+
+  // No codex (needs OpenAI) and no gemini-cli (needs Google): neither key is stored.
+  await expect(harness.locator("option")).toHaveText([
+    "Claude Code",
+    "OpenCode",
+    "Pi",
+    "Practice agent (no key)",
+  ]);
+
+  // Claude Code only accepts Anthropic, and only the stored providers are offered.
+  await harness.selectOption("claude-code");
+  await expect(page.getByLabel("Model")).toHaveValue("claude-sonnet-4-6");
+  await expect(provider.locator("option")).toHaveText(["Anthropic (••••7Qk2)"]);
+
+  // OpenCode and Pi take both stored providers — not the three without a key.
+  for (const id of ["opencode", "pi"]) {
+    await harness.selectOption(id);
+    await expect(provider.locator("option")).toHaveText([
+      "Anthropic (••••7Qk2)",
+      "DeepSeek (••••9f3c)",
+    ]);
+  }
+
+  // The practice agent has no provider or model to pick.
+  await harness.selectOption("mock");
+  await expect(page.getByLabel("Default provider")).toHaveCount(0);
+  await expect(page.getByLabel("Model")).toHaveCount(0);
+  await expect(page.locator('[data-slot="default-preview"]')).toContainText(
+    "New runs will use the practice agent (no model calls).",
+  );
+
+  // Back to Claude Code: the preview composes the model string its harness expects, and saving
+  // sends exactly the harness + provider + model the selects show.
+  await harness.selectOption("claude-code");
+  await expect(page.getByLabel("Model")).toHaveValue("claude-sonnet-4-6");
+  const preview = page.locator('[data-slot="default-preview"]');
+  await expect(preview).toContainText("New runs will use Claude Code with");
+  await expect(preview).toContainText("claude-sonnet-4-6");
+  await page.getByRole("button", { name: "Save defaults" }).click();
+  await expect(page.getByRole("heading", { name: "You're all set" })).toBeVisible();
+  expect(backend.state.defaults).toEqual({
+    harness: "claude-code",
+    provider: "anthropic",
+    model: "claude-sonnet-4-6",
+  });
+  await expect(page.locator('[data-slot="configured-provider"]')).toHaveCount(2);
+  await expectNoSidewaysScroll(page);
+
+  expect(backend.requests).toContain("GET /api/v1/providers/anthropic/models");
+  expect(backend.requests.filter((r) => r.includes("/models"))).not.toContain(
+    "GET /api/v1/providers/openai/models",
+  );
+});
+
 test("a non-admin is never routed into the wizard and never sees the banner", async ({ page }) => {
   const backend = await installFakeBackend(page, { role: "operator", user: "omar" });
 

@@ -53,6 +53,7 @@ function createServer(
   opts: {
     auth?: ControlPlaneAuthConfig;
     env?: Record<string, string | undefined>;
+    dotenvPath?: string;
     fetchImpl?: typeof fetch;
     withStore?: boolean;
   } = {},
@@ -71,6 +72,7 @@ function createServer(
   const providerCredentials = new ProviderCredentialStore({
     filePath: join(dir, "provider-credentials.json"),
     env: opts.env ?? {},
+    ...(opts.dotenvPath ? { dotenvPath: opts.dotenvPath } : {}),
   });
   const orchestrator = new BlueprintOrchestrator({
     stateStore,
@@ -426,6 +428,27 @@ describe("POST /api/v1/providers/:id/test", () => {
     expect(providerCredentials.get("deepseek")!.status).toBe("error");
   });
 
+  test("a timeout surfaces the timeout message and persists the error without the key", async () => {
+    const fetchImpl = (async () => {
+      throw Object.assign(new Error(`aborted while sending ${SECRET}`), { name: "TimeoutError" });
+    }) as unknown as typeof fetch;
+    const { handler, providerCredentials } = createServer({ fetchImpl });
+    await request(handler, "/api/v1/providers/deepseek", { method: "PUT", body: { value: SECRET } });
+
+    const res = await request(handler, "/api/v1/providers/deepseek/test", { method: "POST" });
+    expect(res.status).toBe(200);
+    const text = await res.text();
+    expect(text).not.toContain(SECRET);
+    const payload = JSON.parse(text) as Json;
+    expect(payload).toMatchObject({ ok: false, persisted: true });
+    expect(payload.error).toBe("Timed out after 10 s contacting api.deepseek.com.");
+    expect(payload.provider).toMatchObject({
+      status: "error",
+      lastError: "Timed out after 10 s contacting api.deepseek.com.",
+    });
+    expect(providerCredentials.get("deepseek")!.status).toBe("error");
+  });
+
   test("no credential gives 409, npm gives 400, and an env-only key is tested without being persisted", async () => {
     const fetchImpl = (async () => new Response("{}", { status: 200 })) as unknown as typeof fetch;
     const { handler, providerCredentials } = createServer({
@@ -488,9 +511,11 @@ describe("GET /api/v1/providers/:id/models", () => {
     const refreshed = await readJson(await request(handler, "/api/v1/providers/deepseek/models?refresh=1"));
     expect(refreshed).toMatchObject({ source: "builtin", fallbackReason: "HTTP 500 from the provider." });
 
-    const npm = await request(handler, "/api/v1/providers/npm/models");
-    expect(npm.status).toBe(400);
-    expect(await readJson(npm)).toEqual({ error: "'npm' has no model catalogue." });
+    for (const id of ["github", "npm"]) {
+      const noCatalogue = await request(handler, `/api/v1/providers/${id}/models`);
+      expect(noCatalogue.status).toBe(400);
+      expect(await readJson(noCatalogue)).toEqual({ error: `'${id}' has no model catalogue.` });
+    }
   });
 });
 
@@ -665,10 +690,140 @@ describe("health, version, onboarding, and logs", () => {
     expect(afterDelete).toMatchObject({ required: false, showBanner: true, hasStoredCredential: false });
   });
 
+  test("onboarding PUT round-trips in_progress add-key -> choose-default -> done", async () => {
+    const { handler } = createServer();
+    const write = (body: unknown) => request(handler, "/api/v1/onboarding", { method: "PUT", body });
+
+    expect(await readJson(await write({ status: "in_progress", step: "add-key" }))).toMatchObject({
+      status: "in_progress",
+      step: "add-key",
+      required: true,
+    });
+    expect(await readJson(await write({ status: "in_progress", step: "choose-default" }))).toMatchObject({
+      status: "in_progress",
+      step: "choose-default",
+      required: true,
+    });
+    const done = await readJson(await write({ status: "done", step: "done" }));
+    expect(done).toMatchObject({ status: "done", step: "done", required: false, canManage: true });
+    expect(await readJson(await request(handler, "/api/v1/onboarding"))).toMatchObject({
+      status: "done",
+      step: "done",
+      required: false,
+    });
+    // A finished wizard is never required again, even with no key stored.
+    expect((await readJson(await request(handler, "/api/v1/providers"))).providers).toHaveLength(7);
+  });
+
+  test("write-only sweep: no provider route response or the store file carries any 5-char slice of the key", async () => {
+    // A key with no dictionary words in it, so the 5-char sweep cannot collide with error prose ("admin").
+    const SECRET = "dsk-q8w2e6r1t5y9u3i7o4p0a6s2d8f3c";
+    // The provider echoes the presented key in its error body, like OpenAI's 401 does.
+    const fetchImpl = (async () =>
+      new Response(JSON.stringify({ error: { message: `Incorrect API key provided: ${SECRET}` } }), {
+        status: 401,
+      })) as unknown as typeof fetch;
+    const { handler, dir } = createServer({ fetchImpl });
+    const seen: string[] = [];
+    const hit = async (
+      path: string,
+      opts: { method?: string; headers?: Record<string, string>; body?: unknown; raw?: string } = {},
+    ) => {
+      const hasBody = opts.body !== undefined || opts.raw !== undefined;
+      const res = await handler(
+        new Request(`http://localhost${path}`, {
+          method: opts.method ?? "GET",
+          headers: opts.headers ?? (hasBody ? ADMIN : { ...ADMIN, "content-type": "application/json" }),
+          ...(opts.raw !== undefined
+            ? { body: opts.raw }
+            : opts.body !== undefined
+              ? { body: JSON.stringify(opts.body) }
+              : {}),
+        }),
+      );
+      seen.push(`${res.status} ${opts.method ?? "GET"} ${path}\n${await res.text()}`);
+      return res.status;
+    };
+
+    // Happy paths across every route, with the key stored.
+    await hit("/api/v1/providers/deepseek", { method: "PUT", body: { value: SECRET } });
+    await hit("/api/v1/providers");
+    await hit("/api/v1/providers/defaults");
+    await hit("/api/v1/providers/defaults", {
+      method: "PUT",
+      body: { harness: "pi", provider: "deepseek", model: "deepseek-flash" },
+    });
+    await hit("/api/v1/providers/deepseek", { method: "PATCH", body: { defaultModel: "deepseek-flash" } });
+    await hit("/api/v1/providers/deepseek/test", { method: "POST" });
+    await hit("/api/v1/providers/deepseek/models?refresh=1");
+    await hit("/api/v1/onboarding");
+    await hit("/api/v1/onboarding", { method: "PUT", body: { status: "in_progress", step: "add-key" } });
+    await hit("/api/health");
+    await hit("/api/version");
+
+    // Every error path that takes a key in its body: validation, unknown id, wrong verb, oversized,
+    // invalid JSON, unauthenticated and forbidden.
+    expect(
+      await hit("/api/v1/providers/deepseek", {
+        method: "PUT",
+        body: { value: `${SECRET.slice(0, 8)}\n${SECRET.slice(8)}` },
+      }),
+    ).toBe(400);
+    expect(await hit("/api/v1/providers/deepseek", { method: "PUT", body: { value: SECRET.slice(0, 7) } })).toBe(400);
+    expect(await hit("/api/v1/providers/nope", { method: "PUT", body: { value: SECRET } })).toBe(404);
+    expect(await hit("/api/v1/providers", { method: "POST", body: { value: SECRET } })).toBe(405);
+    expect(await hit("/api/v1/providers/deepseek", { method: "PUT", body: { value: `${SECRET}${"x".repeat(9000)}` } })).toBe(413);
+    expect(
+      await hit("/api/v1/providers/deepseek", {
+        method: "PUT",
+        raw: `{"value":"${SECRET}"`,
+      }),
+    ).toBe(400);
+    expect(await hit("/api/v1/providers/openai/test", { method: "POST" })).toBe(409);
+    expect(await hit("/api/v1/providers/openai", { method: "DELETE" })).toBe(404);
+    expect(await hit("/api/v1/providers", { headers: { "content-type": "application/json" } })).toBe(401);
+    expect(await hit("/api/v1/providers", { headers: OPERATOR })).toBe(403);
+    expect(await hit("/api/v1/providers/deepseek", { method: "PUT", headers: VIEWER, body: { value: SECRET } })).toBe(403);
+
+    // Rotation and removal.
+    await hit("/api/v1/providers/rotate", { method: "POST" });
+    await hit("/api/v1/providers/deepseek", { method: "DELETE" });
+
+    const onDisk = readFileSync(join(dir, "provider-credentials.json"), "utf8");
+    for (const text of [...seen, onDisk]) {
+      expect(text).not.toContain(SECRET);
+      for (let start = 0; start + 5 <= SECRET.length; start++) {
+        expect(text, `leaked "${SECRET.slice(start, start + 5)}"`).not.toContain(SECRET.slice(start, start + 5));
+      }
+    }
+  });
+
   test("with an env key set, onboarding is not required and reports hasEnvCredential", async () => {
     const { handler } = createServer({ env: { DEEPSEEK_API_KEY: "env-deepseek-0123456789" } });
     const payload = await readJson(await request(handler, "/api/v1/onboarding"));
     expect(payload).toMatchObject({ required: false, hasEnvCredential: true, configuredProviders: 1 });
+  });
+
+  test("with a dotenv-only provider key, onboarding is not required and reports hasEnvCredential", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "deepfactory-provider-dotenv-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const dotenvPath = join(dir, ".env.secrets");
+    const value = "gemini-from-dotenv-0123456789";
+    writeFileSync(dotenvPath, ["# keys saved beside the profile", ["GEMINI_API_KEY", value].join("="), ""].join("\n"));
+    const { handler } = createServer({ env: {}, dotenvPath });
+
+    const payload = await readJson(await request(handler, "/api/v1/onboarding"));
+    expect(payload).toMatchObject({ required: false, hasEnvCredential: true, configuredProviders: 1 });
+    expect(JSON.stringify(payload)).not.toContain(value);
+
+    const list = await readJson(await request(handler, "/api/v1/providers"));
+    expect(list.providers.find((row: { id: string }) => row.id === "google")).toMatchObject({
+      source: "env",
+      masked: null,
+      status: null,
+      addedAt: null,
+    });
+    expect(JSON.stringify(list)).not.toContain(value);
   });
 
   test("with auth off the banner shows and no wizard is required", async () => {

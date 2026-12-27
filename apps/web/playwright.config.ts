@@ -32,6 +32,8 @@ function serve(
       secrets: { provider: "env" },
       sandbox: { provider: "local" },
       repoFactories: { secretsDir: join(state, "repo-secrets") },
+      // Keep provider credentials in this run's temp dir, never in the repo checkout or a dev's `.factory/`.
+      providers: { credentialsFile: join(state, "provider-credentials.json") },
       harnesses: {
         custom: [
           {
@@ -59,6 +61,13 @@ function serve(
       // No test may ask a real model to grade its runs.
       ANTHROPIC_API_KEY: "",
       OPENAI_API_KEY: "",
+      // Onboarding reads every provider variable, so pin the rest empty too: a developer's own
+      // keys must never reach the test servers or change which first-run UI they render.
+      GEMINI_API_KEY: "",
+      OPENROUTER_API_KEY: "",
+      DEEPSEEK_API_KEY: "",
+      GITHUB_TOKEN: "",
+      DEEPFACTORY_CREDENTIALS_KEY: "",
     },
     url: `${url}/api/health`,
     reuseExistingServer: false,

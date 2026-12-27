@@ -1,6 +1,6 @@
 import type { Route } from "@playwright/test";
 import { expect, expectNoSidewaysScroll, signIn, test, useSampleData, type Page } from "./fixtures";
-import { AUTH_URL, OPERATOR_KEY } from "./servers";
+import { ADMIN_KEY, AUTH_URL, OPERATOR_KEY } from "./servers";
 
 /**
  * The providers page against a stubbed API: the real server's provider routes arrive with the
@@ -610,8 +610,56 @@ test.describe("sample data (no backend)", () => {
   });
 });
 
+test("removing a stored key falls back to the env var, and the confirm text names it", async ({ page }) => {
+  // DeepSeek also exists in the environment: removing the stored key must restore that fallback.
+  const api = fakeProviderApi({ env: ["deepseek"] });
+  await api.install(page);
+  await page.goto("/settings/admin/providers");
+
+  const row = page.locator("[data-slot=provider-row][data-provider=deepseek]");
+  await expect(row.getByText("From environment")).toBeVisible();
+
+  await row.getByRole("button", { name: "Add key" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel(/DeepSeek API key/i).fill(GOOD_KEY);
+  await dialog.getByRole("button", { name: "Save key" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(row.locator("[data-slot=provider-key]")).toContainText("••••9f3c");
+  await expect(row.getByText("From environment")).toHaveCount(0);
+
+  await row.getByRole("button", { name: "Remove" }).click();
+  const confirm = page.getByRole("dialog");
+  await expect(confirm).toContainText("DEEPSEEK_API_KEY in the environment, if set, will be used instead.");
+  await confirm.getByRole("button", { name: "Remove key" }).click();
+  await expect(confirm).toBeHidden();
+  await expect(row.getByText("From environment")).toBeVisible();
+  await expect(row.getByRole("button", { name: "Add key" })).toBeVisible();
+});
+
 test.describe("with sign-in on", () => {
   test.use({ baseURL: AUTH_URL });
+
+  test("admin reaches the Providers page from the Settings nav and sees the real list", async ({ page }) => {
+    // Pin the onboarding probe so the shell doesn't route this admin into the first-run wizard;
+    // everything else (/api/v1/providers, auth) is the live server.
+    await stubOnboarding(page, { authEnabled: true, canManage: true, required: false, showBanner: false });
+    await signIn(page, ADMIN_KEY);
+    await page.getByRole("link", { name: "Account: ada" }).click();
+
+    const nav = page.getByRole("navigation", { name: "Settings" });
+    const providersLink = nav.getByRole("link", { name: "Providers" });
+    await expect(providersLink).toBeVisible();
+    await providersLink.click();
+
+    await expect(page).toHaveURL(`${AUTH_URL}/settings/admin/providers`);
+    await expect(page.getByRole("heading", { name: "Providers", exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Admin access required" })).toHaveCount(0);
+    // The live server's provider catalogue answers: all seven rows, none stored in this run.
+    await expect(page.locator("[data-slot=provider-row]")).toHaveCount(7);
+    const deepseek = page.locator("[data-slot=provider-row][data-provider=deepseek]");
+    await expect(deepseek).toContainText("Not configured");
+    await expectNoSidewaysScroll(page);
+  });
 
   test("operator cannot see or manage provider keys", async ({ page }) => {
     // The operator is not an admin, so the shell asks for the first-run state and gets "nothing to

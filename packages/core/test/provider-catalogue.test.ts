@@ -53,6 +53,26 @@ describe("PROVIDER_CATALOGUE", () => {
     expect(PROVIDER_CATALOGUE.filter((entry) => entry.builtinModels.length > 0)).toHaveLength(5);
   });
 
+  test("each provider's built-in fallback list matches the documented models, recommended first", () => {
+    const fallback = Object.fromEntries(
+      PROVIDER_CATALOGUE.map((entry) => [entry.id, entry.builtinModels.map((model) => model.id)]),
+    );
+    expect(fallback).toEqual({
+      anthropic: ["claude-sonnet-4-6", "claude-opus-4-6", "claude-haiku-4-5"],
+      openai: ["gpt-5.4", "gpt-5.5", "gpt-5.4-mini", "gpt-5.3-codex"],
+      google: ["gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.1-pro-preview", "gemini-2.5-flash"],
+      openrouter: ["deepseek/deepseek-v4.1-flash", "anthropic/claude-sonnet-4.6", "openai/gpt-5.4"],
+      deepseek: ["deepseek-flash", "deepseek-v4-flash", "deepseek-v4-pro"],
+      github: [],
+      npm: [],
+    });
+    // Only the five model providers fall back to a built-in list; the services have no catalogue.
+    expect(PROVIDER_CATALOGUE.filter((entry) => entry.kind === "service").map((entry) => entry.hasModelCatalogue)).toEqual([
+      false,
+      false,
+    ]);
+  });
+
   test("the unlock matrix matches each adapter's environmentAuthKeys", () => {
     const adapters: Record<string, string[]> = {
       "claude-code": [...(new ClaudeCodeHarnessAdapter().environmentAuthKeys ?? [])],
