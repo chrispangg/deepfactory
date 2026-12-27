@@ -151,11 +151,21 @@ describe("reading a repo's factory", () => {
   });
 
   test("leaves no files behind", async () => {
-    const left = () => readdirSync(tmpdir()).filter((name) => /^deepfactory-repo-factory-(?!test)/.test(name));
-    const before = left();
-    await read(createRepo(BASE));
-    await problemsOf({ "factory.yaml": "name: [" });
-    expect(left()).toEqual(before);
+    // Other test files reading repos in parallel workers share the OS temp dir, so give this check
+    // a temp dir of its own: only directories its own reads leave behind can show up in it.
+    const own = mkdtempSync(join(tmpdir(), "deepfactory-leaves-no-files-"));
+    const previous = process.env.TMPDIR;
+    process.env.TMPDIR = own;
+    try {
+      const left = () => readdirSync(tmpdir()).filter((name) => /^deepfactory-repo-factory-/.test(name));
+      const before = left();
+      await read(createRepo(BASE));
+      await problemsOf({ "factory.yaml": "name: [" });
+      expect(left()).toEqual(before);
+    } finally {
+      process.env.TMPDIR = previous;
+      rmSync(own, { recursive: true, force: true });
+    }
   });
 });
 
