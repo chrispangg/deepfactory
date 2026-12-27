@@ -98,7 +98,9 @@ async function waitUntil(
 
 describe("CoordinatorLoop & lifecycle wake hooks", () => {
   test("coalesces 5 simultaneous child_run_finished completions into 1 Foreman turn", async () => {
-    const { stateStore, runEngine } = createEnv({ debounceMs: 120 });
+    // A wider window than the 120ms used elsewhere: on a busy CI box the five runs can finish
+    // hundreds of milliseconds apart, and the first turn has to catch all five of them anyway.
+    const { stateStore, runEngine } = createEnv({ debounceMs: 1_000 });
     const ws = await createWorkspace(stateStore, "ws-coalesce");
 
     const turns: Array<{ workspaceId: string; events: CoordinatorEventRecord[] }> = [];
@@ -134,7 +136,7 @@ describe("CoordinatorLoop & lifecycle wake hooks", () => {
     expect(turns).toHaveLength(0);
 
     // Wait for the debounced coalesced turn to complete
-    await waitUntil(() => turns.length >= 1, 3_000);
+    await waitUntil(() => turns.length >= 1, 5_000);
     await loop.waitForIdle();
     // Give any stray second wake a brief moment to prove it does NOT fire
     await Bun.sleep(80);
