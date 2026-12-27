@@ -59,10 +59,7 @@ jobs:
           restore-keys: |
             bun-${{ runner.os }}-${{ env.BUN_VERSION }}-
       - run: bun install --frozen-lockfile
-      # Timing-sensitive suites (debounce windows, temp dirs, server polls) can lose a race when
-      # four workers share two cores; a retry re-runs only the test that failed, and a real
-      # failure still fails twice.
-      - run: bun test --parallel=4 --retry=1
+      - run: bun test --parallel=4
 
   build:
     name: Web build
@@ -284,8 +281,8 @@ jobs:
       - name: Run Docker and PostgreSQL tests
         run: |
           log_dir=$(mktemp -d)
-          docker_rc=0; bun test --parallel=2 --retry=1 packages/adapter-sandbox-docker packages/core/test/session-restore.test.ts apps/cli/test/docker-blueprint.test.ts apps/cli/test/docker-parallel.test.ts apps/cli/test/docker-recovery.test.ts --timeout 30000 >"$log_dir/docker.log" 2>&1 || docker_rc=$?
-          postgres_rc=0; bun test --parallel=4 --retry=1 packages/adapter-store-drizzle apps/cli/test -t postgres --timeout 30000 >"$log_dir/postgres.log" 2>&1 || postgres_rc=$?
+          docker_rc=0; bun test --parallel=2 packages/adapter-sandbox-docker packages/core/test/session-restore.test.ts apps/cli/test/docker-blueprint.test.ts apps/cli/test/docker-parallel.test.ts apps/cli/test/docker-recovery.test.ts --timeout 30000 >"$log_dir/docker.log" 2>&1 || docker_rc=$?
+          postgres_rc=0; bun test --parallel=4 packages/adapter-store-drizzle apps/cli/test -t postgres --timeout 30000 >"$log_dir/postgres.log" 2>&1 || postgres_rc=$?
           echo "=== Docker tests (exit $docker_rc) ==="
           cat "$log_dir/docker.log"
           echo "=== PostgreSQL tests (exit $postgres_rc) ==="
