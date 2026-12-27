@@ -453,8 +453,13 @@ describe.each(DATABASES)("stopping a task (%s)", (database) => {
     await expect(host.cli("task", "retry", taskId, "--max-task-tokens", "lots")).rejects.toThrow("must be a number");
 
     host.allow("ship");
+    // "Without a server": stop it first, so its worker can't claim the retried task before the CLI's
+    // own orchestrator does — if it does, the CLI only prints the task's state (running) and returns.
+    await server.stop();
     expect(await host.cli("task", "retry", taskId)).toContain(`Task ${taskId} status=completed`);
-    await expectFinished(host, server, taskId, ["code", "ship"]);
+    const done = await host.withStore((store) => store.getTask(taskId));
+    expect(done?.status).toBe("completed");
+    expect(host.pushedWork(taskId)).toEqual(["code", "ship"]);
   });
 });
 
