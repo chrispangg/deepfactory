@@ -11,6 +11,7 @@ import type {
   ControlPlaneRuntimeInfo,
   FactoryResponse,
   GateRecord,
+  ProviderDefaults,
 } from "@/types/api";
 import { useOpenedRequests } from "../hooks/use-opened-requests";
 import type { StartBlueprintPayload, StartRunPayload } from "../utils/run-options";
@@ -66,6 +67,7 @@ export function RequestsHome({
   requests,
   factoryData: { factory, blueprintGraph },
   runtime,
+  providerDefaults,
   renderGraph,
   isSampleMode,
   canWrite,
@@ -80,6 +82,8 @@ export function RequestsHome({
   factoryData: FactoryResponse;
   /** Missing when the server didn't say how it is set up. */
   runtime: ControlPlaneRuntimeInfo | undefined;
+  /** The admin's stored run defaults, when the server has any. */
+  providerDefaults?: ProviderDefaults | null;
   renderGraph: (graph: BlueprintGraphPayload) => ReactNode;
   isSampleMode: boolean;
   /** False for viewers, who can look but not start or approve anything. */
@@ -139,6 +143,7 @@ export function RequestsHome({
             factory={factory}
             blueprintGraph={blueprintGraph}
             runtime={runtime}
+            providerDefaults={providerDefaults}
             renderGraph={renderGraph}
             onStart={onStart}
             onStartBlueprint={onStartBlueprint}
