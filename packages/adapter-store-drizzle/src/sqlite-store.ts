@@ -46,6 +46,7 @@ import type {
   TaskBudget,
   TaskRecord,
   TaskRetry,
+  TaskSessionRecord,
   TaskStatus,
   TaskStep,
   UsageMetrics,
@@ -203,11 +204,28 @@ CREATE TABLE IF NOT EXISTS tasks (
 );
 CREATE INDEX IF NOT EXISTS idx_tasks_status_updated ON tasks (status, updated_at);
 
+CREATE TABLE IF NOT EXISTS task_sessions (
+  id TEXT PRIMARY KEY,
+  task_id TEXT NOT NULL REFERENCES tasks(id),
+  worker_name TEXT NOT NULL,
+  is_root INTEGER NOT NULL DEFAULT 0,
+  parent_session_id TEXT,
+  scope_path_json TEXT NOT NULL DEFAULT '[]',
+  primary_run_id TEXT,
+  harness_session_id TEXT,
+  latest_snapshot_key TEXT,
+  latest_run_id TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_task_sessions_task ON task_sessions (task_id);
+
 CREATE TABLE IF NOT EXISTS runs (
   id TEXT PRIMARY KEY,
   task_id TEXT REFERENCES tasks(id),
   workspace_id TEXT REFERENCES workspaces(id) ON DELETE SET NULL,
   parent_run_id TEXT,
+  session_id TEXT,
   scope_path_json TEXT NOT NULL,
   stage_name TEXT,
   title TEXT,
@@ -245,6 +263,7 @@ CREATE TABLE IF NOT EXISTS runs (
 CREATE INDEX IF NOT EXISTS idx_runs_task ON runs (task_id);
 CREATE INDEX IF NOT EXISTS idx_runs_status_updated ON runs (status, updated_at);
 CREATE INDEX IF NOT EXISTS idx_runs_parent ON runs (parent_run_id);
+CREATE INDEX IF NOT EXISTS idx_runs_session ON runs (session_id);
 
 CREATE TABLE IF NOT EXISTS run_messages (
   id TEXT PRIMARY KEY,
@@ -267,6 +286,7 @@ CREATE TABLE IF NOT EXISTS gates (
   run_id TEXT NOT NULL REFERENCES runs(id),
   stage_name TEXT NOT NULL,
   gate_name TEXT NOT NULL,
+  kind TEXT,
   prompt TEXT NOT NULL,
   expected_outputs TEXT NOT NULL,
   status TEXT NOT NULL,
@@ -406,6 +426,7 @@ const EXTRA_BENCHMARK_TRIAL_COLUMNS: Array<[string, string]> = [["is_scored", "I
 
 const EXTRA_RUN_COLUMNS: Array<[string, string]> = [
   ["workspace_id", "TEXT"],
+  ["session_id", "TEXT"],
   ["title", "TEXT"],
   ["trigger_source", "TEXT NOT NULL DEFAULT 'blueprint'"],
   ["external_ref", "TEXT"],
@@ -498,6 +519,7 @@ function mapRunRow(row: typeof schema.runs.$inferSelect): RunRecord {
     ...(row.taskId ? { taskId: row.taskId } : {}),
     ...(row.workspaceId ? { workspaceId: row.workspaceId } : {}),
     ...(row.parentRunId ? { parentRunId: row.parentRunId } : {}),
+    ...(row.sessionId ? { sessionId: row.sessionId } : {}),
     scopePath: JSON.parse(row.scopePathJson) as string[],
     ...(row.stageName ? { stageName: row.stageName } : {}),
     ...(row.title ? { title: row.title } : {}),
@@ -536,6 +558,23 @@ function mapRunRow(row: typeof schema.runs.$inferSelect): RunRecord {
   };
 }
 
+function mapTaskSessionRow(row: typeof schema.taskSessions.$inferSelect): TaskSessionRecord {
+  return {
+    id: row.id,
+    taskId: row.taskId,
+    workerName: row.workerName,
+    ...(row.isRoot ? { isRoot: true } : {}),
+    ...(row.parentSessionId ? { parentSessionId: row.parentSessionId } : {}),
+    scopePath: JSON.parse(row.scopePathJson || "[]") as string[],
+    ...(row.primaryRunId ? { primaryRunId: row.primaryRunId } : {}),
+    ...(row.harnessSessionId ? { harnessSessionId: row.harnessSessionId } : {}),
+    ...(row.latestSnapshotKey ? { latestSnapshotKey: row.latestSnapshotKey } : {}),
+    ...(row.latestRunId ? { latestRunId: row.latestRunId } : {}),
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
 function mapRunMessageRow(row: typeof schema.runMessages.$inferSelect): RunMessageRecord {
   return {
     id: row.id,
@@ -559,6 +598,7 @@ function mapGateRow(row: typeof schema.gates.$inferSelect): GateRecord {
     runId: row.runId,
     stageName: row.stageName,
     gateName: row.gateName,
+    ...(row.kind ? { kind: row.kind as GateRecord["kind"] } : {}),
     prompt: row.prompt,
     expectedOutputs: row.expectedOutputs,
     status: row.status as GateRecord["status"],
@@ -775,6 +815,7 @@ export class SqliteStateStore implements StateStore {
       ["factory_snapshots", [["files_json", "TEXT"]]],
       ["runs", EXTRA_RUN_COLUMNS],
       ["tasks", EXTRA_TASK_COLUMNS],
+      ["gates", [["kind", "TEXT"]]],
       ["benchmark_trials", EXTRA_BENCHMARK_TRIAL_COLUMNS],
     ];
     for (const [table, columns] of extraColumns) {
@@ -1070,6 +1111,58 @@ export class SqliteStateStore implements StateStore {
     }).immediate();
   }
 
+  async createSession(session: TaskSessionRecord): Promise<void> {
+    this.db
+      .insert(schema.taskSessions)
+      .values({
+        id: session.id,
+        taskId: session.taskId,
+        workerName: session.workerName,
+        isRoot: session.isRoot ? 1 : 0,
+        parentSessionId: session.parentSessionId ?? null,
+        scopePathJson: JSON.stringify(session.scopePath ?? []),
+        primaryRunId: session.primaryRunId ?? null,
+        harnessSessionId: session.harnessSessionId ?? null,
+        latestSnapshotKey: session.latestSnapshotKey ?? null,
+        latestRunId: session.latestRunId ?? null,
+        createdAt: session.createdAt,
+        updatedAt: session.updatedAt,
+      })
+      .run();
+  }
+
+  async getSession(id: string): Promise<TaskSessionRecord | null> {
+    const row = this.db.select().from(schema.taskSessions).where(eq(schema.taskSessions.id, id)).get();
+    return row ? mapTaskSessionRow(row) : null;
+  }
+
+  async updateSession(
+    id: string,
+    patch: Partial<
+      Pick<TaskSessionRecord, "harnessSessionId" | "latestSnapshotKey" | "latestRunId" | "primaryRunId" | "updatedAt">
+    >,
+  ): Promise<TaskSessionRecord | null> {
+    const values: Partial<typeof schema.taskSessions.$inferInsert> = {
+      updatedAt: patch.updatedAt ?? new Date().toISOString(),
+    };
+    if (patch.harnessSessionId !== undefined) values.harnessSessionId = patch.harnessSessionId;
+    if (patch.latestSnapshotKey !== undefined) values.latestSnapshotKey = patch.latestSnapshotKey;
+    if (patch.latestRunId !== undefined) values.latestRunId = patch.latestRunId;
+    if (patch.primaryRunId !== undefined) values.primaryRunId = patch.primaryRunId;
+    this.db.update(schema.taskSessions).set(values).where(eq(schema.taskSessions.id, id)).run();
+    return this.getSession(id);
+  }
+
+  async listSessionsForTask(taskId: string): Promise<TaskSessionRecord[]> {
+    const rows = this.db
+      .select()
+      .from(schema.taskSessions)
+      .where(eq(schema.taskSessions.taskId, taskId))
+      .orderBy(asc(schema.taskSessions.createdAt), asc(schema.taskSessions.id))
+      .all();
+    return rows.map(mapTaskSessionRow);
+  }
+
   async createRun(run: RunRecord): Promise<void> {
     this.insertRun(run);
   }
@@ -1083,6 +1176,7 @@ export class SqliteStateStore implements StateStore {
         taskId: run.taskId ?? null,
         workspaceId: run.workspaceId ?? null,
         parentRunId: run.parentRunId ?? null,
+        sessionId: run.sessionId ?? null,
         scopePathJson: JSON.stringify(run.scopePath ?? []),
         stageName: run.stageName ?? null,
         title: run.title ?? null,
@@ -1158,6 +1252,8 @@ export class SqliteStateStore implements StateStore {
     };
     if (patch.title !== undefined) values.title = patch.title;
     if (patch.workspaceId !== undefined) values.workspaceId = patch.workspaceId;
+    if (patch.parentRunId !== undefined) values.parentRunId = patch.parentRunId;
+    if (patch.sessionId !== undefined) values.sessionId = patch.sessionId;
     if (patch.factorySnapshotId !== undefined) values.factorySnapshotId = patch.factorySnapshotId;
     if (patch.model !== undefined) values.model = patch.model;
     if (patch.reportedModel !== undefined) values.reportedModel = patch.reportedModel;
@@ -1443,6 +1539,7 @@ export class SqliteStateStore implements StateStore {
         runId: gate.runId,
         stageName: gate.stageName,
         gateName: gate.gateName,
+        kind: gate.kind ?? null,
         prompt: gate.prompt,
         expectedOutputs: gate.expectedOutputs,
         status: gate.status,

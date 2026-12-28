@@ -144,6 +144,8 @@ export interface CreateCloudRunRequest {
   startSnapshotKeys?: string[];
   /** The runs whose work this one merges, for stages that ran at the same time. */
   mergedRunIds?: string[];
+  /** The task session (worker conversation) this run belongs to. */
+  sessionId?: string;
   /** The factory to use. Defaults to the one of `parentRunId`, or else the server's current one. */
   factory?: CompiledFactory;
   /** The repo `factory` came from, unless it's the server's own. A child run takes its parent's. */
@@ -648,6 +650,7 @@ export class CloudAgentRunEngine {
       ...(req.taskId ? { taskId: req.taskId } : {}),
       ...(req.workspaceId ? { workspaceId: req.workspaceId } : {}),
       ...(req.parentRunId ? { parentRunId: req.parentRunId } : {}),
+      ...(req.sessionId ? { sessionId: req.sessionId } : {}),
       scopePath: req.scopePath ?? [],
       ...(req.stageName ? { stageName: req.stageName } : {}),
       title: req.title?.trim() || deriveTitle(prompt),

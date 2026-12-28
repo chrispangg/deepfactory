@@ -196,6 +196,27 @@ export const tasks = sqliteTable(
   ],
 );
 
+export const taskSessions = sqliteTable(
+  "task_sessions",
+  {
+    id: text("id").primaryKey(),
+    taskId: text("task_id")
+      .notNull()
+      .references(() => tasks.id),
+    workerName: text("worker_name").notNull(),
+    isRoot: integer("is_root").notNull().default(0),
+    parentSessionId: text("parent_session_id"),
+    scopePathJson: text("scope_path_json").notNull().default("[]"),
+    primaryRunId: text("primary_run_id"),
+    harnessSessionId: text("harness_session_id"),
+    latestSnapshotKey: text("latest_snapshot_key"),
+    latestRunId: text("latest_run_id"),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (t) => [index("idx_task_sessions_task").on(t.taskId), index("idx_task_sessions_worker").on(t.taskId, t.workerName)],
+);
+
 export const runs = sqliteTable(
   "runs",
   {
@@ -203,6 +224,7 @@ export const runs = sqliteTable(
     taskId: text("task_id").references(() => tasks.id),
     workspaceId: text("workspace_id").references(() => workspaces.id, { onDelete: "set null" }),
     parentRunId: text("parent_run_id"),
+    sessionId: text("session_id"),
     scopePathJson: text("scope_path_json").notNull(),
     stageName: text("stage_name"),
     title: text("title"),
@@ -241,6 +263,7 @@ export const runs = sqliteTable(
     index("idx_runs_task").on(t.taskId),
     index("idx_runs_status_updated").on(t.status, t.updatedAt),
     index("idx_runs_parent").on(t.parentRunId),
+    index("idx_runs_session").on(t.sessionId),
     index("idx_runs_workspace").on(t.workspaceId, t.updatedAt),
   ],
 );
@@ -277,6 +300,7 @@ export const gates = sqliteTable(
       .references(() => runs.id),
     stageName: text("stage_name").notNull(),
     gateName: text("gate_name").notNull(),
+    kind: text("kind"),
     prompt: text("prompt").notNull(),
     expectedOutputs: text("expected_outputs").notNull(),
     status: text("status").notNull(),

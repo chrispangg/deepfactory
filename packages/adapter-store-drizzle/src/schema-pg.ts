@@ -203,6 +203,30 @@ export const pgTasks = pgTable(
   ],
 );
 
+export const pgTaskSessions = pgTable(
+  "task_sessions",
+  {
+    id: text("id").primaryKey(),
+    taskId: text("task_id")
+      .notNull()
+      .references(() => pgTasks.id),
+    workerName: text("worker_name").notNull(),
+    isRoot: boolean("is_root").notNull().default(false),
+    parentSessionId: text("parent_session_id"),
+    scopePath: jsonb("scope_path").notNull().default([]),
+    primaryRunId: text("primary_run_id"),
+    harnessSessionId: text("harness_session_id"),
+    latestSnapshotKey: text("latest_snapshot_key"),
+    latestRunId: text("latest_run_id"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("idx_task_sessions_task").on(t.taskId),
+    index("idx_task_sessions_worker").on(t.taskId, t.workerName),
+  ],
+);
+
 export const pgRuns = pgTable(
   "runs",
   {
@@ -210,6 +234,7 @@ export const pgRuns = pgTable(
     taskId: text("task_id").references(() => pgTasks.id),
     workspaceId: text("workspace_id").references(() => pgWorkspaces.id, { onDelete: "set null" }),
     parentRunId: text("parent_run_id"),
+    sessionId: text("session_id"),
     scopePath: jsonb("scope_path").notNull(),
     stageName: text("stage_name"),
     title: text("title"),
@@ -248,6 +273,7 @@ export const pgRuns = pgTable(
     index("pg_idx_runs_task").on(t.taskId),
     index("pg_idx_runs_status_updated").on(t.status, t.updatedAt),
     index("pg_idx_runs_parent").on(t.parentRunId),
+    index("idx_runs_session").on(t.sessionId),
     index("idx_runs_workspace").on(t.workspaceId, t.updatedAt),
   ],
 );
@@ -284,6 +310,7 @@ export const pgGates = pgTable(
       .references(() => pgRuns.id),
     stageName: text("stage_name").notNull(),
     gateName: text("gate_name").notNull(),
+    kind: text("kind"),
     prompt: text("prompt").notNull(),
     expectedOutputs: text("expected_outputs").notNull(),
     status: text("status").notNull(),

@@ -493,6 +493,26 @@ export {
 } from "./server.ts";
 export { listTaskAgents, summarizeTaskStages, type TaskAgent, type TaskStage } from "./task-stages.ts";
 export {
+  deriveTaskSessions,
+  findRootSession,
+  isSessionBusy,
+  makeTaskSession,
+  newSessionId,
+  sortSessions,
+} from "./task-sessions.ts";
+export {
+  allowedNextStages,
+  buildForemanDecisionPrompt,
+  gatesForDecision,
+  listBlueprintStages,
+  parseForemanAction,
+  readForemanActionFromRun,
+  stageAllowsEnd,
+  type ForemanAction,
+  type ForemanConsultant,
+  type ForemanDecisionContext,
+} from "./foreman.ts";
+export {
   buildWorkspaceFactoryFiles,
   resolvePromoteTargetRepo,
   type BuildWorkspaceFactoryFilesInput,

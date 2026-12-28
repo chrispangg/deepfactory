@@ -294,7 +294,11 @@ export interface ScopeFrame {
   scopePath: string[];
   currentStage: string;
   scopeWorker: string;
+  /** The task session that owns this scope's conversation. */
+  sessionId?: string;
+  /** @deprecated Kept for tasks saved before sessions; superseded by `sessionId`. */
   activeSessionId?: string;
+  /** @deprecated Kept for tasks saved before sessions; superseded by the owning session. */
   activeCheckpointKey?: string;
   /**
    * The task's latest run when it reached `currentStage`, or null if it had none. A later run
@@ -310,6 +314,8 @@ export interface ScopeFrame {
 
 /** Stages that run at the same time, from their start until their work is merged. */
 export interface ParallelStages {
+  /** The session of the scope that started these stages; branch sessions are its children. */
+  sessionId?: string;
   /** The task's latest run when they started, or null if it had none. */
   startRunId: string | null;
   /** The files that every branch starts from. Without it, they start from a clone. */
@@ -452,6 +458,30 @@ export interface RunGitOutcome {
   prNumber?: number;
 }
 
+/** One worker's agent conversation for a task (a "session" in Warp's model). */
+export interface TaskSessionRecord {
+  id: string;
+  taskId: string;
+  /** The worker that owns this conversation. The root session's worker is the factory foreman. */
+  workerName: string;
+  /** True for the root session: the foreman's conversation and the work-item thread. */
+  isRoot?: boolean;
+  /** The session that dispatched this one. */
+  parentSessionId?: string;
+  /** Where the session was first created (empty for the root session). */
+  scopePath: string[];
+  /** The long-lived run that owns the conversation (the foreman run). */
+  primaryRunId?: string;
+  /** Harness session to resume on the next run of this session. */
+  harnessSessionId?: string;
+  /** Snapshot bundle to restore on the next run of this session. */
+  latestSnapshotKey?: string;
+  /** The latest run that joined this session. */
+  latestRunId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface RunRecord {
   id: string;
   /** Present for Factory Blueprint runs; omitted for standalone Cloud Agent Runs. */
@@ -459,6 +489,8 @@ export interface RunRecord {
   /** Optional Foreman workspace this run belongs to. */
   workspaceId?: string;
   parentRunId?: string;
+  /** The task session (worker conversation) this run belongs to. */
+  sessionId?: string;
   scopePath: string[];
   stageName?: string;
   title?: string;
@@ -798,6 +830,8 @@ export interface GateRecord {
   runId: string;
   stageName: string;
   gateName: string;
+  /** "question" for an ad-hoc question the foreman asked; omitted/"gate" for a blueprint gate. */
+  kind?: "gate" | "question";
   prompt: string;
   expectedOutputs: string;
   /** "expired" when the task was stopped before anyone answered. */
@@ -970,6 +1004,24 @@ export interface StateStore {
    * nor waits for an approval.
    */
   retryTask(retry: TaskRetry): Promise<boolean>;
+
+  createSession(session: TaskSessionRecord): Promise<void>;
+  getSession(id: string): Promise<TaskSessionRecord | null>;
+  /**
+   * Updates the resumable state of a session. Returns the updated record, or null if it doesn't
+   * exist.
+   */
+  updateSession(
+    id: string,
+    patch: Partial<
+      Pick<
+        TaskSessionRecord,
+        "harnessSessionId" | "latestSnapshotKey" | "latestRunId" | "primaryRunId" | "updatedAt"
+      >
+    >,
+  ): Promise<TaskSessionRecord | null>;
+  /** The task's sessions, oldest first. */
+  listSessionsForTask(taskId: string): Promise<TaskSessionRecord[]>;
 
   createRun(run: RunRecord): Promise<void>;
   getRun(id: string): Promise<RunRecord | null>;
