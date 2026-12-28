@@ -499,6 +499,8 @@ export {
   makeTaskSession,
   newSessionId,
   sortSessions,
+  summarizeTaskSessions,
+  type TaskSessionSummary,
 } from "./task-sessions.ts";
 export {
   allowedNextStages,

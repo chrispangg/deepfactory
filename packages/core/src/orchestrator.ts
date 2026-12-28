@@ -523,7 +523,7 @@ export class BlueprintOrchestrator {
     };
 
     await this.stateStore.createTask(task);
-    const root = await this.ensureRootSession(taskId, factory.foreman);
+    const root = await this.ensureRootSession(taskId, factory.foreman || factory.blueprint?.worker || "foreman");
     if (factory.blueprint) {
       task.scopeStack = task.scopeStack.map((frame, index) =>
         index === 0 ? { ...frame, sessionId: root.id } : frame,
@@ -587,6 +587,73 @@ export class BlueprintOrchestrator {
     }
 
     return updatedGate;
+  }
+
+  /**
+   * Records an action a foreman agent called through its control tools. The action is validated
+   * against the task's current stage; the orchestrator reads it when the foreman turn ends.
+   */
+  async recordForemanAction(
+    runId: string,
+    input: unknown,
+  ): Promise<{ ok: true } | { ok: false; error: string }> {
+    const run = await this.stateStore.getRun(runId);
+    if (!run?.taskId) return { ok: false, error: "This run isn't a task foreman run." };
+    const root = findRootSession(await this.stateStore.listSessionsForTask(run.taskId));
+    if (!root || root.primaryRunId !== run.id) {
+      return { ok: false, error: "Only the task's foreman run can decide or ask." };
+    }
+    const task = await this.stateStore.getTask(run.taskId);
+    if (!task) return { ok: false, error: "Task not found." };
+    if (!["queued", "running", "waiting_on_gate"].includes(task.status)) {
+      return { ok: false, error: `Task '${task.id}' has ended (${task.status}).` };
+    }
+    const action = parseForemanAction(input);
+    if (!action) {
+      return { ok: false, error: "Unrecognised foreman action. Use decide, open_gate, ask_user, message_worker or finish." };
+    }
+    const snapshot = await this.stateStore.getSnapshot(task.snapshotId);
+    const blueprint = snapshot?.compiledIr.blueprint;
+    const frame = task.scopeStack.at(-1);
+    if (blueprint && frame) {
+      const stage = resolveStageAtScope(blueprint, frame.scopePath, frame.currentStage);
+      if (stage) {
+        const allowed = stage.to.map((edge) => edge.stage);
+        if (action.kind === "decide") {
+          const canEnd = stage.to.length === 0 || allowed.includes("end");
+          const valid = action.nextStage === "end" ? canEnd : allowed.includes(action.nextStage);
+          if (!valid) {
+            return {
+              ok: false,
+              error: `Stage '${stage.name}' has no outgoing edge to '${action.nextStage}'. Choose one of: ${
+                (stage.to.length === 0 ? ["end"] : allowed).join(", ")
+              }.`,
+            };
+          }
+        }
+        if (action.kind === "gate" && !stage.gates.some((gate) => gate.name === action.gateName)) {
+          return {
+            ok: false,
+            error: `Stage '${stage.name}' has no gate '${action.gateName}'. Gates: ${
+              stage.gates.map((gate) => gate.name).join(", ") || "(none)"
+            }.`,
+          };
+        }
+        if (action.kind === "finish") {
+          const canEnd = stage.to.length === 0 || allowed.includes("end");
+          if (!canEnd) {
+            return {
+              ok: false,
+              error: `Stage '${stage.name}' can't end the scope. Choose one of: ${allowed.join(", ")}.`,
+            };
+          }
+        }
+      }
+    }
+    await this.stateStore.updateRun(run.id, {
+      outputs: { ...(run.outputs ?? {}), foremanAction: action },
+    });
+    return { ok: true };
   }
 
   /**
@@ -1007,7 +1074,7 @@ export class BlueprintOrchestrator {
     const runs = await this.stateStore.listRunsForTask(task.id);
     const latestRun = runs.at(-1);
     const retriedRunId = position.scopeStack.at(-1)?.retriedRunId;
-    const root = await this.ensureRootSession(task.id, factory.foreman);
+    const root = await this.ensureRootSession(task.id, factory.foreman || factory.blueprint?.worker || "foreman");
     let sessionId: string | undefined;
     let resumeSessionId: string | undefined;
     let restoreCheckpointKey: string | undefined;
@@ -1804,7 +1871,7 @@ export class BlueprintOrchestrator {
     const { task, factory } = leased;
     const worker = factory.workers[factory.foreman];
     if (!worker) return null;
-    const rootSession = await this.ensureRootSession(task.id, factory.foreman);
+    const rootSession = await this.ensureRootSession(task.id, factory.foreman || factory.blueprint?.worker || "foreman");
     let run = rootSession.primaryRunId ? await this.stateStore.getRun(rootSession.primaryRunId) : null;
     const prompt = buildForemanDecisionPrompt(ctx);
     if (!run) {
@@ -2090,7 +2157,7 @@ export class BlueprintOrchestrator {
     let sessions = await this.stateStore.listSessionsForTask(task.id);
     let root = findRootSession(sessions);
     if (!root) {
-      root = await this.ensureRootSession(task.id, factory.foreman);
+      root = await this.ensureRootSession(task.id, factory.foreman || factory.blueprint?.worker || "foreman");
       sessions = await this.stateStore.listSessionsForTask(task.id);
     }
 

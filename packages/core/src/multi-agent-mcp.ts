@@ -11,6 +11,7 @@ import {
   WORKSPACE_LIBRARY_TOOLS,
 } from "./coordinator-tools.ts";
 import type { BlueprintOrchestrator } from "./orchestrator.ts";
+import { findRootSession } from "./task-sessions.ts";
 import type {
   ProjectDocumentUpdatedCallback,
   ProjectTaskUpdatedCallback,
@@ -159,6 +160,92 @@ export interface MultiAgentMcpToolDef {
 
 /** Shorter than the server's 120-second idle timeout, which would drop the connection first. */
 const MAX_WAIT_SEC = 110;
+
+export const FOREMAN_MCP_TOOLS: MultiAgentMcpToolDef[] = [
+  {
+    name: "decide",
+    description:
+      "Choose the next stage of the current Blueprint scope from its declared outgoing edges, or 'end' to finish the scope. This records your decision; the orchestrator acts on it when your turn ends.",
+    inputSchema: {
+      type: "object",
+      required: ["nextStage"],
+      properties: {
+        nextStage: { type: "string", description: "The stage to run next, or 'end'." },
+        reason: { type: "string", description: "Why this stage is next." },
+        note: { type: "string", description: "Optional instruction appended to the next stage's prompt." },
+      },
+    },
+  },
+  {
+    name: "open_gate",
+    description:
+      "Open a human approval gate declared on the current stage. The task pauses until the user answers in the work-item conversation.",
+    inputSchema: {
+      type: "object",
+      required: ["gateName"],
+      properties: {
+        gateName: { type: "string", description: "Name of a gate declared on the current stage." },
+        reason: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "ask_user",
+    description:
+      "Ask the user a question in the work-item conversation. The task pauses and your next turn receives the answer.",
+    inputSchema: {
+      type: "object",
+      required: ["question"],
+      properties: { question: { type: "string", description: "The question to ask the user." } },
+    },
+  },
+  {
+    name: "message_worker",
+    description:
+      "Send a follow-up to a worker's existing conversation for this work item. The worker's reply comes back in your next turn.",
+    inputSchema: {
+      type: "object",
+      required: ["text"],
+      properties: {
+        worker: { type: "string", description: "Name of the worker whose session gets the message." },
+        sessionId: { type: "string", description: "Session id, when known." },
+        text: { type: "string", description: "The message to send." },
+      },
+    },
+  },
+  {
+    name: "finish",
+    description: "Finish the current scope with a handoff summary for the user.",
+    inputSchema: {
+      type: "object",
+      required: ["summary"],
+      properties: { summary: { type: "string", description: "Handoff summary for the user." } },
+    },
+  },
+  {
+    name: "read_session",
+    description: "Read a worker session of this work item: its runs and their summaries.",
+    inputSchema: {
+      type: "object",
+      required: ["sessionId"],
+      properties: {
+        sessionId: { type: "string" },
+        tail: { type: "number", description: "Only return this many latest runs." },
+      },
+    },
+  },
+  {
+    name: "read_run",
+    description: "Read one run of this work item: status, worker, outputs summary and errors.",
+    inputSchema: {
+      type: "object",
+      required: ["runId"],
+      properties: { runId: { type: "string" } },
+    },
+  },
+];
+
+export const FOREMAN_TOOL_NAMES = new Set(FOREMAN_MCP_TOOLS.map((tool) => tool.name));
 
 export const MULTI_AGENT_MCP_TOOLS: MultiAgentMcpToolDef[] = [
   {
@@ -582,7 +669,11 @@ export class MultiAgentMcpServer {
       const workerTools = verified.workspaceId
         ? [...MULTI_AGENT_MCP_TOOLS, ...WORKSPACE_LIBRARY_TOOLS]
         : MULTI_AGENT_MCP_TOOLS;
-      return jsonRpcOk(rpc.id, { tools: isCoordinator ? COORDINATOR_TOOLS : workerTools });
+      if (isCoordinator) return jsonRpcOk(rpc.id, { tools: COORDINATOR_TOOLS });
+      const isForeman = callerRun ? await this.isForemanCaller(callerRun) : false;
+      return jsonRpcOk(rpc.id, {
+        tools: isForeman ? [...workerTools, ...FOREMAN_MCP_TOOLS] : workerTools,
+      });
     }
 
     if (method === "tools/call") {
@@ -601,6 +692,12 @@ export class MultiAgentMcpServer {
             toolName,
             args,
           );
+        } else if (
+          FOREMAN_TOOL_NAMES.has(toolName) &&
+          callerRun &&
+          (await this.isForemanCaller(callerRun))
+        ) {
+          result = await this.invokeForemanTool(callerRun, toolName, args);
         } else if (verified.workspaceId && WORKSPACE_LIBRARY_TOOL_NAMES.has(toolName)) {
           result = await executeWorkspaceLibraryTool(
             {
@@ -636,6 +733,102 @@ export class MultiAgentMcpServer {
     }
 
     return jsonRpcError(rpc.id, -32601, `Method '${method}' not found.`);
+  }
+
+  /** Whether this run is the foreman (root session) of a Blueprint task. */
+  private async isForemanCaller(callerRun: RunRecord): Promise<boolean> {
+    if (!callerRun.taskId) return false;
+    const root = findRootSession(await this.stateStore.listSessionsForTask(callerRun.taskId));
+    return root?.primaryRunId === callerRun.id;
+  }
+
+  /** The foreman's own tools: decide, open_gate, ask_user, message_worker, finish, read_session, read_run. */
+  private async invokeForemanTool(
+    callerRun: RunRecord,
+    toolName: string,
+    args: Record<string, unknown>,
+  ): Promise<unknown> {
+    if (!this.orchestrator) {
+      throw new Error("BlueprintOrchestrator is not configured for foreman tools.");
+    }
+    const str = (key: string) => (typeof args[key] === "string" ? (args[key] as string).trim() : "");
+    const action =
+      toolName === "decide"
+        ? {
+            kind: "decide",
+            nextStage: str("nextStage"),
+            ...(str("reason") ? { reason: str("reason") } : {}),
+            ...(str("note") ? { note: str("note") } : {}),
+          }
+        : toolName === "open_gate"
+          ? { kind: "gate", gateName: str("gateName"), ...(str("reason") ? { reason: str("reason") } : {}) }
+          : toolName === "ask_user"
+            ? { kind: "question", question: str("question") }
+            : toolName === "message_worker"
+              ? {
+                  kind: "message",
+                  text: str("text"),
+                  ...(str("worker") ? { worker: str("worker") } : {}),
+                  ...(str("sessionId") ? { sessionId: str("sessionId") } : {}),
+                }
+              : toolName === "finish"
+                ? { kind: "finish", summary: str("summary") }
+                : null;
+    if (action) {
+      const res = await this.orchestrator.recordForemanAction(callerRun.id, action);
+      if (!res.ok) throw new Error(res.error);
+      return {
+        ok: true,
+        recorded: action.kind,
+        note: "The orchestrator will act on this when your turn ends.",
+      };
+    }
+    if (toolName === "read_session") {
+      const sessionId = str("sessionId");
+      const session = await this.stateStore.getSession(sessionId);
+      if (!session || session.taskId !== callerRun.taskId) {
+        throw new Error(`Session '${sessionId}' not found for this work item.`);
+      }
+      const runs = (await this.stateStore.listRunsForTask(session.taskId)).filter(
+        (run) => run.sessionId === session.id,
+      );
+      const tail = typeof args.tail === "number" ? Math.max(1, Math.floor(args.tail)) : runs.length;
+      return {
+        session: {
+          id: session.id,
+          workerName: session.workerName,
+          isRoot: Boolean(session.isRoot),
+          parentSessionId: session.parentSessionId,
+          latestRunId: session.latestRunId,
+        },
+        runs: runs.slice(-tail).map((run) => ({
+          id: run.id,
+          stageName: run.stageName,
+          workerName: run.workerName,
+          status: run.status,
+          summary: typeof run.outputs?.summary === "string" ? run.outputs.summary : "",
+        })),
+      };
+    }
+    if (toolName === "read_run") {
+      const runId = str("runId");
+      const run = await this.stateStore.getRun(runId);
+      if (!run || run.taskId !== callerRun.taskId) {
+        throw new Error(`Run '${runId}' not found for this work item.`);
+      }
+      return {
+        run: {
+          id: run.id,
+          stageName: run.stageName,
+          workerName: run.workerName,
+          status: run.status,
+          sessionId: run.sessionId,
+          summary: typeof run.outputs?.summary === "string" ? run.outputs.summary : "",
+          error: run.errorMessage,
+        },
+      };
+    }
+    throw new Error(`Unknown foreman tool '${toolName}'.`);
   }
 
   private async invokeCoordinatorTool(

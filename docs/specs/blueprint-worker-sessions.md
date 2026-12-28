@@ -544,3 +544,27 @@ worker; dispatched leaf stages always belong to a worker that is not the enclosi
 - Factory Blueprints blog — *"No matter where work enters the factory — Slack, Jira, MCP, an
   automation, or elsewhere — the foreman agent guides it through the Blueprint."* *"Multiple stages
   can run within a single context window or be separated across different workers."*
+
+---
+
+## Implementation status (branch `feat/blueprint-sessions-foreman`)
+
+Delivered in this change:
+
+- **Sessions (Slice A/B):** `TaskSessionRecord` in protocol + sqlite/pg stores (+ PG migration `0019`), `RunRecord.sessionId`, `ScopeFrame.sessionId`; orchestrator resolves one conversation per `(task, worker)` — inline stages share the scope's session, delegated stages reuse the worker's idle session or get a child session, send-backs and nested-scope exits resume the worker's existing conversation, parallel branches get their own child sessions. `deriveTaskSessions` rebuilds sessions for tasks saved before the feature; `summarizeTaskSessions` feeds the API. Stage runs become children of the foreman run once it exists (`parentRunId`).
+- **API:** task detail carries `sessions[]`, `foremanRunId` and a `sessionId` on every run (legacy tasks included); `GET /api/tasks/:id/sessions`; `GET /api/sessions/:id` (session, runs, gates, events).
+- **Agent foreman (Slice F):** foreman run lives in the root session (`primaryRunId`), woken by follow-up turns per decision; `foreman.ts` builds the decision prompt and parses actions from tool output or JSON text; orchestrator validates `decide` / `open_gate` / `ask_user` / `message_worker` / `finish`, retries invalid replies, and falls back to the evaluator after 3 invalid replies or `maxForemanTurns`. Ad-hoc questions are `GateRecord.kind = "question"`. `message_worker` sends a follow-up to a worker session's latest run and returns its reply before the next consultation. `rules` mode (mock agents, `DEEPFACTORY_BLUEPRINT_FOREMAN=rules`/`blueprint.foreman: rules`, or `forceHarnessType: "mock"`) keeps the old evaluator path untouched.
+- **Foreman MCP tools:** `decide`, `open_gate`, `ask_user`, `message_worker`, `finish`, `read_session`, `read_run` are offered to a task's foreman run on the existing multi-agent MCP endpoint; `orchestrator.recordForemanAction` validates them against the current stage and stores the action on the run until the turn ends. Workers reach the foreman through the existing mailbox tools (`send_mailbox_message` to their parent = the foreman run); unread questions are included in the next decision prompt.
+- **Web UI (Slice C, initial):** task chat shows a **Sessions** strip (root foreman session first, then workers, with stage names and running/waiting badges); `?id=<taskId>&session=<sessionId>` opens that session's own transcript (its runs, messages, events and gates only) with an **Overview** pill back to the whole task. Data comes from the task detail response; offline sample data is unchanged.
+- **Docs & config:** user-guide pages updated (chat/sessions, follow-ups, blueprints & gates, runtime.yaml `blueprint.foreman` / `maxForemanTurns`); runtime config + CLI wiring for `blueprintForeman` / `maxForemanTurns` (`DEEPFACTORY_BLUEPRINT_FOREMAN`).
+- **Tests:** `packages/core/test/sessions-foreman.test.ts` (rules-mode sessions, send-back resume, scripted foreman gates/questions/finish, agent-mode foreman run + evaluator fallback, message_worker), `apps/web/test/sessions.test.ts` (session filtering in the chat), plus existing core/server/store/web/parallel suites run green.
+
+Not done yet (follow-ups):
+
+- Session-view composer for a **finished** session still shows the task's "start a new run" path; wiring it to a run follow-up on the session's latest run is the next step.
+- Worker→foreman questions are picked up at the foreman's next decision (mailbox), not mid-stage waking the foreman while the worker waits.
+- The task page remains the merged **overview**; the foreman's transcript is the root session view, not the default screen.
+- Slice E cleanup: `ScopeFrame.activeSessionId`/`activeCheckpointKey` are still written for compatibility and only read to adopt sessions of tasks saved before this change.
+- The blueprint's entry stage is still chosen by the start evaluator (`chooseStart`); the foreman decides every transition after the first stage.
+- Postgres store changes and migration `0019` compile but were not exercised against a live Postgres here; offline sample data was not extended with sessions.
+- Full `bun test` in this container is long-running; suites needing `git-http-backend`/`ssh-keygen` are unavailable in this environment.

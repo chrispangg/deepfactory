@@ -15,6 +15,7 @@ import type {
   RunMessageRecord,
   RunRecord,
   RunRepoSpec,
+  TaskSessionSummary,
 } from "../../../types/api";
 import { type ChatSource, eventKey } from "./chat-source";
 import type { ToolStep } from "./describe-steps";
@@ -109,6 +110,12 @@ export interface Chat {
   /** The run that opened the PR. */
   prRun?: RunRecord;
   parentRunId?: string;
+  /** The task's worker sessions, when it has any. */
+  sessions?: TaskSessionSummary[];
+  /** The session whose transcript this chat shows; absent on the task overview. */
+  sessionId?: string;
+  sessionWorker?: string;
+  foremanRunId?: string;
 }
 
 type Entry = { at: string; runId?: string } & (
@@ -382,12 +389,26 @@ function findChangesRun(runs: RunRecord[]): RunRecord | undefined {
  * The Blueprint names the stages a task hasn't reached yet. `serverGraph` is the server's own, for
  * tasks that didn't bring theirs.
  */
-export function buildChat(source: ChatSource, serverGraph?: BlueprintGraphPayload): Chat {
+export function buildChat(
+  source: ChatSource,
+  serverGraph?: BlueprintGraphPayload,
+  sessionId?: string,
+): Chat {
   const isTask = source.kind === "task";
   const graph = (isTask ? source.detail.blueprintGraph : undefined) ?? serverGraph;
-  const runs = isTask ? withMergeNames(source.detail.runs) : [source.detail.run];
-  const gates = isTask ? source.detail.gates : [];
+  const allRuns = isTask ? withMergeNames(source.detail.runs) : [source.detail.run];
+  const sessionRuns = sessionId && isTask ? allRuns.filter((run) => run.sessionId === sessionId) : undefined;
+  const runs = sessionRuns ?? allRuns;
+  const sessionRunIds = sessionRuns ? new Set(sessionRuns.map((run) => run.id)) : undefined;
+  const allGates = isTask ? source.detail.gates : [];
+  const gates = sessionRunIds ? allGates.filter((gate) => sessionRunIds.has(gate.runId)) : allGates;
+  const events = isTask
+    ? sessionRunIds
+      ? source.detail.events.filter((event) => event.runId !== undefined && sessionRunIds.has(event.runId))
+      : source.detail.events
+    : source.events;
   const newestFirst = [...runs].reverse();
+  const session = sessionId && isTask ? source.detail.sessions?.find((s) => s.id === sessionId) : undefined;
   const getSubAgents = (run: RunRecord) =>
     summarizeSubAgents((isTask ? source.steps.get(run.id) : source.detail)?.children ?? []);
   const request = isTask
@@ -412,7 +433,7 @@ export function buildChat(source: ChatSource, serverGraph?: BlueprintGraphPayloa
         ]
       : []),
     ...messages.filter((m) => !queued.includes(m)).map(toMessageEntry),
-    ...toEntries(isTask ? source.detail.events : source.events, gates, graph).filter(
+    ...toEntries(events, gates, graph).filter(
       // The failure card already says this.
       (e) =>
         !("activity" in e && e.activity.kind === "error" && e.activity.text === request.errorMessage),
@@ -459,6 +480,9 @@ export function buildChat(source: ChatSource, serverGraph?: BlueprintGraphPayloa
     changesRun: findChangesRun(runs),
     prRun,
     parentRunId: isTask ? undefined : source.detail.run.parentRunId,
+    ...(isTask && source.detail.sessions?.length ? { sessions: source.detail.sessions } : {}),
+    ...(session ? { sessionId: session.id, sessionWorker: session.workerName } : {}),
+    ...(isTask && source.detail.foremanRunId ? { foremanRunId: source.detail.foremanRunId } : {}),
   };
 }
 

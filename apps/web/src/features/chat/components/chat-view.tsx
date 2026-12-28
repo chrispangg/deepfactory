@@ -56,6 +56,7 @@ import {
   type RunFactoryTab,
 } from "./run-factory-panel";
 import { StageStrip } from "./stage-strip";
+import { SessionStrip } from "./session-strip";
 import { TerminalList } from "./terminal-list";
 import { LiveLine, stageHeadingId, TurnList, UserBubble } from "./turn-list";
 
@@ -639,6 +640,13 @@ export function ChatView({
             if (panel !== "details") togglePanel("details");
           }}
         />
+        {chat.taskId && chat.sessions && chat.sessions.length > 0 && (
+          <SessionStrip
+            taskId={chat.taskId}
+            sessions={chat.sessions}
+            activeSessionId={chat.sessionId}
+          />
+        )}
 
         <div className="relative min-h-0 flex-1">
           <div

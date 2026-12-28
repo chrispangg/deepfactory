@@ -39,6 +39,7 @@ export function useChat(
   id: string,
   isSampleMode: boolean,
   graph: BlueprintGraphPayload | undefined,
+  sessionId?: string,
 ) {
   const [source, setSource] = useState<ChatSource | null>(() =>
     isSampleMode ? loadSampleChat(id) : null,
@@ -134,7 +135,10 @@ export function useChat(
   }, [isSampleMode, streamUrl, reload]);
 
   const current = useMemo(() => (source ? withLiveEvents(source, live) : null), [source, live]);
-  const chat = useMemo(() => (current ? buildChat(current, graph) : null), [current, graph]);
+  const chat = useMemo(
+    () => (current ? buildChat(current, graph, sessionId) : null),
+    [current, graph, sessionId],
+  );
 
   return { source: current, chat, error, reload };
 }

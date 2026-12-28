@@ -156,9 +156,13 @@ Limit how many stages a Blueprint task can run before it stops:
 ```yaml title="runtime.yaml"
 blueprint:
   maxSteps: 100 # default
+  foreman: agent # "agent" (default) | "rules"
+  maxForemanTurns: 50 # default
 ```
 
-See [Stage Limit](/docs/foundry-config/blueprints#stage-limit) for what counts.
+`foreman` chooses who decides Blueprint transitions and approvals: the factory's foreman worker as an agent run (`agent`), or the evaluator (`rules`). Mock agents always use `rules`, and the evaluator takes over if the foreman makes too many invalid decisions. `maxForemanTurns` limits how many foreman turns a task takes. `DEEPFACTORY_BLUEPRINT_FOREMAN` overrides `foreman`.
+
+See [Stage Limit](/docs/foundry-config/blueprints#stage-limit) for what counts as a stage.
 
 ### `coordinator`
 

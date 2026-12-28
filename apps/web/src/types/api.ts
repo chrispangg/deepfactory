@@ -201,6 +201,8 @@ export interface ScopeFrame {
   scopePath: string[];
   currentStage: string;
   scopeWorker: string;
+  /** The task session that owns this scope's conversation. */
+  sessionId?: string;
   activeSessionId?: string;
   /** The last attempt at `currentStage` that someone retried. */
   retriedRunId?: string;
@@ -318,6 +320,8 @@ export interface RunRecord extends RunAgent {
   taskId?: string;
   workspaceId?: string;
   parentRunId?: string;
+  /** The task session (worker conversation) this run belongs to. */
+  sessionId?: string;
   scopePath: string[];
   stageName?: string;
   title?: string;
@@ -465,6 +469,8 @@ export interface GateRecord {
   runId: string;
   stageName: string;
   gateName: string;
+  /** "question" for an ad-hoc question the foreman asked. */
+  kind?: "gate" | "question";
   prompt: string;
   expectedOutputs: string;
   status: "open" | "answered" | "expired";
@@ -541,10 +547,31 @@ export interface TaskListItem {
   missingScores?: MissingScoreRecord[];
 }
 
+export interface TaskSessionSummary {
+  id: string;
+  workerName: string;
+  isRoot?: boolean;
+  parentSessionId?: string;
+  scopePath: string[];
+  primaryRunId?: string;
+  latestRunId?: string;
+  stageNames: string[];
+  status: "running" | "waiting_on_gate" | "idle";
+  harnessType?: string;
+  model?: string;
+  tokens: number;
+  costUsd: number;
+  startedAt: string;
+  updatedAt: string;
+}
+
 export interface TaskDetailResponse {
   task: TaskRecord;
   runs: RunRecord[];
   stages?: StageRun[];
+  /** Each worker conversation of the task, the foreman's root session first. */
+  sessions?: TaskSessionSummary[];
+  foremanRunId?: string;
   gates: GateRecord[];
   events: EventRecord[];
   scores: ScoreRecord[];

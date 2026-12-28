@@ -39,10 +39,12 @@ function Message({ headerStart, children }: { headerStart: ReactNode; children: 
 
 function ChatLoader({
   id,
+  sessionId,
   headerStart,
   onNewWorkspace,
 }: {
   id: string;
+  sessionId?: string;
   headerStart: ReactNode;
   onNewWorkspace: () => void;
 }) {
@@ -63,6 +65,7 @@ function ChatLoader({
     id,
     isSampleMode,
     factoryData?.blueprintGraph,
+    sessionId,
   );
   const [chosenBranch, setChosenBranch] = useState<string>();
   const [moveDialogOpen, setMoveDialogOpen] = useState(false);
@@ -228,7 +231,9 @@ function ChatLoader({
 
 export function ChatPageClient() {
   const router = useRouter();
-  const id = useSearchParams().get("id");
+  const searchParams = useSearchParams();
+  const id = searchParams.get("id");
+  const sessionId = searchParams.get("session") ?? undefined;
   const {
     isSampleMode,
     authState,
@@ -290,8 +295,9 @@ export function ChatPageClient() {
         />
       )}
       <ChatLoader
-        key={id}
+        key={`${id}:${sessionId ?? ""}`}
         id={id}
+        sessionId={sessionId}
         onNewWorkspace={() => setNewWorkspaceOpen(true)}
         headerStart={
           !isSidebarOpen && (

@@ -51,7 +51,7 @@ export function isSessionBusy(sessionId: string, runs: RunRecord[]): boolean {
 export function deriveTaskSessions(
   runs: RunRecord[],
   options: { taskId: string; rootWorker?: string },
-): TaskSessionRecord[] {
+): { sessions: TaskSessionRecord[]; sessionByRunId: Record<string, string> } {
   const ordered = [...runs].sort(
     (a, b) =>
       String(a.createdAt ?? a.startedAt ?? "").localeCompare(String(b.createdAt ?? b.startedAt ?? "")) ||
@@ -76,6 +76,7 @@ export function deriveTaskSessions(
   const sessions: TaskSessionRecord[] = [root];
   const byId = new Map<string, TaskSessionRecord>([[root.id, root]]);
   const byWorker = new Map<string, TaskSessionRecord>();
+  const sessionByRunId: Record<string, string> = {};
 
   const touch = (session: TaskSessionRecord, run: RunRecord) => {
     if (run.harnessSessionId) session.harnessSessionId = run.harnessSessionId;
@@ -86,6 +87,7 @@ export function deriveTaskSessions(
 
   for (const run of ordered) {
     if (run.sessionId) {
+      sessionByRunId[run.id] = run.sessionId;
       let session = byId.get(run.sessionId);
       if (!session) {
         session = {
@@ -104,6 +106,7 @@ export function deriveTaskSessions(
       continue;
     }
     if (run.workerName === rootWorker) {
+      sessionByRunId[run.id] = root.id;
       touch(root, run);
       continue;
     }
@@ -122,9 +125,76 @@ export function deriveTaskSessions(
       byWorker.set(run.workerName, session);
       byId.set(session.id, session);
     }
+    sessionByRunId[run.id] = session.id;
     touch(session, run);
   }
-  return sessions;
+  return { sessions, sessionByRunId };
+}
+
+/** One row of a task's session list. */
+export interface TaskSessionSummary {
+  id: string;
+  workerName: string;
+  isRoot?: boolean;
+  parentSessionId?: string;
+  scopePath: string[];
+  primaryRunId?: string;
+  latestRunId?: string;
+  stageNames: string[];
+  status: "running" | "waiting_on_gate" | "idle";
+  harnessType?: string;
+  model?: string;
+  tokens: number;
+  costUsd: number;
+  startedAt: string;
+  updatedAt: string;
+}
+
+/** Summarizes sessions for the task-detail API, in the order they were first used. */
+export function summarizeTaskSessions(
+  sessions: TaskSessionRecord[],
+  runs: RunRecord[],
+  gates: Array<{ runId: string; status: string }> = [],
+  sessionByRunId: Record<string, string> = {},
+): TaskSessionSummary[] {
+  const sessionOf = (run: RunRecord): string | undefined => run.sessionId ?? sessionByRunId[run.id];
+  return sessions.map((session) => {
+    const own = runs.filter((run) => sessionOf(run) === session.id);
+    const latest =
+      (session.latestRunId ? runs.find((run) => run.id === session.latestRunId) : undefined) ?? own.at(-1);
+    const stageNames: string[] = [];
+    for (const run of own) {
+      if (run.stageName && !stageNames.includes(run.stageName)) stageNames.push(run.stageName);
+    }
+    const waiting = own.some(
+      (run) =>
+        run.status === "paused_on_gate" ||
+        gates.some((gate) => gate.runId === run.id && gate.status === "open"),
+    );
+    const running = own.some((run) => run.status === "queued" || run.status === "running");
+    const tokens = own.reduce(
+      (sum, run) => sum + (run.usage?.inputTokens ?? 0) + (run.usage?.outputTokens ?? 0),
+      0,
+    );
+    const costUsd = own.reduce((sum, run) => sum + (run.usage?.costUsd ?? 0), 0);
+    return {
+      id: session.id,
+      workerName: session.workerName,
+      ...(session.isRoot ? { isRoot: true } : {}),
+      ...(session.parentSessionId ? { parentSessionId: session.parentSessionId } : {}),
+      scopePath: session.scopePath,
+      ...(session.primaryRunId ? { primaryRunId: session.primaryRunId } : {}),
+      ...(session.latestRunId ? { latestRunId: session.latestRunId } : latest ? { latestRunId: latest.id } : {}),
+      stageNames,
+      status: running ? "running" : waiting ? "waiting_on_gate" : "idle",
+      ...(latest ? { harnessType: latest.harnessType } : {}),
+      ...(latest?.model ? { model: latest.model } : {}),
+      tokens,
+      costUsd,
+      startedAt: session.createdAt,
+      updatedAt: session.updatedAt,
+    };
+  });
 }
 
 /** Where a session's runs sit in time, for ordering a task's sessions. */

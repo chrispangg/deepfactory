@@ -107,6 +107,12 @@ import { ScorerEngine } from "./scorer-engine.ts";
 import { removeLeftoverPushes } from "./server-push.ts";
 import { parseTaskBudget } from "./task-limit.ts";
 import { listTaskAgents, summarizeTaskStages, type TaskAgent, type TaskStage } from "./task-stages.ts";
+import {
+  deriveTaskSessions,
+  findRootSession,
+  summarizeTaskSessions,
+  type TaskSessionSummary,
+} from "./task-sessions.ts";
 import { verifyAndNormalizeGitHubWebhook, verifyCustomWebhook } from "./webhook-ingress.ts";
 import {
   normalizeWorkspaceLibraryPrefix,
@@ -523,6 +529,37 @@ function buildRunFactoryPayload(
     files: files ?? [],
     filesAvailable,
     ...(edit ? { edit } : {}),
+  };
+}
+
+/**
+ * The task's worker sessions for the API. Tasks saved before sessions existed get their sessions
+ * rebuilt from their runs.
+ */
+async function buildTaskSessions(
+  stateStore: StateStore,
+  task: TaskRecord,
+  snapshot: FactorySnapshotRecord | null,
+  runs: RunRecord[],
+  gates: GateRecord[],
+): Promise<{
+  sessions: TaskSessionSummary[];
+  foremanRunId?: string;
+  sessionByRunId: Record<string, string>;
+}> {
+  const stored = await stateStore.listSessionsForTask(task.id);
+  const { sessions, sessionByRunId } =
+    stored.length > 0
+      ? { sessions: stored, sessionByRunId: {} as Record<string, string> }
+      : deriveTaskSessions(runs, {
+          taskId: task.id,
+          ...(snapshot ? { rootWorker: snapshot.compiledIr.foreman } : {}),
+        });
+  const root = findRootSession(sessions);
+  return {
+    sessions: summarizeTaskSessions(sessions, runs, gates, sessionByRunId),
+    ...(root?.primaryRunId ? { foremanRunId: root.primaryRunId } : {}),
+    sessionByRunId,
   };
 }
 
@@ -2351,10 +2388,17 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         deps.orchestrator.getTaskUsage(task),
       ]);
       const snapshot = await deps.stateStore.getSnapshot(task.snapshotId);
+      const sessionInfo = await buildTaskSessions(deps.stateStore, task, snapshot, runs, gates);
+      // Tasks saved before sessions existed: tell the UI which session each run belongs to.
+      const runsWithSessions = runs.map((run) =>
+        run.sessionId ? run : sessionInfo.sessionByRunId[run.id] ? { ...run, sessionId: sessionInfo.sessionByRunId[run.id] } : run,
+      );
       return jsonResponse({
         task,
-        runs,
+        runs: runsWithSessions,
         stages: summarizeTaskStages(runs, task.scopeStack),
+        sessions: sessionInfo.sessions,
+        ...(sessionInfo.foremanRunId ? { foremanRunId: sessionInfo.foremanRunId } : {}),
         gates,
         events,
         scores,
@@ -2362,6 +2406,61 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         ...usage,
         ...(snapshot ? { blueprintGraph: buildBlueprintGraph(snapshot.compiledIr) } : {}),
       });
+    }
+
+    const taskSessionsMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/sessions$/);
+    if (taskSessionsMatch && req.method === "GET") {
+      const taskId = decodeURIComponent(taskSessionsMatch[1]!);
+      const task = await deps.stateStore.getTask(taskId);
+      if (!task) return jsonResponse({ error: `Task '${taskId}' not found.` }, 404);
+      const [runs, gates] = await Promise.all([
+        deps.stateStore.listRunsForTask(taskId),
+        deps.stateStore.listGatesForTask(taskId),
+      ]);
+      const snapshot = await deps.stateStore.getSnapshot(task.snapshotId);
+      const sessionInfo = await buildTaskSessions(deps.stateStore, task, snapshot, runs, gates);
+      return jsonResponse({
+        sessions: sessionInfo.sessions,
+        ...(sessionInfo.foremanRunId ? { foremanRunId: sessionInfo.foremanRunId } : {}),
+      });
+    }
+
+    const sessionMatch = pathname.match(/^\/api\/sessions\/([^/]+)$/);
+    if (sessionMatch && req.method === "GET") {
+      const sessionId = decodeURIComponent(sessionMatch[1]!);
+      const stored = await deps.stateStore.getSession(sessionId);
+      let session = stored;
+      let runs: RunRecord[] = [];
+      if (session) {
+        runs = (await deps.stateStore.listRunsForTask(session.taskId)).filter(
+          (run) => run.sessionId === session!.id,
+        );
+      } else if (sessionId.startsWith("sess-derived-")) {
+        // A session rebuilt for a task saved before sessions existed.
+        const tasks = await deps.stateStore.listTasks(500);
+        for (const task of tasks) {
+          const taskRuns = await deps.stateStore.listRunsForTask(task.id);
+          const snapshot = await deps.stateStore.getSnapshot(task.snapshotId);
+          const derived = deriveTaskSessions(taskRuns, {
+            taskId: task.id,
+            ...(snapshot ? { rootWorker: snapshot.compiledIr.foreman } : {}),
+          });
+          const found = derived.sessions.find((candidate) => candidate.id === sessionId);
+          if (found) {
+            session = found;
+            runs = taskRuns.filter((run) => derived.sessionByRunId[run.id] === sessionId);
+            break;
+          }
+        }
+      }
+      if (!session) return jsonResponse({ error: `Session '${sessionId}' not found.` }, 404);
+      const gates = (await deps.stateStore.listGatesForTask(session.taskId)).filter((gate) =>
+        runs.some((run) => run.id === gate.runId),
+      );
+      const events = (await deps.stateStore.listEvents({ taskId: session.taskId })).filter((event) =>
+        event.runId ? runs.some((run) => run.id === event.runId) : false,
+      );
+      return jsonResponse({ session, runs, gates, events });
     }
 
     const taskFactoryMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/factory$/);

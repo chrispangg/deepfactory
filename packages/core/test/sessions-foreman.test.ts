@@ -253,6 +253,23 @@ describe("agent foreman", () => {
     const triage = runs.find((r) => r.stageName === "triage")!;
     expect(triage.parentRunId).toBe(foremanRun!.id);
     expect(triage.sessionId).not.toBe(root.id);
+
+    // The foreman's control-tool recorder validates actions against the current stage.
+    const bad = await orchestrator.recordForemanAction(foremanRun!.id, {
+      kind: "decide",
+      nextStage: "not-a-stage",
+    });
+    expect(bad.ok).toBe(false);
+    const good = await orchestrator.recordForemanAction(foremanRun!.id, {
+      kind: "decide",
+      nextStage: "implement",
+      reason: "Ship it.",
+    });
+    expect(good.ok).toBe(true);
+    const recorded = await store.getRun(foremanRun!.id);
+    expect((recorded?.outputs as { foremanAction?: { nextStage?: string } })?.foremanAction?.nextStage).toBe(
+      "implement",
+    );
   });
 
   test("foreman can message a worker session and hears the reply before deciding", async () => {

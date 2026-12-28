@@ -68,6 +68,8 @@ The CLI and REST can also send a follow-up to one stage's run. If its task is st
 
 The follow-up works from the files that stage saved. It doesn't change the task's status or run later stages again.
 
+From the chat, a worker's session (picked in **Sessions**) writes to that session's latest run, so the worker continues its own conversation.
+
 ### From the CLI or REST
 
 In a repo that's [connected to a server](/docs/reference/cli#sending-work-deepfactory-send), `deepfactory reply "<message>"` reaches the agent that's working, by the same rules as the chat. The one difference is that it never starts a new run.
