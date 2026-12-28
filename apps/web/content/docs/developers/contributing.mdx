@@ -215,7 +215,7 @@ To record a real agent, add `--agent claude-code` or `--agent codex`. That uses 
 
 ### Public Website
 
-`apps/site` is the public home page, which isn't part of the app. Its build puts the home page at `/`, the [browser demo](#browser-demo) at `/demo` and these docs at `/docs`, all as plain files. Self-hosted servers and Docker images don't contain it, and only the home page downloads Three.js.
+`apps/site` is the public home page, which isn't part of the app. Its build puts the home page at `/`, the [browser demo](#browser-demo) at `/demo`, the blog at `/blog` and these docs at `/docs`, all as plain files. Self-hosted servers and Docker images don't contain it, and only the home page downloads Three.js.
 
 ```bash
 bun run build:web
@@ -234,6 +234,34 @@ bun run build:site
 ```
 
 The host must find `chat.html` for `/demo/chat` and `docs/quickstart.html` for `/docs/quickstart`.
+
+### Writing a Post
+
+Blog posts are markdown files in `apps/web/content/blog/`. The file name is the post's address: `hello-from-deepfactory.mdx` is served at `/blog/hello-from-deepfactory`. Posts go through the same Fumadocs MDX pipeline as these docs, so headings, tables, callouts and highlighted code blocks work the same way. The collection is in `apps/web/src/lib/blog.ts`.
+
+Frontmatter is checked against a zod schema, and a post with a missing or mistyped field fails `bun run build:web`:
+
+| Field | Required | Notes |
+| --- | --- | --- |
+| `title` | Yes | The post's name on the post, the blog index and the home page. |
+| `description` | Yes | One sentence, shown under the title and in the RSS feed. |
+| `date` | Yes | `YYYY-MM-DD`. Posts sort newest first, then by title. |
+| `author` | Yes | A name, shown next to the date. |
+| `tags` | No | A list of strings, shown under the post's description. |
+| `draft` | No | `true` keeps the post out of the build: no page, no line on `/blog`, nothing in `/blog/rss.xml` and nothing on the home page. |
+
+To preview a post on the website, build and serve it:
+
+```bash
+bun run build:web
+bun run build:demo
+bun run build:site
+bun run serve:site   # http://127.0.0.1:4330/blog
+```
+
+`serve:site` serves `apps/site/out`, which `build:site` fills from `apps/web/out`, so run `build:site` after `build:web` whenever a post changes. `bun run --cwd apps/web dev` also serves the blog on `http://127.0.0.1:4311/blog`.
+
+To publish, merge the post to `main`. The website rebuilds from `main` (Vercel and Dokploy), and the post appears on `/blog`, in `/blog/rss.xml` and in the home page's Writing section.
 
 ### Sandbox Image
 

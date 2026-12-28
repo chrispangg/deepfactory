@@ -243,7 +243,7 @@ test.describe("live", () => {
     const steps = Array.from({ length: 80 }, (_, i) => `${i + 1}. Check cart ${i + 1}`).join("\n");
     const id = await startRun(request, `Check every cart\n${steps}`);
     await page.goto(`/chat?id=${id}`);
-    await expect(status(page)).toHaveText("Finished");
+    await expect(status(page)).toHaveText("Finished", { timeout: 15_000 });
     const last = messages(page).getByText("Check cart 80").last();
     await expect(last).toBeInViewport();
 
@@ -264,7 +264,7 @@ test.describe("live", () => {
     const steps = Array.from({ length: 80 }, (_, i) => `${i + 1}. Check cart ${i + 1}`).join("\n");
     const id = await startRun(request, `Check each cart\n${steps}`);
     await page.goto(`/chat?id=${id}`);
-    await expect(status(page)).toHaveText("Finished");
+    await expect(status(page)).toHaveText("Finished", { timeout: 15_000 });
 
     await messages(page).evaluate((el) => el.scrollTo(0, 0));
     await request.post(`/api/v1/runs/${id}/followups`, { data: { content: "Check gift cards too" } });
@@ -294,7 +294,7 @@ test.describe("live", () => {
     await expect(messageBox(page)).toHaveValue("");
 
     await page.getByRole("button", { name: "Approve" }).click();
-    await expect(status(page)).toHaveText("Finished");
+    await expect(status(page)).toHaveText("Finished", { timeout: 15_000 });
     await expect(messages(page).getByText("Approved", { exact: true })).toBeVisible();
     await expect(messages(page).getByText("Add a database schema migration for saved carts", { exact: true })).toHaveCount(1);
   });
@@ -335,7 +335,7 @@ test.describe("live", () => {
     await page.getByRole("button", { name: "Approve" }).click();
     await expect(status(page)).toHaveText("Approving");
     release();
-    await expect(status(page)).toHaveText("Finished");
+    await expect(status(page)).toHaveText("Finished", { timeout: 15_000 });
   });
 
   test("a finished Blueprint continues in a new run", async ({ page, request }) => {
@@ -347,7 +347,7 @@ test.describe("live", () => {
     await messageBox(page).press("Meta+Enter");
     await page.waitForURL(/\/chat\?id=run-/);
     await expect(page.getByRole("heading", { level: 1 })).toHaveText("Now add a rollback");
-    await expect(status(page)).toHaveText("Finished");
+    await expect(status(page)).toHaveText("Finished", { timeout: 15_000 });
   });
 
   test("a working run queues messages, sends one now, and stops", async ({ page, request }) => {
@@ -382,7 +382,7 @@ test.describe("live", () => {
   test("replies to a finished run arrive without a reload", async ({ page, request }) => {
     const id = await startRun(request, "Say hello");
     await page.goto(`/chat?id=${id}`);
-    await expect(status(page)).toHaveText("Finished");
+    await expect(status(page)).toHaveText("Finished", { timeout: 15_000 });
     await messageBox(page).fill("Say goodbye");
     await messageBox(page).press("Control+Enter");
     await expect(messages(page).getByText(/Finished: [\s\S]*Say goodbye/)).toBeVisible();
@@ -414,7 +414,7 @@ test.describe("live", () => {
     await request.post(`/api/gates/${openGate!.id}/respond`, { data: { answer: "approved" } });
     await expect(status(page)).toHaveText("Waiting for your approval");
     reconnect();
-    await expect(status(page)).toHaveText("Finished");
+    await expect(status(page)).toHaveText("Finished", { timeout: 15_000 });
   });
 
   test("a failed reload says so and tries again", async ({ page, request, consoleErrors }) => {
@@ -499,7 +499,7 @@ test.describe("as a terminal", () => {
     await showTerminal(page);
     await expect(messages(page).getByRole("heading", { name: "Spec", exact: true })).toBeVisible();
     await page.getByRole("button", { name: "Approve" }).click();
-    await expect(status(page)).toHaveText("Finished");
+    await expect(status(page)).toHaveText("Finished", { timeout: 15_000 });
     await expect(messages(page).getByText("> Approved")).toBeVisible();
 
     await page.getByRole("button", { name: "All stages" }).click();

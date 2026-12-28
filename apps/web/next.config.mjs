@@ -20,6 +20,9 @@ const nextConfig = {
   },
   ...(demoRequest ? { basePath: "/demo", distDir: "out-demo" } : {}),
   output: isStandalone ? "standalone" : "export",
+  // The blog's routes are named `page.blog.tsx` and `route.blog.ts`, so a demo build (which
+  // lists no `blog.*` extension) doesn't see them at all. See `src/app/blog`.
+  pageExtensions: demoRequest ? ["tsx", "ts"] : ["blog.tsx", "blog.ts", "tsx", "ts"],
   images: {
     unoptimized: true,
   },

@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { unpack } from "../../demo/recording";
 import { site } from "./config";
 import { renderHomeHtml } from "./render";
+import { readPosts } from "./posts";
 import { runsOf } from "./runs";
 
 const here = import.meta.dir;
@@ -20,12 +21,29 @@ const FONTS = {
   "plex-mono-400": "@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-400-normal.woff2",
   "plex-mono-600": "@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-600-normal.woff2",
 };
+const blog = join(root, "apps/web/content/blog");
 /** What the docs need from the web app's build. The rest of it is the app. */
-const DOCS = ["docs", "docs.html", "docs.txt", "_next", "api/search", "llms.txt", "llms-full.txt", "icon.svg"];
+const DOCS = [
+  "docs",
+  "docs.html",
+  "docs.txt",
+  "_next",
+  "api/search",
+  "llms.txt",
+  "llms-full.txt",
+  "icon.svg",
+  "blog",
+  "blog.html",
+  "blog.txt",
+  // The route tree payload the Next router asks for at the site root when /blog prefetches a link.
+  "__next._tree.txt",
+];
 
 for (const [file, script] of [[join(web, "docs.html"), "build:web"], [join(demo, "chat.html"), "build:demo"]] as const) {
   if (!(await Bun.file(file).exists())) throw new Error(`${file} is missing. Run \`bun run ${script}\` first.`);
 }
+/** The newest posts, for the home page's Writing section. Empty means that section is left out. */
+const posts = await readPosts(blog);
 await rm(out, { recursive: true, force: true });
 await cp(demo, join(out, "demo"), { recursive: true });
 for (const path of DOCS) await cp(join(web, path), join(out, path), { recursive: true });
@@ -62,7 +80,7 @@ const policy = [
   "form-action 'none'",
 ].join("; ");
 const template = await Bun.file(join(here, "src/index.html")).text();
-const html = renderHomeHtml(template, site, { entry, policy, style });
+const html = renderHomeHtml(template, site, { entry, policy, style }, posts.slice(0, 3));
 await Bun.write(join(out, "index.html"), html);
 
 for (const { path } of bundle.outputs) {
