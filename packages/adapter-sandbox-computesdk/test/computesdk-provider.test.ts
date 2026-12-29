@@ -175,6 +175,21 @@ describe("ComputeSdkSandboxProvider", () => {
     expect(new TextDecoder().decode(files["sub/a.txt"])).toBe("hello");
   });
 
+  test("getFiles keeps an empty file as zero bytes, unlike a missing one", async () => {
+    const { provider } = makeProvider((command) => {
+      if (command.includes("t=/workspace/empty.patch")) {
+        return { stdout: "/workspace/empty.patch\t\n" };
+      }
+      return {};
+    });
+    const handle = { sandboxId: "sbx-1", providerId: "computesdk", runId: "run-1", workspaceDir: "/workspace" };
+
+    const files = await provider.getFiles(handle, ["empty.patch", "missing.patch"]);
+    expect(Object.keys(files)).toEqual(["empty.patch"]);
+    expect(files["empty.patch"]?.byteLength).toBe(0);
+    expect(files["missing.patch"]).toBeUndefined();
+  });
+
   test("execStream streams stdout/stderr chunks and the exit code", async () => {
     const { provider, instance } = makeProvider(() => ({
       stdout: "hello\n",

@@ -295,12 +295,13 @@ export class ComputeSdkSandboxProvider implements SandboxProvider {
         if (tab <= 0) continue;
         const file = line.slice(0, tab);
         const b64 = line.slice(tab + 1).trim();
-        if (!b64) continue;
+        // An existing file with no bytes prints an empty base64 field; keep it, so callers can tell
+        // "the file is empty" (e.g. a workspace snapshot patch with no changes) from "no such file".
         const key =
           file === target
             ? path
             : `${path.replace(/\/+$/, "")}/${file.slice(target.replace(/\/+$/, "").length + 1)}`;
-        out[key] = new Uint8Array(Buffer.from(b64, "base64"));
+        out[key] = b64 ? new Uint8Array(Buffer.from(b64, "base64")) : new Uint8Array(0);
       }
     }
     return out;
