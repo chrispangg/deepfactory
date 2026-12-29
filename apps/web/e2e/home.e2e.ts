@@ -1,5 +1,15 @@
 import type { APIRequestContext, Route } from "@playwright/test";
-import { expect, expectNoSidewaysScroll, type Page, signIn, test, useSampleData } from "./fixtures";
+import {
+  expect,
+  expectNoSidewaysScroll,
+  homeContent,
+  homeRegion,
+  homeRow,
+  type Page,
+  signIn,
+  test,
+  useSampleData,
+} from "./fixtures";
 import { AUTH_URL, OPERATOR_KEY, VIEWER_KEY } from "./servers";
 
 let title: string;
@@ -8,10 +18,8 @@ test.beforeEach(({}, testInfo) => {
   title = `Add a database schema migration ${testInfo.project.name}-${testInfo.testId.slice(-6)}-${testInfo.retry}`;
 });
 
-const homeContent = (page: Page) => page.locator("[data-home-content]");
-const row = (page: Page, text = title) =>
-  homeContent(page).getByRole("listitem").filter({ hasText: text });
-const section = (page: Page, name: string) => homeContent(page).getByRole("region", { name });
+const row = (page: Page, text = title) => homeRow(page, text);
+const section = (page: Page, name: string) => homeRegion(page, name);
 const promptBox = (page: Page) => page.getByRole("textbox", { name: "What needs doing?" });
 const searchFor = (text: string) => `/?${new URLSearchParams({ q: text }).toString()}`;
 
@@ -205,6 +213,7 @@ test("each Blueprint run shows its own stages", async ({ page, request }) => {
 });
 
 test("sample data shows every group and never pretends to approve", async ({ page }) => {
+  test.setTimeout(60_000);
   await useSampleData(page);
   await page.goto("/");
   await expect(section(page, "Needs you").getByRole("listitem")).toHaveCount(3);
@@ -220,16 +229,23 @@ test("sample data shows every group and never pretends to approve", async ({ pag
   const failed = "Harden Stripe invoice.payment_failed webhook deduplication";
   await homeContent(page).getByRole("link", { name: failed, exact: true }).click();
   await page.waitForURL("**/chat?id=run_01j9cloud_004");
-  await page.goBack();
-  // Three Playwright workers share two CPUs, and the onboarding/providers suites run in the same
-  // window: the home list can take well over the 5s default to hydrate again on the phone project.
-  // Wait for the section itself first, so a slow hydration fails with a clear message.
-  await expect(section(page, "Done")).toBeVisible({ timeout: 30_000 });
-  // The section can paint before the sample rows hydrate; wait for the row itself before its text.
+  // Wait until the chat has mounted and recorded the run as opened before leaving it; otherwise a
+  // quick back navigation races the mark-opened effect and the row hasn't moved to Done yet.
+  await expect(page.getByRole("region", { name: "Messages" })).toBeVisible();
+  await expect
+    .poll(
+      () =>
+        page.evaluate(
+          () => localStorage.getItem("deepfactory:opened-requests:sample") ?? "",
+        ),
+      { timeout: 15_000 },
+    )
+    .toContain("run_01j9cloud_004");
+  await page.goto("/");
   const failedRow = section(page, "Done").filter({ hasText: failed });
   await expect(failedRow).toBeVisible({ timeout: 30_000 });
   await expect(failedRow).toContainText("Failed", { timeout: 10_000 });
-}, 60_000);
+});
 
 test("the home sidebar opens other sessions and workspaces and can be hidden", async ({
   page,

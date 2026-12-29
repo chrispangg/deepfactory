@@ -28,6 +28,15 @@ export const test = base.extend<{ consoleErrors: string[]; settleRoutes: void }>
   ],
 });
 
+/** The home page's main content, excluding the sidebar and shell chrome. */
+export const homeContent = (page: Page) => page.locator("[data-home-content]");
+
+export const homeRow = (page: Page, text: string | RegExp) =>
+  homeContent(page).getByRole("listitem").filter({ hasText: text });
+
+export const homeRegion = (page: Page, name: string | RegExp) =>
+  homeContent(page).getByRole("region", { name });
+
 export async function expectNoSidewaysScroll(page: Page) {
   const overflow = await page.evaluate(
     () => document.documentElement.scrollWidth - document.documentElement.clientWidth,

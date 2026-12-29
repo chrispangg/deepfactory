@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { APIRequestContext, TestInfo } from "@playwright/test";
-import { expect, expectNoSidewaysScroll, type Page, test } from "./fixtures";
+import { expect, expectNoSidewaysScroll, homeRow, type Page, test } from "./fixtures";
 import { PARALLEL_URL } from "./servers";
 
 test.use({ baseURL: PARALLEL_URL });
@@ -78,7 +78,7 @@ test("Home lists every open approval, and answers the one that was chosen", asyn
 }, info) => {
   const { id, prompt } = await startTask(request, info, "Add euro prices, but keep working at Mail");
   await page.goto(`/?${new URLSearchParams({ q: prompt })}`);
-  const row = page.getByRole("listitem").filter({ hasText: prompt });
+  const row = homeRow(page, prompt);
   const approvals = row.getByRole("list", { name: "Approvals" }).getByRole("listitem");
   await expect(approvals).toHaveText([
     /Backend › Database migrationIs the currency table safe to add\?/,
