@@ -75,6 +75,7 @@ Provider API keys are managed in **Settings → Providers** (`/settings/admin/pr
 | `OPENROUTER_API_KEY` | OpenRouter | Optional fallback. Unlocks `opencode` and `pi` (`openrouter/...` models), and the OpenRouter LLM evaluator/judge/Factory Manager |
 | `DEEPSEEK_API_KEY` | DeepSeek | Optional fallback. Unlocks `opencode` and `pi` (`deepseek/...` models, including the default root `factory/` DeepSeek Flash setup), and the DeepSeek LLM evaluator/judge/Factory Manager |
 | `NPM_READ_TOKEN` | npm registry | Optional fallback. Secret the sample factory's workers require. Their runs fail while it is empty (`placeholder` in `.env.example`) |
+| `COMPUTESDK_API_KEY` | ComputeSDK | Optional fallback for the ComputeSDK sandbox provider (`sandbox.provider: computesdk`) — the key powers [cloud agent sandboxes on managed compute](/docs/foundry-config/runners-and-sandboxes#sandbox-providers) |
 
 `GITHUB_TOKEN` in [Code Forges, Webhooks & Cloud Providers](#code-forges-webhooks-cloud-providers) is the GitHub fallback, stored in the same place. `GH_TOKEN` stays environment-only.
 
@@ -100,7 +101,7 @@ Stored keys are encrypted at rest; see [Security & Networking](/docs/self-hostin
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `DEEPFACTORY_SANDBOX` | `docker` (or profile value) | Sandbox provider override: `docker`, `local`, or `azure-aca-sessions` |
+| `DEEPFACTORY_SANDBOX` | `docker` (or profile value) | Sandbox provider override: `docker`, `local`, `azure-aca-sessions`, or `computesdk` |
 | `DEEPFACTORY_REPO_CACHE_DIR` | `/data/repo-cache` (Compose) | Bare Git mirror cache directory |
 | `DEEPFACTORY_CONTROL_PLANE_CONTAINER` | `auto` | Control Plane container ID or name, or `auto` to detect it. Sandboxes reach their proxy through its networks |
 | `DEEPFACTORY_DOCKER_PROXY_HOST` | `host.docker.internal` | Address of the Control Plane for containers, when it runs outside Docker or uses another Docker daemon |

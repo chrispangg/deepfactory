@@ -789,7 +789,7 @@ export type ProviderId = "anthropic" | "openai" | "google" | "openrouter" | "dee
 /** Where a provider's key comes from: the encrypted store, the environment, or nowhere. */
 export type ProviderSource = "stored" | "env" | "none";
 
-export type ProviderKind = "model-provider" | "service";
+export type ProviderKind = "model-provider" | "service" | "sandbox";
 
 export type ProviderCredentialStatus = "untested" | "ok" | "error";
 

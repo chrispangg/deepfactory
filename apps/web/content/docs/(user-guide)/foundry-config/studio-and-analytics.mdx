@@ -56,7 +56,7 @@ In Docker Compose deployments that mount the factory directory read-only (`:ro`)
 
 ## Providers (`/settings/admin/providers`)
 
-The **Providers** page sits above **Repo secrets** in the Admin section. It manages provider API keys, the default agent and model for new runs, and links to the first-run setup wizard at `/onboarding`. Keys are stored encrypted on the server and are write-only: after you save one, the page shows only its last 4 characters. It covers Anthropic, OpenAI, Google Gemini, OpenRouter, DeepSeek, and the GitHub and npm registry tokens, with a **Test** button and a model picker on each row. A key saved here beats the same environment variable and applies on the next run with no restart.
+The **Providers** page sits above **Repo secrets** in the Admin section. It manages provider API keys, the default agent and model for new runs, and links to the first-run setup wizard at `/onboarding`. Keys are stored encrypted on the server and are write-only: after you save one, the page shows only its last 4 characters. It covers Anthropic, OpenAI, Google Gemini, OpenRouter, DeepSeek, the GitHub and npm registry tokens, and the ComputeSDK sandbox token, with a **Test** button and a model picker on each row. A key saved here beats the same environment variable and applies on the next run with no restart.
 
 When sign-in is on and no provider key exists yet, an admin is sent to `/onboarding` to add a key and choose a default. Skipping the wizard leaves runs on the practice agent (`mock`), with a banner linking back to the page. [Providers & Onboarding](/docs/foundry-config/providers) covers the wizard, the page and key rotation. Per-repo secrets below are separate and unchanged.
 

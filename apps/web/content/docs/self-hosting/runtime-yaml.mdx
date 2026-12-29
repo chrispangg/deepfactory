@@ -99,6 +99,28 @@ sandbox:
 
 With `docker`, sandboxes [can't reach private networks](/docs/foundry-config/runners-and-sandboxes#what-agents-can-reach) unless a worker's `allowedHosts` or `privateHosts` names the host. `privateHosts` also takes text with commas, as in `${DEEPFACTORY_SANDBOX_PRIVATE_HOSTS:-}`. A worker with `allowedHosts` still needs the host in that list too. For [a repo's own factory](/docs/self-hosting/security-and-networking#what-its-runs-may-use), only `privateHosts` opens private hosts.
 
+```yaml tab="ComputeSDK"
+sandbox:
+  provider: computesdk
+  # Optional: falls back to the credential saved in Settings → Providers → ComputeSDK, then
+  # COMPUTESDK_API_KEY. Leave it out to keep the key out of runtime.yaml.
+  apiKey: ***
+  # Built-in starter premade in the sandbox (claude-code, opencode, pi, fullstack-agent, …)
+  template: claude-code
+  # …or compose modules yourself
+  modules:
+    - node
+    - github-cli
+  size: medium # small | medium | large | xlarge | 2xlarge | 3xlarge
+  lifetimeMinutes: 60
+  workspaceDir: /workspace
+```
+
+With `computesdk`, each run's sandbox is created through the [ComputeSDK](https://computesdk.com)
+sandbox router and destroyed when the run releases it. The Control Plane needs no Docker socket:
+the router picks the provider, or `providerOrder` names the ones to try. `networkPolicy` is not
+enforced inside a ComputeSDK sandbox.
+
 ## Optional Sections
 
 ### `harnesses`

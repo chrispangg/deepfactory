@@ -12,6 +12,7 @@
     "@deepagentsdk/factory-adapter-harness-claude": "workspace:*",
     "@deepagentsdk/factory-adapter-harness-codex": "workspace:*",
     "@deepagentsdk/factory-adapter-harness-mock": "workspace:*",
+    "@deepagentsdk/factory-adapter-sandbox-computesdk": "workspace:*",
     "@deepagentsdk/factory-adapter-sandbox-docker": "workspace:*",
     "@deepagentsdk/factory-adapter-secrets-env": "workspace:*",
     "@deepagentsdk/factory-adapter-store-drizzle": "workspace:*",

@@ -712,7 +712,7 @@ describe("health, version, onboarding, and logs", () => {
       required: false,
     });
     // A finished wizard is never required again, even with no key stored.
-    expect((await readJson(await request(handler, "/api/v1/providers"))).providers).toHaveLength(7);
+    expect((await readJson(await request(handler, "/api/v1/providers"))).providers).toHaveLength(8);
   });
 
   test("write-only sweep: no provider route response or the store file carries any 5-char slice of the key", async () => {

@@ -14,9 +14,10 @@ export type ProviderId =
   | "openrouter"
   | "deepseek"
   | "github"
-  | "npm";
+  | "npm"
+  | "computesdk";
 
-export type ProviderKind = "model-provider" | "service";
+export type ProviderKind = "model-provider" | "service" | "sandbox";
 
 export interface ProviderModelOption {
   id: string;
@@ -173,6 +174,17 @@ export const PROVIDER_CATALOGUE: readonly ProviderCatalogueEntry[] = [
     testable: false,
     hasModelCatalogue: false,
   },
+  {
+    id: "computesdk",
+    label: "ComputeSDK",
+    kind: "sandbox",
+    envVar: "COMPUTESDK_API_KEY",
+    host: "platform.computesdk.com",
+    unlocks: [],
+    builtinModels: [],
+    testable: true,
+    hasModelCatalogue: false,
+  },
 ];
 
 /** Provider ids in catalogue order. */
@@ -284,6 +296,7 @@ const BASE_URLS: Record<ProviderId, string> = {
   deepseek: "https://api.deepseek.com",
   github: "https://api.github.com",
   npm: "",
+  computesdk: "https://platform.computesdk.com",
 };
 
 function bearer(secret: string): Record<string, string> {
@@ -316,6 +329,8 @@ const TEST_REQUESTS: Partial<Record<ProviderId, ProviderRequest>> = {
       "user-agent": "deepfactory",
     }),
   },
+  // Listing sandboxes is a free, read-only call that answers 401 for a bad key.
+  computesdk: { path: "/api/v1/sandboxes", headers: bearer },
 };
 
 interface ModelsRequest extends ProviderRequest {

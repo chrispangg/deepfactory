@@ -15,6 +15,7 @@ COPY packages/adapter-harness-claude/package.json ./packages/adapter-harness-cla
 COPY packages/adapter-harness-codex/package.json ./packages/adapter-harness-codex/package.json
 COPY packages/adapter-harness-mock/package.json ./packages/adapter-harness-mock/package.json
 COPY packages/adapter-sandbox-docker/package.json ./packages/adapter-sandbox-docker/package.json
+COPY packages/adapter-sandbox-computesdk/package.json ./packages/adapter-sandbox-computesdk/package.json
 COPY packages/adapter-secrets-env/package.json ./packages/adapter-secrets-env/package.json
 COPY packages/adapter-store-drizzle/package.json ./packages/adapter-store-drizzle/package.json
 COPY packages/core/package.json ./packages/core/package.json

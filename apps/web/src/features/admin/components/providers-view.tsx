@@ -468,6 +468,7 @@ export function ProvidersView({
 
   const modelProviders = (data?.providers ?? []).filter((row) => row.kind === "model-provider");
   const serviceTokens = (data?.providers ?? []).filter((row) => row.kind === "service");
+  const sandboxProviders = (data?.providers ?? []).filter((row) => row.kind === "sandbox");
 
   const renderRow = (row: ProviderRow) => {
     const modelsState = models[row.id];
@@ -980,6 +981,22 @@ export function ProvidersView({
               </p>
               <ul className="space-y-3">{serviceTokens.map(renderRow)}</ul>
             </section>
+
+            {/* Sandbox compute providers */}
+            {sandboxProviders.length > 0 && (
+              <section className="space-y-3" data-slot="sandbox-providers">
+                <div className="font-mono text-[11px] font-medium tracking-wider text-muted-foreground uppercase">
+                  Sandbox providers ({sandboxProviders.length})
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  Runs cloud agents&apos; sandboxes on managed compute. Used when the runtime&apos;s
+                  {" "}
+                  <code className="font-mono text-foreground">sandbox.provider</code> names it; the
+                  key here beats the environment.
+                </p>
+                <ul className="space-y-3">{sandboxProviders.map(renderRow)}</ul>
+              </section>
+            )}
           </>
         ) : null}
       </div>

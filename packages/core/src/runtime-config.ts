@@ -45,6 +45,26 @@ export type RuntimeSandboxConfig =
       tenantId?: string;
       clientId?: string;
       clientSecret?: string;
+    }
+  | {
+      /** Sandboxes created through the ComputeSDK sandbox router (https://computesdk.com). */
+      provider: "computesdk";
+      /** ComputeSDK org API key. Falls back to the Settings → Providers credential or COMPUTESDK_API_KEY. */
+      apiKey?: string;
+      /** Built-in starter/template slug, e.g. "claude-code", "opencode", "pi", "fullstack-agent". */
+      template?: string;
+      /** Software modules composed into each sandbox, e.g. ["node", "github-cli"]. */
+      modules?: string[];
+      /** Router size: "small" | "medium" | "large" | "xlarge" | "2xlarge" | "3xlarge". */
+      size?: string;
+      /** Walk exactly this provider order instead of letting the router choose. */
+      providerOrder?: string[];
+      /** Sandbox lifetime in minutes — the router destroys the sandbox when it runs out. */
+      lifetimeMinutes?: number;
+      /** Directory a run works in inside the sandbox (default "/workspace"). */
+      workspaceDir?: string;
+      /** Override for the ComputeSDK platform API base URL. */
+      baseUrl?: string;
     };
 
 export interface RuntimeNotifierConfig {
