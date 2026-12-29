@@ -1634,22 +1634,34 @@ export class CloudAgentRunEngine {
     const inLine = new AbortController();
     this.runsInLine.set(runId, inLine);
     try {
-      // Cancellation may have happened before the run reached the line. Remembering the abort
-      // controller first makes later cancels abort the wait, and this check covers earlier ones —
-      // otherwise a stopped queued run waits for a place that never comes.
-      const current = await this.stateStore.getRun(runId);
-      if (
-        !current ||
-        current.status === "cancelled" ||
-        current.status === "succeeded" ||
-        current.status === "failed" ||
-        current.cancelRequestedAt
-      ) {
-        return current ?? run;
-      }
+      // Join the line before any database read so a slow store can't reorder queued stages.
       const repo = run.factorySource && getRepoKey(run.factorySource);
-      const slot = await this.slots.take(inLine.signal, repo);
-      if (!slot) return (await this.stateStore.getRun(runId))!;
+      const slotPromise = this.slots.take(inLine.signal, repo);
+      const settled = (current: RunRecord | null) =>
+        Boolean(
+          current &&
+            (current.status === "cancelled" ||
+              current.status === "succeeded" ||
+              current.status === "failed" ||
+              current.cancelRequestedAt),
+        );
+      // Cancellation may have happened before the run reached the line. Remembering the abort
+      // controller first makes later cancels abort the wait, and this check aborts waits for
+      // earlier cancels — otherwise a stopped queued run waits for a place that never comes.
+      const currentCheck = this.stateStore
+        .getRun(runId)
+        .then((current) => {
+          if (settled(current)) inLine.abort();
+          return current;
+        })
+        .catch(() => null);
+      const slot = await slotPromise;
+      const current = await currentCheck;
+      if (!slot) return (await this.stateStore.getRun(runId)) ?? run;
+      if (settled(current)) {
+        slot.release();
+        return current!;
+      }
       slot.runId = runId;
       try {
         return await work();
