@@ -5,6 +5,8 @@ description: Run DeepFactory with Azure Container Apps Dynamic Sessions (Hyper-V
 
 DeepFactory provides first-party Azure adapters (`@deepagentsdk/factory-adapter-azure`) for teams that want Hyper-V microVM sandbox isolation without granting Docker socket access on their VPS, or want a fully managed Azure cloud deployment.
 
+> PostgreSQL deployments also run migration `0019_task_sessions_foreman_pg.sql` (worker sessions, run `session_id`, gate `kind`) on startup.
+
 ## Mode 1: Hybrid Dokploy / VPS + Azure ACA Sandboxes
 
 Keep the Control Plane, Web UI, and PostgreSQL on your own VPS (zero Docker socket mount) while offloading every agent sandbox to **Azure Container Apps Dynamic Sessions**.

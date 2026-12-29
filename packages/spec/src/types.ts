@@ -314,7 +314,7 @@ export interface CompiledFactory {
   runners: Record<string, ResolvedRunner>;
   skills: ResolvedSkill[];
   blueprint?: ResolvedBlueprint;
-  /** Declarative Foreman Coordinator settings parsed from `x-deepfactory.coordinator`. */
+  /** Declarative Factory Manager settings parsed from `x-deepfactory.coordinator`. */
   coordinator?: ResolvedCoordinatorConfig;
   automations: Record<string, ResolvedAutomation>;
   webhooks: Record<string, ResolvedWebhook>;

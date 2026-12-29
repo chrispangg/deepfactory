@@ -53,5 +53,5 @@ Where Open Factory Spec `v0.2.0` leaves choices to the runtime, DeepFactory foll
 
 - **Repo factories** live in `factory/` on the repository's default branch and are pinned to a commit SHA per run.
 - **Infrastructure** stays out of `factory.yaml` and lives in [`runtime.yaml`](/docs/self-hosting/runtime-yaml).
-- **Foreman Coordinator defaults** use the top-level `x-deepfactory.coordinator` extension key (`defaultDispatch`, `workers`, `boardColumns`); see [`factory.yaml`](/docs/foundry-config/factory-yaml#coordinator-extension-x-deepfactorycoordinator).
+- **Factory Manager defaults** use the top-level `x-deepfactory.coordinator` extension key (`defaultDispatch`, `workers`, `boardColumns`); see [`factory.yaml`](/docs/foundry-config/factory-yaml#coordinator-extension-x-deepfactorycoordinator).
 - **Parallel Blueprint stages** use the `x-deepfactory.parallel` extension key; see [Blueprints](/docs/foundry-config/blueprints#stages-that-run-at-the-same-time).

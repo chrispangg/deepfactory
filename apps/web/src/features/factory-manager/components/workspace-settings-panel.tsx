@@ -336,7 +336,7 @@ export function WorkspaceSettingsPanel({
             value={instructions}
             onChange={(e) => setInstructions(e.target.value)}
             disabled={!canWrite || saving}
-            placeholder="Durable rules and preferences for Foreman..."
+            placeholder="Durable rules and preferences for the Factory Manager..."
             className="font-sans text-xs"
           />
         </div>

@@ -3,7 +3,7 @@ title: Blueprints & Human Gates
 description: Durable database-backed multi-stage DAGs with nested scopes, conditional routing, and stateless human approval gates.
 ---
 
-A **Blueprint** coordinates specialized workers across a directed graph of stages (`triage` → `spec` → `implement` → `handoff`). The factory's foreman worker coordinates the stages as an agent: it reads each stage's outputs, chooses the next stage, opens approvals, and can ask you a question in the task's conversation. With a mock agent, or `blueprint.foreman: rules`, the evaluator decides instead. Each worker has its own session in the task.
+A **Blueprint** coordinates specialized workers across a directed graph of stages (`triage` → `spec` → `implement` → `handoff`). The factory's Factory Foreman worker coordinates each work item's stages as an agent: it reads each stage's outputs, chooses the next stage, opens approvals, and can ask you a question in the task's conversation. With a mock agent, or `blueprint.foreman: rules`, the evaluator decides instead. Each worker has its own session in the task.
 
 DeepFactory persists every task as an explicit database finite-state machine in `StateStore` so tasks survive restarts and wait indefinitely on humans with zero idle sandboxes.
 

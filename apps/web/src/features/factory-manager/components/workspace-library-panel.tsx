@@ -36,7 +36,7 @@ import type {
   RollbackProjectDocumentRequest,
   UpsertProjectDocumentRequest,
 } from "@/types/api";
-import type { DocumentMutationResult } from "../hooks/use-foreman-workspace";
+import type { DocumentMutationResult } from "../hooks/use-factory-manager-workspace";
 import { computeLineDiff } from "../utils/text-diff";
 
 const ROOT_FILES = ["MEMORY.md", "preferences.md"] as const;
@@ -60,8 +60,16 @@ const SELECT_CLASS =
 
 const PROVENANCE_CLASS: Record<ProjectDocumentAuthorKind, string> = {
   human: "border-foreground/40 bg-secondary text-foreground",
-  foreman: "border-signal/50 bg-signal-surface text-signal-text",
+  manager: "border-signal/50 bg-signal-surface text-signal-text",
+  foreman: "border-signal/50 bg-signal-surface text-signal-text", // legacy rows from before the rename
   worker: "border-status-warn/45 bg-status-warn-surface text-status-warn",
+};
+
+const PROVENANCE_LABEL: Record<ProjectDocumentAuthorKind, string> = {
+  human: "human",
+  manager: "manager",
+  foreman: "manager",
+  worker: "worker",
 };
 
 function formatFileSize(bytes: number): string {
@@ -109,7 +117,7 @@ function ProvenanceBadge({ authorKind }: { authorKind: ProjectDocumentAuthorKind
         PROVENANCE_CLASS[authorKind],
       )}
     >
-      {authorKind}
+      {PROVENANCE_LABEL[authorKind]}
     </span>
   );
 }

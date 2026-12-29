@@ -104,7 +104,7 @@ const VALID_PR_REF_STATES = new Set<NonNullable<ProjectTaskPrRef["state"]>>([
 ]);
 
 /**
- * ACL-gated Workspace Library tools shared by both the Foreman Coordinator (`role: "coordinator"`)
+ * ACL-gated Workspace Library tools shared by both the Factory Manager (`role: "coordinator"`)
  * and workspace-linked worker runs (`role: "worker"`) over HMAC-authenticated MCP.
  */
 export const WORKSPACE_LIBRARY_TOOLS: CoordinatorToolDef[] = [
@@ -129,7 +129,7 @@ export const WORKSPACE_LIBRARY_TOOLS: CoordinatorToolDef[] = [
   {
     name: "store_read",
     description:
-      "Read a document from the workspace Library by normalized taxonomy path (e.g. 'MEMORY.md', 'docs/architecture.md'). Enforces role path ACLs and wraps worker-authored internal/* documents in untrusted-data framing for Foreman.",
+      "Read a document from the workspace Library by normalized taxonomy path (e.g. 'MEMORY.md', 'docs/architecture.md'). Enforces role path ACLs and wraps worker-authored internal/* documents in untrusted-data framing for the Factory Manager.",
     inputSchema: {
       type: "object",
       required: ["path"],
@@ -376,7 +376,7 @@ export const COORDINATOR_TOOLS: CoordinatorToolDef[] = [
         },
         worker: {
           type: "string",
-          description: "Name of a declared worker in the factory. Defaults to the factory foreman.",
+          description: "Name of a declared worker in the factory. Defaults to the factory's Factory Foreman worker.",
         },
         title: {
           type: "string",
@@ -588,6 +588,20 @@ export const COORDINATOR_TOOLS: CoordinatorToolDef[] = [
       },
     },
   },
+  {
+    name: "get_factory_health",
+    description:
+      "Summarize factory health for this workspace: active factory definition, workers, Blueprint stages, queue/run/task counts, open human gates, and recent failed runs.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        limit: {
+          type: "number",
+          description: `Maximum recent runs to inspect (1 to ${MAX_LIST_LIMIT}, default ${DEFAULT_LIST_LIMIT}).`,
+        },
+      },
+    },
+  },
   ...BOARD_TOOLS,
   ...WORKSPACE_LIBRARY_TOOLS,
 ];
@@ -610,7 +624,7 @@ function getAllowedCoordinatorWorkers(factory: CompiledFactory): string[] | unde
 }
 
 /**
- * Decoupled `spawnableBy` rule for Foreman Coordinator dispatch:
+ * Decoupled `spawnableBy` rule for Factory Manager dispatch:
  * - Unknown workers are always refused.
  * - If `x-deepfactory.coordinator.workers` is declared, only those workers may be dispatched
  *   (when `requestedWorkerName` is omitted, defaults to `factory.foreman` if listed, otherwise the
@@ -1302,7 +1316,7 @@ export async function executeWorkspaceLibraryTool(
       path: normalizedPath,
       content: payload,
       ...(contentType ? { contentType } : {}),
-      authorKind: ctx.role === "coordinator" ? "foreman" : "worker",
+      authorKind: ctx.role === "coordinator" ? "manager" : "worker",
       ...(ctx.runId ? { authorRunId: ctx.runId } : {}),
       ...(summary ? { summary } : {}),
       ...(expectedVersion !== undefined ? { expectedVersion } : {}),
@@ -1378,7 +1392,7 @@ export async function executeCoordinatorTool(
       ...(allowedWritePaths.length > 0 ? { allowedWritePaths } : {}),
       parentRunId: undefined,
       triggerSource: "coordinator",
-      author: "foreman",
+      author: "manager",
       ...(ctx.factory ? { factory: ctx.factory } : {}),
       ...(ctx.workspace.factorySource ? { factorySource: ctx.workspace.factorySource } : {}),
     });
@@ -1494,7 +1508,7 @@ export async function executeCoordinatorTool(
 
     const res = await ctx.runEngine.submitFollowUp(runId, {
       content: message,
-      author: "foreman",
+      author: "manager",
     });
 
     return {
@@ -1591,6 +1605,77 @@ export async function executeCoordinatorTool(
     }
 
     return result;
+  }
+
+  if (toolName === "get_factory_health") {
+    const rawLimit = typeof args.limit === "number" && Number.isFinite(args.limit)
+      ? Math.floor(args.limit)
+      : DEFAULT_LIST_LIMIT;
+    const limit = Math.max(1, Math.min(rawLimit, MAX_LIST_LIMIT));
+    const [runs, tasks, allOpenGates] = await Promise.all([
+      ctx.stateStore.listRuns({ workspaceId: ctx.workspace.id, limit: Math.max(limit, 50) }),
+      ctx.stateStore.listTasksForWorkspace(ctx.workspace.id, 200),
+      ctx.stateStore.listOpenGates(),
+    ]);
+    const taskIds = new Set(tasks.map((task) => task.id));
+    const runIds = new Set(runs.map((run) => run.id));
+    const workspaceOpenGates = allOpenGates.filter(
+      (gate) => taskIds.has(gate.taskId) || runIds.has(gate.runId),
+    );
+    const countByStatus = (items: Array<{ status: string }>) => {
+      const counts: Record<string, number> = {};
+      for (const item of items) counts[item.status] = (counts[item.status] ?? 0) + 1;
+      return counts;
+    };
+    const activeRunStatuses = new Set(["queued", "running", "paused_on_gate", "cancelling"]);
+    const recentFailedRuns = runs
+      .filter((run) => run.status === "failed")
+      .sort((a, b) => String(b.updatedAt ?? b.finishedAt ?? "").localeCompare(String(a.updatedAt ?? a.finishedAt ?? "")))
+      .slice(0, Math.min(limit, 10));
+    const factory = ctx.factory;
+    return {
+      workspace: {
+        id: ctx.workspace.id,
+        name: redactor.redactString(ctx.workspace.name),
+        status: ctx.workspace.status,
+        factoryChoice: ctx.workspace.factoryChoice,
+        factoryName: ctx.workspace.factoryName ?? null,
+        repos: ctx.workspace.repos.map((repo) => redactor.redactString(`${repo.owner ?? ""}/${repo.name ?? ""}`)),
+      },
+      factory: factory
+        ? {
+            name: factory.name,
+            foreman: {
+              name: factory.foreman,
+              worker: factory.workers[factory.foreman]?.name ?? null,
+            },
+            workers: Object.values(factory.workers).map((worker) => ({
+              name: worker.name,
+              role: worker.role,
+              description: worker.description ? redactor.redactString(worker.description) : undefined,
+            })),
+            blueprint: factory.blueprint
+              ? {
+                  stages: Object.keys(factory.blueprint.stages),
+                  entryStages: factory.blueprint.start.map((edge) => edge.stage),
+                }
+              : null,
+          }
+        : null,
+      health: {
+        runs: {
+          inspected: runs.length,
+          active: runs.filter((run) => activeRunStatuses.has(run.status)).length,
+          byStatus: countByStatus(runs),
+        },
+        tasks: {
+          total: tasks.length,
+          byStatus: countByStatus(tasks),
+        },
+        openGates: workspaceOpenGates.length,
+        recentFailedRuns: recentFailedRuns.map((run) => summarizeRunForCoordinator(run, redactor)),
+      },
+    };
   }
 
   if (toolName === "create_task") {

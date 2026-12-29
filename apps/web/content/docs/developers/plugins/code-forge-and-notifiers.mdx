@@ -66,6 +66,8 @@ export class BitbucketCodeForgeAdapter implements CodeForgeAdapter {
 - **Make `createOrUpdatePullRequest` idempotent** — Follow-up turns on a run with `autoCreatePr: true` call `createOrUpdatePullRequest` again on the same `headBranch`; update the existing open PR instead of failing with a duplicate PR error.
 - **Wire in `apps/cli/src/runtime.ts`** — Register the adapter in the `codeForges` map passed into `CloudAgentRunEngine`, `BlueprintOrchestrator`, and `startControlPlaneServer`.
 
+Gate records passed to notifiers may carry `kind: "question"` for a Factory Foreman's ad-hoc user question; treat it like any other open gate for notifications.
+
 ## Building a `GateNotifier`
 
 `GateNotifier` alerts humans whenever a Blueprint pauses on a gate (`packages/adapter-azure/src/teams-notifier.ts` is the reference implementation).

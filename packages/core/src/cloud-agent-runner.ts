@@ -127,7 +127,7 @@ export interface CreateCloudRunRequest {
   triggerSource?: string;
   externalRef?: string;
   parentRunId?: string;
-  /** Optional Foreman workspace ID owning this independent worker run. */
+  /** Optional Factory Manager workspace ID owning this independent worker run. */
   workspaceId?: string;
   /** Optional Project Task Board ID linked to this run for automatic status/PR syncing. */
   projectTaskId?: string;
@@ -324,6 +324,17 @@ function extractRunBudget(inputs: Record<string, unknown> | undefined): RunBudge
     ...(maxRunCostUsd !== undefined ? { maxRunCostUsd } : {}),
     ...(maxRunTokens !== undefined ? { maxRunTokens } : {}),
   };
+}
+
+/** A Blueprint stage or merge run is a child of its task's foreman run, not a sub-agent child run. */
+function isBlueprintStageRun(run: Pick<RunRecord, "taskId" | "stageName" | "inputs">): boolean {
+  if (!run.taskId) return false;
+  return run.stageName !== undefined || Array.isArray(run.inputs?.mergedRunIds);
+}
+
+/** Whether a run is a sub-agent child run (spawn_child_run), not a Blueprint stage run. */
+function isSubAgentChildRun(run: Pick<RunRecord, "taskId" | "stageName" | "inputs" | "parentRunId">): boolean {
+  return Boolean(run.parentRunId) && !isBlueprintStageRun(run);
 }
 
 function readStartSnapshotKeys(run: RunRecord): string[] {
@@ -1054,7 +1065,7 @@ export class CloudAgentRunEngine {
 
   /** Tells the parent of a child run how it ended. */
   private async reportToParent(run: RunRecord): Promise<void> {
-    if (!run.parentRunId) return;
+    if (!run.parentRunId || isBlueprintStageRun(run)) return;
     const summary = typeof run.outputs?.summary === "string" ? run.outputs.summary : "";
     await this.stateStore.postMailboxMessage({
       fromRunId: run.id,
@@ -1373,7 +1384,7 @@ export class CloudAgentRunEngine {
   /** Keeps a factory from a repo from filling the server with runs. */
   private async assertMayStartChild(parent: RunRecord): Promise<void> {
     if (!parent.factorySource) return;
-    if (parent.parentRunId) {
+    if (isSubAgentChildRun(parent)) {
       throw new Error("A child run can't start child runs of its own when its factory comes from a repo.");
     }
     const task = parent.taskId ? await this.stateStore.getTask(parent.taskId) : null;
@@ -1385,7 +1396,9 @@ export class CloudAgentRunEngine {
       .filter((message) => message.startedAt && message.seq > 1)
       .at(-1);
     const since = [task?.retriedAt ?? "", reply?.startedAt ?? ""].sort().at(-1)!;
-    const children = runs.filter((run) => run.parentRunId && run.createdAt! >= since);
+    const children = runs.filter(
+      (run) => run.parentRunId && !isBlueprintStageRun(run) && run.createdAt! >= since,
+    );
     if (children.length >= MAX_CHILD_RUNS) {
       throw new Error(
         `This task has started ${MAX_CHILD_RUNS} child runs, the most it may start when its factory comes from a repo. Finish with what you have.`,
@@ -1698,13 +1711,14 @@ export class CloudAgentRunEngine {
       return failed;
     }
 
-    if (initialRun.parentRunId || initialRun.factorySource) {
+    const isSubAgent = isSubAgentChildRun(initialRun);
+    if (isSubAgent || initialRun.factorySource) {
       const [first] = await this.stateStore.listRunMessages(runId);
       const isReply = first !== undefined && first.status !== "queued";
       const mayGoOn = isReply && !initialRun.factorySource;
       const reachedLimit = mayGoOn ? undefined : await this.usageLimits.findReachedLimit(initialRun);
       if (reachedLimit) {
-        const message = `${reachedLimit} This ${initialRun.parentRunId ? "child run" : "run"} didn't start.`;
+        const message = `${reachedLimit} This ${isSubAgent ? "child run" : "run"} didn't start.`;
         return this.finishRun(runId, "failed", { code: TASK_LIMIT_REACHED, message });
       }
     }
@@ -2027,7 +2041,7 @@ export class CloudAgentRunEngine {
         });
         const snapshotKeys = readStartSnapshotKeys(initialRun);
         if (snapshotKeys.length > 0) {
-          const isSameTask = !initialRun.parentRunId;
+          const isSameTask = !isSubAgentChildRun(initialRun);
           const start = await startFromSnapshots({
             artifacts: this.artifactStore,
             sandbox: this.sandboxProvider,
@@ -2072,8 +2086,8 @@ export class CloudAgentRunEngine {
           headers: { Authorization: `Bearer ${mcpRunToken}` },
         };
         stagedSystemPrompt = `${stagedSystemPrompt.trim()}${buildMultiAgentSystemPromptHint(runId, {
-          isChild: initialRun.parentRunId !== undefined && readStartSnapshotKeys(initialRun).length > 0,
-          ...(initialRun.factorySource ? { maxChildRuns: initialRun.parentRunId ? 0 : MAX_CHILD_RUNS } : {}),
+          isChild: isSubAgent && readStartSnapshotKeys(initialRun).length > 0,
+          ...(initialRun.factorySource ? { maxChildRuns: isSubAgent ? 0 : MAX_CHILD_RUNS } : {}),
         })}`;
       }
 
@@ -2396,12 +2410,13 @@ export class CloudAgentRunEngine {
           finishedAt: msgEndIso,
         });
 
+        const currentOutputs = (await this.stateStore.getRun(runId))?.outputs ?? {};
         await this.stateStore.updateRun(runId, {
           ...(sessionId ? { harnessSessionId: sessionId } : {}),
           workspaceSnapshotKey: latestSnapshotKey,
           ...(latestGitOutcome ? { gitOutcome: latestGitOutcome } : {}),
           ...(cumulativeUsage ? { usage: cumulativeUsage } : {}),
-          outputs: { summary: lastSummary },
+          outputs: { ...currentOutputs, summary: lastSummary },
         });
         activeTurn = undefined;
 
@@ -2558,13 +2573,14 @@ export class CloudAgentRunEngine {
         }
       }
 
+      const finalOutputs = (await this.stateStore.getRun(runId))?.outputs ?? {};
       await this.stateStore.updateRun(runId, {
         status: finalStatus,
         ...(sessionId ? { harnessSessionId: sessionId } : {}),
         ...(latestSnapshotKey ? { workspaceSnapshotKey: latestSnapshotKey } : {}),
         ...(latestGitOutcome ? { gitOutcome: latestGitOutcome } : {}),
         ...(cumulativeUsage ? { usage: cumulativeUsage } : {}),
-        outputs: { summary: safeSummary },
+        outputs: { ...finalOutputs, summary: safeSummary },
         ...(errorCode ? { errorCode } : {}),
         ...(safeErrorMessage ? { errorMessage: safeErrorMessage } : {}),
         finishedAt,

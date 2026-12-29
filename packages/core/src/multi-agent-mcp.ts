@@ -35,7 +35,7 @@ export interface RunScopedTokenPayload {
   /** When the token was issued, in milliseconds. It stops working once the run ends after this. */
   iat: number;
   exp: number;
-  /** Optional workspace scope for Foreman Coordinator or workspace-linked turns. */
+  /** Optional workspace scope for Factory Manager or workspace-linked turns. */
   workspaceId?: string;
   /** Optional role claim ("coordinator" unlocks coordinator tools; defaults to "worker"). */
   role?: RunScopedTokenRole;
@@ -61,7 +61,7 @@ function signPayload(encodedPayload: string, secret: string): string {
 
 /**
  * Mints a stateless HMAC-SHA256 bearer token scoped strictly to a single Cloud Agent Run
- * (or to a Foreman Coordinator workspace when `claims.role === "coordinator"`).
+ * (or to a Factory Manager workspace when `claims.role === "coordinator"`).
  * Passed into the sandbox's `deepfactory-agents` MCP headers so an in-sandbox agent
  * can call its allowed tools without being able to spoof another runId or workspaceId.
  */
@@ -246,6 +246,25 @@ export const FOREMAN_MCP_TOOLS: MultiAgentMcpToolDef[] = [
 ];
 
 export const FOREMAN_TOOL_NAMES = new Set(FOREMAN_MCP_TOOLS.map((tool) => tool.name));
+
+/** The one extra tool a Blueprint worker run gets, to reach its task's foreman. */
+export const FOREMAN_MESSAGE_TOOLS: MultiAgentMcpToolDef[] = [
+  {
+    name: "message_foreman",
+    description:
+      "Send a message or question to the foreman coordinating your Blueprint task. The foreman reads it on its next turn and can reply to your session.",
+    inputSchema: {
+      type: "object",
+      required: ["text"],
+      properties: {
+        text: { type: "string", description: "What to tell the foreman." },
+        question: { type: "boolean", description: "True when you need the foreman to answer." },
+      },
+    },
+  },
+];
+
+export const FOREMAN_MESSAGE_TOOL_NAMES = new Set(FOREMAN_MESSAGE_TOOLS.map((tool) => tool.name));
 
 export const MULTI_AGENT_MCP_TOOLS: MultiAgentMcpToolDef[] = [
   {
@@ -505,7 +524,7 @@ export interface MultiAgentMcpServerOptions {
  * inspect child progress, wait for completion, exchange durable mailbox messages,
  * access ACL-gated Workspace Library tools (`store_list`, `store_read`, `store_write`)
  * when running inside a workspace, and enabling coordinator-role tokens
- * (`role: "coordinator"`, `workspaceId`) to invoke the workspace Foreman Coordinator
+ * (`role: "coordinator"`, `workspaceId`) to invoke the workspace Factory Manager
  * toolset (including board tools `create_task`/`update_task`/`list_tasks`) over the same endpoint.
  */
 export class MultiAgentMcpServer {
@@ -671,8 +690,13 @@ export class MultiAgentMcpServer {
         : MULTI_AGENT_MCP_TOOLS;
       if (isCoordinator) return jsonRpcOk(rpc.id, { tools: COORDINATOR_TOOLS });
       const isForeman = callerRun ? await this.isForemanCaller(callerRun) : false;
+      const isBlueprintWorker = callerRun && !isForeman ? await this.isBlueprintWorkerCaller(callerRun) : false;
       return jsonRpcOk(rpc.id, {
-        tools: isForeman ? [...workerTools, ...FOREMAN_MCP_TOOLS] : workerTools,
+        tools: isForeman
+          ? [...workerTools, ...FOREMAN_MCP_TOOLS]
+          : isBlueprintWorker
+            ? [...workerTools, ...FOREMAN_MESSAGE_TOOLS]
+            : workerTools,
       });
     }
 
@@ -698,6 +722,12 @@ export class MultiAgentMcpServer {
           (await this.isForemanCaller(callerRun))
         ) {
           result = await this.invokeForemanTool(callerRun, toolName, args);
+        } else if (
+          FOREMAN_MESSAGE_TOOL_NAMES.has(toolName) &&
+          callerRun &&
+          (await this.isBlueprintWorkerCaller(callerRun))
+        ) {
+          result = await this.invokeMessageForeman(callerRun, args);
         } else if (verified.workspaceId && WORKSPACE_LIBRARY_TOOL_NAMES.has(toolName)) {
           result = await executeWorkspaceLibraryTool(
             {
@@ -740,6 +770,33 @@ export class MultiAgentMcpServer {
     if (!callerRun.taskId) return false;
     const root = findRootSession(await this.stateStore.listSessionsForTask(callerRun.taskId));
     return root?.primaryRunId === callerRun.id;
+  }
+
+  /** Whether this run is a worker run of a Blueprint task whose foreman can take messages. */
+  private async isBlueprintWorkerCaller(callerRun: RunRecord): Promise<boolean> {
+    if (!callerRun.taskId) return false;
+    const root = findRootSession(await this.stateStore.listSessionsForTask(callerRun.taskId));
+    return Boolean(root?.primaryRunId && root.primaryRunId !== callerRun.id);
+  }
+
+  /** A Blueprint worker sends a message or question to its task's long-lived foreman run. */
+  private async invokeMessageForeman(callerRun: RunRecord, args: Record<string, unknown>): Promise<unknown> {
+    if (!callerRun.taskId) throw new Error("Only a Blueprint task worker can message a foreman.");
+    const text = typeof args.text === "string" ? args.text.trim() : "";
+    if (!text) throw new Error("Tool argument 'text' is required.");
+    const root = findRootSession(await this.stateStore.listSessionsForTask(callerRun.taskId));
+    if (!root?.primaryRunId) throw new Error("This task has no foreman conversation yet.");
+    const message = await this.runEngine.postMailboxMessage({
+      fromRunId: callerRun.id,
+      toRunId: root.primaryRunId,
+      body: text,
+      kind: args.question === true || args.question === "true" ? "question" : "message",
+    });
+    return {
+      ok: true,
+      message,
+      note: "The foreman will read this on its next turn.",
+    };
   }
 
   /** The foreman's own tools: decide, open_gate, ask_user, message_worker, finish, read_session, read_run. */

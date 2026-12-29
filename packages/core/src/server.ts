@@ -110,6 +110,7 @@ import { listTaskAgents, summarizeTaskStages, type TaskAgent, type TaskStage } f
 import {
   deriveTaskSessions,
   findRootSession,
+  reconcileTaskSessions,
   summarizeTaskSessions,
   type TaskSessionSummary,
 } from "./task-sessions.ts";
@@ -153,7 +154,8 @@ const PROJECT_TASK_PRIORITIES = new Set<ProjectTaskPriority>(["low", "medium", "
 const PROJECT_TASK_PR_STATES = new Set(["open", "draft", "merged", "closed"]);
 const PROJECT_DOCUMENT_AUTHOR_KINDS = new Set<ProjectDocumentAuthorKind>([
   "human",
-  "foreman",
+  "manager",
+  "foreman", // legacy rows written before the Factory Manager rename
   "worker",
 ]);
 const ACTIVE_RUN_STATUSES = new Set<RunStatus>(["queued", "running", "paused_on_gate", "cancelling"]);
@@ -548,13 +550,14 @@ async function buildTaskSessions(
   sessionByRunId: Record<string, string>;
 }> {
   const stored = await stateStore.listSessionsForTask(task.id);
+  const options = {
+    taskId: task.id,
+    ...(snapshot ? { rootWorker: snapshot.compiledIr.foreman } : {}),
+  };
   const { sessions, sessionByRunId } =
     stored.length > 0
-      ? { sessions: stored, sessionByRunId: {} as Record<string, string> }
-      : deriveTaskSessions(runs, {
-          taskId: task.id,
-          ...(snapshot ? { rootWorker: snapshot.compiledIr.foreman } : {}),
-        });
+      ? reconcileTaskSessions(stored, runs, options)
+      : deriveTaskSessions(runs, options);
   const root = findRootSession(sessions);
   return {
     sessions: summarizeTaskSessions(sessions, runs, gates, sessionByRunId),
@@ -595,7 +598,7 @@ export interface ControlPlaneDeps {
    * tasks that a stopped server left unfinished. Defaults to true.
    */
   enableWorker?: boolean;
-  /** Whether the Foreman Coordinator workspace API & feature are enabled. Defaults to true. */
+  /** Whether the Factory Manager workspace API & feature are enabled. Defaults to true. */
   enableCoordinator?: boolean;
   /** Optional cap on simultaneously active child runs and Blueprint tasks per workspace. */
   maxActiveChildrenPerWorkspace?: number;
@@ -1449,7 +1452,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
   const repoFactories = deps.repoFactories?.withSignIn(authConfig.enabled);
   const coordinatorEnabled = deps.enableCoordinator !== false;
   const apiFeatures: string[] = coordinatorEnabled
-    ? [...BASE_API_FEATURES, "foreman"]
+    ? [...BASE_API_FEATURES, "manager", "foreman"]
     : [...BASE_API_FEATURES];
   const providerHarnessIds = [
     ...new Set([...HARNESS_OPTIONS.map((harness) => harness.id), ...(deps.runtimeInfo?.harnesses ?? [])]),
@@ -2408,7 +2411,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       });
     }
 
-    const taskSessionsMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/sessions$/);
+    const taskSessionsMatch = pathname.match(/^\/api(?:\/v1)?\/tasks\/([^/]+)\/sessions$/);
     if (taskSessionsMatch && req.method === "GET") {
       const taskId = decodeURIComponent(taskSessionsMatch[1]!);
       const task = await deps.stateStore.getTask(taskId);
@@ -2425,7 +2428,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       });
     }
 
-    const sessionMatch = pathname.match(/^\/api\/sessions\/([^/]+)$/);
+    const sessionMatch = pathname.match(/^\/api(?:\/v1)?\/sessions\/([^/]+)$/);
     if (sessionMatch && req.method === "GET") {
       const sessionId = decodeURIComponent(sessionMatch[1]!);
       const stored = await deps.stateStore.getSession(sessionId);
@@ -2677,10 +2680,10 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       });
     }
 
-    // === Foreman Workspaces API (/api/v1/workspaces) ===
+    // === Factory Manager Workspaces API (/api/v1/workspaces) ===
     if (pathname === "/api/v1/workspaces" || pathname.startsWith("/api/v1/workspaces/")) {
       if (!coordinatorEnabled) {
-        return jsonResponse({ error: "Foreman coordinator is disabled on this server." }, 404);
+        return jsonResponse({ error: "Factory Manager is disabled on this server." }, 404);
       }
 
       if (pathname === "/api/v1/workspaces" && req.method === "GET") {
@@ -4043,7 +4046,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         const authorKind = (body.authorKind ?? "human") as ProjectDocumentAuthorKind;
         if (typeof authorKind !== "string" || !PROJECT_DOCUMENT_AUTHOR_KINDS.has(authorKind)) {
           return jsonResponse(
-            { error: "Field 'authorKind' must be one of: human, foreman, worker." },
+            { error: "Field 'authorKind' must be one of: human, manager, foreman (legacy), worker." },
             400,
           );
         }
@@ -4230,7 +4233,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         const authorKind = (body.authorKind ?? "human") as ProjectDocumentAuthorKind;
         if (typeof authorKind !== "string" || !PROJECT_DOCUMENT_AUTHOR_KINDS.has(authorKind)) {
           return jsonResponse(
-            { error: "Field 'authorKind' must be one of: human, foreman, worker." },
+            { error: "Field 'authorKind' must be one of: human, manager, foreman (legacy), worker." },
             400,
           );
         }

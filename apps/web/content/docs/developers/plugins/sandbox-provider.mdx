@@ -5,6 +5,8 @@ description: Build a custom SandboxProvider for cloud microVMs or clusters such 
 
 A `SandboxProvider` manages isolated execution environments for Cloud Agent Runs and Blueprint stages. Reference implementations live in `packages/adapter-sandbox-docker/src/docker-provider.ts` and `packages/adapter-azure/src/aca-sandbox-provider.ts`.
 
+Blueprint stage sessions rely on `HarnessAdapter.sessionStatePaths` and sandbox snapshots to resume a worker's conversation; ensure your provider returns session files intact (see the StateStore/session notes in `state-artifact-secrets.mdx`).
+
 ## Interface Skeleton
 
 ```ts title="packages/adapter-sandbox-example/src/index.ts"

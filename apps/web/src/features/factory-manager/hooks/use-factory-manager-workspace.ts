@@ -79,7 +79,7 @@ function hasActiveLease(workspace: WorkspaceRecord | undefined): boolean {
 const ACTIVE_RUN_STATUSES = new Set(["queued", "running", "cancelling"]);
 const ACTIVE_TASK_STATUSES = new Set(["queued", "running"]);
 
-export function useForemanWorkspace(
+export function useFactoryManagerWorkspace(
   workspaceId: string,
   isSampleMode: boolean,
   onWorkspaceMutated?: () => Promise<void>,

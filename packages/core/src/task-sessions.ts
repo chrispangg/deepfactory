@@ -131,6 +131,112 @@ export function deriveTaskSessions(
   return { sessions, sessionByRunId };
 }
 
+/** Result of matching stored sessions with sessions rebuilt from older runs. */
+export interface ReconciledSessions {
+  sessions: TaskSessionRecord[];
+  /** Session for each run that didn't have one saved yet. */
+  sessionByRunId: Record<string, string>;
+  /** Sessions rebuilt for older runs that aren't in the store yet. */
+  added: TaskSessionRecord[];
+  /** Resumable state found on older runs, for sessions that already exist. */
+  updates: Array<{
+    id: string;
+    patch: Partial<
+      Pick<TaskSessionRecord, "harnessSessionId" | "latestSnapshotKey" | "latestRunId" | "updatedAt">
+    >;
+  }>;
+}
+
+/**
+ * Combines stored sessions with sessions rebuilt from runs saved before sessions existed. Older
+ * runs join an existing worker or root session when there is one, and their harness session and
+ * snapshot carry over so the next run resumes the same conversation.
+ */
+export function reconcileTaskSessions(
+  stored: TaskSessionRecord[],
+  runs: RunRecord[],
+  options: { taskId: string; rootWorker?: string },
+): ReconciledSessions {
+  if (runs.length === 0) {
+    return { sessions: sortSessions(stored), sessionByRunId: {}, added: [], updates: [] };
+  }
+  const derived = deriveTaskSessions(runs, options);
+  const sessions = [...stored];
+  const byId = new Map(stored.map((session) => [session.id, session]));
+  const root = findRootSession(stored);
+  const replacement = new Map<string, TaskSessionRecord>();
+  const added: TaskSessionRecord[] = [];
+  const updates: ReconciledSessions["updates"] = [];
+  const adopt = (session: TaskSessionRecord, existing: TaskSessionRecord) => {
+    replacement.set(session.id, existing);
+    const patch: ReconciledSessions["updates"][number]["patch"] = {};
+    if (session.isRoot) {
+      if (!existing.harnessSessionId && session.harnessSessionId) patch.harnessSessionId = session.harnessSessionId;
+      if (!existing.latestSnapshotKey && session.latestSnapshotKey) patch.latestSnapshotKey = session.latestSnapshotKey;
+      if (!existing.latestRunId && session.latestRunId) patch.latestRunId = session.latestRunId;
+      if (Object.keys(patch).length > 0) updates.push({ id: existing.id, patch });
+    } else if (!existing.harnessSessionId && session.harnessSessionId) {
+      updateSessionPatch(updates, existing.id, {
+        harnessSessionId: session.harnessSessionId,
+        ...(session.latestSnapshotKey ? { latestSnapshotKey: session.latestSnapshotKey } : {}),
+        ...(session.latestRunId ? { latestRunId: session.latestRunId } : {}),
+      });
+    }
+  };
+  for (const session of derived.sessions) {
+    const sameId = byId.get(session.id);
+    if (sameId) {
+      replacement.set(session.id, sameId);
+      adopt(session, sameId);
+      continue;
+    }
+    if (session.isRoot && root) {
+      replacement.set(session.id, root);
+      adopt(session, root);
+      continue;
+    }
+    const sameWorker = !session.isRoot
+      ? stored.find((candidate) => !candidate.isRoot && candidate.workerName === session.workerName)
+      : undefined;
+    if (sameWorker) {
+      replacement.set(session.id, sameWorker);
+      adopt(session, sameWorker);
+      continue;
+    }
+    const adoptedSession = { ...session };
+    const parent = session.parentSessionId ? replacement.get(session.parentSessionId) : undefined;
+    if (parent) adoptedSession.parentSessionId = parent.id;
+    sessions.push(adoptedSession);
+    byId.set(adoptedSession.id, adoptedSession);
+    added.push(adoptedSession);
+  }
+  // A rebuilt child session points at the derived root; map that to the stored root when present.
+  for (const session of added) {
+    if (!session.parentSessionId) continue;
+    const parent = replacement.get(session.parentSessionId);
+    if (parent) session.parentSessionId = parent.id;
+  }
+  const sessionByRunId: Record<string, string> = {};
+  for (const run of runs) {
+    if (run.sessionId) continue;
+    const derivedId = derived.sessionByRunId[run.id];
+    if (!derivedId) continue;
+    const session = replacement.get(derivedId) ?? byId.get(derivedId) ?? root;
+    if (session) sessionByRunId[run.id] = session.id;
+  }
+  return { sessions: sortSessions(sessions), sessionByRunId, added, updates };
+}
+
+function updateSessionPatch(
+  target: ReconciledSessions["updates"],
+  id: string,
+  patch: ReconciledSessions["updates"][number]["patch"],
+): void {
+  const existing = target.find((entry) => entry.id === id);
+  if (existing) Object.assign(existing.patch, patch);
+  else target.push({ id, patch });
+}
+
 /** One row of a task's session list. */
 export interface TaskSessionSummary {
   id: string;
@@ -154,7 +260,7 @@ export interface TaskSessionSummary {
 export function summarizeTaskSessions(
   sessions: TaskSessionRecord[],
   runs: RunRecord[],
-  gates: Array<{ runId: string; status: string }> = [],
+  gates: Array<{ runId: string; status: string; kind?: string }> = [],
   sessionByRunId: Record<string, string> = {},
 ): TaskSessionSummary[] {
   const sessionOf = (run: RunRecord): string | undefined => run.sessionId ?? sessionByRunId[run.id];
@@ -166,11 +272,13 @@ export function summarizeTaskSessions(
     for (const run of own) {
       if (run.stageName && !stageNames.includes(run.stageName)) stageNames.push(run.stageName);
     }
-    const waiting = own.some(
-      (run) =>
-        run.status === "paused_on_gate" ||
-        gates.some((gate) => gate.runId === run.id && gate.status === "open"),
-    );
+    const waiting =
+      own.some(
+        (run) =>
+          run.status === "paused_on_gate" ||
+          gates.some((gate) => gate.runId === run.id && gate.status === "open"),
+      ) ||
+      (Boolean(session.isRoot) && gates.some((gate) => gate.kind === "question" && gate.status === "open"));
     const running = own.some((run) => run.status === "queued" || run.status === "running");
     const tokens = own.reduce(
       (sum, run) => sum + (run.usage?.inputTokens ?? 0) + (run.usage?.outputTokens ?? 0),

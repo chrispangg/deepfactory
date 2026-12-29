@@ -3,7 +3,7 @@ title: Multi-Agent Orchestration & Mailbox
 description: Spawn child Cloud Agent Runs with spawnableBy permissions, exchange durable mailbox messages, and let sandboxed agents delegate autonomously via MCP.
 ---
 
-DeepFactory supports hierarchical multi-agent execution: a parent Cloud Agent Run (such as a `foreman` or lead `implementer`) can spawn parallel child runs, wait for them, review and apply their changes, and exchange durable messages through `run_mailbox`.
+DeepFactory supports hierarchical multi-agent execution: a parent Cloud Agent Run (such as a Factory Foreman or lead `implementer`) can spawn parallel child runs, wait for them, review and apply their changes, and exchange durable messages through `run_mailbox`.
 
 ## Permission Boundaries (`spawnableBy`)
 
@@ -106,10 +106,13 @@ A token stops working when its run ends, and after 24 hours at most. A follow-up
 | `wait_for_children` | `runIds?`, `timeoutSec?` (`1`–`110`, default `60`) | Block until target children (or all children) reach a terminal status and return their result mailbox messages |
 | `send_mailbox_message` | `toRunId`, `body`, `kind?` (`message` \| `question` \| `status` \| `result`) | Post a durable message to a direct child or parent run |
 | `read_mailbox` | `unreadOnly?`, `markAsRead?` | Read mailbox messages (including automatic `result` reports posted when child runs finish) |
+| `message_foreman` | `text`, `question?` | Blueprint worker runs only: send a message or question to the task's Factory Foreman conversation |
+
+A Blueprint task's Factory Foreman run also receives its own control tools: `decide`, `open_gate`, `ask_user`, `message_worker`, `finish`, `read_session`, and `read_run`. These are validated against the task's current stage and declared Blueprint edges and gates; they are never offered to ordinary workers.
 
 ### Children of a Blueprint Task
 
-[Stopping a task](/docs/concepts/blueprints-and-gates#stopping-a-task) also stops its stages' child runs, and theirs. What they use counts towards [the task's limit](/docs/concepts/blueprints-and-gates#a-limit-for-the-whole-task). Once that is reached, `spawn_child_run` is refused, and a child that was waiting for its turn fails with `TASK_LIMIT_REACHED`.
+Stage runs are children of the task's Factory Foreman run once it exists, and each worker's stages share one task session. Background worker questions reach the Factory Foreman through its mailbox at the next decision point. [Stopping a task](/docs/concepts/blueprints-and-gates#stopping-a-task) also stops its stages' child runs, and theirs. What they use counts towards [the task's limit](/docs/concepts/blueprints-and-gates#a-limit-for-the-whole-task). Once that is reached, `spawn_child_run` is refused, and a child that was waiting for its turn fails with `TASK_LIMIT_REACHED`.
 
 ### Several Children on a Small Server
 
@@ -186,11 +189,11 @@ curl -X POST http://localhost:4310/api/v1/runs/<parent-run-id>/mailbox \
 
 In the [chat](/docs/cloud-runs/live-streaming-and-diffs#the-chat-page), **Details** lists a run's sub-agents, which agent each one uses and the messages between them, and lets you start another sub-agent. A sub-agent's own chat links back to the run that started it.
 
-## Foreman Coordinator Async Delegation & Lifecycle Wakes
+## Factory Manager Async Delegation & Lifecycle Wakes
 
-Workspaces run an always-available Foreman Coordinator alongside ordinary parent/child runs. Instead of blocking inside `wait_for_children`, the coordinator dispatches independent background worker runs and Blueprint tasks and wakes automatically when children finish or pause for human approval.
+Workspaces run an always-available Factory Manager alongside ordinary parent/child runs. Instead of blocking inside `wait_for_children`, the Factory Manager dispatches independent background worker runs and Blueprint tasks and wakes automatically when children finish or pause for human approval.
 
-### Coordinator Toolset
+### Factory Manager Toolset
 
 Both direct server-side coordinator turns and optional sandboxed turns over `POST /api/v1/mcp/multi-agent` share the same in-process tool contract:
 
@@ -207,27 +210,27 @@ Both direct server-side coordinator turns and optional sandboxed turns over `POS
 | `update_task` | `taskId?`, `taskKey?`, `title?`, `description?`, `status?`, `priority?`, `parentTaskId?`, `tags?`, `notes?`, `expectedVersion?` | Update an existing board task's status, metadata, or notes (coordinator-only) |
 | `list_tasks` | `status?`, `priority?`, `parentTaskId?`, `tag?`, `limit?` | List Project Task Board items with optional status/priority/parent/tag filters (coordinator-only) |
 | `store_list` | `prefix?`, `limit?` | List Workspace Library documents visible to the caller's role |
-| `store_read` | `path` | Read a text document from the Workspace Library (worker-authored `internal/*` docs are framed as untrusted data when read by Foreman) |
+| `store_read` | `path` | Read a text document from the Workspace Library (worker-authored `internal/*` docs are framed as untrusted data when read by the Factory Manager) |
 | `store_write` | `path`, `content`, `summary?`, `expectedVersion?` | Create or update a Workspace Library document with taxonomy, secret-redaction, and role path-ACL enforcement |
 
-- **Decoupled `spawnableBy`:** In a factory with a `blueprint:`, the coordinator may dispatch any declared worker in `factory.workers` without hitting the Blueprint-derived `spawnableBy` cliff. In a blueprint-less factory, any declared worker is allowed except workers with explicit `spawnableBy: []`.
-- **Human-only approvals:** `answer_gate` is intentionally never exposed to the coordinator; Blueprint gates always require a human answer.
+- **Decoupled `spawnableBy`:** In a factory with a `blueprint:`, the Factory Manager may dispatch any declared worker in `factory.workers` without hitting the Blueprint-derived `spawnableBy` cliff. In a blueprint-less factory, any declared worker is allowed except workers with explicit `spawnableBy: []`.
+- **Human-only approvals:** `answer_gate` is intentionally never exposed to the Factory Manager; Blueprint gates always require a human answer.
 - **Workspace isolation, HMAC role & path ACL claims:** Every tool enforces `workspaceId` ownership and redacts secrets. On `POST /api/v1/mcp/multi-agent`, HMAC bearer tokens carry optional `workspaceId`, `role: "coordinator" | "worker"`, and `allowedWritePaths` claims:
   - Coordinator-role tokens see and execute all coordinator, board (`create_task`, `update_task`, `list_tasks`), and Workspace Library (`store_*`) tools.
-  - Workspace-linked worker tokens see the standard parent/child tools plus ACL-gated `store_list`, `store_read`, and `store_write` — never board tools or coordinator delegation tools. Workers can read `MEMORY.md`, `preferences.md`, `docs/*`, `plans/*`, and their own writes, and can write only to `` `internal/<slug>-<runId>.md` ``, `` `media/<runId>/*` ``, and Foreman-assigned `deliverablePaths` (never `MEMORY.md` or `preferences.md`).
+  - Workspace-linked worker tokens see the standard parent/child tools plus ACL-gated `store_list`, `store_read`, and `store_write` — never board tools or coordinator delegation tools. Workers can read `MEMORY.md`, `preferences.md`, `docs/*`, `plans/*`, and their own writes, and can write only to `` `internal/<slug>-<runId>.md` ``, `` `media/<runId>/*` ``, and Factory Manager-assigned `deliverablePaths` (never `MEMORY.md` or `preferences.md`).
   - Non-workspace worker runs receive only the standard parent/child tools (`spawn_child_run`, mailbox, diffs).
 
 ### Portable Sandbox Store, Auto-Context & Board Syncing
 
 - **Read-only store materialization (`putFiles`):** Workspace-linked worker runs (standalone and Blueprint stages) materialize small text Library documents (`MEMORY.md`, `preferences.md`, `plans/*`, `docs/*`) read-only at `/deepfactory/store/` outside the git checkout via `SandboxProvider.putFiles()`, keeping `git status` clean and requiring zero host bind mounts across Local, Docker/Dokploy, DinD, and Azure ACA sandboxes.
-- **Auto-injected context:** Foreman turns automatically receive active Project Task Board items and `MEMORY.md` in their system prompt; workspace worker runs automatically receive the workspace goal, standing instructions, `MEMORY.md`, `/deepfactory/store/` paths, `` `/deepfactory/store/media/<runId>/` ``, and assigned `deliverablePaths`.
+- **Auto-injected context:** Factory Manager turns automatically receive active Project Task Board items and `MEMORY.md` in their system prompt; workspace worker runs automatically receive the workspace goal, standing instructions, `MEMORY.md`, `/deepfactory/store/` paths, `` `/deepfactory/store/media/<runId>/` ``, and assigned `deliverablePaths`.
 - **Binary media harvesting (`getFiles`):** Binary files written by a worker under `` `/deepfactory/store/media/<runId>/` `` are harvested after each turn via `SandboxProvider.getFiles()` into `WorkspaceLibrary` (`ArtifactStore`) with `authorKind: "worker"`, `authorRunId`, path/size/safety enforcement, and compact `project_document_updated` SSE events.
 - **Automatic board lifecycle syncing:** Linking a run or Blueprint task to a board task (`projectTaskId` / `taskKey`) automatically advances `queued` to `in_progress`, appends opened PR URLs to `prRefs`, transitions finished work to `in_review` (when a PR exists) or `done`, moves failed runs or open human Blueprint gates to `needs_you`, restores `in_progress` when gates are answered, broadcasts compact `project_task_updated` SSE events, and never clobbers human-set `done` or `cancelled` states.
 
 ### Turn Execution Modes, Session Rollover & Budgets
 
 - **Direct LLM loop (default, `coordinator.executionMode: "direct"`):** Executes multi-round tool calling (up to 8 rounds per wake) directly on the Control Plane against Anthropic Messages or OpenAI-compatible (OpenAI, OpenRouter, DeepSeek) endpoints configured under `llm` in `runtime.yaml`, with a deterministic offline `mock` client when running with `DEEPFACTORY_HARNESS=mock`, `llm.provider: heuristic`, or no model provider key configured in **Settings → Providers** or the environment.
-- **Optional no-repo sandbox fallback (`coordinator.executionMode: "sandbox"`):** Runs the factory's Foreman CLI harness in a lightweight no-repo sandbox on the dedicated coordinator lane using a coordinator-scoped HMAC bearer token to `POST /api/v1/mcp/multi-agent`.
+- **Optional no-repo sandbox fallback (`coordinator.executionMode: "sandbox"`):** Runs the Factory Manager on the factory's default CLI harness in a lightweight no-repo sandbox on the dedicated coordinator lane using a coordinator-scoped HMAC bearer token to `POST /api/v1/mcp/multi-agent`.
 - **Rolling session compaction & safety:** Long workspace histories compact older messages into bounded `workspaces.session_summary` checkpoints (`compacted_through_seq`), all persisted messages/tool outputs/summaries pass through `SecretRedactor`, `coordinator.maxActiveChildrenPerWorkspace` bounds active delegation fan-out, and `UsageLimits` + `budgets` enforce token/USD/daily repo-factory spend caps before every model call.
 
 ### Debounced Lifecycle Wakes & Rate Limits

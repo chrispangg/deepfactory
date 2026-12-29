@@ -203,7 +203,6 @@ export interface ScopeFrame {
   scopeWorker: string;
   /** The task session that owns this scope's conversation. */
   sessionId?: string;
-  activeSessionId?: string;
   /** The last attempt at `currentStage` that someone retried. */
   retriedRunId?: string;
   /** Set while `currentStage` and others next to it run at the same time. */
@@ -469,7 +468,7 @@ export interface GateRecord {
   runId: string;
   stageName: string;
   gateName: string;
-  /** "question" for an ad-hoc question the foreman asked. */
+  /** "question" for an ad-hoc question the Factory Foreman asked. */
   kind?: "gate" | "question";
   prompt: string;
   expectedOutputs: string;
@@ -569,7 +568,7 @@ export interface TaskDetailResponse {
   task: TaskRecord;
   runs: RunRecord[];
   stages?: StageRun[];
-  /** Each worker conversation of the task, the foreman's root session first. */
+  /** Each worker conversation of the task, the Factory Foreman's root session first. */
   sessions?: TaskSessionSummary[];
   foremanRunId?: string;
   gates: GateRecord[];
@@ -861,7 +860,7 @@ export interface OnboardingUpdateRequest {
   step?: "add-key" | "choose-default" | "done";
 }
 
-// Foreman Coordinator Workspaces (/api/v1/workspaces)
+// Factory Manager Workspaces (/api/v1/workspaces)
 export type WorkspaceStatus = "active" | "paused" | "archived";
 export type WorkspaceFactoryChoice = "auto" | "repo" | "server";
 export type WorkspaceMessageRole = "user" | "assistant" | "system";
@@ -1013,7 +1012,7 @@ export interface UpdateProjectTaskRequest {
 }
 
 // Workspace Library (/api/v1/workspaces/:id/documents)
-export type ProjectDocumentAuthorKind = "human" | "foreman" | "worker";
+export type ProjectDocumentAuthorKind = "human" | "manager" | "foreman" | "worker";
 
 export interface ProjectDocumentRecord {
   id: string;

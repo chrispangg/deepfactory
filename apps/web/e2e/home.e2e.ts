@@ -1,5 +1,5 @@
 import type { APIRequestContext, Route } from "@playwright/test";
-import { expect, type Page, signIn, test, useSampleData } from "./fixtures";
+import { expect, expectNoSidewaysScroll, type Page, signIn, test, useSampleData } from "./fixtures";
 import { AUTH_URL, OPERATOR_KEY, VIEWER_KEY } from "./servers";
 
 let title: string;
@@ -8,8 +8,10 @@ test.beforeEach(({}, testInfo) => {
   title = `Add a database schema migration ${testInfo.project.name}-${testInfo.testId.slice(-6)}-${testInfo.retry}`;
 });
 
-const row = (page: Page, text = title) => page.getByRole("listitem").filter({ hasText: text });
-const section = (page: Page, name: string) => page.getByRole("region", { name });
+const homeContent = (page: Page) => page.locator("[data-home-content]");
+const row = (page: Page, text = title) =>
+  homeContent(page).getByRole("listitem").filter({ hasText: text });
+const section = (page: Page, name: string) => homeContent(page).getByRole("region", { name });
 const promptBox = (page: Page) => page.getByRole("textbox", { name: "What needs doing?" });
 const searchFor = (text: string) => `/?${new URLSearchParams({ q: text }).toString()}`;
 
@@ -167,7 +169,7 @@ test("search filters as you type and closes", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("link", { name: "Search runs" }).click();
   await page.getByRole("textbox", { name: "Search runs" }).fill("#191");
-  await expect(page.getByRole("listitem")).toHaveCount(1);
+  await expect(homeContent(page).getByRole("listitem")).toHaveCount(1);
   await expect(section(page, "Done")).toContainText("Bump the storefront base image");
   await page.getByRole("textbox", { name: "Search runs" }).fill("nothing like this");
   await expect(page.getByText('No recent runs match "nothing like this".')).toBeVisible();
@@ -216,7 +218,7 @@ test("sample data shows every group and never pretends to approve", async ({ pag
   await expect(section(page, "Needs you").getByRole("listitem")).toHaveCount(3);
 
   const failed = "Harden Stripe invoice.payment_failed webhook deduplication";
-  await page.getByRole("link", { name: failed, exact: true }).click();
+  await homeContent(page).getByRole("link", { name: failed, exact: true }).click();
   await page.waitForURL("**/chat?id=run_01j9cloud_004");
   await page.goBack();
   // Three Playwright workers share two CPUs, and the onboarding/providers suites run in the same
@@ -227,6 +229,33 @@ test("sample data shows every group and never pretends to approve", async ({ pag
   const failedRow = section(page, "Done").filter({ hasText: failed });
   await expect(failedRow).toBeVisible({ timeout: 30_000 });
   await expect(failedRow).toContainText("Failed", { timeout: 10_000 });
+});
+
+test("the home sidebar opens other sessions and workspaces and can be hidden", async ({
+  page,
+  isMobile,
+}) => {
+  await useSampleData(page);
+  await page.goto("/");
+  const sidebar = page.getByRole("navigation", { name: "Runs" });
+  if (isMobile) {
+    await expect(sidebar).toBeHidden();
+    await expect(page.getByRole("link", { name: "Settings" })).toBeVisible();
+    return;
+  }
+  await expect(sidebar).toBeVisible();
+  await expect(sidebar.getByRole("link", { name: "New run" })).toBeVisible();
+  await sidebar.getByRole("link", { name: "Add idempotency keys" }).click();
+  await page.waitForURL("**/chat?id=task_01j9spec_checkout");
+
+  await page.goto("/");
+  await page.getByRole("button", { name: "Hide sidebar" }).click();
+  await expect(sidebar).toBeHidden();
+  await page.reload();
+  await expect(sidebar).toBeHidden();
+  await page.getByRole("button", { name: "Show sidebar" }).click();
+  await expect(sidebar).toBeVisible();
+  await expectNoSidewaysScroll(page);
 });
 
 test.describe("with sign-in on", () => {

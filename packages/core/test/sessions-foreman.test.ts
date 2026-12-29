@@ -7,7 +7,7 @@ import { LocalSandboxProvider } from "@deepagentsdk/factory-adapter-sandbox-dock
 import { EnvSecretProvider } from "@deepagentsdk/factory-adapter-secrets-env";
 import { LocalFsArtifactStore, SqliteStateStore } from "@deepagentsdk/factory-adapter-store-drizzle";
 import { compileFactory } from "@deepagentsdk/factory-spec";
-import { BlueprintOrchestrator, type ForemanConsultant, type ForemanAction } from "../src/index.ts";
+import { BlueprintOrchestrator, reconcileTaskSessions, type ForemanConsultant, type ForemanAction } from "../src/index.ts";
 
 const SAMPLE_FACTORY = resolve(import.meta.dir, "../../../examples/sample-factory");
 
@@ -184,13 +184,19 @@ describe("agent foreman", () => {
       { kind: "gate", gateName: "signoff" },
       { kind: "finish", summary: "Approved and done." },
     ];
-    const seen: Array<{ stage: string; history: string[]; answers: string[] }> = [];
+    const seen: Array<{
+      stage: string;
+      history: string[];
+      answers: string[];
+      questions: Array<{ prompt: string; answer?: string }>;
+    }> = [];
     const consultant: ForemanConsultant = {
       async consult(ctx) {
         seen.push({
           stage: ctx.stageName,
           history: [...ctx.history],
           answers: ctx.gates.flatMap((g) => (g.answer ? [`${g.name}=${g.answer}`] : [])),
+          questions: ctx.questions.map(({ prompt, answer }) => ({ prompt, ...(answer ? { answer } : {}) })),
         });
         return script.shift() ?? { kind: "finish", summary: "fallback finish" };
       },
@@ -213,6 +219,16 @@ describe("agent foreman", () => {
     const third = await orchestrator.runUntilBlocked(task.id);
     expect(third.task.status).toBe("waiting_on_gate");
     expect(third.openGate?.gateName).toBe("signoff");
+    // The foreman sees the answer to the question it asked.
+    expect(
+      seen.some((entry) =>
+        entry.questions.some(
+          (question) =>
+            question.prompt === "Which test command should the reviewer run?" &&
+            question.answer === "the repo's test suite",
+        ),
+      ),
+    ).toBe(true);
 
     await orchestrator.respondToGate(third.openGate!.id, { answer: "approved", note: "LGTM" });
     const done = await orchestrator.runUntilBlocked(task.id);
@@ -272,6 +288,30 @@ describe("agent foreman", () => {
     );
   });
 
+  test("answering a gate in agent mode resumes the stage, not the foreman run", async () => {
+    const dir = makeTempDir();
+    const compiled = compileFactory(SAMPLE_FACTORY);
+    if (!compiled.ok) throw new Error("sample factory must compile");
+    const { store, orchestrator } = makeOrchestrator(dir, { blueprintForeman: "agent" });
+
+    const task = await orchestrator.startTask(compiled.factory, {
+      prompt: "Add a database schema migration for user preferences",
+      triggerSource: "cli",
+    });
+    const first = await orchestrator.runUntilBlocked(task.id);
+    expect(first.openGate?.gateName).toBe("schema_signoff");
+
+    await orchestrator.respondToGate(first.openGate!.id, { answer: "approved", note: "ok" });
+    const done = await orchestrator.runUntilBlocked(task.id);
+    expect(done.task.status).toBe("completed");
+    const gates = await store.listGatesForTask(task.id);
+    expect(gates.filter((g) => g.gateName === "schema_signoff")).toHaveLength(1);
+    const runs = await store.listRunsForTask(task.id);
+    expect(runs.filter((r) => r.stageName === "spec")).toHaveLength(1);
+    expect(runs.filter((r) => r.stageName === "implement")).toHaveLength(1);
+    expect(runs.filter((r) => r.workerName === "foreman" && !r.stageName)).toHaveLength(1);
+  });
+
   test("foreman can message a worker session and hears the reply before deciding", async () => {
     const dir = makeTempDir();
     const factoryDir = join(dir, "factory");
@@ -319,4 +359,232 @@ blueprint:
     const messages = await store.listRunMessages(buildRun.id);
     expect(messages.some((m) => m.content.includes("Add a test for the edge case."))).toBe(true);
   });
+});
+
+describe("sessions and legacy backfill", () => {
+  test("merge runs belong to the scope session and branches get their own child sessions", async () => {
+    const dir = makeTempDir();
+    const factoryDir = join(dir, "factory");
+    const yaml = `schemaVersion: "0.2.0"
+name: parallel-sessions-test
+repositories: []
+workerDefaults:
+  harness:
+    type: claude-code
+    model: claude-sonnet-4-6
+blueprint:
+  worker: foreman
+  x-deepfactory:
+    parallel: [[build, docs]]
+  start:
+    to: build
+  stages:
+    build:
+      worker: builder
+      prompt: Build the change.
+      to: docs
+    docs:
+      worker: reviewer
+      prompt: Document the change.
+      to: end
+`;
+    writeMinimalFactory(factoryDir, yaml);
+    const compiled = compileFactory(factoryDir);
+    if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics));
+    const { store, orchestrator } = makeOrchestrator(dir);
+
+    const task = await orchestrator.startTask(compiled.factory, { prompt: "Parallel work", triggerSource: "cli" });
+    const done = await orchestrator.runUntilBlocked(task.id);
+    expect(done.task.status).toBe("completed");
+
+    const sessions = await store.listSessionsForTask(task.id);
+    const root = sessions.find((session) => session.isRoot)!;
+    const runs = await store.listRunsForTask(task.id);
+    const buildRun = runs.find((run) => run.stageName === "build")!;
+    const docsRun = runs.find((run) => run.stageName === "docs")!;
+    expect(buildRun.sessionId).toBeTruthy();
+    expect(docsRun.sessionId).toBeTruthy();
+    expect(buildRun.sessionId).not.toBe(docsRun.sessionId);
+    expect(buildRun.sessionId).not.toBe(root.id);
+    expect(docsRun.sessionId).not.toBe(root.id);
+    expect(sessions.find((session) => session.id === buildRun.sessionId)?.parentSessionId).toBe(root.id);
+    expect(sessions.find((session) => session.id === docsRun.sessionId)?.parentSessionId).toBe(root.id);
+    const mergeRun = runs.find((run) => Array.isArray(run.inputs?.mergedRunIds));
+    expect(mergeRun).toBeDefined();
+    expect(mergeRun?.sessionId).toBe(root.id);
+  });
+
+  test("rebuilt legacy sessions join an existing root and keep their harness session", () => {
+    const stored = [
+      {
+        id: "sess-root-new",
+        taskId: "task-legacy",
+        workerName: "foreman",
+        isRoot: true,
+        scopePath: [],
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      },
+    ];
+    const runs = [
+      {
+        id: "r1",
+        taskId: "task-legacy",
+        scopePath: [],
+        stageName: "triage",
+        workerName: "task-worker",
+        harnessType: "mock",
+        status: "succeeded" as const,
+        harnessSessionId: "harness-r1",
+        startedAt: "2026-01-01T00:00:01.000Z",
+        createdAt: "2026-01-01T00:00:01.000Z",
+        updatedAt: "2026-01-01T00:00:01.000Z",
+      },
+      {
+        id: "r2",
+        taskId: "task-legacy",
+        scopePath: [],
+        stageName: "spec",
+        workerName: "task-worker",
+        harnessType: "mock",
+        status: "succeeded" as const,
+        harnessSessionId: "harness-r2",
+        startedAt: "2026-01-01T00:00:02.000Z",
+        createdAt: "2026-01-01T00:00:02.000Z",
+        updatedAt: "2026-01-01T00:00:02.000Z",
+      },
+    ];
+    const reconciled = reconcileTaskSessions(stored, runs, { taskId: "task-legacy", rootWorker: "foreman" });
+    expect(reconciled.sessions).toHaveLength(2);
+    const worker = reconciled.sessions.find((session) => session.workerName === "task-worker")!;
+    expect(worker.parentSessionId).toBe("sess-root-new");
+    expect(worker.harnessSessionId).toBe("harness-r2");
+    expect(reconciled.sessionByRunId).toEqual({ r1: worker.id, r2: worker.id });
+
+    // Sessions already in the store keep metadata that runs don't carry (such as primaryRunId).
+    const modernRoot = {
+      ...stored[0]!,
+      primaryRunId: "foreman-run",
+      harnessSessionId: "foreman-harness",
+    };
+    const modernRuns = runs.map((run) => ({ ...run, sessionId: "sess-root-new" }));
+    const kept = reconcileTaskSessions([modernRoot], modernRuns, {
+      taskId: "task-legacy",
+      rootWorker: "foreman",
+    });
+    expect(kept.sessions).toEqual([modernRoot]);
+    expect(kept.sessions[0]!.primaryRunId).toBe("foreman-run");
+  });
+});
+
+test("the foreman can't decide past a declared gate that the Blueprint still requires", async () => {
+  const dir = makeTempDir();
+  const factoryDir = join(dir, "factory");
+  writeMinimalFactory(factoryDir, BUILD_REVIEW_FACTORY);
+  const compiled = compileFactory(factoryDir);
+  if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics));
+  const actions: ForemanAction[] = [
+    { kind: "decide", nextStage: "review", reason: "Build is done." },
+    { kind: "decide", nextStage: "end", reason: "Try to skip the gate." },
+    { kind: "gate", gateName: "signoff" },
+    { kind: "finish", summary: "Approved." },
+  ];
+  const histories: string[][] = [];
+  const consultant: ForemanConsultant = {
+    async consult(ctx) {
+      histories.push([...ctx.history]);
+      return actions.shift() ?? { kind: "finish", summary: "Done." };
+    },
+  };
+  const { orchestrator } = makeOrchestrator(dir, { foreman: consultant });
+  const task = await orchestrator.startTask(compiled.factory, { prompt: "Build and review", triggerSource: "cli" });
+  const first = await orchestrator.runUntilBlocked(task.id);
+  expect(first.openGate?.gateName).toBe("signoff");
+  expect(histories[2]!.some((line) => line.includes("gate 'signoff'"))).toBe(true);
+
+  await orchestrator.respondToGate(first.openGate!.id, { answer: "approved" });
+  const done = await orchestrator.runUntilBlocked(task.id);
+  expect(done.task.status).toBe("completed");
+});
+
+test("nested scopes share one worker session and return to the root session untouched", async () => {
+  const dir = makeTempDir();
+  const factoryDir = join(dir, "factory");
+  const yaml = `schemaVersion: "0.2.0"
+name: nested-sessions-test
+repositories: []
+workerDefaults:
+  harness:
+    type: claude-code
+    model: claude-sonnet-4-6
+blueprint:
+  worker: foreman
+  start:
+    to: plan
+  stages:
+    plan:
+      worker: builder
+      prompt: Plan the change.
+      to: group
+    group:
+      worker: builder
+      start:
+        to: a
+      stages:
+        a:
+          worker: builder
+          prompt: Do A.
+          to: b
+        b:
+          worker: builder
+          prompt: Do B.
+          to: end
+      to: handoff
+    handoff:
+      worker: foreman
+      prompt: Hand off.
+      to: end
+`;
+    writeMinimalFactory(factoryDir, yaml);
+    const compiled = compileFactory(factoryDir);
+    if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics));
+    const { store, orchestrator } = makeOrchestrator(dir);
+    const task = await orchestrator.startTask(compiled.factory, { prompt: "Nested work", triggerSource: "cli" });
+    const done = await orchestrator.runUntilBlocked(task.id);
+    expect(done.task.status).toBe("completed");
+
+    const sessions = await store.listSessionsForTask(task.id);
+    const root = sessions.find((session) => session.isRoot)!;
+    const builder = sessions.filter((session) => session.workerName === "builder");
+    expect(builder).toHaveLength(1);
+    expect(builder[0]!.parentSessionId).toBe(root.id);
+    const runs = await store.listRunsForTask(task.id);
+    for (const stage of ["plan", "a", "b"]) {
+      expect(runs.find((run) => run.stageName === stage)?.sessionId).toBe(builder[0]!.id);
+    }
+    expect(runs.find((run) => run.stageName === "handoff")?.sessionId).toBe(root.id);
+  });
+
+test("maxForemanTurns counts the task's foreman turns across a gate pause", async () => {
+  const dir = makeTempDir();
+  const compiled = compileFactory(SAMPLE_FACTORY);
+  if (!compiled.ok) throw new Error("sample factory must compile");
+  const { store, orchestrator } = makeOrchestrator(dir, {
+    blueprintForeman: "agent",
+    maxForemanTurns: 2,
+  });
+  const task = await orchestrator.startTask(compiled.factory, {
+    prompt: "Add a database schema migration for user preferences",
+    triggerSource: "cli",
+  });
+  const first = await orchestrator.runUntilBlocked(task.id);
+  expect(first.openGate?.gateName).toBe("schema_signoff");
+  await orchestrator.respondToGate(first.openGate!.id, { answer: "approved" });
+  const done = await orchestrator.runUntilBlocked(task.id);
+  expect(done.task.status).toBe("completed");
+
+  const sessions = await store.listSessionsForTask(task.id);
+  const root = sessions.find((session) => session.isRoot)!;
+  const messages = await store.listRunMessages(root.primaryRunId!);
+  expect(messages).toHaveLength(2);
 });

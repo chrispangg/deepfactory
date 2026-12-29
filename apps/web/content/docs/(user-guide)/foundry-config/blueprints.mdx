@@ -114,10 +114,14 @@ If you start a task with `--start-stage` at a stage in the middle of a list, tha
 
 ## Routing Evaluators
 
-When a `to:` or `start:` has several choices, or a gate has a `when:`:
+By default, Blueprint transitions are decided by the factory's **Factory Foreman agent** (`blueprint.foreman: agent`). The Factory Foreman reads each finished stage's outputs in its own session and picks among the stage's declared `to` edges, opens declared gates, asks the user questions, and can message a worker's existing session. The server still enforces the Blueprint graph, declared gates, budgets, leases and step limits. If the Factory Foreman makes too many invalid choices, or with a mock harness, the evaluator below decides instead. Set `blueprint.foreman: rules` in `runtime.yaml` or `DEEPFACTORY_BLUEPRINT_FOREMAN=rules` to always use the rules evaluator.
+
+When a `to:` or `start:` has several choices, or a gate has a `when:` and rules mode is active:
 
 - **LLM Evaluator (`LlmBlueprintEvaluator`)** — Used automatically when `llm.provider` is `anthropic` or `openai`, or when an Anthropic or OpenAI key is configured in **Settings → Providers** or the environment and harness is not `mock`. Falls back to deterministic routing on API errors, or after a minute without an answer.
 - **Deterministic Evaluator (`DeterministicBlueprintEvaluator`)** — Used when `llm.provider: heuristic` or `DEEPFACTORY_HARNESS=mock`.
+
+Each worker keeps one session per task. Stages assigned to the same worker (including send-backs and revisions) continue that conversation, while a different worker gets a child session. The task page shows a **Sessions** strip with the Factory Foreman's conversation first and each worker underneath; select a session to read or continue its own transcript.
 
 For what happens after each answer to a gate, see [Where an Answer Leads](/docs/concepts/blueprints-and-gates#where-an-answer-leads).
 

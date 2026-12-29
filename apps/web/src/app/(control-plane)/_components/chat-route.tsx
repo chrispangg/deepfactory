@@ -20,7 +20,7 @@ import { useAnswerGate } from "@/features/requests/hooks/use-answer-gate";
 import { useMarkOpened } from "@/features/requests/hooks/use-opened-requests";
 import { getAgentNameInText, planAgent } from "@/lib/agents";
 import { browserStorage } from "@/lib/browser-storage";
-import { foremanRoute, HOME_ROUTE } from "@/lib/control-plane-routes";
+import { managerRoute, HOME_ROUTE } from "@/lib/control-plane-routes";
 import { buildRequests } from "@/lib/requests";
 import { SAMPLE_MODE_WRITE_NOTICE } from "@/lib/sample-data";
 
@@ -321,7 +321,7 @@ export function ChatPageClient() {
         onCreate={async (payload) => {
           const created = await handleCreateWorkspace(payload);
           if (!created) return false;
-          router.push(foremanRoute(created.id));
+          router.push(managerRoute(created.id));
           return true;
         }}
       />

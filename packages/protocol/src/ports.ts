@@ -296,10 +296,6 @@ export interface ScopeFrame {
   scopeWorker: string;
   /** The task session that owns this scope's conversation. */
   sessionId?: string;
-  /** @deprecated Kept for tasks saved before sessions; superseded by `sessionId`. */
-  activeSessionId?: string;
-  /** @deprecated Kept for tasks saved before sessions; superseded by the owning session. */
-  activeCheckpointKey?: string;
   /**
    * The task's latest run when it reached `currentStage`, or null if it had none. A later run
    * belongs to this visit to the stage, which the stage's name can't tell when a stage repeats.
@@ -396,7 +392,7 @@ export function getRepoKey({ codeForge, owner, name }: RepoIdentity): string {
 export interface TaskRecord {
   id: string;
   snapshotId: string;
-  /** Optional Foreman workspace this Blueprint task belongs to. */
+  /** Optional Factory Manager workspace this Blueprint task belongs to. */
   workspaceId?: string;
   /** Missing when the task uses the server's own factory. */
   factorySource?: FactorySource;
@@ -486,7 +482,7 @@ export interface RunRecord {
   id: string;
   /** Present for Factory Blueprint runs; omitted for standalone Cloud Agent Runs. */
   taskId?: string;
-  /** Optional Foreman workspace this run belongs to. */
+  /** Optional Factory Manager workspace this run belongs to. */
   workspaceId?: string;
   parentRunId?: string;
   /** The task session (worker conversation) this run belongs to. */
@@ -724,7 +720,7 @@ export interface ProjectTaskListFilter {
   limit?: number;
 }
 
-export type ProjectDocumentAuthorKind = "human" | "foreman" | "worker";
+export type ProjectDocumentAuthorKind = "human" | "manager" | "foreman" | "worker";
 
 export interface ProjectDocumentRecord {
   id: string;

@@ -1,10 +1,12 @@
 import { BookOpen, FolderKanban, PanelLeftClose, Plus, Search, Settings } from "lucide-react";
 import Link from "next/link";
-import { type ReactNode, useId, useMemo } from "react";
+import { type ReactNode, useEffect, useId, useMemo, useState } from "react";
 import { BrandMark } from "@/components/brand-mark";
+import { ResizeHandle } from "@/components/resize-handle";
 import { ThemeToggle } from "@/components/theme-toggle";
+import { browserStorage } from "@/lib/browser-storage";
 import { Button } from "@/components/ui/button";
-import { chatRoute, foremanRoute, HOME_ROUTE, SETTINGS_ROUTE } from "@/lib/control-plane-routes";
+import { chatRoute, managerRoute, HOME_ROUTE, SETTINGS_ROUTE } from "@/lib/control-plane-routes";
 import { describeSubAgents, groupRequests, type RequestItem } from "@/lib/requests";
 import { countCurrent, describeStep } from "@/lib/stages";
 import { cn } from "@/lib/utils";
@@ -13,6 +15,10 @@ import { useOpenedRequests } from "../hooks/use-opened-requests";
 import { REQUEST_ICONS } from "./request-row";
 
 const RECENT_DONE = 15;
+const SIDEBAR_WIDTH_KEY = "deepfactory:sidebar-width";
+const DEFAULT_SIDEBAR_WIDTH = 240;
+const MIN_SIDEBAR_WIDTH = 216;
+const MAX_SIDEBAR_WIDTH = 420;
 const LINK_CLASS =
   "flex h-8 items-center gap-2.5 rounded-[2px] border-l-2 border-transparent px-2 text-xs text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-signal";
 
@@ -85,6 +91,15 @@ export function RequestSidebar({
   user: string | null;
   onCollapse: () => void;
 }) {
+  const [width, setWidth] = useState(() => {
+    const stored = Number(browserStorage.get(SIDEBAR_WIDTH_KEY));
+    return Number.isFinite(stored) && stored > 0
+      ? Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, stored))
+      : DEFAULT_SIDEBAR_WIDTH;
+  });
+  useEffect(() => {
+    browserStorage.set(SIDEBAR_WIDTH_KEY, String(width));
+  }, [width]);
   const isOpened = useOpenedRequests(requests, isSampleMode, currentId);
   const groups = useMemo(() => groupRequests(requests, isOpened), [requests, isOpened]);
   const visibleWorkspaces = useMemo(
@@ -124,10 +139,12 @@ export function RequestSidebar({
   };
 
   return (
-    <aside
-      aria-label="Runs"
-      className="hidden w-60 shrink-0 flex-col border-r border-border bg-background lg:flex"
-    >
+    <>
+      <aside
+        aria-label="Runs"
+        style={{ width: `${width}px` }}
+        className="hidden shrink-0 flex-col bg-background lg:flex"
+      >
       <div className="flex h-12 shrink-0 items-center justify-between border-b border-border pr-2 pl-3.5">
         <Link
           href={HOME_ROUTE}
@@ -153,7 +170,7 @@ export function RequestSidebar({
             <Plus className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
             New run
           </Link>
-          <Link href="/?q=" className={LINK_CLASS}>
+          <Link href="/?q=" className={LINK_CLASS} aria-label="Search runs">
             <Search className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
             Search
           </Link>
@@ -177,7 +194,7 @@ export function RequestSidebar({
                 return (
                   <li key={workspace.id}>
                     <Link
-                      href={foremanRoute(workspace.id)}
+                      href={managerRoute(workspace.id)}
                       title={workspace.name}
                       aria-current={isCurrent ? "page" : undefined}
                       className={cn(
@@ -269,6 +286,15 @@ export function RequestSidebar({
           </Button>
         </div>
       </div>
-    </aside>
+      </aside>
+      <ResizeHandle
+        label="Resize sidebar"
+        edge="right"
+        width={width}
+        minWidth={MIN_SIDEBAR_WIDTH}
+        maxWidth={MAX_SIDEBAR_WIDTH}
+        onWidthChange={setWidth}
+      />
+    </>
   );
 }

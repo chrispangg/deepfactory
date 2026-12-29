@@ -15,6 +15,7 @@ import type {
   RunMessageRecord,
   RunRecord,
   RunRepoSpec,
+  TaskDetailResponse,
   TaskSessionSummary,
 } from "../../../types/api";
 import { type ChatSource, eventKey } from "./chat-source";
@@ -115,6 +116,8 @@ export interface Chat {
   /** The session whose transcript this chat shows; absent on the task overview. */
   sessionId?: string;
   sessionWorker?: string;
+  /** The run a finished session's message box continues. */
+  followUpRunId?: string;
   foremanRunId?: string;
 }
 
@@ -401,23 +404,51 @@ export function buildChat(
   const runs = sessionRuns ?? allRuns;
   const sessionRunIds = sessionRuns ? new Set(sessionRuns.map((run) => run.id)) : undefined;
   const allGates = isTask ? source.detail.gates : [];
-  const gates = sessionRunIds ? allGates.filter((gate) => sessionRunIds.has(gate.runId)) : allGates;
+  const session = sessionId && isTask ? source.detail.sessions?.find((s) => s.id === sessionId) : undefined;
+  // Questions the Factory Foreman asked the user belong to the Factory Foreman's work-item conversation.
+  const foremanQuestionIds = new Set(
+    session?.isRoot && isTask
+      ? allGates.filter((gate) => gate.kind === "question").map((gate) => gate.id)
+      : [],
+  );
+  const gates = sessionRunIds
+    ? allGates.filter((gate) => sessionRunIds.has(gate.runId) || foremanQuestionIds.has(gate.id))
+    : allGates;
   const events = isTask
     ? sessionRunIds
-      ? source.detail.events.filter((event) => event.runId !== undefined && sessionRunIds.has(event.runId))
+      ? source.detail.events.filter(
+          (event) =>
+            (event.runId !== undefined && sessionRunIds.has(event.runId)) ||
+            ("gateId" in event.event &&
+              typeof event.event.gateId === "string" &&
+              foremanQuestionIds.has(event.event.gateId)),
+        )
       : source.detail.events
     : source.events;
   const newestFirst = [...runs].reverse();
-  const session = sessionId && isTask ? source.detail.sessions?.find((s) => s.id === sessionId) : undefined;
   const getSubAgents = (run: RunRecord) =>
     summarizeSubAgents((isTask ? source.steps.get(run.id) : source.detail)?.children ?? []);
+  const requestDetail =
+    isTask && sessionRunIds
+      ? {
+          ...source.detail,
+          runs,
+          gates,
+          ...(source.detail.stages
+            ? { stages: source.detail.stages.filter((stage) => sessionRunIds.has(stage.runId)) }
+            : {}),
+        }
+      : source.detail;
   const request = isTask
-    ? buildTaskDetailRequest(source.detail, { graph, getSubAgents, loadedAt: source.loadedAt })
+    ? buildTaskDetailRequest(requestDetail as TaskDetailResponse, { graph, getSubAgents, loadedAt: source.loadedAt })
     : buildRunRequest(source.detail.run, { getSubAgents, loadedAt: source.loadedAt });
 
   // A task writes the first message of each step itself, so only later ones came from a person.
+  // The orchestrator's own Factory Foreman decision prompts are internal turns, not people speaking.
   const messages = isTask
-    ? runs.flatMap((r) => (source.steps.get(r.id)?.messages ?? []).slice(1))
+    ? runs
+        .flatMap((r) => (source.steps.get(r.id)?.messages ?? []).slice(1))
+        .filter((message) => message.author !== "orchestrator")
     : source.detail.messages;
   const firstMessage = isTask ? undefined : messages[0];
   const queued = messages.filter((m) => m.status === "queued" && m !== firstMessage);
@@ -482,6 +513,9 @@ export function buildChat(
     parentRunId: isTask ? undefined : source.detail.run.parentRunId,
     ...(isTask && source.detail.sessions?.length ? { sessions: source.detail.sessions } : {}),
     ...(session ? { sessionId: session.id, sessionWorker: session.workerName } : {}),
+    ...(session && (session.latestRunId ?? session.primaryRunId)
+      ? { followUpRunId: session.latestRunId ?? session.primaryRunId }
+      : {}),
     ...(isTask && source.detail.foremanRunId ? { foremanRunId: source.detail.foremanRunId } : {}),
   };
 }

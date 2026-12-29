@@ -36,6 +36,8 @@ export interface ForemanDecisionContext {
   }>;
   /** Every stage of the blueprint, for context. */
   blueprintStages: Array<{ name: string; worker: string; path: string[] }>;
+  /** Questions the Factory Foreman asked the user and the answers so far in this visit. */
+  questions: Array<{ prompt: string; status?: GateRecord["status"]; answer?: string; note?: string }>;
   /** Questions or notes workers sent to the foreman that nobody has read yet. */
   workerMessages: string[];
   /** What earlier foreman actions in this visit led to. */
@@ -67,7 +69,7 @@ export function parseForemanAction(value: unknown): ForemanAction | null {
       return {
         kind: "decide",
         nextStage,
-        reason: str("reason") || `Foreman chose '${nextStage}'.`,
+        reason: str("reason") || `Factory Foreman chose '${nextStage}'.`,
         ...(str("note") ? { note: str("note") } : {}),
       };
     }
@@ -92,7 +94,7 @@ export function parseForemanAction(value: unknown): ForemanAction | null {
       };
     }
     case "finish":
-      return { kind: "finish", summary: str("summary") || "The foreman finished the work." };
+      return { kind: "finish", summary: str("summary") || "The Factory Foreman finished the work." };
     default:
       return null;
   }
@@ -119,10 +121,22 @@ export function readForemanActionFromRun(run: RunRecord): ForemanAction | null {
   return summary ? parseForemanAction(summary) : null;
 }
 
+/** The prompt that opens the foreman's long-lived conversation when a task is accepted. */
+export function buildForemanIntakePrompt(factoryName: string, taskId: string, taskPrompt: string): string {
+  return [
+    `You are the Factory Foreman for the factory "${factoryName}" and the work item ${taskId}.`,
+    "A Blueprint task has just arrived. You will receive a follow-up after each stage finishes with its outputs and outgoing edges, and you will choose the next declared stage, open gates, ask the user, message workers, or finish.",
+    "For now, acknowledge the work item briefly. Do not invent stages or call control tools before a decision request.",
+    "",
+    "## Work item",
+    taskPrompt,
+  ].join("\n");
+}
+
 /** The prompt a foreman agent run is given for one decision. */
 export function buildForemanDecisionPrompt(ctx: ForemanDecisionContext): string {
   const lines: string[] = [];
-  lines.push(`You are the foreman for the factory "${ctx.factoryName}" and the work item ${ctx.taskId}.`);
+  lines.push(`You are the Factory Foreman for the factory "${ctx.factoryName}" and the work item ${ctx.taskId}.`);
   lines.push(
     "You coordinate the Blueprint: read the finished stage's outputs, then choose exactly one action. " +
       "Only choose stages and gates the Blueprint declares. Reply with one control-tool call, or with JSON " +
@@ -147,6 +161,14 @@ export function buildForemanDecisionPrompt(ctx: ForemanDecisionContext): string 
     for (const gate of ctx.gates) {
       const answered = gate.answer !== undefined ? ` ANSWERED "${gate.answer}"${gate.note ? ` (${gate.note})` : ""}` : "";
       lines.push(`- ${gate.name}: ${gate.prompt}${answered}`);
+    }
+    lines.push("");
+  }
+  if (ctx.questions.length > 0) {
+    lines.push("### Questions you asked the user");
+    for (const question of ctx.questions) {
+      const answered = question.answer !== undefined ? ` ANSWERED "${question.answer}"${question.note ? ` (${question.note})` : ""}` : "";
+      lines.push(`- ${question.prompt}${answered}`);
     }
     lines.push("");
   }
@@ -195,6 +217,18 @@ export function allowedNextStages(stage: ResolvedBlueprintStage): string[] {
 /** Whether the task can finish from this stage. */
 export function stageAllowsEnd(stage: ResolvedBlueprintStage): boolean {
   return stage.to.length === 0 || stage.to.some((edge) => edge.stage === "end");
+}
+
+/** Turns the stage's ad-hoc questions into consultation context. */
+export function questionsForDecision(asked: GateRecord[]): ForemanDecisionContext["questions"] {
+  return asked
+    .filter((record) => record.kind === "question")
+    .map((record) => ({
+      prompt: record.prompt,
+      ...(record.status !== "open" ? { status: record.status } : {}),
+      ...(record.responseAnswer !== undefined ? { answer: record.responseAnswer } : {}),
+      ...(record.responseNote !== undefined ? { note: record.responseNote } : {}),
+    }));
 }
 
 /** Turns the stage's gates into consultation context. */

@@ -81,7 +81,7 @@ export function MoveToWorkspaceDialog({
         <DialogHeader>
           <DialogTitle>Move run to workspace</DialogTitle>
           <DialogDescription>
-            Attach &ldquo;{itemLabel}&rdquo; to a Foreman workspace so its status, approvals, and completion wakes appear there.
+            Attach &ldquo;{itemLabel}&rdquo; to a Factory Manager workspace so its status, approvals, and completion wakes appear there.
           </DialogDescription>
         </DialogHeader>
 

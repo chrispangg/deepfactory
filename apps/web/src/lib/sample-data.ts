@@ -27,6 +27,7 @@ import type {
   SpendAnalyticsResponse,
   TaskDetailResponse,
   TaskListItem,
+  TaskSessionSummary,
   WebhookDeliveriesResponse,
   WorkspaceDetailResponse,
   WorkspaceMessageRecord,
@@ -2456,8 +2457,101 @@ export const SAMPLE_FACTORY_FILES: FactoryFilesResponse = {
   ],
 };
 
+/** Adds the worker sessions shown under a sample task, worked out from its runs. */
+function withSampleSessions(detail: TaskDetailResponse): TaskDetailResponse {
+  const runs = detail.runs;
+  if (runs.length === 0) return detail;
+  const rootWorker = "foreman";
+  const rootId = `sess-sample-${detail.task.id}-root`;
+  const root: TaskSessionSummary = {
+    id: rootId,
+    workerName: rootWorker,
+    isRoot: true,
+    scopePath: [],
+    stageNames: [],
+    status: "idle",
+    tokens: 0,
+    costUsd: 0,
+    startedAt: detail.task.createdAt,
+    updatedAt: detail.task.createdAt,
+  };
+  const byWorker = new Map<string, TaskSessionSummary>([
+    [rootWorker, root],
+  ]);
+  const sessionByRun = new Map<string, string>();
+  const sessionRuns = new Map<string, RunRecord[]>();
+  for (const run of runs) {
+    const worker = run.workerName || rootWorker;
+    let session = byWorker.get(worker);
+    if (!session) {
+      session = {
+        id: `sess-sample-${detail.task.id}-${worker}`,
+        workerName: worker,
+        parentSessionId: rootId,
+        scopePath: run.scopePath ?? [],
+        stageNames: [],
+        status: "idle",
+        tokens: 0,
+        costUsd: 0,
+        startedAt: run.startedAt ?? detail.task.createdAt,
+        updatedAt: run.updatedAt ?? run.finishedAt ?? run.startedAt ?? detail.task.createdAt,
+      };
+      byWorker.set(worker, session);
+    }
+    sessionByRun.set(run.id, session.id);
+    sessionRuns.set(session.id, [...(sessionRuns.get(session.id) ?? []), run]);
+  }
+  const gatesByRun = new Map<string, GateRecord[]>();
+  for (const gate of detail.gates) {
+    gatesByRun.set(gate.runId, [...(gatesByRun.get(gate.runId) ?? []), gate]);
+  }
+  const sessions = [...byWorker.values()].map((session) => {
+    const own = sessionRuns.get(session.id) ?? [];
+    const stageNames: string[] = [];
+    for (const run of own) {
+      if (run.stageName && !stageNames.includes(run.stageName)) stageNames.push(run.stageName);
+    }
+    const latest = own.at(-1);
+    const waiting = own.some(
+      (run) =>
+        run.status === "paused_on_gate" ||
+        gatesByRun.get(run.id)?.some((gate) => gate.status === "open"),
+    );
+    const running = own.some((run) => run.status === "running" || run.status === "queued");
+    const tokens = own.reduce(
+      (sum, run) => sum + (run.usage?.inputTokens ?? 0) + (run.usage?.outputTokens ?? 0),
+      0,
+    );
+    const costUsd = own.reduce((sum, run) => sum + (run.usage?.costUsd ?? 0), 0);
+    const updatedAt = own.reduce(
+      (latest, run) => {
+        const at = run.updatedAt ?? run.finishedAt ?? run.startedAt ?? latest;
+        return at > latest ? at : latest;
+      },
+      session.startedAt,
+    );
+    return {
+      ...session,
+      ...(latest ? { latestRunId: latest.id } : {}),
+      ...(latest ? { harnessType: latest.harnessType } : {}),
+      ...(latest?.model ? { model: latest.model } : {}),
+      stageNames,
+      status: running ? ("running" as const) : waiting ? ("waiting_on_gate" as const) : ("idle" as const),
+      tokens,
+      costUsd,
+      updatedAt,
+    };
+  });
+  return {
+    ...detail,
+    runs: runs.map((run) => ({ ...run, sessionId: run.sessionId ?? sessionByRun.get(run.id) })),
+    sessions,
+  };
+}
+
 export function getSampleTaskDetail(taskId: string): TaskDetailResponse | null {
-  return TASK_DETAILS_BY_ID[taskId] ?? null;
+  const detail = TASK_DETAILS_BY_ID[taskId];
+  return detail ? withSampleSessions(detail) : null;
 }
 
 export function getSampleRunDetail(runId: string): RunDetailResponse | null {
@@ -2851,7 +2945,7 @@ const SAMPLE_WORKSPACE_MESSAGES: Record<string, WorkspaceMessageRecord[]> = {
       seq: 1,
       role: "assistant",
       content:
-        "Foreman is ready for zero-repo research, planning, and cross-team RFC coordination. Ask a question anytime.",
+        "Factory Manager is ready for zero-repo research, planning, and cross-team RFC coordination. Ask a question anytime.",
       createdAt: "2026-12-22T12:00:05.000Z",
     },
   ],
@@ -2976,7 +3070,7 @@ const SAMPLE_PROJECT_DOCUMENTS: Record<string, ProjectDocumentRecord[]> = {
       sizeBytes: 312,
       version: 2,
       etag: "sample-mem-v2",
-      authorKind: "foreman",
+      authorKind: "manager",
       createdAt: "2026-12-22T08:10:00.000Z",
       updatedAt: "2026-12-23T09:15:00.000Z",
     },
@@ -3002,7 +3096,7 @@ const SAMPLE_PROJECT_DOCUMENTS: Record<string, ProjectDocumentRecord[]> = {
       sizeBytes: 428,
       version: 1,
       etag: "sample-plan-v1",
-      authorKind: "foreman",
+      authorKind: "manager",
       createdAt: "2026-12-22T21:32:00.000Z",
       updatedAt: "2026-12-22T21:32:00.000Z",
     },
@@ -3047,7 +3141,7 @@ const SAMPLE_PROJECT_DOCUMENT_REVISIONS: Record<string, ProjectDocumentRevisionR
       version: 2,
       blobKey: "workspaces/ws-sample-storefront/blobs/sample-mem-v2",
       sizeBytes: 312,
-      authorKind: "foreman",
+      authorKind: "manager",
       summary: "Recorded migration 0014 gate and EgressProxy test status",
       createdAt: "2026-12-23T09:15:00.000Z",
     },

@@ -54,6 +54,9 @@ function serve(
     cwd: repoRoot,
     env: {
       DEEPFACTORY_API_KEYS: apiKeys,
+      // The scripted stand-in agent doesn't speak the foreman's control tools; keep these browser
+      // suites on the deterministic evaluator so they test the app, not foreman reply parsing.
+      DEEPFACTORY_BLUEPRINT_FOREMAN: "rules",
       DEEPFACTORY_WORKER_CONCURRENCY: String(concurrency),
       // The sample factory's workers declare these, and only the mock agent runs without them.
       NPM_READ_TOKEN: "e2e",

@@ -64,16 +64,23 @@ import { ScorerEngine } from "./scorer-engine.ts";
 import { describeReachedLimit, TASK_LIMIT_REACHED, type TaskUsage } from "./task-limit.ts";
 import {
   buildForemanDecisionPrompt,
+  buildForemanIntakePrompt,
   gatesForDecision,
   listBlueprintStages,
   parseForemanAction,
+  questionsForDecision,
   readForemanActionFromRun,
   stageAllowsEnd,
   type ForemanAction,
   type ForemanConsultant,
   type ForemanDecisionContext,
 } from "./foreman.ts";
-import { findRootSession, isSessionBusy, makeTaskSession } from "./task-sessions.ts";
+import {
+  findRootSession,
+  isSessionBusy,
+  makeTaskSession,
+  reconcileTaskSessions,
+} from "./task-sessions.ts";
 import { normalizeAllowedWritePaths } from "./workspace-library.ts";
 
 const DEFAULT_MAX_STEPS = 100;
@@ -122,7 +129,7 @@ export interface OrchestratorOptions {
 
 export interface StartTaskRequest {
   prompt: string;
-  /** Optional Foreman workspace ID owning this Blueprint task. */
+  /** Optional Factory Manager workspace ID owning this Blueprint task. */
   workspaceId?: string;
   /** Optional Project Task Board ID linked to this Blueprint task for automatic status/PR syncing. */
   projectTaskId?: string;
@@ -302,6 +309,16 @@ function isStageRun(run: RunRecord, frame: ScopeFrame): boolean {
   );
 }
 
+/** A run that runs a Blueprint stage (or merges stages that ran at the same time). */
+function isStageOrMergeRun(run: RunRecord): boolean {
+  return run.stageName !== undefined || readMergedRunIds(run).length > 0;
+}
+
+/** The long-lived foreman conversation run of a Blueprint task; it is not a stage run. */
+function isForemanRun(run: RunRecord): boolean {
+  return !isStageOrMergeRun(run);
+}
+
 function describeClosedGate(gate: GateRecord): Error {
   return new TaskConflictError(
     gate.status === "expired"
@@ -360,11 +377,6 @@ function extractTaskRepoSpec(task: TaskRecord): RunRepoSpec | undefined {
 /** The task opens a pull request itself, once every stage has finished. */
 function withoutPullRequest(repo: RunRepoSpec | undefined): RunRepoSpec | undefined {
   return repo && { ...repo, autoCreatePr: false };
-}
-
-/** The stage after a merge doesn't carry on the conversation about the conflicts. */
-function withoutSession(result: StageRunResult): StageRunResult {
-  return { ...result, sessionId: undefined };
 }
 
 interface StageParams {
@@ -529,6 +541,30 @@ export class BlueprintOrchestrator {
         index === 0 ? { ...frame, sessionId: root.id } : frame,
       );
       await this.stateStore.updateTask(taskId, { scopeStack: task.scopeStack });
+      // Open the foreman's long-lived conversation at intake. In rules mode (and when a test
+      // injects a consultant) no foreman agent run is created.
+      if (this.foremanModeFor(factory) === "agent" && !this.foremanConsultant) {
+        const worker = factory.workers[factory.foreman];
+        if (worker) {
+          const { run } = await this.runEngine.enqueueRun(
+            {
+              prompt: buildForemanIntakePrompt(factory.name, taskId, req.prompt),
+              title: `[Factory Foreman] ${req.prompt.slice(0, 56)}`,
+              worker: worker.name,
+              taskId,
+              sessionId: root.id,
+              triggerSource: task.triggerSource || "blueprint",
+              factory,
+              ...(req.factorySource ? { factorySource: req.factorySource } : {}),
+            },
+            { deferWake: true },
+          );
+          await this.stateStore.updateSession(root.id, {
+            primaryRunId: run.id,
+            latestRunId: run.id,
+          });
+        }
+      }
     }
     return { ...task, version: 0 };
   }
@@ -598,10 +634,10 @@ export class BlueprintOrchestrator {
     input: unknown,
   ): Promise<{ ok: true } | { ok: false; error: string }> {
     const run = await this.stateStore.getRun(runId);
-    if (!run?.taskId) return { ok: false, error: "This run isn't a task foreman run." };
+    if (!run?.taskId) return { ok: false, error: "This run isn't a task Factory Foreman run." };
     const root = findRootSession(await this.stateStore.listSessionsForTask(run.taskId));
     if (!root || root.primaryRunId !== run.id) {
-      return { ok: false, error: "Only the task's foreman run can decide or ask." };
+      return { ok: false, error: "Only the task's Factory Foreman run can decide or ask." };
     }
     const task = await this.stateStore.getTask(run.taskId);
     if (!task) return { ok: false, error: "Task not found." };
@@ -610,7 +646,7 @@ export class BlueprintOrchestrator {
     }
     const action = parseForemanAction(input);
     if (!action) {
-      return { ok: false, error: "Unrecognised foreman action. Use decide, open_gate, ask_user, message_worker or finish." };
+      return { ok: false, error: "Unrecognised Factory Foreman action. Use decide, open_gate, ask_user, message_worker or finish." };
     }
     const snapshot = await this.stateStore.getSnapshot(task.snapshotId);
     const blueprint = snapshot?.compiledIr.blueprint;
@@ -646,6 +682,31 @@ export class BlueprintOrchestrator {
               ok: false,
               error: `Stage '${stage.name}' can't end the scope. Choose one of: ${allowed.join(", ")}.`,
             };
+          }
+        }
+        if (action.kind === "decide" || action.kind === "finish") {
+          const runs = await this.stateStore.listRunsForTask(task.id);
+          const stageRun = runs
+            .filter(
+              (candidate) =>
+                candidate.stageName === frame.currentStage &&
+                candidate.scopePath.join("/") === frame.scopePath.join("/"),
+            )
+            .at(-1);
+          if (stageRun) {
+            const gates = await this.stateStore.listGatesForTask(task.id);
+            const pendingGate = await this.findPendingGate(
+              task,
+              stage,
+              gates.filter((gate) => gate.runId === stageRun.id),
+              await this.describeWork(stageRun),
+            );
+            if (pendingGate) {
+              return {
+                ok: false,
+                error: `Gate '${pendingGate.name}' on stage '${stage.name}' must be answered first. Open it with open_gate.`,
+              };
+            }
           }
         }
       }
@@ -723,7 +784,8 @@ export class BlueprintOrchestrator {
       throw new TaskConflictError(`Task '${taskId}' changed in the meantime. Look at it again first.`);
     }
     const parallelRunIds = task.scopeStack.at(-1)?.parallel?.branches.map((branch) => branch.lastRunId);
-    for (const { id } of runs.filter((run) => run === runs.at(-1) || parallelRunIds?.includes(run.id))) {
+    const lastStageRun = runs.filter((run) => !isForemanRun(run)).at(-1);
+    for (const { id } of runs.filter((run) => run === lastStageRun || parallelRunIds?.includes(run.id))) {
       // Nobody would collect their work any more.
       await this.runEngine.stopChildRuns(id);
       this.runEngine.announceRun((await this.stateStore.getRun(id))!);
@@ -751,7 +813,8 @@ export class BlueprintOrchestrator {
     task: TaskRecord,
     runs: RunRecord[],
   ): Promise<RetryPlan> {
-    const lastRun = runs.at(-1);
+    const stageRuns = factory.blueprint ? runs.filter((run) => !isForemanRun(run)) : runs;
+    const lastRun = stageRuns.at(-1);
     const pushAgain = (run: RunRecord, requeue: boolean) => ({
       runId: run.id,
       requeue,
@@ -779,7 +842,7 @@ export class BlueprintOrchestrator {
       return { scopeStack, ...(needsPush ? { push: pushAgain(lastRun, false) } : {}), startsStage: false };
     }
     if (frame.previousRunId === undefined) {
-      frame.previousRunId = (await this.findRunBefore(runs, frame))?.id ?? null;
+      frame.previousRunId = (await this.findRunBefore(stageRuns, frame))?.id ?? null;
     }
     const gates = await this.stateStore.listGatesForTask(task.id);
     const reopen: NonNullable<RetryPlan["reopen"]> = [];
@@ -912,7 +975,7 @@ export class BlueprintOrchestrator {
     if (task?.status !== "running") return false;
     const message = new SecretRedactor().redactString(reason);
     const runs = await this.stateStore.listRunsForTask(taskId);
-    const lastRun = runs.at(-1);
+    const lastRun = runs.filter((run) => !isForemanRun(run)).at(-1) ?? runs.at(-1);
     // Once the task has ended, a queued run of it would count as a reply and start after all.
     for (const run of runs) if (run.status === "queued") await this.runEngine.cancelRun(run.id);
     const { version } = task;
@@ -930,6 +993,7 @@ export class BlueprintOrchestrator {
 
   /** Whether the task's latest run is for its current visit to the stage, not an earlier one. */
   private async belongsToCurrentStage(run: RunRecord, frame: ScopeFrame): Promise<boolean> {
+    if (isForemanRun(run)) return false;
     if (frame.previousRunId !== undefined) {
       return run.id !== frame.previousRunId && run.id !== frame.retriedRunId;
     }
@@ -1031,6 +1095,7 @@ export class BlueprintOrchestrator {
     const commitInOrder = createQueue();
     const commit: LeasedTask["commit"] = (prepare) => commitInOrder(() => commitNow(prepare));
     const leased: LeasedTask = { factory, task, holdLease, holdLeaseToFinish, commit, steps: 0 };
+    leased.foremanTurns = await this.countForemanTurns(taskId);
     const position: Position = {
       scopeStack: structuredClone(task.scopeStack),
       save: (step) => commit(() => toTaskStep(position.scopeStack, step)),
@@ -1071,10 +1136,10 @@ export class BlueprintOrchestrator {
   /** Runs a task of a factory without a Blueprint. */
   private async runForeman(leased: LeasedTask, position: Position): Promise<Stop> {
     const { factory, task } = leased;
-    const runs = await this.stateStore.listRunsForTask(task.id);
-    const latestRun = runs.at(-1);
     const retriedRunId = position.scopeStack.at(-1)?.retriedRunId;
     const root = await this.ensureRootSession(task.id, factory.foreman || factory.blueprint?.worker || "foreman");
+    const runs = await this.stateStore.listRunsForTask(task.id);
+    const latestRun = runs.at(-1);
     let sessionId: string | undefined;
     let resumeSessionId: string | undefined;
     let restoreCheckpointKey: string | undefined;
@@ -1117,6 +1182,7 @@ export class BlueprintOrchestrator {
       this.stateStore.listRunsForTask(task.id),
     ]);
     const findRun = (id: string | null | undefined) => allRuns.find((run) => run.id === id);
+    const stageRuns = allRuns.filter((run) => !isForemanRun(run));
     if (!branch) leased.steps = this.countSteps(task, position, allRuns, allGates);
 
     // The latest run may be waiting for its gate or transition, or have been cut short by a restart
@@ -1125,7 +1191,7 @@ export class BlueprintOrchestrator {
       ? findRun(branch.lastRunId ?? branch.startRunId)
       : current?.parallel
         ? findRun(current.parallel.startRunId)
-        : allRuns.at(-1);
+        : stageRuns.at(-1);
     // A retried stage starts again from what the stage before it left, not from the failed attempt.
     const isRetry = current?.retriedRunId !== undefined && current.retriedRunId === latestRun?.id;
     const lastRun = isRetry ? findRun(current.previousRunId) : latestRun;
@@ -1266,9 +1332,6 @@ export class BlueprintOrchestrator {
       lastStageOutputs = await this.describeWork(run);
       latestWorkspaceSnapshotKey = runResult.checkpointKey ?? latestWorkspaceSnapshotKey;
 
-      // Update frame with latest session & checkpoint so same-worker next stages can --resume
-      top.activeSessionId = runResult.sessionId ?? top.activeSessionId;
-      top.activeCheckpointKey = runResult.checkpointKey ?? top.activeCheckpointKey;
       await this.touchSessionForRun(run);
 
       const left = await this.leaveStage({
@@ -1319,6 +1382,7 @@ export class BlueprintOrchestrator {
     const answeredRunIds = new Set(gates.filter((g) => g.status === "answered").map((g) => g.runId));
     let steps = 0;
     for (const run of runs) {
+      if (isForemanRun(run)) continue;
       if (task.retriedAt && run.createdAt! <= task.retriedAt) continue;
       const isSecondAttemptComing = run.errorCode === SERVER_STOPPED && !latestRunIds.includes(run.id);
       if (!isSecondAttemptComing && readMergedRunIds(run).length === 0) steps += 1;
@@ -1444,7 +1508,7 @@ export class BlueprintOrchestrator {
     const runs = await this.stateStore.listRunsForTask(task.id);
     const earlierRun = runs.find((run) => run.id === parallel.mergeRunId);
     if (earlierRun && earlierRun.id !== top.retriedRunId) {
-      return withoutSession(await this.settleEarlierRun(leased, { save }, earlierRun, runs));
+      return this.settleEarlierRun(leased, { save }, earlierRun, runs);
     }
 
     const branches = parallel.branches.map(({ stage, lastRunId }) => ({
@@ -1466,9 +1530,12 @@ export class BlueprintOrchestrator {
           })
       : undefined;
     const { conflicts = [], leftOut = [] } = merged ?? {};
+    const session = top.sessionId ? await this.stateStore.getSession(top.sessionId) : null;
     const params = {
       worker: factory.workers[top.scopeWorker]!,
       scopePath: top.scopePath,
+      ...(top.sessionId ? { sessionId: top.sessionId } : {}),
+      ...(session?.harnessSessionId ? { resumeSessionId: session.harnessSessionId } : {}),
       restoreCheckpointKey: merged?.snapshotKey,
       repo,
       mergedRunIds: branches.map(({ run }) => run.id),
@@ -1479,12 +1546,10 @@ export class BlueprintOrchestrator {
       return toStageRunResult(await this.enqueueStage(leased, { save }, { ...params, prompt: summary, finished }));
     }
     const prompt = buildConflictPrompt({ taskPrompt: task.prompt, branches, conflicts, leftOut });
-    return withoutSession(
-      await this.startStage(leased, { save }, {
-        ...params,
-        prompt: await this.addRetryNote(prompt, top.retriedRunId),
-      }),
-    );
+    return this.startStage(leased, { save }, {
+      ...params,
+      prompt: await this.addRetryNote(prompt, top.retriedRunId),
+    });
   }
 
   /** What a run did, or what each of the stages did whose work it merged. */
@@ -1606,10 +1671,11 @@ export class BlueprintOrchestrator {
           : { fromStage: stage.name, nextStage: afterParallel, reason: "" };
       if (!transition) {
         const asked = gates.filter((g) => g.stageName === stage.name);
+        const declaredAsked = asked.filter((g) => g.kind !== "question");
         const open = asked.find((g) => g.status === "open");
         if (open) return { gate: open, isNew: false };
 
-        const last = asked.at(-1);
+        const last = declaredAsked.at(-1);
         const isSentBack = last !== undefined && isSendBack(last.responseAnswer ?? "", stage.to);
         let chosen: TransitionDecision | undefined;
 
@@ -1638,7 +1704,7 @@ export class BlueprintOrchestrator {
         }
 
         if (!chosen) {
-          chosen = await this.decideTransition(task, stage, asked, isSentBack, summary);
+          chosen = await this.decideTransition(task, stage, declaredAsked, isSentBack, summary);
           await holdLease();
         }
         transition = { ...chosen, fromStage: stage.name };
@@ -1743,6 +1809,14 @@ export class BlueprintOrchestrator {
           );
           continue;
         }
+        const pendingGate = await this.findPendingGate(task, stage, params.asked, params.summary);
+        if (pendingGate) {
+          history.push(
+            `Invalid reply: gate '${pendingGate.name}' on stage '${stage.name}' must be answered first. ` +
+              "Open it with open_gate before deciding.",
+          );
+          continue;
+        }
         return {
           transition: { nextStage: action.nextStage, reason: action.reason },
           ...(action.note ? { feedback: action.note } : {}),
@@ -1794,6 +1868,14 @@ export class BlueprintOrchestrator {
         );
         continue;
       }
+      const pendingGate = await this.findPendingGate(task, stage, params.asked, params.summary);
+      if (pendingGate) {
+        history.push(
+          `Invalid reply: gate '${pendingGate.name}' on stage '${stage.name}' must be answered first. ` +
+            "Open it with open_gate before finishing.",
+        );
+        continue;
+      }
       return { transition: { nextStage: "end", reason: action.summary } };
     }
     return { fallback: true };
@@ -1830,6 +1912,7 @@ export class BlueprintOrchestrator {
       stageOutputsSummary: summary,
       edges: stage.to,
       gates: gatesForDecision(stage, asked),
+      questions: questionsForDecision(asked),
       blueprintStages: listBlueprintStages(blueprint),
       workerMessages,
       history: [...history],
@@ -1878,7 +1961,7 @@ export class BlueprintOrchestrator {
       const created = await this.runEngine.enqueueRun(
         {
           prompt,
-          title: `[foreman] ${task.prompt.slice(0, 56)}`,
+          title: `[Factory Foreman] ${task.prompt.slice(0, 56)}`,
           worker: worker.name,
           taskId: task.id,
           sessionId: rootSession.id,
@@ -1925,6 +2008,17 @@ export class BlueprintOrchestrator {
       if (feedback) return feedback;
     }
     return undefined;
+  }
+
+  /** The next declared approval that the Blueprint says must open before this stage can be left. */
+  private async findPendingGate(
+    task: TaskRecord,
+    stage: ResolvedBlueprintStage,
+    asked: GateRecord[],
+    stageOutputsSummary: string,
+  ): Promise<BlueprintGate | null> {
+    const declared = asked.filter((gate) => gate.kind !== "question");
+    return this.findNextGate(task, stage, declared.at(-1), stageOutputsSummary);
   }
 
   /** The stage's next approval to ask for after `last`, leaving out those whose condition isn't met. */
@@ -1974,7 +2068,7 @@ export class BlueprintOrchestrator {
     gates: GateRecord[],
     transitions: StageTransition[],
   ): string | undefined {
-    const gate = gates.filter((g) => g.status === "answered").at(-1);
+    const gate = gates.filter((g) => g.status === "answered" && g.kind !== "question").at(-1);
     const entry = gate && blueprint.stageIndex[gate.stageName];
     const stage = entry && resolveStageAtScope(blueprint, entry.scopePath, gate.stageName);
     if (!stage) return undefined;
@@ -2117,10 +2211,52 @@ export class BlueprintOrchestrator {
     return messages.some((m) => m.startedAt) ? addRetryNote(prompt) : prompt;
   }
 
+  /** How many turns the task's foreman conversation has taken so far, persisted in its run messages. */
+  private async countForemanTurns(taskId: string): Promise<number> {
+    const root = findRootSession(await this.stateStore.listSessionsForTask(taskId));
+    if (!root?.primaryRunId) return 0;
+    return (await this.stateStore.listRunMessages(root.primaryRunId)).length;
+  }
+
+  /**
+   * Adopts sessions rebuilt from runs saved before sessions existed: stores the missing sessions
+   * and writes each old run's session id, so later stages resume the same conversations.
+   */
+  private async adoptLegacySessions(taskId: string, rootWorker: string): Promise<TaskSessionRecord[]> {
+    const [stored, runs] = await Promise.all([
+      this.stateStore.listSessionsForTask(taskId),
+      this.stateStore.listRunsForTask(taskId),
+    ]);
+    if (runs.length === 0) return stored;
+    if (stored.length > 0 && runs.every((run) => run.sessionId)) return stored;
+    const reconciled = reconcileTaskSessions(stored, runs, { taskId, rootWorker });
+    for (const session of reconciled.added) await this.stateStore.createSession(session);
+    for (const update of reconciled.updates) await this.stateStore.updateSession(update.id, update.patch);
+    for (const [runId, sessionId] of Object.entries(reconciled.sessionByRunId)) {
+      const run = runs.find((candidate) => candidate.id === runId);
+      if (run && !run.sessionId) await this.stateStore.updateRun(runId, { sessionId });
+    }
+    return reconciled.sessions;
+  }
+
   /** The task's root session: the foreman's conversation and the work-item thread. */
   private async ensureRootSession(taskId: string, rootWorker: string): Promise<TaskSessionRecord> {
-    const existing = findRootSession(await this.stateStore.listSessionsForTask(taskId));
-    if (existing) return existing;
+    const stored = await this.stateStore.listSessionsForTask(taskId);
+    const existing = findRootSession(stored);
+    if (existing) {
+      // Older runs may still need their session ids when a root session was saved before them.
+      const runs = await this.stateStore.listRunsForTask(taskId);
+      if (runs.some((run) => !run.sessionId)) {
+        return findRootSession(await this.adoptLegacySessions(taskId, rootWorker)) ?? existing;
+      }
+      return existing;
+    }
+    const runs = await this.stateStore.listRunsForTask(taskId);
+    if (runs.length > 0) {
+      const adopted = await this.adoptLegacySessions(taskId, rootWorker);
+      const adoptedRoot = findRootSession(adopted);
+      if (adoptedRoot) return adoptedRoot;
+    }
     const session = makeTaskSession({ taskId, workerName: rootWorker, isRoot: true, scopePath: [] });
     await this.stateStore.createSession(session);
     return session;
@@ -2159,6 +2295,12 @@ export class BlueprintOrchestrator {
     if (!root) {
       root = await this.ensureRootSession(task.id, factory.foreman || factory.blueprint?.worker || "foreman");
       sessions = await this.stateStore.listSessionsForTask(task.id);
+    } else {
+      const runs = await this.stateStore.listRunsForTask(task.id);
+      if (runs.some((run) => !run.sessionId)) {
+        sessions = await this.adoptLegacySessions(task.id, factory.foreman || factory.blueprint?.worker || "foreman");
+        root = findRootSession(sessions) ?? root;
+      }
     }
 
     if (opts.isBranch && !frame.sessionId) {
@@ -2178,22 +2320,15 @@ export class BlueprintOrchestrator {
 
     if (worker.name === frame.scopeWorker) {
       if (frame.scopePath.length === 0) return root;
-      // A task saved before sessions: adopt its active harness session as this scope's session.
-      if (frame.activeSessionId) {
-        const adopted = makeTaskSession({
-          taskId: task.id,
-          workerName: worker.name,
-          scopePath: frame.scopePath,
-          parentSessionId: root.id,
-        });
-        adopted.harnessSessionId = frame.activeSessionId;
-        await this.stateStore.createSession(adopted);
-        return adopted;
+      const existing = sessions.find((session) => !session.isRoot && session.workerName === worker.name);
+      if (existing) {
+        const runs = await this.stateStore.listRunsForTask(task.id);
+        if (!isSessionBusy(existing.id, runs)) return existing;
       }
       return this.createChildSession(task.id, worker.name, frame.scopePath, root.id);
     }
 
-    const existing = sessions.find((session) => session.workerName === worker.name);
+    const existing = sessions.find((session) => !session.isRoot && session.workerName === worker.name);
     const runs = await this.stateStore.listRunsForTask(task.id);
     if (existing && !isSessionBusy(existing.id, runs)) return existing;
     return this.createChildSession(task.id, worker.name, frame.scopePath, frame.sessionId ?? root.id);

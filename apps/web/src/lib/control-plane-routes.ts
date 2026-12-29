@@ -21,11 +21,11 @@ export function chatRoute(id: string): string {
   return `${CHAT_PATH}?${new URLSearchParams({ id }).toString()}`;
 }
 
-export const FOREMAN_PATH = "/foreman";
+export const MANAGER_PATH = "/manager";
 
-/** A Foreman Coordinator workspace route (static-export compatible query parameter). */
-export function foremanRoute(id?: string): string {
-  return id ? `${FOREMAN_PATH}?${new URLSearchParams({ id }).toString()}` : FOREMAN_PATH;
+/** A Factory Manager workspace route (static-export compatible query parameter). */
+export function managerRoute(id?: string): string {
+  return id ? `${MANAGER_PATH}?${new URLSearchParams({ id }).toString()}` : MANAGER_PATH;
 }
 
 interface LegacyTarget {
@@ -46,6 +46,7 @@ const STUDIO_TARGET: LegacyTarget = {
 };
 
 const LEGACY_PATHS: Record<string, LegacyTarget> = {
+  "/foreman": { path: MANAGER_PATH },
   "/gates": { path: HOME_ROUTE },
   "/blueprints": BLUEPRINT_TARGET,
   "/settings/admin/blueprint": BLUEPRINT_TARGET,

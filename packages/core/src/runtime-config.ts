@@ -93,11 +93,11 @@ export interface RuntimeCoordinatorStoreConfig {
 }
 
 export interface RuntimeCoordinatorConfig {
-  /** Set to false to opt out of the Foreman Coordinator workspace API & feature (default true). */
+  /** Set to false to opt out of the Factory Manager workspace API & feature (default true). */
   enabled?: boolean;
   /** "direct" (default server-side LLM tool-calling loop) or "sandbox" (no-repo CLI harness over MCP). */
   executionMode?: CoordinatorExecutionMode;
-  /** Maximum concurrent Foreman turns across workspaces on the dedicated coordinator lane (default 4). */
+  /** Maximum concurrent Factory Manager turns across workspaces on the dedicated coordinator lane (default 4). */
   maxConcurrentTurns?: number;
   /** Per-workspace wake cap per hour before the circuit breaker defers wakes (default 30). */
   maxWakesPerHour?: number;

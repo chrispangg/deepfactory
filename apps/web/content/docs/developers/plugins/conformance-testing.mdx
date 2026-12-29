@@ -16,6 +16,8 @@ description: Verify custom adapters against the reusable protocol conformance su
 
 The sandbox suite doesn't check folders or links. For a provider that touches the host's disk, copy the cases in `packages/adapter-sandbox-docker/test/links.test.ts`.
 
+`StateStore` adapters are exercised by the SQLite/PostgreSQL suites in `packages/adapter-store-drizzle/test/`: they cover task sessions (`createSession`, `getSession`, `updateSession`, `listSessionsForTask`), `RunRecord.sessionId`, and `GateRecord.kind` in addition to the existing task-step, retry and cut-off-run contracts.
+
 ## Example Conformance Test
 
 ```ts title="packages/adapter-example/test/conformance.test.ts"

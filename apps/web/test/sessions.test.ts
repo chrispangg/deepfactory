@@ -83,6 +83,7 @@ const sessions: TaskSessionSummary[] = [
     parentSessionId: "sess-root",
     scopePath: [],
     stageNames: ["build"],
+    latestRunId: "r1",
     status: "idle",
     tokens: 10,
     costUsd: 0.01,
@@ -95,6 +96,7 @@ const sessions: TaskSessionSummary[] = [
     parentSessionId: "sess-root",
     scopePath: [],
     stageNames: ["review"],
+    latestRunId: "r2",
     status: "idle",
     tokens: 5,
     costUsd: 0.005,
@@ -103,7 +105,7 @@ const sessions: TaskSessionSummary[] = [
   },
 ];
 
-function taskSource(): ChatSource {
+function taskSource(): Extract<ChatSource, { kind: "task" }> {
   const detail: TaskDetailResponse = {
     task,
     runs,
@@ -145,10 +147,34 @@ describe("task sessions in the chat", () => {
     expect(chat.sessionWorker).toBe("builder");
     expect(chat.runs.map((record) => record.id)).toEqual(["r1"]);
     expect(chat.gates).toHaveLength(0);
+    expect(chat.followUpRunId).toBe("r1");
 
     const reviewChat = buildChat(taskSource(), undefined, "sess-reviewer");
     expect(texts(taskSource(), "sess-reviewer")).toEqual(["reviewer summary"]);
     expect(reviewChat.gates.map((record) => record.id)).toEqual(["g1"]);
     expect(reviewChat.runs.map((record) => record.id)).toEqual(["r2"]);
   });
+});
+
+test("the foreman session shows ad-hoc questions even though the stage run asked them", () => {
+  const source = taskSource();
+  source.detail.gates = [
+    ...source.detail.gates,
+    {
+      ...gate,
+      id: "q1",
+      runId: "r1",
+      gateName: "question",
+      kind: "question",
+      stageName: "build",
+      prompt: "Which test command should I run?",
+      status: "answered",
+      responseAnswer: "revise",
+      responseNote: "Run bun test",
+    },
+  ];
+  const rootChat = buildChat(source, undefined, "sess-root");
+  expect(rootChat.gates.map((record) => record.id)).toContain("q1");
+  const builderChat = buildChat(source, undefined, "sess-builder");
+  expect(builderChat.gates.map((record) => record.id)).toContain("q1");
 });

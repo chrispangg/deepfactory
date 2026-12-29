@@ -452,7 +452,7 @@ export const api = {
       body: JSON.stringify(body),
     }),
 
-  // Foreman Coordinator Workspaces (/api/v1/workspaces)
+  // Factory Manager Workspaces (/api/v1/workspaces)
   listWorkspaces: (params?: { status?: string; limit?: number }) => {
     const qs = new URLSearchParams();
     if (params?.status) qs.set("status", params.status);

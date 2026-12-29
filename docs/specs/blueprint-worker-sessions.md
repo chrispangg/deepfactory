@@ -152,7 +152,7 @@ change and scope exit, (c) there is no foreman session and transition decisions 
   question unless a gate was pre-declared for that stage, and has no conversation to resume. The
   "chat" is a noticeboard assembled server-side from all runs (§2.5).
 
-### 2.4 Foreman Coordinator workspace (existing precedent, not blueprint path)
+### 2.4 Factory Manager workspace (existing precedent, not blueprint path; formerly Foreman Coordinator)
 
 `coordinator-loop.ts` (`CoordinatorLoop`: event wake loop, debounce, leases, rate limits) +
 `coordinator-runner.ts` (`CoordinatorTurnRunner.runTurn`, ModelGateway direct model turns) +
@@ -506,8 +506,8 @@ worker; dispatched leaf stages always belong to a worker that is not the enclosi
 
 ## 8. Out of scope (for this change)
 
-- Extending the Foreman **Coordinator workspace** to use blueprint tooling (workspace coordinator is
-  unchanged; the blueprint foreman is a separate harness run).
+- Extending the **Factory Manager workspace** to use blueprint tooling (the manager is unchanged; the
+  work item's Factory Foreman is a separate harness run).
 - Per-session budgets (task budgets already cover all runs via `listRunTree`).
 - Session sharing links / external viewers.
 - Reworking sub-agent (MCP `spawnChildRun`) presentation; it already renders under **Sub-agents**
@@ -551,20 +551,29 @@ worker; dispatched leaf stages always belong to a worker that is not the enclosi
 
 Delivered in this change:
 
-- **Sessions (Slice A/B):** `TaskSessionRecord` in protocol + sqlite/pg stores (+ PG migration `0019`), `RunRecord.sessionId`, `ScopeFrame.sessionId`; orchestrator resolves one conversation per `(task, worker)` — inline stages share the scope's session, delegated stages reuse the worker's idle session or get a child session, send-backs and nested-scope exits resume the worker's existing conversation, parallel branches get their own child sessions. `deriveTaskSessions` rebuilds sessions for tasks saved before the feature; `summarizeTaskSessions` feeds the API. Stage runs become children of the foreman run once it exists (`parentRunId`).
-- **API:** task detail carries `sessions[]`, `foremanRunId` and a `sessionId` on every run (legacy tasks included); `GET /api/tasks/:id/sessions`; `GET /api/sessions/:id` (session, runs, gates, events).
-- **Agent foreman (Slice F):** foreman run lives in the root session (`primaryRunId`), woken by follow-up turns per decision; `foreman.ts` builds the decision prompt and parses actions from tool output or JSON text; orchestrator validates `decide` / `open_gate` / `ask_user` / `message_worker` / `finish`, retries invalid replies, and falls back to the evaluator after 3 invalid replies or `maxForemanTurns`. Ad-hoc questions are `GateRecord.kind = "question"`. `message_worker` sends a follow-up to a worker session's latest run and returns its reply before the next consultation. `rules` mode (mock agents, `DEEPFACTORY_BLUEPRINT_FOREMAN=rules`/`blueprint.foreman: rules`, or `forceHarnessType: "mock"`) keeps the old evaluator path untouched.
-- **Foreman MCP tools:** `decide`, `open_gate`, `ask_user`, `message_worker`, `finish`, `read_session`, `read_run` are offered to a task's foreman run on the existing multi-agent MCP endpoint; `orchestrator.recordForemanAction` validates them against the current stage and stores the action on the run until the turn ends. Workers reach the foreman through the existing mailbox tools (`send_mailbox_message` to their parent = the foreman run); unread questions are included in the next decision prompt.
-- **Web UI (Slice C, initial):** task chat shows a **Sessions** strip (root foreman session first, then workers, with stage names and running/waiting badges); `?id=<taskId>&session=<sessionId>` opens that session's own transcript (its runs, messages, events and gates only) with an **Overview** pill back to the whole task. Data comes from the task detail response; offline sample data is unchanged.
-- **Docs & config:** user-guide pages updated (chat/sessions, follow-ups, blueprints & gates, runtime.yaml `blueprint.foreman` / `maxForemanTurns`); runtime config + CLI wiring for `blueprintForeman` / `maxForemanTurns` (`DEEPFACTORY_BLUEPRINT_FOREMAN`).
-- **Tests:** `packages/core/test/sessions-foreman.test.ts` (rules-mode sessions, send-back resume, scripted foreman gates/questions/finish, agent-mode foreman run + evaluator fallback, message_worker), `apps/web/test/sessions.test.ts` (session filtering in the chat), plus existing core/server/store/web/parallel suites run green.
+- **Sessions (Slice A/B):** `TaskSessionRecord` in protocol + sqlite/pg stores (+ PG migration `0019`), `RunRecord.sessionId`, `ScopeFrame.sessionId`; orchestrator resolves one conversation per `(task, worker)` — inline stages share the scope's session, delegated stages reuse the worker's idle session or get a child session, send-backs and nested-scope exits resume the worker's existing conversation, parallel branches get their own child sessions, and merge runs belong to the scope session. Stage runs become children of the foreman run (`parentRunId`). Legacy runs are backfilled by `deriveTaskSessions`/`reconcileTaskSessions`; the next stage adopts the derived sessions and their harness/snapshot state by writing `sessionId` onto old runs, and the deprecated `ScopeFrame.activeSessionId`/`activeCheckpointKey` fields have been removed.
+- **API:** task detail carries `sessions[]`, `foremanRunId` and a `sessionId` on every run (legacy tasks included); `GET /api/v1/tasks/:id/sessions` (also `/api/tasks/:id/sessions`) and `GET /api/v1/sessions/:id` (also `/api/sessions/:id`). Session routes follow the same auth/RBAC as other `/api/*` routes and are covered by `server.test.ts`.
+- **Agent foreman (Slice F):** the long-lived foreman run opens in the root session (`primaryRunId`) at intake with an intake turn and is woken by follow-up turns; `foreman.ts` builds the intake/decision prompts and parses actions from tool output or JSON text. Orchestrator validates `decide` / `open_gate` / `ask_user` / `message_worker` / `finish`, retries invalid replies, prevents deciding past a declared approval gate, returns ad-hoc question prompts and answers to the foreman context, and falls back to the evaluator after 3 invalid replies or `maxForemanTurns` (counted from the foreman run's persisted turn messages, so it survives gate pauses/restarts). `message_worker` sends a follow-up to a worker session's latest run and returns its reply before the next consultation. `rules` mode (mock agents, `DEEPFACTORY_BLUEPRINT_FOREMAN=rules`/`blueprint.foreman: rules`, or `forceHarnessType: "mock"`) keeps the evaluator path.
+- **Foreman MCP tools:** `decide`, `open_gate`, `ask_user`, `message_worker`, `finish`, `read_session`, `read_run` are offered to a task's foreman run on the existing multi-agent MCP endpoint; `orchestrator.recordForemanAction` validates them against the current stage and stores the action on the run until the turn ends. Workers reach the foreman with either `send_mailbox_message` to their parent (the foreman run) or the new `message_foreman` tool; unread messages are included in the next foreman decision prompt.
+- **Web UI (Slice C):** task chat shows a **Sessions** strip ordered as a tree (root foreman session first, children indented, with stage names, model/tokens/cost in the title, and running/waiting badges); `?id=<taskId>&session=<sessionId>` opens that session's own transcript with an **Overview** pill back to the whole task. The foreman root session shows ad-hoc questions the foreman asked; a finished session's composer continues the session's latest run, and an active task's work-item composer targets the foreman session (with stage runs still available to pick when several run at once). Offline sample data derives sessions for its task details.
+- **Docs & config:** user-guide, reference, plugin, and self-hosting pages updated (chat/sessions, follow-ups, blueprints & gates, `runtime.yaml` `blueprint.foreman` / `maxForemanTurns`, `DEEPFACTORY_BLUEPRINT_FOREMAN`, REST session routes, storage/session columns, foreman MCP tools, `docs/DESIGN.md` §8). Runtime config + CLI wiring for `blueprintForeman` / `maxForemanTurns`.
+- **Tests:** `packages/core/test/sessions-foreman.test.ts` (rules-mode sessions, send-back resume, nested scope, parallel/merge sessions, scripted foreman gates/questions/finish, gate-skip guardrail, agent-mode foreman run + evaluator fallback, `maxForemanTurns` persistence, `message_worker`, legacy session reconciliation), `packages/core/test/server.test.ts` (task detail and session routes/aliases), `packages/adapter-store-drizzle/test/task-step.test.ts` (worker sessions, `RunRecord.sessionId`, question gates for SQLite/PostgreSQL), `apps/web/test/sessions.test.ts` (session filtering, follow-up target, foreman question visibility), plus existing core/server/store/web/parallel suites.
 
-Not done yet (follow-ups):
+Deliberate differences / still to consider:
 
-- Session-view composer for a **finished** session still shows the task's "start a new run" path; wiring it to a run follow-up on the session's latest run is the next step.
-- Worker→foreman questions are picked up at the foreman's next decision (mailbox), not mid-stage waking the foreman while the worker waits.
-- The task page remains the merged **overview**; the foreman's transcript is the root session view, not the default screen.
-- Slice E cleanup: `ScopeFrame.activeSessionId`/`activeCheckpointKey` are still written for compatibility and only read to adopt sessions of tasks saved before this change.
+- Worker→foreman questions are queued (`message_foreman`/mailbox) and delivered on the foreman's next decision; they do not synchronously wake and block a running worker mid-stage.
+- The task page keeps the merged **overview** as its default screen, with the foreman's root session one click away in the Sessions strip (so existing approval/chat flows stay unchanged).
 - The blueprint's entry stage is still chosen by the start evaluator (`chooseStart`); the foreman decides every transition after the first stage.
-- Postgres store changes and migration `0019` compile but were not exercised against a live Postgres here; offline sample data was not extended with sessions.
-- Full `bun test` in this container is long-running; suites needing `git-http-backend`/`ssh-keygen` are unavailable in this environment.
+- Inline foreman stages run as stage runs in the root session (with stage headings) rather than as turns on the foreman primary run.
+- Transition decisions are recorded as `stage_transition` events; there is no separate decision-card UI component beyond the stage heading/reason text.
+- PostgreSQL store changes and migration `0019` were exercised by the Docker and PostgreSQL CI job; offline sample tasks derive sessions dynamically instead of carrying a synthetic foreman run.
+
+## Role terminology (Factory Manager split)
+
+DeepFactory now distinguishes three roles explicitly:
+
+- **Factory Manager** — the project/workspace-level manager (`/manager`, formerly the Foreman Coordinator). It manages incoming work and factory health, dispatches standalone worker runs and Blueprint tasks, and maintains the Task Board and Workspace Library. It does not orchestrate Blueprint stages; `get_factory_health` reports factory/worker/queue/gate health.
+- **Factory Foreman** — the work-item-level Blueprint coordinator (one run/session per task, `workers/foreman/worker.md`). It owns stage transitions, declared gates, worker handoffs, and the requester conversation for that work item.
+- **Workers** — stage executors such as `planner`, `implementer`, and `reviewer`. They do the actual investigation, implementation, and review.
+
+The workspace API remains `/api/v1/workspaces` and `/foreman` redirects to `/manager`; the legacy `foreman` API feature alias and document `authorKind: "foreman"` rows remain accepted for compatibility.
