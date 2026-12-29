@@ -198,7 +198,7 @@ function StageDetails({
           {(stage.prompt || stage.promptFile) && (
             <InspectorSection title="Instructions">
               {stage.prompt && (
-                <p className="rounded-[2px] border border-border bg-muted p-3 font-sans whitespace-pre-wrap break-words text-foreground">
+                <p className="rounded-md border border-border bg-muted p-3 font-sans whitespace-pre-wrap break-words text-foreground">
                   {stage.prompt}
                 </p>
               )}
@@ -239,7 +239,7 @@ function StageDetails({
                 {stage.gates.map((gate) => (
                   <li
                     key={gate.name}
-                    className="rounded-[2px] border border-border bg-card p-2.5"
+                    className="rounded-md border border-border bg-card p-2.5"
                   >
                     <p className="font-mono text-xs text-foreground">
                       {gate.name}
@@ -444,7 +444,7 @@ export function ServerFactoryView({
 
   const tabClass = (isActive: boolean) =>
     cn(
-      "inline-flex h-7 items-center gap-1.5 rounded-[2px] px-2.5 font-mono text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-signal",
+      "inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 font-mono text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-signal",
       isActive ? "bg-foreground text-background" : "text-muted-foreground hover:text-foreground",
     );
 
@@ -468,7 +468,7 @@ export function ServerFactoryView({
         <div
           role="tablist"
           aria-label="Server factory view"
-          className="flex shrink-0 items-center gap-0.5 rounded-[2px] border border-border bg-card p-0.5"
+          className="flex shrink-0 items-center gap-0.5 rounded-md border border-border bg-card p-0.5"
         >
           <button
             type="button"
@@ -524,7 +524,7 @@ export function ServerFactoryView({
               ].map((stat) => (
                 <div
                   key={stat.label}
-                  className="rounded-[2px] border border-border bg-card px-4 py-3"
+                  className="rounded-md border border-border bg-card px-4 py-3"
                 >
                   <div className="font-mono text-[11px] tracking-wider text-muted-foreground uppercase">
                     {stat.label}
@@ -619,7 +619,7 @@ export function ServerFactoryView({
               <h2 className="font-mono text-xs font-semibold tracking-wider text-foreground uppercase">
                 Workers ({workers.length})
               </h2>
-              <div className="overflow-x-auto rounded-[2px] border border-border bg-card">
+              <div className="overflow-x-auto rounded-md border border-border bg-card">
                 <table className="w-full text-left text-xs">
                   <thead>
                     <tr className="border-b border-border bg-muted font-mono text-[11px] text-muted-foreground uppercase">
@@ -690,7 +690,7 @@ export function ServerFactoryView({
                   {runners.map((runner) => (
                     <div
                       key={runner.name}
-                      className="rounded-[2px] border border-border bg-card p-4 text-xs"
+                      className="rounded-md border border-border bg-card p-4 text-xs"
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-mono font-medium text-foreground">{runner.name}</span>
@@ -713,7 +713,7 @@ export function ServerFactoryView({
                 <h2 className="font-mono text-xs font-semibold tracking-wider text-foreground uppercase">
                   Default repositories ({factory.repositories.length})
                 </h2>
-                <ul className="divide-y divide-border rounded-[2px] border border-border bg-card text-xs">
+                <ul className="divide-y divide-border rounded-md border border-border bg-card text-xs">
                   {factory.repositories.map((repo) => (
                     <li
                       key={`${repo.codeForge}:${repo.owner}/${repo.name}`}
@@ -739,7 +739,7 @@ export function ServerFactoryView({
                   {scorers.map((scorer) => (
                     <div
                       key={scorer.slug}
-                      className="rounded-[2px] border border-border bg-card p-4 text-xs"
+                      className="rounded-md border border-border bg-card p-4 text-xs"
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-medium text-foreground">{scorer.name}</span>
@@ -869,7 +869,7 @@ export function ServerFactoryView({
                                 title={file.path}
                                 onClick={() => setSelectedFilePath(file.path)}
                                 className={cn(
-                                  "flex w-full items-center justify-between gap-2 rounded-[2px] border-l-2 px-2 py-1.5 text-left font-mono text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-signal",
+                                  "flex w-full items-center justify-between gap-2 rounded-md border-l-2 px-2 py-1.5 text-left font-mono text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-signal",
                                   isActive
                                     ? "border-signal bg-secondary text-foreground"
                                     : "border-transparent text-muted-foreground hover:bg-secondary/60 hover:text-foreground",
@@ -900,7 +900,7 @@ export function ServerFactoryView({
                     aria-label="Factory file"
                     value={activeFile?.path ?? ""}
                     onChange={(e) => setSelectedFilePath(e.target.value)}
-                    className="h-9 min-w-0 flex-1 rounded-[2px] border border-border bg-card px-2.5 font-mono text-xs text-foreground focus-visible:border-signal focus-visible:outline-none"
+                    className="h-9 min-w-0 flex-1 rounded-md border border-border bg-card px-2.5 font-mono text-xs text-foreground focus-visible:border-signal focus-visible:outline-none"
                   >
                     {fileGroups.map((group) => (
                       <optgroup key={group.category} label={group.label}>
@@ -932,7 +932,7 @@ export function ServerFactoryView({
                       </span>
                     </div>
                     <div className="flex shrink-0 items-center gap-1.5">
-                      <span className="inline-flex items-center gap-1 rounded-[2px] border border-border bg-card px-2 py-0.5 font-mono text-[11px] text-muted-foreground">
+                      <span className="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-0.5 font-mono text-[11px] text-muted-foreground">
                         <Lock className="size-3" aria-hidden />
                         Read-only
                       </span>

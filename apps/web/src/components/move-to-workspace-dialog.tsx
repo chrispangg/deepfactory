@@ -119,7 +119,7 @@ export function MoveToWorkspaceDialog({
                     <label
                       key={workspace.id}
                       className={cn(
-                        "flex cursor-pointer items-center gap-2.5 rounded-[2px] border px-3 py-2 transition-colors",
+                        "flex cursor-pointer items-center gap-2.5 rounded-md border px-3 py-2 transition-colors",
                         isSelected
                           ? "border-signal bg-signal-surface text-foreground"
                           : "border-border bg-card text-foreground hover:bg-muted",
@@ -164,7 +164,7 @@ export function MoveToWorkspaceDialog({
             {error && (
               <p
                 role="alert"
-                className="rounded-[2px] border border-status-fail/50 bg-status-fail-surface px-3 py-2 font-mono text-xs text-status-fail"
+                className="rounded-md border border-status-fail/50 bg-status-fail-surface px-3 py-2 font-mono text-xs text-status-fail"
               >
                 {error}
               </p>

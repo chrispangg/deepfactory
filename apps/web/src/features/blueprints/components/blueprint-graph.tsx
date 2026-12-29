@@ -126,7 +126,7 @@ function StageNode({ data }: NodeProps<Node<StageNodeData>>) {
     <div
       aria-current={border && (!stage.isGroup || groupState) ? "step" : undefined}
       className={cn(
-        "size-full rounded-[2px] border",
+        "size-full rounded-md border",
         stage.isGroup ? "bg-muted/50" : "bg-card",
         step?.state === "approval" && "bg-signal-surface",
         border ?? "border-border",
@@ -142,7 +142,7 @@ function StageNode({ data }: NodeProps<Node<StageNodeData>>) {
           style={rowStyle}
           className={cn(
             rowClass,
-            "nopan pointer-events-auto cursor-pointer rounded-[2px] outline-none hover:bg-secondary focus-visible:ring-2 focus-visible:ring-signal",
+            "nopan pointer-events-auto cursor-pointer rounded-md outline-none hover:bg-secondary focus-visible:ring-2 focus-visible:ring-signal",
           )}
         >
           {content}
@@ -349,12 +349,12 @@ export function BlueprintGraph({
         <Controls
           showInteractive={false}
           fitViewOptions={{ padding: 0.05, maxZoom: 1 }}
-          className="!rounded-[2px] !border !border-border !bg-card !text-foreground !shadow-none [&>button]:!border-border [&>button]:!bg-card [&>button]:!text-foreground [&>button:hover]:!bg-muted"
+          className="!rounded-md !border !border-border !bg-card !text-foreground !shadow-none [&>button]:!border-border [&>button]:!bg-card [&>button]:!text-foreground [&>button:hover]:!bg-muted"
         />
         <Links layout={layout} palette={palette} />
       </ReactFlow>
       {(styles.has("sentBack") || styles.has("sendBack")) && (
-        <div className="pointer-events-none absolute right-3 bottom-3 flex items-center gap-4 rounded-[2px] border border-border bg-card/95 px-3 py-1.5 text-xs text-muted-foreground">
+        <div className="pointer-events-none absolute right-3 bottom-3 flex items-center gap-4 rounded-md border border-border bg-card/95 px-3 py-1.5 text-xs text-muted-foreground">
           {styles.has("sentBack") && (
             <LegendLine style="sentBack" palette={palette}>
               Was sent back

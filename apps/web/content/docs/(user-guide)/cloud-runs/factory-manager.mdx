@@ -100,9 +100,10 @@ The `/manager?id=<workspaceId>` workspace has three resizable panes: the navigat
 
 ### Variant A Task Board (`Tasks` Tab)
 
-- Switch between a dense **List** view and a wide-screen 4-column **Kanban** board (`Queued`, `In Progress`, `Needs You & Review`, `Done`), plus a toggle to show `Cancelled` tasks.
-- Each card displays its monotonic `taskKey` (`DF-1`), priority, tags, live `notes`, linked Blueprint stage track chips, and PR link chips.
-- Quick actions let you **Approve** open gates inline, **Stop** active child runs, **Inspect** a linked worker side-by-side, change status, or create and edit tasks with `expectedVersion` conflict protection.
+- Switch between a dense **List** view and a vertically stacked **Kanban** board (`Queued`, `In Progress`, `Needs You & Review`, `Done`), plus a toggle to show `Cancelled` tasks.
+- Kanban groups render as full-width sections with one consistent single-line task row per item (`taskKey`, priority, truncated title, status, linked PR/thread markers, version).
+- Click a task row to open its detail dialog with the full **description**, live `notes`, tags, linked Blueprint stage track, run/PR links, and quick actions.
+- From the task detail dialog you can **Open thread** (worker inspector) or **Full chat** (`/chat?id=…`), **Approve** open gates, **Stop** active child runs, change status, or edit the task with `expectedVersion` conflict protection. List view keeps the richer cards with inline status, Inspect, Approve, and Stop controls.
 - Live `project_task_updated` SSE events keep the board synchronized as the Factory Manager and workers update tasks.
 
 ### Workspace Library Browser (`Library` Tab)

@@ -105,7 +105,7 @@ export function StageStrip({
             aria-expanded={isOutlineOpen}
             onClick={onToggleOutline}
             className={cn(
-              "ml-auto flex h-8 shrink-0 items-center gap-1.5 rounded-[2px] text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-signal",
+              "ml-auto flex h-8 shrink-0 items-center gap-1.5 rounded-md text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-signal",
               // On a phone the whole strip opens the stages.
               "max-lg:after:absolute max-lg:after:inset-0",
             )}
@@ -148,7 +148,7 @@ export function StageStrip({
               type="button"
               onClick={onShowSubAgents}
               title="See the sub-agents under Details"
-              className="relative z-1 flex items-center rounded-[2px] underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-signal"
+              className="relative z-1 flex items-center rounded-md underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-signal"
             >
               <SubAgentProgressBar progress={subAgents} className="text-foreground/85" />
             </button>

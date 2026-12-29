@@ -2,21 +2,31 @@
 
 import {
   Check,
+  ChevronRight,
   Columns3,
   ExternalLink,
   GitPullRequest,
   List,
+  MessageSquare,
   Pencil,
   Plus,
   Square,
   Trash2,
   X,
 } from "lucide-react";
+import Link from "next/link";
 import { type FormEvent, useId, useMemo, useState } from "react";
 import { StageTrack } from "@/components/stage-track";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { chatRoute } from "@/lib/control-plane-routes";
 import type { RequestItem } from "@/lib/requests";
 import { cn } from "@/lib/utils";
 import type {
@@ -118,7 +128,7 @@ const KANBAN_COLUMNS: Array<{
 ];
 
 const SELECT_CLASS =
-  "h-7 rounded-[2px] border border-border bg-background px-1.5 font-mono text-[11px] text-foreground focus-visible:border-signal focus-visible:outline-none disabled:opacity-50 [&>option]:bg-popover [&>option]:text-popover-foreground";
+  "h-7 rounded-md border border-border bg-background px-1.5 font-mono text-[11px] text-foreground focus-visible:border-signal focus-visible:outline-none disabled:opacity-50 [&>option]:bg-popover [&>option]:text-popover-foreground";
 
 function parseTagsInput(raw: string): string[] {
   return [...new Set(raw.split(",").map((t) => t.trim()).filter(Boolean))];
@@ -263,7 +273,7 @@ function TaskForm({
   return (
     <form
       onSubmit={handleSubmit}
-      className="space-y-2.5 rounded-[2px] border-2 border-border-strong bg-card p-3"
+      className="space-y-2.5 rounded-md border-2 border-border-strong bg-card p-3"
     >
       <div className="flex items-center justify-between gap-2">
         <span className="font-mono text-[11px] font-semibold tracking-wider text-foreground uppercase">
@@ -412,6 +422,7 @@ function TaskCard({
   busy,
   onStatusChange,
   onEdit,
+  onOpen,
   onInspect,
   onApproveGate,
   onStopRun,
@@ -425,6 +436,7 @@ function TaskCard({
   busy: boolean;
   onStatusChange: (status: ProjectTaskStatus) => void;
   onEdit: () => void;
+  onOpen: () => void;
   onInspect: (id: string) => void;
   onApproveGate: (gate: GateRecord) => void;
   onStopRun: (runId: string) => void;
@@ -439,7 +451,7 @@ function TaskCard({
     <article
       aria-label={`Task ${task.taskKey}`}
       className={cn(
-        "space-y-2 rounded-[2px] border bg-card p-2.5 transition-colors",
+        "space-y-2 rounded-md border bg-card p-2.5 transition-colors",
         isNeedsAttention
           ? "border-signal/60 border-l-2 border-l-signal bg-signal-surface"
           : isInspected
@@ -452,11 +464,11 @@ function TaskCard({
         <span className="font-semibold tracking-wider text-foreground tabular-nums">
           {task.taskKey}
         </span>
-        <span className={cn("rounded-[2px] border px-1.5 py-0.5 uppercase", priorityInfo.className)}>
+        <span className={cn("rounded-md border px-1.5 py-0.5 uppercase", priorityInfo.className)}>
           {priorityInfo.label}
         </span>
         {showStatusPill && (
-          <span className={cn("rounded-[2px] border px-1.5 py-0.5 uppercase", statusInfo.badgeClass)}>
+          <span className={cn("rounded-md border px-1.5 py-0.5 uppercase", statusInfo.badgeClass)}>
             {statusInfo.label}
           </span>
         )}
@@ -467,7 +479,7 @@ function TaskCard({
             aria-label={`Edit ${task.taskKey}`}
             title={`Edit ${task.taskKey}`}
             onClick={onEdit}
-            className="rounded-[2px] p-0.5 text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-signal"
+            className="rounded-md p-0.5 text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-signal"
           >
             <Pencil className="size-3" />
           </button>
@@ -476,7 +488,14 @@ function TaskCard({
 
       {/* Title */}
       <h4 className="font-sans text-[13px] font-medium leading-snug text-foreground break-words">
-        {task.title}
+        <button
+          type="button"
+          onClick={onOpen}
+          title="Open task details"
+          className="text-left underline-offset-4 outline-none hover:underline focus-visible:underline"
+        >
+          {task.title}
+        </button>
       </h4>
 
       {/* Tags */}
@@ -485,7 +504,7 @@ function TaskCard({
           {task.tags.map((tag) => (
             <li
               key={tag}
-              className="rounded-[2px] border border-border bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground"
+              className="rounded-md border border-border bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground"
             >
               #{tag}
             </li>
@@ -502,7 +521,7 @@ function TaskCard({
 
       {/* Linked Blueprint StageTrack */}
       {linked.stageRequest?.stages && linked.stageRequest.stages.length > 0 && (
-        <div className="rounded-[2px] border border-border bg-background/70 px-2 py-1">
+        <div className="rounded-md border border-border bg-background/70 px-2 py-1">
           <StageTrack steps={linked.stageRequest.stages} />
         </div>
       )}
@@ -518,7 +537,7 @@ function TaskCard({
               href={pr.url}
               target="_blank"
               rel="noreferrer"
-              className="inline-flex items-center gap-1 rounded-[2px] border border-status-ok/45 bg-status-ok-surface px-1.5 py-0.5 text-status-ok transition-colors hover:border-status-ok"
+              className="inline-flex items-center gap-1 rounded-md border border-status-ok/45 bg-status-ok-surface px-1.5 py-0.5 text-status-ok transition-colors hover:border-status-ok"
             >
               <GitPullRequest className="size-3 shrink-0" aria-hidden />
               <span>{pr.number ? `PR #${pr.number}` : "PR"}</span>
@@ -526,7 +545,7 @@ function TaskCard({
             </a>
           ))}
           {task.linkedRunIds.length > 0 && !linked.stageRequest && (
-            <span className="rounded-[2px] border border-border bg-secondary px-1.5 py-0.5 text-muted-foreground">
+            <span className="rounded-md border border-border bg-secondary px-1.5 py-0.5 text-muted-foreground">
               {task.linkedRunIds.length === 1
                 ? task.linkedRunIds[0]
                 : `${task.linkedRunIds.length} runs`}
@@ -602,6 +621,352 @@ function TaskCard({
   );
 }
 
+function TaskRow({
+  task,
+  linked,
+  canWrite,
+  showStatusPill,
+  isInspected,
+  onOpen,
+  onEdit,
+}: {
+  task: ProjectTaskRecord;
+  linked: LinkedWorkInfo;
+  canWrite: boolean;
+  showStatusPill: boolean;
+  isInspected: boolean;
+  onOpen: () => void;
+  onEdit: () => void;
+}) {
+  const statusInfo = STATUS_META[task.status];
+  const priorityInfo = PRIORITY_META[task.priority];
+  const isNeedsAttention = task.status === "needs_you" || linked.openGate !== null;
+
+  return (
+    <div
+      aria-label={`Task ${task.taskKey}`}
+      className={cn(
+        "group flex h-8 items-center gap-1.5 rounded-md border bg-card pr-1.5 transition-colors",
+        isNeedsAttention
+          ? "border-signal/60 border-l-2 border-l-signal bg-signal-surface"
+          : isInspected
+            ? "border-foreground"
+            : "border-border",
+        "hover:border-foreground/50",
+      )}
+    >
+      <button
+        type="button"
+        onClick={onOpen}
+        aria-label={`Open task ${task.taskKey}: ${task.title}`}
+        title={`${task.taskKey} — ${task.title}`}
+        className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-signal"
+      >
+        <span className="w-11 shrink-0 font-mono text-[11px] font-semibold tracking-wider text-foreground tabular-nums">
+          {task.taskKey}
+        </span>
+        <span
+          className={cn(
+            "shrink-0 rounded-sm border px-1 py-px font-mono text-[9px] uppercase",
+            priorityInfo.className,
+          )}
+        >
+          {priorityInfo.label}
+        </span>
+        <span className="min-w-0 flex-1 truncate font-sans text-xs text-foreground">
+          {task.title}
+        </span>
+        {showStatusPill && (
+          <span
+            className={cn(
+              "shrink-0 rounded-sm border px-1 py-px font-mono text-[9px] uppercase",
+              statusInfo.badgeClass,
+            )}
+          >
+            {statusInfo.label}
+          </span>
+        )}
+        {linked.prRefs.length > 0 && (
+          <GitPullRequest className="size-3 shrink-0 text-status-ok" aria-hidden />
+        )}
+        {linked.inspectId && (
+          <MessageSquare className="size-3 shrink-0 text-muted-foreground" aria-hidden />
+        )}
+        <span className="shrink-0 font-mono text-[10px] text-muted-foreground tabular-nums">
+          v{task.version}
+        </span>
+      </button>
+      {canWrite && (
+        <button
+          type="button"
+          aria-label={`Edit ${task.taskKey}`}
+          title={`Edit ${task.taskKey}`}
+          onClick={onEdit}
+          className="shrink-0 rounded-md p-1 text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-signal"
+        >
+          <Pencil className="size-3" aria-hidden />
+        </button>
+      )}
+      <ChevronRight className="size-3 shrink-0 text-muted-foreground/60" aria-hidden />
+    </div>
+  );
+}
+
+function TaskDetailDialog({
+  task,
+  linked,
+  canWrite,
+  busy,
+  onClose,
+  onEdit,
+  onInspect,
+  onStatusChange,
+  onApproveGate,
+  onStopRun,
+  onStopTask,
+}: {
+  task: ProjectTaskRecord;
+  linked: LinkedWorkInfo;
+  canWrite: boolean;
+  busy: boolean;
+  onClose: () => void;
+  onEdit: () => void;
+  onInspect: (id: string) => void;
+  onStatusChange: (status: ProjectTaskStatus) => void;
+  onApproveGate: (gate: GateRecord) => void;
+  onStopRun: (runId: string) => void;
+  onStopTask: (taskId: string) => void;
+}) {
+  const statusInfo = STATUS_META[task.status];
+  const priorityInfo = PRIORITY_META[task.priority];
+  const isNeedsAttention = task.status === "needs_you" || linked.openGate !== null;
+  const threadId = linked.inspectId;
+
+  const openThread = () => {
+    if (!threadId) return;
+    onClose();
+    onInspect(threadId);
+  };
+
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+    >
+      <DialogContent
+        data-slot="task-detail-dialog"
+        className="flex max-h-[85vh] w-full flex-col gap-0 overflow-hidden p-0 sm:max-w-lg"
+      >
+        <div className="shrink-0 space-y-1.5 border-b border-border px-4 py-3 pr-10">
+          <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
+            <span className="font-semibold tracking-wider text-foreground tabular-nums">
+              {task.taskKey}
+            </span>
+            <span
+              className={cn(
+                "rounded-md border px-1.5 py-0.5 uppercase",
+                priorityInfo.className,
+              )}
+            >
+              {priorityInfo.label}
+            </span>
+            <span
+              className={cn("rounded-md border px-1.5 py-0.5 uppercase", statusInfo.badgeClass)}
+            >
+              {statusInfo.label}
+            </span>
+            <span className="ml-auto text-muted-foreground tabular-nums">v{task.version}</span>
+          </div>
+          <DialogTitle className="font-sans text-sm font-semibold leading-snug text-foreground break-words">
+            {task.title}
+          </DialogTitle>
+          <DialogDescription className="sr-only">
+            Details for task {task.taskKey}
+          </DialogDescription>
+        </div>
+
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-3">
+          <div className="space-y-1">
+            <h3 className="font-mono text-[10px] tracking-wider text-muted-foreground uppercase">
+              Description
+            </h3>
+            {task.description ? (
+              <p className="font-sans text-xs leading-relaxed whitespace-pre-wrap text-foreground break-words">
+                {task.description}
+              </p>
+            ) : (
+              <p className="font-sans text-xs text-muted-foreground">No description.</p>
+            )}
+          </div>
+
+          {task.notes && (
+            <div className="space-y-1">
+              <h3 className="font-mono text-[10px] tracking-wider text-muted-foreground uppercase">
+                Live notes
+              </h3>
+              <p className="border-l-2 border-border pl-2 font-sans text-xs leading-snug text-muted-foreground break-words whitespace-pre-wrap">
+                {task.notes}
+              </p>
+            </div>
+          )}
+
+          {task.tags.length > 0 && (
+            <div className="space-y-1">
+              <h3 className="font-mono text-[10px] tracking-wider text-muted-foreground uppercase">
+                Tags
+              </h3>
+              <ul className="flex flex-wrap gap-1" aria-label={`Tags for ${task.taskKey}`}>
+                {task.tags.map((tag) => (
+                  <li
+                    key={tag}
+                    className="rounded-md border border-border bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground"
+                  >
+                    #{tag}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {linked.stageRequest?.stages && linked.stageRequest.stages.length > 0 && (
+            <div className="rounded-md border border-border bg-background/70 px-2 py-1">
+              <StageTrack steps={linked.stageRequest.stages} />
+            </div>
+          )}
+
+          {(linked.prRefs.length > 0 ||
+            task.linkedRunIds.length > 0 ||
+            task.linkedTaskIds.length > 0) && (
+            <div className="space-y-1">
+              <h3 className="font-mono text-[10px] tracking-wider text-muted-foreground uppercase">
+                Linked work
+              </h3>
+              <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
+                {linked.prRefs.map((pr) => (
+                  <a
+                    key={pr.url}
+                    href={pr.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 rounded-md border border-status-ok/45 bg-status-ok-surface px-1.5 py-0.5 text-status-ok transition-colors hover:border-status-ok"
+                  >
+                    <GitPullRequest className="size-3 shrink-0" aria-hidden />
+                    <span>{pr.number ? `PR #${pr.number}` : "PR"}</span>
+                    <ExternalLink className="size-2.5 shrink-0" aria-hidden />
+                  </a>
+                ))}
+                {task.linkedRunIds.map((runId) => (
+                  <span
+                    key={runId}
+                    className="rounded-md border border-border bg-secondary px-1.5 py-0.5 text-muted-foreground"
+                  >
+                    {runId}
+                  </span>
+                ))}
+                {task.linkedTaskIds.map((taskId) => (
+                  <span
+                    key={taskId}
+                    className="rounded-md border border-border bg-secondary px-1.5 py-0.5 text-muted-foreground"
+                  >
+                    {taskId}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-t border-border bg-muted/30 px-4 py-2.5">
+          {threadId && (
+            <Button
+              type="button"
+              size="xs"
+              onClick={openThread}
+              className="font-mono text-[11px]"
+            >
+              <MessageSquare className="size-3" aria-hidden />
+              Open thread
+            </Button>
+          )}
+          {threadId && (
+            <Button asChild size="xs" variant="outline" className="font-mono text-[11px]">
+              <Link href={chatRoute(threadId)} title="Open full chat">
+                Full chat
+                <ExternalLink className="size-3" aria-hidden />
+              </Link>
+            </Button>
+          )}
+
+          {canWrite && linked.openGate && (
+            <Button
+              type="button"
+              size="xs"
+              disabled={busy}
+              onClick={() => onApproveGate(linked.openGate!)}
+              className="border border-signal bg-signal font-mono text-[11px] text-signal-foreground hover:bg-signal/90"
+            >
+              <Check className="size-3" aria-hidden />
+              Approve
+            </Button>
+          )}
+
+          {canWrite && linked.activeStopTarget && (
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              disabled={busy}
+              onClick={() => {
+                if (linked.activeStopTarget!.kind === "task") {
+                  onStopTask(linked.activeStopTarget!.id);
+                } else {
+                  onStopRun(linked.activeStopTarget!.id);
+                }
+              }}
+              className="font-mono text-[11px] text-muted-foreground hover:text-status-fail"
+            >
+              <Square className="size-2.5" aria-hidden />
+              Stop
+            </Button>
+          )}
+
+          {canWrite && (
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              disabled={busy}
+              onClick={onEdit}
+              className="font-mono text-[11px]"
+            >
+              <Pencil className="size-3" aria-hidden />
+              Edit
+            </Button>
+          )}
+
+          {canWrite && (
+            <select
+              aria-label={`Status for ${task.taskKey}`}
+              value={task.status}
+              disabled={busy}
+              onChange={(e) => onStatusChange(e.target.value as ProjectTaskStatus)}
+              className={cn(SELECT_CLASS, "ml-auto")}
+            >
+              {(Object.keys(STATUS_META) as ProjectTaskStatus[]).map((key) => (
+                <option key={key} value={key}>
+                  {STATUS_META[key].label}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 export function WorkspaceTasksPanel({
   tasks,
   workspaceRequests,
@@ -640,6 +1005,7 @@ export function WorkspaceTasksPanel({
   const [showCancelled, setShowCancelled] = useState(false);
   const [creating, setCreating] = useState(false);
   const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
+  const [openTaskId, setOpenTaskId] = useState<string | null>(null);
   const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
   const [boardNotice, setBoardNotice] = useState<{
     kind: "conflict" | "error";
@@ -746,6 +1112,27 @@ export function WorkspaceTasksPanel({
   const editingTask = editingTaskId
     ? tasks.find((t) => t.id === editingTaskId) ?? null
     : null;
+  const openTask = openTaskId ? tasks.find((t) => t.id === openTaskId) ?? null : null;
+
+  const renderTaskRow = (task: ProjectTaskRecord, showStatusPill: boolean) => {
+    const linked = linkedByTaskId.get(task.id)!;
+    return (
+      <TaskRow
+        key={task.id}
+        task={task}
+        linked={linked}
+        canWrite={canWrite}
+        showStatusPill={showStatusPill}
+        isInspected={Boolean(linked.inspectId && inspectedId === linked.inspectId)}
+        onOpen={() => setOpenTaskId(task.id)}
+        onEdit={() => {
+          setOpenTaskId(null);
+          setCreating(false);
+          setEditingTaskId(task.id);
+        }}
+      />
+    );
+  };
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -754,14 +1141,14 @@ export function WorkspaceTasksPanel({
         <div
           role="group"
           aria-label="Task board layout"
-          className="inline-flex rounded-[2px] border border-border bg-background p-0.5"
+          className="inline-flex rounded-md border border-border bg-background p-0.5"
         >
           <button
             type="button"
             aria-pressed={viewMode === "list"}
             onClick={() => onViewModeChange("list")}
             className={cn(
-              "inline-flex items-center gap-1 rounded-[2px] px-2 py-1 text-[11px] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-signal",
+              "inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-signal",
               viewMode === "list"
                 ? "bg-secondary font-medium text-foreground"
                 : "text-muted-foreground hover:text-foreground",
@@ -775,7 +1162,7 @@ export function WorkspaceTasksPanel({
             aria-pressed={viewMode === "kanban"}
             onClick={() => onViewModeChange("kanban")}
             className={cn(
-              "inline-flex items-center gap-1 rounded-[2px] px-2 py-1 text-[11px] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-signal",
+              "inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-signal",
               viewMode === "kanban"
                 ? "bg-secondary font-medium text-foreground"
                 : "text-muted-foreground hover:text-foreground",
@@ -791,7 +1178,7 @@ export function WorkspaceTasksPanel({
             type="checkbox"
             checked={showCancelled}
             onChange={(e) => setShowCancelled(e.target.checked)}
-            className="size-3.5 rounded-[2px] accent-signal"
+            className="size-3.5 rounded-md accent-signal"
           />
           <span>
             Cancelled{cancelledCount > 0 ? ` (${cancelledCount})` : ""}
@@ -821,7 +1208,7 @@ export function WorkspaceTasksPanel({
           <div
             role="alert"
             className={cn(
-              "flex items-start justify-between gap-2 rounded-[2px] border px-3 py-2 font-mono text-xs",
+              "flex items-start justify-between gap-2 rounded-md border px-3 py-2 font-mono text-xs",
               boardNotice.kind === "conflict"
                 ? "border-status-warn/50 bg-status-warn-surface text-status-warn"
                 : "border-status-fail/50 bg-status-fail-surface text-status-fail",
@@ -874,18 +1261,14 @@ export function WorkspaceTasksPanel({
         )}
 
         {visibleTasks.length === 0 && !creating ? (
-          <div className="rounded-[2px] border border-dashed border-border p-5 text-center font-mono text-xs text-muted-foreground">
+          <div className="rounded-md border border-dashed border-border p-5 text-center font-mono text-xs text-muted-foreground">
             {tasks.length === 0
               ? "No tasks on the board yet. Create a task or ask the Factory Manager to break down your project."
               : "All tasks are cancelled. Enable the Cancelled filter above to view them."}
           </div>
         ) : viewMode === "kanban" ? (
-          <div className="space-y-4">
-            <div
-              role="region"
-              aria-label="Kanban task board"
-              className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4"
-            >
+          <div className="space-y-3">
+            <div role="region" aria-label="Kanban task board" className="space-y-3">
               {KANBAN_COLUMNS.map((col) => {
                 const colTasks = visibleTasks.filter((t) => col.statuses.includes(t.status));
                 const hasNeedsYou = colTasks.some((t) => t.status === "needs_you");
@@ -894,11 +1277,11 @@ export function WorkspaceTasksPanel({
                     key={col.id}
                     aria-label={col.title}
                     className={cn(
-                      "flex min-w-0 flex-col rounded-[2px] border bg-muted/25",
+                      "min-w-0 overflow-hidden rounded-md border bg-muted/25",
                       col.signal && hasNeedsYou ? "border-signal/60" : "border-border",
                     )}
                   >
-                    <header className="flex items-center justify-between border-b border-border px-2.5 py-2 font-mono text-[11px] tracking-wider uppercase">
+                    <header className="flex items-center justify-between border-b border-border px-2.5 py-1.5 font-mono text-[11px] tracking-wider uppercase">
                       <span
                         className={cn(
                           col.signal && hasNeedsYou
@@ -910,36 +1293,19 @@ export function WorkspaceTasksPanel({
                       </span>
                       <span className="text-muted-foreground tabular-nums">{colTasks.length}</span>
                     </header>
-                    <div className="space-y-2 p-2">
-                      {colTasks.length === 0 ? (
-                        <p className="py-3 text-center font-mono text-[11px] text-muted-foreground/70">
-                          Empty
-                        </p>
-                      ) : (
-                        colTasks.map((task) => (
-                          <TaskCard
-                            key={task.id}
-                            task={task}
-                            linked={linkedByTaskId.get(task.id)!}
-                            inspectedId={inspectedId}
-                            canWrite={canWrite}
-                            showStatusPill={col.statuses.length > 1}
-                            busy={busyTaskId === task.id}
-                            onStatusChange={(nextStatus) =>
-                              void handleUpdate(task, { status: nextStatus })
-                            }
-                            onEdit={() => {
-                              setCreating(false);
-                              setEditingTaskId(task.id);
-                            }}
-                            onInspect={onInspect}
-                            onApproveGate={(gate) => void onApproveGate(gate)}
-                            onStopRun={(runId) => void onStopRun(runId)}
-                            onStopTask={(taskId) => void onStopTask(taskId)}
-                          />
-                        ))
-                      )}
-                    </div>
+                    {colTasks.length === 0 ? (
+                      <p className="px-2.5 py-1.5 font-mono text-[11px] text-muted-foreground/70">
+                        Empty
+                      </p>
+                    ) : (
+                      <ul className="space-y-1 p-1.5">
+                        {colTasks.map((task) => (
+                          <li key={task.id}>
+                            {renderTaskRow(task, col.statuses.length > 1)}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
                   </section>
                 );
               })}
@@ -948,37 +1314,18 @@ export function WorkspaceTasksPanel({
             {showCancelled && cancelledCount > 0 && (
               <section
                 aria-label="Cancelled tasks"
-                className="rounded-[2px] border border-border bg-muted/20 p-2.5"
+                className="overflow-hidden rounded-md border border-border bg-muted/20"
               >
-                <h3 className="mb-2 font-mono text-[11px] tracking-wider text-muted-foreground uppercase">
+                <h3 className="border-b border-border px-2.5 py-1.5 font-mono text-[11px] tracking-wider text-muted-foreground uppercase">
                   Cancelled ({cancelledCount})
                 </h3>
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <ul className="space-y-1 p-1.5">
                   {visibleTasks
                     .filter((t) => t.status === "cancelled")
                     .map((task) => (
-                      <TaskCard
-                        key={task.id}
-                        task={task}
-                        linked={linkedByTaskId.get(task.id)!}
-                        inspectedId={inspectedId}
-                        canWrite={canWrite}
-                        showStatusPill
-                        busy={busyTaskId === task.id}
-                        onStatusChange={(nextStatus) =>
-                          void handleUpdate(task, { status: nextStatus })
-                        }
-                        onEdit={() => {
-                          setCreating(false);
-                          setEditingTaskId(task.id);
-                        }}
-                        onInspect={onInspect}
-                        onApproveGate={(gate) => void onApproveGate(gate)}
-                        onStopRun={(runId) => void onStopRun(runId)}
-                        onStopTask={(taskId) => void onStopTask(taskId)}
-                      />
+                      <li key={task.id}>{renderTaskRow(task, true)}</li>
                     ))}
-                </div>
+                </ul>
               </section>
             )}
           </div>
@@ -998,6 +1345,7 @@ export function WorkspaceTasksPanel({
                   setCreating(false);
                   setEditingTaskId(task.id);
                 }}
+                onOpen={() => setOpenTaskId(task.id)}
                 onInspect={onInspect}
                 onApproveGate={(gate) => void onApproveGate(gate)}
                 onStopRun={(runId) => void onStopRun(runId)}
@@ -1007,6 +1355,26 @@ export function WorkspaceTasksPanel({
           </div>
         )}
       </div>
+
+      {openTask && (
+        <TaskDetailDialog
+          task={openTask}
+          linked={linkedByTaskId.get(openTask.id)!}
+          canWrite={canWrite}
+          busy={busyTaskId === openTask.id}
+          onClose={() => setOpenTaskId(null)}
+          onEdit={() => {
+            setOpenTaskId(null);
+            setCreating(false);
+            setEditingTaskId(openTask.id);
+          }}
+          onInspect={onInspect}
+          onStatusChange={(nextStatus) => void handleUpdate(openTask, { status: nextStatus })}
+          onApproveGate={(gate) => void onApproveGate(gate)}
+          onStopRun={(runId) => void onStopRun(runId)}
+          onStopTask={(taskId) => void onStopTask(taskId)}
+        />
+      )}
     </div>
   );
 }

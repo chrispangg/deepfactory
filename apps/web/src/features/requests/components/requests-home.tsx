@@ -149,7 +149,7 @@ export function RequestsHome({
             onStartBlueprint={onStartBlueprint}
           />
         ) : (
-          <p className="rounded-[2px] border border-border bg-card px-4 py-3.5 text-sm text-muted-foreground">
+          <p className="rounded-md border border-border bg-card px-4 py-3.5 text-sm text-muted-foreground">
             Your account can view runs, but not start or approve them.
           </p>
         )}
@@ -164,13 +164,13 @@ export function RequestsHome({
               value={search}
               onChange={(e) => onSearchChange(e.target.value)}
               onKeyDown={(e) => e.key === "Escape" && onSearchChange(null)}
-              className="h-9 w-full rounded-[2px] border border-border bg-card pr-10 pl-9 font-mono text-[15px] text-foreground placeholder:text-muted-foreground focus-visible:border-signal focus-visible:outline-none sm:text-xs"
+              className="h-9 w-full rounded-md border border-border bg-card pr-10 pl-9 font-mono text-[15px] text-foreground placeholder:text-muted-foreground focus-visible:border-signal focus-visible:outline-none sm:text-xs"
             />
             <button
               type="button"
               aria-label="Close search"
               onClick={() => onSearchChange(null)}
-              className="absolute top-0.5 right-0.5 flex h-8 w-8 items-center justify-center rounded-[2px] text-muted-foreground hover:text-foreground"
+              className="absolute top-0.5 right-0.5 flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground hover:text-foreground"
             >
               <X className="h-4 w-4" />
             </button>

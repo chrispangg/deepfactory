@@ -90,7 +90,7 @@ export function RepoSecretsView({
     return (
       <div className="h-full overflow-y-auto">
         <div className="mx-auto max-w-3xl p-4 sm:p-6 xl:mx-0 xl:px-10 xl:py-8">
-          <div className="rounded-[2px] border border-border bg-card p-6">
+          <div className="rounded-md border border-border bg-card p-6">
             <div className="flex items-start gap-3">
               <Lock className="mt-0.5 size-5 shrink-0 text-muted-foreground" aria-hidden />
               <div className="space-y-1.5">
@@ -211,7 +211,7 @@ export function RepoSecretsView({
         </div>
 
         {data && !data.repoFactoriesEnabled && data.repoFactoriesOffReason && (
-          <div className="flex items-start gap-2.5 rounded-[2px] border border-status-warn/40 bg-status-warn-surface px-4 py-3 font-mono text-xs text-foreground">
+          <div className="flex items-start gap-2.5 rounded-md border border-status-warn/40 bg-status-warn-surface px-4 py-3 font-mono text-xs text-foreground">
             <AlertTriangle className="mt-0.5 size-4 shrink-0 text-status-warn" aria-hidden />
             <p className="min-w-0 break-words">
               Repository factories are currently off on this server ({data.repoFactoriesOffReason}).
@@ -223,7 +223,7 @@ export function RepoSecretsView({
         {loadError && (
           <div
             role="alert"
-            className="flex flex-wrap items-center justify-between gap-2 rounded-[2px] border border-status-fail/50 bg-status-fail-surface px-4 py-3 font-mono text-xs text-status-fail"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-status-fail/50 bg-status-fail-surface px-4 py-3 font-mono text-xs text-status-fail"
           >
             <span>{loadError}</span>
             <Button variant="outline" size="sm" onClick={() => void loadSecrets()}>
@@ -233,7 +233,7 @@ export function RepoSecretsView({
         )}
 
         {/* Add or update form */}
-        <section className="rounded-[2px] border border-border bg-card p-4 sm:p-5">
+        <section className="rounded-md border border-border bg-card p-4 sm:p-5">
           <h2 className="font-mono text-xs font-semibold tracking-wider text-foreground uppercase">
             Add or update a secret
           </h2>
@@ -251,7 +251,7 @@ export function RepoSecretsView({
                   aria-label="Code forge"
                   value={codeForge}
                   onChange={(e) => setCodeForge(e.target.value)}
-                  className="h-9 w-full rounded-[2px] border border-border bg-background px-2.5 font-mono text-xs text-foreground focus-visible:border-signal focus-visible:outline-none"
+                  className="h-9 w-full rounded-md border border-border bg-background px-2.5 font-mono text-xs text-foreground focus-visible:border-signal focus-visible:outline-none"
                 >
                   {forges.map((forge) => (
                     <option key={forge} value={forge}>
@@ -322,8 +322,8 @@ export function RepoSecretsView({
                 role={feedback.kind === "error" ? "alert" : "status"}
                 className={
                   feedback.kind === "ok"
-                    ? "flex items-center gap-2 rounded-[2px] border border-status-ok/40 bg-status-ok-surface px-3 py-2 font-mono text-xs text-status-ok"
-                    : "flex items-center gap-2 rounded-[2px] border border-status-fail/50 bg-status-fail-surface px-3 py-2 font-mono text-xs text-status-fail"
+                    ? "flex items-center gap-2 rounded-md border border-status-ok/40 bg-status-ok-surface px-3 py-2 font-mono text-xs text-status-ok"
+                    : "flex items-center gap-2 rounded-md border border-status-fail/50 bg-status-fail-surface px-3 py-2 font-mono text-xs text-status-fail"
                 }
               >
                 {feedback.kind === "ok" && (
@@ -364,12 +364,12 @@ export function RepoSecretsView({
           </div>
 
           {loading ? (
-            <div className="flex items-center gap-2 rounded-[2px] border border-border bg-card p-6 font-mono text-xs text-muted-foreground">
+            <div className="flex items-center gap-2 rounded-md border border-border bg-card p-6 font-mono text-xs text-muted-foreground">
               <Loader2 className="size-4 animate-spin text-signal-text" aria-hidden />
               Loading repository secrets...
             </div>
           ) : repos.length === 0 ? (
-            <div className="space-y-1.5 rounded-[2px] border border-dashed border-border bg-card p-6 text-center">
+            <div className="space-y-1.5 rounded-md border border-dashed border-border bg-card p-6 text-center">
               <p className="font-mono text-sm font-medium text-foreground">
                 No repository secrets stored yet
               </p>
@@ -388,7 +388,7 @@ export function RepoSecretsView({
                 return (
                   <div
                     key={key}
-                    className="rounded-[2px] border border-border bg-card p-4"
+                    className="rounded-md border border-border bg-card p-4"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="font-mono text-sm font-medium break-all text-foreground">
@@ -396,7 +396,7 @@ export function RepoSecretsView({
                       </span>
                       <Badge variant="outline">{entry.repo.codeForge}</Badge>
                     </div>
-                    <ul className="mt-3 divide-y divide-border rounded-[2px] border border-border bg-background">
+                    <ul className="mt-3 divide-y divide-border rounded-md border border-border bg-background">
                       {entry.secrets.map((name) => {
                         const rowKey = `${key}:${name}`;
                         const isRemoving = removingKey === rowKey;

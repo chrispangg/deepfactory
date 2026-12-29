@@ -16,7 +16,7 @@ export function BrandMark({
       height={size}
       shapeRendering="crispEdges"
       aria-hidden="true"
-      className={cn("shrink-0 rounded-[2px]", className)}
+      className={cn("shrink-0 rounded-md", className)}
     >
       <path fill="#0a0a0a" d="M0 0h8v8H0z" />
       <path fill="#f5f5f5" d="M3 1h2v1h1v1h1v1H1V3h1V2h1z" />

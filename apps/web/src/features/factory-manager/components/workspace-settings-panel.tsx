@@ -33,7 +33,7 @@ import type {
 
 const FIELD_LABEL_CLASS = "block font-mono text-xs text-muted-foreground";
 const SELECT_CLASS =
-  "h-9 w-full rounded-[2px] border border-border bg-background px-2.5 font-mono text-xs text-foreground focus-visible:border-signal focus-visible:outline-none disabled:opacity-50 [&>option]:bg-popover [&>option]:text-popover-foreground";
+  "h-9 w-full rounded-md border border-border bg-background px-2.5 font-mono text-xs text-foreground focus-visible:border-signal focus-visible:outline-none disabled:opacity-50 [&>option]:bg-popover [&>option]:text-popover-foreground";
 
 function repoKey(repo: RunRepoSpec): string {
   if (repo.owner && repo.name) return `${repo.codeForge ?? "github"}:${repo.owner}/${repo.name}`;
@@ -226,7 +226,7 @@ export function WorkspaceSettingsPanel({
                 return (
                   <li
                     key={`${repoKey(repo)}-${index}`}
-                    className="inline-flex items-center gap-1.5 rounded-[2px] border border-border bg-secondary px-2 py-1 font-mono text-[11px] text-foreground"
+                    className="inline-flex items-center gap-1.5 rounded-md border border-border bg-secondary px-2 py-1 font-mono text-[11px] text-foreground"
                   >
                     <FolderGit2 className="size-3 shrink-0 text-muted-foreground" aria-hidden />
                     <span className="max-w-[14rem] truncate">{label}</span>
@@ -375,7 +375,7 @@ export function WorkspaceSettingsPanel({
       {/* Promote to factory/ PR */}
       <section
         aria-label="Promote to factory PR"
-        className="space-y-3 rounded-[2px] border border-border bg-card p-3"
+        className="space-y-3 rounded-md border border-border bg-card p-3"
       >
         <div className="flex items-start gap-2">
           <GitPullRequestArrow className="mt-0.5 size-4 shrink-0 text-signal-text" aria-hidden />
@@ -460,7 +460,7 @@ export function WorkspaceSettingsPanel({
             )}
 
             {promotePreview && (
-              <div className="space-y-3 rounded-[2px] border border-border bg-background p-3">
+              <div className="space-y-3 rounded-md border border-border bg-background p-3">
                 <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px]">
                   <span className="font-semibold text-foreground">
                     {promotePreview.mode === "update" ? "Update existing" : "Bootstrap"} factory/ (
@@ -468,7 +468,7 @@ export function WorkspaceSettingsPanel({
                   </span>
                   <span
                     className={cn(
-                      "rounded-[2px] border px-1.5 py-0.5 text-[10px] uppercase",
+                      "rounded-md border px-1.5 py-0.5 text-[10px] uppercase",
                       promotePreview.validation.ok
                         ? "border-status-ok/45 bg-status-ok-surface text-status-ok"
                         : "border-status-fail/50 bg-status-fail-surface text-status-fail",
@@ -479,14 +479,14 @@ export function WorkspaceSettingsPanel({
                 </div>
 
                 {promotePreview.validation.problems.length > 0 && (
-                  <ul className="space-y-1 rounded-[2px] border border-status-fail/50 bg-status-fail-surface p-2 font-mono text-[11px] text-status-fail">
+                  <ul className="space-y-1 rounded-md border border-status-fail/50 bg-status-fail-surface p-2 font-mono text-[11px] text-status-fail">
                     {promotePreview.validation.problems.map((problem, i) => (
                       <li key={i}>{problem}</li>
                     ))}
                   </ul>
                 )}
 
-                <ul aria-label="Generated factory files" className="divide-y divide-border rounded-[2px] border border-border">
+                <ul aria-label="Generated factory files" className="divide-y divide-border rounded-md border border-border">
                   {promotePreview.files.map((file) => {
                     const isOpen = expandedFile === file.path;
                     const Chevron = isOpen ? ChevronDown : ChevronRight;
@@ -514,7 +514,7 @@ export function WorkspaceSettingsPanel({
                 {!promotePreview.canOpenPr && promotePreview.reason && (
                   <p
                     role="note"
-                    className="rounded-[2px] border border-status-warn/45 bg-status-warn-surface px-2.5 py-2 font-mono text-[11px] text-status-warn"
+                    className="rounded-md border border-status-warn/45 bg-status-warn-surface px-2.5 py-2 font-mono text-[11px] text-status-warn"
                   >
                     {promotePreview.reason}
                   </p>
@@ -560,7 +560,7 @@ export function WorkspaceSettingsPanel({
                   <div
                     role={promoteResult.ok ? "status" : "alert"}
                     className={cn(
-                      "rounded-[2px] border px-3 py-2 font-mono text-xs",
+                      "rounded-md border px-3 py-2 font-mono text-xs",
                       promoteResult.ok
                         ? "border-status-ok/45 bg-status-ok-surface text-status-ok"
                         : "border-status-warn/50 bg-status-warn-surface text-status-warn",

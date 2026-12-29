@@ -32,7 +32,7 @@ export function SessionStrip({
         href={overviewHref}
         aria-current={activeSessionId ? undefined : "page"}
         className={cn(
-          "rounded-[2px] border px-2 py-0.5",
+          "rounded-md border px-2 py-0.5",
           activeSessionId
             ? "border-transparent text-muted-foreground hover:border-border hover:text-foreground"
             : "border-signal/60 bg-secondary text-foreground",
@@ -61,7 +61,7 @@ export function SessionStrip({
               .join(" · ")}
             style={{ marginLeft: `${depth * 0.75}rem` }}
             className={cn(
-              "flex max-w-full min-w-0 items-center gap-1.5 rounded-[2px] border px-2 py-0.5",
+              "flex max-w-full min-w-0 items-center gap-1.5 rounded-md border px-2 py-0.5",
               active
                 ? "border-signal/60 bg-secondary text-foreground"
                 : "border-transparent text-muted-foreground hover:border-border hover:text-foreground",

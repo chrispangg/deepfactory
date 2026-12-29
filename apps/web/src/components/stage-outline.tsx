@@ -14,7 +14,7 @@ import { useLiveClock } from "@/lib/use-live-clock";
 import { cn } from "@/lib/utils";
 import type { RunRecord } from "@/types/api";
 
-const ROW_CLASS = "flex min-h-8 w-full items-center gap-2 rounded-[2px] px-2 py-1 text-left font-mono text-xs";
+const ROW_CLASS = "flex min-h-8 w-full items-center gap-2 rounded-md px-2 py-1 text-left font-mono text-xs";
 const BUTTON_CLASS =
   "outline-none hover:bg-secondary focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-signal";
 
