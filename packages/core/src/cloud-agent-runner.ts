@@ -1630,16 +1630,34 @@ export class CloudAgentRunEngine {
 
   /** Waits for a place for the run. If it's stopped before then, `work` doesn't start. */
   private async withSlot(run: RunRecord, work: () => Promise<RunRecord>): Promise<RunRecord> {
+    const runId = run.id;
     const inLine = new AbortController();
-    this.runsInLine.set(run.id, inLine);
-    const repo = run.factorySource && getRepoKey(run.factorySource);
-    const slot = await this.slots.take(inLine.signal, repo).finally(() => this.runsInLine.delete(run.id));
-    if (!slot) return (await this.stateStore.getRun(run.id))!;
-    slot.runId = run.id;
+    this.runsInLine.set(runId, inLine);
     try {
-      return await work();
+      // Cancellation may have happened before the run reached the line. Remembering the abort
+      // controller first makes later cancels abort the wait, and this check covers earlier ones —
+      // otherwise a stopped queued run waits for a place that never comes.
+      const current = await this.stateStore.getRun(runId);
+      if (
+        !current ||
+        current.status === "cancelled" ||
+        current.status === "succeeded" ||
+        current.status === "failed" ||
+        current.cancelRequestedAt
+      ) {
+        return current ?? run;
+      }
+      const repo = run.factorySource && getRepoKey(run.factorySource);
+      const slot = await this.slots.take(inLine.signal, repo);
+      if (!slot) return (await this.stateStore.getRun(runId))!;
+      slot.runId = runId;
+      try {
+        return await work();
+      } finally {
+        slot.release();
+      }
     } finally {
-      slot.release();
+      this.runsInLine.delete(runId);
     }
   }
 
