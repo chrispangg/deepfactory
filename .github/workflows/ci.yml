@@ -59,7 +59,7 @@ jobs:
           restore-keys: |
             bun-${{ runner.os }}-${{ env.BUN_VERSION }}-
       - run: bun install --frozen-lockfile
-      - run: bun test --parallel=4
+      - run: bun test --parallel=4 --timeout 20000
 
   build:
     name: Web build

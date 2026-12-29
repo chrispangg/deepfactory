@@ -242,7 +242,7 @@ describe(".github/workflows/ci.yml", () => {
     expect(testStep).toContain("apps/cli/test/docker-parallel.test.ts");
     expect(testStep).toContain("apps/cli/test/docker-recovery.test.ts");
     expect(testStep).toContain("bun test --parallel=4 packages/adapter-store-drizzle apps/cli/test -t postgres");
-    expect(workflow.jobs.unit!.steps.some((step) => step.run === "bun test --parallel=4")).toBe(true);
+    expect(workflow.jobs.unit!.steps.some((step) => step.run === "bun test --parallel=4 --timeout 20000")).toBe(true);
   });
 
   test("skips redundant Next.js typecheck in CI build and builds web before CLI/demo", async () => {

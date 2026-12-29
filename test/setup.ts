@@ -4,6 +4,13 @@
  * Signing a commit can call a slow or interactive signer, so tests turn it off for git and for
  * every process they start, whatever the machine's own git config says.
  */
+// Provider keys a developer exports must never reach the tests: credential resolution reads this
+// process's environment, and tests that expect the no-key path say so. Pin them empty like
+// apps/web/playwright.config.ts does for its test servers.
+for (const name of ["OPENAI_API_KEY", "DEEPSEEK_API_KEY", "OPENROUTER_API_KEY"]) {
+  process.env[name] = "";
+}
+
 const index = Number(process.env.GIT_CONFIG_COUNT ?? 0);
 process.env[`GIT_CONFIG_KEY_${index}`] = "commit.gpgsign";
 process.env[`GIT_CONFIG_VALUE_${index}`] = "false";
