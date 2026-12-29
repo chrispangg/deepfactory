@@ -119,7 +119,10 @@ sandbox:
 With `computesdk`, each run's sandbox is created through the [ComputeSDK](https://computesdk.com)
 sandbox router and destroyed when the run releases it. The Control Plane needs no Docker socket:
 the router picks the provider, or `providerOrder` names the ones to try. `networkPolicy` is not
-enforced inside a ComputeSDK sandbox.
+enforced inside a ComputeSDK sandbox. Every provider has its own reference page:
+[Docker](/docs/self-hosting/sandbox-providers/docker), [Local](/docs/self-hosting/sandbox-providers/local),
+[Azure ACA Dynamic Sessions](/docs/self-hosting/sandbox-providers/azure-aca-sessions),
+[ComputeSDK](/docs/self-hosting/sandbox-providers/computesdk).
 
 ## Optional Sections
 

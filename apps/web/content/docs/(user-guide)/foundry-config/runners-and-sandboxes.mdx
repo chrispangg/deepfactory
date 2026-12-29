@@ -106,10 +106,12 @@ Select the sandbox provider in `runtime.yaml` (`sandbox.provider`), via `DEEPFAC
 
 | Provider | Isolation | `networkPolicy` Enforcement | Best For |
 | --- | --- | --- | --- |
-| `docker` | Docker container per run | Strict (a network of its own + `EgressProxy`) | Self-hosted VPS, Docker Compose, Dokploy, Coolify, local dev |
-| `local` | Temp directory on host OS | None (trusts host) | Fast smoke tests, CI unit tests, `mock` harness |
-| `azure-aca-sessions` | Hyper-V microVM session pool | None. A worker's `networkPolicy` has no effect, so limit the network on the session pool | Hybrid Dokploy + Azure or full Azure ACA deployments |
-| `computesdk` | One sandbox per run on the ComputeSDK sandbox router (managed compute on whichever provider the router picks) | None. A worker's `networkPolicy` has no effect; the sandbox runs outside your network | Cloud agents on managed compute with no Docker socket. Needs a ComputeSDK key (Settings → Providers → ComputeSDK, or `COMPUTESDK_API_KEY`) |
+| [`docker`](/docs/self-hosting/sandbox-providers/docker) | Docker container per run | Strict (a network of its own + `EgressProxy`) | Self-hosted VPS, Docker Compose, Dokploy, Coolify, local dev |
+| [`local`](/docs/self-hosting/sandbox-providers/local) | Temp directory on host OS | None (trusts host) | Fast smoke tests, CI unit tests, `mock` harness |
+| [`azure-aca-sessions`](/docs/self-hosting/sandbox-providers/azure-aca-sessions) | Hyper-V microVM session pool | None. A worker's `networkPolicy` has no effect, so limit the network on the session pool | Hybrid Dokploy + Azure or full Azure ACA deployments |
+| [`computesdk`](/docs/self-hosting/sandbox-providers/computesdk) | One sandbox per run on the ComputeSDK sandbox router (managed compute on whichever provider the router picks) | None. A worker's `networkPolicy` has no effect; the sandbox runs outside your network | Cloud agents on managed compute with no Docker socket. Needs a ComputeSDK key (Settings → Providers → ComputeSDK, or `COMPUTESDK_API_KEY`) |
+
+Each provider has its own page with every configuration key: [Docker](/docs/self-hosting/sandbox-providers/docker), [Local](/docs/self-hosting/sandbox-providers/local), [Azure ACA Dynamic Sessions](/docs/self-hosting/sandbox-providers/azure-aca-sessions), [ComputeSDK](/docs/self-hosting/sandbox-providers/computesdk).
 
 With `computesdk`, a runner's `platform.linux.dockerImage` is not built; the sandbox is created through the ComputeSDK platform router instead. Choose what is preinstalled with `sandbox.template` (a built-in starter such as `claude-code`, `opencode` or `pi`) or `sandbox.modules` (for example `node`, `github-cli`), and a runner may override them with an `x-computesdk:` block. A runner's `setupCommands` run as shell commands in the new sandbox right after it is created.
 

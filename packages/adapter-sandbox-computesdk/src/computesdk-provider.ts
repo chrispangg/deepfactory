@@ -135,14 +135,20 @@ export class ComputeSdkSandboxProvider implements SandboxProvider {
   };
 
   private readonly options: ComputeSdkSandboxProviderOptions;
-  private readonly client: ComputeSdkClient;
   private readonly workspaceDir: string;
   private readonly instances = new Map<string, ComputeSdkInstance>();
+  /** Built on first use so a missing API key only fails when a sandbox is actually needed. */
+  private client?: ComputeSdkClient;
 
   constructor(options: ComputeSdkSandboxProviderOptions) {
     this.options = options;
     this.workspaceDir = options.workspaceDir ?? DEFAULT_WORKSPACE_DIR;
-    this.client = options.client ?? buildClient(options);
+    this.client = options.client;
+  }
+
+  private getClient(): ComputeSdkClient {
+    this.client ??= buildClient(this.options);
+    return this.client;
   }
 
   async resolveRunner(runner: ResolvedRunner): Promise<ResolvedRuntimeTarget> {
@@ -199,7 +205,7 @@ export class ComputeSdkSandboxProvider implements SandboxProvider {
       createOptions.timeout = Math.round(this.options.lifetimeMinutes * 60_000);
     }
 
-    const instance = await this.client.instances.create(createOptions);
+    const instance = await this.getClient().instances.create(createOptions);
     this.instances.set(instance.instanceId, instance);
 
     const warnings: SandboxWarning[] = [];
@@ -378,7 +384,7 @@ export class ComputeSdkSandboxProvider implements SandboxProvider {
       if (cached) {
         await cached.destroy();
       } else {
-        await this.client.instances.destroy(handle.sandboxId);
+        await this.getClient().instances.destroy(handle.sandboxId);
       }
     } catch (error) {
       // A sandbox the router already expired or destroyed is not an error.
@@ -390,7 +396,7 @@ export class ComputeSdkSandboxProvider implements SandboxProvider {
   private async instance(sandboxId: string): Promise<ComputeSdkInstance> {
     const cached = this.instances.get(sandboxId);
     if (cached) return cached;
-    const found = await this.client.instances.getById(sandboxId);
+    const found = await this.getClient().instances.getById(sandboxId);
     if (!found) throw new Error(`Unknown ComputeSDK sandbox '${sandboxId}'.`);
     this.instances.set(sandboxId, found);
     return found;

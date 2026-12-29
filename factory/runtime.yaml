@@ -15,16 +15,18 @@ secrets:
   provider: env
   dotenvPath: ${DEEPFACTORY_SECRETS_FILE:-.env.secrets}
 
+# Sandboxes run on the ComputeSDK sandbox router (managed compute), so cloud agents need no Docker
+# socket on this host. The key comes from Settings → Providers → Sandbox providers, or
+# COMPUTESDK_API_KEY. Set DEEPFACTORY_SANDBOX=docker to use the host's Docker daemon instead
+# (see /docs/self-hosting/sandbox-providers for both).
 sandbox:
-  provider: ${DEEPFACTORY_SANDBOX:-docker}
-  repoCacheDir: ${DEEPFACTORY_REPO_CACHE_DIR:-.factory/repo-cache}
-  controlPlaneContainer: ${DEEPFACTORY_CONTROL_PLANE_CONTAINER:-auto}
-  containerProxyHost: ${DEEPFACTORY_DOCKER_PROXY_HOST:-host.docker.internal}
-  useInternalNetwork: ${DEEPFACTORY_DOCKER_INTERNAL_NETWORK:-true}
-  privateHosts: ${DEEPFACTORY_SANDBOX_PRIVATE_HOSTS:-}
+  provider: ${DEEPFACTORY_SANDBOX:-computesdk}
+  template: ${DEEPFACTORY_COMPUTESDK_TEMPLATE:-pi}
+  lifetimeMinutes: ${DEEPFACTORY_COMPUTESDK_LIFETIME_MINUTES:-60}
+  workspaceDir: /workspace
 
 harnesses:
-  # Leave empty (or set DEEPFACTORY_HARNESS=auto) to use each worker's configured Pi + OpenRouter harness.
+  # Leave empty (or set DEEPFACTORY_HARNESS=auto) to use each worker's configured Pi + DeepSeek harness.
   # Set DEEPFACTORY_HARNESS=mock for zero-API-key smoke testing.
   defaultOverride: ${DEEPFACTORY_HARNESS:-}
 

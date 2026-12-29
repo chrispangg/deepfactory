@@ -9,6 +9,7 @@
     "dokploy-and-coolify",
     "azure-aca-hybrid",
     "runtime-yaml",
+    "sandbox-providers",
     "security-and-networking",
     "upgrading-from-specfoundry"
   ]
