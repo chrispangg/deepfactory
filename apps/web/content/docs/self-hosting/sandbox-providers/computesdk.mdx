@@ -174,7 +174,7 @@ Capabilities reported by the provider: Linux only, live exec, one isolated sandb
 
 | Symptom | Cause and fix |
 | --- | --- |
-| `Sandbox 'computesdk' needs a ComputeSDK API key` | No key found — save one in Settings → Providers → Sandbox providers, or set `COMPUTESDK_API_KEY` / `sandbox.apiKey`. |
+| `ComputeSDK sandbox provider needs a ComputeSDK API key` (when a run starts) | No key found — save one in Settings → Providers → Sandbox providers, or set `COMPUTESDK_API_KEY` / `sandbox.apiKey`. The server still boots and serves reads without one. |
 | `invalid_argument: size must be one of small/medium/large/xlarge/2xlarge/3xlarge` | `sandbox.size` isn't one of the six size classes. |
 | `The agent '…' exited with code 127` | The sandbox doesn't have that agent's CLI — set a template that includes it (e.g. `claude-code`, `opencode`, `pi`) or add the module. |
 | `MODEL_CALLED_BY_AGENT` warning on every run | Expected for remote sandboxes: the agent calls its provider directly instead of through the Control Plane gateway. |

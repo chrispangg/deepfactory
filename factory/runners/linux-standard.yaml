@@ -7,6 +7,3 @@ platform:
   arch: x86_64
   linux:
     dockerImage: deepfactory-agents:2
-# ComputeSDK sandbox: boot from the built-in Pi starter (pi CLI + node + github-cli).
-x-computesdk:
-  template: pi

@@ -84,8 +84,11 @@ const runner: ResolvedRunner = {
 } as unknown as ResolvedRunner;
 
 describe("ComputeSdkSandboxProvider", () => {
-  test("needs an API key before it can create a client", () => {
-    expect(() => new ComputeSdkSandboxProvider({})).toThrow(/API key/i);
+  test("reports a missing API key when a sandbox is first needed", async () => {
+    const provider = new ComputeSdkSandboxProvider({});
+    await expect(
+      provider.allocate({ runId: "run-1", target: await provider.resolveRunner(runner), env: {} }),
+    ).rejects.toThrow(/API key/i);
   });
 
   test("resolveRunner refuses macOS and keeps the runner's template hints", async () => {

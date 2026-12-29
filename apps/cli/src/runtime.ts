@@ -558,16 +558,12 @@ export async function bootstrapRuntime(
     });
   } else if (profile.sandbox.provider === "computesdk") {
     const sandboxConfig = profile.sandbox;
+    // The key is optional here: a server with no key still boots (CLI reads, the UI), and the
+    // provider reports the missing key when a run first needs a sandbox.
     const apiKey =
       sandboxConfig.apiKey?.trim() || providerAuthEnv(env, providerCredentials).COMPUTESDK_API_KEY?.trim();
-    if (!apiKey) {
-      await closeStateStore();
-      throw new Error(
-        "Sandbox 'computesdk' needs a ComputeSDK API key — save one in Settings → Providers → ComputeSDK, or set COMPUTESDK_API_KEY.",
-      );
-    }
     sandboxProvider = new ComputeSdkSandboxProvider({
-      apiKey,
+      ...(apiKey ? { apiKey } : {}),
       ...(sandboxConfig.template ? { template: sandboxConfig.template } : {}),
       ...(sandboxConfig.modules ? { modules: sandboxConfig.modules } : {}),
       ...(sandboxConfig.size ? { size: sandboxConfig.size } : {}),
