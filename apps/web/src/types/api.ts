@@ -380,6 +380,40 @@ export interface RunMailboxMessage {
   createdAt: string;
 }
 
+export interface UserQuestionOption {
+  label: string;
+  description?: string;
+  recommended?: boolean;
+}
+
+export interface UserQuestionItem {
+  header?: string;
+  question: string;
+  multiSelect?: boolean;
+  options: UserQuestionOption[];
+}
+
+export interface UserQuestionAnswer {
+  header?: string;
+  question: string;
+  selected: string[];
+  other?: string;
+  text: string;
+}
+
+export interface UserQuestionRecord {
+  id: string;
+  runId?: string;
+  taskId?: string;
+  workspaceId?: string;
+  questions: UserQuestionItem[];
+  status: "open" | "answered";
+  answers?: UserQuestionAnswer[];
+  answeredBy?: string;
+  createdAt: string;
+  answeredAt?: string;
+}
+
 export interface RunDetailResponse {
   run: RunRecord;
   messages: RunMessageRecord[];
@@ -388,6 +422,7 @@ export interface RunDetailResponse {
   missingScores?: MissingScoreRecord[];
   children?: RunRecord[];
   mailbox?: RunMailboxMessage[];
+  questions?: UserQuestionRecord[];
 }
 
 export interface BenchmarkSuiteSummary {
@@ -572,6 +607,8 @@ export interface TaskDetailResponse {
   sessions?: TaskSessionSummary[];
   foremanRunId?: string;
   gates: GateRecord[];
+  /** AskUserQuestion records asked by the task's agents. */
+  questions?: UserQuestionRecord[];
   events: EventRecord[];
   scores: ScoreRecord[];
   missingScores?: MissingScoreRecord[];
@@ -926,6 +963,8 @@ export interface WorkspaceDetailResponse {
   runs: RunRecord[];
   tasks: TaskRecord[];
   gates: GateRecord[];
+  /** Open AskUserQuestion records from the workspace's runs and tasks. */
+  questions?: UserQuestionRecord[];
 }
 
 export interface CreateWorkspaceRequest {

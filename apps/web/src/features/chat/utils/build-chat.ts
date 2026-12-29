@@ -17,6 +17,7 @@ import type {
   RunRepoSpec,
   TaskDetailResponse,
   TaskSessionSummary,
+  UserQuestionRecord,
 } from "../../../types/api";
 import { type ChatSource, eventKey } from "./chat-source";
 import type { ToolStep } from "./describe-steps";
@@ -100,6 +101,8 @@ export interface Chat {
   canStopTask: boolean;
   /** Every approval that was ever asked for, oldest first. `request.gates` has the open ones. */
   gates: GateRecord[];
+  /** Every AskUserQuestion record asked by this run's agents, oldest first. */
+  questions: UserQuestionRecord[];
   turns: Turn[];
   /** Messages the agent hasn't picked up yet. */
   queued: RunMessageRecord[];
@@ -414,6 +417,13 @@ export function buildChat(
   const gates = sessionRunIds
     ? allGates.filter((gate) => sessionRunIds.has(gate.runId) || foremanQuestionIds.has(gate.id))
     : allGates;
+  const allQuestions = source.detail.questions ?? [];
+  // A worker's question stays in its own session; the task overview and the foreman root thread
+  // also show every agent's questions so nobody misses one waiting on the user.
+  const questions =
+    sessionRunIds && !session?.isRoot
+      ? allQuestions.filter((question) => question.runId && sessionRunIds.has(question.runId))
+      : allQuestions;
   const events = isTask
     ? sessionRunIds
       ? source.detail.events.filter(
@@ -500,6 +510,7 @@ export function buildChat(
       ["queued", "running", "waiting_on_gate"].includes(source.detail.task.status) &&
       !request.isOpeningPr,
     gates,
+    questions,
     turns: toTurns(
       entries,
       activeRuns.filter((run) => !hasStalled(run, source.loadedAt)),

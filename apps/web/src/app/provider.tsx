@@ -362,6 +362,8 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
     es.addEventListener("message_updated", () => void refreshCloudRuns());
     es.addEventListener("gate_opened", refresh);
     es.addEventListener("gate_answered", refresh);
+    es.addEventListener("question_opened", refresh);
+    es.addEventListener("question_answered", refresh);
     es.addEventListener("scores_updated", refresh);
     es.addEventListener("workspace_updated", () => void refreshWorkspaces());
     es.addEventListener("workspace_message_updated", () => void refreshWorkspaces());

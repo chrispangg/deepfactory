@@ -15,10 +15,12 @@ import { useControlPlane } from "@/app/provider";
 import { ApprovalList } from "@/components/approval-list";
 import { Composer } from "@/components/composer";
 import { NewWorkspaceDialog } from "@/components/new-workspace-dialog";
+import { QuestionList } from "@/components/question-list";
 import { Button } from "@/components/ui/button";
 import { ChangesView } from "@/features/changes/components/changes-view";
 import { buildFileChanges, countChanges } from "@/features/changes/utils/run-changes";
 import { LiveLine, TurnList, UserBubble } from "@/features/chat/components/turn-list";
+import { useAnswerQuestion } from "@/features/chat/hooks/use-answer-question";
 import { useChanges, useChat } from "@/features/chat/hooks/use-chat";
 import { useChatActions } from "@/features/chat/hooks/use-chat-actions";
 import { FactoryManagerView, type WorkerInspectorTab } from "@/features/factory-manager/components/factory-manager-view";
@@ -102,6 +104,12 @@ function InlineWorkerInspector({
     },
     onError: setError,
   });
+  const { answeringQuestions, answerQuestion } = useAnswerQuestion({
+    onChanged: async () => {
+      await Promise.all([reload(), onMutated()]);
+    },
+    onError: setError,
+  });
 
   const { onScroll } = useFollowOutput(scrollRef, chat, answering, tab);
 
@@ -130,6 +138,12 @@ function InlineWorkerInspector({
   const canWrite = authState?.role !== "viewer";
   const { request, activeRuns } = chat;
   const waitingGates = request.gates.filter((gate) => !answering.has(gate.id));
+  const openQuestions = chat.questions.filter((question) => question.status === "open");
+  const questionLabel = (question: (typeof chat.questions)[number]) => {
+    const run = question.runId ? chat.runs.find((candidate) => candidate.id === question.runId) : undefined;
+    if (run?.stageName) return stageLabel(run.stageName);
+    return run?.title ?? "Agent question";
+  };
   const messageable = activeRuns.filter(({ status }) => status !== "cancelling");
   const isActive =
     request.state === "working" ||
@@ -161,7 +175,7 @@ function InlineWorkerInspector({
             onTabChange("transcript");
           }}
           className={cn(
-            "inline-flex items-center gap-1.5 rounded-[2px] border px-2.5 py-1 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-signal",
+            "inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-signal",
             tab === "transcript"
               ? "border-foreground bg-card font-medium text-foreground"
               : "border-transparent text-muted-foreground hover:text-foreground",
@@ -179,7 +193,7 @@ function InlineWorkerInspector({
             onTabChange("changes");
           }}
           className={cn(
-            "inline-flex items-center gap-1.5 rounded-[2px] border px-2.5 py-1 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-signal",
+            "inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-signal",
             tab === "changes"
               ? "border-foreground bg-card font-medium text-foreground"
               : "border-transparent text-muted-foreground hover:text-foreground",
@@ -224,7 +238,7 @@ function InlineWorkerInspector({
                 <UserBubble key={msg.id} text={msg.content} pending note="Queued" />
               ))}
               {request.state === "failed" && request.errorMessage && (
-                <p className="rounded-[2px] border border-status-fail/50 bg-status-fail-surface px-3 py-2 font-mono text-xs text-status-fail">
+                <p className="rounded-md border border-status-fail/50 bg-status-fail-surface px-3 py-2 font-mono text-xs text-status-fail">
                   {request.errorMessage}
                 </p>
               )}
@@ -236,7 +250,7 @@ function InlineWorkerInspector({
               {error && (
                 <p
                   role="alert"
-                  className="rounded-[2px] border border-status-fail/50 bg-status-fail-surface px-2.5 py-1.5 font-mono text-xs text-status-fail"
+                  className="rounded-md border border-status-fail/50 bg-status-fail-surface px-2.5 py-1.5 font-mono text-xs text-status-fail"
                 >
                   {error}
                 </p>
@@ -245,29 +259,50 @@ function InlineWorkerInspector({
                 chatId={`inspector:${targetId}`}
                 inputRef={inputRef}
                 placeholder={
-                  chat.taskId && !isActive && waitingGates.length === 0
+                  chat.taskId &&
+                  !isActive &&
+                  waitingGates.length === 0 &&
+                  openQuestions.length === 0
                     ? "Blueprint finished — open full chat to continue"
                     : "Send a direct follow-up to this worker..."
                 }
-                disabled={Boolean(chat.taskId && !isActive && waitingGates.length === 0)}
+                disabled={Boolean(
+                  chat.taskId && !isActive && waitingGates.length === 0 && openQuestions.length === 0,
+                )}
                 approval={
-                  waitingGates.length > 0 ? (
-                    <ApprovalList
-                      approvals={waitingGates.map((gate) => ({
-                        gate,
-                        label: stageLabel(gate.stageName),
-                        areChangesShown: false,
-                      }))}
-                      onApprove={(gate) => {
-                        if (isSampleMode) {
-                          showSampleNotice();
-                          return;
-                        }
-                        void answerGate(gate, { answer: "approved" });
-                      }}
-                      onAskForChanges={() => inputRef.current?.focus()}
-                      onToggleChanges={() => setTab("changes")}
-                    />
+                  waitingGates.length > 0 || openQuestions.length > 0 ? (
+                    <>
+                      <QuestionList
+                        questions={openQuestions}
+                        answering={answeringQuestions}
+                        labelFor={questionLabel}
+                        onAnswer={async (question, answers) => {
+                          if (isSampleMode) {
+                            showSampleNotice();
+                            return false;
+                          }
+                          return answerQuestion(question, answers);
+                        }}
+                      />
+                      {waitingGates.length > 0 && (
+                        <ApprovalList
+                          approvals={waitingGates.map((gate) => ({
+                            gate,
+                            label: stageLabel(gate.stageName),
+                            areChangesShown: false,
+                          }))}
+                          onApprove={(gate) => {
+                            if (isSampleMode) {
+                              showSampleNotice();
+                              return;
+                            }
+                            void answerGate(gate, { answer: "approved" });
+                          }}
+                          onAskForChanges={() => inputRef.current?.focus()}
+                          onToggleChanges={() => setTab("changes")}
+                        />
+                      )}
+                    </>
                   ) : undefined
                 }
                 onSend={async (text) => {
@@ -345,6 +380,12 @@ function FactoryManagerWorkspaceLoader({
   } = useFactoryManagerWorkspace(workspaceId, isSampleMode, onWorkspaceMutated);
 
   const { answering, answerGate } = useAnswerGate({
+    onChanged: async () => {
+      await Promise.all([reload(), onWorkspaceMutated()]);
+    },
+    onError: setActionError,
+  });
+  const { answeringQuestions, answerQuestion } = useAnswerQuestion({
     onChanged: async () => {
       await Promise.all([reload(), onWorkspaceMutated()]);
     },
@@ -432,6 +473,7 @@ function FactoryManagerWorkspaceLoader({
       pendingMessages={pendingMessages}
       isCoordinatorWorking={isCoordinatorWorking}
       answering={answering}
+      answeringQuestions={answeringQuestions}
       headerStart={headerStart}
       error={actionError}
       isStale={loadError !== null}
@@ -471,6 +513,14 @@ function FactoryManagerWorkspaceLoader({
         }
         setActionError(null);
         return answerGate(gate, answer);
+      }}
+      onAnswerQuestion={async (question, answers) => {
+        if (isSampleMode) {
+          showSampleNotice();
+          return false;
+        }
+        setActionError(null);
+        return answerQuestion(question, answers);
       }}
       onCreateProjectTask={async (body) => {
         if (isSampleMode) {
@@ -650,7 +700,7 @@ export function FactoryManagerPageClient() {
         />
       ) : (
         <ShellMessage headerStart={headerStart}>
-          <div className="max-w-md space-y-4 rounded-[2px] border border-border bg-card p-6 text-left">
+          <div className="max-w-md space-y-4 rounded-md border border-border bg-card p-6 text-left">
             <div className="flex items-center gap-2 font-mono text-xs text-signal-text uppercase">
               <FolderKanban className="size-4" aria-hidden />
               Factory Manager

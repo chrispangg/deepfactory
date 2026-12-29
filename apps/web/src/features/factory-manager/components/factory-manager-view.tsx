@@ -29,6 +29,7 @@ import {
 import { ApprovalList } from "@/components/approval-list";
 import { Composer, type ComposerTarget } from "@/components/composer";
 import { Markdown } from "@/components/markdown";
+import { type QuestionAnswerInput, QuestionList } from "@/components/question-list";
 import { formatWorkspaceRepoLabel } from "@/components/new-workspace-dialog";
 import { ResizeHandle } from "@/components/resize-handle";
 import { ThemeToggle } from "@/components/theme-toggle";
@@ -54,6 +55,7 @@ import type {
   UpdateProjectTaskRequest,
   UpdateWorkspaceRequest,
   UpsertProjectDocumentRequest,
+  UserQuestionRecord,
   WorkspaceDetailResponse,
 } from "@/types/api";
 import type {
@@ -337,6 +339,7 @@ export function FactoryManagerView({
   pendingMessages,
   isCoordinatorWorking,
   answering,
+  answeringQuestions,
   headerStart,
   error,
   isStale,
@@ -346,6 +349,7 @@ export function FactoryManagerView({
   onStopRun,
   onStopTask,
   onAnswerGate,
+  onAnswerQuestion,
   onCreateProjectTask,
   onUpdateProjectTask,
   onDeleteProjectTask,
@@ -370,6 +374,7 @@ export function FactoryManagerView({
   pendingMessages: PendingWorkspaceMessage[];
   isCoordinatorWorking: boolean;
   answering: ReadonlyMap<string, FactoryManagerGateAnswer>;
+  answeringQuestions?: ReadonlySet<string>;
   headerStart?: ReactNode;
   error: string | null;
   isStale: boolean;
@@ -379,6 +384,10 @@ export function FactoryManagerView({
   onStopRun: (runId: string) => Promise<boolean>;
   onStopTask: (taskId: string) => Promise<boolean>;
   onAnswerGate: (gate: GateRecord, answer: FactoryManagerGateAnswer) => Promise<boolean>;
+  onAnswerQuestion?: (
+    question: UserQuestionRecord,
+    answers: QuestionAnswerInput[],
+  ) => Promise<boolean>;
   onCreateProjectTask: (body: CreateProjectTaskRequest) => Promise<TaskMutationResult>;
   onUpdateProjectTask: (
     taskId: string,
@@ -462,6 +471,10 @@ export function FactoryManagerView({
   const waitingGates = useMemo(
     () => gates.filter((gate) => !answering.has(gate.id)),
     [gates, answering],
+  );
+  const openQuestions = useMemo(
+    () => (detail.questions ?? []).filter((question) => question.status === "open"),
+    [detail.questions],
   );
   const pendingAnswersCount = gates.length - waitingGates.length;
 
@@ -862,6 +875,18 @@ export function FactoryManagerView({
     isWideScreen,
   ]);
 
+  const questionLabel = useCallback(
+    (question: UserQuestionRecord) => {
+      const run = question.runId ? runs.find((candidate) => candidate.id === question.runId) : undefined;
+      if (run?.stageName) return stageLabel(run.stageName);
+      if (run?.title) return run.title;
+      if (run?.workerName) return run.workerName;
+      const task = question.taskId ? tasks.find((candidate) => candidate.id === question.taskId) : undefined;
+      return task?.prompt ?? "Factory Manager";
+    },
+    [runs, tasks],
+  );
+
   const gateLabel = useCallback(
     (gate: GateRecord) => {
       const task = tasks.find((t) => t.id === gate.taskId);
@@ -932,8 +957,8 @@ export function FactoryManagerView({
 
   const composerNode = (() => {
     if (!canWrite) {
-      return waitingGates.length > 0 ? (
-        <div className="max-h-[45dvh] space-y-4 overflow-y-auto rounded-[2px] border border-signal bg-signal-surface px-4 py-3.5">
+      return waitingGates.length > 0 || openQuestions.length > 0 ? (
+        <div className="max-h-[45dvh] space-y-4 overflow-y-auto rounded-md border border-signal bg-signal-surface px-4 py-3.5">
           {waitingGates.map((gate) => (
             <div key={gate.id}>
               <h3 className="mb-1 font-mono text-xs font-semibold text-signal-text">
@@ -942,55 +967,89 @@ export function FactoryManagerView({
               <Markdown text={gate.prompt} />
             </div>
           ))}
+          {openQuestions.map((question) => (
+            <div key={question.id} className="space-y-2">
+              <h3 className="font-mono text-xs font-semibold text-signal-text">
+                {questionLabel(question)}
+              </h3>
+              {question.questions.map((item, index) => (
+                <div key={`${question.id}-${index}`}>
+                  {item.header && (
+                    <p className="font-mono text-[11px] tracking-wider text-muted-foreground uppercase">
+                      {item.header}
+                    </p>
+                  )}
+                  <Markdown text={item.question} />
+                  <ul className="mt-1 space-y-1 text-xs text-muted-foreground">
+                    {item.options.map((option) => (
+                      <li key={option.label}>- {option.label}</li>
+                    ))}
+                  </ul>
+                </div>
+              ))}
+            </div>
+          ))}
           <p className="font-mono text-xs text-muted-foreground">
-            Your account can&apos;t approve {waitingGates.length > 1 ? "these" : "this"} or send
+            Your account can&apos;t answer {waitingGates.length + openQuestions.length > 1 ? "these" : "this"} or send
             messages.
           </p>
         </div>
       ) : (
-        <p className="rounded-[2px] border border-border bg-card px-3.5 py-2.5 font-mono text-xs text-muted-foreground">
+        <p className="rounded-md border border-border bg-card px-3.5 py-2.5 font-mono text-xs text-muted-foreground">
           Your account has read-only access to this workspace.
         </p>
       );
     }
 
     const approvalBar =
-      waitingGates.length > 0 ? (
-        <ApprovalList
-          alwaysShowLabels
-          approvals={waitingGates.map((gate) => {
-            const target = gate.taskId || gate.runId;
-            return {
-              gate,
-              label: gateLabel(gate),
-              areChangesShown: inspectedId === target && inspectedTab === "changes",
-            };
-          })}
-          note={
-            waitingGates.length > 1
-              ? `${waitingGates.length} approvals waiting across this workspace. Factory Manager chat stays open below.`
-              : "Factory Manager chat stays open while this Blueprint gate waits for your decision."
-          }
-          onApprove={(gate) => void onAnswerGate(gate, { answer: "approved" })}
-          onAskForChanges={(gate) => {
-            setTargetKey(gate.id);
-            inputRef.current?.focus();
-          }}
-          onToggleChanges={(gate) => {
-            const target = gate.taskId || gate.runId;
-            const alreadyShowing =
-              activeTile?.kind === "inspector" &&
-              activeTile.targetId === target &&
-              inspectedTab === "changes";
-            if (alreadyShowing) {
-              const tileId = `${INSPECTOR_PREFIX}${target}`;
-              const owner = findPaneByTile(paneTree, tileId);
-              if (owner) closeTile(owner.id, tileId);
-            } else {
-              openInspector(target, "changes");
+      waitingGates.length > 0 || openQuestions.length > 0 ? (
+        <>
+          <QuestionList
+            questions={openQuestions}
+            answering={answeringQuestions}
+            labelFor={questionLabel}
+            onAnswer={(question, answers) =>
+              onAnswerQuestion ? onAnswerQuestion(question, answers) : Promise.resolve(false)
             }
-          }}
-        />
+          />
+          {waitingGates.length > 0 && (
+            <ApprovalList
+              alwaysShowLabels
+              approvals={waitingGates.map((gate) => {
+                const target = gate.taskId || gate.runId;
+                return {
+                  gate,
+                  label: gateLabel(gate),
+                  areChangesShown: inspectedId === target && inspectedTab === "changes",
+                };
+              })}
+              note={
+                waitingGates.length > 1
+                  ? `${waitingGates.length} approvals waiting across this workspace. Factory Manager chat stays open below.`
+                  : "Factory Manager chat stays open while this Blueprint gate waits for your decision."
+              }
+              onApprove={(gate) => void onAnswerGate(gate, { answer: "approved" })}
+              onAskForChanges={(gate) => {
+                setTargetKey(gate.id);
+                inputRef.current?.focus();
+              }}
+              onToggleChanges={(gate) => {
+                const target = gate.taskId || gate.runId;
+                const alreadyShowing =
+                  activeTile?.kind === "inspector" &&
+                  activeTile.targetId === target &&
+                  inspectedTab === "changes";
+                if (alreadyShowing) {
+                  const tileId = `${INSPECTOR_PREFIX}${target}`;
+                  const owner = findPaneByTile(paneTree, tileId);
+                  if (owner) closeTile(owner.id, tileId);
+                } else {
+                  openInspector(target, "changes");
+                }
+              }}
+            />
+          )}
+        </>
       ) : undefined;
 
     return (
@@ -1179,7 +1238,7 @@ export function FactoryManagerView({
                     data-tab-tile-id={tile.id}
                     data-tile-id={tile.id}
                     className={cn(
-                      "flex shrink-0 select-none items-center rounded-[2px] border transition-colors",
+                      "flex shrink-0 select-none items-center rounded-md border transition-colors",
                       active
                         ? "border-foreground bg-card font-semibold text-foreground"
                         : "border-transparent text-muted-foreground hover:bg-muted hover:text-foreground",
@@ -1206,7 +1265,7 @@ export function FactoryManagerView({
                           moveTabBy(pane.id, tile.id, 1);
                         }
                       }}
-                      className="inline-flex cursor-grab touch-none items-center gap-1.5 rounded-[2px] px-2 py-1 font-mono text-xs outline-none active:cursor-grabbing focus-visible:ring-2 focus-visible:ring-signal"
+                      className="inline-flex cursor-grab touch-none items-center gap-1.5 rounded-md px-2 py-1 font-mono text-xs outline-none active:cursor-grabbing focus-visible:ring-2 focus-visible:ring-signal"
                     >
                       <Icon className="size-3.5" aria-hidden />
                       <span className="max-w-[9rem] truncate">{meta.label}</span>
@@ -1221,7 +1280,7 @@ export function FactoryManagerView({
                       aria-label={`Close ${meta.label} tab`}
                       title={`Close ${meta.label}`}
                       onClick={() => closeTile(pane.id, tile.id)}
-                      className="mr-1 inline-flex size-4 items-center justify-center rounded-[2px] text-muted-foreground outline-none hover:bg-secondary hover:text-foreground focus-visible:ring-2 focus-visible:ring-signal"
+                      className="mr-1 inline-flex size-4 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-secondary hover:text-foreground focus-visible:ring-2 focus-visible:ring-signal"
                     >
                       <X className="size-3" aria-hidden />
                     </button>
@@ -1253,7 +1312,7 @@ export function FactoryManagerView({
                 <div
                   role="menu"
                   aria-label="Add panel"
-                  className="absolute top-full right-0 z-40 mt-1 w-44 rounded-[2px] border border-border bg-popover p-1 shadow-md"
+                  className="absolute top-full right-0 z-40 mt-1 w-44 rounded-md border border-border bg-popover p-1 shadow-md"
                 >
                   {BASE_PANELS.map(({ kind, label, icon: Icon }) => {
                     const open = Boolean(findPaneByTile(paneTree, kind));
@@ -1264,7 +1323,7 @@ export function FactoryManagerView({
                         role="menuitem"
                         aria-label={label}
                         onClick={() => addTile(kind, pane.id)}
-                        className="flex w-full items-center gap-2 rounded-[2px] px-2 py-1.5 text-left font-mono text-xs text-foreground outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-signal"
+                        className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left font-mono text-xs text-foreground outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-signal"
                       >
                         <Icon className="size-3.5 text-muted-foreground" aria-hidden />
                         <span className="flex-1">{label}</span>
@@ -1329,7 +1388,7 @@ export function FactoryManagerView({
                       data-drop-zone={zone}
                       data-active={active ? "true" : undefined}
                       className={cn(
-                        "absolute flex items-center justify-center rounded-[2px] border font-mono text-[10px] tracking-wider uppercase transition-colors",
+                        "absolute flex items-center justify-center rounded-md border font-mono text-[10px] tracking-wider uppercase transition-colors",
                         DROP_ZONE_CLASSES[zone],
                         active
                           ? "border-2 border-signal bg-signal/20 text-foreground"
@@ -1434,7 +1493,7 @@ export function FactoryManagerView({
               {workspace.repos.map((repo, idx) => (
                 <li
                   key={`${formatWorkspaceRepoLabel(repo)}-${idx}`}
-                  className="inline-flex items-center gap-1 rounded-[2px] border border-border bg-card px-2 py-0.5 text-foreground"
+                  className="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-0.5 text-foreground"
                 >
                   <FolderGit2 className="size-3 shrink-0 text-muted-foreground" aria-hidden />
                   <span className="max-w-[16rem] truncate">{formatWorkspaceRepoLabel(repo)}</span>
@@ -1442,7 +1501,7 @@ export function FactoryManagerView({
               ))}
             </ul>
           ) : (
-            <span className="inline-flex items-center gap-1 rounded-[2px] border border-border bg-card px-2 py-0.5 text-muted-foreground">
+            <span className="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-0.5 text-muted-foreground">
               <FolderGit2 className="size-3 shrink-0" aria-hidden />
               No repos · Docs / research workspace
             </span>
@@ -1520,7 +1579,7 @@ export function FactoryManagerView({
           {error && (
             <div
               role="alert"
-              className="flex items-start justify-between gap-3 rounded-[2px] border border-status-fail/50 bg-status-fail-surface px-3 py-2 font-mono text-xs text-status-fail"
+              className="flex items-start justify-between gap-3 rounded-md border border-status-fail/50 bg-status-fail-surface px-3 py-2 font-mono text-xs text-status-fail"
             >
               <span className="min-w-0 break-words">{error}</span>
               <button
@@ -1590,7 +1649,7 @@ export function FactoryManagerView({
           return (
             <div
               data-tab-drag-ghost
-              className="pointer-events-none fixed z-50 flex items-center gap-1.5 rounded-[2px] border border-foreground bg-card px-2 font-mono text-xs font-semibold text-foreground shadow-lg"
+              className="pointer-events-none fixed z-50 flex items-center gap-1.5 rounded-md border border-foreground bg-card px-2 font-mono text-xs font-semibold text-foreground shadow-lg"
               style={{
                 left: tabDrag.x - tabDrag.grabOffsetX,
                 top: tabDrag.y - tabDrag.grabOffsetY,
@@ -1601,7 +1660,7 @@ export function FactoryManagerView({
               <Icon className="size-3.5" aria-hidden />
               <span className="truncate">{meta.label}</span>
               {tabDrag.dropTarget && (
-                <span className="ml-auto rounded-[2px] bg-signal-surface px-1 text-[10px] font-semibold text-signal-text uppercase">
+                <span className="ml-auto rounded-md bg-signal-surface px-1 text-[10px] font-semibold text-signal-text uppercase">
                   {tabDrag.dropTarget.zone}
                 </span>
               )}

@@ -51,6 +51,8 @@ import type {
   UpdateProjectTaskRequest,
   UpdateWorkspaceRequest,
   UpsertProjectDocumentRequest,
+  UserQuestionAnswer,
+  UserQuestionRecord,
   WebhookDeliveriesResponse,
   WorkspaceDetailResponse,
   WorkspaceMessageRecord,
@@ -279,6 +281,18 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
+  listOpenQuestions: () => requestJson<{ questions: UserQuestionRecord[] }>("/api/questions"),
+  answerQuestion: (
+    questionId: string,
+    body: { answers: Array<Pick<UserQuestionAnswer, "question" | "selected" | "other">>; answeredBy?: string },
+  ) =>
+    requestJson<{ question: UserQuestionRecord }>(
+      `/api/questions/${encodeURIComponent(questionId)}/answer`,
+      {
+        method: "POST",
+        body: JSON.stringify(body),
+      },
+    ),
   listScores: () => requestJson<ScoresResponse>("/api/scores"),
 
   /** Whether the repo has a factory that can run here. Starts nothing. */

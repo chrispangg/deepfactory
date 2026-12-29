@@ -107,6 +107,10 @@ A token stops working when its run ends, and after 24 hours at most. A follow-up
 | `send_mailbox_message` | `toRunId`, `body`, `kind?` (`message` \| `question` \| `status` \| `result`) | Post a durable message to a direct child or parent run |
 | `read_mailbox` | `unreadOnly?`, `markAsRead?` | Read mailbox messages (including automatic `result` reports posted when child runs finish) |
 | `message_foreman` | `text`, `question?` | Blueprint worker runs only: send a message or question to the task's Factory Foreman conversation |
+| `AskUserQuestion` | `questions` (each with `question`, `options`, optional `header`/`multiSelect`) | Ask the user up to 4 multiple-choice questions with 2–4 options each, then wait for their answers. Every question always has exactly one recommended option labelled `... (Recommended)`; the first option is marked automatically if the agent didn't mark one. The user can click an option or write their own answer in the run's chat |
+| `wait_for_user_answer` | `questionId`, `timeoutSec?` | Keep waiting for the user to answer an `AskUserQuestion` call that timed out (up to 110 seconds per call) |
+
+The `AskUserQuestion` tool is available to every sandboxed agent run (standalone runs, Blueprint workers, and the Factory Foreman). Questions are stored by the Control Plane and shown above the chat composer as clickable option cards, with the recommended option preselected and marked `(Recommended)` (for example `Option 1 (Recommended)`). The agent's tool call stays open until the user sends an answer, so no follow-up message is needed. Each question record is also returned in run, task, and workspace detail responses and can be answered over [`POST /api/questions/:id/answer`](/docs/reference/rest-api#factory-blueprints-gates-scores).
 
 A Blueprint task's Factory Foreman run also receives its own control tools: `decide`, `open_gate`, `ask_user`, `message_worker`, `finish`, `read_session`, and `read_run`. These are validated against the task's current stage and declared Blueprint edges and gates; they are never offered to ordinary workers.
 
@@ -212,6 +216,7 @@ Both direct server-side coordinator turns and optional sandboxed turns over `POS
 | `store_list` | `prefix?`, `limit?` | List Workspace Library documents visible to the caller's role |
 | `store_read` | `path` | Read a text document from the Workspace Library (worker-authored `internal/*` docs are framed as untrusted data when read by the Factory Manager) |
 | `store_write` | `path`, `content`, `summary?`, `expectedVersion?` | Create or update a Workspace Library document with taxonomy, secret-redaction, and role path-ACL enforcement |
+| `AskUserQuestion` | `questions` (each with `question`, `options`, optional `header`/`multiSelect`) | Ask the user up to 4 multiple-choice questions with 2–4 options each and wait for the answer. Each question always includes exactly one recommended option labelled `... (Recommended)` (the first option is marked automatically if none was), shown above the workspace composer |
 
 - **Decoupled `spawnableBy`:** In a factory with a `blueprint:`, the Factory Manager may dispatch any declared worker in `factory.workers` without hitting the Blueprint-derived `spawnableBy` cliff. In a blueprint-less factory, any declared worker is allowed except workers with explicit `spawnableBy: []`.
 - **Human-only approvals:** `answer_gate` is intentionally never exposed to the Factory Manager; Blueprint gates always require a human answer.

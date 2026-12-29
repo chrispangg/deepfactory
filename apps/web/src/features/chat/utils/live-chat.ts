@@ -22,6 +22,8 @@ export const STREAM_TYPES = [
   "task_updated",
   "gate_opened",
   "gate_answered",
+  "question_opened",
+  "question_answered",
 ] as const;
 export type StreamType = (typeof STREAM_TYPES)[number];
 

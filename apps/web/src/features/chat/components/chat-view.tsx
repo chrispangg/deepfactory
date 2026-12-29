@@ -21,6 +21,7 @@ import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } fro
 import { ApprovalList } from "@/components/approval-list";
 import { Composer, type ComposerTarget } from "@/components/composer";
 import { Markdown } from "@/components/markdown";
+import { type QuestionAnswerInput, QuestionList } from "@/components/question-list";
 import { StageOutline } from "@/components/stage-outline";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { Button } from "@/components/ui/button";
@@ -42,6 +43,7 @@ import type {
   BlueprintGraphPayload,
   ControlPlaneRuntimeInfo,
   GateRecord,
+  UserQuestionRecord,
 } from "@/types/api";
 import type { ChatActions } from "../hooks/use-chat-actions";
 import { useRunFactory } from "../hooks/use-run-factory";
@@ -123,6 +125,13 @@ interface ChatViewProps {
   onDismissError: () => void;
   actions: ChatActions;
   onAnswer: (gate: GateRecord, answer: ChatAnswer) => Promise<boolean>;
+  /** Answers an agent's AskUserQuestion record. */
+  onAnswerQuestion?: (
+    question: UserQuestionRecord,
+    answers: QuestionAnswerInput[],
+  ) => Promise<boolean>;
+  /** IDs of questions whose answer is on its way to the server. */
+  answeringQuestions?: ReadonlySet<string>;
   /** Starts a new run that carries on from a finished Blueprint. */
   onContinue: (text: string) => Promise<boolean>;
 }
@@ -173,6 +182,8 @@ export function ChatView({
   onDismissError,
   actions,
   onAnswer,
+  onAnswerQuestion,
+  answeringQuestions,
   onContinue,
 }: ChatViewProps) {
   const [panel, setPanel] = useState<Panel | null>(null);
@@ -198,6 +209,7 @@ export function ChatView({
   });
   const pendingAnswer = pending[0]?.answer;
   const waiting = request.gates.filter((gate) => !answering.has(gate.id));
+  const openQuestions = chat.questions.filter((question) => question.status === "open");
   const stateLabel = request.isOpeningPr
     ? "Opening the pull request"
     : state === "approval" && waiting.length > 1
@@ -325,6 +337,11 @@ export function ChatView({
     return session?.workerName ?? runId;
   };
   const messageable = activeRuns.filter(({ status }) => status !== "cancelling");
+  const questionLabel = (question: UserQuestionRecord) => {
+    const run = question.runId ? chat.runs.find((candidate) => candidate.id === question.runId) : undefined;
+    if (run?.stageName) return labelOf(run.stageName);
+    return run?.title ?? "Agent question";
+  };
   const foremanSession = chat.sessions?.find((session) => session.isRoot);
   const foremanTarget: ComposerTarget | undefined =
     chat.taskId && chat.foremanRunId && isActive && foremanSession
@@ -386,8 +403,8 @@ export function ChatView({
 
   const composer = ((): ReactNode => {
     if (!canWrite) {
-      return waiting.length > 0 ? (
-        <div className="max-h-[45dvh] space-y-4 overflow-y-auto rounded-[2px] border border-signal bg-signal-surface px-4 py-3.5">
+      return waiting.length > 0 || openQuestions.length > 0 ? (
+        <div className="max-h-[45dvh] space-y-4 overflow-y-auto rounded-md border border-signal bg-signal-surface px-4 py-3.5">
           {waiting.map((gate) => (
             <div key={gate.id}>
               {waiting.length > 1 && (
@@ -398,8 +415,31 @@ export function ChatView({
               <Markdown text={gate.prompt} />
             </div>
           ))}
+          {openQuestions.map((question) => (
+            <div key={question.id} className="space-y-2">
+              <h3 className="font-mono text-xs font-semibold text-signal-text">
+                {questionLabel(question)}
+              </h3>
+              {question.questions.map((item, index) => (
+                <div key={`${question.id}-${index}`}>
+                  {item.header && (
+                    <p className="font-mono text-[11px] tracking-wider text-muted-foreground uppercase">
+                      {item.header}
+                    </p>
+                  )}
+                  <Markdown text={item.question} />
+                  <ul className="mt-1 space-y-1 text-xs text-muted-foreground">
+                    {item.options.map((option) => (
+                      <li key={option.label}>- {option.label}</li>
+                    ))}
+                  </ul>
+                </div>
+              ))}
+            </div>
+          ))}
           <p className="font-mono text-xs text-muted-foreground">
-            Your account can&apos;t approve {waiting.length > 1 ? "these" : "this"}.
+            Your account can&apos;t answer{" "}
+            {waiting.length + openQuestions.length > 1 ? "these" : "this"}.
           </p>
         </div>
       ) : null;
@@ -411,7 +451,7 @@ export function ChatView({
         : messageable[0]
           ? () => void actions.stop(messageable[0]!.id)
           : undefined;
-    if (waiting.length > 0 || messageable.length > 0) {
+    if (waiting.length > 0 || messageable.length > 0 || openQuestions.length > 0) {
       const isShown = (gate: GateRecord) =>
         panel === "changes" && (waiting.length === 1 || branchOf(gate)?.name === changesBranch);
       return (
@@ -422,25 +462,37 @@ export function ChatView({
           onTargetChange={setTargetKey}
           placeholder=""
           approval={
-            waiting.length > 0 && (
-              <ApprovalList
-                approvals={waiting.map((gate) => ({
-                  gate,
-                  label: labelOf(gate.stageName),
-                  areChangesShown: isShown(gate),
-                }))}
-                note={describeCarryOn(chat, waiting)}
-                onApprove={approve}
-                onAskForChanges={(gate) => {
-                  setTargetKey(gate.id);
-                  inputRef.current?.focus();
-                }}
-                onToggleChanges={(gate) => {
-                  const branch = branchOf(gate);
-                  if (branch) onChangesBranch(branch.name);
-                  if (panel !== "changes" || isShown(gate)) togglePanel("changes");
-                }}
-              />
+            (waiting.length > 0 || openQuestions.length > 0) && (
+              <>
+                <QuestionList
+                  questions={openQuestions}
+                  answering={answeringQuestions}
+                  labelFor={questionLabel}
+                  onAnswer={(question, answers) =>
+                    onAnswerQuestion ? onAnswerQuestion(question, answers) : Promise.resolve(false)
+                  }
+                />
+                {waiting.length > 0 && (
+                  <ApprovalList
+                    approvals={waiting.map((gate) => ({
+                      gate,
+                      label: labelOf(gate.stageName),
+                      areChangesShown: isShown(gate),
+                    }))}
+                    note={describeCarryOn(chat, waiting)}
+                    onApprove={approve}
+                    onAskForChanges={(gate) => {
+                      setTargetKey(gate.id);
+                      inputRef.current?.focus();
+                    }}
+                    onToggleChanges={(gate) => {
+                      const branch = branchOf(gate);
+                      if (branch) onChangesBranch(branch.name);
+                      if (panel !== "changes" || isShown(gate)) togglePanel("changes");
+                    }}
+                  />
+                )}
+              </>
             )
           }
           onSend={(text, target) => {
@@ -754,7 +806,7 @@ export function ChatView({
                         type="button"
                         title="Interrupts what the agent is doing now"
                         onClick={() => void actions.interrupt(run.id)}
-                        className="rounded-[2px] font-mono text-signal-text underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-signal"
+                        className="rounded-md font-mono text-signal-text underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-signal"
                       >
                         Send now
                       </button>
@@ -780,7 +832,7 @@ export function ChatView({
               {state === "failed" && (
                 <section
                   aria-label="Failure"
-                  className="space-y-2.5 rounded-[2px] border border-status-fail/50 bg-status-fail-surface px-4 py-3.5"
+                  className="space-y-2.5 rounded-md border border-status-fail/50 bg-status-fail-surface px-4 py-3.5"
                 >
                   <h2 className="flex items-center gap-2 font-mono text-xs font-semibold text-status-fail">
                     <CircleX className="size-4 shrink-0" aria-hidden />
@@ -801,7 +853,7 @@ export function ChatView({
               {state === "pr" && pr && (
                 <section
                   aria-label="Pull request"
-                  className="flex flex-wrap items-center gap-x-4 gap-y-3 rounded-[2px] border border-border bg-card px-4 py-3.5"
+                  className="flex flex-wrap items-center gap-x-4 gap-y-3 rounded-md border border-border bg-card px-4 py-3.5"
                 >
                   <h2 className="flex items-center gap-2 font-mono text-xs font-semibold text-foreground">
                     <GitPullRequest className="size-4 shrink-0 text-status-ok" aria-hidden />
@@ -846,7 +898,7 @@ export function ChatView({
             {error && (
               <div
                 role="alert"
-                className="flex items-start justify-between gap-3 rounded-[2px] border border-status-fail/50 bg-status-fail-surface px-3 py-2 font-mono text-xs text-status-fail"
+                className="flex items-start justify-between gap-3 rounded-md border border-status-fail/50 bg-status-fail-surface px-3 py-2 font-mono text-xs text-status-fail"
               >
                 <span className="min-w-0 break-words">{error}</span>
                 <button
@@ -885,7 +937,7 @@ export function ChatView({
                     <select
                       value={changesBranch}
                       onChange={(e) => onChangesBranch(e.target.value)}
-                      className="h-7 min-w-0 rounded-[2px] border border-border bg-card px-1.5 text-foreground focus-visible:border-signal focus-visible:outline-none"
+                      className="h-7 min-w-0 rounded-md border border-border bg-card px-1.5 text-foreground focus-visible:border-signal focus-visible:outline-none"
                     >
                       {chat.branches.map(({ name, label }) => (
                         <option key={name} value={name}>

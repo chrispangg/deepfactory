@@ -879,6 +879,56 @@ export interface MissingScoreRecord {
 
 export type RunMailboxKind = "message" | "result" | "question" | "status";
 
+/** One choice an agent offers when asking the user a question. */
+export interface UserQuestionOption {
+  label: string;
+  description?: string;
+  /** True for the single recommended option. Its label always ends with "(Recommended)". */
+  recommended?: boolean;
+}
+
+/** One multiple-choice question asked by an agent. */
+export interface UserQuestionItem {
+  /** Optional short heading shown above the question. */
+  header?: string;
+  question: string;
+  /** Whether the user may select more than one option. */
+  multiSelect?: boolean;
+  options: UserQuestionOption[];
+}
+
+/** The user's answer to one question in a UserQuestionRecord. */
+export interface UserQuestionAnswer {
+  header?: string;
+  question: string;
+  /** Labels of the options the user selected. */
+  selected: string[];
+  /** Free-form answer, when the user typed one instead of (or in addition to) the options. */
+  other?: string;
+  /** Display text for the answer (the selected labels and/or the free-form text). */
+  text: string;
+}
+
+/**
+ * An agent's AskUserQuestion call, persisted so the chat UI can show its options and
+ * the agent can receive the user's answer.
+ */
+export interface UserQuestionRecord {
+  id: string;
+  /** The run that asked. */
+  runId?: string;
+  /** The Blueprint task that run belongs to, when it is one. */
+  taskId?: string;
+  /** The workspace that run belongs to, when it is one. */
+  workspaceId?: string;
+  questions: UserQuestionItem[];
+  status: "open" | "answered";
+  answers?: UserQuestionAnswer[];
+  answeredBy?: string;
+  createdAt: string;
+  answeredAt?: string;
+}
+
 export interface RunMailboxMessage {
   id: string;
   fromRunId: string;
@@ -1074,6 +1124,20 @@ export interface StateStore {
   answerGate(
     id: string,
     answer: { responseAnswer: string; responseNote?: string; answeredBy?: string; answeredAt: string },
+  ): Promise<boolean>;
+
+  createUserQuestion(question: UserQuestionRecord): Promise<void>;
+  getUserQuestion(id: string): Promise<UserQuestionRecord | null>;
+  listUserQuestions(filter?: {
+    runId?: string;
+    taskId?: string;
+    workspaceId?: string;
+    status?: UserQuestionRecord["status"];
+  }): Promise<UserQuestionRecord[]>;
+  /** Answers an open user question. Returns false if it isn't open any more. */
+  answerUserQuestion(
+    id: string,
+    answer: { answers: UserQuestionAnswer[]; answeredBy?: string; answeredAt: string },
   ): Promise<boolean>;
 
   /**

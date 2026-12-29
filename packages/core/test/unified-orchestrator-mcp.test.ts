@@ -245,6 +245,8 @@ describe("Unified BlueprintOrchestrator + In-Sandbox Multi-Agent MCP Bridge", ()
         "send_mailbox_message",
         "read_mailbox",
         "wait_for_children",
+        "AskUserQuestion",
+        "wait_for_user_answer",
       ]);
 
       // 3. spawn_child_run (wait: true) executes implementer child synchronously

@@ -665,3 +665,83 @@ sandbox: { provider: local }
     }
   });
 });
+
+describe("Agent questions REST API (/api/questions)", () => {
+  test("lists, returns in run detail, answers, and refuses a second answer", async () => {
+    const { stateStore, handler } = createTestServer();
+    const now = new Date().toISOString();
+    await stateStore.createRun({
+      id: "run-question-api",
+      scopePath: [],
+      workerName: "implementer",
+      harnessType: "mock",
+      status: "running",
+      createdAt: now,
+      updatedAt: now,
+      startedAt: now,
+    });
+    await stateStore.createUserQuestion({
+      id: "uq-api-1",
+      runId: "run-question-api",
+      questions: [
+        {
+          header: "Scope",
+          question: "Which package should change?",
+          options: [
+            { label: "core (Recommended)", recommended: true },
+            { label: "web" },
+          ],
+        },
+      ],
+      status: "open",
+      createdAt: now,
+    });
+
+    const detail = await handler(new Request("http://127.0.0.1/api/v1/runs/run-question-api"));
+    expect(detail.status).toBe(200);
+    const detailBody = (await detail.json()) as {
+      questions: Array<{ id: string; status: string }>;
+    };
+    expect(detailBody.questions.map((question) => question.id)).toEqual(["uq-api-1"]);
+
+    const list = await handler(new Request("http://127.0.0.1/api/questions"));
+    expect(list.status).toBe(200);
+    const listBody = (await list.json()) as { questions: Array<{ id: string }> };
+    expect(listBody.questions.map((question) => question.id)).toEqual(["uq-api-1"]);
+
+    const invalid = await handler(
+      new Request("http://127.0.0.1/api/questions/uq-api-1/answer", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ answers: [{ question: "Which package should change?", selected: ["nope"] }] }),
+      }),
+    );
+    expect(invalid.status).toBe(400);
+
+    const answerRes = await handler(
+      new Request("http://127.0.0.1/api/questions/uq-api-1/answer", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          answers: [{ selected: ["core (Recommended)"] }],
+        }),
+      }),
+    );
+    expect(answerRes.status).toBe(200);
+    const answerBody = (await answerRes.json()) as {
+      question: { status: string; answers: Array<{ text: string }>; answeredBy?: string };
+    };
+    expect(answerBody.question.status).toBe("answered");
+    expect(answerBody.question.answers[0]!.text).toBe("core (Recommended)");
+    expect(answerBody.question.answeredBy).toBe("web-reviewer");
+
+    const second = await handler(
+      new Request("http://127.0.0.1/api/questions/uq-api-1/answer", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ answers: { Scope: "web" } }),
+      }),
+    );
+    expect(second.status).toBe(409);
+  });
+});

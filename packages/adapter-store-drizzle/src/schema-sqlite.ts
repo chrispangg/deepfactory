@@ -314,6 +314,28 @@ export const gates = sqliteTable(
   (t) => [index("idx_gates_status").on(t.status), index("idx_gates_task").on(t.taskId)],
 );
 
+export const userQuestions = sqliteTable(
+  "user_questions",
+  {
+    id: text("id").primaryKey(),
+    runId: text("run_id"),
+    taskId: text("task_id"),
+    workspaceId: text("workspace_id"),
+    questionsJson: text("questions_json").notNull(),
+    status: text("status").notNull().default("open"),
+    answersJson: text("answers_json"),
+    answeredBy: text("answered_by"),
+    createdAt: text("created_at").notNull(),
+    answeredAt: text("answered_at"),
+  },
+  (t) => [
+    index("idx_user_questions_status").on(t.status),
+    index("idx_user_questions_run").on(t.runId),
+    index("idx_user_questions_task").on(t.taskId),
+    index("idx_user_questions_workspace").on(t.workspaceId),
+  ],
+);
+
 export const events = sqliteTable(
   "events",
   {

@@ -283,7 +283,14 @@ export function useFactoryManagerWorkspace(
     es.addEventListener("project_task_updated", scheduleTaskReload);
     es.addEventListener("project_document_updated", scheduleDocReload);
 
-    for (const type of ["run_updated", "task_updated", "gate_opened", "gate_answered"]) {
+    for (const type of [
+      "run_updated",
+      "task_updated",
+      "gate_opened",
+      "gate_answered",
+      "question_opened",
+      "question_answered",
+    ]) {
       es.addEventListener(type, scheduleReload);
     }
 

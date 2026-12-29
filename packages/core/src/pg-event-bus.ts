@@ -66,6 +66,8 @@ const FORWARDED_STREAM_TYPES = new Set<LiveStreamMessage["type"]>([
   "task_updated",
   "gate_opened",
   "gate_answered",
+  "question_opened",
+  "question_answered",
   "scores_updated",
   "workspace_updated",
   "workspace_message_updated",

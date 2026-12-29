@@ -324,6 +324,28 @@ export const pgGates = pgTable(
   (t) => [index("pg_idx_gates_status").on(t.status), index("pg_idx_gates_task").on(t.taskId)],
 );
 
+export const pgUserQuestions = pgTable(
+  "user_questions",
+  {
+    id: text("id").primaryKey(),
+    runId: text("run_id"),
+    taskId: text("task_id"),
+    workspaceId: text("workspace_id"),
+    questionsJson: jsonb("questions_json").notNull(),
+    status: text("status").notNull().default("open"),
+    answersJson: jsonb("answers_json"),
+    answeredBy: text("answered_by"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    answeredAt: timestamp("answered_at", { withTimezone: true }),
+  },
+  (t) => [
+    index("pg_idx_user_questions_status").on(t.status),
+    index("pg_idx_user_questions_run").on(t.runId),
+    index("pg_idx_user_questions_task").on(t.taskId),
+    index("pg_idx_user_questions_workspace").on(t.workspaceId),
+  ],
+);
+
 export const pgEvents = pgTable(
   "events",
   {

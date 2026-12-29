@@ -1,5 +1,10 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
-import type { RunMailboxKind, RunRecord, StateStore } from "@deepagentsdk/factory-protocol";
+import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
+import type {
+  RunMailboxKind,
+  RunRecord,
+  StateStore,
+  UserQuestionRecord,
+} from "@deepagentsdk/factory-protocol";
 import type { CompiledFactory } from "@deepagentsdk/factory-spec";
 import type { SecretRedactor } from "./auth-guardrails.ts";
 import type { CloudAgentRunEngine } from "./cloud-agent-runner.ts";
@@ -17,6 +22,7 @@ import type {
   ProjectTaskUpdatedCallback,
 } from "./project-task-sync.ts";
 import { normalizeAllowedWritePaths, type WorkspaceLibrary } from "./workspace-library.ts";
+import { normalizeUserQuestions } from "./user-questions.ts";
 
 export const MULTI_AGENT_MCP_PATH = "/api/v1/mcp/multi-agent";
 export const MULTI_AGENT_MCP_SERVER_NAME = "deepfactory-agents";
@@ -426,6 +432,82 @@ export const MULTI_AGENT_MCP_TOOLS: MultiAgentMcpToolDef[] = [
       },
     },
   },
+  {
+    name: "AskUserQuestion",
+    description:
+      "Ask the user one or more multiple-choice questions when you need a human decision, missing requirement, or preference to continue. The question appears in the run's chat with clickable options, and this call waits for the user's answer. Each question MUST have 2-4 options and ALWAYS exactly one recommended option: put the recommended option first and end its label with ' (Recommended)', for example 'Option 1 (Recommended)'. The server also enforces this by marking the first option recommended if you don't. The user may write their own answer instead of choosing an option. If the call times out, the question stays open: call wait_for_user_answer with its questionId to keep waiting.",
+    inputSchema: {
+      type: "object",
+      required: ["questions"],
+      properties: {
+        questions: {
+          type: "array",
+          minItems: 1,
+          maxItems: 4,
+          description: "Questions to ask the user. At most 4 per call.",
+          items: {
+            type: "object",
+            required: ["question", "options"],
+            properties: {
+              header: {
+                type: "string",
+                description: "Optional short label shown above the question (for example 'Database').",
+              },
+              question: {
+                type: "string",
+                description: "The question to ask, in one clear sentence.",
+              },
+              multiSelect: {
+                type: "boolean",
+                description: "When true, the user may choose more than one option (default false).",
+              },
+              options: {
+                type: "array",
+                minItems: 2,
+                maxItems: 4,
+                description:
+                  "2-4 options. Mark the recommended option with ' (Recommended)' at the end of its label and put it first.",
+                items: {
+                  type: "object",
+                  required: ["label"],
+                  properties: {
+                    label: {
+                      type: "string",
+                      description:
+                        "Option label. The recommended option's label must end with ' (Recommended)', e.g. 'Option 1 (Recommended)'.",
+                    },
+                    description: {
+                      type: "string",
+                      description: "Optional short explanation of what this option means.",
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  },
+  {
+    name: "wait_for_user_answer",
+    description:
+      "Keep waiting for the user to answer a question from a previous AskUserQuestion call that timed out. Returns the answers once the user responds.",
+    inputSchema: {
+      type: "object",
+      required: ["questionId"],
+      properties: {
+        questionId: {
+          type: "string",
+          description: "The questionId returned by AskUserQuestion.",
+        },
+        timeoutSec: {
+          type: "number",
+          description: `Maximum seconds to wait (1 to ${MAX_WAIT_SEC}, default ${MAX_WAIT_SEC}).`,
+        },
+      },
+    },
+  },
 ];
 
 interface JsonRpcRequest {
@@ -514,8 +596,10 @@ export interface MultiAgentMcpServerOptions {
   onProjectDocumentUpdated?: ProjectDocumentUpdatedCallback;
   /** Polling interval in ms used by wait_for_children (default 200ms). */
   pollIntervalMs?: number;
-  /** Longest a spawn_child_run call with `wait` stays open. */
+  /** Longest a spawn_child_run or AskUserQuestion call stays open. */
   maxWaitMs?: number;
+  /** Called when an agent asks the user a question, so the UI can refresh. */
+  onUserQuestionOpened?: (question: UserQuestionRecord) => void | Promise<void>;
 }
 
 /**
@@ -542,6 +626,7 @@ export class MultiAgentMcpServer {
   private readonly onProjectDocumentUpdated?: ProjectDocumentUpdatedCallback;
   private readonly pollIntervalMs: number;
   private readonly maxWaitMs: number;
+  private readonly onUserQuestionOpened?: (question: UserQuestionRecord) => void | Promise<void>;
 
   constructor(options: MultiAgentMcpServerOptions) {
     this.stateStore = options.stateStore;
@@ -558,6 +643,7 @@ export class MultiAgentMcpServer {
     this.onProjectDocumentUpdated = options.onProjectDocumentUpdated;
     this.pollIntervalMs = options.pollIntervalMs ?? 200;
     this.maxWaitMs = options.maxWaitMs ?? MAX_WAIT_SEC * 1000;
+    this.onUserQuestionOpened = options.onUserQuestionOpened;
   }
 
   private async assertRelatedRun(callerRun: RunRecord, targetRunId: string): Promise<RunRecord> {
@@ -912,6 +998,7 @@ export class MultiAgentMcpServer {
         onTaskStarted: this.onTaskStarted,
         onProjectTaskUpdated: this.onProjectTaskUpdated,
         onProjectDocumentUpdated: this.onProjectDocumentUpdated,
+        onUserQuestionOpened: this.onUserQuestionOpened,
       },
       toolName,
       args,
@@ -1103,7 +1190,76 @@ export class MultiAgentMcpServer {
       });
     }
 
+    if (toolName === "AskUserQuestion") {
+      const questions = normalizeUserQuestions(args);
+      const task = callerRun.taskId ? await this.stateStore.getTask(callerRun.taskId) : null;
+      const workspaceId = callerRun.workspaceId ?? task?.workspaceId;
+      const record: UserQuestionRecord = {
+        id: `uq-${randomUUID()}`,
+        runId: callerRun.id,
+        ...(callerRun.taskId ? { taskId: callerRun.taskId } : {}),
+        ...(workspaceId ? { workspaceId } : {}),
+        questions,
+        status: "open",
+        createdAt: new Date().toISOString(),
+      };
+      await this.stateStore.createUserQuestion(record);
+      try {
+        await this.onUserQuestionOpened?.(record);
+      } catch {
+        // A failed notification must never stop the question from being asked.
+      }
+      return this.waitForUserQuestionAnswer(record, this.maxWaitMs);
+    }
+
+    if (toolName === "wait_for_user_answer") {
+      const questionId = typeof args.questionId === "string" ? args.questionId.trim() : "";
+      if (!questionId) throw new Error("Tool argument 'questionId' is required.");
+      const record = await this.stateStore.getUserQuestion(questionId);
+      if (!record || record.runId !== callerRun.id) {
+        throw new Error(`Question '${questionId}' was not asked by this run.`);
+      }
+      if (record.status === "answered") {
+        return { questionId: record.id, status: "answered", answers: record.answers ?? [] };
+      }
+      const timeoutSec =
+        typeof args.timeoutSec === "number" && Number.isFinite(args.timeoutSec)
+          ? Math.min(MAX_WAIT_SEC, Math.max(1, args.timeoutSec))
+          : MAX_WAIT_SEC;
+      return this.waitForUserQuestionAnswer(
+        record,
+        Math.min(this.maxWaitMs, timeoutSec * 1000),
+      );
+    }
+
     throw new Error(`Unknown MCP tool '${toolName}'.`);
+  }
+
+  private async waitForUserQuestionAnswer(
+    record: UserQuestionRecord,
+    timeoutMs: number,
+  ): Promise<unknown> {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      const current = await this.stateStore.getUserQuestion(record.id);
+      if (!current) throw new Error(`Question '${record.id}' disappeared while waiting.`);
+      if (current.status === "answered") {
+        return {
+          questionId: current.id,
+          status: "answered",
+          answers: current.answers ?? [],
+        };
+      }
+      if (Date.now() >= deadline) {
+        return {
+          questionId: current.id,
+          status: "pending",
+          timedOut: true,
+          note: "The user has not answered yet. Call wait_for_user_answer with this questionId to keep waiting, or continue and mention the open question.",
+        };
+      }
+      await Bun.sleep(this.pollIntervalMs);
+    }
   }
 }
 
@@ -1132,6 +1288,7 @@ export function buildMultiAgentSystemPromptHint(
           "A child starts with a copy of your files as they are when you spawn it, except files git ignores. Give parallel children different files to change. A child's work is lost from the final result unless you apply it.",
           ...(opts.maxChildRuns ? [`You can start at most ${opts.maxChildRuns} child runs for this task.`] : []),
         ]),
+    "- `AskUserQuestion` to ask the user multiple-choice questions when you need a human decision; always provide 2-4 options per question and put your recommended option first with ' (Recommended)' at the end of its label (for example 'Option 1 (Recommended)'). Use `wait_for_user_answer` if a question call times out.",
     ...(opts.isChild
       ? [
           "You are a child run yourself. Your workspace is a copy of your parent's files. Leave your changes in it: your parent reviews and applies them after you finish. Don't push or open a pull request.",

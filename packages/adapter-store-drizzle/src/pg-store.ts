@@ -45,6 +45,8 @@ import type {
   TaskStatus,
   TaskStep,
   UsageMetrics,
+  UserQuestionAnswer,
+  UserQuestionRecord,
   WebhookDeliveryRecord,
   WorkspaceFactoryChoice,
   WorkspaceListFilter,
@@ -205,6 +207,23 @@ function mapGateRow(row: Record<string, unknown>): GateRecord {
     ...(row.response_note != null ? { responseNote: String(row.response_note) } : {}),
     ...(row.answered_by != null ? { answeredBy: String(row.answered_by) } : {}),
     ...(row.checkpoint_key != null ? { checkpointKey: String(row.checkpoint_key) } : {}),
+    createdAt: asIso(row.created_at),
+    ...(row.answered_at != null ? { answeredAt: asIso(row.answered_at) } : {}),
+  };
+}
+
+function mapUserQuestionRow(row: Record<string, unknown>): UserQuestionRecord {
+  return {
+    id: String(row.id),
+    ...(row.run_id != null ? { runId: String(row.run_id) } : {}),
+    ...(row.task_id != null ? { taskId: String(row.task_id) } : {}),
+    ...(row.workspace_id != null ? { workspaceId: String(row.workspace_id) } : {}),
+    questions: parseJson<UserQuestionRecord["questions"]>(row.questions_json),
+    status: String(row.status) as UserQuestionRecord["status"],
+    ...(row.answers_json != null
+      ? { answers: parseJson<UserQuestionRecord["answers"]>(row.answers_json) }
+      : {}),
+    ...(row.answered_by != null ? { answeredBy: String(row.answered_by) } : {}),
     createdAt: asIso(row.created_at),
     ...(row.answered_at != null ? { answeredAt: asIso(row.answered_at) } : {}),
   };
@@ -1234,6 +1253,83 @@ export class PgStateStore implements StateStore {
       );
       return true;
     });
+  }
+
+  async createUserQuestion(question: UserQuestionRecord): Promise<void> {
+    await this.pg.query(
+      `INSERT INTO user_questions
+       (id, run_id, task_id, workspace_id, questions_json, status, answers_json, answered_by, created_at, answered_at)
+       VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7::jsonb, $8, $9::timestamptz, $10::timestamptz)`,
+      [
+        question.id,
+        question.runId ?? null,
+        question.taskId ?? null,
+        question.workspaceId ?? null,
+        JSON.stringify(question.questions),
+        question.status,
+        question.answers ? JSON.stringify(question.answers) : null,
+        question.answeredBy ?? null,
+        question.createdAt,
+        question.answeredAt ?? null,
+      ],
+    );
+  }
+
+  async getUserQuestion(id: string): Promise<UserQuestionRecord | null> {
+    const res = await this.pg.query(`SELECT * FROM user_questions WHERE id = $1 LIMIT 1`, [id]);
+    return res.rows[0] ? mapUserQuestionRow(res.rows[0]) : null;
+  }
+
+  async listUserQuestions(filter: {
+    runId?: string;
+    taskId?: string;
+    workspaceId?: string;
+    status?: UserQuestionRecord["status"];
+  } = {}): Promise<UserQuestionRecord[]> {
+    const conds: string[] = [];
+    const params: unknown[] = [];
+    let idx = 1;
+    if (filter.runId !== undefined) {
+      conds.push(`run_id = $${idx++}`);
+      params.push(filter.runId);
+    }
+    if (filter.taskId !== undefined) {
+      conds.push(`task_id = $${idx++}`);
+      params.push(filter.taskId);
+    }
+    if (filter.workspaceId !== undefined) {
+      conds.push(`workspace_id = $${idx++}`);
+      params.push(filter.workspaceId);
+    }
+    if (filter.status !== undefined) {
+      conds.push(`status = $${idx++}`);
+      params.push(filter.status);
+    }
+    const where = conds.length > 0 ? ` WHERE ${conds.join(" AND ")}` : "";
+    const res = await this.pg.query(
+      `SELECT * FROM user_questions${where} ORDER BY created_at ASC`,
+      params,
+    );
+    return res.rows.map(mapUserQuestionRow);
+  }
+
+  async answerUserQuestion(
+    id: string,
+    answer: { answers: UserQuestionAnswer[]; answeredBy?: string; answeredAt: string },
+  ): Promise<boolean> {
+    const res = await this.pg.query(
+      `UPDATE user_questions
+       SET status = 'answered', answers_json = $1::jsonb, answered_by = $2, answered_at = $3::timestamptz
+       WHERE id = $4 AND status = 'open'
+       RETURNING id`,
+      [
+        JSON.stringify(answer.answers),
+        answer.answeredBy ?? null,
+        answer.answeredAt,
+        id,
+      ],
+    );
+    return res.rows.length > 0;
   }
 
   async appendEvent(event: Omit<EventRecord, "id" | "seq">): Promise<EventRecord> {

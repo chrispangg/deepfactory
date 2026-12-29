@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type {
   GateRecord,
   ProjectDocumentRecord,
@@ -9,6 +10,7 @@ import type {
   RunRepoSpec,
   StateStore,
   TaskRecord,
+  UserQuestionRecord,
   WorkspaceRecord,
 } from "@deepagentsdk/factory-protocol";
 import type { CompiledFactory, ResolvedWorker } from "@deepagentsdk/factory-spec";
@@ -22,6 +24,7 @@ import {
   type ProjectTaskUpdatedCallback,
 } from "./project-task-sync.ts";
 import { getSpendingDay } from "./repo-budget.ts";
+import { normalizeUserQuestions } from "./user-questions.ts";
 import {
   assertWorkspaceLibraryReadAccess,
   assertWorkspaceLibraryWriteAccess,
@@ -61,6 +64,12 @@ export interface CoordinatorToolContext {
   onProjectTaskUpdated?: ProjectTaskUpdatedCallback;
   /** Optional hook called whenever a project_documents row is created or updated via store_write. */
   onProjectDocumentUpdated?: ProjectDocumentUpdatedCallback;
+  /** Called when the Factory Manager asks the user a question (for live UI refresh). */
+  onUserQuestionOpened?: (question: UserQuestionRecord) => void | Promise<void>;
+  /** Longest AskUserQuestion waits for an answer before returning pending (default 110s). */
+  maxUserQuestionWaitMs?: number;
+  /** Polling interval while waiting for an answer (default 200ms). */
+  userQuestionPollIntervalMs?: number;
 }
 
 export const DEFAULT_COORDINATOR_MAX_ACTIVE_CHILDREN_PER_WORKSPACE = 10;
@@ -598,6 +607,52 @@ export const COORDINATOR_TOOLS: CoordinatorToolDef[] = [
         limit: {
           type: "number",
           description: `Maximum recent runs to inspect (1 to ${MAX_LIST_LIMIT}, default ${DEFAULT_LIST_LIMIT}).`,
+        },
+      },
+    },
+  },
+  {
+    name: "AskUserQuestion",
+    description:
+      "Ask the user one or more multiple-choice questions in this workspace when you need a human decision, missing requirement, or preference. The question appears above the workspace composer with clickable options, and this call waits for the answer. Each question MUST have 2-4 options and ALWAYS exactly one recommended option: put the recommended option first and end its label with ' (Recommended)', for example 'Option 1 (Recommended)'. The server also marks the first option recommended if you don't. The user may write their own answer instead of choosing an option.",
+    inputSchema: {
+      type: "object",
+      required: ["questions"],
+      properties: {
+        questions: {
+          type: "array",
+          minItems: 1,
+          maxItems: 4,
+          description: "Questions to ask the user. At most 4 per call.",
+          items: {
+            type: "object",
+            required: ["question", "options"],
+            properties: {
+              header: { type: "string", description: "Optional short label shown above the question." },
+              question: { type: "string", description: "The question to ask, in one clear sentence." },
+              multiSelect: {
+                type: "boolean",
+                description: "When true, the user may choose more than one option (default false).",
+              },
+              options: {
+                type: "array",
+                minItems: 2,
+                maxItems: 4,
+                items: {
+                  type: "object",
+                  required: ["label"],
+                  properties: {
+                    label: {
+                      type: "string",
+                      description:
+                        "Option label. The recommended option's label must end with ' (Recommended)', e.g. 'Option 1 (Recommended)'.",
+                    },
+                    description: { type: "string" },
+                  },
+                },
+              },
+            },
+          },
         },
       },
     },
@@ -1869,6 +1924,24 @@ export async function executeCoordinatorTool(
     };
   }
 
+  if (toolName === "AskUserQuestion") {
+    const questions = normalizeUserQuestions(args);
+    const record: UserQuestionRecord = {
+      id: `uq-${randomUUID()}`,
+      workspaceId: ctx.workspace.id,
+      questions,
+      status: "open",
+      createdAt: new Date().toISOString(),
+    };
+    await ctx.stateStore.createUserQuestion(record);
+    try {
+      await ctx.onUserQuestionOpened?.(record);
+    } catch {
+      // A failed notification must never stop the question from being asked.
+    }
+    return waitForCoordinatorUserQuestion(ctx, record);
+  }
+
   if (WORKSPACE_LIBRARY_TOOL_NAMES.has(toolName)) {
     const workspaceLibrary = ctx.workspaceLibrary ?? ctx.runEngine.getWorkspaceLibrary();
     return executeWorkspaceLibraryTool(
@@ -1886,4 +1959,32 @@ export async function executeCoordinatorTool(
   }
 
   throw new Error(`Unknown coordinator tool '${toolName}'.`);
+}
+
+async function waitForCoordinatorUserQuestion(
+  ctx: CoordinatorToolContext,
+  record: UserQuestionRecord,
+): Promise<unknown> {
+  const deadline = Date.now() + (ctx.maxUserQuestionWaitMs ?? 110_000);
+  const interval = ctx.userQuestionPollIntervalMs ?? 200;
+  for (;;) {
+    const current = await ctx.stateStore.getUserQuestion(record.id);
+    if (!current) throw new Error(`Question '${record.id}' disappeared while waiting.`);
+    if (current.status === "answered") {
+      return {
+        questionId: current.id,
+        status: "answered",
+        answers: current.answers ?? [],
+      };
+    }
+    if (Date.now() >= deadline) {
+      return {
+        questionId: current.id,
+        status: "pending",
+        timedOut: true,
+        note: "The user has not answered yet. They can answer from the question card in this workspace; mention the open question in your reply.",
+      };
+    }
+    await Bun.sleep(interval);
+  }
 }

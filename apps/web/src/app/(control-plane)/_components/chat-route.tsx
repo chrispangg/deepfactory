@@ -12,6 +12,7 @@ import { BlueprintGraph } from "@/features/blueprints/components/blueprint-graph
 import { ChangesView } from "@/features/changes/components/changes-view";
 import { buildFileChanges, countChanges } from "@/features/changes/utils/run-changes";
 import { ChatView } from "@/features/chat/components/chat-view";
+import { useAnswerQuestion } from "@/features/chat/hooks/use-answer-question";
 import { useChanges, useChat } from "@/features/chat/hooks/use-chat";
 import { useChatActions } from "@/features/chat/hooks/use-chat-actions";
 import { buildContinuePayload } from "@/features/chat/utils/continue-run";
@@ -97,6 +98,10 @@ function ChatLoader({
     await Promise.all([reload(), loadSnapshot()]);
   }, [reload, loadSnapshot]);
   const { answering, answerGate } = useAnswerGate({
+    onChanged: refreshAfterAnswer,
+    onError: setError,
+  });
+  const { answeringQuestions, answerQuestion } = useAnswerQuestion({
     onChanged: refreshAfterAnswer,
     onError: setError,
   });
@@ -196,6 +201,15 @@ function ChatLoader({
           setError(null);
           return answerGate(gate, answer);
         }}
+        onAnswerQuestion={async (question, answers) => {
+          if (isSampleMode) {
+            showSampleNotice();
+            return false;
+          }
+          setError(null);
+          return answerQuestion(question, answers);
+        }}
+        answeringQuestions={answeringQuestions}
         onContinue={(text) => attempt(() => handleCreateCloudRun(buildContinuePayload(chat, text)))}
       />
       <MoveToWorkspaceDialog

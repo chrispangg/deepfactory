@@ -9,7 +9,7 @@ This guide covers extending the Control Plane HTTP server, adding Web UI screens
 
 The HTTP server is split into two modules in `packages/core/src/`:
 
-- **`server.ts`** — Core routes (`/api/health`, `/api/auth/*`, `/api/factory`, `/api/events/stream`, `/api/tasks/*`, `/api/gates/*`, `/api/v1/runs/*`, `/api/v1/benchmarks/*`, `/api/v1/repo-secrets`, `/api/v1/mcp/multi-agent`, `/webhooks/*`, static file serving).
+- **`server.ts`** — Core routes (`/api/health`, `/api/auth/*`, `/api/factory`, `/api/events/stream`, `/api/tasks/*`, `/api/gates/*`, `/api/questions/*`, `/api/v1/runs/*`, `/api/v1/benchmarks/*`, `/api/v1/repo-secrets`, `/api/v1/mcp/multi-agent`, `/webhooks/*`, static file serving).
 - **`platform-api.ts`** — Platform operational endpoints (`/api/v1/analytics/spend`, `/api/v1/runs/:id/files`, `/api/v1/factory/files`, `/api/v1/webhooks/deliveries`).
 
 Every route under `/api/*` and `/api/v1/*` placed after the auth middleware in `server.ts` automatically inherits:
@@ -24,7 +24,7 @@ Add route tests in `packages/core/test/server.test.ts` or `packages/core/test/pl
 Follow the Bulletproof React conventions in `apps/web/src/`:
 
 1. Add any new response types in `apps/web/src/types/api.ts` and fetch helpers in `apps/web/src/lib/api-client.ts`.
-2. Create an isolated feature folder `apps/web/src/features/<feature>/components/<view>.tsx` (and optional `utils/`). Never import from another `features/<other>/` folder — promote shared code (such as `ApprovalList`, `Composer`, `Markdown`, `NewWorkspaceDialog`, `MoveToWorkspaceDialog`, and `useFollowOutput`) into `src/lib/`, `src/types/`, or `src/components/`, or compose cross-feature slots at the `src/app/` layer (as `/manager` does for its inline worker inspector).
+2. Create an isolated feature folder `apps/web/src/features/<feature>/components/<view>.tsx` (and optional `utils/`). Never import from another `features/<other>/` folder — promote shared code (such as `ApprovalList`, `QuestionList`, `Composer`, `Markdown`, `NewWorkspaceDialog`, `MoveToWorkspaceDialog`, and `useFollowOutput`) into `src/lib/`, `src/types/`, or `src/components/`, or compose cross-feature slots at the `src/app/` layer (as `/manager` does for its inline worker inspector).
 3. Add a thin route page under `apps/web/src/app/(control-plane)/`. Screens for tuning a factory go in `settings/admin/<name>/page.tsx`, with the path in `ADMIN_ROUTES` (`apps/web/src/lib/control-plane-routes.ts`) and a link in `_components/settings-nav.tsx`. Keep the top bar (`_components/control-plane-shell.tsx`) for everyday work.
 4. Load data that only one screen needs in that feature's `hooks/` folder (see `features/scores/hooks/use-scores.ts`). `ControlPlaneProvider` loads on every page, so keep it to shared data.
 5. When you move a route, add the old path to `resolveLegacyRoute` in `control-plane-routes.ts` and leave a page at the old path that renders `LegacyRedirect`. The static export has no server redirects.

@@ -73,6 +73,15 @@ export {
   type RunWorkerPoolOptions,
 } from "./cloud-agent-runner.ts";
 export {
+  MAX_USER_QUESTIONS,
+  MAX_USER_QUESTION_OPTIONS,
+  MIN_USER_QUESTION_OPTIONS,
+  normalizeUserQuestions,
+  parseUserQuestionAnswers,
+  RECOMMENDED_SUFFIX,
+  UserQuestionValidationError,
+} from "./user-questions.ts";
+export {
   buildMultiAgentSystemPromptHint,
   createRunScopedToken,
   MULTI_AGENT_MCP_PATH,

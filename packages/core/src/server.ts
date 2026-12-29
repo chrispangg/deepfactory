@@ -26,6 +26,8 @@ import type {
   StateStore,
   TaskBudget,
   TaskRecord,
+  UserQuestionAnswer,
+  UserQuestionRecord,
   WorkspaceFactoryChoice,
   WorkspaceRecord,
   WorkspaceStatus,
@@ -79,6 +81,7 @@ import {
   verifyAndHandleTeamsWebhook,
 } from "./interactive-triggers.ts";
 import { MULTI_AGENT_MCP_PATH, MultiAgentMcpServer } from "./multi-agent-mcp.ts";
+import { parseUserQuestionAnswers, UserQuestionValidationError } from "./user-questions.ts";
 import { TaskConflictError, type BlueprintOrchestrator, type RunTaskOutcome } from "./orchestrator.ts";
 import { getMergeName } from "./parallel-stages.ts";
 import {
@@ -218,6 +221,8 @@ export interface LiveStreamMessage {
     | "event"
     | "gate_opened"
     | "gate_answered"
+    | "question_opened"
+    | "question_answered"
     | "scores_updated"
     | "workspace_updated"
     | "workspace_message_updated"
@@ -1823,6 +1828,15 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             payload: buildProjectDocumentUpdatedPayload(doc, action),
           });
         },
+        onUserQuestionOpened: (question) => {
+          eventBus.publish({
+            type: "question_opened",
+            ...(question.taskId ? { taskId: question.taskId } : {}),
+            ...(question.runId ? { runId: question.runId } : {}),
+            ...(question.workspaceId ? { workspaceId: question.workspaceId } : {}),
+            payload: question,
+          });
+        },
         tokenSecret: mcpTokenSecret,
       })
     : null;
@@ -2382,13 +2396,14 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       const task = await deps.stateStore.getTask(taskId);
       if (!task) return jsonResponse({ error: `Task '${taskId}' not found.` }, 404);
 
-      const [runs, gates, events, scores, missingScores, usage] = await Promise.all([
+      const [runs, gates, events, scores, missingScores, usage, questions] = await Promise.all([
         deps.stateStore.listRunsForTask(taskId),
         deps.stateStore.listGatesForTask(taskId),
         deps.stateStore.listEvents({ taskId }),
         deps.stateStore.listScoresForTask(taskId),
         deps.stateStore.listMissingScores({ taskId }),
         deps.orchestrator.getTaskUsage(task),
+        deps.stateStore.listUserQuestions({ taskId }),
       ]);
       const snapshot = await deps.stateStore.getSnapshot(task.snapshotId);
       const sessionInfo = await buildTaskSessions(deps.stateStore, task, snapshot, runs, gates);
@@ -2403,6 +2418,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         sessions: sessionInfo.sessions,
         ...(sessionInfo.foremanRunId ? { foremanRunId: sessionInfo.foremanRunId } : {}),
         gates,
+        questions,
         events,
         scores,
         missingScores,
@@ -2460,10 +2476,13 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       const gates = (await deps.stateStore.listGatesForTask(session.taskId)).filter((gate) =>
         runs.some((run) => run.id === gate.runId),
       );
+      const questions = (await deps.stateStore.listUserQuestions({ taskId: session.taskId })).filter(
+        (question) => question.runId !== undefined && runs.some((run) => run.id === question.runId),
+      );
       const events = (await deps.stateStore.listEvents({ taskId: session.taskId })).filter((event) =>
         event.runId ? runs.some((run) => run.id === event.runId) : false,
       );
-      return jsonResponse({ session, runs, gates, events });
+      return jsonResponse({ session, runs, gates, questions, events });
     }
 
     const taskFactoryMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/factory$/);
@@ -2615,6 +2634,75 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         const status = msg.includes("not found") ? 404 : 400;
         return jsonResponse({ error: msg }, status);
       }
+    }
+
+    if (pathname === "/api/questions" && req.method === "GET") {
+      const statusParam = url.searchParams.get("status");
+      const status = statusParam === "answered" || statusParam === "open" ? statusParam : "open";
+      const runId = url.searchParams.get("runId") ?? undefined;
+      const taskId = url.searchParams.get("taskId") ?? undefined;
+      const workspaceId = url.searchParams.get("workspaceId") ?? undefined;
+      const questions = await deps.stateStore.listUserQuestions({
+        ...(runId ? { runId } : {}),
+        ...(taskId ? { taskId } : {}),
+        ...(workspaceId ? { workspaceId } : {}),
+        ...(statusParam === "all" ? {} : { status }),
+      });
+      return jsonResponse({ questions });
+    }
+
+    const questionAnswerMatch = pathname.match(/^\/api\/questions\/([^/]+)\/answer$/);
+    if (questionAnswerMatch && req.method === "POST") {
+      const questionId = decodeURIComponent(questionAnswerMatch[1]!);
+      const existing = await deps.stateStore.getUserQuestion(questionId);
+      if (!existing) {
+        return jsonResponse({ error: `Question '${questionId}' not found.` }, 404);
+      }
+      if (existing.status !== "open") {
+        return jsonResponse(
+          { error: `Question '${questionId}' has already been answered.`, question: existing },
+          409,
+        );
+      }
+      let body: { answers?: unknown; answeredBy?: string };
+      try {
+        body = (await req.json()) as typeof body;
+      } catch {
+        return jsonResponse({ error: "Invalid JSON body." }, 400);
+      }
+
+      let answers: UserQuestionAnswer[];
+      try {
+        answers = parseUserQuestionAnswers(existing.questions, body.answers);
+      } catch (err) {
+        if (err instanceof UserQuestionValidationError) {
+          return jsonResponse({ error: err.message }, 400);
+        }
+        throw err;
+      }
+
+      const answeredAt = new Date().toISOString();
+      const saved = await deps.stateStore.answerUserQuestion(questionId, {
+        answers,
+        answeredBy: getAuthor(body.answeredBy) ?? "web-reviewer",
+        answeredAt,
+      });
+      if (!saved) {
+        const latest = await deps.stateStore.getUserQuestion(questionId);
+        return jsonResponse(
+          { error: `Question '${questionId}' has already been answered.`, question: latest },
+          409,
+        );
+      }
+      const updated: UserQuestionRecord = (await deps.stateStore.getUserQuestion(questionId))!;
+      eventBus.publish({
+        type: "question_answered",
+        ...(updated.taskId ? { taskId: updated.taskId } : {}),
+        ...(updated.runId ? { runId: updated.runId } : {}),
+        ...(updated.workspaceId ? { workspaceId: updated.workspaceId } : {}),
+        payload: updated,
+      });
+      return jsonResponse({ question: updated });
     }
 
     if (pathname === "/api/automations" && req.method === "GET") {
@@ -3036,7 +3124,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             ? afterSeqParsed
             : undefined;
 
-        const [messages, runs, tasks, allOpenGates] = await Promise.all([
+        const [messages, runs, tasks, allOpenGates, allOpenQuestions] = await Promise.all([
           deps.stateStore.listWorkspaceMessages(workspaceId, {
             limit: messagesLimit,
             ...(afterSeq !== undefined ? { afterSeq } : {}),
@@ -3044,13 +3132,20 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           deps.stateStore.listRuns({ workspaceId, limit: 100 }),
           deps.stateStore.listTasksForWorkspace(workspaceId, 100),
           deps.stateStore.listOpenGates(),
+          deps.stateStore.listUserQuestions({ status: "open" }),
         ]);
 
         const taskIds = new Set(tasks.map((t) => t.id));
         const runIds = new Set(runs.map((r) => r.id));
         const gates = allOpenGates.filter((g) => taskIds.has(g.taskId) || runIds.has(g.runId));
+        const questions = allOpenQuestions.filter(
+          (q) =>
+            (q.workspaceId !== undefined && q.workspaceId === workspaceId) ||
+            (q.taskId !== undefined && taskIds.has(q.taskId)) ||
+            (q.runId !== undefined && runIds.has(q.runId)),
+        );
 
-        return jsonResponse({ workspace, messages, runs, tasks, gates });
+        return jsonResponse({ workspace, messages, runs, tasks, gates, questions });
       }
 
       if (workspaceSingleMatch && req.method === "PATCH") {
@@ -4566,15 +4661,26 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       const run = await deps.stateStore.getRun(runId);
       if (!run) return jsonResponse({ error: `Run '${runId}' not found.` }, 404);
 
-      const [messages, events, scores, missingScores, children, mailbox] = await Promise.all([
-        deps.stateStore.listRunMessages(runId),
-        deps.stateStore.listEvents({ runId }),
-        deps.stateStore.listScoresForRun(runId),
-        deps.stateStore.listMissingScores({ runId }),
-        deps.stateStore.listRuns({ parentRunId: runId, limit: 50 }),
-        deps.stateStore.listMailboxMessages(runId),
-      ]);
-      return jsonResponse({ run, messages, eventsCount: events.length, scores, missingScores, children, mailbox });
+      const [messages, events, scores, missingScores, children, mailbox, questions] =
+        await Promise.all([
+          deps.stateStore.listRunMessages(runId),
+          deps.stateStore.listEvents({ runId }),
+          deps.stateStore.listScoresForRun(runId),
+          deps.stateStore.listMissingScores({ runId }),
+          deps.stateStore.listRuns({ parentRunId: runId, limit: 50 }),
+          deps.stateStore.listMailboxMessages(runId),
+          deps.stateStore.listUserQuestions({ runId }),
+        ]);
+      return jsonResponse({
+        run,
+        messages,
+        eventsCount: events.length,
+        scores,
+        missingScores,
+        children,
+        mailbox,
+        questions,
+      });
     }
 
     const runFactoryMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/factory$/);

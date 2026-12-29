@@ -50,6 +50,8 @@ import type {
   TaskStatus,
   TaskStep,
   UsageMetrics,
+  UserQuestionAnswer,
+  UserQuestionRecord,
   WebhookDeliveryRecord,
   WorkspaceFactoryChoice,
   WorkspaceListFilter,
@@ -299,6 +301,23 @@ CREATE TABLE IF NOT EXISTS gates (
 );
 CREATE INDEX IF NOT EXISTS idx_gates_status ON gates (status);
 CREATE INDEX IF NOT EXISTS idx_gates_task ON gates (task_id);
+
+CREATE TABLE IF NOT EXISTS user_questions (
+  id TEXT PRIMARY KEY,
+  run_id TEXT,
+  task_id TEXT,
+  workspace_id TEXT,
+  questions_json TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'open',
+  answers_json TEXT,
+  answered_by TEXT,
+  created_at TEXT NOT NULL,
+  answered_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_user_questions_status ON user_questions (status);
+CREATE INDEX IF NOT EXISTS idx_user_questions_run ON user_questions (run_id);
+CREATE INDEX IF NOT EXISTS idx_user_questions_task ON user_questions (task_id);
+CREATE INDEX IF NOT EXISTS idx_user_questions_workspace ON user_questions (workspace_id);
 
 CREATE TABLE IF NOT EXISTS events (
   id TEXT PRIMARY KEY,
@@ -608,6 +627,24 @@ function mapGateRow(row: typeof schema.gates.$inferSelect): GateRecord {
     ...(row.checkpointKey ? { checkpointKey: row.checkpointKey } : {}),
     createdAt: row.createdAt,
     ...(row.answeredAt ? { answeredAt: row.answeredAt } : {}),
+  };
+}
+
+function mapUserQuestionRow(row: Record<string, unknown>): UserQuestionRecord {
+  const rawAnswers = row.answers_json;
+  return {
+    id: String(row.id),
+    ...(row.run_id != null ? { runId: String(row.run_id) } : {}),
+    ...(row.task_id != null ? { taskId: String(row.task_id) } : {}),
+    ...(row.workspace_id != null ? { workspaceId: String(row.workspace_id) } : {}),
+    questions: JSON.parse(String(row.questions_json)) as UserQuestionRecord["questions"],
+    status: String(row.status) as UserQuestionRecord["status"],
+    ...(rawAnswers != null
+      ? { answers: JSON.parse(String(rawAnswers)) as UserQuestionRecord["answers"] }
+      : {}),
+    ...(row.answered_by != null ? { answeredBy: String(row.answered_by) } : {}),
+    createdAt: String(row.created_at),
+    ...(row.answered_at != null ? { answeredAt: String(row.answered_at) } : {}),
   };
 }
 
@@ -1608,6 +1645,88 @@ export class SqliteStateStore implements StateStore {
         .run();
       return true;
     }).immediate();
+  }
+
+  async createUserQuestion(question: UserQuestionRecord): Promise<void> {
+    this.sqlite
+      .query(
+        `INSERT INTO user_questions
+         (id, run_id, task_id, workspace_id, questions_json, status, answers_json, answered_by, created_at, answered_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        question.id,
+        question.runId ?? null,
+        question.taskId ?? null,
+        question.workspaceId ?? null,
+        JSON.stringify(question.questions),
+        question.status,
+        question.answers ? JSON.stringify(question.answers) : null,
+        question.answeredBy ?? null,
+        question.createdAt,
+        question.answeredAt ?? null,
+      );
+  }
+
+  async getUserQuestion(id: string): Promise<UserQuestionRecord | null> {
+    const row = this.sqlite
+      .query<Record<string, unknown>, [string]>(
+        `SELECT * FROM user_questions WHERE id = ? LIMIT 1`,
+      )
+      .get(id);
+    return row ? mapUserQuestionRow(row) : null;
+  }
+
+  async listUserQuestions(filter: {
+    runId?: string;
+    taskId?: string;
+    workspaceId?: string;
+    status?: UserQuestionRecord["status"];
+  } = {}): Promise<UserQuestionRecord[]> {
+    const conds: string[] = [];
+    const params: string[] = [];
+    if (filter.runId !== undefined) {
+      conds.push("run_id = ?");
+      params.push(filter.runId);
+    }
+    if (filter.taskId !== undefined) {
+      conds.push("task_id = ?");
+      params.push(filter.taskId);
+    }
+    if (filter.workspaceId !== undefined) {
+      conds.push("workspace_id = ?");
+      params.push(filter.workspaceId);
+    }
+    if (filter.status !== undefined) {
+      conds.push("status = ?");
+      params.push(filter.status);
+    }
+    const where = conds.length > 0 ? ` WHERE ${conds.join(" AND ")}` : "";
+    const rows = this.sqlite
+      .query<Record<string, unknown>, string[]>(
+        `SELECT * FROM user_questions${where} ORDER BY created_at ASC`,
+      )
+      .all(...params);
+    return rows.map(mapUserQuestionRow);
+  }
+
+  async answerUserQuestion(
+    id: string,
+    answer: { answers: UserQuestionAnswer[]; answeredBy?: string; answeredAt: string },
+  ): Promise<boolean> {
+    const result = this.sqlite
+      .query(
+        `UPDATE user_questions
+         SET status = 'answered', answers_json = ?, answered_by = ?, answered_at = ?
+         WHERE id = ? AND status = 'open'`,
+      )
+      .run(
+        JSON.stringify(answer.answers),
+        answer.answeredBy ?? null,
+        answer.answeredAt,
+        id,
+      );
+    return result.changes > 0;
   }
 
   async appendEvent(input: Omit<EventRecord, "id" | "seq">): Promise<EventRecord> {

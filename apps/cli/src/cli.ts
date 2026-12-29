@@ -2273,6 +2273,15 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
               payload: buildProjectDocumentUpdatedPayload(doc, action),
             });
           },
+          onUserQuestionOpened: (question) => {
+            eventBus.publish({
+              type: "question_opened",
+              ...(question.taskId ? { taskId: question.taskId } : {}),
+              ...(question.runId ? { runId: question.runId } : {}),
+              ...(question.workspaceId ? { workspaceId: question.workspaceId } : {}),
+              payload: question,
+            });
+          },
           onTaskStarted: (taskId) => {
             void orchestrator
               .runUntilBlocked(taskId)
