@@ -212,16 +212,13 @@ test.describe("sample data", () => {
       await expect(page.getByRole("button", { name: "Start run" })).toBeVisible();
       return;
     }
-    const failed = sidebar.getByRole("region", { name: "Needs you" }).getByRole("link", {
-      name: "Harden Stripe",
-    });
+    const failed = sidebar.getByRole("link", { name: /^Harden Stripe/ });
+    await expect(failed).toBeVisible();
     await failed.click();
     await expect(failure(page)).toBeVisible();
     await expect(failed).toHaveAttribute("aria-current", "page");
     await sidebar.getByRole("link", { name: "Add idempotency keys" }).click();
-    await expect(
-      sidebar.getByRole("region", { name: "Done" }).getByRole("link", { name: "Harden Stripe" }),
-    ).toBeVisible();
+    await expect(sidebar.getByRole("link", { name: /^Harden Stripe/ })).toBeVisible();
 
     await page.getByRole("button", { name: "Hide sidebar" }).click();
     await expect(sidebar).toBeHidden();

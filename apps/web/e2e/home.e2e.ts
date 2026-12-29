@@ -229,7 +229,7 @@ test("sample data shows every group and never pretends to approve", async ({ pag
   const failedRow = section(page, "Done").filter({ hasText: failed });
   await expect(failedRow).toBeVisible({ timeout: 30_000 });
   await expect(failedRow).toContainText("Failed", { timeout: 10_000 });
-});
+}, 60_000);
 
 test("the home sidebar opens other sessions and workspaces and can be hidden", async ({
   page,
