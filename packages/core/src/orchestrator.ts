@@ -544,7 +544,8 @@ export class BlueprintOrchestrator {
       // Open the foreman's long-lived conversation at intake. In rules mode (and when a test
       // injects a consultant) no foreman agent run is created.
       if (this.foremanModeFor(factory) === "agent" && !this.foremanConsultant) {
-        const worker = factory.workers[factory.foreman];
+        const foremanName = factory.foreman || factory.blueprint?.worker;
+        const worker = foremanName ? factory.workers?.[foremanName] : undefined;
         if (worker) {
           const { run } = await this.runEngine.enqueueRun(
             {
@@ -1754,8 +1755,10 @@ export class BlueprintOrchestrator {
     if (this.foremanConsultant) return "agent";
     if (this.blueprintForeman) return this.blueprintForeman;
     if (this.forceHarnessType === "mock") return "rules";
-    const worker = factory.workers[factory.foreman];
-    if (worker?.execution.kind === "harness" && worker.execution.harness.type === "mock") return "rules";
+    const foremanName = factory.foreman || factory.blueprint?.worker;
+    const worker = foremanName ? factory.workers?.[foremanName] : undefined;
+    if (!worker) return "rules";
+    if (worker.execution.kind === "harness" && worker.execution.harness.type === "mock") return "rules";
     return "agent";
   }
 
