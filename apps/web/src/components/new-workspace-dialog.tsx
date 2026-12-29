@@ -232,7 +232,7 @@ export function NewWorkspaceDialog({
             New workspace
           </DialogTitle>
           <DialogDescription className="font-sans text-xs text-muted-foreground">
-            Zero-YAML Foreman workspace. Attach 0, 1, or multiple repositories and start coordinating immediately.
+            Zero-YAML Factory Manager workspace. Attach 0, 1, or multiple repositories and start coordinating immediately.
           </DialogDescription>
         </DialogHeader>
 
@@ -377,7 +377,7 @@ export function NewWorkspaceDialog({
             <Textarea
               id={goalInstructionsId}
               rows={4}
-              placeholder="What this workspace is focused on, plus durable rules, testing expectations, or PR conventions for Foreman and workers..."
+              placeholder="What this workspace is focused on, plus durable rules, testing expectations, or PR conventions for the Factory Manager and workers..."
               value={goalAndInstructions}
               onChange={(e) => setGoalAndInstructions(e.target.value)}
               disabled={submitting}

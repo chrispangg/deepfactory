@@ -895,7 +895,7 @@ export function isUntrustedWorkerDocument(
 
 /**
  * Wraps worker-authored `internal/*` text in explicit untrusted-data delimiters whenever read by
- * Foreman (`store_read`) or injected into coordinator context, preventing prompt injection from
+ * Factory Manager (`store_read`) or injected into coordinator context, preventing prompt injection from
  * untrusted repository files.
  */
 export function wrapUntrustedWorkerDocument(

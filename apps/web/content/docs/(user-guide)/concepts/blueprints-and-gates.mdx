@@ -3,7 +3,7 @@ title: Blueprints & Human Gates
 description: Durable database-backed multi-stage DAGs with nested scopes, conditional routing, and stateless human approval gates.
 ---
 
-A **Blueprint** coordinates specialized workers across a directed graph of stages (`triage` → `spec` → `implement` → `handoff`).
+A **Blueprint** coordinates specialized workers across a directed graph of stages (`triage` → `spec` → `implement` → `handoff`). The factory's Factory Foreman worker coordinates each work item's stages as an agent: it reads each stage's outputs, chooses the next stage, opens approvals, and can ask you a question in the task's conversation. With a mock agent, or `blueprint.foreman: rules`, the evaluator decides instead. Each worker has its own session in the task.
 
 DeepFactory persists every task as an explicit database finite-state machine in `StateStore` so tasks survive restarts and wait indefinitely on humans with zero idle sandboxes.
 
@@ -13,7 +13,7 @@ Every Blueprint task persists:
 
 - `snapshotId` — The factory [version the task started with](/docs/concepts/cloud-agent-runs#which-factory-version-a-run-uses). Its stages, retries, replies and child runs all use it.
 - `status` — `queued`, `running`, `waiting_on_gate`, `completed`, `failed`, or `cancelled`.
-- `scopeStack` — An array of `ScopeFrame` records tracking nested scopes, the active stage or the ones running at the same time, the current scope worker, and resumable harness session checkpoints (`activeSessionId`, `activeCheckpointKey`).
+- `scopeStack` — An array of `ScopeFrame` records tracking nested scopes, the active stage or the ones running at the same time, the current scope worker, and the session that owns each scope's conversation (`sessionId`).
 
 Because Blueprint stages run on top of `CloudAgentRunEngine`, every stage inherits git repo hydration, cross-stage diff snapshots, `/api/v1/runs/:id/diff` and `/files` inspection, budget guardrails, and cancellation.
 

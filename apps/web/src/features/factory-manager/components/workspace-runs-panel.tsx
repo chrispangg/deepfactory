@@ -211,7 +211,7 @@ export function WorkspaceRunsPanel({
     return (
       <div className="p-4">
         <div className="rounded-[2px] border border-dashed border-border p-4 font-mono text-xs text-muted-foreground">
-          No worker or Blueprint runs in this workspace yet. Send a message to Foreman to dispatch background work, or move an existing run here from its chat page.
+          No worker or Blueprint runs in this workspace yet. Send a message to the Factory Manager to dispatch background work, or move an existing run here from its chat page.
         </div>
       </div>
     );

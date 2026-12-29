@@ -156,13 +156,17 @@ Limit how many stages a Blueprint task can run before it stops:
 ```yaml title="runtime.yaml"
 blueprint:
   maxSteps: 100 # default
+  foreman: agent # "agent" (default) | "rules"
+  maxForemanTurns: 50 # default
 ```
 
-See [Stage Limit](/docs/foundry-config/blueprints#stage-limit) for what counts.
+`foreman` chooses who decides Blueprint transitions and approvals: the factory's Factory Foreman worker as an agent run (`agent`), or the evaluator (`rules`). Mock agents always use `rules`, and the evaluator takes over if the Factory Foreman makes too many invalid decisions. `maxForemanTurns` limits how many Factory Foreman turns a task takes. `DEEPFACTORY_BLUEPRINT_FOREMAN` overrides `foreman`.
+
+See [Stage Limit](/docs/foundry-config/blueprints#stage-limit) for what counts as a stage.
 
 ### `coordinator`
 
-Configure the Foreman Coordinator workspace API, turn execution mode, wake loop, spend caps, and Workspace Library storage quotas:
+Configure the Factory Manager workspace API, turn execution mode, wake loop, spend caps, and Workspace Library storage quotas:
 
 ```yaml title="runtime.yaml"
 coordinator:
@@ -179,13 +183,13 @@ coordinator:
     maxFileBytes: 10485760 # default max single document size in bytes (10 MB; HTTP 413 on overflow)
 ```
 
-- **`executionMode: direct`** (default) runs Foreman turns in-process using the configured [`llm`](#llm) provider, or offline `mock` mode when `harnesses.defaultOverride: mock`, `llm.provider: heuristic`, or no model provider key is configured at all. Replies return quickly without container cold-start or worker slots.
-- **`executionMode: sandbox`** runs each Foreman turn inside a no-repo CLI-harness sandbox on the coordinator lane, calling `POST /api/v1/mcp/multi-agent` with a coordinator-scoped token (`role: "coordinator"`).
+- **`executionMode: direct`** (default) runs Factory Manager turns in-process using the configured [`llm`](#llm) provider, or offline `mock` mode when `harnesses.defaultOverride: mock`, `llm.provider: heuristic`, or no model provider key is configured at all. Replies return quickly without container cold-start or worker slots.
+- **`executionMode: sandbox`** runs each Factory Manager turn inside a no-repo CLI-harness sandbox on the coordinator lane, calling `POST /api/v1/mcp/multi-agent` with a coordinator-scoped token (`role: "coordinator"`).
 - **Quotas & spend caps** stay strictly operator-owned in `runtime.yaml`. Repo factories cannot raise or override them. Exceeding `coordinator.store` limits rejects the write cleanly without corrupting existing documents. Exceeding `maxDailySpendUsd` pauses turns and spawns until midnight UTC.
 
 ### `llm`
 
-Configure the LLM client powering the Foreman Coordinator (`executionMode: direct`), `LlmBlueprintEvaluator`, and `LlmScorerJudge`:
+Configure the LLM client powering the Factory Manager (`executionMode: direct`), `LlmBlueprintEvaluator`, and `LlmScorerJudge`:
 
 ```yaml title="runtime.yaml"
 llm:

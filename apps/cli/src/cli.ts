@@ -274,6 +274,8 @@ function createOrchestrator(rt: Runtime, onEvent: (event: NormalizedEvent) => vo
       onRunEvent: (_runId, event) => onEvent(event),
     }),
     maxSteps: rt.maxBlueprintSteps,
+    blueprintForeman: rt.blueprintForeman,
+    maxForemanTurns: rt.maxForemanTurns,
     evaluator: rt.evaluator,
     scorerEngine: rt.scorerEngine,
     notifiers: rt.notifiers,
@@ -448,7 +450,7 @@ function formatFactorySummary(factory: CompiledFactory): string {
   const lines = [
     `Factory: ${factory.name} (schemaVersion ${factory.schemaVersion})`,
     ...(factory.description ? [`Description: ${factory.description}`] : []),
-    `Foreman: ${factory.foreman}`,
+    `Factory Foreman: ${factory.foreman}`,
     `Repositories (${factory.repositories.length}): ${factory.repositories
       .map((r) => `${r.codeForge}:${r.owner}/${r.name}${r.deferred ? " (deferred)" : ""}`)
       .join(", ")}`,
@@ -2194,6 +2196,8 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
       runEngine,
       forceHarnessType: rt.forceHarnessType,
       maxSteps: rt.maxBlueprintSteps,
+      blueprintForeman: rt.blueprintForeman,
+      maxForemanTurns: rt.maxForemanTurns,
       evaluator: rt.evaluator,
       scorerEngine: rt.scorerEngine,
       notifiers: rt.notifiers,
@@ -2377,7 +2381,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
         `  Artifacts: ${rt.artifactStore.id} | Secrets: ${rt.secretProvider.id}`,
         `  Sandbox:   ${rt.sandboxProvider.id} | Harness: ${rt.forceHarnessType ?? "auto (per-worker spec)"}`,
         `  Worker:    mode=${rt.workerConfig.mode} concurrency=${rt.workerConfig.concurrency}`,
-        `  Foreman:   ${enableCoordinator ? `enabled (mode=${coordinatorExecutionMode})` : "disabled"}`,
+        `  Manager:   ${enableCoordinator ? `enabled (mode=${coordinatorExecutionMode})` : "disabled"}`,
         `  Factories: ${rt.repoFactories.withSignIn(signIn.auth.enabled).offReason ?? "a repo with its own factory/ folder uses that, within limits"}`,
         `  Sign-in:   ${describeSignIn(signIn)}`,
         ...(staticDir ? [`  Web UI:    ${isWebAppInFile ? "included" : staticDir}`] : ["  Web UI:    API-only (run apps/web dev or build apps/web)"]),

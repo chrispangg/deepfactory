@@ -1,15 +1,22 @@
 "use client";
 
+import { PanelLeftOpen } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useCallback, useEffect, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useControlPlane } from "@/app/provider";
+import { NewWorkspaceDialog } from "@/components/new-workspace-dialog";
+import { Button } from "@/components/ui/button";
 import { BlueprintGraph } from "@/features/blueprints/components/blueprint-graph";
+import { RequestSidebar } from "@/features/requests/components/request-sidebar";
 import { RequestsHome } from "@/features/requests/components/requests-home";
 import { useAnswerGate } from "@/features/requests/hooks/use-answer-gate";
+import { browserStorage } from "@/lib/browser-storage";
 import { buildRequests } from "@/lib/requests";
-import { resolveLegacyRoute } from "@/lib/control-plane-routes";
+import { managerRoute, resolveLegacyRoute } from "@/lib/control-plane-routes";
 import { SAMPLE_MODE_WRITE_NOTICE } from "@/lib/sample-data";
 import type { GateRecord } from "@/types/api";
+
+const SIDEBAR_KEY = "deepfactory:chat-sidebar";
 
 export function HomePageClient() {
   const router = useRouter();
@@ -26,12 +33,19 @@ export function HomePageClient() {
     cloudRuns,
     runsLoadedAt,
     gates,
+    workspaces,
+    coordinatorEnabled,
     loadSnapshot,
     handleCreateCloudRun,
     handleStartBlueprint,
+    handleCreateWorkspace,
     setBanner,
     setError,
   } = useControlPlane();
+  const [isSidebarOpen, setIsSidebarOpen] = useState(
+    () => browserStorage.get(SIDEBAR_KEY) !== "closed",
+  );
+  const [newWorkspaceOpen, setNewWorkspaceOpen] = useState(false);
 
   const legacyTarget = resolveLegacyRoute(pathname, searchParams.toString());
   useEffect(() => {
@@ -71,23 +85,74 @@ export function HomePageClient() {
 
   if (legacyTarget || !factoryData) return null;
 
+  const canWrite = authState?.role !== "viewer";
+  const showWorkspaces = coordinatorEnabled && !process.env.NEXT_PUBLIC_DEMO_REQUEST;
+  const toggleSidebar = (open: boolean) => {
+    setIsSidebarOpen(open);
+    browserStorage.set(SIDEBAR_KEY, open ? "open" : "closed");
+  };
+
   return (
-    <RequestsHome
-      requests={requests}
-      factoryData={factoryData}
-      renderGraph={(graph) => (
-        <BlueprintGraph graph={graph} canSelect={() => false} onSelect={() => {}} />
+    <div className="flex h-full">
+      {isSidebarOpen && (
+        <RequestSidebar
+          requests={requests}
+          currentId={null}
+          workspaces={workspaces}
+          showWorkspaces={showWorkspaces}
+          canCreateWorkspace={canWrite && showWorkspaces}
+          onNewWorkspace={() => setNewWorkspaceOpen(true)}
+          isSampleMode={isSampleMode}
+          user={authState?.authenticated ? authState.user : null}
+          onCollapse={() => toggleSidebar(false)}
+        />
       )}
-      runtime={healthData?.runtime}
-      providerDefaults={providerDefaults}
-      isSampleMode={isSampleMode}
-      canWrite={authState?.role !== "viewer"}
-      approvingGateIds={answering}
-      search={searchParams.get("q")}
-      onSearchChange={handleSearchChange}
-      onStart={handleCreateCloudRun}
-      onStartBlueprint={handleStartBlueprint}
-      onApprove={handleApprove}
-    />
+      <div className="flex min-w-0 flex-1 flex-col">
+        {!isSidebarOpen && (
+          <div className="hidden h-12 shrink-0 items-center px-2 lg:flex">
+            <Button
+              size="icon"
+              variant="ghost"
+              className="text-muted-foreground"
+              aria-label="Show sidebar"
+              title="Show sidebar"
+              onClick={() => toggleSidebar(true)}
+            >
+              <PanelLeftOpen />
+            </Button>
+          </div>
+        )}
+        <div className="min-h-0 flex-1" data-home-content>
+          <RequestsHome
+            requests={requests}
+            factoryData={factoryData}
+            renderGraph={(graph) => (
+              <BlueprintGraph graph={graph} canSelect={() => false} onSelect={() => {}} />
+            )}
+            runtime={healthData?.runtime}
+            providerDefaults={providerDefaults}
+            isSampleMode={isSampleMode}
+            canWrite={canWrite}
+            approvingGateIds={answering}
+            search={searchParams.get("q")}
+            onSearchChange={handleSearchChange}
+            onStart={handleCreateCloudRun}
+            onStartBlueprint={handleStartBlueprint}
+            onApprove={handleApprove}
+          />
+        </div>
+      </div>
+      <NewWorkspaceDialog
+        open={newWorkspaceOpen}
+        onOpenChange={setNewWorkspaceOpen}
+        factory={factoryData.factory}
+        onCreate={async (payload) => {
+          const created = await handleCreateWorkspace(payload);
+          if (!created) return false;
+          router.push(managerRoute(created.id));
+          return true;
+        }}
+      />
+    </div>
   );
 }

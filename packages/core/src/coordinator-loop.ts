@@ -44,7 +44,7 @@ export interface CoordinatorLoopOptions {
   stateStore: StateStore;
   turnRunner: CoordinatorTurnRunner;
   workerId?: string;
-  /** Dedicated concurrency lane for Foreman turns (default 4). Isolated from coding worker RunSlots. */
+  /** Dedicated concurrency lane for Factory Manager turns (default 4). Isolated from coding worker RunSlots. */
   maxConcurrentTurns?: number;
   /** Polling interval in ms (default 500ms). */
   pollIntervalMs?: number;
@@ -91,7 +91,7 @@ export interface CoordinatorLoopOptions {
 
 /**
  * Background coordinator wake loop modeled on `RunWorkerPool` and `TaskRecoveryLoop`:
- * - Uses its own dedicated `RunSlots` lane so coding worker saturation never deadlocks Foreman.
+ * - Uses its own dedicated `RunSlots` lane so coding worker saturation never deadlocks Factory Manager.
  * - Claims active workspaces with ready wake events via DB leasing (`FOR UPDATE SKIP LOCKED` on PG,
  *   `BEGIN IMMEDIATE` on SQLite), serializing turns per workspace across replicas.
  * - Coalesces background events arriving within `debounceMs` into one turn while waking immediately

@@ -96,7 +96,7 @@ interface ControlPlaneContextValue {
   runsLoadedAt: number | undefined;
   /** Every open approval, including ones on tasks too old to be in `tasks`. */
   gates: EnrichedGate[];
-  /** Foreman Coordinator workspaces (empty when coordinator is disabled). */
+  /** Factory Manager workspaces (empty when coordinator is disabled). */
   workspaces: WorkspaceSummaryItem[];
   coordinatorEnabled: boolean;
   /** Changes after every snapshot load; Admin pages refetch their own data when it does. */

@@ -177,6 +177,27 @@ describe("Coordinator tools (coordinator-tools.ts)", () => {
     ).rejects.toThrow("Unknown coordinator tool 'answer_gate'");
   });
 
+  test("get_factory_health summarizes factory definition, workers, queues, and open gates", async () => {
+    const { factory, stateStore, runEngine, orchestrator } = setupHarness();
+    const ws = await createWorkspace(stateStore, { id: "ws-health", name: "Health workspace" });
+    const health = (await executeCoordinatorTool(
+      { workspace: ws, stateStore, runEngine, orchestrator, factory },
+      "get_factory_health",
+      {},
+    )) as {
+      workspace: { id: string; name: string };
+      factory: { name: string; foreman: { name: string; worker: string }; workers: Array<{ name: string }> };
+      health: { openGates: number; runs: { inspected: number }; tasks: { total: number } };
+    };
+    expect(health.workspace).toMatchObject({ id: "ws-health", name: "Health workspace" });
+    expect(health.factory.name).toBe(factory.name);
+    expect(health.factory.foreman.name).toBe(factory.foreman);
+    expect(health.factory.workers.map((worker) => worker.name)).toEqual(
+      expect.arrayContaining(["foreman", "task-worker", "implementer"]),
+    );
+    expect(health.health).toMatchObject({ openGates: 0, runs: { inspected: 0 }, tasks: { total: 0 } });
+  });
+
   test("decoupled spawnableBy allows dispatching any worker in a Blueprint factory and blocks explicit spawnableBy: [] without a Blueprint", () => {
     const sampleCompiled = compileFactory(SAMPLE_FACTORY);
     if (!sampleCompiled.ok) throw new Error("Expected sample-factory to compile");

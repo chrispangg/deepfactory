@@ -22,7 +22,7 @@ import { AuthGate } from "@/features/auth/components/auth-gate";
 import {
   ADMIN_ROUTES,
   CHAT_PATH,
-  FOREMAN_PATH,
+  MANAGER_PATH,
   HOME_ROUTE,
   ONBOARDING_ROUTE,
   SETTINGS_ROUTE,
@@ -167,10 +167,12 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
   }
 
   const user = authState?.authenticated ? authState.user : null;
-  // Chat and Foreman workspaces have their own header and sidebar, and scroll internally.
-  const isChat = pathname.startsWith(CHAT_PATH) || pathname.startsWith(FOREMAN_PATH);
+  const isHome = normalizedPathname === HOME_ROUTE;
+  // Chat and Factory Manager have their own header and sidebar, and scroll internally. Home uses
+  // the same sidebar on desktop; its shell header stays only for phone widths.
+  const isChat = pathname.startsWith(CHAT_PATH) || pathname.startsWith(MANAGER_PATH);
   // The onboarding wizard is full-screen too: no header, no page chrome.
-  const isFullScreen = isChat || isOnboarding;
+  const isFullScreen = isChat || isHome || isOnboarding;
 
   return (
     <div
@@ -181,8 +183,13 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
           : "min-h-screen overflow-x-hidden lg:h-screen lg:overflow-hidden",
       )}
     >
-      {!isFullScreen && (
-        <header className="flex h-12 shrink-0 items-center gap-1 border-b border-border bg-background px-2 sm:px-4">
+      {(!isFullScreen || isHome) && (
+        <header
+          className={cn(
+            "flex h-12 shrink-0 items-center gap-1 border-b border-border bg-background px-2 sm:px-4",
+            isHome && "lg:hidden",
+          )}
+        >
           <Link
             href={HOME_ROUTE}
             className="flex shrink-0 items-center gap-2 rounded-[2px] px-1 py-1 outline-none focus-visible:ring-2 focus-visible:ring-signal"
@@ -194,12 +201,12 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
           <div className="ml-auto flex items-center gap-0.5 sm:gap-1">
             {coordinatorEnabled && !process.env.NEXT_PUBLIC_DEMO_REQUEST && (
               <TopBarLink
-                href={FOREMAN_PATH}
-                active={pathname.startsWith(FOREMAN_PATH)}
-                label="Foreman workspaces"
+                href={MANAGER_PATH}
+                active={pathname.startsWith(MANAGER_PATH)}
+                label="Factory Manager"
               >
                 <FolderKanban className="h-4 w-4 sm:hidden" aria-hidden />
-                <span className="hidden sm:inline">Foreman</span>
+                <span className="hidden sm:inline">Factory Manager</span>
               </TopBarLink>
             )}
             <TopBarLink href="/docs">Docs</TopBarLink>

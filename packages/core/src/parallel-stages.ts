@@ -29,11 +29,12 @@ export function findParallelStages(
 }
 
 export function splitIntoBranches(
-  { scopePath, scopeWorker }: ScopeFrame,
+  { scopePath, scopeWorker, sessionId }: ScopeFrame,
   stages: string[],
   start: { runId: string | null; snapshotKey?: string },
 ): ParallelStages {
   return {
+    ...(sessionId ? { sessionId } : {}),
     startRunId: start.runId,
     ...(start.snapshotKey ? { startSnapshotKey: start.snapshotKey } : {}),
     branches: stages.map((stage) => ({

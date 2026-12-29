@@ -61,6 +61,7 @@ The `deepfactory` command [doesn't read a `.env` file by itself](/docs/reference
 | `MAX_REPO_TASK_COST_USD` | `20` | US dollars one such task may cost |
 | `MAX_REPO_DAY_COST_USD` | `50` | US dollars all tasks of one repo may cost together in a day (UTC) |
 | `DEEPFACTORY_BLUEPRINT_MAX_STEPS` | `100` | Stages a Blueprint task can run without an approval before it [stops](/docs/foundry-config/blueprints#stage-limit) |
+| `DEEPFACTORY_BLUEPRINT_FOREMAN` | `agent` | Who decides Blueprint transitions and gates: `agent` (the factory's Factory Foreman worker as a conversation) or `rules` (the evaluator). Overrides `blueprint.foreman` in `runtime.yaml`; mock harnesses always use `rules` |
 
 ## Provider Credentials (Optional Fallbacks)
 
@@ -68,11 +69,11 @@ Provider API keys are managed in **Settings → Providers** (`/settings/admin/pr
 
 | Variable | Provider | Description |
 | --- | --- | --- |
-| `ANTHROPIC_API_KEY` | Anthropic | Optional fallback. Unlocks `claude-code`, `opencode` and `pi`, and the Anthropic LLM evaluator/judge/Foreman |
-| `OPENAI_API_KEY` | OpenAI | Optional fallback. Unlocks `codex`, `opencode` and `pi`, and the OpenAI LLM evaluator/judge/Foreman |
+| `ANTHROPIC_API_KEY` | Anthropic | Optional fallback. Unlocks `claude-code`, `opencode` and `pi`, and the Anthropic LLM evaluator/judge/Factory Manager |
+| `OPENAI_API_KEY` | OpenAI | Optional fallback. Unlocks `codex`, `opencode` and `pi`, and the OpenAI LLM evaluator/judge/Factory Manager |
 | `GEMINI_API_KEY` | Google Gemini | Optional fallback. Unlocks `gemini-cli`, `opencode` and `pi` |
-| `OPENROUTER_API_KEY` | OpenRouter | Optional fallback. Unlocks `opencode` and `pi` (`openrouter/...` models), and the OpenRouter LLM evaluator/judge/Foreman |
-| `DEEPSEEK_API_KEY` | DeepSeek | Optional fallback. Unlocks `opencode` and `pi` (`deepseek/...` models, including the default root `factory/` DeepSeek Flash setup), and the DeepSeek LLM evaluator/judge/Foreman |
+| `OPENROUTER_API_KEY` | OpenRouter | Optional fallback. Unlocks `opencode` and `pi` (`openrouter/...` models), and the OpenRouter LLM evaluator/judge/Factory Manager |
+| `DEEPSEEK_API_KEY` | DeepSeek | Optional fallback. Unlocks `opencode` and `pi` (`deepseek/...` models, including the default root `factory/` DeepSeek Flash setup), and the DeepSeek LLM evaluator/judge/Factory Manager |
 | `NPM_READ_TOKEN` | npm registry | Optional fallback. Secret the sample factory's workers require. Their runs fail while it is empty (`placeholder` in `.env.example`) |
 
 `GITHUB_TOKEN` in [Code Forges, Webhooks & Cloud Providers](#code-forges-webhooks-cloud-providers) is the GitHub fallback, stored in the same place. `GH_TOKEN` stays environment-only.
@@ -89,7 +90,7 @@ A stored key applies to the next run, and to the next model call the server make
 
 Precedence covers harness auth, a factory's `secrets:` lookups, the server's own LLM calls, GitHub tokens and redaction. With no stored key, behaviour is unchanged.
 
-A key added in **Settings → Providers** is picked up by runs, the Foreman coordinator and any LLM client built from a `llm:` block in `runtime.yaml`. Under a profile with no `llm:` block, the evaluator and scorer judge client is chosen when the server starts, so a key added later in the UI reaches them on the next restart.
+A key added in **Settings → Providers** is picked up by runs, the Factory Manager and any LLM client built from a `llm:` block in `runtime.yaml`. Under a profile with no `llm:` block, the evaluator and scorer judge client is chosen when the server starts, so a key added later in the UI reaches them on the next restart.
 
 These keys stay on the server, which calls the models for the agents. `pi` and `opencode` use whichever of them are available. See [Provider Keys](/docs/foundry-config/workers-and-harnesses#provider-keys).
 

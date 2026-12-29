@@ -1,4 +1,4 @@
-import { expect, expectNoSidewaysScroll, test } from "./fixtures";
+import { expect, expectNoSidewaysScroll, homeRow, test } from "./fixtures";
 import { APPROVALS_URL } from "./servers";
 
 test.use({ baseURL: APPROVALS_URL });
@@ -7,7 +7,7 @@ test("asks for every approval on a stage, then for its group's", async ({ page, 
   const title = `Add saved carts ${testInfo.project.name}-${testInfo.retry}`;
   const response = await request.post("/api/tasks", { data: { prompt: title } });
   const { task } = (await response.json()) as { task: { id: string } };
-  const row = page.getByRole("listitem").filter({ hasText: title });
+  const row = homeRow(page, title);
   const messages = page.getByRole("region", { name: "Messages" });
   const status = messages.getByRole("status");
   const composer = page.getByRole("form", { name: "Message" });

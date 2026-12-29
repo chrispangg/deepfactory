@@ -102,6 +102,8 @@ export interface BootstrappedRuntime {
     pollIntervalMs: number;
   };
   maxBlueprintSteps?: number;
+  blueprintForeman?: "agent" | "rules";
+  maxForemanTurns?: number;
   forceHarnessType?: string;
   host: string;
   port: number;
@@ -671,6 +673,16 @@ export async function bootstrapRuntime(
     );
   }
 
+  const foremanSetting = env.DEEPFACTORY_BLUEPRINT_FOREMAN?.trim() || profile.blueprint?.foreman;
+  const blueprintForeman =
+    foremanSetting === undefined ? undefined : foremanSetting === "rules" ? "rules" : "agent";
+  if (foremanSetting !== undefined && foremanSetting !== "agent" && foremanSetting !== "rules") {
+    throw new Error(
+      `blueprint.foreman (DEEPFACTORY_BLUEPRINT_FOREMAN) must be 'agent' or 'rules', not '${foremanSetting}'.`,
+    );
+  }
+  const maxForemanTurns = profile.blueprint?.maxForemanTurns;
+
   const runtimeInfo: ControlPlaneRuntimeInfo = {
     state: stateStore.id,
     artifacts: artifactStore.id,
@@ -696,6 +708,8 @@ export async function bootstrapRuntime(
     usageLimits,
     workerConfig,
     maxBlueprintSteps,
+    blueprintForeman,
+    maxForemanTurns,
     forceHarnessType,
     host,
     port,

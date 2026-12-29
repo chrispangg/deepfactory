@@ -20,7 +20,7 @@ import { useAnswerGate } from "@/features/requests/hooks/use-answer-gate";
 import { useMarkOpened } from "@/features/requests/hooks/use-opened-requests";
 import { getAgentNameInText, planAgent } from "@/lib/agents";
 import { browserStorage } from "@/lib/browser-storage";
-import { foremanRoute, HOME_ROUTE } from "@/lib/control-plane-routes";
+import { managerRoute, HOME_ROUTE } from "@/lib/control-plane-routes";
 import { buildRequests } from "@/lib/requests";
 import { SAMPLE_MODE_WRITE_NOTICE } from "@/lib/sample-data";
 
@@ -39,10 +39,12 @@ function Message({ headerStart, children }: { headerStart: ReactNode; children: 
 
 function ChatLoader({
   id,
+  sessionId,
   headerStart,
   onNewWorkspace,
 }: {
   id: string;
+  sessionId?: string;
   headerStart: ReactNode;
   onNewWorkspace: () => void;
 }) {
@@ -63,6 +65,7 @@ function ChatLoader({
     id,
     isSampleMode,
     factoryData?.blueprintGraph,
+    sessionId,
   );
   const [chosenBranch, setChosenBranch] = useState<string>();
   const [moveDialogOpen, setMoveDialogOpen] = useState(false);
@@ -228,7 +231,9 @@ function ChatLoader({
 
 export function ChatPageClient() {
   const router = useRouter();
-  const id = useSearchParams().get("id");
+  const searchParams = useSearchParams();
+  const id = searchParams.get("id");
+  const sessionId = searchParams.get("session") ?? undefined;
   const {
     isSampleMode,
     authState,
@@ -290,8 +295,9 @@ export function ChatPageClient() {
         />
       )}
       <ChatLoader
-        key={id}
+        key={`${id}:${sessionId ?? ""}`}
         id={id}
+        sessionId={sessionId}
         onNewWorkspace={() => setNewWorkspaceOpen(true)}
         headerStart={
           !isSidebarOpen && (
@@ -315,7 +321,7 @@ export function ChatPageClient() {
         onCreate={async (payload) => {
           const created = await handleCreateWorkspace(payload);
           if (!created) return false;
-          router.push(foremanRoute(created.id));
+          router.push(managerRoute(created.id));
           return true;
         }}
       />

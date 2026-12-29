@@ -25,7 +25,7 @@ import { StageOutline } from "@/components/stage-outline";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { Button } from "@/components/ui/button";
 import { browserStorage } from "@/lib/browser-storage";
-import { chatRoute, foremanRoute, HOME_ROUTE } from "@/lib/control-plane-routes";
+import { chatRoute, managerRoute, HOME_ROUTE } from "@/lib/control-plane-routes";
 import { formatAge, type RequestState } from "@/lib/requests";
 import {
   fitsBlueprint,
@@ -56,6 +56,7 @@ import {
   type RunFactoryTab,
 } from "./run-factory-panel";
 import { StageStrip } from "./stage-strip";
+import { SessionStrip } from "./session-strip";
 import { TerminalList } from "./terminal-list";
 import { LiveLine, stageHeadingId, TurnList, UserBubble } from "./turn-list";
 
@@ -112,9 +113,9 @@ interface ChatViewProps {
   runtime?: ControlPlaneRuntimeInfo;
   /** Shown first in the header, such as a button that brings the sidebar back. */
   headerStart?: ReactNode;
-  /** Foreman workspace this run or Blueprint belongs to, when attached. */
+  /** Factory Manager workspace this run or Blueprint belongs to, when attached. */
   workspace?: { id: string; name: string };
-  /** Opens the "Move run to workspace" dialog when Foreman is enabled and the user can write. */
+  /** Opens the "Move run to workspace" dialog when the Factory Manager is enabled and the user can write. */
   onMoveToWorkspace?: () => void;
   error: string | null;
   /** The last reload failed, so what's shown may be out of date. */
@@ -314,19 +315,44 @@ export function ChatView({
     return step ? [...step.path, step.label].join(" › ") : stageLabel(stageName);
   };
   const branchOf = (gate: GateRecord) => chat.branches.find(({ run }) => run.id === gate.runId);
+  const sessionOfRun = (runId: string) => {
+    const sessionId = chat.runs.find((run) => run.id === runId)?.sessionId;
+    return sessionId ? chat.sessions?.find((session) => session.id === sessionId) : undefined;
+  };
+  const targetLabel = (runId: string, stageName?: string) => {
+    if (stageName) return labelOf(stageName);
+    const session = sessionOfRun(runId);
+    return session?.workerName ?? runId;
+  };
   const messageable = activeRuns.filter(({ status }) => status !== "cancelling");
-  const areSeveral = waiting.length + messageable.length > 1;
+  const foremanSession = chat.sessions?.find((session) => session.isRoot);
+  const foremanTarget: ComposerTarget | undefined =
+    chat.taskId && chat.foremanRunId && isActive && foremanSession
+      ? {
+          key: chat.foremanRunId,
+          label: "Factory Foreman",
+          placeholder: "Message the Factory Foreman",
+        }
+      : undefined;
+  const areSeveral = waiting.length + messageable.length + (foremanTarget ? 1 : 0) > 1;
   const targets: ComposerTarget[] = [
+    // In the work-item thread an active task's message goes to the Factory Foreman session first; while
+    // approvals are open, the approval stays the default target.
+    ...(waiting.length === 0 && foremanTarget ? [foremanTarget] : []),
     ...waiting.map(({ id, stageName }) => ({
       key: id,
-      label: `${labelOf(stageName)}, what to change`,
-      placeholder: areSeveral ? `Or say what to change in ${labelOf(stageName)}` : "Or say what to change",
+      label: `${targetLabel(id, stageName)}, what to change`,
+      placeholder: areSeveral
+        ? `Or say what to change in ${targetLabel(id, stageName)}`
+        : "Or say what to change",
     })),
     ...messageable.map(({ id, stageName }) => ({
       key: id,
-      label: stageName ? labelOf(stageName) : id,
-      placeholder: areSeveral && stageName ? `Send a follow-up to ${labelOf(stageName)}` : "Send a follow-up",
+      label: targetLabel(id, stageName),
+      placeholder:
+        areSeveral && stageName ? `Send a follow-up to ${targetLabel(id, stageName)}` : "Send a follow-up",
     })),
+    ...(waiting.length > 0 && foremanTarget ? [foremanTarget] : []),
   ];
   const raisedLimit = source.kind === "task" ? getRaisedLimit(source.detail) : undefined;
   const retry = async () => {
@@ -444,6 +470,16 @@ export function ChatView({
       );
     }
     if (chat.taskId) {
+      if (chat.sessionId && chat.followUpRunId) {
+        return (
+          <Composer
+            {...shared}
+            placeholder="Continue this session"
+            hint={`Sends a follow-up to ${chat.sessionWorker ?? "this worker"}'s existing conversation.`}
+            onSend={(text) => actions.send(chat.followUpRunId!, text)}
+          />
+        );
+      }
       return (
         <Composer
           {...shared}
@@ -639,6 +675,13 @@ export function ChatView({
             if (panel !== "details") togglePanel("details");
           }}
         />
+        {chat.taskId && chat.sessions && chat.sessions.length > 0 && (
+          <SessionStrip
+            taskId={chat.taskId}
+            sessions={chat.sessions}
+            activeSessionId={chat.sessionId}
+          />
+        )}
 
         <div className="relative min-h-0 flex-1">
           <div
@@ -654,10 +697,10 @@ export function ChatView({
                 <p className="font-mono text-xs text-muted-foreground">
                   Workspace:{" "}
                   <Link
-                    href={foremanRoute(workspace.id)}
+                    href={managerRoute(workspace.id)}
                     className="text-signal-text underline underline-offset-4 hover:text-foreground"
                   >
-                    Back to Foreman ({workspace.name})
+                    Back to Factory Manager ({workspace.name})
                   </Link>
                 </p>
               )}
@@ -698,7 +741,9 @@ export function ChatView({
                     pending
                     note={
                       !run
-                        ? "Sends when the whole task ends"
+                        ? message.runId === chat.foremanRunId
+                          ? "Sends to the Factory Foreman"
+                          : "Sends when the whole task ends"
                         : isRunning
                           ? `Sends when ${to || "this step"} finishes`
                           : [to, "Waiting to start"].filter(Boolean).join(": ")

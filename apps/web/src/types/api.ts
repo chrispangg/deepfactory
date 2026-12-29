@@ -201,7 +201,8 @@ export interface ScopeFrame {
   scopePath: string[];
   currentStage: string;
   scopeWorker: string;
-  activeSessionId?: string;
+  /** The task session that owns this scope's conversation. */
+  sessionId?: string;
   /** The last attempt at `currentStage` that someone retried. */
   retriedRunId?: string;
   /** Set while `currentStage` and others next to it run at the same time. */
@@ -318,6 +319,8 @@ export interface RunRecord extends RunAgent {
   taskId?: string;
   workspaceId?: string;
   parentRunId?: string;
+  /** The task session (worker conversation) this run belongs to. */
+  sessionId?: string;
   scopePath: string[];
   stageName?: string;
   title?: string;
@@ -465,6 +468,8 @@ export interface GateRecord {
   runId: string;
   stageName: string;
   gateName: string;
+  /** "question" for an ad-hoc question the Factory Foreman asked. */
+  kind?: "gate" | "question";
   prompt: string;
   expectedOutputs: string;
   status: "open" | "answered" | "expired";
@@ -541,10 +546,31 @@ export interface TaskListItem {
   missingScores?: MissingScoreRecord[];
 }
 
+export interface TaskSessionSummary {
+  id: string;
+  workerName: string;
+  isRoot?: boolean;
+  parentSessionId?: string;
+  scopePath: string[];
+  primaryRunId?: string;
+  latestRunId?: string;
+  stageNames: string[];
+  status: "running" | "waiting_on_gate" | "idle";
+  harnessType?: string;
+  model?: string;
+  tokens: number;
+  costUsd: number;
+  startedAt: string;
+  updatedAt: string;
+}
+
 export interface TaskDetailResponse {
   task: TaskRecord;
   runs: RunRecord[];
   stages?: StageRun[];
+  /** Each worker conversation of the task, the Factory Foreman's root session first. */
+  sessions?: TaskSessionSummary[];
+  foremanRunId?: string;
   gates: GateRecord[];
   events: EventRecord[];
   scores: ScoreRecord[];
@@ -834,7 +860,7 @@ export interface OnboardingUpdateRequest {
   step?: "add-key" | "choose-default" | "done";
 }
 
-// Foreman Coordinator Workspaces (/api/v1/workspaces)
+// Factory Manager Workspaces (/api/v1/workspaces)
 export type WorkspaceStatus = "active" | "paused" | "archived";
 export type WorkspaceFactoryChoice = "auto" | "repo" | "server";
 export type WorkspaceMessageRole = "user" | "assistant" | "system";
@@ -986,7 +1012,7 @@ export interface UpdateProjectTaskRequest {
 }
 
 // Workspace Library (/api/v1/workspaces/:id/documents)
-export type ProjectDocumentAuthorKind = "human" | "foreman" | "worker";
+export type ProjectDocumentAuthorKind = "human" | "manager" | "foreman" | "worker";
 
 export interface ProjectDocumentRecord {
   id: string;

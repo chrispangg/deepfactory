@@ -107,6 +107,13 @@ import { ScorerEngine } from "./scorer-engine.ts";
 import { removeLeftoverPushes } from "./server-push.ts";
 import { parseTaskBudget } from "./task-limit.ts";
 import { listTaskAgents, summarizeTaskStages, type TaskAgent, type TaskStage } from "./task-stages.ts";
+import {
+  deriveTaskSessions,
+  findRootSession,
+  reconcileTaskSessions,
+  summarizeTaskSessions,
+  type TaskSessionSummary,
+} from "./task-sessions.ts";
 import { verifyAndNormalizeGitHubWebhook, verifyCustomWebhook } from "./webhook-ingress.ts";
 import {
   normalizeWorkspaceLibraryPrefix,
@@ -147,7 +154,8 @@ const PROJECT_TASK_PRIORITIES = new Set<ProjectTaskPriority>(["low", "medium", "
 const PROJECT_TASK_PR_STATES = new Set(["open", "draft", "merged", "closed"]);
 const PROJECT_DOCUMENT_AUTHOR_KINDS = new Set<ProjectDocumentAuthorKind>([
   "human",
-  "foreman",
+  "manager",
+  "foreman", // legacy rows written before the Factory Manager rename
   "worker",
 ]);
 const ACTIVE_RUN_STATUSES = new Set<RunStatus>(["queued", "running", "paused_on_gate", "cancelling"]);
@@ -526,6 +534,38 @@ function buildRunFactoryPayload(
   };
 }
 
+/**
+ * The task's worker sessions for the API. Tasks saved before sessions existed get their sessions
+ * rebuilt from their runs.
+ */
+async function buildTaskSessions(
+  stateStore: StateStore,
+  task: TaskRecord,
+  snapshot: FactorySnapshotRecord | null,
+  runs: RunRecord[],
+  gates: GateRecord[],
+): Promise<{
+  sessions: TaskSessionSummary[];
+  foremanRunId?: string;
+  sessionByRunId: Record<string, string>;
+}> {
+  const stored = await stateStore.listSessionsForTask(task.id);
+  const options = {
+    taskId: task.id,
+    ...(snapshot ? { rootWorker: snapshot.compiledIr.foreman } : {}),
+  };
+  const { sessions, sessionByRunId } =
+    stored.length > 0
+      ? reconcileTaskSessions(stored, runs, options)
+      : deriveTaskSessions(runs, options);
+  const root = findRootSession(sessions);
+  return {
+    sessions: summarizeTaskSessions(sessions, runs, gates, sessionByRunId),
+    ...(root?.primaryRunId ? { foremanRunId: root.primaryRunId } : {}),
+    sessionByRunId,
+  };
+}
+
 export interface ControlPlaneRuntimeInfo {
   state: string;
   artifacts: string;
@@ -558,7 +598,7 @@ export interface ControlPlaneDeps {
    * tasks that a stopped server left unfinished. Defaults to true.
    */
   enableWorker?: boolean;
-  /** Whether the Foreman Coordinator workspace API & feature are enabled. Defaults to true. */
+  /** Whether the Factory Manager workspace API & feature are enabled. Defaults to true. */
   enableCoordinator?: boolean;
   /** Optional cap on simultaneously active child runs and Blueprint tasks per workspace. */
   maxActiveChildrenPerWorkspace?: number;
@@ -1412,7 +1452,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
   const repoFactories = deps.repoFactories?.withSignIn(authConfig.enabled);
   const coordinatorEnabled = deps.enableCoordinator !== false;
   const apiFeatures: string[] = coordinatorEnabled
-    ? [...BASE_API_FEATURES, "foreman"]
+    ? [...BASE_API_FEATURES, "manager", "foreman"]
     : [...BASE_API_FEATURES];
   const providerHarnessIds = [
     ...new Set([...HARNESS_OPTIONS.map((harness) => harness.id), ...(deps.runtimeInfo?.harnesses ?? [])]),
@@ -2351,10 +2391,17 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         deps.orchestrator.getTaskUsage(task),
       ]);
       const snapshot = await deps.stateStore.getSnapshot(task.snapshotId);
+      const sessionInfo = await buildTaskSessions(deps.stateStore, task, snapshot, runs, gates);
+      // Tasks saved before sessions existed: tell the UI which session each run belongs to.
+      const runsWithSessions = runs.map((run) =>
+        run.sessionId ? run : sessionInfo.sessionByRunId[run.id] ? { ...run, sessionId: sessionInfo.sessionByRunId[run.id] } : run,
+      );
       return jsonResponse({
         task,
-        runs,
+        runs: runsWithSessions,
         stages: summarizeTaskStages(runs, task.scopeStack),
+        sessions: sessionInfo.sessions,
+        ...(sessionInfo.foremanRunId ? { foremanRunId: sessionInfo.foremanRunId } : {}),
         gates,
         events,
         scores,
@@ -2362,6 +2409,61 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         ...usage,
         ...(snapshot ? { blueprintGraph: buildBlueprintGraph(snapshot.compiledIr) } : {}),
       });
+    }
+
+    const taskSessionsMatch = pathname.match(/^\/api(?:\/v1)?\/tasks\/([^/]+)\/sessions$/);
+    if (taskSessionsMatch && req.method === "GET") {
+      const taskId = decodeURIComponent(taskSessionsMatch[1]!);
+      const task = await deps.stateStore.getTask(taskId);
+      if (!task) return jsonResponse({ error: `Task '${taskId}' not found.` }, 404);
+      const [runs, gates] = await Promise.all([
+        deps.stateStore.listRunsForTask(taskId),
+        deps.stateStore.listGatesForTask(taskId),
+      ]);
+      const snapshot = await deps.stateStore.getSnapshot(task.snapshotId);
+      const sessionInfo = await buildTaskSessions(deps.stateStore, task, snapshot, runs, gates);
+      return jsonResponse({
+        sessions: sessionInfo.sessions,
+        ...(sessionInfo.foremanRunId ? { foremanRunId: sessionInfo.foremanRunId } : {}),
+      });
+    }
+
+    const sessionMatch = pathname.match(/^\/api(?:\/v1)?\/sessions\/([^/]+)$/);
+    if (sessionMatch && req.method === "GET") {
+      const sessionId = decodeURIComponent(sessionMatch[1]!);
+      const stored = await deps.stateStore.getSession(sessionId);
+      let session = stored;
+      let runs: RunRecord[] = [];
+      if (session) {
+        runs = (await deps.stateStore.listRunsForTask(session.taskId)).filter(
+          (run) => run.sessionId === session!.id,
+        );
+      } else if (sessionId.startsWith("sess-derived-")) {
+        // A session rebuilt for a task saved before sessions existed.
+        const tasks = await deps.stateStore.listTasks(500);
+        for (const task of tasks) {
+          const taskRuns = await deps.stateStore.listRunsForTask(task.id);
+          const snapshot = await deps.stateStore.getSnapshot(task.snapshotId);
+          const derived = deriveTaskSessions(taskRuns, {
+            taskId: task.id,
+            ...(snapshot ? { rootWorker: snapshot.compiledIr.foreman } : {}),
+          });
+          const found = derived.sessions.find((candidate) => candidate.id === sessionId);
+          if (found) {
+            session = found;
+            runs = taskRuns.filter((run) => derived.sessionByRunId[run.id] === sessionId);
+            break;
+          }
+        }
+      }
+      if (!session) return jsonResponse({ error: `Session '${sessionId}' not found.` }, 404);
+      const gates = (await deps.stateStore.listGatesForTask(session.taskId)).filter((gate) =>
+        runs.some((run) => run.id === gate.runId),
+      );
+      const events = (await deps.stateStore.listEvents({ taskId: session.taskId })).filter((event) =>
+        event.runId ? runs.some((run) => run.id === event.runId) : false,
+      );
+      return jsonResponse({ session, runs, gates, events });
     }
 
     const taskFactoryMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/factory$/);
@@ -2578,10 +2680,10 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       });
     }
 
-    // === Foreman Workspaces API (/api/v1/workspaces) ===
+    // === Factory Manager Workspaces API (/api/v1/workspaces) ===
     if (pathname === "/api/v1/workspaces" || pathname.startsWith("/api/v1/workspaces/")) {
       if (!coordinatorEnabled) {
-        return jsonResponse({ error: "Foreman coordinator is disabled on this server." }, 404);
+        return jsonResponse({ error: "Factory Manager is disabled on this server." }, 404);
       }
 
       if (pathname === "/api/v1/workspaces" && req.method === "GET") {
@@ -3944,7 +4046,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         const authorKind = (body.authorKind ?? "human") as ProjectDocumentAuthorKind;
         if (typeof authorKind !== "string" || !PROJECT_DOCUMENT_AUTHOR_KINDS.has(authorKind)) {
           return jsonResponse(
-            { error: "Field 'authorKind' must be one of: human, foreman, worker." },
+            { error: "Field 'authorKind' must be one of: human, manager, foreman (legacy), worker." },
             400,
           );
         }
@@ -4131,7 +4233,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         const authorKind = (body.authorKind ?? "human") as ProjectDocumentAuthorKind;
         if (typeof authorKind !== "string" || !PROJECT_DOCUMENT_AUTHOR_KINDS.has(authorKind)) {
           return jsonResponse(
-            { error: "Field 'authorKind' must be one of: human, foreman, worker." },
+            { error: "Field 'authorKind' must be one of: human, manager, foreman (legacy), worker." },
             400,
           );
         }

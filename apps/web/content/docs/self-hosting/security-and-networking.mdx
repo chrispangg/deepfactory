@@ -76,6 +76,10 @@ Give each person their own key. Approvals and messages are saved under the name 
 
 Even when auth is disabled locally, `server.ts` rejects cross-site browser mutations (`POST`, `PUT`, `PATCH`, `DELETE`) whenever the `Sec-Fetch-Site` header is present and not `same-origin` or `none`.
 
+### Factory Foreman & Session Access
+
+Blueprint worker sessions and Factory Foreman control tools are scoped to a single task: `GET /api/tasks/:id/sessions` and `GET /api/sessions/:id` follow the same authentication/RBAC rules as other `/api/*` routes, and the Factory Foreman MCP tools (`decide`, `open_gate`, `ask_user`, `message_worker`, `finish`, `read_session`, `read_run`) are only offered to that task's root Factory Foreman run. Stage worker runs can only reach their own task's Factory Foreman through `message_foreman` or the parent mailbox.
+
 ## Secret Redaction & Budget Guardrails
 
 - **Automatic Secret Redaction (`SecretRedactor`)** — Every secret resolved for a run (6+ characters) is compiled into a redaction matcher covering both literal values and base64 / base64url encodings. Matches are replaced with `[REDACTED]` across `assistant_text`, `tool_use`, `tool_result`, `error`, `run_completed`, and `run_status` events **before** database persistence or SSE broadcast, and in the agent's session files before they're saved in a snapshot. Colours, other terminal codes, and control or zero-width characters inside a secret don't hide it, and output without a secret keeps them.

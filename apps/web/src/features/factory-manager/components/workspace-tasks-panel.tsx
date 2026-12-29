@@ -30,7 +30,7 @@ import type {
   TaskRecord,
   UpdateProjectTaskRequest,
 } from "@/types/api";
-import type { TaskMutationResult } from "../hooks/use-foreman-workspace";
+import type { TaskMutationResult } from "../hooks/use-factory-manager-workspace";
 
 export type TaskBoardViewMode = "list" | "kanban";
 
@@ -876,7 +876,7 @@ export function WorkspaceTasksPanel({
         {visibleTasks.length === 0 && !creating ? (
           <div className="rounded-[2px] border border-dashed border-border p-5 text-center font-mono text-xs text-muted-foreground">
             {tasks.length === 0
-              ? "No tasks on the board yet. Create a task or ask Foreman to break down your project."
+              ? "No tasks on the board yet. Create a task or ask the Factory Manager to break down your project."
               : "All tasks are cancelled. Enable the Cancelled filter above to view them."}
           </div>
         ) : viewMode === "kanban" ? (

@@ -485,15 +485,19 @@ Every harness normalizes stdout into one unified event union stored in `events` 
 2. **`tasks`**: `id`, `snapshot_id`, `trigger_source`, `trigger_payload_json`, `prompt`, `status` (`queued | running | waiting_on_gate | completed | failed | cancelled`), `scope_stack_json`, `version`, `lease_owner`, `lease_expires_at`, `budget_json`, `retried_at`, `created_at`, `updated_at`
    - `version` counts the saved steps. `commitTaskStep` saves the next position with its run or gate only if `version` and `lease_owner` still match. `stopTask` and `retryTask` raise it too, so a server that was busy with the task notices.
    - `budget_json` is the task's own limit on tokens and cost, child runs included. `retried_at` starts the stage limit's count again.
-   - `scope_stack_json`: ordered stack of `{ scopePath, currentStage, scopeWorker, activeSessionId, activeSandboxCheckpointKey }`. Handles flat blueprints and arbitrarily nested scopes cleanly.
-   - While stages run at the same time, the top frame has `parallel`: the run and snapshot they started from, one branch per stage with its own stack and last run, and later the run of the merge. One server holds the task's lease and works on all of them. Their steps are saved one at a time, so `version` still counts them.
-3. **`runs`**: `id`, `task_id`, `parent_run_id`, `scope_path`, `stage_name`, `worker_name`, `harness_type`, `harness_session_id`, `sandbox_target`, `status`, `inputs_json`, `outputs_json`, `usage_json`, `restarted_message_id`, `factory_snapshot_id`, `started_at`, `finished_at`
+   - `scope_stack_json`: ordered stack of `{ scopePath, currentStage, scopeWorker, sessionId, previousRunId }`. Each frame points at the task session that owns its conversation; Older frames that still carry `activeSessionId`/`activeCheckpointKey` have their runs adopted into the derived sessions on resume and the deprecated fields are no longer written. Handles flat blueprints and arbitrarily nested scopes cleanly.
+   - While stages run at the same time, the top frame has `parallel`: the run and snapshot they started from, the scope session, one branch per stage with its own stack and last run, and later the run of the merge. One server holds the task's lease and works on all of them. Their steps are saved one at a time, so `version` still counts them.
+3. **`task_sessions`**: `id`, `task_id`, `worker_name`, `is_root`, `parent_session_id`, `scope_path`, `primary_run_id`, `harness_session_id`, `latest_snapshot_key`, `latest_run_id`, `created_at`, `updated_at`
+   - One worker conversation per task (the root session is the foreman's work-item thread). Consecutive stages of the same worker—including send-backs and revisions—resume `harness_session_id`/`latest_snapshot_key`; a different worker gets a child session whose `parent_session_id` is the dispatching session. Parallel branches get fresh child sessions; the merge run stays in the scope session. `deriveTaskSessions`/`reconcileTaskSessions` rebuild and adopt sessions for tasks whose runs predate `session_id`.
+4. **`runs`**: `id`, `task_id`, `parent_run_id`, `session_id`, `scope_path`, `stage_name`, `worker_name`, `harness_type`, `harness_session_id`, `sandbox_target`, `status`, `inputs_json`, `outputs_json`, `usage_json`, `restarted_message_id`, `factory_snapshot_id`, `started_at`, `finished_at`
    - `factory_snapshot_id` is empty for a Blueprint's stages, which use their task's `snapshot_id`.
+   - Stage runs are children of the task's long-lived foreman run once it exists; the foreman run has no `stage_name`, lives in the root session, and is woken by follow-up turns for transitions, gates, user messages and worker questions.
    - `restarted_message_id` is the message whose turn started again after a server stopped. It starts again only once.
-4. **`gates`**: `id`, `task_id`, `run_id`, `stage_name`, `gate_name`, `prompt`, `expected_outputs`, `status` (`open | answered | expired`), `response_answer`, `response_note`, `answered_by`, `checkpoint_key`, `created_at`, `answered_at`
-5. **`events`**: `id`, `task_id`, `run_id`, `stage_name`, `seq`, `kind`, `payload_json`, `ts`
+5. **`gates`**: `id`, `task_id`, `run_id`, `stage_name`, `gate_name`, `kind` (`gate | question`), `prompt`, `expected_outputs`, `status` (`open | answered | expired`), `response_answer`, `response_note`, `answered_by`, `checkpoint_key`, `created_at`, `answered_at`
+   - Declared Blueprint approvals keep `kind` omitted/`gate`; a foreman's ad-hoc `ask_user` question is `kind: "question"` and has no transition semantics.
+6. **`events`**: `id`, `task_id`, `run_id`, `stage_name`, `seq`, `kind`, `payload_json`, `ts`
    - Tagged by `(task_id, run_id, stage_name)` so `workers`, `stages`, and `scopeMode: task` scorers query the exact same log.
-6. **`scores`**: `id`, `task_id`, `run_id`, `stage_name`, `scorer_name`, `label`, `score`, `passed`, `rationale`, `model_used`, `created_at`
+7. **`scores`**: `id`, `task_id`, `run_id`, `stage_name`, `scorer_name`, `label`, `score`, `passed`, `rationale`, `model_used`, `created_at`
 
 ### 8.3 Blueprint Execution Loop
 
@@ -502,7 +506,8 @@ Every harness normalizes stdout into one unified event union stored in `events` 
    - If the stage is an **inline nested scope**, push a new frame onto `scope_stack` initialized at `nested.start.to`.
    - If the stage is a **leaf stage** with `stage.worker === previousStage.worker` in the same scope, reuse the sandbox (or restore from checkpoint) and invoke `--resume <sessionId>`.
    - If `stage.worker` differs, allocate a sandbox with `stage.worker`'s resolved runner, secrets, skills, and MCP servers, passing `inputs`.
-3. **Transition & Gate Evaluation:** When the CLI turn completes, run a lightweight constrained structured-output call given the stage outputs, declared `gates`, and ordered `to` edges:
+3. **Transition & Gate Evaluation:** When the CLI turn completes, the task's foreman agent (in its long-lived root-session run) reads the stage outputs and chooses among the declared `gates` and ordered `to` edges through validated control tools (`decide`, `open_gate`, `ask_user`, `message_worker`, `finish`, `read_session`, `read_run`). Rules mode, mock harnesses, and repeated invalid foreman replies fall back to the evaluator:
+   - **Foreman session:** each worker's stages share one task session; a different worker gets a child session, and revisions send work back to that worker's existing conversation. The web task page shows the foreman thread with a **Sessions** strip for each worker transcript. Ad-hoc `ask_user` gates record `kind: "question"` and pause the task like an approval while returning the answer to the foreman conversation.
    - **Gate opens:** Export git patch + `sessionStatePaths` to `ArtifactStore`, release sandbox, create `gates` row (`open`), set `task.status = waiting_on_gate`, fire `GateNotifier`.
    - **Transition to sibling stage:** Advance `scope_stack` top to `nextStage`.
    - **Transition to `end`:** Pop `scope_stack`. If empty, mark `task.status = completed` and enqueue eligible `scorers`.

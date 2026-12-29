@@ -127,7 +127,7 @@ export interface CreateCloudRunRequest {
   triggerSource?: string;
   externalRef?: string;
   parentRunId?: string;
-  /** Optional Foreman workspace ID owning this independent worker run. */
+  /** Optional Factory Manager workspace ID owning this independent worker run. */
   workspaceId?: string;
   /** Optional Project Task Board ID linked to this run for automatic status/PR syncing. */
   projectTaskId?: string;
@@ -144,6 +144,8 @@ export interface CreateCloudRunRequest {
   startSnapshotKeys?: string[];
   /** The runs whose work this one merges, for stages that ran at the same time. */
   mergedRunIds?: string[];
+  /** The task session (worker conversation) this run belongs to. */
+  sessionId?: string;
   /** The factory to use. Defaults to the one of `parentRunId`, or else the server's current one. */
   factory?: CompiledFactory;
   /** The repo `factory` came from, unless it's the server's own. A child run takes its parent's. */
@@ -322,6 +324,17 @@ function extractRunBudget(inputs: Record<string, unknown> | undefined): RunBudge
     ...(maxRunCostUsd !== undefined ? { maxRunCostUsd } : {}),
     ...(maxRunTokens !== undefined ? { maxRunTokens } : {}),
   };
+}
+
+/** A Blueprint stage or merge run is a child of its task's foreman run, not a sub-agent child run. */
+function isBlueprintStageRun(run: Pick<RunRecord, "taskId" | "stageName" | "inputs">): boolean {
+  if (!run.taskId) return false;
+  return run.stageName !== undefined || Array.isArray(run.inputs?.mergedRunIds);
+}
+
+/** Whether a run is a sub-agent child run (spawn_child_run), not a Blueprint stage run. */
+function isSubAgentChildRun(run: Pick<RunRecord, "taskId" | "stageName" | "inputs" | "parentRunId">): boolean {
+  return Boolean(run.parentRunId) && !isBlueprintStageRun(run);
 }
 
 function readStartSnapshotKeys(run: RunRecord): string[] {
@@ -648,6 +661,7 @@ export class CloudAgentRunEngine {
       ...(req.taskId ? { taskId: req.taskId } : {}),
       ...(req.workspaceId ? { workspaceId: req.workspaceId } : {}),
       ...(req.parentRunId ? { parentRunId: req.parentRunId } : {}),
+      ...(req.sessionId ? { sessionId: req.sessionId } : {}),
       scopePath: req.scopePath ?? [],
       ...(req.stageName ? { stageName: req.stageName } : {}),
       title: req.title?.trim() || deriveTitle(prompt),
@@ -1051,7 +1065,7 @@ export class CloudAgentRunEngine {
 
   /** Tells the parent of a child run how it ended. */
   private async reportToParent(run: RunRecord): Promise<void> {
-    if (!run.parentRunId) return;
+    if (!run.parentRunId || isBlueprintStageRun(run)) return;
     const summary = typeof run.outputs?.summary === "string" ? run.outputs.summary : "";
     await this.stateStore.postMailboxMessage({
       fromRunId: run.id,
@@ -1370,7 +1384,7 @@ export class CloudAgentRunEngine {
   /** Keeps a factory from a repo from filling the server with runs. */
   private async assertMayStartChild(parent: RunRecord): Promise<void> {
     if (!parent.factorySource) return;
-    if (parent.parentRunId) {
+    if (isSubAgentChildRun(parent)) {
       throw new Error("A child run can't start child runs of its own when its factory comes from a repo.");
     }
     const task = parent.taskId ? await this.stateStore.getTask(parent.taskId) : null;
@@ -1382,7 +1396,9 @@ export class CloudAgentRunEngine {
       .filter((message) => message.startedAt && message.seq > 1)
       .at(-1);
     const since = [task?.retriedAt ?? "", reply?.startedAt ?? ""].sort().at(-1)!;
-    const children = runs.filter((run) => run.parentRunId && run.createdAt! >= since);
+    const children = runs.filter(
+      (run) => run.parentRunId && !isBlueprintStageRun(run) && run.createdAt! >= since,
+    );
     if (children.length >= MAX_CHILD_RUNS) {
       throw new Error(
         `This task has started ${MAX_CHILD_RUNS} child runs, the most it may start when its factory comes from a repo. Finish with what you have.`,
@@ -1614,16 +1630,46 @@ export class CloudAgentRunEngine {
 
   /** Waits for a place for the run. If it's stopped before then, `work` doesn't start. */
   private async withSlot(run: RunRecord, work: () => Promise<RunRecord>): Promise<RunRecord> {
+    const runId = run.id;
     const inLine = new AbortController();
-    this.runsInLine.set(run.id, inLine);
-    const repo = run.factorySource && getRepoKey(run.factorySource);
-    const slot = await this.slots.take(inLine.signal, repo).finally(() => this.runsInLine.delete(run.id));
-    if (!slot) return (await this.stateStore.getRun(run.id))!;
-    slot.runId = run.id;
+    this.runsInLine.set(runId, inLine);
     try {
-      return await work();
+      // Join the line before any database read so a slow store can't reorder queued stages.
+      const repo = run.factorySource && getRepoKey(run.factorySource);
+      const slotPromise = this.slots.take(inLine.signal, repo);
+      const settled = (current: RunRecord | null) =>
+        Boolean(
+          current &&
+            (current.status === "cancelled" ||
+              current.status === "succeeded" ||
+              current.status === "failed" ||
+              current.cancelRequestedAt),
+        );
+      // Cancellation may have happened before the run reached the line. Remembering the abort
+      // controller first makes later cancels abort the wait, and this check aborts waits for
+      // earlier cancels — otherwise a stopped queued run waits for a place that never comes.
+      const currentCheck = this.stateStore
+        .getRun(runId)
+        .then((current) => {
+          if (settled(current)) inLine.abort();
+          return current;
+        })
+        .catch(() => null);
+      const slot = await slotPromise;
+      const current = await currentCheck;
+      if (!slot) return (await this.stateStore.getRun(runId)) ?? run;
+      if (settled(current)) {
+        slot.release();
+        return current!;
+      }
+      slot.runId = runId;
+      try {
+        return await work();
+      } finally {
+        slot.release();
+      }
     } finally {
-      slot.release();
+      this.runsInLine.delete(runId);
     }
   }
 
@@ -1695,13 +1741,14 @@ export class CloudAgentRunEngine {
       return failed;
     }
 
-    if (initialRun.parentRunId || initialRun.factorySource) {
+    const isSubAgent = isSubAgentChildRun(initialRun);
+    if (isSubAgent || initialRun.factorySource) {
       const [first] = await this.stateStore.listRunMessages(runId);
       const isReply = first !== undefined && first.status !== "queued";
       const mayGoOn = isReply && !initialRun.factorySource;
       const reachedLimit = mayGoOn ? undefined : await this.usageLimits.findReachedLimit(initialRun);
       if (reachedLimit) {
-        const message = `${reachedLimit} This ${initialRun.parentRunId ? "child run" : "run"} didn't start.`;
+        const message = `${reachedLimit} This ${isSubAgent ? "child run" : "run"} didn't start.`;
         return this.finishRun(runId, "failed", { code: TASK_LIMIT_REACHED, message });
       }
     }
@@ -2024,7 +2071,7 @@ export class CloudAgentRunEngine {
         });
         const snapshotKeys = readStartSnapshotKeys(initialRun);
         if (snapshotKeys.length > 0) {
-          const isSameTask = !initialRun.parentRunId;
+          const isSameTask = !isSubAgentChildRun(initialRun);
           const start = await startFromSnapshots({
             artifacts: this.artifactStore,
             sandbox: this.sandboxProvider,
@@ -2069,8 +2116,8 @@ export class CloudAgentRunEngine {
           headers: { Authorization: `Bearer ${mcpRunToken}` },
         };
         stagedSystemPrompt = `${stagedSystemPrompt.trim()}${buildMultiAgentSystemPromptHint(runId, {
-          isChild: initialRun.parentRunId !== undefined && readStartSnapshotKeys(initialRun).length > 0,
-          ...(initialRun.factorySource ? { maxChildRuns: initialRun.parentRunId ? 0 : MAX_CHILD_RUNS } : {}),
+          isChild: isSubAgent && readStartSnapshotKeys(initialRun).length > 0,
+          ...(initialRun.factorySource ? { maxChildRuns: isSubAgent ? 0 : MAX_CHILD_RUNS } : {}),
         })}`;
       }
 
@@ -2393,12 +2440,13 @@ export class CloudAgentRunEngine {
           finishedAt: msgEndIso,
         });
 
+        const currentOutputs = (await this.stateStore.getRun(runId))?.outputs ?? {};
         await this.stateStore.updateRun(runId, {
           ...(sessionId ? { harnessSessionId: sessionId } : {}),
           workspaceSnapshotKey: latestSnapshotKey,
           ...(latestGitOutcome ? { gitOutcome: latestGitOutcome } : {}),
           ...(cumulativeUsage ? { usage: cumulativeUsage } : {}),
-          outputs: { summary: lastSummary },
+          outputs: { ...currentOutputs, summary: lastSummary },
         });
         activeTurn = undefined;
 
@@ -2555,13 +2603,14 @@ export class CloudAgentRunEngine {
         }
       }
 
+      const finalOutputs = (await this.stateStore.getRun(runId))?.outputs ?? {};
       await this.stateStore.updateRun(runId, {
         status: finalStatus,
         ...(sessionId ? { harnessSessionId: sessionId } : {}),
         ...(latestSnapshotKey ? { workspaceSnapshotKey: latestSnapshotKey } : {}),
         ...(latestGitOutcome ? { gitOutcome: latestGitOutcome } : {}),
         ...(cumulativeUsage ? { usage: cumulativeUsage } : {}),
-        outputs: { summary: safeSummary },
+        outputs: { ...finalOutputs, summary: safeSummary },
         ...(errorCode ? { errorCode } : {}),
         ...(safeErrorMessage ? { errorMessage: safeErrorMessage } : {}),
         finishedAt,

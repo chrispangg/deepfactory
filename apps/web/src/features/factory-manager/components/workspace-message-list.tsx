@@ -24,7 +24,7 @@ import type {
   WorkspaceRecord,
   WorkspaceToolCallSummary,
 } from "@/types/api";
-import type { PendingWorkspaceMessage } from "../hooks/use-foreman-workspace";
+import type { PendingWorkspaceMessage } from "../hooks/use-factory-manager-workspace";
 
 interface ParsedToolTarget {
   kind: "run" | "task" | "other";
@@ -261,6 +261,50 @@ function ActivityCard({
   );
 }
 
+function ToolActivityFold({
+  toolCalls,
+  runs,
+  tasks,
+  gates,
+  inspectedId,
+  onInspect,
+}: {
+  toolCalls: WorkspaceToolCallSummary[];
+  runs: RunRecord[];
+  tasks: TaskRecord[];
+  gates: GateRecord[];
+  inspectedId: string | null;
+  onInspect: (id: string) => void;
+}) {
+  const count = toolCalls.length;
+  return (
+    <details className="group/fold">
+      <summary className="flex w-fit max-w-full cursor-pointer list-none items-center gap-1.5 rounded-[2px] font-mono text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-signal [&::-webkit-details-marker]:hidden">
+        <ChevronRight
+          className="size-3.5 shrink-0 transition-transform group-open/fold:rotate-90"
+          aria-hidden
+        />
+        <span className="min-w-0 truncate py-0.5">
+          {count === 1 ? "Worked through 1 action" : `Worked through ${count} actions`}
+        </span>
+      </summary>
+      <div className="mt-2 space-y-2" aria-label="Coordinator activity">
+        {toolCalls.map((toolCall, tcIndex) => (
+          <ActivityCard
+            key={toolCall.id ?? `tool-${tcIndex}`}
+            toolCall={toolCall}
+            runs={runs}
+            tasks={tasks}
+            gates={gates}
+            inspectedId={inspectedId}
+            onInspect={onInspect}
+          />
+        ))}
+      </div>
+    </details>
+  );
+}
+
 const STARTER_PROMPTS = [
   { label: "Check workspace status", prompt: "Show workspace status" },
   {
@@ -309,12 +353,12 @@ export const WorkspaceMessageList = memo(function WorkspaceMessageList({
         >
           <div className="space-y-1.5">
             <p className="font-mono text-[11px] tracking-wider text-signal-text uppercase">
-              Foreman coordinator
+              Factory Manager
             </p>
             <h2 className="font-display text-[28px] text-foreground">{workspace.name}</h2>
             <p className="text-sm text-muted-foreground">
               {workspace.goal ||
-                "Message Foreman anytime. Independent worker runs and Blueprint stages run asynchronously in the background while chat stays ready."}
+                "Message the Factory Manager anytime. Independent worker runs and Blueprint stages run asynchronously in the background while chat stays ready."}
             </p>
           </div>
 
@@ -388,7 +432,7 @@ export const WorkspaceMessageList = memo(function WorkspaceMessageList({
             <div className="flex items-center gap-2 font-mono text-[11px] text-muted-foreground">
               <span className="inline-flex items-center gap-1 font-medium text-foreground uppercase">
                 <Sparkles className="size-3 text-signal-text" aria-hidden />
-                Foreman
+                Factory Manager
               </span>
               {isBackgroundWake && (
                 <span className="rounded-[2px] border border-border bg-secondary px-1.5 py-0.5 text-[10px] tracking-wider text-foreground uppercase">
@@ -398,23 +442,18 @@ export const WorkspaceMessageList = memo(function WorkspaceMessageList({
               <span className="tabular-nums">{formatMessageTime(message.createdAt)}</span>
             </div>
 
-            {message.content && <Markdown text={message.content} />}
-
             {message.toolCalls && message.toolCalls.length > 0 && (
-              <div className="space-y-2" aria-label="Coordinator activity">
-                {message.toolCalls.map((toolCall, tcIndex) => (
-                  <ActivityCard
-                    key={toolCall.id ?? `${message.id}-tc-${tcIndex}`}
-                    toolCall={toolCall}
-                    runs={runs}
-                    tasks={tasks}
-                    gates={gates}
-                    inspectedId={inspectedId}
-                    onInspect={onInspect}
-                  />
-                ))}
-              </div>
+              <ToolActivityFold
+                toolCalls={message.toolCalls}
+                runs={runs}
+                tasks={tasks}
+                gates={gates}
+                inspectedId={inspectedId}
+                onInspect={onInspect}
+              />
             )}
+
+            {message.content && <Markdown text={message.content} />}
           </article>
         );
       })}
@@ -431,13 +470,14 @@ export const WorkspaceMessageList = memo(function WorkspaceMessageList({
       {isCoordinatorWorking && (
         <p
           role="status"
+          aria-live="polite"
           className="flex items-center gap-2 font-mono text-xs text-foreground"
         >
           <Loader2
             className="size-3.5 shrink-0 text-signal-text motion-safe:animate-spin"
             aria-hidden
           />
-          <span>Foreman is coordinating...</span>
+          <span className="df-shimmer min-w-0">Factory Manager is working...</span>
         </p>
       )}
     </div>

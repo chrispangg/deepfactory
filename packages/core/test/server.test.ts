@@ -129,6 +129,48 @@ describe("ControlPlane HTTP & SSE API", () => {
       expect(gatesPayload.gates).toHaveLength(1);
       expect(gatesPayload.gates[0]!.gate.id).toBe(created.openGate.id);
 
+      // 4b. Task detail and session routes expose the worker conversations.
+      const sessionDetailRes = await handler(new Request(`http://127.0.0.1/api/tasks/${created.task.id}`));
+      expect(sessionDetailRes.status).toBe(200);
+      const sessionDetail = (await sessionDetailRes.json()) as {
+        runs: Array<{ id: string; sessionId?: string }>;
+        sessions?: Array<{ id: string; workerName: string; isRoot?: boolean; stageNames: string[] }>;
+      };
+      expect(sessionDetail.sessions?.length).toBeGreaterThan(0);
+      expect(sessionDetail.sessions?.[0]?.isRoot).toBe(true);
+      expect(sessionDetail.runs.every((run) => Boolean(run.sessionId))).toBe(true);
+      const workerSession = sessionDetail.sessions?.find((session) => !session.isRoot);
+      expect(workerSession?.stageNames).toEqual(["triage", "spec"]);
+
+      for (const path of [
+        `/api/tasks/${created.task.id}/sessions`,
+        `/api/v1/tasks/${created.task.id}/sessions`,
+      ]) {
+        const sessionsRes = await handler(new Request(`http://127.0.0.1${path}`));
+        expect(sessionsRes.status).toBe(200);
+        const payload = (await sessionsRes.json()) as { sessions: Array<{ id: string }> };
+        expect(payload.sessions.map((session) => session.id)).toEqual(
+          sessionDetail.sessions?.map((session) => session.id) ?? [],
+        );
+      }
+      for (const path of [
+        `/api/sessions/${workerSession!.id}`,
+        `/api/v1/sessions/${workerSession!.id}`,
+      ]) {
+        const sessionRes = await handler(new Request(`http://127.0.0.1${path}`));
+        expect(sessionRes.status).toBe(200);
+        const payload = (await sessionRes.json()) as {
+          session: { id: string };
+          runs: Array<{ id: string }>;
+          gates: unknown[];
+        };
+        expect(payload.session.id).toBe(workerSession!.id);
+        expect(payload.runs.map((run) => run.id)).toEqual(
+          sessionDetail.runs.filter((run) => run.sessionId === workerSession!.id).map((run) => run.id),
+        );
+        expect(payload.gates).toHaveLength(1);
+      }
+
       // 5. Approve gate via API -> task completes & scorer persists
       const respondRes = await handler(
         new Request(`http://127.0.0.1/api/gates/${created.openGate.id}/respond`, {

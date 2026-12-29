@@ -21,12 +21,12 @@ import { buildFileChanges, countChanges } from "@/features/changes/utils/run-cha
 import { LiveLine, TurnList, UserBubble } from "@/features/chat/components/turn-list";
 import { useChanges, useChat } from "@/features/chat/hooks/use-chat";
 import { useChatActions } from "@/features/chat/hooks/use-chat-actions";
-import { ForemanView, type WorkerInspectorTab } from "@/features/foreman/components/foreman-view";
-import { useForemanWorkspace } from "@/features/foreman/hooks/use-foreman-workspace";
+import { FactoryManagerView, type WorkerInspectorTab } from "@/features/factory-manager/components/factory-manager-view";
+import { useFactoryManagerWorkspace } from "@/features/factory-manager/hooks/use-factory-manager-workspace";
 import { RequestSidebar } from "@/features/requests/components/request-sidebar";
 import { useAnswerGate } from "@/features/requests/hooks/use-answer-gate";
 import { browserStorage } from "@/lib/browser-storage";
-import { foremanRoute, HOME_ROUTE } from "@/lib/control-plane-routes";
+import { managerRoute, HOME_ROUTE } from "@/lib/control-plane-routes";
 import { buildRequests } from "@/lib/requests";
 import { SAMPLE_MODE_WRITE_NOTICE } from "@/lib/sample-data";
 import { stageLabel } from "@/lib/stages";
@@ -57,10 +57,12 @@ function ShellMessage({
 function InlineWorkerInspector({
   targetId,
   initialTab,
+  onTabChange,
   onMutated,
 }: {
   targetId: string;
   initialTab: WorkerInspectorTab;
+  onTabChange: (tab: WorkerInspectorTab) => void;
   onMutated: () => Promise<void>;
 }) {
   const { isSampleMode, authState, factoryData, setBanner } = useControlPlane();
@@ -154,7 +156,10 @@ function InlineWorkerInspector({
           type="button"
           role="tab"
           aria-selected={tab === "transcript"}
-          onClick={() => setTab("transcript")}
+          onClick={() => {
+            setTab("transcript");
+            onTabChange("transcript");
+          }}
           className={cn(
             "inline-flex items-center gap-1.5 rounded-[2px] border px-2.5 py-1 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-signal",
             tab === "transcript"
@@ -169,7 +174,10 @@ function InlineWorkerInspector({
           type="button"
           role="tab"
           aria-selected={tab === "changes"}
-          onClick={() => setTab("changes")}
+          onClick={() => {
+            setTab("changes");
+            onTabChange("changes");
+          }}
           className={cn(
             "inline-flex items-center gap-1.5 rounded-[2px] border px-2.5 py-1 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-signal",
             tab === "changes"
@@ -284,7 +292,7 @@ function InlineWorkerInspector({
   );
 }
 
-function ForemanWorkspaceLoader({
+function FactoryManagerWorkspaceLoader({
   workspaceId,
   headerStart,
   onNewWorkspace,
@@ -334,7 +342,7 @@ function ForemanWorkspaceLoader({
     deleteDocument,
     rollbackDocument,
     promoteFactoryPr,
-  } = useForemanWorkspace(workspaceId, isSampleMode, onWorkspaceMutated);
+  } = useFactoryManagerWorkspace(workspaceId, isSampleMode, onWorkspaceMutated);
 
   const { answering, answerGate } = useAnswerGate({
     onChanged: async () => {
@@ -411,7 +419,7 @@ function ForemanWorkspaceLoader({
   }
 
   return (
-    <ForemanView
+    <FactoryManagerView
       detail={detail}
       workspaceRequests={workspaceRequests}
       projectTasks={projectTasks}
@@ -516,11 +524,12 @@ function ForemanWorkspaceLoader({
         return promoteFactoryPr(body);
       }}
       onNewWorkspace={onNewWorkspace}
-      renderWorkerInspector={({ targetId, initialTab }) => (
+      renderWorkerInspector={({ targetId, initialTab, onTabChange }) => (
         <InlineWorkerInspector
           key={targetId}
           targetId={targetId}
           initialTab={initialTab}
+          onTabChange={onTabChange}
           onMutated={async () => {
             await Promise.all([reload(), onWorkspaceMutated()]);
           }}
@@ -530,7 +539,7 @@ function ForemanWorkspaceLoader({
   );
 }
 
-export function ForemanPageClient() {
+export function FactoryManagerPageClient() {
   const router = useRouter();
   const id = useSearchParams().get("id");
   const {
@@ -572,7 +581,7 @@ export function ForemanPageClient() {
     [workspaces],
   );
 
-  // Visiting `/foreman` with no `?id=` opens the most recent active workspace when one exists,
+  // Visiting `/manager` with no `?id=` opens the most recent active workspace when one exists,
   // unless the user is currently creating a new workspace in the dialog.
   useEffect(() => {
     if (id) {
@@ -581,7 +590,7 @@ export function ForemanPageClient() {
     }
     if (loading || !coordinatorEnabled || newWorkspaceOpen || createdNavigationRef.current) return;
     if (activeWorkspaces.length > 0) {
-      router.replace(foremanRoute(activeWorkspaces[0]!.workspace.id));
+      router.replace(managerRoute(activeWorkspaces[0]!.workspace.id));
     }
   }, [id, loading, coordinatorEnabled, newWorkspaceOpen, activeWorkspaces, router]);
 
@@ -624,7 +633,7 @@ export function ForemanPageClient() {
 
       {!coordinatorEnabled ? (
         <ShellMessage headerStart={headerStart}>
-          <h1 className="font-display text-3xl text-foreground">Foreman is disabled</h1>
+          <h1 className="font-display text-3xl text-foreground">Factory Manager is disabled</h1>
           <p className="max-w-md text-xs text-muted-foreground">
             This server has <code>coordinator.enabled: false</code> in <code>runtime.yaml</code>.
           </p>
@@ -633,7 +642,7 @@ export function ForemanPageClient() {
           </Button>
         </ShellMessage>
       ) : id ? (
-        <ForemanWorkspaceLoader
+        <FactoryManagerWorkspaceLoader
           key={id}
           workspaceId={id}
           headerStart={headerStart}
@@ -644,13 +653,13 @@ export function ForemanPageClient() {
           <div className="max-w-md space-y-4 rounded-[2px] border border-border bg-card p-6 text-left">
             <div className="flex items-center gap-2 font-mono text-xs text-signal-text uppercase">
               <FolderKanban className="size-4" aria-hidden />
-              Foreman Workspaces
+              Factory Manager
             </div>
             <h1 className="font-display text-[32px] text-foreground">
               Coordinate parallel agents from one chat
             </h1>
             <p className="text-sm leading-relaxed text-muted-foreground">
-              Create a workspace to give Foreman standing instructions and 0..N repositories. Foreman spawns independent background workers and Blueprints while chat stays open.
+              Create a workspace to give the Factory Manager standing instructions and 0..N repositories. Factory Manager spawns independent background workers and Blueprints while chat stays open.
             </p>
             <div className="flex flex-wrap gap-2 pt-1">
               {canWrite && (
@@ -678,7 +687,7 @@ export function ForemanPageClient() {
             createdNavigationRef.current = false;
             return false;
           }
-          router.push(foremanRoute(created.id));
+          router.push(managerRoute(created.id));
           return true;
         }}
       />

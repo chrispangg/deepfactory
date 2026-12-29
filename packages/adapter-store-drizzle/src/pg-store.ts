@@ -41,6 +41,7 @@ import type {
   TaskBudget,
   TaskRecord,
   TaskRetry,
+  TaskSessionRecord,
   TaskStatus,
   TaskStep,
   UsageMetrics,
@@ -117,6 +118,7 @@ function mapRunRow(row: Record<string, unknown>): RunRecord {
     ...(row.task_id ? { taskId: String(row.task_id) } : {}),
     ...(row.workspace_id ? { workspaceId: String(row.workspace_id) } : {}),
     ...(row.parent_run_id ? { parentRunId: String(row.parent_run_id) } : {}),
+    ...(row.session_id ? { sessionId: String(row.session_id) } : {}),
     scopePath: row.scope_path != null ? parseJson<string[]>(row.scope_path) : [],
     ...(row.stage_name ? { stageName: String(row.stage_name) } : {}),
     ...(row.title ? { title: String(row.title) } : {}),
@@ -155,6 +157,23 @@ function mapRunRow(row: Record<string, unknown>): RunRecord {
   };
 }
 
+function mapTaskSessionRow(row: Record<string, unknown>): TaskSessionRecord {
+  return {
+    id: String(row.id),
+    taskId: String(row.task_id),
+    workerName: String(row.worker_name),
+    ...(row.is_root ? { isRoot: true } : {}),
+    ...(row.parent_session_id ? { parentSessionId: String(row.parent_session_id) } : {}),
+    scopePath: row.scope_path != null ? parseJson<string[]>(row.scope_path) : [],
+    ...(row.primary_run_id ? { primaryRunId: String(row.primary_run_id) } : {}),
+    ...(row.harness_session_id ? { harnessSessionId: String(row.harness_session_id) } : {}),
+    ...(row.latest_snapshot_key ? { latestSnapshotKey: String(row.latest_snapshot_key) } : {}),
+    ...(row.latest_run_id ? { latestRunId: String(row.latest_run_id) } : {}),
+    createdAt: asIso(row.created_at),
+    updatedAt: asIso(row.updated_at),
+  };
+}
+
 function mapRunMessageRow(row: Record<string, unknown>): RunMessageRecord {
   return {
     id: String(row.id),
@@ -178,6 +197,7 @@ function mapGateRow(row: Record<string, unknown>): GateRecord {
     runId: String(row.run_id),
     stageName: String(row.stage_name),
     gateName: String(row.gate_name),
+    ...(row.kind ? { kind: String(row.kind) as GateRecord["kind"] } : {}),
     prompt: String(row.prompt),
     expectedOutputs: String(row.expected_outputs),
     status: String(row.status) as GateRecord["status"],
@@ -620,12 +640,79 @@ export class PgStateStore implements StateStore {
     });
   }
 
+  async createSession(session: TaskSessionRecord): Promise<void> {
+    await this.pg.query(
+      `INSERT INTO task_sessions
+       (id, task_id, worker_name, is_root, parent_session_id, scope_path, primary_run_id, harness_session_id, latest_snapshot_key, latest_run_id, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10, $11::timestamptz, $12::timestamptz)`,
+      [
+        session.id,
+        session.taskId,
+        session.workerName,
+        session.isRoot ? true : false,
+        session.parentSessionId ?? null,
+        JSON.stringify(session.scopePath ?? []),
+        session.primaryRunId ?? null,
+        session.harnessSessionId ?? null,
+        session.latestSnapshotKey ?? null,
+        session.latestRunId ?? null,
+        session.createdAt,
+        session.updatedAt,
+      ],
+    );
+  }
+
+  async getSession(id: string): Promise<TaskSessionRecord | null> {
+    const res = await this.pg.query(`SELECT * FROM task_sessions WHERE id = $1 LIMIT 1`, [id]);
+    return res.rows[0] ? mapTaskSessionRow(res.rows[0]) : null;
+  }
+
+  async updateSession(
+    id: string,
+    patch: Partial<
+      Pick<TaskSessionRecord, "harnessSessionId" | "latestSnapshotKey" | "latestRunId" | "primaryRunId" | "updatedAt">
+    >,
+  ): Promise<TaskSessionRecord | null> {
+    const sets: string[] = [];
+    const params: unknown[] = [];
+    let idx = 1;
+    if (patch.harnessSessionId !== undefined) {
+      sets.push(`harness_session_id = $${idx++}`);
+      params.push(patch.harnessSessionId);
+    }
+    if (patch.latestSnapshotKey !== undefined) {
+      sets.push(`latest_snapshot_key = $${idx++}`);
+      params.push(patch.latestSnapshotKey);
+    }
+    if (patch.latestRunId !== undefined) {
+      sets.push(`latest_run_id = $${idx++}`);
+      params.push(patch.latestRunId);
+    }
+    if (patch.primaryRunId !== undefined) {
+      sets.push(`primary_run_id = $${idx++}`);
+      params.push(patch.primaryRunId);
+    }
+    sets.push(`updated_at = $${idx++}::timestamptz`);
+    params.push(patch.updatedAt ?? new Date().toISOString());
+    params.push(id);
+    await this.pg.query(`UPDATE task_sessions SET ${sets.join(", ")} WHERE id = $${idx}`, params);
+    return this.getSession(id);
+  }
+
+  async listSessionsForTask(taskId: string): Promise<TaskSessionRecord[]> {
+    const res = await this.pg.query(
+      `SELECT * FROM task_sessions WHERE task_id = $1 ORDER BY created_at ASC, id ASC`,
+      [taskId],
+    );
+    return res.rows.map(mapTaskSessionRow);
+  }
+
   async createRun(run: RunRecord): Promise<void> {
     const now = new Date().toISOString();
     await this.pg.query(
       `INSERT INTO runs
-       (id, task_id, workspace_id, parent_run_id, scope_path, stage_name, title, trigger_source, external_ref, factory_name, worker_name, harness_type, model, reasoning_level, runner_name, harness_session_id, sandbox_target, repo_spec, workspace_snapshot_key, git_outcome, status, inputs, outputs, usage, lease_owner, lease_expires_at, cancel_requested_at, error_code, error_message, created_at, started_at, finished_at, updated_at, factory_snapshot_id, reported_model, factory_source)
-       VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18::jsonb, $19, $20::jsonb, $21, $22::jsonb, $23::jsonb, $24::jsonb, $25, $26::timestamptz, $27::timestamptz, $28, $29, $30::timestamptz, $31::timestamptz, $32::timestamptz, $33::timestamptz, $34, $35, $36::jsonb)`,
+       (id, task_id, workspace_id, parent_run_id, scope_path, stage_name, title, trigger_source, external_ref, factory_name, worker_name, harness_type, model, reasoning_level, runner_name, harness_session_id, sandbox_target, repo_spec, workspace_snapshot_key, git_outcome, status, inputs, outputs, usage, lease_owner, lease_expires_at, cancel_requested_at, error_code, error_message, created_at, started_at, finished_at, updated_at, factory_snapshot_id, reported_model, factory_source, session_id)
+       VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18::jsonb, $19, $20::jsonb, $21, $22::jsonb, $23::jsonb, $24::jsonb, $25, $26::timestamptz, $27::timestamptz, $28, $29, $30::timestamptz, $31::timestamptz, $32::timestamptz, $33::timestamptz, $34, $35, $36::jsonb, $37)`,
       [
         run.id,
         run.taskId ?? null,
@@ -663,6 +750,7 @@ export class PgStateStore implements StateStore {
         run.factorySnapshotId ?? null,
         run.reportedModel ?? null,
         run.factorySource ? JSON.stringify(run.factorySource) : null,
+        run.sessionId ?? null,
       ],
     );
   }
@@ -730,6 +818,14 @@ export class PgStateStore implements StateStore {
     if (patch.workspaceId !== undefined) {
       sets.push(`workspace_id = $${idx++}`);
       params.push(patch.workspaceId);
+    }
+    if (patch.parentRunId !== undefined) {
+      sets.push(`parent_run_id = $${idx++}`);
+      params.push(patch.parentRunId);
+    }
+    if (patch.sessionId !== undefined) {
+      sets.push(`session_id = $${idx++}`);
+      params.push(patch.sessionId);
     }
     if (patch.factorySnapshotId !== undefined) {
       sets.push(`factory_snapshot_id = $${idx++}`);
@@ -1060,8 +1156,8 @@ export class PgStateStore implements StateStore {
   async createGate(gate: GateRecord): Promise<void> {
     await this.pg.query(
       `INSERT INTO gates
-       (id, task_id, run_id, stage_name, gate_name, prompt, expected_outputs, status, response_answer, response_note, answered_by, checkpoint_key, created_at, answered_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::timestamptz, $14::timestamptz)`,
+       (id, task_id, run_id, stage_name, gate_name, prompt, expected_outputs, status, response_answer, response_note, answered_by, checkpoint_key, created_at, answered_at, kind)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::timestamptz, $14::timestamptz, $15)`,
       [
         gate.id,
         gate.taskId,
@@ -1077,6 +1173,7 @@ export class PgStateStore implements StateStore {
         gate.checkpointKey ?? null,
         gate.createdAt,
         gate.answeredAt ?? null,
+        gate.kind ?? null,
       ],
     );
   }

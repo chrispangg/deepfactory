@@ -1,10 +1,10 @@
 import { Suspense } from "react";
-import { ForemanPageClient } from "../_components/foreman-route";
+import { LegacyRedirect } from "../_components/legacy-redirect";
 
-export default function ForemanPage() {
+export default function LegacyForemanPage() {
   return (
-    <Suspense fallback={<div className="h-full bg-background" />}>
-      <ForemanPageClient />
+    <Suspense>
+      <LegacyRedirect />
     </Suspense>
   );
 }

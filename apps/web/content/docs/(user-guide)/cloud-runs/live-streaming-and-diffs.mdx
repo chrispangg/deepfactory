@@ -7,7 +7,7 @@ Every Cloud Agent Run streams normalized events in real time and persists a `Wor
 
 ## The Chat Page
 
-Each request opens as one chat at `/chat?id=<id>`, where the ID is a run or a Blueprint task. A Blueprint's stages read as one conversation, so you don't open each stage separately. The ID of any run in a Blueprint opens the whole Blueprint.
+Each request opens as one chat at `/chat?id=<id>`, where the ID is a run or a Blueprint task. The ID of any run in a Blueprint opens the whole Blueprint: the task's overview, with one **session** per worker conversation under it. The overview keeps the whole work item together; open a session to read that worker's own transcript.
 
 - **Conversation** — Your messages, the agent's replies and what it did, updated live. Similar steps are grouped into one line, such as "Read 6 files". Select it to see each step's input and output. When the agent finishes, its steps fold into a "Worked for" line.
 - **Terminal** — [The same run as terminal output](#terminal-view). Select **Chat** to go back.
@@ -46,6 +46,8 @@ This is DeepFactory's record of the run, not the agent's own full-screen interfa
 ### Blueprint Stages
 
 A Blueprint's chat shows its top-level stages above the conversation, with the current stage and its groups below them. That line also says when a stage has run before and which stage sent the work back.
+
+**Sessions.** Below the stages, a strip lists the task's worker sessions: the Factory Foreman's own conversation first, then each worker that has run. Selecting a session (`?id=<taskId>&session=<sessionId>`) shows only that worker's conversation, with a composer that talks to it. **Overview** returns to the whole task. A worker keeps its session across stages and revisions: when work goes back to a worker, it continues the same conversation instead of starting a new one.
 
 - **All stages** — Every stage in its group, with how long it took and how often it ran. The current group starts open. Select a stage that has run to go to it in the conversation.
 - **Blueprint** & **Factory files** (or **Open graph** in All stages) — Shows the run's pinned Blueprint and factory source files together, labeled with the exact repo commit or server factory version it started with. On desktop, the Blueprint renders as a grouped graph (collapsing large 30+ stage Blueprints into readable groups with send-back lanes) beside a read-only stage inspector showing instructions, worker, approvals, and next transitions, with **Show in chat** and **View in files** actions. On a phone, stages appear as a collapsible grouped outline that opens the same stage inspector and file viewer without horizontal scrolling. For repo-backed runs, operators and admins can switch **Factory files** to **Edit** and **Diff**, validate live against schema and server limits, and open a pull request against the default branch while the open run keeps its pinned snapshot unchanged (server-factory runs and `viewer` roles remain read-only).

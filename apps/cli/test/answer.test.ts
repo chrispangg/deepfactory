@@ -311,6 +311,10 @@ describe("stop", () => {
     await host.waitForStage("code");
     expect(await run(["stop"])).toMatchObject({ code: 0, stdout: expect.stringContaining("Stopped.") });
     expect(await server.waitForEnd(working)).toMatchObject({ status: "cancelled" });
+    // Wait for the run's cancellation cleanup to settle too; until then a second stop sees the
+    // task as still stopping rather than stopped.
+    const [cancelledRun] = await server.listRuns(working);
+    await server.waitForRun(cancelledRun!.id, "cancelled");
     expect(await run(["stop", working])).toMatchObject({ code: 0, stdout: "Already stopped.\n" });
 
     host.release("code");

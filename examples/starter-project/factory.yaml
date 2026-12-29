@@ -1,6 +1,6 @@
 schemaVersion: "0.2.0"
 name: starter-project
-description: Zero-placeholder Open Factory Spec v0.2.0 starter factory with Foreman Coordinator, Builder, and Reviewer (Gear 1 default; add a blueprint block when ready for Gear 2 gated workflows).
+description: Zero-placeholder Open Factory Spec v0.2.0 starter factory with Factory Foreman, Builder, and Reviewer (Gear 1 default; add a blueprint block when ready for Gear 2 gated workflows).
 
 codeForges:
   - github

@@ -57,8 +57,8 @@ export function WorkerInspectorDrawer({
           size="icon"
           variant="ghost"
           className="hidden text-muted-foreground lg:inline-flex"
-          aria-label={isExpanded ? "Show Foreman chat" : "Expand worker inspector"}
-          title={isExpanded ? "Show Foreman chat" : "Expand worker inspector"}
+          aria-label={isExpanded ? "Show Factory Manager chat" : "Expand worker inspector"}
+          title={isExpanded ? "Show Factory Manager chat" : "Expand worker inspector"}
           onClick={onToggleExpand}
         >
           {isExpanded ? <Minimize2 /> : <Maximize2 />}

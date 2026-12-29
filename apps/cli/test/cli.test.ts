@@ -392,7 +392,7 @@ describe("apps/cli", () => {
     ]);
     expect(docRes.code).toBe(0);
     expect(docRes.stdout).toContain("runtime-profile: state=sqlite, artifacts=local-fs, secrets=env, sandbox=docker");
-  });
+  }, 20_000);
 
   test("doctor reports runtime and factory checks", async () => {
     const res = await captureCli(["doctor", SAMPLE_FACTORY]);

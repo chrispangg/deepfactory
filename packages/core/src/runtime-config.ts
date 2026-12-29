@@ -72,6 +72,13 @@ export interface RuntimeWorkerConfig {
 export interface RuntimeBlueprintConfig {
   /** Stages a task may run without an approval before it fails (default 100). */
   maxSteps?: number;
+  /**
+   * Who decides Blueprint transitions and gates: the factory's foreman worker as an agent run
+   * (`agent`, default), or the evaluator (`rules`). Mock agents always use `rules`.
+   */
+  foreman?: "agent" | "rules";
+  /** Most foreman turns one task may take before its decisions fall back to the evaluator. */
+  maxForemanTurns?: number;
 }
 
 export type CoordinatorExecutionMode = "direct" | "sandbox";
@@ -86,11 +93,11 @@ export interface RuntimeCoordinatorStoreConfig {
 }
 
 export interface RuntimeCoordinatorConfig {
-  /** Set to false to opt out of the Foreman Coordinator workspace API & feature (default true). */
+  /** Set to false to opt out of the Factory Manager workspace API & feature (default true). */
   enabled?: boolean;
   /** "direct" (default server-side LLM tool-calling loop) or "sandbox" (no-repo CLI harness over MCP). */
   executionMode?: CoordinatorExecutionMode;
-  /** Maximum concurrent Foreman turns across workspaces on the dedicated coordinator lane (default 4). */
+  /** Maximum concurrent Factory Manager turns across workspaces on the dedicated coordinator lane (default 4). */
   maxConcurrentTurns?: number;
   /** Per-workspace wake cap per hour before the circuit breaker defers wakes (default 30). */
   maxWakesPerHour?: number;
@@ -259,6 +266,15 @@ function normalizeInterpolatedProfile(raw: Record<string, unknown>): RuntimeProf
     const maxSteps = coerceNumber(raw);
     if (maxSteps !== undefined) profile.blueprint.maxSteps = maxSteps;
     else if (raw === "") delete profile.blueprint.maxSteps;
+    const foreman = (profile.blueprint as { foreman?: unknown }).foreman;
+    if (typeof foreman === "string") {
+      const normalized = foreman.trim().toLowerCase();
+      if (normalized === "agent" || normalized === "rules") profile.blueprint.foreman = normalized;
+      else if (normalized !== "") throw new Error(`blueprint.foreman must be 'agent' or 'rules', not '${foreman}'.`);
+      else delete profile.blueprint.foreman;
+    }
+    const turns = coerceNumber((profile.blueprint as { maxForemanTurns?: unknown }).maxForemanTurns);
+    if (turns !== undefined) profile.blueprint.maxForemanTurns = turns;
   }
 
   if (profile.coordinator && typeof profile.coordinator === "object") {

@@ -11,7 +11,7 @@ Provider keys, the default agent and the first-run wizard live in the Control Pl
 - A stored key beats the environment. For every provider, DeepFactory uses the key stored in **Settings → Providers** first, then the same variable from the server's environment (or its `.env.secrets` file), then nothing.
 - A key stored in **Settings → Providers** takes effect on the next run, and on the next model call the server makes, without a restart or redeploy. Removing a stored key falls back to the environment variable on the very next run; if that isn't set either, the provider is unavailable. Changing an environment variable needs a restart — in Docker Compose, `docker compose up -d` or a redeploy.
 - Stored keys are write-only. No API response, error or log line contains a key: the page shows at most its last 4 characters, and a key is never prefilled into a form.
-- Precedence covers harness auth, a factory's `secrets:` lookups, the server's own model calls (evaluator, scorer judge, Foreman) and GitHub tokens.
+- Precedence covers harness auth, a factory's `secrets:` lookups, the server's own model calls (evaluator, scorer judge, Factory Manager) and GitHub tokens.
 - Keys are encrypted with AES-256-GCM and kept in `provider-credentials.json` on the server's data volume — not in the state database. See [Stored Provider Credentials](/docs/self-hosting/security-and-networking#stored-provider-credentials).
 
 <Callout type="info" title="Per-repo secrets are separate">
@@ -44,7 +44,7 @@ It never appears for `operator` or `viewer` accounts, when sign-in is off, or wh
 
 If you skip the wizard, or remove the last stored key, and no provider variable is set:
 
-- Runs use the practice agent (`mock`), which calls no model and spends nothing. The Foreman coordinator, Blueprint evaluator and scorer judge ask no model either. Everything else — runs, Blueprints, gates, scorers, repo secrets, analytics — stays usable.
+- Runs use the practice agent (`mock`), which calls no model and spends nothing. The Factory Manager, Blueprint evaluator and scorer judge ask no model either. Everything else — runs, Blueprints, gates, scorers, repo secrets, analytics — stays usable.
 - A banner stays at the top of every page: “No model provider is configured. Runs use the practice agent, and agents can't call models until you add a key.”, with a **Configure providers** link to `/settings/admin/providers`. It has no dismiss button; it goes away once any provider key is stored or set in the environment.
 - Adding a key switches the next run to a real agent with no restart. Removing the last key switches back to the practice agent on the next run.
 - An explicit `DEEPFACTORY_HARNESS` (such as `mock`) or `harnesses.defaultOverride` in `runtime.yaml` still wins over this fallback.
@@ -75,7 +75,7 @@ Above the table, the **Run defaults** card sets the agent and model for new runs
 - **Provider** and **Model** narrow to the chosen agent's providers and that provider's model list.
 - The preview line reads, for example, “New runs will use Pi with `deepseek/deepseek-flash`.” Select **Save defaults** to keep it.
 
-Stored defaults apply when a run's request or worker doesn't name a harness or model. Server-side model calls for the evaluator, scorer judge and Foreman stay configured by the [`llm` block](/docs/self-hosting/runtime-yaml#llm) in `runtime.yaml`.
+Stored defaults apply when a run's request or worker doesn't name a harness or model. Server-side model calls for the evaluator, scorer judge and Factory Manager stay configured by the [`llm` block](/docs/self-hosting/runtime-yaml#llm) in `runtime.yaml`.
 
 In sample mode (no backend), the page renders sample rows and every button that would save a key or default is disabled with “Sample data is read-only.”.
 

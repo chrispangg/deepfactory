@@ -1,4 +1,4 @@
-import { expect, expectNoSidewaysScroll, type Page, test, useSampleData } from "./fixtures";
+import { expect, expectNoSidewaysScroll, homeRow, type Page, test, useSampleData } from "./fixtures";
 import { SCRIPTED_URL } from "./servers";
 
 const MIXED_TASK = "/chat?id=task_01j9done_oauth";
@@ -19,7 +19,7 @@ test.describe("sample data", () => {
 
   test("every run on the home page names its agent", async ({ page }) => {
     await page.goto("/");
-    const row = (text: string) => page.getByRole("listitem").filter({ hasText: text });
+    const row = (text: string) => homeRow(page, text);
     await expect(row("Add idempotency keys")).toContainText("Agent: Claude Code, claude-sonnet-4-6");
     await expect(row("Migrate storefront OAuth")).toContainText("Agent: Claude Code and Codex");
     await expect(row("Harden Stripe")).toContainText("Agent: OpenCode, claude-sonnet-4-6");

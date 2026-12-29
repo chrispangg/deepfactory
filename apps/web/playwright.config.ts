@@ -54,6 +54,9 @@ function serve(
     cwd: repoRoot,
     env: {
       DEEPFACTORY_API_KEYS: apiKeys,
+      // The scripted stand-in agent doesn't speak the foreman's control tools; keep these browser
+      // suites on the deterministic evaluator so they test the app, not foreman reply parsing.
+      DEEPFACTORY_BLUEPRINT_FOREMAN: "rules",
       DEEPFACTORY_WORKER_CONCURRENCY: String(concurrency),
       // The sample factory's workers declare these, and only the mock agent runs without them.
       NPM_READ_TOKEN: "e2e",
@@ -85,10 +88,10 @@ export default defineConfig({
   testMatch: "**/*.e2e.ts",
   fullyParallel: true,
   forbidOnly: Boolean(process.env.CI),
-  // Two CPUs run three workers; a timing-sensitive live test can lose its window. A real
-  // failure fails the retry too.
+  // GitHub's runners have two CPUs and all the test servers share them. Two workers avoid starving
+  // timing-sensitive live tests; a real failure still fails the retry too.
   retries: process.env.CI ? 1 : 0,
-  workers: Number(process.env.PLAYWRIGHT_WORKERS) || (process.env.CI ? 3 : undefined),
+  workers: Number(process.env.PLAYWRIGHT_WORKERS) || (process.env.CI ? 2 : undefined),
   reporter: "list",
   use: { baseURL: OPEN_URL, launchOptions, trace: "retain-on-failure" },
   projects: [

@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { unpack } from "../../../demo/recording";
-import { expect, expectNoSidewaysScroll, type Page, test as base } from "./fixtures";
+import { expect, expectNoSidewaysScroll, homeContent, type Page, test as base } from "./fixtures";
 import { DEMO_URL } from "./servers";
 
 const repoRoot = resolve(import.meta.dirname, "../../..");
@@ -31,8 +31,10 @@ const test = base.extend<{ outsideCalls: string[] }>({
 });
 test.use({ baseURL: DEMO_URL });
 
-const row = (page: Page, prompt: string) => page.getByRole("listitem").filter({ hasText: prompt });
-const working = (page: Page) => page.getByRole("region", { name: /^Working/ });
+const row = (page: Page, prompt: string) =>
+  homeContent(page).getByRole("listitem").filter({ hasText: prompt });
+const working = (page: Page) =>
+  homeContent(page).getByRole("region", { name: /^Working/ });
 const messages = (page: Page) => page.getByRole("region", { name: "Messages" });
 const status = (page: Page) => messages(page).getByRole("status");
 const composer = (page: Page) => page.getByRole("form", { name: "Message" });
@@ -61,7 +63,9 @@ async function sendMessage(page: Page, text: string) {
 test("opens with work that needs you, is running and is done", async ({ page }) => {
   await openDemo(page);
   for (const name of ["Needs you", "Working", "Done"]) {
-    await expect(page.getByRole("heading", { name: new RegExp(`^${name}`) })).toBeVisible();
+    await expect(
+      homeContent(page).getByRole("heading", { name: new RegExp(`^${name}`) }),
+    ).toBeVisible();
   }
   await expect(page.getByRole("region", { name: "Demo" })).toContainText(`It replays ${agent}`);
   await expect(page.getByText("Sample Data Preview")).toBeHidden();

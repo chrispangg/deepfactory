@@ -98,7 +98,7 @@ function trimLibraryExcerpt(content: string | undefined, maxChars: number): stri
   return `${trimmed.slice(0, maxChars).trimEnd()}\n\n_(truncated for factory promotion)_`;
 }
 
-function buildForemanWorkerMd(input: {
+function buildFactoryForemanMd(input: {
   workspaceName: string;
   repoLabel: string;
   goal?: string;
@@ -107,17 +107,17 @@ function buildForemanWorkerMd(input: {
   memoryMd?: string;
 }): string {
   const description = input.goal
-    ? `Foreman Coordinator for ${input.workspaceName}: ${input.goal.replace(/\s+/g, " ").slice(0, 140)}`
-    : `Foreman Coordinator for ${input.workspaceName} (${input.repoLabel}).`;
+    ? `Factory Foreman for ${input.workspaceName}: ${input.goal.replace(/\s+/g, " ").slice(0, 140)}`
+    : `Factory Foreman for ${input.workspaceName} (${input.repoLabel}).`;
 
   const sections: string[] = [
     "---",
     `description: ${JSON.stringify(description)}`,
     "workerRole: foreman",
     "---",
-    `You are the Foreman Coordinator for **${input.workspaceName}** (\`${input.repoLabel}\`).`,
+    `You are the Factory Foreman for **${input.workspaceName}** (\`${input.repoLabel}\`).`,
     "",
-    "Plan engineering work, keep the workspace Task Board and Library up to date, delegate scoped coding work to `builder`, and route verification or review to `reviewer`.",
+    "You manage each work item through its Blueprint: read stage outputs, choose the next declared stage or finish, open human approval gates, relay questions, and return concise handoffs. Implementation and review are delegated to the assigned workers (`builder`, `reviewer`); do not do their work yourself.",
   ];
 
   if (input.goal) {
@@ -135,10 +135,10 @@ function buildForemanWorkerMd(input: {
 
   sections.push(
     "",
-    "## Coordination Rules",
+    "## Work-Item Rules",
     "",
-    "- Keep pull requests small, focused, and accompanied by tests.",
-    "- Never bypass human approval gates.",
+    "- Follow the Blueprint's declared transitions and never bypass a human approval gate.",
+    "- Keep the work item's conversation clear: what was asked, what workers returned, and what happens next.",
     "- Summarize outcomes clearly with PR links and verification evidence.",
     "",
   );
@@ -180,9 +180,9 @@ function buildReviewerWorkerMd(input: { workspaceName: string; repoLabel: string
 }
 
 /**
- * Generates an Open Factory Spec `v0.2.0` `factory/` file set from a zero-YAML Foreman workspace.
+ * Generates an Open Factory Spec `v0.2.0` `factory/` file set from a zero-YAML Factory Manager workspace.
  * When `existingFiles` already contains a repo factory, preserves existing manifests/blueprints and
- * updates the foreman worker instructions instead of overwriting unrelated files.
+ * updates the Factory Foreman worker instructions instead of overwriting unrelated files.
  */
 export function buildWorkspaceFactoryFiles(
   input: BuildWorkspaceFactoryFilesInput,
@@ -212,7 +212,7 @@ export function buildWorkspaceFactoryFiles(
       existingFiles.find((f) => f.path === "workers/foreman/worker.md")?.path ??
       "workers/foreman/worker.md";
 
-    const foremanContent = buildForemanWorkerMd({
+    const foremanContent = buildFactoryForemanMd({
       workspaceName: cleanName,
       repoLabel,
       goal: cleanGoal,
@@ -293,7 +293,7 @@ export function buildWorkspaceFactoryFiles(
   ];
 
   const factoryYaml = yamlLines.join("\n");
-  const foremanMd = buildForemanWorkerMd({
+  const foremanMd = buildFactoryForemanMd({
     workspaceName: cleanName,
     repoLabel,
     goal: cleanGoal,
@@ -334,7 +334,7 @@ export function buildWorkspaceFactoryFiles(
       "### Proposed files",
       ...files.map((f) => `- \`factory/${f.path}\``),
       "",
-      "Includes Foreman standing instructions, specialist `builder` and `reviewer` workers, and a starter `plan -> implement -> review -> handoff` Blueprint you can extend with human approval gates.",
+      "Includes Factory Foreman project context, specialist `builder` and `reviewer` workers, and a starter `plan -> implement -> review -> handoff` Blueprint you can extend with human approval gates.",
     ].join("\n"),
   };
 }

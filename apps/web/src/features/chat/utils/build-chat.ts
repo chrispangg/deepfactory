@@ -15,6 +15,8 @@ import type {
   RunMessageRecord,
   RunRecord,
   RunRepoSpec,
+  TaskDetailResponse,
+  TaskSessionSummary,
 } from "../../../types/api";
 import { type ChatSource, eventKey } from "./chat-source";
 import type { ToolStep } from "./describe-steps";
@@ -109,6 +111,14 @@ export interface Chat {
   /** The run that opened the PR. */
   prRun?: RunRecord;
   parentRunId?: string;
+  /** The task's worker sessions, when it has any. */
+  sessions?: TaskSessionSummary[];
+  /** The session whose transcript this chat shows; absent on the task overview. */
+  sessionId?: string;
+  sessionWorker?: string;
+  /** The run a finished session's message box continues. */
+  followUpRunId?: string;
+  foremanRunId?: string;
 }
 
 type Entry = { at: string; runId?: string } & (
@@ -382,21 +392,63 @@ function findChangesRun(runs: RunRecord[]): RunRecord | undefined {
  * The Blueprint names the stages a task hasn't reached yet. `serverGraph` is the server's own, for
  * tasks that didn't bring theirs.
  */
-export function buildChat(source: ChatSource, serverGraph?: BlueprintGraphPayload): Chat {
+export function buildChat(
+  source: ChatSource,
+  serverGraph?: BlueprintGraphPayload,
+  sessionId?: string,
+): Chat {
   const isTask = source.kind === "task";
   const graph = (isTask ? source.detail.blueprintGraph : undefined) ?? serverGraph;
-  const runs = isTask ? withMergeNames(source.detail.runs) : [source.detail.run];
-  const gates = isTask ? source.detail.gates : [];
+  const allRuns = isTask ? withMergeNames(source.detail.runs) : [source.detail.run];
+  const sessionRuns = sessionId && isTask ? allRuns.filter((run) => run.sessionId === sessionId) : undefined;
+  const runs = sessionRuns ?? allRuns;
+  const sessionRunIds = sessionRuns ? new Set(sessionRuns.map((run) => run.id)) : undefined;
+  const allGates = isTask ? source.detail.gates : [];
+  const session = sessionId && isTask ? source.detail.sessions?.find((s) => s.id === sessionId) : undefined;
+  // Questions the Factory Foreman asked the user belong to the Factory Foreman's work-item conversation.
+  const foremanQuestionIds = new Set(
+    session?.isRoot && isTask
+      ? allGates.filter((gate) => gate.kind === "question").map((gate) => gate.id)
+      : [],
+  );
+  const gates = sessionRunIds
+    ? allGates.filter((gate) => sessionRunIds.has(gate.runId) || foremanQuestionIds.has(gate.id))
+    : allGates;
+  const events = isTask
+    ? sessionRunIds
+      ? source.detail.events.filter(
+          (event) =>
+            (event.runId !== undefined && sessionRunIds.has(event.runId)) ||
+            ("gateId" in event.event &&
+              typeof event.event.gateId === "string" &&
+              foremanQuestionIds.has(event.event.gateId)),
+        )
+      : source.detail.events
+    : source.events;
   const newestFirst = [...runs].reverse();
   const getSubAgents = (run: RunRecord) =>
     summarizeSubAgents((isTask ? source.steps.get(run.id) : source.detail)?.children ?? []);
+  const requestDetail =
+    isTask && sessionRunIds
+      ? {
+          ...source.detail,
+          runs,
+          gates,
+          ...(source.detail.stages
+            ? { stages: source.detail.stages.filter((stage) => sessionRunIds.has(stage.runId)) }
+            : {}),
+        }
+      : source.detail;
   const request = isTask
-    ? buildTaskDetailRequest(source.detail, { graph, getSubAgents, loadedAt: source.loadedAt })
+    ? buildTaskDetailRequest(requestDetail as TaskDetailResponse, { graph, getSubAgents, loadedAt: source.loadedAt })
     : buildRunRequest(source.detail.run, { getSubAgents, loadedAt: source.loadedAt });
 
   // A task writes the first message of each step itself, so only later ones came from a person.
+  // The orchestrator's own Factory Foreman decision prompts are internal turns, not people speaking.
   const messages = isTask
-    ? runs.flatMap((r) => (source.steps.get(r.id)?.messages ?? []).slice(1))
+    ? runs
+        .flatMap((r) => (source.steps.get(r.id)?.messages ?? []).slice(1))
+        .filter((message) => message.author !== "orchestrator")
     : source.detail.messages;
   const firstMessage = isTask ? undefined : messages[0];
   const queued = messages.filter((m) => m.status === "queued" && m !== firstMessage);
@@ -412,7 +464,7 @@ export function buildChat(source: ChatSource, serverGraph?: BlueprintGraphPayloa
         ]
       : []),
     ...messages.filter((m) => !queued.includes(m)).map(toMessageEntry),
-    ...toEntries(isTask ? source.detail.events : source.events, gates, graph).filter(
+    ...toEntries(events, gates, graph).filter(
       // The failure card already says this.
       (e) =>
         !("activity" in e && e.activity.kind === "error" && e.activity.text === request.errorMessage),
@@ -459,6 +511,12 @@ export function buildChat(source: ChatSource, serverGraph?: BlueprintGraphPayloa
     changesRun: findChangesRun(runs),
     prRun,
     parentRunId: isTask ? undefined : source.detail.run.parentRunId,
+    ...(isTask && source.detail.sessions?.length ? { sessions: source.detail.sessions } : {}),
+    ...(session ? { sessionId: session.id, sessionWorker: session.workerName } : {}),
+    ...(session && (session.latestRunId ?? session.primaryRunId)
+      ? { followUpRunId: session.latestRunId ?? session.primaryRunId }
+      : {}),
+    ...(isTask && source.detail.foremanRunId ? { foremanRunId: source.detail.foremanRunId } : {}),
   };
 }
 

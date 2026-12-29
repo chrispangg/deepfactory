@@ -4,7 +4,14 @@ import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { FactorySource, GateRecord, RunMessageRecord, RunRecord, StateStore } from "@deepagentsdk/factory-protocol";
+import type {
+  FactorySource,
+  GateRecord,
+  RunMessageRecord,
+  RunRecord,
+  StateStore,
+  TaskSessionRecord,
+} from "@deepagentsdk/factory-protocol";
 import { getRepoKey } from "@deepagentsdk/factory-protocol";
 import type { CompiledFactory } from "@deepagentsdk/factory-spec";
 import { SQL } from "bun";
@@ -587,5 +594,69 @@ describe.each(DATABASES)("missing scores in %s", (database) => {
       { id: "old", score: 0, passed: false },
       { id: "new", score: null, passed: null },
     ]);
+  });
+});
+
+describe.each(DATABASES)("sessions and foreman fields (%s)", (database) => {
+  test("stores worker sessions, run session ids, and question gates", async () => {
+    const store = await openStore(database);
+    await createTask(store);
+    const session: TaskSessionRecord = {
+      id: "sess-1",
+      taskId: "task",
+      workerName: "foreman",
+      isRoot: true,
+      scopePath: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+    await store.createSession(session);
+    expect(await store.getSession("sess-1")).toEqual(session);
+    expect(await store.listSessionsForTask("task")).toEqual([session]);
+
+    const child: TaskSessionRecord = {
+      id: "sess-2",
+      taskId: "task",
+      workerName: "builder",
+      parentSessionId: "sess-1",
+      scopePath: ["build"],
+      createdAt: now,
+      updatedAt: now,
+    };
+    await store.createSession(child);
+    expect(await store.listSessionsForTask("task")).toEqual([session, child]);
+    const updated = await store.updateSession("sess-1", {
+      harnessSessionId: "harness-1",
+      latestSnapshotKey: "snap-1",
+      latestRunId: "run-1",
+      primaryRunId: "run-1",
+    });
+    expect(updated).toMatchObject({
+      harnessSessionId: "harness-1",
+      latestSnapshotKey: "snap-1",
+      latestRunId: "run-1",
+      primaryRunId: "run-1",
+    });
+    expect(await store.updateSession("missing", { latestRunId: "x" })).toBeNull();
+
+    await store.createRun(createRun("run-1", { taskId: "task", sessionId: "sess-1" }));
+    expect((await store.getRun("run-1"))?.sessionId).toBe("sess-1");
+    await store.updateRun("run-1", { sessionId: "sess-2" });
+    expect((await store.getRun("run-1"))?.sessionId).toBe("sess-2");
+
+    const gate: GateRecord = {
+      id: "gate-1",
+      taskId: "task",
+      runId: "run-1",
+      stageName: "build",
+      gateName: "question",
+      kind: "question",
+      prompt: "Which test command?",
+      expectedOutputs: "An answer",
+      status: "open",
+      createdAt: now,
+    };
+    await store.createGate(gate);
+    expect(await store.getGate("gate-1")).toMatchObject({ kind: "question" });
   });
 });
