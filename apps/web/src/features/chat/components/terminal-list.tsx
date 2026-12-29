@@ -13,7 +13,7 @@ const SHOWN_AT_FIRST = 2_000;
 const SHOWN_PER_CLICK = 100_000;
 
 const LINK_CLASS =
-  "rounded-[2px] text-muted-foreground underline underline-offset-4 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-signal";
+  "rounded-md text-muted-foreground underline underline-offset-4 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-signal";
 
 function Output({ text }: { text: string }) {
   const [limit, setLimit] = useState(SHOWN_AT_FIRST);
@@ -92,7 +92,7 @@ const Step = memo(function Step({
   }
   return (
     <details open={isError}>
-      <summary className="cursor-pointer rounded-[2px] text-foreground/90 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-signal">
+      <summary className="cursor-pointer rounded-md text-foreground/90 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-signal">
         {title}
       </summary>
       <Output text={output} />

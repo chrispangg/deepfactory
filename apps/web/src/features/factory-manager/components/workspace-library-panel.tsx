@@ -56,7 +56,7 @@ const CREATE_TARGETS = [
 ] as const;
 
 const SELECT_CLASS =
-  "h-8 rounded-[2px] border border-border bg-background px-2 font-mono text-xs text-foreground focus-visible:border-signal focus-visible:outline-none disabled:opacity-50 [&>option]:bg-popover [&>option]:text-popover-foreground";
+  "h-8 rounded-md border border-border bg-background px-2 font-mono text-xs text-foreground focus-visible:border-signal focus-visible:outline-none disabled:opacity-50 [&>option]:bg-popover [&>option]:text-popover-foreground";
 
 const PROVENANCE_CLASS: Record<ProjectDocumentAuthorKind, string> = {
   human: "border-foreground/40 bg-secondary text-foreground",
@@ -113,7 +113,7 @@ function ProvenanceBadge({ authorKind }: { authorKind: ProjectDocumentAuthorKind
   return (
     <span
       className={cn(
-        "shrink-0 rounded-[2px] border px-1.5 py-0.5 font-mono text-[10px] tracking-wider uppercase",
+        "shrink-0 rounded-md border px-1.5 py-0.5 font-mono text-[10px] tracking-wider uppercase",
         PROVENANCE_CLASS[authorKind],
       )}
     >
@@ -511,7 +511,7 @@ export function WorkspaceLibraryPanel({
           {notice && (
             <p
               role="alert"
-              className="rounded-[2px] border border-status-fail/50 bg-status-fail-surface px-3 py-2 font-mono text-xs text-status-fail"
+              className="rounded-md border border-status-fail/50 bg-status-fail-surface px-3 py-2 font-mono text-xs text-status-fail"
             >
               {notice.message}
             </p>
@@ -719,7 +719,7 @@ export function WorkspaceLibraryPanel({
             <div
               role={notice.kind === "error" ? "alert" : "status"}
               className={cn(
-                "flex items-start justify-between gap-2 rounded-[2px] border px-3 py-2 font-mono text-xs",
+                "flex items-start justify-between gap-2 rounded-md border px-3 py-2 font-mono text-xs",
                 notice.kind === "ok"
                   ? "border-status-ok/40 bg-status-ok-surface text-status-ok"
                   : "border-status-fail/50 bg-status-fail-surface text-status-fail",
@@ -740,7 +740,7 @@ export function WorkspaceLibraryPanel({
           {untrusted && (
             <div
               role="note"
-              className="flex items-start gap-2 rounded-[2px] border border-status-warn/45 bg-status-warn-surface px-3 py-2 font-mono text-[11px] text-status-warn"
+              className="flex items-start gap-2 rounded-md border border-status-warn/45 bg-status-warn-surface px-3 py-2 font-mono text-[11px] text-status-warn"
             >
               <ShieldAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
               <span>
@@ -756,7 +756,7 @@ export function WorkspaceLibraryPanel({
               {conflictState && (
                 <div
                   role="alert"
-                  className="space-y-2 rounded-[2px] border border-status-warn/60 bg-status-warn-surface p-3 font-mono text-xs text-status-warn"
+                  className="space-y-2 rounded-md border border-status-warn/60 bg-status-warn-surface p-3 font-mono text-xs text-status-warn"
                 >
                   <p>{conflictState.message}</p>
                   <div className="flex flex-wrap gap-2">
@@ -867,7 +867,7 @@ export function WorkspaceLibraryPanel({
                         <li
                           key={rev.id}
                           className={cn(
-                            "rounded-[2px] border p-2.5 font-mono text-xs",
+                            "rounded-md border p-2.5 font-mono text-xs",
                             isCurrent
                               ? "border-foreground bg-card"
                               : isSelectedFrom
@@ -880,7 +880,7 @@ export function WorkspaceLibraryPanel({
                               v{rev.version}
                             </span>
                             {isCurrent && (
-                              <span className="rounded-[2px] border border-status-ok/45 bg-status-ok-surface px-1 py-0.5 text-[10px] text-status-ok uppercase">
+                              <span className="rounded-md border border-status-ok/45 bg-status-ok-surface px-1 py-0.5 text-[10px] text-status-ok uppercase">
                                 Current
                               </span>
                             )}
@@ -939,7 +939,7 @@ export function WorkspaceLibraryPanel({
                   {(mediaKind === "markdown" || mediaKind === "text") && revisions.length > 0 && (
                     <section
                       aria-label="Revision diff"
-                      className="rounded-[2px] border border-border bg-card"
+                      className="rounded-md border border-border bg-card"
                     >
                       <header className="flex flex-wrap items-center gap-2 border-b border-border bg-muted/40 px-2.5 py-2 font-mono text-[11px]">
                         <span className="font-semibold text-foreground uppercase">Diff</span>
@@ -1015,12 +1015,12 @@ export function WorkspaceLibraryPanel({
               )}
             </div>
           ) : mediaKind === "image" ? (
-            <figure className="space-y-2 rounded-[2px] border border-border bg-card p-3">
+            <figure className="space-y-2 rounded-md border border-border bg-card p-3">
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
                 src={rawUrl}
                 alt={selectedDoc.path}
-                className="max-h-[26rem] w-full rounded-[2px] border border-border bg-background object-contain"
+                className="max-h-[26rem] w-full rounded-md border border-border bg-background object-contain"
               />
               <figcaption className="flex items-center justify-between font-mono text-[11px] text-muted-foreground">
                 <span>{selectedDoc.contentType}</span>
@@ -1028,13 +1028,13 @@ export function WorkspaceLibraryPanel({
               </figcaption>
             </figure>
           ) : mediaKind === "video" ? (
-            <figure className="space-y-2 rounded-[2px] border border-border bg-card p-3">
+            <figure className="space-y-2 rounded-md border border-border bg-card p-3">
               <video
                 controls
                 preload="metadata"
                 src={rawUrl}
                 aria-label={selectedDoc.path}
-                className="max-h-[26rem] w-full rounded-[2px] border border-border bg-background"
+                className="max-h-[26rem] w-full rounded-md border border-border bg-background"
               />
               <figcaption className="flex items-center justify-between font-mono text-[11px] text-muted-foreground">
                 <span>{selectedDoc.contentType}</span>
@@ -1042,7 +1042,7 @@ export function WorkspaceLibraryPanel({
               </figcaption>
             </figure>
           ) : mediaKind === "binary" ? (
-            <div className="space-y-2 rounded-[2px] border border-border bg-card p-4 font-mono text-xs text-muted-foreground">
+            <div className="space-y-2 rounded-md border border-border bg-card p-4 font-mono text-xs text-muted-foreground">
               <p>Binary file ({selectedDoc.contentType}, {formatFileSize(selectedDoc.sizeBytes)}).</p>
               {!isSampleMode && (
                 <Button asChild size="xs" variant="outline">
@@ -1059,11 +1059,11 @@ export function WorkspaceLibraryPanel({
               Loading document...
             </p>
           ) : mediaKind === "markdown" ? (
-            <div className="rounded-[2px] border border-border bg-card p-4">
+            <div className="rounded-md border border-border bg-card p-4">
               <Markdown text={loadedContent?.content ?? ""} />
             </div>
           ) : (
-            <pre className="overflow-x-auto rounded-[2px] border border-border bg-card p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap text-foreground [overflow-wrap:anywhere]">
+            <pre className="overflow-x-auto rounded-md border border-border bg-card p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap text-foreground [overflow-wrap:anywhere]">
               {loadedContent?.content ?? ""}
             </pre>
           )}
@@ -1098,7 +1098,7 @@ export function WorkspaceLibraryPanel({
           <div
             role={notice.kind === "error" ? "alert" : "status"}
             className={cn(
-              "flex items-start justify-between gap-2 rounded-[2px] border px-3 py-2 font-mono text-xs",
+              "flex items-start justify-between gap-2 rounded-md border px-3 py-2 font-mono text-xs",
               notice.kind === "ok"
                 ? "border-status-ok/40 bg-status-ok-surface text-status-ok"
                 : "border-status-fail/50 bg-status-fail-surface text-status-fail",
@@ -1128,7 +1128,7 @@ export function WorkspaceLibraryPanel({
                 return (
                   <li
                     key={rootPath}
-                    className="flex items-center justify-between gap-2 rounded-[2px] border border-dashed border-border px-2.5 py-2 font-mono text-xs text-muted-foreground"
+                    className="flex items-center justify-between gap-2 rounded-md border border-dashed border-border px-2.5 py-2 font-mono text-xs text-muted-foreground"
                   >
                     <span className="inline-flex items-center gap-2">
                       <FileText className="size-3.5 shrink-0 opacity-60" aria-hidden />
@@ -1138,7 +1138,7 @@ export function WorkspaceLibraryPanel({
                       <button
                         type="button"
                         onClick={() => openCreateForm(rootPath)}
-                        className="rounded-[2px] border border-border bg-background px-1.5 py-0.5 text-[10px] text-foreground hover:border-signal hover:text-signal-text"
+                        className="rounded-md border border-border bg-background px-1.5 py-0.5 text-[10px] text-foreground hover:border-signal hover:text-signal-text"
                       >
                         + Create
                       </button>
@@ -1153,7 +1153,7 @@ export function WorkspaceLibraryPanel({
                   <button
                     type="button"
                     onClick={() => openDocument(doc)}
-                    className="flex w-full items-center gap-2 rounded-[2px] border border-border bg-card px-2.5 py-2 text-left transition-colors outline-none hover:border-foreground focus-visible:ring-2 focus-visible:ring-signal"
+                    className="flex w-full items-center gap-2 rounded-md border border-border bg-card px-2.5 py-2 text-left transition-colors outline-none hover:border-foreground focus-visible:ring-2 focus-visible:ring-signal"
                   >
                     <DocIcon doc={doc} />
                     <span className="min-w-0 flex-1">
@@ -1182,7 +1182,7 @@ export function WorkspaceLibraryPanel({
             <section
               key={folder.key}
               aria-label={`Folder ${folder.label}`}
-              className="rounded-[2px] border border-border bg-card"
+              className="rounded-md border border-border bg-card"
             >
               <div className="flex items-center justify-between gap-2 px-2.5 py-2">
                 <button
@@ -1205,7 +1205,7 @@ export function WorkspaceLibraryPanel({
                     type="button"
                     aria-label={`New file in ${folder.label}`}
                     onClick={() => openCreateForm(folder.key)}
-                    className="rounded-[2px] px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground hover:bg-muted hover:text-foreground"
+                    className="rounded-md px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground hover:bg-muted hover:text-foreground"
                   >
                     + Add
                   </button>

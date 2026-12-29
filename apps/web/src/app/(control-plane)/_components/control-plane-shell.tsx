@@ -48,7 +48,7 @@ function TopBarLink({
       title={label}
       aria-current={active ? "page" : undefined}
       className={cn(
-        "flex h-8 items-center gap-1.5 rounded-[2px] border-b-2 px-1.5 font-mono text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-signal sm:px-2.5",
+        "flex h-8 items-center gap-1.5 rounded-md border-b-2 px-1.5 font-mono text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-signal sm:px-2.5",
         active
           ? "border-signal bg-secondary text-foreground"
           : "border-transparent text-muted-foreground hover:bg-muted hover:text-foreground",
@@ -132,7 +132,7 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
   if (error && !factoryData) {
     return (
       <div className="flex h-screen items-center justify-center bg-background p-6 text-foreground">
-        <div className="max-w-md space-y-3 rounded-[2px] border border-status-fail/50 bg-status-fail-surface p-5">
+        <div className="max-w-md space-y-3 rounded-md border border-status-fail/50 bg-status-fail-surface p-5">
           <div className="flex items-center gap-2 font-mono text-sm font-semibold text-status-fail">
             <XCircle className="h-4 w-4" />
             Control Plane API unreachable
@@ -192,7 +192,7 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
         >
           <Link
             href={HOME_ROUTE}
-            className="flex shrink-0 items-center gap-2 rounded-[2px] px-1 py-1 outline-none focus-visible:ring-2 focus-visible:ring-signal"
+            className="flex shrink-0 items-center gap-2 rounded-md px-1 py-1 outline-none focus-visible:ring-2 focus-visible:ring-signal"
           >
             <BrandMark size={20} />
             <span className="font-display text-[24px] text-foreground">DeepFactory</span>
@@ -226,7 +226,7 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
                 href={SETTINGS_ROUTE}
                 aria-label={`Account: ${user}`}
                 title={user}
-                className="ml-1 flex h-7 w-7 items-center justify-center rounded-[2px] border border-border bg-secondary font-mono text-[11px] font-medium text-foreground uppercase hover:border-foreground"
+                className="ml-1 flex h-7 w-7 items-center justify-center rounded-md border border-border bg-secondary font-mono text-[11px] font-medium text-foreground uppercase hover:border-foreground"
               >
                 {user.slice(0, 2)}
               </Link>
@@ -250,7 +250,7 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
             <span className={cn("text-foreground/90", isChat && "hidden sm:inline")}>
               Exploring interactive sample data with no live Control Plane backend connected.
               Self-host with{" "}
-              <code className="rounded-[2px] border border-border bg-background px-1 py-0.5 font-mono text-[11px] text-foreground">
+              <code className="rounded-md border border-border bg-background px-1 py-0.5 font-mono text-[11px] text-foreground">
                 deepfactory serve
               </code>{" "}
               to run live agents.
@@ -258,7 +258,7 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
           </div>
           <Link
             href="/docs"
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-[2px] border border-border bg-background px-2.5 py-1 font-mono text-xs font-medium text-foreground transition-colors hover:border-signal hover:text-signal-text"
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-border bg-background px-2.5 py-1 font-mono text-xs font-medium text-foreground transition-colors hover:border-signal hover:text-signal-text"
           >
             <BookOpen className="h-3.5 w-3.5" />
             Read Docs

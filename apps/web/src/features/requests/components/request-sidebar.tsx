@@ -20,7 +20,7 @@ const DEFAULT_SIDEBAR_WIDTH = 240;
 const MIN_SIDEBAR_WIDTH = 216;
 const MAX_SIDEBAR_WIDTH = 420;
 const LINK_CLASS =
-  "flex h-8 items-center gap-2.5 rounded-[2px] border-l-2 border-transparent px-2 text-xs text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-signal";
+  "flex h-8 items-center gap-2.5 rounded-md border-l-2 border-transparent px-2 text-xs text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-signal";
 
 /** Where the work is, for what is still going on or waiting for someone. */
 function describeProgress(request: RequestItem): string {
@@ -148,7 +148,7 @@ export function RequestSidebar({
       <div className="flex h-12 shrink-0 items-center justify-between border-b border-border pr-2 pl-3.5">
         <Link
           href={HOME_ROUTE}
-          className="flex items-center gap-2 rounded-[2px] outline-none focus-visible:ring-2 focus-visible:ring-signal"
+          className="flex items-center gap-2 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-signal"
         >
           <BrandMark size={18} />
           <span className="font-display text-[22px] text-foreground">DeepFactory</span>
@@ -222,7 +222,7 @@ export function RequestSidebar({
                       {openGatesCount > 0 && (
                         <span
                           aria-label={`${openGatesCount} waiting for approval`}
-                          className="shrink-0 rounded-[2px] border border-signal bg-signal-surface px-1.5 py-0.5 font-mono text-[10px] font-semibold text-signal-text tabular-nums"
+                          className="shrink-0 rounded-md border border-signal bg-signal-surface px-1.5 py-0.5 font-mono text-[10px] font-semibold text-signal-text tabular-nums"
                         >
                           {openGatesCount}
                         </span>
@@ -268,7 +268,7 @@ export function RequestSidebar({
             href={SETTINGS_ROUTE}
             aria-label={`Account: ${user}`}
             title={user}
-            className="mx-1 flex size-7 items-center justify-center rounded-[2px] border border-border bg-secondary text-[11px] font-medium text-foreground uppercase hover:border-foreground"
+            className="mx-1 flex size-7 items-center justify-center rounded-md border border-border bg-secondary text-[11px] font-medium text-foreground uppercase hover:border-foreground"
           >
             {user.slice(0, 2)}
           </Link>

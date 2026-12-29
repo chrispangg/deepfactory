@@ -438,7 +438,7 @@ export function FactoryFilesViewer({
                         title={file.path}
                         onClick={() => onSelectPath(file.path)}
                         className={cn(
-                          "flex w-full items-center justify-between gap-2 rounded-[2px] border-l-2 px-2 py-1.5 text-left font-mono text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-signal",
+                          "flex w-full items-center justify-between gap-2 rounded-md border-l-2 px-2 py-1.5 text-left font-mono text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-signal",
                           isActive
                             ? "border-signal bg-secondary text-foreground"
                             : "border-transparent text-muted-foreground hover:bg-secondary/60 hover:text-foreground",
@@ -471,7 +471,7 @@ export function FactoryFilesViewer({
             aria-label="Factory file"
             value={activeFile?.path ?? ""}
             onChange={(e) => onSelectPath(e.target.value)}
-            className="h-9 min-w-0 flex-1 rounded-[2px] border border-border bg-card px-2.5 font-mono text-xs text-foreground focus-visible:border-signal focus-visible:outline-none"
+            className="h-9 min-w-0 flex-1 rounded-md border border-border bg-card px-2.5 font-mono text-xs text-foreground focus-visible:border-signal focus-visible:outline-none"
           >
             {groups.map((group) => (
               <optgroup key={group.category} label={group.label}>
@@ -503,7 +503,7 @@ export function FactoryFilesViewer({
                 {formatBytes(activeByteLength)}
               </span>
               {activeIsEdited && (
-                <span className="shrink-0 rounded-[2px] border border-status-warn/40 bg-status-warn-surface px-1.5 py-0.5 font-mono text-[11px] font-medium text-status-warn">
+                <span className="shrink-0 rounded-md border border-status-warn/40 bg-status-warn-surface px-1.5 py-0.5 font-mono text-[11px] font-medium text-status-warn">
                   edited
                 </span>
               )}
@@ -513,14 +513,14 @@ export function FactoryFilesViewer({
                 <div
                   role="group"
                   aria-label="File view mode"
-                  className="inline-flex items-center rounded-[2px] border border-border bg-card p-0.5"
+                  className="inline-flex items-center rounded-md border border-border bg-card p-0.5"
                 >
                   <button
                     type="button"
                     aria-pressed={mode === "view"}
                     onClick={() => setMode("view")}
                     className={cn(
-                      "inline-flex h-6 items-center gap-1 rounded-[2px] px-2 font-mono text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-signal",
+                      "inline-flex h-6 items-center gap-1 rounded-md px-2 font-mono text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-signal",
                       mode === "view"
                         ? "bg-foreground text-background"
                         : "text-muted-foreground hover:text-foreground",
@@ -534,7 +534,7 @@ export function FactoryFilesViewer({
                     aria-pressed={mode === "edit"}
                     onClick={() => setMode("edit")}
                     className={cn(
-                      "inline-flex h-6 items-center gap-1 rounded-[2px] px-2 font-mono text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-signal",
+                      "inline-flex h-6 items-center gap-1 rounded-md px-2 font-mono text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-signal",
                       mode === "edit"
                         ? "bg-foreground text-background"
                         : "text-muted-foreground hover:text-foreground",
@@ -549,7 +549,7 @@ export function FactoryFilesViewer({
                       aria-pressed={mode === "diff"}
                       onClick={() => setMode("diff")}
                       className={cn(
-                        "inline-flex h-6 items-center gap-1 rounded-[2px] px-2 font-mono text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-signal",
+                        "inline-flex h-6 items-center gap-1 rounded-md px-2 font-mono text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-signal",
                         mode === "diff"
                           ? "bg-foreground text-background"
                           : "text-muted-foreground hover:text-foreground",
@@ -561,7 +561,7 @@ export function FactoryFilesViewer({
                   )}
                 </div>
               ) : (
-                <span className="inline-flex items-center gap-1 rounded-[2px] border border-border bg-card px-2 py-0.5 font-mono text-[11px] text-muted-foreground">
+                <span className="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-0.5 font-mono text-[11px] text-muted-foreground">
                   <Lock className="size-3" aria-hidden />
                   Read-only
                 </span>
@@ -719,7 +719,7 @@ export function FactoryFilesViewer({
               {prResponse?.ok && (
                 <div
                   role="status"
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-[2px] border border-status-ok/40 bg-status-ok-surface px-3 py-2 font-mono text-xs text-foreground"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-status-ok/40 bg-status-ok-surface px-3 py-2 font-mono text-xs text-foreground"
                 >
                   <div className="min-w-0 space-y-0.5">
                     <p className="flex items-center gap-1.5 font-medium text-status-ok">
@@ -752,7 +752,7 @@ export function FactoryFilesViewer({
               {prResponse && !prResponse.ok && prResponse.code === "concurrent_edit" && (
                 <div
                   role="alert"
-                  className="space-y-2 rounded-[2px] border border-status-warn/40 bg-status-warn-surface px-3 py-2.5 font-mono text-xs text-foreground"
+                  className="space-y-2 rounded-md border border-status-warn/40 bg-status-warn-surface px-3 py-2.5 font-mono text-xs text-foreground"
                 >
                   <div className="flex items-start gap-2">
                     <AlertTriangle className="mt-0.5 size-4 shrink-0 text-status-warn" aria-hidden />
@@ -793,7 +793,7 @@ export function FactoryFilesViewer({
                   prResponse.code === "merge_validation_failed") && (
                   <div
                     role="alert"
-                    className="space-y-2 rounded-[2px] border border-status-warn/40 bg-status-warn-surface px-3 py-2.5 font-mono text-xs text-foreground"
+                    className="space-y-2 rounded-md border border-status-warn/40 bg-status-warn-surface px-3 py-2.5 font-mono text-xs text-foreground"
                   >
                     <div className="flex items-start gap-2">
                       <AlertTriangle className="mt-0.5 size-4 shrink-0 text-status-warn" aria-hidden />
@@ -843,7 +843,7 @@ export function FactoryFilesViewer({
                 submitError) && (
                 <div
                   role="alert"
-                  className="flex items-start gap-2 rounded-[2px] border border-status-fail/50 bg-status-fail-surface px-3 py-2 font-mono text-xs text-status-fail"
+                  className="flex items-start gap-2 rounded-md border border-status-fail/50 bg-status-fail-surface px-3 py-2 font-mono text-xs text-status-fail"
                 >
                   <XCircle className="mt-0.5 size-4 shrink-0" aria-hidden />
                   <p className="min-w-0 break-words">

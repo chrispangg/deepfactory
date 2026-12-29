@@ -435,7 +435,7 @@ export function ProvidersView({
     return (
       <div className="h-full overflow-y-auto">
         <div className="mx-auto max-w-3xl p-4 sm:p-6 xl:mx-0 xl:px-10 xl:py-8">
-          <div className="rounded-[2px] border border-border bg-card p-6">
+          <div className="rounded-md border border-border bg-card p-6">
             <div className="flex items-start gap-3">
               <Lock className="mt-0.5 size-5 shrink-0 text-muted-foreground" aria-hidden />
               <div className="space-y-1.5">
@@ -496,7 +496,7 @@ export function ProvidersView({
         key={row.id}
         data-slot="provider-row"
         data-provider={row.id}
-        className="rounded-[2px] border border-border bg-card p-4"
+        className="rounded-md border border-border bg-card p-4"
       >
         <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
           <div className="min-w-0">
@@ -514,7 +514,7 @@ export function ProvidersView({
           <div className="flex flex-wrap items-center gap-2">
             <span data-slot="provider-key">
               {row.source === "stored" ? (
-                <code className="rounded-[2px] border border-border bg-background px-1.5 py-0.5 font-mono text-xs text-foreground">
+                <code className="rounded-md border border-border bg-background px-1.5 py-0.5 font-mono text-xs text-foreground">
                   {row.masked ?? "••••"}
                 </code>
               ) : row.source === "env" ? (
@@ -577,7 +577,7 @@ export function ProvidersView({
                     data-harness={harness}
                     title={hasKey ? `${getAgentName(harness)} can use ${row.label}` : "Add a key to unlock"}
                     className={cn(
-                      "inline-flex items-center rounded-[2px] border px-1.5 py-0.5 font-mono text-[11px]",
+                      "inline-flex items-center rounded-md border px-1.5 py-0.5 font-mono text-[11px]",
                       hasKey
                         ? "border-border bg-background text-foreground"
                         : "border-dashed border-border text-muted-foreground/70",
@@ -664,7 +664,7 @@ export function ProvidersView({
                 onChange={(event) =>
                   void handleDefaultModel(row, event.target.value === "" ? null : event.target.value)
                 }
-                className="h-7 max-w-full min-w-0 rounded-[2px] border border-border bg-background px-2 font-mono text-xs text-foreground focus-visible:border-signal focus-visible:outline-none disabled:opacity-50"
+                className="h-7 max-w-full min-w-0 rounded-md border border-border bg-background px-2 font-mono text-xs text-foreground focus-visible:border-signal focus-visible:outline-none disabled:opacity-50"
               >
                 <option value="">Not set</option>
                 {storedNotListed && row.defaultModel && (
@@ -726,7 +726,7 @@ export function ProvidersView({
         {loadError && (
           <div
             role="alert"
-            className="flex flex-wrap items-center justify-between gap-2 rounded-[2px] border border-status-fail/50 bg-status-fail-surface px-4 py-3 font-mono text-xs text-status-fail"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-status-fail/50 bg-status-fail-surface px-4 py-3 font-mono text-xs text-status-fail"
           >
             <span className="min-w-0 break-words">{loadError}</span>
             <Button variant="outline" size="sm" onClick={() => void loadProviders()}>
@@ -738,7 +738,7 @@ export function ProvidersView({
         {actionError && (
           <div
             role="alert"
-            className="flex flex-wrap items-center justify-between gap-2 rounded-[2px] border border-status-fail/50 bg-status-fail-surface px-4 py-3 font-mono text-xs text-status-fail"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-status-fail/50 bg-status-fail-surface px-4 py-3 font-mono text-xs text-status-fail"
           >
             <span className="min-w-0 break-words">{actionError}</span>
             <Button
@@ -763,7 +763,7 @@ export function ProvidersView({
             {[0, 1, 2].map((n) => (
               <div
                 key={n}
-                className="h-28 animate-pulse rounded-[2px] border border-border bg-card"
+                className="h-28 animate-pulse rounded-md border border-border bg-card"
               />
             ))}
           </div>
@@ -772,7 +772,7 @@ export function ProvidersView({
             {configuredProviders.length === 0 && (
               <section
                 data-slot="providers-empty"
-                className="space-y-2 rounded-[2px] border border-dashed border-border bg-card p-5 text-center"
+                className="space-y-2 rounded-md border border-dashed border-border bg-card p-5 text-center"
               >
                 <h2 className="font-mono text-sm font-medium text-foreground">No provider keys yet</h2>
                 <p className="text-xs leading-relaxed text-muted-foreground">
@@ -793,7 +793,7 @@ export function ProvidersView({
             {/* Run defaults */}
             <section
               data-slot="run-defaults"
-              className="rounded-[2px] border border-border bg-card p-4 sm:p-5"
+              className="rounded-md border border-border bg-card p-4 sm:p-5"
             >
               <h2 className="font-mono text-xs font-semibold tracking-wider text-foreground uppercase">
                 Run defaults
@@ -825,7 +825,7 @@ export function ProvidersView({
                             model: harness === PRACTICE_AGENT ? null : activeDraft.model,
                           });
                         }}
-                        className="h-8 w-full rounded-[2px] border border-border bg-background px-2 font-mono text-xs text-foreground focus-visible:border-signal focus-visible:outline-none"
+                        className="h-8 w-full rounded-md border border-border bg-background px-2 font-mono text-xs text-foreground focus-visible:border-signal focus-visible:outline-none"
                       >
                         <option value={PRACTICE_AGENT}>Practice agent (no key)</option>
                         {harnesses
@@ -863,7 +863,7 @@ export function ProvidersView({
                             model: row?.defaultModel ?? ids[0] ?? null,
                           });
                         }}
-                        className="h-8 w-full rounded-[2px] border border-border bg-background px-2 font-mono text-xs text-foreground focus-visible:border-signal focus-visible:outline-none disabled:opacity-50"
+                        className="h-8 w-full rounded-md border border-border bg-background px-2 font-mono text-xs text-foreground focus-visible:border-signal focus-visible:outline-none disabled:opacity-50"
                       >
                         {activeDraft.harness === PRACTICE_AGENT && <option value="">No provider</option>}
                         {(activeHarness?.providers ?? []).map((id) => {
@@ -897,7 +897,7 @@ export function ProvidersView({
                             model: event.target.value || null,
                           });
                         }}
-                        className="h-8 w-full rounded-[2px] border border-border bg-background px-2 font-mono text-xs text-foreground focus-visible:border-signal focus-visible:outline-none disabled:opacity-50"
+                        className="h-8 w-full rounded-md border border-border bg-background px-2 font-mono text-xs text-foreground focus-visible:border-signal focus-visible:outline-none disabled:opacity-50"
                       >
                         <option value="">Not set</option>
                         {(() => {

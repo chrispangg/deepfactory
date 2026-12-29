@@ -22,7 +22,7 @@ import type {
 
 const FIELD_LABEL_CLASS = "block font-mono text-xs text-muted-foreground uppercase tracking-wider";
 const SELECT_CLASS =
-  "h-9 w-full rounded-[2px] border border-border bg-background px-2.5 font-mono text-xs text-foreground focus-visible:border-signal focus-visible:outline-none [&>option]:bg-popover [&>option]:text-popover-foreground";
+  "h-9 w-full rounded-md border border-border bg-background px-2.5 font-mono text-xs text-foreground focus-visible:border-signal focus-visible:outline-none [&>option]:bg-popover [&>option]:text-popover-foreground";
 
 const PICKER_NONE = "__none__";
 const PICKER_CUSTOM = "__custom__";
@@ -295,7 +295,7 @@ export function NewWorkspaceDialog({
                   return (
                     <li
                       key={`${repoKey(repo)}-${index}`}
-                      className="inline-flex items-center gap-1.5 rounded-[2px] border border-border bg-secondary px-2 py-1 font-mono text-[11px] text-foreground"
+                      className="inline-flex items-center gap-1.5 rounded-md border border-border bg-secondary px-2 py-1 font-mono text-[11px] text-foreground"
                     >
                       <FolderGit2 className="size-3 shrink-0 text-muted-foreground" aria-hidden />
                       <span className="max-w-[16rem] truncate">{label}</span>
@@ -305,7 +305,7 @@ export function NewWorkspaceDialog({
                         onClick={() =>
                           setRepos((current) => current.filter((_, i) => i !== index))
                         }
-                        className="rounded-[2px] text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-signal"
+                        className="rounded-md text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-signal"
                       >
                         <X className="size-3" />
                       </button>
@@ -385,7 +385,7 @@ export function NewWorkspaceDialog({
             />
           </div>
 
-          <details className="group/adv rounded-[2px] border border-border bg-muted/30">
+          <details className="group/adv rounded-md border border-border bg-muted/30">
             <summary className="flex cursor-pointer list-none items-center gap-1.5 px-2.5 py-1.5 font-mono text-[11px] text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-signal [&::-webkit-details-marker]:hidden">
               <ChevronRight
                 className="size-3 transition-transform group-open/adv:rotate-90"
@@ -414,7 +414,7 @@ export function NewWorkspaceDialog({
           {error && (
             <p
               role="alert"
-              className="rounded-[2px] border border-status-fail/50 bg-status-fail-surface px-3 py-2 font-mono text-xs text-status-fail"
+              className="rounded-md border border-status-fail/50 bg-status-fail-surface px-3 py-2 font-mono text-xs text-status-fail"
             >
               {error}
             </p>

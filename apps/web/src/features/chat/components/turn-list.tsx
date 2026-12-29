@@ -21,7 +21,7 @@ import {
 import { InlineCode, Markdown } from "@/components/markdown";
 
 const SUMMARY_CLASS =
-  "flex w-fit max-w-full cursor-pointer list-none items-center gap-1.5 rounded-[2px] font-mono text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-signal [&::-webkit-details-marker]:hidden";
+  "flex w-fit max-w-full cursor-pointer list-none items-center gap-1.5 rounded-md font-mono text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-signal [&::-webkit-details-marker]:hidden";
 
 function Fold({ label, children }: { label: ReactNode; children: ReactNode }) {
   return (
@@ -46,7 +46,7 @@ function Output({ label, text, isError }: { label: string; text: string; isError
         tabIndex={0}
         aria-label={label}
         className={cn(
-          "max-h-72 overflow-auto rounded-[2px] border border-border bg-muted p-2.5 font-mono text-xs leading-5 whitespace-pre-wrap [overflow-wrap:anywhere]",
+          "max-h-72 overflow-auto rounded-md border border-border bg-muted p-2.5 font-mono text-xs leading-5 whitespace-pre-wrap [overflow-wrap:anywhere]",
           isError ? "text-status-fail" : "text-foreground",
         )}
       >
@@ -134,7 +134,7 @@ export function UserBubble({
       <h3 className="sr-only">You said</h3>
       <p
         className={cn(
-          "max-w-[85%] rounded-[2px] border px-3.5 py-2 font-sans text-sm whitespace-pre-wrap [overflow-wrap:anywhere]",
+          "max-w-[85%] rounded-md border px-3.5 py-2 font-sans text-sm whitespace-pre-wrap [overflow-wrap:anywhere]",
           pending
             ? "border-dashed border-border bg-transparent text-muted-foreground"
             : "border-border bg-secondary text-foreground",
@@ -198,7 +198,7 @@ export function StageHeading({ stage }: { stage: TurnStage }) {
       <h3
         id={stage.isContinued ? undefined : stageHeadingId(stage.runId)}
         tabIndex={-1}
-        className="scroll-mt-5 rounded-[2px] font-medium text-foreground outline-none focus-visible:ring-2 focus-visible:ring-signal"
+        className="scroll-mt-5 rounded-md font-medium text-foreground outline-none focus-visible:ring-2 focus-visible:ring-signal"
       >
         {[stage.label, describeVisit(stage.visit)].filter(Boolean).join(", ")}
       </h3>

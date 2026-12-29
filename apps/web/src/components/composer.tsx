@@ -73,7 +73,7 @@ export function Composer({
       onSubmit={handleSubmit}
       aria-label="Message"
       className={cn(
-        "rounded-[2px] border bg-card transition-colors",
+        "rounded-md border bg-card transition-colors",
         approval
           ? "border-signal focus-within:border-signal"
           : "border-border focus-within:border-foreground",
@@ -94,7 +94,7 @@ export function Composer({
             id={selectId}
             value={target?.key ?? ""}
             onChange={(e) => onTargetChange?.(e.target.value)}
-            className="h-7 min-w-0 rounded-[2px] border border-border bg-card px-1.5 text-foreground focus-visible:border-signal focus-visible:outline-none"
+            className="h-7 min-w-0 rounded-md border border-border bg-card px-1.5 text-foreground focus-visible:border-signal focus-visible:outline-none"
           >
             {mustChoose && (
               <option value="" disabled>

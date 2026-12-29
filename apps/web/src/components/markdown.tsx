@@ -3,7 +3,7 @@ import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 
 const CODE_CLASS =
-  "rounded-[2px] border border-border bg-secondary px-1 py-0.5 font-mono text-[0.85em] text-foreground";
+  "rounded-md border border-border bg-secondary px-1 py-0.5 font-mono text-[0.85em] text-foreground";
 
 const COMPONENTS: Components = {
   a: ({ node: _node, ...props }) => (
@@ -20,7 +20,7 @@ const COMPONENTS: Components = {
     <pre
       {...props}
       tabIndex={0}
-      className="overflow-x-auto rounded-[2px] border border-border bg-muted p-3 font-mono text-xs leading-5 text-foreground [&_code]:border-0 [&_code]:bg-transparent [&_code]:p-0 [&_code]:text-xs"
+      className="overflow-x-auto rounded-md border border-border bg-muted p-3 font-mono text-xs leading-5 text-foreground [&_code]:border-0 [&_code]:bg-transparent [&_code]:p-0 [&_code]:text-xs"
     />
   ),
   code: ({ node: _node, ...props }) => (

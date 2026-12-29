@@ -438,7 +438,7 @@ export function ChatView({
             </div>
           ))}
           <p className="font-mono text-xs text-muted-foreground">
-            Your account can&apos;t answer{" "}
+            Your account can&apos;t {openQuestions.length > 0 ? "answer" : "approve"}{" "}
             {waiting.length + openQuestions.length > 1 ? "these" : "this"}.
           </p>
         </div>

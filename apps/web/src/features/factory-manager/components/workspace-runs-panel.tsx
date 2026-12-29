@@ -71,7 +71,7 @@ function RunCard({
   return (
     <li
       className={cn(
-        "space-y-2 rounded-[2px] border bg-card p-3 transition-colors",
+        "space-y-2 rounded-md border bg-card p-3 transition-colors",
         isWaiting
           ? "border-signal/60 border-l-2 border-l-signal bg-signal-surface"
           : isInspected
@@ -210,7 +210,7 @@ export function WorkspaceRunsPanel({
   if (items.length === 0) {
     return (
       <div className="p-4">
-        <div className="rounded-[2px] border border-dashed border-border p-4 font-mono text-xs text-muted-foreground">
+        <div className="rounded-md border border-dashed border-border p-4 font-mono text-xs text-muted-foreground">
           No worker or Blueprint runs in this workspace yet. Send a message to the Factory Manager to dispatch background work, or move an existing run here from its chat page.
         </div>
       </div>

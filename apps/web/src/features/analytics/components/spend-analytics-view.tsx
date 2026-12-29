@@ -172,7 +172,7 @@ export function SpendAnalyticsView({ isSampleMode = false }: SpendAnalyticsViewP
       </div>
 
       {error && (
-        <div className="rounded-[2px] border border-status-fail/50 bg-status-fail-surface px-4 py-2.5 font-mono text-xs text-status-fail">
+        <div className="rounded-md border border-status-fail/50 bg-status-fail-surface px-4 py-2.5 font-mono text-xs text-status-fail">
           {error}
         </div>
       )}
@@ -325,7 +325,7 @@ export function SpendAnalyticsView({ isSampleMode = false }: SpendAnalyticsViewP
                           </span>
                         </div>
                       </div>
-                      <div className="h-2 w-full overflow-hidden rounded-[2px] bg-secondary">
+                      <div className="h-2 w-full overflow-hidden rounded-md bg-secondary">
                         <div
                           className="h-full bg-foreground transition-all"
                           style={{ width: `${pct}%` }}
@@ -395,7 +395,7 @@ export function SpendAnalyticsView({ isSampleMode = false }: SpendAnalyticsViewP
                           </span>
                         </div>
                       </div>
-                      <div className="h-2 w-full overflow-hidden rounded-[2px] bg-secondary">
+                      <div className="h-2 w-full overflow-hidden rounded-md bg-secondary">
                         <div
                           className="h-full bg-muted-foreground transition-all"
                           style={{ width: `${pct}%` }}
@@ -439,7 +439,7 @@ export function SpendAnalyticsView({ isSampleMode = false }: SpendAnalyticsViewP
             </p>
           ) : (
             <div className="space-y-3">
-              <div className="flex h-36 items-end gap-2 overflow-x-auto rounded-[2px] border border-border bg-muted px-4 pt-6 pb-3">
+              <div className="flex h-36 items-end gap-2 overflow-x-auto rounded-md border border-border bg-muted px-4 pt-6 pb-3">
                 {byDay.map((d) => {
                   const barPct = Math.max(8, Math.round((d.runs / maxDayRuns) * 100));
                   return (
@@ -453,7 +453,7 @@ export function SpendAnalyticsView({ isSampleMode = false }: SpendAnalyticsViewP
                       </span>
                       <div className="flex w-full max-w-[44px] flex-1 items-end">
                         <div
-                          className="w-full rounded-t-[2px] bg-foreground transition-colors group-hover:bg-signal"
+                          className="w-full rounded-t-md bg-foreground transition-colors group-hover:bg-signal"
                           style={{ height: `${barPct}%` }}
                         />
                       </div>
@@ -464,7 +464,7 @@ export function SpendAnalyticsView({ isSampleMode = false }: SpendAnalyticsViewP
                   );
                 })}
               </div>
-              <div className="overflow-x-auto rounded-[2px] border border-border">
+              <div className="overflow-x-auto rounded-md border border-border">
                 <table className="w-full text-left text-xs">
                   <thead>
                     <tr className="border-b border-border bg-muted font-mono text-[10px] text-muted-foreground uppercase">
@@ -531,7 +531,7 @@ export function SpendAnalyticsView({ isSampleMode = false }: SpendAnalyticsViewP
             </CardHeader>
             <CardContent className="space-y-2.5 p-4">
               {(webhookData?.webhooks.length ?? 0) === 0 ? (
-                <div className="rounded-[2px] border border-dashed border-border p-5 text-center text-xs text-muted-foreground">
+                <div className="rounded-md border border-dashed border-border p-5 text-center text-xs text-muted-foreground">
                   No custom webhooks configured in <span className="font-mono">webhooks/</span>.
                   Built-in GitHub ingress is available at{" "}
                   <span className="font-mono text-foreground">POST /webhooks/github</span>.
@@ -540,7 +540,7 @@ export function SpendAnalyticsView({ isSampleMode = false }: SpendAnalyticsViewP
                 webhookData!.webhooks.map((wh) => (
                   <div
                     key={wh.name}
-                    className="space-y-2 rounded-[2px] border border-border bg-background p-3"
+                    className="space-y-2 rounded-md border border-border bg-background p-3"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-mono text-xs font-semibold text-foreground">
@@ -556,7 +556,7 @@ export function SpendAnalyticsView({ isSampleMode = false }: SpendAnalyticsViewP
                         {wh.enabled ? "enabled" : "disabled"}
                       </Badge>
                     </div>
-                    <div className="rounded-[2px] border border-border bg-muted px-2.5 py-1.5 font-mono text-[11px] text-foreground">
+                    <div className="rounded-md border border-border bg-muted px-2.5 py-1.5 font-mono text-[11px] text-foreground">
                       POST {wh.endpointPath}
                     </div>
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[10px] text-muted-foreground">

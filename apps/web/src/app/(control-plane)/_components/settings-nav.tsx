@@ -51,7 +51,7 @@ export function SettingsNav() {
     >
       <Link
         href={HOME_ROUTE}
-        className="hidden items-center gap-2 rounded-[2px] px-2.5 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground xl:flex"
+        className="hidden items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground xl:flex"
       >
         <ArrowLeft className="h-3.5 w-3.5" />
         All runs
@@ -76,7 +76,7 @@ export function SettingsNav() {
                   href={href}
                   aria-current={active ? "page" : undefined}
                   className={cn(
-                    "flex items-center gap-2.5 rounded-[2px] border-b-2 px-2.5 py-1.5 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-signal xl:border-b-0 xl:border-l-2",
+                    "flex items-center gap-2.5 rounded-md border-b-2 px-2.5 py-1.5 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-signal xl:border-b-0 xl:border-l-2",
                     active
                       ? "border-signal bg-secondary font-medium text-foreground"
                       : "border-transparent text-muted-foreground hover:bg-muted hover:text-foreground",

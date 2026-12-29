@@ -161,7 +161,7 @@ export function RunStageInspector({
           {(stage.prompt || stage.promptFile) && (
             <Section title="Instructions">
               {stage.prompt && (
-                <p className="rounded-[2px] border border-border bg-muted p-3 font-sans whitespace-pre-wrap break-words text-foreground">
+                <p className="rounded-md border border-border bg-muted p-3 font-sans whitespace-pre-wrap break-words text-foreground">
                   {stage.prompt}
                 </p>
               )}
@@ -203,7 +203,7 @@ export function RunStageInspector({
                 {stage.gates.map((gate) => (
                   <li
                     key={gate.name}
-                    className="rounded-[2px] border border-border bg-card p-2.5"
+                    className="rounded-md border border-border bg-card p-2.5"
                   >
                     <p className="font-mono text-xs text-foreground">
                       {gate.name}

@@ -114,7 +114,7 @@ function Json({ label, value }: { label: string; value: unknown }) {
     <pre
       tabIndex={0}
       aria-label={label}
-      className="max-h-96 overflow-auto rounded-[2px] border border-border bg-muted p-3 font-mono text-xs leading-5 text-foreground"
+      className="max-h-96 overflow-auto rounded-md border border-border bg-muted p-3 font-mono text-xs leading-5 text-foreground"
     >
       {JSON.stringify(value, null, 2)}
     </pre>
@@ -194,7 +194,7 @@ export function DetailsPanel({
             <select
               value={run.id}
               onChange={(e) => onSelectRun(e.target.value)}
-              className="h-8 min-w-0 flex-1 rounded-[2px] border border-border bg-card px-2 font-mono text-xs text-foreground focus-visible:border-signal focus-visible:outline-none"
+              className="h-8 min-w-0 flex-1 rounded-md border border-border bg-card px-2 font-mono text-xs text-foreground focus-visible:border-signal focus-visible:outline-none"
             >
               {runs.map((r, i) => (
                 <option key={r.id} value={r.id}>
@@ -437,7 +437,7 @@ export function DetailsPanel({
                 placeholder="Give a sub-agent a task"
                 value={subAgentPrompt}
                 onChange={(e) => setSubAgentPrompt(e.target.value)}
-                className="h-8 min-w-0 flex-1 rounded-[2px] border border-border bg-transparent px-2.5 font-mono text-xs text-foreground placeholder:text-muted-foreground focus-visible:border-signal focus-visible:outline-none"
+                className="h-8 min-w-0 flex-1 rounded-md border border-border bg-transparent px-2.5 font-mono text-xs text-foreground placeholder:text-muted-foreground focus-visible:border-signal focus-visible:outline-none"
               />
               <Button
                 type="submit"

@@ -99,7 +99,7 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
             </div>
 
             {error && (
-              <div className="flex items-start gap-2 rounded-[2px] border border-status-fail/40 bg-status-fail-surface px-3 py-2 text-xs text-status-fail">
+              <div className="flex items-start gap-2 rounded-md border border-status-fail/40 bg-status-fail-surface px-3 py-2 text-xs text-status-fail">
                 <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                 <span>{error}</span>
               </div>

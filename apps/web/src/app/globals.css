@@ -70,19 +70,19 @@
   --color-foreground: var(--foreground);
   --color-background: var(--background);
 
-  --radius-sm: 2px;
-  --radius-md: 2px;
-  --radius-lg: 2px;
-  --radius-xl: 2px;
-  --radius-2xl: 2px;
-  --radius-3xl: 2px;
-  --radius-4xl: 2px;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 12px;
+  --radius-2xl: 16px;
+  --radius-3xl: 20px;
+  --radius-4xl: 24px;
 }
 
 /* Light paper mode (#f5f5f5 canvas, #0a0a0a ink, #ff4b2b signal) */
 :root {
   color-scheme: light;
-  --radius: 2px;
+  --radius: 6px;
   --background: #f5f5f5;
   --foreground: #0a0a0a;
   --card: #ffffff;
@@ -252,7 +252,7 @@
   letter-spacing: 0.01em;
 }
 
-/* Keep /docs aligned with Variant A: Jersey 15 display headings, Geist prose, IBM Plex Mono chrome/code, 2px sharp edges. */
+/* Keep /docs aligned with the Control Plane: Jersey 15 display headings, Geist prose, IBM Plex Mono chrome/code, soft edges. */
 #nd-docs-layout nav,
 #nd-docs-layout aside,
 #nd-subnav {
@@ -281,7 +281,7 @@
 
 #nd-page .prose :is(code, pre) {
   font-family: var(--font-mono);
-  border-radius: 2px;
+  border-radius: var(--radius-md);
 }
 
 #nd-page .prose a {
@@ -310,7 +310,7 @@
 
 .df-blog .prose :is(code, pre) {
   font-family: var(--font-mono);
-  border-radius: 2px;
+  border-radius: var(--radius-md);
 }
 
 .df-blog .prose a {
@@ -328,10 +328,16 @@
   text-decoration: none;
 }
 
-#nd-docs-layout [class*="rounded-xl"],
-#nd-docs-layout [class*="rounded-lg"],
+#nd-docs-layout [class*="rounded-xl"] {
+  border-radius: var(--radius-xl);
+}
+
+#nd-docs-layout [class*="rounded-lg"] {
+  border-radius: var(--radius-lg);
+}
+
 #nd-docs-layout [class*="rounded-md"] {
-  border-radius: 2px;
+  border-radius: var(--radius-md);
 }
 
 /* Keep ANSI terminal output crisp in light mode without changing the class names returned by parseTerminalOutput. */

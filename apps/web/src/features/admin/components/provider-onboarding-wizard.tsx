@@ -73,7 +73,7 @@ function errorMessage(err: unknown, fallback: string): string {
 }
 
 const SELECT_CLASS =
-  "h-9 w-full rounded-[2px] border border-border bg-background px-2 font-mono text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-signal disabled:cursor-not-allowed disabled:opacity-50";
+  "h-9 w-full rounded-md border border-border bg-background px-2 font-mono text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-signal disabled:cursor-not-allowed disabled:opacity-50";
 
 const LABEL_CLASS =
   "block font-mono text-[11px] tracking-wider text-muted-foreground uppercase";
@@ -535,13 +535,13 @@ export function ProviderOnboardingWizard({
         </div>
       </div>
 
-      <div className="rounded-[2px] border-2 border-border-strong bg-card p-5 text-card-foreground sm:p-6">
+      <div className="rounded-md border-2 border-border-strong bg-card p-5 text-card-foreground sm:p-6">
         <StepHeader step={step} signedInAs={signedInAs} />
 
         {stepError && (
           <div
             role="alert"
-            className="mt-3 flex items-start gap-2 rounded-[2px] border border-status-fail/40 bg-status-fail-surface px-3 py-2 font-mono text-xs text-status-fail"
+            className="mt-3 flex items-start gap-2 rounded-md border border-status-fail/40 bg-status-fail-surface px-3 py-2 font-mono text-xs text-status-fail"
           >
             <AlertCircle className="mt-0.5 size-3.5 shrink-0" aria-hidden />
             <span className="min-w-0 break-words">{stepError}</span>
@@ -562,14 +562,14 @@ export function ProviderOnboardingWizard({
             </div>
 
             {loading ? (
-              <div className="flex items-center gap-2 rounded-[2px] border border-border bg-background p-4 font-mono text-xs text-muted-foreground">
+              <div className="flex items-center gap-2 rounded-md border border-border bg-background p-4 font-mono text-xs text-muted-foreground">
                 <Loader2 className="size-4 animate-spin text-signal-text" aria-hidden />
                 Loading providers...
               </div>
             ) : loadError ? (
               <div
                 role="alert"
-                className="space-y-2 rounded-[2px] border border-status-fail/40 bg-status-fail-surface p-3 font-mono text-xs text-status-fail"
+                className="space-y-2 rounded-md border border-status-fail/40 bg-status-fail-surface p-3 font-mono text-xs text-status-fail"
               >
                 <div className="flex items-start gap-2">
                   <AlertCircle className="mt-0.5 size-3.5 shrink-0" aria-hidden />
@@ -628,7 +628,7 @@ export function ProviderOnboardingWizard({
                 </div>
 
                 {selected && (
-                  <div className="space-y-3 rounded-[2px] border border-border bg-background p-3">
+                  <div className="space-y-3 rounded-md border border-border bg-background p-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2 font-mono text-xs text-foreground">
                         <KeyRound className="size-3.5 text-muted-foreground" aria-hidden />
@@ -638,7 +638,7 @@ export function ProviderOnboardingWizard({
                       <div data-slot="provider-key-status" className="flex items-center gap-2">
                         {selected.source === "stored" ? (
                           <>
-                            <code className="rounded-[2px] border border-border bg-card px-1.5 py-0.5 font-mono text-xs text-foreground">
+                            <code className="rounded-md border border-border bg-card px-1.5 py-0.5 font-mono text-xs text-foreground">
                               {selected.masked ?? "••••"}
                             </code>
                             {selected.status === "ok" ? (
@@ -799,7 +799,7 @@ export function ProviderOnboardingWizard({
                     role={testResult.ok ? "status" : "alert"}
                     data-slot="key-test-result"
                     className={cn(
-                      "flex items-start gap-2 rounded-[2px] border px-3 py-2 font-mono text-xs",
+                      "flex items-start gap-2 rounded-md border px-3 py-2 font-mono text-xs",
                       testResult.ok
                         ? "border-status-ok/40 bg-status-ok-surface text-status-ok"
                         : "border-status-fail/50 bg-status-fail-surface text-status-fail",
@@ -838,7 +838,7 @@ export function ProviderOnboardingWizard({
             ) : (
               <>
                 {realHarnesses.length === 0 && (
-                  <div className="rounded-[2px] border border-border bg-background px-3 py-2 font-mono text-xs text-muted-foreground">
+                  <div className="rounded-md border border-border bg-background px-3 py-2 font-mono text-xs text-muted-foreground">
                     Add a key to unlock real models. Until then, new runs use the practice agent.
                   </div>
                 )}
@@ -958,7 +958,7 @@ export function ProviderOnboardingWizard({
 
                 <div
                   data-slot="default-preview"
-                  className="flex items-start gap-2 rounded-[2px] border border-border bg-background px-3 py-2 text-xs text-foreground"
+                  className="flex items-start gap-2 rounded-md border border-border bg-background px-3 py-2 text-xs text-foreground"
                 >
                   <Sparkles className="mt-0.5 size-3.5 shrink-0 text-signal-text" aria-hidden />
                   <span>
@@ -966,7 +966,7 @@ export function ProviderOnboardingWizard({
                     {harnessId && harnessId !== "mock" && defaultProviderId && modelId && (
                       <>
                         {" "}
-                        <code className="rounded-[2px] border border-border bg-card px-1 py-0.5 font-mono text-[11px]">
+                        <code className="rounded-md border border-border bg-card px-1 py-0.5 font-mono text-[11px]">
                           {modelStringFor(defaultProviderId, modelId, harnessId)}
                         </code>
                         .
@@ -978,7 +978,7 @@ export function ProviderOnboardingWizard({
                 {defaultsError && (
                   <div
                     role="alert"
-                    className="flex items-start gap-2 rounded-[2px] border border-status-fail/40 bg-status-fail-surface px-3 py-2 font-mono text-xs text-status-fail"
+                    className="flex items-start gap-2 rounded-md border border-status-fail/40 bg-status-fail-surface px-3 py-2 font-mono text-xs text-status-fail"
                   >
                     <AlertCircle className="mt-0.5 size-3.5 shrink-0" aria-hidden />
                     <span className="min-w-0 break-words">{defaultsError}</span>
@@ -1001,7 +1001,7 @@ export function ProviderOnboardingWizard({
               </p>
             </div>
 
-            <div className="space-y-2 rounded-[2px] border border-border bg-background p-3 text-xs">
+            <div className="space-y-2 rounded-md border border-border bg-background p-3 text-xs">
               <div className="font-mono text-[11px] tracking-wider text-muted-foreground uppercase">
                 Configured providers
               </div>
@@ -1019,7 +1019,7 @@ export function ProviderOnboardingWizard({
                     >
                       <span className="font-mono text-foreground">{p.label}</span>
                       {p.source === "stored" ? (
-                        <code className="rounded-[2px] border border-border bg-card px-1.5 py-0.5 font-mono text-[11px] text-foreground">
+                        <code className="rounded-md border border-border bg-card px-1.5 py-0.5 font-mono text-[11px] text-foreground">
                           {p.masked ?? "••••"}
                         </code>
                       ) : (
@@ -1043,7 +1043,7 @@ export function ProviderOnboardingWizard({
                   ) : (
                     <p className="mt-1 text-foreground">
                       {harnessLabel(summaryDefaults.harness)} with{" "}
-                      <code className="rounded-[2px] border border-border bg-card px-1 py-0.5 font-mono text-[11px]">
+                      <code className="rounded-md border border-border bg-card px-1 py-0.5 font-mono text-[11px]">
                         {summaryDefaults.modelString ??
                           modelStringFor(
                             summaryDefaults.provider,

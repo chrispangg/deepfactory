@@ -178,7 +178,7 @@ function ActivityCard({
   return (
     <div
       className={cn(
-        "rounded-[2px] border bg-card transition-colors",
+        "rounded-md border bg-card transition-colors",
         isWaitingGate
           ? "border-signal/60 border-l-2 border-l-signal bg-signal-surface"
           : isInspected
@@ -279,7 +279,7 @@ function ToolActivityFold({
   const count = toolCalls.length;
   return (
     <details className="group/fold">
-      <summary className="flex w-fit max-w-full cursor-pointer list-none items-center gap-1.5 rounded-[2px] font-mono text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-signal [&::-webkit-details-marker]:hidden">
+      <summary className="flex w-fit max-w-full cursor-pointer list-none items-center gap-1.5 rounded-md font-mono text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-signal [&::-webkit-details-marker]:hidden">
         <ChevronRight
           className="size-3.5 shrink-0 transition-transform group-open/fold:rotate-90"
           aria-hidden
@@ -349,7 +349,7 @@ export const WorkspaceMessageList = memo(function WorkspaceMessageList({
       {isEmpty && (
         <section
           aria-label="Workspace overview"
-          className="space-y-4 rounded-[2px] border border-border bg-card p-5"
+          className="space-y-4 rounded-md border border-border bg-card p-5"
         >
           <div className="space-y-1.5">
             <p className="font-mono text-[11px] tracking-wider text-signal-text uppercase">
@@ -384,7 +384,7 @@ export const WorkspaceMessageList = memo(function WorkspaceMessageList({
                     key={item.label}
                     type="button"
                     onClick={() => onQuickPrompt(item.prompt)}
-                    className="rounded-[2px] border border-border bg-background px-2.5 py-1.5 text-left font-mono text-xs text-foreground transition-colors hover:border-signal hover:text-signal-text focus-visible:ring-2 focus-visible:ring-signal focus-visible:outline-none"
+                    className="rounded-md border border-border bg-background px-2.5 py-1.5 text-left font-mono text-xs text-foreground transition-colors hover:border-signal hover:text-signal-text focus-visible:ring-2 focus-visible:ring-signal focus-visible:outline-none"
                   >
                     {item.label}
                   </button>
@@ -400,7 +400,7 @@ export const WorkspaceMessageList = memo(function WorkspaceMessageList({
           return (
             <div key={message.id} className="flex flex-col items-end gap-1">
               <h3 className="sr-only">You said</h3>
-              <p className="max-w-[85%] rounded-[2px] border border-border bg-secondary px-3.5 py-2 font-sans text-sm whitespace-pre-wrap text-foreground [overflow-wrap:anywhere]">
+              <p className="max-w-[85%] rounded-md border border-border bg-secondary px-3.5 py-2 font-sans text-sm whitespace-pre-wrap text-foreground [overflow-wrap:anywhere]">
                 {message.content}
               </p>
               <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
@@ -435,7 +435,7 @@ export const WorkspaceMessageList = memo(function WorkspaceMessageList({
                 Factory Manager
               </span>
               {isBackgroundWake && (
-                <span className="rounded-[2px] border border-border bg-secondary px-1.5 py-0.5 text-[10px] tracking-wider text-foreground uppercase">
+                <span className="rounded-md border border-border bg-secondary px-1.5 py-0.5 text-[10px] tracking-wider text-foreground uppercase">
                   Wake update
                 </span>
               )}
@@ -460,7 +460,7 @@ export const WorkspaceMessageList = memo(function WorkspaceMessageList({
 
       {pendingMessages.map((pending) => (
         <div key={pending.tempId} className="flex flex-col items-end gap-1">
-          <p className="max-w-[85%] rounded-[2px] border border-dashed border-border bg-transparent px-3.5 py-2 font-sans text-sm whitespace-pre-wrap text-muted-foreground [overflow-wrap:anywhere]">
+          <p className="max-w-[85%] rounded-md border border-dashed border-border bg-transparent px-3.5 py-2 font-sans text-sm whitespace-pre-wrap text-muted-foreground [overflow-wrap:anywhere]">
             {pending.content}
           </p>
           <span className="font-mono text-[11px] text-muted-foreground">Sending...</span>

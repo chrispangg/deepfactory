@@ -66,7 +66,7 @@ export function BenchmarksView({
           Defined Suites ({suites.length})
         </div>
         {suites.length === 0 ? (
-          <div className="space-y-1.5 rounded-[2px] border border-dashed border-border bg-card p-6 text-center">
+          <div className="space-y-1.5 rounded-md border border-dashed border-border bg-card p-6 text-center">
             <p className="font-mono text-sm font-medium text-foreground">
               No benchmark suites in this factory
             </p>
@@ -84,7 +84,7 @@ export function BenchmarksView({
               return (
                 <div
                   key={suite.slug}
-                  className="flex flex-col justify-between gap-3 rounded-[2px] border border-border bg-card p-4"
+                  className="flex flex-col justify-between gap-3 rounded-md border border-border bg-card p-4"
                 >
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between gap-2">
@@ -147,7 +147,7 @@ export function BenchmarksView({
                   key={r.benchmarkRun.id}
                   type="button"
                   onClick={() => setSelectedBenchId(r.benchmarkRun.id)}
-                  className={`rounded-[2px] border px-2.5 py-1 font-mono text-[11px] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-signal ${
+                  className={`rounded-md border px-2.5 py-1 font-mono text-[11px] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-signal ${
                     r.benchmarkRun.id === activeResult.benchmarkRun.id
                       ? "border-signal bg-signal-surface text-signal-text"
                       : "border-border bg-card text-muted-foreground hover:text-foreground"
@@ -164,7 +164,7 @@ export function BenchmarksView({
             {activeResult.summaryByConfig.map((summary) => (
               <div
                 key={summary.configName}
-                className="space-y-2 rounded-[2px] border border-border bg-card p-4"
+                className="space-y-2 rounded-md border border-border bg-card p-4"
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-mono text-xs font-semibold text-foreground">
@@ -212,7 +212,7 @@ export function BenchmarksView({
           </div>
 
           {/* Configuration x Task Matrix Table */}
-          <div className="overflow-x-auto rounded-[2px] border border-border bg-card">
+          <div className="overflow-x-auto rounded-md border border-border bg-card">
             <table className="w-full text-left text-xs">
               <thead>
                 <tr className="border-b border-border bg-muted font-mono text-[11px] text-muted-foreground uppercase">
@@ -244,7 +244,7 @@ export function BenchmarksView({
                           <button
                             type="button"
                             onClick={() => trial.runId && onInspectRun(trial.runId)}
-                            className="flex flex-col items-start gap-1 rounded-[2px] border border-border bg-background px-2.5 py-1.5 text-left transition-colors hover:border-foreground focus-visible:ring-2 focus-visible:ring-signal focus-visible:outline-none"
+                            className="flex flex-col items-start gap-1 rounded-md border border-border bg-background px-2.5 py-1.5 text-left transition-colors hover:border-foreground focus-visible:ring-2 focus-visible:ring-signal focus-visible:outline-none"
                           >
                             <div className="flex items-center gap-1.5 font-mono text-[11px]">
                               {trial.score === null ? (

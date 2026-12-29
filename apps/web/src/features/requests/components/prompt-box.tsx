@@ -38,7 +38,7 @@ import { RepoFactoryNote } from "./repo-factory-note";
 
 const STORAGE_KEY = "deepfactory:run-options";
 const FIELD_CLASS =
-  "h-9 w-full rounded-[2px] border border-border bg-background px-2.5 font-mono text-xs text-foreground placeholder:text-muted-foreground focus-visible:border-signal focus-visible:outline-none disabled:opacity-50 [&>option]:bg-popover [&>option]:text-popover-foreground";
+  "h-9 w-full rounded-md border border-border bg-background px-2.5 font-mono text-xs text-foreground placeholder:text-muted-foreground focus-visible:border-signal focus-visible:outline-none disabled:opacity-50 [&>option]:bg-popover [&>option]:text-popover-foreground";
 
 function Field({
   label,
@@ -72,13 +72,13 @@ function ModeSwitch({
 }) {
   const name = useId();
   return (
-    <fieldset className="mr-1 flex h-8 rounded-[2px] border border-border bg-background p-0.5 font-mono">
+    <fieldset className="mr-1 flex h-8 rounded-md border border-border bg-background p-0.5 font-mono">
       <legend className="sr-only">Who does the work</legend>
       {(["agent", "blueprint"] as const).map((value) => (
         <label
           key={value}
           className={cn(
-            "flex cursor-pointer items-center rounded-[2px] px-2.5 text-xs transition-colors has-focus-visible:ring-2 has-focus-visible:ring-signal",
+            "flex cursor-pointer items-center rounded-md px-2.5 text-xs transition-colors has-focus-visible:ring-2 has-focus-visible:ring-signal",
             mode === value
               ? "bg-primary font-medium text-primary-foreground"
               : "text-muted-foreground hover:text-foreground",
@@ -207,7 +207,7 @@ export function PromptBox({
     <form
       onSubmit={handleSubmit}
       aria-label="New run"
-      className="rounded-[2px] border border-border bg-card transition-colors focus-within:border-foreground"
+      className="rounded-md border border-border bg-card transition-colors focus-within:border-foreground"
     >
       <textarea
         aria-label="What needs doing?"
@@ -233,7 +233,7 @@ export function PromptBox({
               set("repo", e.target.value);
               set("baseBranch", "");
             }}
-            className="h-8 field-sizing-content max-w-52 cursor-pointer appearance-none truncate rounded-[2px] border border-border bg-background pr-7 pl-7 text-xs text-foreground hover:border-foreground focus-visible:border-signal focus-visible:outline-none [&>option]:bg-popover [&>option]:text-popover-foreground"
+            className="h-8 field-sizing-content max-w-52 cursor-pointer appearance-none truncate rounded-md border border-border bg-background pr-7 pl-7 text-xs text-foreground hover:border-foreground focus-visible:border-signal focus-visible:outline-none [&>option]:bg-popover [&>option]:text-popover-foreground"
           >
             <option value={NO_REPO}>No repository</option>
             {serverFactory.repositories.map((r) => (
@@ -255,7 +255,7 @@ export function PromptBox({
               placeholder={own.check && "commit" in own.check ? own.check.branch : "Default branch"}
               spellCheck={false}
               autoCapitalize="none"
-              className="h-8 field-sizing-content max-w-52 min-w-20 rounded-[2px] border border-border bg-background pr-2 pl-7 text-xs text-foreground placeholder:text-muted-foreground hover:border-foreground focus-visible:border-signal focus-visible:outline-none"
+              className="h-8 field-sizing-content max-w-52 min-w-20 rounded-md border border-border bg-background pr-2 pl-7 text-xs text-foreground placeholder:text-muted-foreground hover:border-foreground focus-visible:border-signal focus-visible:outline-none"
             />
           </div>
         )}
@@ -264,7 +264,7 @@ export function PromptBox({
         <label
           title={hasRepo ? undefined : "Choose a repository first"}
           className={cn(
-            "flex h-8 items-center gap-2 rounded-[2px] px-2 text-xs",
+            "flex h-8 items-center gap-2 rounded-md px-2 text-xs",
             hasRepo ? "cursor-pointer text-foreground/85 hover:text-foreground" : "text-muted-foreground",
           )}
         >
@@ -284,7 +284,7 @@ export function PromptBox({
             aria-expanded={showOptions}
             aria-controls={optionsId}
             onClick={() => setShowOptions((shown) => !shown)}
-            className="flex h-8 items-center gap-1.5 rounded-[2px] px-2 text-xs text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-signal focus-visible:outline-none"
+            className="flex h-8 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-signal focus-visible:outline-none"
           >
             <SlidersHorizontal className="h-3.5 w-3.5" />
             Options
