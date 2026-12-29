@@ -1,0 +1,40 @@
+---
+title: Sandbox Providers
+description: Choose where Cloud Agent Run sandboxes run — Docker, local directories, Azure ACA Dynamic Sessions, or the ComputeSDK sandbox router.
+---
+
+Every Cloud Agent Run and Blueprint stage run executes inside a **sandbox** a `SandboxProvider` creates, hands to the agent, and releases when the run ends. A server uses one provider at a time, chosen in `runtime.yaml`:
+
+```yaml title="runtime.yaml"
+sandbox:
+  provider: computesdk
+```
+
+The same choice can come from `DEEPFACTORY_SANDBOX=<provider>`, or from `deepfactory run --sandbox <provider>` for one CLI run. Each provider has its own page with every configuration key:
+
+| Provider | Isolation | `networkPolicy` | What is inside | Page |
+| --- | --- | --- | --- | --- |
+| `docker` | A Docker container per run, on a network of its own through an `EgressProxy` | Enforced (strict) | Your runner's image (`platform.linux.dockerImage`) | [Docker](/docs/self-hosting/sandbox-providers/docker) |
+| `local` | A temp directory on the host — no isolation | Best-effort (proxy environment variables) | The host itself | [Local](/docs/self-hosting/sandbox-providers/local) |
+| `azure-aca-sessions` | One Hyper-V microVM from an Azure Container Apps Dynamic Sessions pool | Not enforced | The session pool's image | [Azure ACA Dynamic Sessions](/docs/self-hosting/sandbox-providers/azure-aca-sessions) |
+| `computesdk` | One sandbox per run on the ComputeSDK sandbox router (managed compute) | Not enforced | A ComputeSDK starter template and modules | [ComputeSDK](/docs/self-hosting/sandbox-providers/computesdk) |
+
+## What every provider has in common
+
+- **Time limit** — `limits.hours` (or `DEEPFACTORY_MAX_RUN_HOURS`) applies to every provider; the engine stops the run when it runs out.
+- **Disk limit** — `limits.diskGb` is measured per sandbox on the `docker` provider only.
+- **Model access** — with `docker` and `local` the sandbox reaches the Control Plane's model gateway, so the agent never holds a real provider key. A remote sandbox (`azure-aca-sessions`, `computesdk`) cannot, so the agent calls its model directly with the run's keys and the run shows a `MODEL_CALLED_BY_AGENT` warning.
+- **Repo factories** — a repository's own `factory/` runs only on the `docker` provider, because only Docker sandboxes can be kept off private network addresses. See [Repo Factories](/docs/foundry-config/repo-factories#what-the-server-needs).
+- **Runner files** — `runners/<name>.yaml` is shared by every provider. [Runners & Sandboxes](/docs/foundry-config/runners-and-sandboxes#runner-definition) explains the fields, and provider-specific hints (`x-azure-aca`, `x-computesdk`) are listed on each page below.
+
+## Choosing one
+
+| If you want… | Use |
+| --- | --- |
+| Sandboxes on the same VPS, with strict egress rules and no extra accounts | [`docker`](/docs/self-hosting/sandbox-providers/docker) |
+| Fast unit-test runs and smoke tests, `mock` harness, no Docker daemon | [`local`](/docs/self-hosting/sandbox-providers/local) |
+| Hyper-V microVM isolation inside Azure, no Docker socket anywhere | [`azure-aca-sessions`](/docs/self-hosting/sandbox-providers/azure-aca-sessions) |
+| Managed compute (no Docker socket, no Azure setup) for cloud agents | [`computesdk`](/docs/self-hosting/sandbox-providers/computesdk) |
+
+The full schema of the `sandbox` block, including which keys belong to which provider, is in the
+[runtime.yaml reference](/docs/self-hosting/runtime-yaml#sandbox-sandboxprovider).

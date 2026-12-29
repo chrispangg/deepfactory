@@ -1,0 +1,184 @@
+---
+title: ComputeSDK Sandbox Provider
+description: Run each Cloud Agent Run on the ComputeSDK sandbox router (managed compute) — every runtime.yaml key, built-in templates, modules, runner hints, API key setup and caveats.
+---
+
+`provider: computesdk` creates each run's sandbox through the [ComputeSDK](https://computesdk.com)
+sandbox router (`@deepagentsdk/factory-adapter-sandbox-computesdk`). The Control Plane needs no Docker
+socket and no Azure subscription: the router picks a provider for the sandbox (or walks the order you
+name), DeepFactory drives it over the platform API, and the sandbox is destroyed when the run is
+released.
+
+## Prerequisites
+
+A ComputeSDK organisation API key, `csdk_…`. Give it to DeepFactory in one of these places (the first
+that is set wins):
+
+1. `sandbox.apiKey` in `runtime.yaml` — handy for a throwaway profile, but keeps the key in a file.
+2. **Settings → Providers → Sandbox providers → ComputeSDK** — stored encrypted on the server, write-only, with a **Test** button. This is what the deployed Control Plane uses.
+3. The `COMPUTESDK_API_KEY` environment variable.
+
+The key needs an active ComputeSDK plan with credit or a configured BYOK route — creating a sandbox
+is what the key is checked against.
+
+## Configuration
+
+```yaml title="runtime.yaml"
+sandbox:
+  provider: computesdk
+  template: pi # built-in starter premade in the sandbox
+  # …or compose the contents yourself
+  # modules: [node, github-cli]
+  size: medium # small | medium | large | xlarge | 2xlarge | 3xlarge
+  providerOrder: [] # walk exactly these providers, skipping the router
+  lifetimeMinutes: 60 # the router destroys the sandbox after this long
+  workspaceDir: /workspace
+```
+
+| Key | Default | What it does |
+| --- | --- | --- |
+| `provider` | — | `computesdk`. Required. |
+| `apiKey` | — | ComputeSDK org API key. Falls back to the stored credential, then `COMPUTESDK_API_KEY`. |
+| `template` | — | A built-in starter (or org template) whose image and modules the sandbox boots with. See [Templates](#templates). |
+| `modules` | — | Software modules to compose into the sandbox, e.g. `[node, github-cli]`. Use instead of, or alongside, `template`. |
+| `size` | router default | Sandbox size class: `small`, `medium`, `large`, `xlarge`, `2xlarge`, `3xlarge`. Sent to the router as `size`. |
+| `providerOrder` | — | An ordered list of ComputeSDK providers to try, skipping the router's own choice. |
+| `lifetimeMinutes` | — (router default) | Maximum lifetime; DeepFactory sends `timeout` = `lifetimeMinutes × 60000` and the router destroys the sandbox when it runs out. |
+| `workspaceDir` | `/workspace` | Directory inside the sandbox the run works in. DeepFactory creates it before the agent starts. |
+| `baseUrl` | `https://platform.computesdk.com` | Override for the ComputeSDK platform API base URL (a proxy or a self-hosted router). |
+
+A full profile looks like this:
+
+```yaml title="runtime.yaml" tab="ComputeSDK profile"
+state:
+  provider: postgres
+  url: ${DATABASE_URL}
+  notifyChannel: specfoundry_events
+
+artifacts:
+  provider: local-fs
+  root: /data/artifacts
+
+secrets:
+  provider: env
+  dotenvPath: /data/.env.secrets
+
+sandbox:
+  provider: computesdk
+  template: pi
+  lifetimeMinutes: 60
+
+providers:
+  credentialsFile: /data/provider-credentials.json
+
+server:
+  host: 0.0.0.0
+  port: 4310
+```
+
+### Templates
+
+A `template` is a ComputeSDK starter: an image plus the modules it installs. The built-in starters
+available to every organisation are:
+
+| Template | Modules installed | Good for |
+| --- | --- | --- |
+| `pi` | `pi`, `node`, `github-cli` | The `pi` harness (the default worker harness) |
+| `claude-code` | `claudecode`, `node`, `github-cli` | The `claude-code` harness |
+| `opencode` | `opencode`, `node`, `github-cli` | The `opencode` harness |
+| `fullstack-agent` | `claudecode`, `node`, `python`, `docker`, `github-cli`, `computesdk-cli` | Mixed factories: several harnesses, Python and Docker work |
+| `docker-sandbox` | `docker`, `node`, `python` | Projects that need Docker inside the sandbox |
+| `hermes` / `openclaw` / `hermes-openclaw` / `n8n` | `hermes`, `openclaw`, `n8n` (as named) | Those agent setups |
+
+Without a `template` or `modules`, a sandbox is a plain Linux image. Verified on a fresh sandbox: Debian 12,
+Node.js 22, `npm`, `git`, `python3` and `curl`, running as root with `HOME=/root`.
+
+### Modules
+
+`modules` composes individual modules instead of a whole starter. Named modules seen in the built-in
+starters include `node`, `python`, `docker`, `github-cli`, `claudecode`, `opencode`, `pi`,
+`computesdk-cli`, `hermes`, `openclaw` and `n8n`. Templates and modules can be combined — a template
+gives you its modules, and `modules` adds more.
+
+### Runner hints and setup commands
+
+A runner can override the template, modules and size for its runs with an `x-computesdk` block:
+
+```yaml title="runners/linux-standard.yaml"
+description: Standard Linux sandbox — Pi agents on ComputeSDK.
+platform:
+  os: linux
+  arch: x86_64
+  linux:
+    dockerImage: deepfactory-agents:2 # ignored by this provider
+x-computesdk:
+  template: pi
+  modules:
+    - github-cli
+  size: medium
+setupCommands:
+  - corepack enable
+```
+
+- **`platform.linux.dockerImage` is ignored** — the sandbox boots from the template/modules image. If
+  a harness needs a CLI the image doesn't have, add a template/module instead of an image.
+- **`setupCommands` are run as shell commands** in the new sandbox right after it is created (not
+  baked into an image, so there is no derived-image cache). A command that exits non-zero adds a
+  `computesdk.setup-command-failed` warning to the run and the run continues.
+- **`instanceShape` is not used** — pick `size` instead.
+
+## What DeepFactory does for each run
+
+1. `resolveRunner` refuses non-Linux runners and records the template / modules / size for the run.
+2. `allocate` calls the ComputeSDK platform API to create a sandbox named `deepfactory-<runId>` with
+   `template`, `modules`, `size`, `providerOrder`, `timeout` and the run's environment (`envs`), then
+   creates `workspaceDir` and runs the runner's `setupCommands`.
+3. The harness's staged files are written through the sandbox filesystem API (binary payloads travel
+   as base64), commands run through ComputeSDK's `runCommand` with streaming stdout/stderr, and
+   `getFiles` reads results back.
+4. `release` destroys the sandbox. If the run is cancelled first, the sandbox is destroyed as well as
+   soon as the run is released; a sandbox whose run crashed is left to its `lifetimeMinutes` timeout.
+
+Capabilities reported by the provider: Linux only, live exec, one isolated sandbox per run,
+`networkPolicyEnforcement: "none"`.
+
+## Limits and caveats
+
+- **No `networkPolicy` enforcement.** A worker's `allowedHosts` has no effect; the sandbox runs on
+  managed compute outside your network.
+- **No repo factories.** A repository's own `factory/` runs only on the Docker provider — see
+  [Repo Factories](/docs/foundry-config/repo-factories#what-the-server-needs).
+- **Model calls come from the sandbox.** A ComputeSDK sandbox can't reach the Control Plane's model
+  gateway, so the agent calls its model provider directly and the run shows a `MODEL_CALLED_BY_AGENT`
+  warning (`This agent calls its model itself, because its sandbox can't reach the server.`). The run's
+  provider key is in the sandbox's environment for that run, and token counts are the agent's own.
+- **Billing.** ComputeSDK runs the sandbox on a managed provider (or one you bring with BYOK) — the
+  sandbox keeps billing until it is destroyed or its lifetime expires, so keep `lifetimeMinutes` tight.
+- **The run's time limit** (`limits.hours`) still applies on top of `lifetimeMinutes`; the **disk
+  limit** (`limits.diskGb`) is not measured for this provider.
+- **`size` and resource fields can't be combined** — the router accepts `size` or explicit
+  `cpus`/`memoryMb`/`diskMb`; DeepFactory sends `size` only.
+
+## Verifying the setup
+
+- **Test button** — Settings → Providers → Sandbox providers → ComputeSDK → **Test** sends
+  `GET https://platform.computesdk.com/api/v1/sandboxes` with your key: `200` is OK, `401` means the
+  key is wrong.
+- **A sandbox on the ComputeSDK dashboard** — every sandbox DeepFactory creates is labelled
+  `deepfactory-<runId>`; it appears in the ComputeSDK platform dashboard and in
+  `GET /api/v1/sandboxes` with its status.
+- **A run's sandbox target** — in `GET /api/v1/runs/{id}` (or the run page) the sandbox target reads
+  `computesdk:<template>` (or `computesdk:router` when no template is configured).
+
+## Troubleshooting
+
+| Symptom | Cause and fix |
+| --- | --- |
+| `Sandbox 'computesdk' needs a ComputeSDK API key` | No key found — save one in Settings → Providers → Sandbox providers, or set `COMPUTESDK_API_KEY` / `sandbox.apiKey`. |
+| `invalid_argument: size must be one of small/medium/large/xlarge/2xlarge/3xlarge` | `sandbox.size` isn't one of the six size classes. |
+| `The agent '…' exited with code 127` | The sandbox doesn't have that agent's CLI — set a template that includes it (e.g. `claude-code`, `opencode`, `pi`) or add the module. |
+| `MODEL_CALLED_BY_AGENT` warning on every run | Expected for remote sandboxes: the agent calls its provider directly instead of through the Control Plane gateway. |
+| Run succeeded but `repoFactories` is off in `/api/health` | Repo factories need the Docker provider; ComputeSDK sandboxes can't be held off private networks. |
+
+The full schema of the `sandbox` block is in the [runtime.yaml reference](/docs/self-hosting/runtime-yaml#sandbox-sandboxprovider);
+runner fields in general are on [Runners & Sandboxes](/docs/foundry-config/runners-and-sandboxes#runner-definition).

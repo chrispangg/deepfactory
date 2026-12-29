@@ -1,0 +1,76 @@
+---
+title: Azure ACA Dynamic Sessions Sandbox Provider
+description: Run each agent in a Hyper-V microVM inside Azure Container Apps Dynamic Sessions — runtime.yaml keys, runner hints, ACR images and caveats.
+---
+
+`provider: azure-aca-sessions` runs each Cloud Agent Run in its own session from an Azure Container
+Apps **Dynamic Sessions** pool (Hyper-V microVM isolation). The Control Plane needs no Docker socket;
+sandboxes are created and driven over the pool's HTTP API.
+
+## Configuration
+
+```yaml title="runtime.yaml"
+sandbox:
+  provider: azure-aca-sessions
+  poolManagementEndpoint: ${ACA_SESSION_POOL_ENDPOINT}
+  acrRegistry: ${AZURE_ACR_REGISTRY:-}
+  poolEndpointsByName:
+    linux-standard: ${ACA_SESSION_POOL_ENDPOINT}
+  tenantId: ${AZURE_TENANT_ID:-}
+  clientId: ${AZURE_CLIENT_ID:-}
+  clientSecret: ${AZURE_CLIENT_SECRET:-}
+```
+
+| Key | Default | What it does |
+| --- | --- | --- |
+| `provider` | — | `azure-aca-sessions`. Required. |
+| `poolManagementEndpoint` | — | The session pool's management endpoint, `https://<region>.dynamicsessions.io/subscriptions/<sub>/resourceGroups/<rg>/sessionPools/<pool>`. Required (also `ACA_SESSION_POOL_ENDPOINT` when set via `DEEPFACTORY_SANDBOX`). |
+| `acrRegistry` | — | Azure Container Registry host (e.g. `acme.azurecr.io`) used to build runner image references. |
+| `poolEndpointsByName` | — | Per-runner session pool endpoints, keyed by the `x-azure-aca` pool name. |
+| `tenantId` / `clientId` / `clientSecret` | — | Service principal used to get Entra ID tokens. Without them the provider tries a managed identity. |
+
+Environment variables commonly paired with it: `ACA_SESSION_POOL_ENDPOINT`, `AZURE_TENANT_ID`,
+`AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `AZURE_ACR_REGISTRY`. The full deployment walkthrough
+(Dokploy hybrid mode and the Bicep cloud mode) is on [Azure ACA Hybrid & Cloud](/docs/self-hosting/azure-aca-hybrid).
+
+### Runner hints
+
+A runner can pick its pool or a prebuilt image with an `x-azure-aca` block:
+
+```yaml title="runners/linux-standard.yaml"
+platform:
+  os: linux
+  arch: x86_64
+  linux:
+    dockerImage: deepfactory-agents:2
+x-azure-aca:
+  sessionPool: linux-standard   # or poolName; matched against poolEndpointsByName
+  acrImage: acme.azurecr.io/deepfactory-runner:abc123
+```
+
+`sessionPool` / `poolName` chooses the endpoint from `poolEndpointsByName`; `acrImage` names the image
+the session boots from (otherwise the provider composes `<acrRegistry>/deepfactory-runner:<runnerHash>`,
+or `<poolEndpoint>#<runnerHash>`).
+
+## What DeepFactory does for each run
+
+1. `resolveRunner` maps the runner to a session pool endpoint and image reference.
+2. `allocate` starts a session with a name like `sf-<worker>-<runId>-<suffix>` and hands the agent the
+   session's `/mnt/data` workspace (`workspaceDir`).
+3. Commands run through the pool's `code/execute` endpoint with the runner's cwd, env and timeout;
+   files move through the pool's upload/content endpoints.
+4. `release` drops the session's local state; the pool expires the session on its own schedule.
+
+## Limits and caveats
+
+- **`maxSessionDurationSec: 3600`** — a session lives at most an hour.
+- **`networkPolicy` is not enforced.** A worker's `allowedHosts` has no effect; restrict the network on
+  the session pool itself.
+- **No repo factories.** A repository's own `factory/` needs the Docker provider's egress network —
+  see [Repo Factories](/docs/foundry-config/repo-factories#what-the-server-needs).
+- **Model calls come from the sandbox** — a remote session can't reach the Control Plane's model
+  gateway, so the agent calls its provider directly and the run shows a `MODEL_CALLED_BY_AGENT`
+  warning. The keys it uses are in the sandbox's environment for that run.
+- **Images must be prebuilt and pushed** to the registry before a runner that needs them starts:
+  `deepfactory runners build <factory> --registry <acr> --push`.
+- **Sandboxes run on Linux only** (`supportedOs: ["linux"]`).

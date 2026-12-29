@@ -1,0 +1,56 @@
+---
+title: Local Sandbox Provider
+description: Run agents as plain processes in a temp directory on the host — fast, no Docker daemon, no isolation. Every runtime.yaml key and when to use it.
+---
+
+`provider: local` runs the agent as a process on the Control Plane host, inside a temporary
+directory. It needs no Docker daemon and starts in milliseconds, which makes it the provider for
+unit tests, CI and `mock` harness smoke runs — not for untrusted work.
+
+## Configuration
+
+```yaml title="runtime.yaml"
+sandbox:
+  provider: local
+  baseTempDir: /tmp/deepfactory-sandboxes
+```
+
+| Key | Default | What it does |
+| --- | --- | --- |
+| `provider` | — | `local`. Required. |
+| `baseTempDir` | the OS temp directory | Parent directory for each run's sandbox folder. |
+
+## What DeepFactory does for each run
+
+1. Makes a temp folder per run (`specfoundry-local-<runId>-…`; `DEEPFACTORY_SANDBOX` /
+   `--sandbox local` select this provider).
+2. Inside it there are two directories: `workspace/` is what the agent works in, `root/` holds the
+   prompts, MCP settings and the run's access token beside it, where the agent won't commit them by
+   accident.
+3. Runs the agent's commands as the Control Plane's own OS user with streaming output, and applies an
+   `EgressProxy` through `HTTP_PROXY` / `HTTPS_PROXY` where the agent honours those variables
+   (`networkPolicyEnforcement: "best-effort"`).
+4. Removes the folder when the run is released.
+
+## Limits and caveats
+
+- **No isolation.** The agent runs as your user and can read any file the Control Plane can read.
+  Only use `local` for trusted factories, tests, or the `mock` harness.
+- **No `containerIsolation`.** Harnesses that would otherwise rely on a container per run know they
+  are on a shared host.
+- **Works on Linux, macOS and Windows** (`supportedOs`), unlike the Docker provider.
+- **`platform.linux.dockerImage` is ignored** — nothing is built or pulled.
+- **Time limit** (`limits.hours`) applies; the **disk limit** does not.
+- **Model access** works like Docker: the process can reach the Control Plane's model gateway, so the
+  run's token replaces the provider key.
+
+## When to reach for it
+
+| Use | Prefer |
+| --- | --- |
+| `bun test`, CI smoke runs, `mock` harness | `local` |
+| Real coding agents on a development machine | [`docker`](/docs/self-hosting/sandbox-providers/docker) |
+| Production cloud agents | [`docker`](/docs/self-hosting/sandbox-providers/docker) or [`computesdk`](/docs/self-hosting/sandbox-providers/computesdk) |
+
+The `deepfactory run --sandbox local` flag and `DEEPFACTORY_SANDBOX=local` switch a single CLI run or
+a whole server without editing `runtime.yaml`. See the [runtime.yaml reference](/docs/self-hosting/runtime-yaml#sandbox-sandboxprovider).
