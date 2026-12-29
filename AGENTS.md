@@ -50,6 +50,7 @@ Cloud agents start with Bun, the packages, Playwright's Chromium, Docker with th
 
 - **Verify changes / complete a slice / before commit or push:** read `.cursor/skills/verify/SKILL.md`, then the feature files next to it that match your change.
 - **Author or edit Fumadocs pages, navigation, search, or docs config:** read `.cursor/skills/fumadocs/SKILL.md` and run `npx @fumadocs/cli@latest agent` inside `apps/web` instead of relying on memory.
+- **Submit work to a DeepFactory server / check runs / manage board tasks from a local checkout:** read `.cursor/skills/factory/SKILL.md` and use `bun scripts/factory-agent.ts` (Claude Code also discovers `.claude/skills/factory/SKILL.md`).
 
 ## Mandatory "Docs-with-Every-Feature-Release" Contract
 
