@@ -320,11 +320,9 @@ export function ChatView({
     return sessionId ? chat.sessions?.find((session) => session.id === sessionId) : undefined;
   };
   const targetLabel = (runId: string, stageName?: string) => {
+    if (stageName) return labelOf(stageName);
     const session = sessionOfRun(runId);
-    if (session) {
-      return `${session.workerName}${stageName ? ` · ${labelOf(stageName)}` : ""}`;
-    }
-    return stageName ? labelOf(stageName) : runId;
+    return session?.workerName ?? runId;
   };
   const messageable = activeRuns.filter(({ status }) => status !== "cancelling");
   const foremanSession = chat.sessions?.find((session) => session.isRoot);

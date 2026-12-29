@@ -48,8 +48,8 @@ function Group({
 }) {
   const id = useId();
   return (
-    <section aria-labelledby={id}>
-      <h2
+    <div aria-labelledby={id}>
+      <p
         id={id}
         className={cn(
           "px-2 pb-1 font-mono text-[11px] tracking-wider uppercase",
@@ -60,9 +60,9 @@ function Group({
         {count !== undefined && (
           <span className="ml-1.5 text-muted-foreground tabular-nums">{count}</span>
         )}
-      </h2>
-      <ul>{children}</ul>
-    </section>
+      </p>
+      <div>{children}</div>
+    </div>
   );
 }
 
@@ -113,7 +113,7 @@ export function RequestSidebar({
     const isCurrent =
       currentId !== null && (request.id === currentId || request.runIds.includes(currentId));
     return (
-      <li key={request.id}>
+      <div key={request.id}>
         <Link
           href={chatRoute(request.id)}
           title={request.title}
@@ -134,7 +134,7 @@ export function RequestSidebar({
             )}
           </span>
         </Link>
-      </li>
+      </div>
     );
   };
 
@@ -192,7 +192,7 @@ export function RequestSidebar({
                       ? `${active} running`
                       : "";
                 return (
-                  <li key={workspace.id}>
+                  <div key={workspace.id}>
                     <Link
                       href={managerRoute(workspace.id)}
                       title={workspace.name}
@@ -228,11 +228,11 @@ export function RequestSidebar({
                         </span>
                       )}
                     </Link>
-                  </li>
+                  </div>
                 );
               })}
               {canCreateWorkspace && onNewWorkspace && (
-                <li>
+                <div>
                   <button
                     type="button"
                     onClick={onNewWorkspace}
@@ -241,7 +241,7 @@ export function RequestSidebar({
                     <Plus className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
                     New workspace
                   </button>
-                </li>
+                </div>
               )}
             </Group>
           )}

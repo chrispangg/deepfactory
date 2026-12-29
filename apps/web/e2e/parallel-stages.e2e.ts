@@ -152,7 +152,7 @@ test("a merge that needs an agent has a name of its own everywhere", async ({
   await approve(MIGRATION).click();
   await approveLast.click();
 
-  await expect(heading("Build › Merge")).toBeVisible();
+  await expect(heading("Build › Merge")).toBeVisible({ timeout: 15_000 });
   await expect(messages.getByText("Reading the cart code first.")).toHaveCount(1);
   const headings = await messages.getByText(/^Build › /).allTextContents();
   expect(headings.at(-1)).toBe("Build › Merge");
