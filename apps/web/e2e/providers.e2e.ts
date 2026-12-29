@@ -654,8 +654,8 @@ test.describe("with sign-in on", () => {
     await expect(page).toHaveURL(`${AUTH_URL}/settings/admin/providers`);
     await expect(page.getByRole("heading", { name: "Providers", exact: true })).toBeVisible();
     await expect(page.getByRole("heading", { name: "Admin access required" })).toHaveCount(0);
-    // The live server's provider catalogue answers: all seven rows, none stored in this run.
-    await expect(page.locator("[data-slot=provider-row]")).toHaveCount(7);
+    // The live server's provider catalogue answers: all eight rows, none stored in this run.
+    await expect(page.locator("[data-slot=provider-row]")).toHaveCount(8);
     const deepseek = page.locator("[data-slot=provider-row][data-provider=deepseek]");
     await expect(deepseek).toContainText("Not configured");
     await expectNoSidewaysScroll(page);

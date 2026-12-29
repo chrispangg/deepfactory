@@ -784,12 +784,12 @@ export interface RepoSecretMutationResponse {
 }
 
 // Provider credentials (/api/v1/providers, admin-only, secrets are write-only)
-export type ProviderId = "anthropic" | "openai" | "google" | "openrouter" | "deepseek" | "github" | "npm";
+export type ProviderId = "anthropic" | "openai" | "google" | "openrouter" | "deepseek" | "github" | "npm" | "computesdk";
 
 /** Where a provider's key comes from: the encrypted store, the environment, or nowhere. */
 export type ProviderSource = "stored" | "env" | "none";
 
-export type ProviderKind = "model-provider" | "service";
+export type ProviderKind = "model-provider" | "service" | "sandbox";
 
 export type ProviderCredentialStatus = "untested" | "ok" | "error";
 

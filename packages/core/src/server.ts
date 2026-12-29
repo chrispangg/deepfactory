@@ -991,7 +991,7 @@ const PROVIDER_MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:/~@-]{0,199}$/;
 export interface ProviderRowPayload {
   id: ProviderId;
   label: string;
-  kind: "model-provider" | "service";
+  kind: "model-provider" | "service" | "sandbox";
   envVar: string;
   source: "stored" | "env" | "none";
   masked: string | null;

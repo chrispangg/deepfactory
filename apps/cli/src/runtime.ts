@@ -10,6 +10,7 @@ import {
 import { ClaudeCodeHarnessAdapter } from "@deepagentsdk/factory-adapter-harness-claude";
 import { CodexHarnessAdapter } from "@deepagentsdk/factory-adapter-harness-codex";
 import { MockHarnessAdapter } from "@deepagentsdk/factory-adapter-harness-mock";
+import { ComputeSdkSandboxProvider } from "@deepagentsdk/factory-adapter-sandbox-computesdk";
 import { DockerSandboxProvider, LocalSandboxProvider } from "@deepagentsdk/factory-adapter-sandbox-docker";
 import { EnvSecretProvider } from "@deepagentsdk/factory-adapter-secrets-env";
 import {
@@ -220,9 +221,14 @@ export function resolveEffectiveRuntimeProfile(
         poolManagementEndpoint: endpoint,
         ...(env.AZURE_ACR_REGISTRY ? { acrRegistry: env.AZURE_ACR_REGISTRY } : {}),
       };
+    } else if (sandboxKind === "computesdk") {
+      sandbox = {
+        provider: "computesdk",
+        ...(env.COMPUTESDK_API_KEY ? { apiKey: env.COMPUTESDK_API_KEY } : {}),
+      };
     } else {
       throw new Error(
-        `Unsupported sandbox '${sandboxKind}'. Supported: docker, local, azure-aca-sessions.`,
+        `Unsupported sandbox '${sandboxKind}'. Supported: docker, local, azure-aca-sessions, computesdk.`,
       );
     }
 
@@ -310,9 +316,16 @@ export function resolveEffectiveRuntimeProfile(
           ...(env.AZURE_ACR_REGISTRY ? { acrRegistry: env.AZURE_ACR_REGISTRY } : {}),
         },
       };
+    } else if (ov.sandbox === "computesdk") {
+      const apiKey =
+        profile.sandbox.provider === "computesdk" ? profile.sandbox.apiKey : env.COMPUTESDK_API_KEY;
+      profile = {
+        ...profile,
+        sandbox: { provider: "computesdk", ...(apiKey ? { apiKey } : {}) },
+      };
     } else {
       throw new Error(
-        `Unsupported sandbox '${ov.sandbox}'. Supported: docker, local, azure-aca-sessions.`,
+        `Unsupported sandbox '${ov.sandbox}'. Supported: docker, local, azure-aca-sessions, computesdk.`,
       );
     }
   }
@@ -542,6 +555,26 @@ export async function bootstrapRuntime(
         clientId: profile.sandbox.clientId,
         clientSecret: profile.sandbox.clientSecret,
       }),
+    });
+  } else if (profile.sandbox.provider === "computesdk") {
+    const sandboxConfig = profile.sandbox;
+    const apiKey =
+      sandboxConfig.apiKey?.trim() || providerAuthEnv(env, providerCredentials).COMPUTESDK_API_KEY?.trim();
+    if (!apiKey) {
+      await closeStateStore();
+      throw new Error(
+        "Sandbox 'computesdk' needs a ComputeSDK API key — save one in Settings → Providers → ComputeSDK, or set COMPUTESDK_API_KEY.",
+      );
+    }
+    sandboxProvider = new ComputeSdkSandboxProvider({
+      apiKey,
+      ...(sandboxConfig.template ? { template: sandboxConfig.template } : {}),
+      ...(sandboxConfig.modules ? { modules: sandboxConfig.modules } : {}),
+      ...(sandboxConfig.size ? { size: sandboxConfig.size } : {}),
+      ...(sandboxConfig.providerOrder ? { providerOrder: sandboxConfig.providerOrder } : {}),
+      ...(sandboxConfig.lifetimeMinutes ? { lifetimeMinutes: sandboxConfig.lifetimeMinutes } : {}),
+      ...(sandboxConfig.workspaceDir ? { workspaceDir: sandboxConfig.workspaceDir } : {}),
+      ...(sandboxConfig.baseUrl ? { baseUrl: sandboxConfig.baseUrl } : {}),
     });
   } else {
     await closeStateStore();

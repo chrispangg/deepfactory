@@ -28,8 +28,17 @@ function jsonResponse(body: unknown, status = 200): Response {
 }
 
 describe("PROVIDER_CATALOGUE", () => {
-  test("lists the seven providers in the documented order with their env vars", () => {
-    expect(PROVIDER_IDS).toEqual(["anthropic", "openai", "google", "openrouter", "deepseek", "github", "npm"]);
+  test("lists the eight providers in the documented order with their env vars", () => {
+    expect(PROVIDER_IDS).toEqual([
+      "anthropic",
+      "openai",
+      "google",
+      "openrouter",
+      "deepseek",
+      "github",
+      "npm",
+      "computesdk",
+    ]);
     expect(PROVIDER_CATALOGUE.map((entry) => entry.envVar)).toEqual([
       "ANTHROPIC_API_KEY",
       "OPENAI_API_KEY",
@@ -38,9 +47,13 @@ describe("PROVIDER_CATALOGUE", () => {
       "DEEPSEEK_API_KEY",
       "GITHUB_TOKEN",
       "NPM_READ_TOKEN",
+      "COMPUTESDK_API_KEY",
     ]);
     expect(PROVIDER_CATALOGUE.filter((entry) => entry.kind === "model-provider")).toHaveLength(5);
     expect(PROVIDER_CATALOGUE.find((entry) => entry.id === "npm")!.testable).toBe(false);
+    expect(PROVIDER_CATALOGUE.filter((entry) => entry.kind === "sandbox").map((entry) => entry.id)).toEqual([
+      "computesdk",
+    ]);
   });
 
   test("every built-in model id has a price in model-prices.json", () => {
@@ -65,6 +78,7 @@ describe("PROVIDER_CATALOGUE", () => {
       deepseek: ["deepseek-flash", "deepseek-v4-flash", "deepseek-v4-pro"],
       github: [],
       npm: [],
+      computesdk: [],
     });
     // Only the five model providers fall back to a built-in list; the services have no catalogue.
     expect(PROVIDER_CATALOGUE.filter((entry) => entry.kind === "service").map((entry) => entry.hasModelCatalogue)).toEqual([

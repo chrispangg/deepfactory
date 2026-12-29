@@ -7,7 +7,7 @@ Provider keys, the default agent and the first-run wizard live in the Control Pl
 
 ## Provider Keys in the UI
 
-- **Settings → Providers** (`/settings/admin/providers`) holds a key for each provider: Anthropic, OpenAI, Google Gemini, OpenRouter, DeepSeek, and the GitHub and npm registry tokens. When sign-in is on, only `admin` accounts see the page or can call `/api/v1/providers`.
+- **Settings → Providers** (`/settings/admin/providers`) holds a key for each provider: Anthropic, OpenAI, Google Gemini, OpenRouter, DeepSeek, the GitHub and npm registry tokens, and the ComputeSDK sandbox token. When sign-in is on, only `admin` accounts see the page or can call `/api/v1/providers`.
 - A stored key beats the environment. For every provider, DeepFactory uses the key stored in **Settings → Providers** first, then the same variable from the server's environment (or its `.env.secrets` file), then nothing.
 - A key stored in **Settings → Providers** takes effect on the next run, and on the next model call the server makes, without a restart or redeploy. Removing a stored key falls back to the environment variable on the very next run; if that isn't set either, the provider is unavailable. Changing an environment variable needs a restart — in Docker Compose, `docker compose up -d` or a redeploy.
 - Stored keys are write-only. No API response, error or log line contains a key: the page shows at most its last 4 characters, and a key is never prefilled into a form.
@@ -51,7 +51,7 @@ If you skip the wizard, or remove the last stored key, and no provider variable 
 
 ## Providers Page (`/settings/admin/providers`)
 
-**Settings → Providers** sits above **Repo secrets** in the Admin section. Each row is one provider, in the order Anthropic, OpenAI, Google Gemini, OpenRouter, DeepSeek, then the GitHub and npm registry tokens under **Repository & registry tokens**.
+**Settings → Providers** sits above **Repo secrets** in the Admin section. Each row is one provider, in the order Anthropic, OpenAI, Google Gemini, OpenRouter, DeepSeek, then the GitHub and npm registry tokens under **Repository & registry tokens**, and **ComputeSDK** under **Sandbox providers**. The ComputeSDK key is what the `computesdk` sandbox provider uses for cloud agent runs — see [Runners & Sandboxes](/docs/foundry-config/runners-and-sandboxes#sandbox-providers).
 
 | Column | What it shows |
 | --- | --- |
