@@ -62,6 +62,7 @@ import { addSecondAttemptNote, planCutOffRun, SERVER_STOPPED } from "./interrupt
 import { LimitedSandbox, type ReachedLimit } from "./limited-sandbox.ts";
 import { DEFAULT_RUN_LIMITS, MAX_CHILD_RUNS } from "./run-limits.ts";
 import { ModelConnector, type ModelAccess } from "./model-access.ts";
+import { isTransientPiConnectionError } from "./pi-harness.ts";
 import { ModelGateway, type ModelSession } from "./model-gateway.ts";
 import type { ModelCall, ModelPrices } from "./model-usage.ts";
 import { joinNames, type StageConflict } from "./parallel-stages.ts";
@@ -317,6 +318,9 @@ const AGENT_ACTIVITY: ReadonlySet<NormalizedEvent["kind"]> = new Set([
   "tool_result",
   "usage",
 ]);
+
+/** One extra attempt for a transient model connection error before the agent has done any work. */
+const MAX_PRE_AGENT_MODEL_CONNECTION_RETRIES = 1;
 
 function extractRunBudget(inputs: Record<string, unknown> | undefined): RunBudgetConfig | undefined {
   const raw = inputs?.budget;
@@ -2251,6 +2255,7 @@ export class CloudAgentRunEngine {
           emitMeta,
         );
       let isFirstTurn = true;
+      const modelConnectionRetries = new Map<string, number>();
 
       // Phase B: Execute all queued turns inside this live sandbox
       while (true) {
@@ -2324,6 +2329,7 @@ export class CloudAgentRunEngine {
         const expectsSession = !isFirstTurn || hasSavedSession;
         isFirstTurn = false;
 
+        const sessionIdBeforeTurn = sessionId;
         const cmdSpec = harness.buildCommand({
           prompt:
             nextMsg.startedAt && nextMsg.id === initialRun.restartedMessageId
@@ -2378,6 +2384,7 @@ export class CloudAgentRunEngine {
         // resumed, the turn starts over and they'd only confuse people.
         const heldEvents: NormalizedEvent[] = [];
         let agentStarted = !sessionId;
+        let sawAgentActivity = false;
         let earlyOutput = "";
         const flushHeldEvents = async (): Promise<boolean> => {
           for (const event of heldEvents.splice(0)) {
@@ -2386,6 +2393,7 @@ export class CloudAgentRunEngine {
           return true;
         };
         const receiveEvent = async (event: NormalizedEvent): Promise<boolean> => {
+          if (AGENT_ACTIVITY.has(event.kind)) sawAgentActivity = true;
           heldEvents.push(event);
           agentStarted ||= AGENT_ACTIVITY.has(event.kind);
           return agentStarted ? flushHeldEvents() : true;
@@ -2420,6 +2428,39 @@ export class CloudAgentRunEngine {
           const event = harness.parseOutputLine(lineBuf);
           if (event) {
             await receiveEvent(event);
+          }
+        }
+
+        const failureSummary =
+          agentResult?.status === "failed"
+            ? agentResult.summary
+            : exitCode !== 0
+              ? redactor.redactString(stderrTail).trim()
+              : undefined;
+        const transientPiConnection =
+          harness.type === "pi" &&
+          !sawAgentActivity &&
+          (agentResult?.status === "failed" || exitCode !== 0) &&
+          isTransientPiConnectionError(failureSummary);
+        if (transientPiConnection && !combinedAbort.aborted) {
+          const retried = modelConnectionRetries.get(nextMsg.id) ?? 0;
+          if (retried < MAX_PRE_AGENT_MODEL_CONNECTION_RETRIES) {
+            modelConnectionRetries.set(nextMsg.id, retried + 1);
+            const detail = redactor.redactString(failureSummary ?? "").trim();
+            await this.emit(
+              runId,
+              {
+                kind: "error",
+                code: "MODEL_CONNECTION_RETRY",
+                message: `Agent '${harness.type}' couldn't reach its model before doing any work${detail ? ` (${detail})` : ""}. Trying once more.`,
+                fatal: false,
+              },
+              emitMeta,
+            );
+            sessionId = sessionIdBeforeTurn;
+            await this.stateStore.updateRunMessage(nextMsg.id, { status: "queued" });
+            activeTurn = undefined;
+            continue;
           }
         }
 

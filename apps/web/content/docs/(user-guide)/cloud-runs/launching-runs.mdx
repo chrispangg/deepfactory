@@ -3,7 +3,7 @@ title: Launching Runs
 description: Launch standalone Cloud Agent Runs from the Web UI, CLI, REST API, or interactive GitHub, Slack, and Teams mentions.
 ---
 
-You can launch Cloud Agent Runs from four surfaces: the Web Control Plane, the `deepfactory` CLI, the REST API, or interactive chat and PR comments.
+You can launch Cloud Agent Runs from four surfaces: the Web Control Plane, the `deepfactory` CLI, the REST API, or interactive chat and PR comments. Before the agent starts, each new sandbox runs its own model gateway connectivity test; if that test fails, the run falls back to direct provider keys with a `MODEL_CALLED_BY_AGENT` warning instead of failing on an unreachable gateway path.
 
 ## Web Control Plane
 

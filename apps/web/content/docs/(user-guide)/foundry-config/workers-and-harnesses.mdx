@@ -116,7 +116,7 @@ This needs no settings. DeepFactory finds out which provider the agent uses, inc
 
 For a provider that isn't in the first table, add its key to the worker's `secrets`, for example `MISTRAL_API_KEY`.
 
-When a run starts in a new image, DeepFactory first starts the agent once to check that its requests reach the server. That takes a few seconds, uses no tokens, and happens again after the server restarts.
+DeepFactory starts the agent once in each new sandbox to check that its requests reach the server, so a placement that can't reach a gateway or tunnel can't reuse a cached success from another sandbox. That takes a few seconds and uses no tokens. If the gateway test fails, the run falls back to the agent calling its provider directly with the `MODEL_CALLED_BY_AGENT` warning instead of failing on the unreachable path; the reason names only the gateway's host and port, not its path or credentials.
 
 ### When the Agent Calls Its Model Itself
 
@@ -127,7 +127,7 @@ Some agents can't work through the server. They still run, but the key or login 
 - **A key that is part of the sandbox image.** Move it to **Settings → Providers**, the server's environment, or the worker's `secrets`.
 - **Custom agents**, because DeepFactory doesn't know how to give them another address.
 - **A remote sandbox that can't reach the server** — Azure Container Apps and ComputeSDK sandboxes, until you set [`server.publicUrl`](/docs/self-hosting/runtime-yaml#server) (or `DEEPFACTORY_PUBLIC_URL`) to a public HTTPS address that reaches the Control Plane.
-- **An agent whose test request didn't reach the server.** The warning shows the last thing it said.
+- **An agent whose test request didn't reach the server.** The warning shows the last thing it said and the redacted host and port of the model gateway it tried.
 
 If the worker has a `networkPolicy`, allow the provider's host for these agents.
 
@@ -172,6 +172,8 @@ What Pi can't do in DeepFactory:
 - **Use MCP servers that only support the old SSE transport.** Local commands and streamable HTTP work.
 - **Use its settings in the image.** DeepFactory gives Pi its own settings folder, so it ignores `~/.pi/agent`, including a login saved there.
 - **Say which model it uses at the start.** A run without a `model` doesn't show the one Pi chose.
+
+DeepFactory stages Pi's `settings.json` with a slightly longer retry budget for transient connection errors (`retry.maxRetries: 4`, `retry.baseDelayMs: 3000`). If Pi still reports `Connection error`, `ECONNREFUSED`, or `ETIMEDOUT` before any assistant output, tool call, or usage, DeepFactory classifies it as transient and retries the turn once with a non-fatal `MODEL_CONNECTION_RETRY` event. After the agent has produced activity it doesn't retry automatically, to avoid duplicate work or spend.
 
 ## Declarative Custom CLI Harnesses
 

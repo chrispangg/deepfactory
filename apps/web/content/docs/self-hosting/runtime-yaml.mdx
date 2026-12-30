@@ -414,6 +414,10 @@ its model calls are counted as they happen. Without it, remote sandboxes can't r
 the agent calls its model provider directly (see
 [When the Agent Calls Its Model Itself](/docs/foundry-config/workers-and-harnesses#when-the-agent-calls-its-model-itself)).
 
+Each sandbox is tested separately before its agent starts. If that test fails, the run falls back to
+the agent calling its provider directly with a `MODEL_CALLED_BY_AGENT` warning that names only the
+gateway's host and port, instead of failing on an unreachable gateway path.
+
 The gateway checks each run's own token and only forwards the paths a run may use, so the public
 address doesn't open the Control Plane's authenticated `/api/` routes or the model providers' keys.
 Keep a Cloudflare Access login or similar off the `/model-gateway/` and `/api/v1/mcp/multi-agent`

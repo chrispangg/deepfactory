@@ -21,7 +21,7 @@ export interface ConnectModelsRequest {
   harness: HarnessAdapter;
   sandbox: SandboxProvider;
   handle: SandboxHandle;
-  /** Identifies the sandbox's image, so that each one is tested only once. */
+  /** Identifies the sandbox image and target, for diagnostics. */
   targetRef: string;
   authEnv: Record<string, string>;
   model?: string;
@@ -88,10 +88,31 @@ export class ModelConnector {
       endpoints: routes.map((route) => ({ ...route, url: `${sessionUrl}${route.id}` })),
     };
 
-    const setup = JSON.stringify([req.targetRef, handle.rootDir === undefined, harness.type, routes]);
+    // A test result belongs to one sandbox: another placement can't use the same gateway or tunnel.
+    const setup = JSON.stringify([
+      req.targetRef,
+      handle.sandboxId ?? "",
+      handle.rootDir === undefined,
+      harness.type,
+      routes,
+    ]);
     if (!this.tested.has(setup)) {
-      await this.test(req, access);
-      this.tested.add(setup);
+      try {
+        await this.test(req, access);
+        this.tested.add(setup);
+      } catch (err) {
+        if (req.signal?.aborted) throw err;
+        const host = modelGatewayHost(sessionUrl);
+        if (err instanceof ModelRouteError) {
+          throw new ModelRouteError(
+            err.message.includes(host) ? err.message : `${err.message} (model gateway at ${host})`,
+          );
+        }
+        const detail = err instanceof Error ? err.message : String(err);
+        throw new ModelRouteError(
+          `it couldn't reach the model gateway at ${host}${detail ? ` (${detail})` : ""}`,
+        );
+      }
     }
     return access;
   }
@@ -154,11 +175,22 @@ export class ModelConnector {
     signal?.throwIfAborted();
     if (!reached.signal.aborted) {
       const said = output.trim().split("\n").at(-1)!.slice(0, 200);
-      throw new ModelRouteError(`it didn't call the server when tested${said ? ` ("${said}")` : ""}`);
+      const host = modelGatewayHost(req.sessionUrl);
+      throw new ModelRouteError(`it didn't call the model gateway at ${host} when tested${said ? ` ("${said}")` : ""}`);
     }
 
     const leftovers = harness.sessionStatePaths.map((path) => resolveInSandbox(handle.rootDir, path));
     if (leftovers.length > 0) await this.createRunner(req)(["rm", "-rf", ...leftovers]);
+  }
+}
+
+/** Only the gateway's host and port are safe to record; paths, queries and credentials stay out. */
+function modelGatewayHost(url: string | undefined): string {
+  if (!url) return "the model gateway";
+  try {
+    return new URL(url).host || "the model gateway";
+  } catch {
+    return "the model gateway";
   }
 }
 

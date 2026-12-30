@@ -31,6 +31,16 @@ const PI_PROVIDERS: Array<ModelRoute & { /** What Pi's base URL has after `upstr
 /** Pi calls OpenRouter's Claude models with Anthropic's API, except for the batch ones. */
 const OPENROUTER_CLAUDE = /^openrouter\/~?anthropic\/(?!.*:batch)/;
 
+/** Verified against Pi's settings schema and defaults (`retry.maxRetries`, `retry.baseDelayMs`). */
+const PI_SETTINGS = {
+  retry: { enabled: true, maxRetries: 4, baseDelayMs: 3000 },
+};
+
+/** Whether Pi's failure text is a transient model-connection failure. */
+export function isTransientPiConnectionError(message: string | undefined): boolean {
+  return typeof message === "string" && /connection error|ECONNREFUSED|ETIMEDOUT/i.test(message);
+}
+
 export class PiHarnessAdapter implements HarnessAdapter {
   readonly type = "pi";
   readonly sessionStatePaths: string[];
@@ -94,6 +104,7 @@ export class PiHarnessAdapter implements HarnessAdapter {
       else if (command) mcpServers[name] = { command, ...(args ? { args } : {}), ...(env ? { env } : {}), exposure };
     }
     files[`${runtimeDir}/agent/mcp.json`] = `${JSON.stringify({ mcpServers }, null, 2)}\n`;
+    files[`${runtimeDir}/agent/settings.json`] = `${JSON.stringify(PI_SETTINGS, null, 2)}\n`;
 
     if (ctx.modelEndpoints) {
       const providers = Object.fromEntries(

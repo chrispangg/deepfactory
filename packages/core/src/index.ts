@@ -260,7 +260,7 @@ export {
   type GeminiCliAdapterOptions,
   type OpenCodeAdapterOptions,
 } from "./custom-harnesses.ts";
-export { type PiAdapterOptions, PiHarnessAdapter } from "./pi-harness.ts";
+export { isTransientPiConnectionError, type PiAdapterOptions, PiHarnessAdapter } from "./pi-harness.ts";
 export {
   resolveEnvironmentAuth,
   resolveRunAgent,
