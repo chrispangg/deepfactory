@@ -1,7 +1,23 @@
-import { expect, homeContent, homeRegion, homeRow, test, useSampleData } from "./fixtures";
+import { expect, homeContent, homeRegion, homeRow, test, useSampleData, type Page } from "./fixtures";
 
 const APPROVAL_TITLE = "Add idempotency keys and webhook retry ledger to checkout payments API";
 const FAILED_TITLE = "Harden Stripe invoice.payment_failed webhook deduplication";
+
+const sidebarNav = (page: Page) => page.getByRole("navigation", { name: "Runs" });
+const settledToggle = (page: Page) => sidebarNav(page).getByRole("button", { name: /settled \(\d+\)/ });
+
+async function openMobileSidebar(page: Page, isMobile: boolean) {
+  if (isMobile) {
+    await page.getByRole("button", { name: "Show runs sidebar" }).click();
+  }
+  await expect(sidebarNav(page)).toBeVisible();
+}
+
+async function closeMobileSidebar(page: Page, isMobile: boolean) {
+  if (!isMobile) return;
+  await page.getByRole("button", { name: "Hide sidebar" }).click();
+  await expect(sidebarNav(page)).toBeHidden();
+}
 
 test("settling via the row button hides it, Show settled keeps approvals reachable, and un-settle restores it", async ({
   page,
@@ -16,8 +32,7 @@ test("settling via the row button hides it, Show settled keeps approvals reachab
   await expect(needsYou).toContainText(APPROVAL_TITLE);
 
   if (!isMobile) {
-    const sidebar = page.getByRole("navigation", { name: "Runs" });
-    await expect(sidebar.getByRole("link", { name: APPROVAL_TITLE })).toBeVisible();
+    await expect(sidebarNav(page).getByRole("link", { name: APPROVAL_TITLE })).toBeVisible();
   }
 
   await needsYou.getByRole("button", { name: `Settle: ${APPROVAL_TITLE}` }).click();
@@ -25,19 +40,21 @@ test("settling via the row button hides it, Show settled keeps approvals reachab
   await expect(homeRegion(page, "Needs you")).not.toContainText(APPROVAL_TITLE);
   await expect(page.getByRole("status").filter({ hasText: "Settled" })).toContainText(APPROVAL_TITLE);
 
-  if (!isMobile) {
-    const sidebar = page.getByRole("navigation", { name: "Runs" });
-    await expect(sidebar.getByRole("link", { name: APPROVAL_TITLE })).toHaveCount(0);
-    await expect(sidebar.getByRole("button", { name: /Show settled/ })).toBeVisible();
-  }
+  await openMobileSidebar(page, isMobile);
+  const sidebar = sidebarNav(page);
+  await expect(sidebar.getByRole("link", { name: APPROVAL_TITLE })).toHaveCount(0);
+  await expect(settledToggle(page)).toBeVisible();
+  await expect(settledToggle(page)).toHaveText(/Show settled \(1\)/);
+  await expect(settledToggle(page)).toHaveAttribute("aria-pressed", "false");
+  // The toggle lives only at the bottom of the sidebar, not in the home content.
+  await expect(homeContent(page).getByRole("button", { name: /settled \(/ })).toHaveCount(0);
+  await settledToggle(page).click();
 
-  const show = homeContent(page).getByRole("button", { name: /Show settled \(1\)/ });
-  await expect(show).toBeVisible();
-  await expect(show).toHaveAttribute("aria-pressed", "false");
-  await show.click();
-
-  const hide = homeContent(page).getByRole("button", { name: /Hide settled \(1\)/ });
+  const hide = settledToggle(page);
+  await expect(hide).toHaveText(/Hide settled \(1\)/);
   await expect(hide).toHaveAttribute("aria-pressed", "true");
+  await closeMobileSidebar(page, isMobile);
+
   const settledSection = homeRegion(page, "Settled");
   await expect(settledSection).toContainText(APPROVAL_TITLE);
   // A settled approval stays visible and answerable while Show settled is on.
@@ -47,19 +64,26 @@ test("settling via the row button hides it, Show settled keeps approvals reachab
   await expect(homeRegion(page, "Settled")).toHaveCount(0);
   await expect(homeRegion(page, "Needs you")).toContainText(APPROVAL_TITLE);
   await expect(homeRegion(page, "Needs you").getByRole("listitem")).toHaveCount(3);
-  await expect(homeContent(page).getByRole("button", { name: /Show settled/ })).toHaveCount(0);
+  await expect(homeContent(page).getByRole("button", { name: /settled \(/ })).toHaveCount(0);
+
+  await openMobileSidebar(page, isMobile);
+  await expect(settledToggle(page)).toHaveCount(0);
 
   if (!isMobile) {
     // Settling from the sidebar updates the home list through the shared store.
-    const sidebar = page.getByRole("navigation", { name: "Runs" });
-    await sidebar.getByRole("button", { name: `Settle: ${APPROVAL_TITLE}` }).click();
+    await sidebarNav(page).getByRole("button", { name: `Settle: ${APPROVAL_TITLE}` }).click();
     await expect(homeRegion(page, "Needs you")).not.toContainText(APPROVAL_TITLE);
-    await expect(homeContent(page).getByRole("button", { name: /settled \(1\)/ })).toBeVisible();
+    await expect(settledToggle(page)).toBeVisible();
     await expect(homeRegion(page, "Settled")).toContainText(APPROVAL_TITLE);
+  } else {
+    await closeMobileSidebar(page, isMobile);
   }
 });
 
-test("search finds settled matches and offers Show settled", async ({ page }) => {
+test("search finds settled matches and offers Show settled in the sidebar", async ({
+  page,
+  isMobile,
+}) => {
   await useSampleData(page);
   await page.goto("/");
   await homeRegion(page, "Needs you")
@@ -68,7 +92,11 @@ test("search finds settled matches and offers Show settled", async ({ page }) =>
   await page.goto(`/?${new URLSearchParams({ q: "idempotency keys" }).toString()}`);
   await expect(homeRegion(page, "Needs you")).toHaveCount(0);
   await expect(page.getByText(/All runs matching .*idempotency keys.* are settled/)).toBeVisible();
-  await homeContent(page).getByRole("button", { name: /Show settled \(1\)/ }).click();
+  await expect(page.getByText(/Turn on Show settled at the bottom of the sidebar/)).toBeVisible();
+  await expect(homeContent(page).getByRole("button", { name: /settled \(/ })).toHaveCount(0);
+  await openMobileSidebar(page, isMobile);
+  await settledToggle(page).click();
+  await closeMobileSidebar(page, isMobile);
   await expect(homeRegion(page, "Settled")).toContainText(APPROVAL_TITLE);
 });
 
@@ -98,6 +126,7 @@ test("swiping a row horizontally settles it and Undo brings it back", async ({ p
 test("a settled request resurfaces in Needs you when its timestamp changes", async ({
   page,
   request,
+  isMobile,
 }, testInfo) => {
   const title = `Settle resurface ${testInfo.project.name}-${testInfo.testId.slice(-6)}-${testInfo.retry}`;
   const created = await request.post("/api/tasks", { data: { prompt: title } });
@@ -112,7 +141,10 @@ test("a settled request resurfaces in Needs you when its timestamp changes", asy
   const needsYou = homeRegion(page, "Needs you");
   await needsYou.getByRole("button", { name: `Settle: ${title}` }).click();
   await expect(homeRegion(page, "Needs you")).toHaveCount(0);
-  await expect(homeContent(page).getByRole("button", { name: /Show settled \(1\)/ })).toBeVisible();
+  await expect(homeContent(page).getByRole("button", { name: /settled \(/ })).toHaveCount(0);
+  await openMobileSidebar(page, isMobile);
+  await expect(settledToggle(page)).toBeVisible();
+  await closeMobileSidebar(page, isMobile);
 
   let shiftTimestamp = false;
   await page.route("**/api/gates", async (route) => {
@@ -142,5 +174,8 @@ test("a settled request resurfaces in Needs you when its timestamp changes", asy
   await page.reload();
 
   await expect(homeRegion(page, "Needs you")).toContainText(title);
-  await expect(homeContent(page).getByRole("button", { name: /Show settled/ })).toHaveCount(0);
+  await expect(homeContent(page).getByRole("button", { name: /settled \(/ })).toHaveCount(0);
+  await openMobileSidebar(page, isMobile);
+  await expect(settledToggle(page)).toHaveCount(0);
+  await closeMobileSidebar(page, isMobile);
 });

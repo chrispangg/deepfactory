@@ -212,6 +212,7 @@ export function RequestSidebar({
   isSampleMode,
   user,
   onCollapse,
+  variant = "sidebar",
 }: {
   requests: RequestItem[];
   /** The open chat's task or run ID. */
@@ -224,6 +225,8 @@ export function RequestSidebar({
   isSampleMode: boolean;
   user: string | null;
   onCollapse: () => void;
+  /** `drawer` renders the same sidebar as a phone slide-over. */
+  variant?: "sidebar" | "drawer";
 }) {
   const [width, setWidth] = useState(() => {
     const stored = Number(browserStorage.get(SIDEBAR_WIDTH_KEY));
@@ -252,8 +255,13 @@ export function RequestSidebar({
     <>
       <aside
         aria-label="Runs"
-        style={{ width: `${width}px` }}
-        className="hidden shrink-0 flex-col bg-background lg:flex"
+        style={variant === "sidebar" ? { width: `${width}px` } : undefined}
+        className={cn(
+          "bg-background",
+          variant === "drawer"
+            ? "fixed inset-y-0 left-0 z-50 flex w-[min(20rem,85vw)] flex-col border-r border-border shadow-2xl lg:hidden"
+            : "hidden shrink-0 flex-col lg:flex",
+        )}
       >
       <div className="flex h-12 shrink-0 items-center justify-between border-b border-border pr-2 pl-3.5">
         <Link
@@ -375,25 +383,6 @@ export function RequestSidebar({
               </button>
             </div>
           )}
-          {settled.length > 0 && (
-            <div>
-              <button
-                type="button"
-                aria-pressed={showSettled}
-                onClick={() => setShowSettled(!showSettled)}
-                className={cn(
-                  "flex h-7 w-full items-center justify-between rounded-md px-2 font-mono text-[11px] text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-signal",
-                  showSettled && "bg-muted text-foreground",
-                )}
-              >
-                <span className="inline-flex items-center gap-1.5">
-                  <ArchiveRestore className="size-3.5" aria-hidden />
-                  {showSettled ? "Hide settled" : "Show settled"}
-                </span>
-                <span className="tabular-nums">({settled.length})</span>
-              </button>
-            </div>
-          )}
           {groups.needsYou.length > 0 && (
             <Group title="Needs you" count={groups.needsYou.length} signal>
               {groups.needsYou.map((request) => (
@@ -452,6 +441,25 @@ export function RequestSidebar({
             </Group>
           )}
         </div>
+        {settled.length > 0 && (
+          <div className="shrink-0 border-t border-border px-2 py-1.5">
+            <button
+              type="button"
+              aria-pressed={showSettled}
+              onClick={() => setShowSettled(!showSettled)}
+              className={cn(
+                "flex h-6 w-full items-center justify-between rounded-md px-1.5 font-mono text-[11px] text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-signal",
+                showSettled && "text-foreground",
+              )}
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <ArchiveRestore className="size-3" aria-hidden />
+                {showSettled ? "Hide settled" : "Show settled"}{" "}
+                <span className="tabular-nums">({settled.length})</span>
+              </span>
+            </button>
+          </div>
+        )}
       </nav>
       <div className="flex shrink-0 items-center gap-1 border-t border-border p-2 font-mono">
         {user && (
@@ -478,14 +486,16 @@ export function RequestSidebar({
         </div>
       </div>
       </aside>
-      <ResizeHandle
-        label="Resize sidebar"
-        edge="right"
-        width={width}
-        minWidth={MIN_SIDEBAR_WIDTH}
-        maxWidth={MAX_SIDEBAR_WIDTH}
-        onWidthChange={setWidth}
-      />
+      {variant === "sidebar" && (
+        <ResizeHandle
+          label="Resize sidebar"
+          edge="right"
+          width={width}
+          minWidth={MIN_SIDEBAR_WIDTH}
+          maxWidth={MAX_SIDEBAR_WIDTH}
+          onWidthChange={setWidth}
+        />
+      )}
     </>
   );
 }

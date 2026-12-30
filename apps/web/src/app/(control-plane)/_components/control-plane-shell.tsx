@@ -5,6 +5,7 @@ import {
   BookOpen,
   FolderKanban,
   Loader2,
+  PanelLeftOpen,
   RefreshCw,
   Search,
   Settings,
@@ -199,6 +200,19 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
           </Link>
 
           <div className="ml-auto flex items-center gap-0.5 sm:gap-1">
+            {isHome && (
+              <button
+                type="button"
+                aria-label="Show runs sidebar"
+                title="Show runs sidebar"
+                onClick={() =>
+                  window.dispatchEvent(new Event("deepfactory:open-mobile-sidebar"))
+                }
+                className="flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-signal"
+              >
+                <PanelLeftOpen className="h-4 w-4" aria-hidden />
+              </button>
+            )}
             {coordinatorEnabled && !process.env.NEXT_PUBLIC_DEMO_REQUEST && (
               <TopBarLink
                 href={MANAGER_PATH}

@@ -1,6 +1,6 @@
 "use client";
 
-import { ArchiveRestore, Search, X } from "lucide-react";
+import { Search, X } from "lucide-react";
 import { type ReactNode, useId, useMemo, useState } from "react";
 import { groupRequests, matchesSearch, type RequestItem } from "@/lib/requests";
 import { getStageNames } from "@/lib/stages";
@@ -101,7 +101,7 @@ export function RequestsHome({
   const nowMs = useLiveClock(true, 30_000);
   const isOpened = useOpenedRequests(requests, isSampleMode);
   const { state: settledState, settle, unsettle } = useSettledRequests(isSampleMode);
-  const [showSettled, setShowSettled] = useShowSettled();
+  const [showSettled] = useShowSettled();
   const [settledNotice, setSettledNotice] = useState<{ id: string; title: string } | null>(null);
   const [showAllDone, setShowAllDone] = useState(false);
 
@@ -226,24 +226,6 @@ export function RequestsHome({
             </button>
           </div>
         )}
-        {settled.length > 0 && (
-          <div className="flex justify-end">
-            <button
-              type="button"
-              aria-pressed={showSettled}
-              onClick={() => setShowSettled(!showSettled)}
-              className={cn(
-                "inline-flex h-7 items-center gap-1.5 rounded-md border bg-card px-2.5 font-mono text-xs text-muted-foreground outline-none hover:border-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-signal",
-                showSettled ? "border-foreground text-foreground" : "border-border",
-              )}
-            >
-              <ArchiveRestore className="size-3.5" aria-hidden />
-              {showSettled ? "Hide settled" : "Show settled"}
-              <span className="tabular-nums">({settled.length})</span>
-            </button>
-          </div>
-        )}
-
         {isEmpty && (
           <p className="text-sm text-muted-foreground">
             {query
@@ -258,7 +240,7 @@ export function RequestsHome({
             {query
               ? `All runs matching "${query}" are settled.`
               : "All runs are settled."}{" "}
-            Use Show settled to view them.
+            Turn on Show settled at the bottom of the sidebar to view them.
           </p>
         )}
         {groups.needsYou.length > 0 && (
