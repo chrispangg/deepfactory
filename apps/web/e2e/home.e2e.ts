@@ -5,6 +5,7 @@ import {
   homeContent,
   homeRegion,
   homeRow,
+  openHomeDrawer,
   type Page,
   signIn,
   test,
@@ -256,7 +257,11 @@ test("the home sidebar opens other sessions and workspaces and can be hidden", a
   const sidebar = page.getByRole("navigation", { name: "Runs" });
   if (isMobile) {
     await expect(sidebar).toBeHidden();
+    await openHomeDrawer(page);
+    await expect(sidebar).toBeVisible();
+    await expect(sidebar.getByRole("link", { name: "New run" })).toBeVisible();
     await expect(page.getByRole("link", { name: "Settings" })).toBeVisible();
+    await expectNoSidewaysScroll(page);
     return;
   }
   await expect(sidebar).toBeVisible();

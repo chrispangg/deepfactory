@@ -1,5 +1,7 @@
 import {
+  ArchiveRestore,
   Check,
+  CheckCheck,
   CircleAlert,
   CircleDot,
   CircleX,
@@ -16,6 +18,7 @@ import { Button } from "@/components/ui/button";
 import { chatRoute } from "@/lib/control-plane-routes";
 import { formatAge, type RequestItem, type RequestState } from "@/lib/requests";
 import { describePlace, describeVisit, type StageStep, withAnswerSent } from "@/lib/stages";
+import { useSwipeAction } from "@/lib/use-swipe-action";
 import { cn } from "@/lib/utils";
 import type { GateRecord } from "@/types/api";
 
@@ -169,6 +172,9 @@ export function RequestRow({
   canApprove,
   approvingGateIds,
   onApprove,
+  isSettled = false,
+  onSettle,
+  onUnsettle,
 }: {
   request: RequestItem;
   hasProgressColumn: boolean;
@@ -178,6 +184,10 @@ export function RequestRow({
   canApprove: boolean;
   approvingGateIds: ReadonlyMap<string, unknown>;
   onApprove: (gate: GateRecord) => void;
+  /** Settled rows are muted and offer un-settling instead of settling. */
+  isSettled?: boolean;
+  onSettle?: () => void;
+  onUnsettle?: () => void;
 }) {
   const waiting = request.gates.filter((gate) => !approvingGateIds.has(gate.id));
   const answeredStages = request.gates.flatMap((gate) =>
@@ -206,17 +216,77 @@ export function RequestRow({
   };
   const place = isWaiting && !areSeveral ? placeOf(gate?.stageName) : "";
   const others = isWaiting ? describeOthers(request.currentStages) : "";
+  const settleAction = isSettled ? onUnsettle : onSettle;
+  const settleLabel = isSettled ? "Un-settle" : "Settle";
+  const armedLabel = isSettled ? "Release to un-settle" : "Release to settle";
+  const { offset, dragging, ready, handlers } = useSwipeAction({
+    disabled: !settleAction,
+    onAction: () => settleAction?.(),
+  });
 
   return (
     <li
       className={cn(
-        "relative grid grid-cols-[1rem_minmax(0,1fr)_auto] gap-x-3 border-b border-border py-3.5 last:border-b-0",
-        isWaiting && "border-l-2 border-l-signal bg-signal-surface px-3",
-        !isDone && "sm:grid-cols-[1rem_minmax(0,1fr)_auto_auto]",
-        hasProgressColumn &&
-          "lg:grid-cols-[1rem_minmax(0,1fr)_18.75rem_4.5rem_5.25rem] lg:grid-rows-[auto_auto_1fr]",
+        "relative overflow-hidden border-b border-border last:border-b-0",
+        isWaiting && "border-l-2 border-l-signal",
+        isSettled && "bg-muted/30",
       )}
     >
+      {settleAction && offset !== 0 && (
+        <div
+          aria-hidden
+          className={cn(
+            "pointer-events-none absolute inset-0 flex items-center justify-between px-3 font-mono text-[11px] font-medium",
+            ready
+              ? isSettled
+                ? "bg-secondary text-foreground"
+                : "bg-signal-surface text-signal-text"
+              : "bg-muted text-muted-foreground",
+          )}
+        >
+          <span
+            className={cn(
+              "inline-flex items-center gap-1.5",
+              offset >= 0 ? "opacity-100" : "opacity-0",
+            )}
+          >
+            {isSettled ? (
+              <ArchiveRestore className="size-3.5" aria-hidden />
+            ) : (
+              <CheckCheck className="size-3.5" aria-hidden />
+            )}
+            {ready && offset > 0 ? armedLabel : settleLabel}
+          </span>
+          <span
+            className={cn(
+              "inline-flex items-center gap-1.5",
+              offset < 0 ? "opacity-100" : "opacity-0",
+            )}
+          >
+            {ready && offset < 0 ? armedLabel : settleLabel}
+            {isSettled ? (
+              <ArchiveRestore className="size-3.5" aria-hidden />
+            ) : (
+              <CheckCheck className="size-3.5" aria-hidden />
+            )}
+          </span>
+        </div>
+      )}
+      <div
+        {...handlers}
+        style={offset ? { transform: `translateX(${offset}px)` } : undefined}
+        className={cn(
+          "relative grid grid-cols-[1rem_minmax(0,1fr)_auto] touch-pan-y gap-x-3 bg-background py-3.5",
+          isWaiting && "bg-signal-surface px-3",
+          isSettled && "bg-muted",
+          !isDone && "sm:grid-cols-[1rem_minmax(0,1fr)_auto_auto]",
+          hasProgressColumn &&
+            "lg:grid-cols-[1rem_minmax(0,1fr)_18.75rem_4.5rem_5.25rem] lg:grid-rows-[auto_auto_1fr]",
+          dragging
+            ? "select-none"
+            : "motion-safe:transition-transform motion-safe:duration-150 motion-reduce:transition-none",
+        )}
+      >
       <Icon className={cn("mt-0.5 h-4 w-4", className)} aria-hidden />
       <Link
         href={href}
@@ -271,14 +341,30 @@ export function RequestRow({
       )}
       <span
         className={cn(
-          "col-start-3 row-start-1 flex justify-end gap-2 pt-px font-mono text-xs whitespace-nowrap text-muted-foreground tabular-nums",
+          "col-start-3 row-start-1 flex items-center justify-end gap-2 pt-px font-mono text-xs whitespace-nowrap text-muted-foreground tabular-nums",
           (action || isWaiting) && "sm:row-span-3 sm:self-center",
           hasProgressColumn && "lg:col-start-4 lg:row-span-3 lg:self-center",
           hasProgressColumn && isDone && "lg:col-span-2",
         )}
       >
         {isDone && <DoneNote request={request} />}
+        {isSettled && <span className="sr-only">Settled</span>}
         {formatAge(request.since, nowMs)}
+        {settleAction && (
+          <button
+            type="button"
+            aria-label={`${settleLabel}: ${request.title}`}
+            title={settleLabel}
+            onClick={settleAction}
+            className="relative z-10 inline-flex size-6 items-center justify-center rounded-md border border-border bg-card text-muted-foreground outline-none hover:border-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-signal"
+          >
+            {isSettled ? (
+              <ArchiveRestore className="size-3.5" aria-hidden />
+            ) : (
+              <CheckCheck className="size-3.5" aria-hidden />
+            )}
+          </button>
+        )}
       </span>
       {action && (
         <Button
@@ -322,6 +408,7 @@ export function RequestRow({
           </Button>
         </div>
       )}
+      </div>
     </li>
   );
 }

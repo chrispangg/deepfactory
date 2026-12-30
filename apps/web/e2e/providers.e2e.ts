@@ -1,5 +1,13 @@
 import type { Route } from "@playwright/test";
-import { expect, expectNoSidewaysScroll, signIn, test, useSampleData, type Page } from "./fixtures";
+import {
+  expect,
+  expectNoSidewaysScroll,
+  openHomeDrawer,
+  signIn,
+  test,
+  useSampleData,
+  type Page,
+} from "./fixtures";
 import { ADMIN_KEY, AUTH_URL, OPERATOR_KEY } from "./servers";
 
 /**
@@ -639,11 +647,12 @@ test("removing a stored key falls back to the env var, and the confirm text name
 test.describe("with sign-in on", () => {
   test.use({ baseURL: AUTH_URL });
 
-  test("admin reaches the Providers page from the Settings nav and sees the real list", async ({ page }) => {
+  test("admin reaches the Providers page from the Settings nav and sees the real list", async ({ page, isMobile }) => {
     // Pin the onboarding probe so the shell doesn't route this admin into the first-run wizard;
     // everything else (/api/v1/providers, auth) is the live server.
     await stubOnboarding(page, { authEnabled: true, canManage: true, required: false, showBanner: false });
     await signIn(page, ADMIN_KEY);
+    if (isMobile) await openHomeDrawer(page);
     await page.getByRole("link", { name: "Account: ada" }).click();
 
     const nav = page.getByRole("navigation", { name: "Settings" });
@@ -661,7 +670,7 @@ test.describe("with sign-in on", () => {
     await expectNoSidewaysScroll(page);
   });
 
-  test("operator cannot see or manage provider keys", async ({ page }) => {
+  test("operator cannot see or manage provider keys", async ({ page, isMobile }) => {
     // The operator is not an admin, so the shell asks for the first-run state and gets "nothing to
     // do". Stubbed for the same reason as above: the real route ships with the server-side work.
     await stubOnboarding(page, {
@@ -671,6 +680,7 @@ test.describe("with sign-in on", () => {
       configuredProviders: 1,
     });
     await signIn(page, OPERATOR_KEY);
+    if (isMobile) await openHomeDrawer(page);
     await page.getByRole("link", { name: "Account: omar" }).click();
     const nav = page.getByRole("navigation", { name: "Settings" });
     await expect(nav.getByRole("link", { name: "Server factory" })).toBeVisible();

@@ -4,3 +4,4 @@
 - Grouping, opened-state and payload rules: `apps/web/test/requests.test.ts`.
 - Rows with several open approvals: `apps/web/e2e/parallel-stages.e2e.ts`.
 - Starting, approving, slow and dropped approvals, viewers and sample data: `apps/web/e2e/home.e2e.ts`.
+- Settled requests (swipe/button, Show settled at the bottom of the sidebar and in the phone runs drawer, un-settle, resurfacing) use `apps/web/src/lib/settled-requests.ts`, `use-settled-requests.ts`, and `use-swipe-action.ts`, shared by the home list, sidebar, and Factory Manager runs panel. Tests: `apps/web/test/settled-requests.test.ts` and `apps/web/e2e/settled-requests.e2e.ts`. The Factory Manager task board is not included because its **Needs You** column is a persisted project-task status, not a request row.

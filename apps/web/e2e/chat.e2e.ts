@@ -2,6 +2,7 @@ import type { APIRequestContext, Locator } from "@playwright/test";
 import {
   expect,
   expectNoSidewaysScroll,
+  openHomeDrawer,
   type Page,
   signIn,
   test,
@@ -513,11 +514,12 @@ test.describe("as a terminal", () => {
 test.describe("with sign-in on", () => {
   test.use({ baseURL: AUTH_URL });
 
-  test("viewers can read a chat but not act on it", async ({ page, request, consoleErrors }) => {
+  test("viewers can read a chat but not act on it", async ({ page, request, consoleErrors, isMobile }) => {
     const { task } = await startTask(request, "Add a database schema migration for seats", {
       authorization: `Bearer ${OPERATOR_KEY}`,
     });
     await signIn(page, VIEWER_KEY);
+    if (isMobile) await openHomeDrawer(page);
     await expect(page.getByRole("link", { name: "Settings" })).toBeVisible();
     await page.goto(`/chat?id=${task.id}`);
     await expect(page.getByText("Your account can't approve this.")).toBeVisible();

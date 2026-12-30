@@ -1,5 +1,7 @@
 import {
+  ArchiveRestore,
   Check,
+  CheckCheck,
   CircleAlert,
   CircleDot,
   CircleX,
@@ -11,11 +13,15 @@ import {
   Workflow,
 } from "lucide-react";
 import Link from "next/link";
+import { useMemo, useState } from "react";
 import { StageTrack } from "@/components/stage-track";
 import { Button } from "@/components/ui/button";
 import { chatRoute } from "@/lib/control-plane-routes";
 import { formatAge, type RequestItem, type RequestState } from "@/lib/requests";
+import { partitionSettled } from "@/lib/settled-requests";
 import { useLiveClock } from "@/lib/use-live-clock";
+import { useSettledRequests, useShowSettled } from "@/lib/use-settled-requests";
+import { useSwipeAction } from "@/lib/use-swipe-action";
 import { cn } from "@/lib/utils";
 
 const STATE_ICONS: Record<RequestState, { icon: typeof Check; className: string; label: string }> = {
@@ -54,6 +60,9 @@ function RunCard({
   canWrite,
   onInspect,
   onStop,
+  isSettled = false,
+  onSettle,
+  onUnsettle,
 }: {
   item: RequestItem;
   isInspected: boolean;
@@ -62,23 +71,85 @@ function RunCard({
   canWrite: boolean;
   onInspect: (id: string) => void;
   onStop: (item: RequestItem) => void;
+  isSettled?: boolean;
+  onSettle?: () => void;
+  onUnsettle?: () => void;
 }) {
   const { icon: Icon, className, label } = STATE_ICONS[item.state];
   const isWaiting = item.state === "approval";
   const canStop =
     canWrite && (item.state === "working" || item.state === "queued" || item.state === "approval");
+  const settleAction = isSettled ? onUnsettle : onSettle;
+  const settleLabel = isSettled ? "Un-settle" : "Settle";
+  const armedLabel = isSettled ? "Release to un-settle" : "Release to settle";
+  const { offset, dragging, ready, handlers } = useSwipeAction({
+    disabled: !settleAction,
+    onAction: () => settleAction?.(),
+  });
 
   return (
     <li
       className={cn(
-        "space-y-2 rounded-md border bg-card p-3 transition-colors",
+        "relative overflow-hidden rounded-md border transition-colors",
         isWaiting
-          ? "border-signal/60 border-l-2 border-l-signal bg-signal-surface"
+          ? "border-signal/60 border-l-2 border-l-signal"
           : isInspected
             ? "border-foreground"
             : "border-border",
       )}
     >
+      {settleAction && offset !== 0 && (
+        <div
+          aria-hidden
+          className={cn(
+            "pointer-events-none absolute inset-0 flex items-center justify-between px-3 font-mono text-[11px] font-medium",
+            ready
+              ? isSettled
+                ? "bg-secondary text-foreground"
+                : "bg-signal-surface text-signal-text"
+              : "bg-muted text-muted-foreground",
+          )}
+        >
+          <span
+            className={cn(
+              "inline-flex items-center gap-1.5",
+              offset >= 0 ? "opacity-100" : "opacity-0",
+            )}
+          >
+            {isSettled ? (
+              <ArchiveRestore className="size-3.5" aria-hidden />
+            ) : (
+              <CheckCheck className="size-3.5" aria-hidden />
+            )}
+            {ready && offset > 0 ? armedLabel : settleLabel}
+          </span>
+          <span
+            className={cn(
+              "inline-flex items-center gap-1.5",
+              offset < 0 ? "opacity-100" : "opacity-0",
+            )}
+          >
+            {ready && offset < 0 ? armedLabel : settleLabel}
+            {isSettled ? (
+              <ArchiveRestore className="size-3.5" aria-hidden />
+            ) : (
+              <CheckCheck className="size-3.5" aria-hidden />
+            )}
+          </span>
+        </div>
+      )}
+      <div
+        {...handlers}
+        style={offset ? { transform: `translateX(${offset}px)` } : undefined}
+        className={cn(
+          "relative space-y-2 touch-pan-y bg-card p-3",
+          isWaiting && "bg-signal-surface",
+          isSettled && "bg-muted",
+          dragging
+            ? "select-none"
+            : "motion-safe:transition-transform motion-safe:duration-150 motion-reduce:transition-none",
+        )}
+      >
       <div className="flex items-start gap-2">
         <Icon className={cn("mt-0.5 size-3.5 shrink-0", className)} aria-hidden />
         <div className="min-w-0 flex-1">
@@ -143,17 +214,40 @@ function RunCard({
           </Button>
         )}
 
+        {settleAction && (
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            aria-label={`${settleLabel}: ${item.title}`}
+            title={settleLabel}
+            onClick={settleAction}
+            className="ml-auto font-mono text-[11px] text-muted-foreground"
+          >
+            {isSettled ? (
+              <ArchiveRestore className="size-3" aria-hidden />
+            ) : (
+              <CheckCheck className="size-3" aria-hidden />
+            )}
+            {settleLabel}
+          </Button>
+        )}
+
         <Button
           asChild
           size="xs"
           variant="ghost"
-          className="ml-auto font-mono text-[11px] text-muted-foreground"
+          className={cn(
+            "font-mono text-[11px] text-muted-foreground",
+            !settleAction && "ml-auto",
+          )}
         >
           <Link href={chatRoute(item.id)} title="Open full chat">
             Open
             <ExternalLink className="size-3" aria-hidden />
           </Link>
         </Button>
+      </div>
       </div>
     </li>
   );
@@ -202,10 +296,17 @@ export function WorkspaceRunsPanel({
   onStop: (item: RequestItem) => void;
 }) {
   const nowMs = useLiveClock(!isSampleMode, 30_000);
+  const { state: settledState, settle, unsettle } = useSettledRequests(isSampleMode);
+  const [showSettled, setShowSettled] = useShowSettled();
+  const [settledNotice, setSettledNotice] = useState<RequestItem | null>(null);
+  const { active, settled } = useMemo(
+    () => partitionSettled(items, settledState),
+    [items, settledState],
+  );
 
-  const needsYou = items.filter((item) => isNeedsYouState(item.state));
-  const working = items.filter((item) => !isNeedsYouState(item.state) && isActiveState(item.state));
-  const done = items.filter((item) => !isNeedsYouState(item.state) && !isActiveState(item.state));
+  const needsYou = active.filter((item) => isNeedsYouState(item.state));
+  const working = active.filter((item) => !isNeedsYouState(item.state) && isActiveState(item.state));
+  const done = active.filter((item) => !isNeedsYouState(item.state) && !isActiveState(item.state));
 
   if (items.length === 0) {
     return (
@@ -219,6 +320,40 @@ export function WorkspaceRunsPanel({
 
   return (
     <div className="space-y-5 p-4">
+      {settledNotice && (
+        <div
+          role="status"
+          className="flex items-center justify-between gap-3 rounded-md border border-border bg-muted/50 px-3 py-2 font-mono text-xs text-muted-foreground"
+        >
+          <span className="min-w-0 truncate">Settled “{settledNotice.title}”.</span>
+          <button
+            type="button"
+            onClick={() => {
+              unsettle(settledNotice.id);
+              setSettledNotice(null);
+            }}
+            className="shrink-0 font-medium text-foreground underline underline-offset-4 outline-none hover:text-signal-text focus-visible:ring-2 focus-visible:ring-signal"
+          >
+            Undo
+          </button>
+        </div>
+      )}
+      {settled.length > 0 && (
+        <div className="flex justify-end">
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            aria-pressed={showSettled}
+            onClick={() => setShowSettled(!showSettled)}
+            className="font-mono text-[11px] text-muted-foreground"
+          >
+            <ArchiveRestore className="size-3" aria-hidden />
+            {showSettled ? "Hide settled" : "Show settled"}
+            <span className="tabular-nums">({settled.length})</span>
+          </Button>
+        </div>
+      )}
       {needsYou.length > 0 && (
         <RunGroup title="Needs you" count={needsYou.length} signal>
           {needsYou.map((item) => (
@@ -231,10 +366,42 @@ export function WorkspaceRunsPanel({
               canWrite={canWrite}
               onInspect={onInspect}
               onStop={onStop}
+              onSettle={() => {
+                settle(item);
+                setSettledNotice(item);
+              }}
             />
           ))}
         </RunGroup>
       )}
+      {showSettled && settled.length > 0 && (
+        <RunGroup title="Settled" count={settled.length}>
+          {settled.map((item) => (
+            <RunCard
+              key={item.id}
+              item={item}
+              isInspected={inspectedId === item.id}
+              isSampleMode={isSampleMode}
+              nowMs={nowMs}
+              canWrite={canWrite}
+              onInspect={onInspect}
+              onStop={onStop}
+              isSettled
+              onUnsettle={() => {
+                unsettle(item.id);
+                setSettledNotice(null);
+              }}
+            />
+          ))}
+        </RunGroup>
+      )}
+      {needsYou.length + working.length + done.length === 0 &&
+        !showSettled &&
+        settled.length > 0 && (
+          <p className="rounded-md border border-dashed border-border p-4 font-mono text-xs text-muted-foreground">
+            All workspace requests are settled. Show settled to view them.
+          </p>
+        )}
       {working.length > 0 && (
         <RunGroup title="Working" count={working.length}>
           {working.map((item) => (

@@ -1,4 +1,13 @@
-import { BookOpen, FolderKanban, PanelLeftClose, Plus, Search, Settings } from "lucide-react";
+import {
+  ArchiveRestore,
+  BookOpen,
+  CheckCheck,
+  FolderKanban,
+  PanelLeftClose,
+  Plus,
+  Search,
+  Settings,
+} from "lucide-react";
 import Link from "next/link";
 import { type ReactNode, useEffect, useId, useMemo, useState } from "react";
 import { BrandMark } from "@/components/brand-mark";
@@ -8,7 +17,10 @@ import { browserStorage } from "@/lib/browser-storage";
 import { Button } from "@/components/ui/button";
 import { chatRoute, managerRoute, HOME_ROUTE, SETTINGS_ROUTE } from "@/lib/control-plane-routes";
 import { describeSubAgents, groupRequests, type RequestItem } from "@/lib/requests";
+import { partitionSettled } from "@/lib/settled-requests";
 import { countCurrent, describeStep } from "@/lib/stages";
+import { useSettledRequests, useShowSettled } from "@/lib/use-settled-requests";
+import { useSwipeAction } from "@/lib/use-swipe-action";
 import { cn } from "@/lib/utils";
 import type { WorkspaceSummaryItem } from "@/types/api";
 import { useOpenedRequests } from "../hooks/use-opened-requests";
@@ -66,61 +78,95 @@ function Group({
   );
 }
 
-/** The home page's list, narrowed to one line each so it fits beside a chat. */
-export function RequestSidebar({
-  requests,
+function SidebarRequestItem({
+  request,
   currentId,
-  workspaces,
-  currentWorkspaceId = null,
-  showWorkspaces = true,
-  canCreateWorkspace = false,
-  onNewWorkspace,
-  isSampleMode,
-  user,
-  onCollapse,
+  showProgress,
+  isSettled = false,
+  onSettle,
+  onUnsettle,
 }: {
-  requests: RequestItem[];
-  /** The open chat's task or run ID. */
+  request: RequestItem;
   currentId: string | null;
-  workspaces?: WorkspaceSummaryItem[];
-  currentWorkspaceId?: string | null;
-  showWorkspaces?: boolean;
-  canCreateWorkspace?: boolean;
-  onNewWorkspace?: () => void;
-  isSampleMode: boolean;
-  user: string | null;
-  onCollapse: () => void;
+  showProgress: boolean;
+  isSettled?: boolean;
+  onSettle?: () => void;
+  onUnsettle?: () => void;
 }) {
-  const [width, setWidth] = useState(() => {
-    const stored = Number(browserStorage.get(SIDEBAR_WIDTH_KEY));
-    return Number.isFinite(stored) && stored > 0
-      ? Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, stored))
-      : DEFAULT_SIDEBAR_WIDTH;
+  const progress = showProgress ? describeProgress(request) : "";
+  const { icon: Icon, className } = REQUEST_ICONS[request.state];
+  const isCurrent =
+    currentId !== null && (request.id === currentId || request.runIds.includes(currentId));
+  const settleAction = isSettled ? onUnsettle : onSettle;
+  const settleLabel = isSettled ? "Un-settle" : "Settle";
+  const armedLabel = isSettled ? "Release to un-settle" : "Release to settle";
+  const { offset, dragging, ready, handlers } = useSwipeAction({
+    disabled: !settleAction,
+    onAction: () => settleAction?.(),
   });
-  useEffect(() => {
-    browserStorage.set(SIDEBAR_WIDTH_KEY, String(width));
-  }, [width]);
-  const isOpened = useOpenedRequests(requests, isSampleMode, currentId);
-  const groups = useMemo(() => groupRequests(requests, isOpened), [requests, isOpened]);
-  const visibleWorkspaces = useMemo(
-    () => (workspaces ?? []).filter((item) => item.workspace.status !== "archived"),
-    [workspaces],
-  );
 
-  const renderItem = (request: RequestItem, showProgress = false) => {
-    const progress = showProgress ? describeProgress(request) : "";
-    const { icon: Icon, className } = REQUEST_ICONS[request.state];
-    const isCurrent =
-      currentId !== null && (request.id === currentId || request.runIds.includes(currentId));
-    return (
-      <div key={request.id}>
+  return (
+    <div className="relative overflow-hidden rounded-md">
+      {settleAction && offset !== 0 && (
+        <div
+          aria-hidden
+          className={cn(
+            "pointer-events-none absolute inset-0 flex items-center justify-between rounded-md px-2 font-mono text-[10px] font-medium",
+            ready
+              ? isSettled
+                ? "bg-secondary text-foreground"
+                : "bg-signal-surface text-signal-text"
+              : "bg-muted text-muted-foreground",
+          )}
+        >
+          <span
+            className={cn(
+              "inline-flex items-center gap-1",
+              offset >= 0 ? "opacity-100" : "opacity-0",
+            )}
+          >
+            {isSettled ? (
+              <ArchiveRestore className="size-3" aria-hidden />
+            ) : (
+              <CheckCheck className="size-3" aria-hidden />
+            )}
+            {ready && offset > 0 ? armedLabel : settleLabel}
+          </span>
+          <span
+            className={cn(
+              "inline-flex items-center gap-1",
+              offset < 0 ? "opacity-100" : "opacity-0",
+            )}
+          >
+            {ready && offset < 0 ? armedLabel : settleLabel}
+            {isSettled ? (
+              <ArchiveRestore className="size-3" aria-hidden />
+            ) : (
+              <CheckCheck className="size-3" aria-hidden />
+            )}
+          </span>
+        </div>
+      )}
+      <div
+        {...handlers}
+        style={offset ? { transform: `translateX(${offset}px)` } : undefined}
+        className={cn(
+          "relative flex touch-pan-y items-center gap-0.5 bg-background",
+          isSettled && "bg-muted",
+          dragging
+            ? "select-none"
+            : "motion-safe:transition-transform motion-safe:duration-150 motion-reduce:transition-none",
+        )}
+      >
         <Link
           href={chatRoute(request.id)}
           title={request.title}
           aria-current={isCurrent ? "page" : undefined}
           className={cn(
             LINK_CLASS,
+            "min-w-0 flex-1",
             progress && "h-auto items-start py-1.5",
+            isSettled && "text-muted-foreground",
             isCurrent && "border-signal bg-secondary text-foreground hover:bg-secondary",
           )}
         >
@@ -134,16 +180,88 @@ export function RequestSidebar({
             )}
           </span>
         </Link>
+        {settleAction && (
+          <button
+            type="button"
+            aria-label={`${settleLabel}: ${request.title}`}
+            title={settleLabel}
+            onClick={settleAction}
+            className="relative z-10 mr-0.5 inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-signal"
+          >
+            {isSettled ? (
+              <ArchiveRestore className="size-3.5" aria-hidden />
+            ) : (
+              <CheckCheck className="size-3.5" aria-hidden />
+            )}
+          </button>
+        )}
       </div>
-    );
-  };
+    </div>
+  );
+}
+
+/** The home page's list, narrowed to one line each so it fits beside a chat. */
+export function RequestSidebar({
+  requests,
+  currentId,
+  workspaces,
+  currentWorkspaceId = null,
+  showWorkspaces = true,
+  canCreateWorkspace = false,
+  onNewWorkspace,
+  isSampleMode,
+  user,
+  onCollapse,
+  variant = "sidebar",
+}: {
+  requests: RequestItem[];
+  /** The open chat's task or run ID. */
+  currentId: string | null;
+  workspaces?: WorkspaceSummaryItem[];
+  currentWorkspaceId?: string | null;
+  showWorkspaces?: boolean;
+  canCreateWorkspace?: boolean;
+  onNewWorkspace?: () => void;
+  isSampleMode: boolean;
+  user: string | null;
+  onCollapse: () => void;
+  /** `drawer` renders the same sidebar as a phone slide-over. */
+  variant?: "sidebar" | "drawer";
+}) {
+  const [width, setWidth] = useState(() => {
+    const stored = Number(browserStorage.get(SIDEBAR_WIDTH_KEY));
+    return Number.isFinite(stored) && stored > 0
+      ? Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, stored))
+      : DEFAULT_SIDEBAR_WIDTH;
+  });
+  useEffect(() => {
+    browserStorage.set(SIDEBAR_WIDTH_KEY, String(width));
+  }, [width]);
+  const isOpened = useOpenedRequests(requests, isSampleMode, currentId);
+  const { state: settledState, settle, unsettle } = useSettledRequests(isSampleMode);
+  const [showSettled, setShowSettled] = useShowSettled();
+  const [settledNotice, setSettledNotice] = useState<{ id: string; title: string } | null>(null);
+  const { active, settled } = useMemo(
+    () => partitionSettled(requests, settledState),
+    [requests, settledState],
+  );
+  const groups = useMemo(() => groupRequests(active, isOpened), [active, isOpened]);
+  const visibleWorkspaces = useMemo(
+    () => (workspaces ?? []).filter((item) => item.workspace.status !== "archived"),
+    [workspaces],
+  );
 
   return (
     <>
       <aside
         aria-label="Runs"
-        style={{ width: `${width}px` }}
-        className="hidden shrink-0 flex-col bg-background lg:flex"
+        style={variant === "sidebar" ? { width: `${width}px` } : undefined}
+        className={cn(
+          "bg-background",
+          variant === "drawer"
+            ? "fixed inset-y-0 left-0 z-50 flex w-[min(20rem,85vw)] flex-col border-r border-border shadow-2xl lg:hidden"
+            : "hidden shrink-0 flex-col lg:flex",
+        )}
       >
       <div className="flex h-12 shrink-0 items-center justify-between border-b border-border pr-2 pl-3.5">
         <Link
@@ -245,22 +363,103 @@ export function RequestSidebar({
               )}
             </Group>
           )}
+          {settledNotice && (
+            <div
+              role="status"
+              className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/50 px-2 py-1.5 font-mono text-[11px] text-muted-foreground"
+            >
+              <span className="min-w-0 truncate" title={settledNotice.title}>
+                Settled “{settledNotice.title}”
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  unsettle(settledNotice.id);
+                  setSettledNotice(null);
+                }}
+                className="shrink-0 underline underline-offset-2 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-signal"
+              >
+                Undo
+              </button>
+            </div>
+          )}
           {groups.needsYou.length > 0 && (
             <Group title="Needs you" count={groups.needsYou.length} signal>
-              {groups.needsYou.map((request) => renderItem(request, true))}
+              {groups.needsYou.map((request) => (
+                <SidebarRequestItem
+                  key={request.id}
+                  request={request}
+                  currentId={currentId}
+                  showProgress
+                  onSettle={() => {
+                    settle(request);
+                    setSettledNotice({ id: request.id, title: request.title });
+                  }}
+                />
+              ))}
+            </Group>
+          )}
+          {showSettled && settled.length > 0 && (
+            <Group title="Settled" count={settled.length}>
+              {settled.map((request) => (
+                <SidebarRequestItem
+                  key={request.id}
+                  request={request}
+                  currentId={currentId}
+                  showProgress
+                  isSettled
+                  onUnsettle={() => {
+                    unsettle(request.id);
+                    setSettledNotice(null);
+                  }}
+                />
+              ))}
             </Group>
           )}
           {groups.working.length > 0 && (
             <Group title="Working" count={groups.working.length}>
-              {groups.working.map((request) => renderItem(request, true))}
+              {groups.working.map((request) => (
+                <SidebarRequestItem
+                  key={request.id}
+                  request={request}
+                  currentId={currentId}
+                  showProgress
+                />
+              ))}
             </Group>
           )}
           {groups.done.length > 0 && (
             <Group title="Done">
-              {groups.done.slice(0, RECENT_DONE).map((request) => renderItem(request))}
+              {groups.done.slice(0, RECENT_DONE).map((request) => (
+                <SidebarRequestItem
+                  key={request.id}
+                  request={request}
+                  currentId={currentId}
+                  showProgress={false}
+                />
+              ))}
             </Group>
           )}
         </div>
+        {settled.length > 0 && (
+          <div className="shrink-0 border-t border-border px-2 py-1.5">
+            <button
+              type="button"
+              aria-pressed={showSettled}
+              onClick={() => setShowSettled(!showSettled)}
+              className={cn(
+                "flex h-6 w-full items-center justify-between rounded-md px-1.5 font-mono text-[11px] text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-signal",
+                showSettled && "text-foreground",
+              )}
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <ArchiveRestore className="size-3" aria-hidden />
+                {showSettled ? "Hide settled" : "Show settled"}{" "}
+                <span className="tabular-nums">({settled.length})</span>
+              </span>
+            </button>
+          </div>
+        )}
       </nav>
       <div className="flex shrink-0 items-center gap-1 border-t border-border p-2 font-mono">
         {user && (
@@ -287,14 +486,16 @@ export function RequestSidebar({
         </div>
       </div>
       </aside>
-      <ResizeHandle
-        label="Resize sidebar"
-        edge="right"
-        width={width}
-        minWidth={MIN_SIDEBAR_WIDTH}
-        maxWidth={MAX_SIDEBAR_WIDTH}
-        onWidthChange={setWidth}
-      />
+      {variant === "sidebar" && (
+        <ResizeHandle
+          label="Resize sidebar"
+          edge="right"
+          width={width}
+          minWidth={MIN_SIDEBAR_WIDTH}
+          maxWidth={MAX_SIDEBAR_WIDTH}
+          onWidthChange={setWidth}
+        />
+      )}
     </>
   );
 }

@@ -17,6 +17,7 @@ import { SAMPLE_MODE_WRITE_NOTICE } from "@/lib/sample-data";
 import type { GateRecord } from "@/types/api";
 
 const SIDEBAR_KEY = "deepfactory:chat-sidebar";
+const OPEN_MOBILE_SIDEBAR_EVENT = "deepfactory:open-mobile-sidebar";
 
 export function HomePageClient() {
   const router = useRouter();
@@ -46,11 +47,33 @@ export function HomePageClient() {
     () => browserStorage.get(SIDEBAR_KEY) !== "closed",
   );
   const [newWorkspaceOpen, setNewWorkspaceOpen] = useState(false);
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
 
   const legacyTarget = resolveLegacyRoute(pathname, searchParams.toString());
+  const search = searchParams.toString();
   useEffect(() => {
     if (legacyTarget) router.replace(legacyTarget);
   }, [legacyTarget, router]);
+
+  useEffect(() => {
+    const open = () => setMobileSidebarOpen(true);
+    window.addEventListener(OPEN_MOBILE_SIDEBAR_EVENT, open);
+    return () => window.removeEventListener(OPEN_MOBILE_SIDEBAR_EVENT, open);
+  }, []);
+
+  // Following a link in the phone drawer changes the route or search; close it so the result shows.
+  useEffect(() => {
+    setMobileSidebarOpen(false);
+  }, [pathname, search]);
+
+  useEffect(() => {
+    if (!mobileSidebarOpen) return;
+    const close = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMobileSidebarOpen(false);
+    };
+    window.addEventListener("keydown", close);
+    return () => window.removeEventListener("keydown", close);
+  }, [mobileSidebarOpen]);
 
   const requests = useMemo(
     () =>
@@ -106,6 +129,28 @@ export function HomePageClient() {
           user={authState?.authenticated ? authState.user : null}
           onCollapse={() => toggleSidebar(false)}
         />
+      )}
+      {mobileSidebarOpen && (
+        <div className="lg:hidden">
+          <button
+            type="button"
+            aria-label="Close sidebar"
+            className="fixed inset-0 z-40 bg-background/80 backdrop-blur-sm"
+            onClick={() => setMobileSidebarOpen(false)}
+          />
+          <RequestSidebar
+            variant="drawer"
+            requests={requests}
+            currentId={null}
+            workspaces={workspaces}
+            showWorkspaces={showWorkspaces}
+            canCreateWorkspace={canWrite && showWorkspaces}
+            onNewWorkspace={() => setNewWorkspaceOpen(true)}
+            isSampleMode={isSampleMode}
+            user={authState?.authenticated ? authState.user : null}
+            onCollapse={() => setMobileSidebarOpen(false)}
+          />
+        </div>
       )}
       <div className="flex min-w-0 flex-1 flex-col">
         {!isSidebarOpen && (
