@@ -5,6 +5,7 @@ import {
   homeContent,
   homeRegion,
   homeRow,
+  openHomeDrawer,
   type Page,
   signIn,
   test,
@@ -172,9 +173,10 @@ test("an approval that never arrived can be tried again", async ({
   consoleErrors.length = 0;
 });
 
-test("search filters as you type and closes", async ({ page }) => {
+test("search filters as you type and closes", async ({ page, isMobile }) => {
   await useSampleData(page);
   await page.goto("/");
+  if (isMobile) await openHomeDrawer(page);
   await page.getByRole("link", { name: "Search runs" }).click();
   await page.getByRole("textbox", { name: "Search runs" }).fill("#191");
   await expect(homeContent(page).getByRole("listitem")).toHaveCount(1);
@@ -256,7 +258,11 @@ test("the home sidebar opens other sessions and workspaces and can be hidden", a
   const sidebar = page.getByRole("navigation", { name: "Runs" });
   if (isMobile) {
     await expect(sidebar).toBeHidden();
+    await openHomeDrawer(page);
+    await expect(sidebar).toBeVisible();
+    await expect(sidebar.getByRole("link", { name: "New run" })).toBeVisible();
     await expect(page.getByRole("link", { name: "Settings" })).toBeVisible();
+    await expectNoSidewaysScroll(page);
     return;
   }
   await expect(sidebar).toBeVisible();

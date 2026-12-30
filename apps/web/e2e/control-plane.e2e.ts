@@ -1,4 +1,12 @@
-import { expect, expectNoSidewaysScroll, type Page, signIn, test, useSampleData } from "./fixtures";
+import {
+  expect,
+  expectNoSidewaysScroll,
+  openHomeDrawer,
+  type Page,
+  signIn,
+  test,
+  useSampleData,
+} from "./fixtures";
 import { ADMIN_KEY, AUTH_URL, OPERATOR_KEY, VIEWER_KEY } from "./servers";
 
 const PAGES = [
@@ -71,12 +79,13 @@ for (const [from, to] of REDIRECTS) {
   });
 }
 
-test("scores and benchmarks load only on their own pages", async ({ page }) => {
+test("scores and benchmarks load only on their own pages", async ({ page, isMobile }) => {
   const requests: string[] = [];
   page.on("request", (request) => requests.push(new URL(request.url()).pathname));
 
   await page.goto("/");
   await expect(page.getByRole("button", { name: "Start run" })).toBeVisible();
+  if (isMobile) await openHomeDrawer(page);
   await page.getByRole("link", { name: "Settings" }).click();
   await expect(page.getByRole("heading", { name: "Account" })).toBeVisible();
   expect(requests).toContain("/api/v1/runs");
@@ -178,6 +187,7 @@ test("defaults to dark theme and syncs the light mode toggle across Control Plan
   const html = page.locator("html");
   await expect(html).toHaveClass(/\bdark\b/);
 
+  if (isMobile) await openHomeDrawer(page);
   await page.getByRole("button", { name: "Switch to light mode" }).click();
   await expect(html).not.toHaveClass(/\bdark\b/);
   await expectNoSidewaysScroll(page);
@@ -198,6 +208,8 @@ test("defaults to dark theme and syncs the light mode toggle across Control Plan
   await expect(html).not.toHaveClass(/\bdark\b/);
 
   await page.goto("/");
+  await expect(page.getByRole("button", { name: "Start run" })).toBeVisible();
+  if (isMobile) await openHomeDrawer(page);
   await expect(page.getByRole("button", { name: "Switch to dark mode" })).toBeVisible();
   await page.getByRole("button", { name: "Switch to dark mode" }).click();
   await expect(html).toHaveClass(/\bdark\b/);
@@ -206,12 +218,13 @@ test("defaults to dark theme and syncs the light mode toggle across Control Plan
 test.describe("with sign-in on", () => {
   test.use({ baseURL: AUTH_URL });
 
-  test("admin can manage repo secrets without exposing values", async ({ page }, testInfo) => {
+  test("admin can manage repo secrets without exposing values", async ({ page, isMobile }, testInfo) => {
     const repo = `acme/shop-${testInfo.project.name}-${testInfo.retry}`;
     const secretName = "E2E_DEPLOY_TOKEN";
     const secretValue = "sf-super-secret-value-never-shown";
 
     await signIn(page, ADMIN_KEY);
+    if (isMobile) await openHomeDrawer(page);
     await page.getByRole("link", { name: "Account: ada" }).click();
     await expect(page.getByText(/^Admin\./)).toBeVisible();
 
@@ -250,8 +263,10 @@ test.describe("with sign-in on", () => {
     page,
     request,
     consoleErrors,
+    isMobile,
   }) => {
     await signIn(page, OPERATOR_KEY);
+    if (isMobile) await openHomeDrawer(page);
     await page.getByRole("link", { name: "Account: omar" }).click();
     await expect(page.getByText(/^Operator\./)).toBeVisible();
 
@@ -286,8 +301,10 @@ test.describe("with sign-in on", () => {
     page,
     request,
     consoleErrors,
+    isMobile,
   }) => {
     await signIn(page, VIEWER_KEY);
+    if (isMobile) await openHomeDrawer(page);
     await page.getByRole("link", { name: "Account: vera" }).click();
     await expect(page.getByText(/^Viewer\./)).toBeVisible();
     await expectNoSidewaysScroll(page);

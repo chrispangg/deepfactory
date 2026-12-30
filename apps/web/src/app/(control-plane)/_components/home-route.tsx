@@ -50,6 +50,7 @@ export function HomePageClient() {
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
 
   const legacyTarget = resolveLegacyRoute(pathname, searchParams.toString());
+  const search = searchParams.toString();
   useEffect(() => {
     if (legacyTarget) router.replace(legacyTarget);
   }, [legacyTarget, router]);
@@ -59,6 +60,11 @@ export function HomePageClient() {
     window.addEventListener(OPEN_MOBILE_SIDEBAR_EVENT, open);
     return () => window.removeEventListener(OPEN_MOBILE_SIDEBAR_EVENT, open);
   }, []);
+
+  // Following a link in the phone drawer changes the route or search; close it so the result shows.
+  useEffect(() => {
+    setMobileSidebarOpen(false);
+  }, [pathname, search]);
 
   useEffect(() => {
     if (!mobileSidebarOpen) return;

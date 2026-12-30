@@ -67,3 +67,9 @@ export async function signIn(page: Page, key: string) {
   await page.getByPlaceholder("sf_key_...").fill(key);
   await page.locator('button[type="submit"]').click();
 }
+
+/** On phones, the home sidebar (with Docs, Search, Settings, theme and account) lives in a drawer. */
+export async function openHomeDrawer(page: Page) {
+  await page.getByRole("button", { name: "Show runs sidebar" }).click();
+  await expect(page.getByRole("navigation", { name: "Runs" })).toBeVisible();
+}
