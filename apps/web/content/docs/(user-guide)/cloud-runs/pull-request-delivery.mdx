@@ -94,7 +94,7 @@ DeepFactory also uses the token to clone, even when `autoCreatePr` is `false`.
 
 The server pushes from a new, temporary repository of its own. The token is never in the sandbox once an agent has started, and the push doesn't use the sandbox's git settings, hooks or programs. DeepFactory deletes the repository after the push or, if the server is killed during it, the next time it starts.
 
-- **Before the agent starts,** the token is used once inside the sandbox, to clone. It isn't saved there.
+- **Before the agent starts,** the token is used once inside the sandbox, to clone into an empty workspace. It isn't saved there. A failed clone attempt's partial files are removed before any retry, and the original failure is kept if retries fail; an already non-empty workspace fails with `WORKSPACE_NOT_EMPTY`.
 - **The server needs `git`.** The Docker image has it. If you run DeepFactory without Docker, install it.
 - **`pre-push` hooks don't run.** Put those checks in CI. Commit hooks, such as `pre-commit`, still run in the sandbox.
 - **Git LFS files aren't uploaded.** If an agent adds or changes one, nothing is pushed and the run fails with a message that names the files. Other work in a repository that uses Git LFS is pushed as usual.
