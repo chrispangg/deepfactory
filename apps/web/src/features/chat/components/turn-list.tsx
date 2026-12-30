@@ -1,4 +1,4 @@
-import { Bot, Check, ChevronRight, Loader2, TriangleAlert } from "lucide-react";
+import { Bot, ChevronRight, Loader2, TriangleAlert } from "lucide-react";
 import { memo, type ReactNode, useState } from "react";
 import { getAgentName } from "@/lib/agents";
 import { formatDuration } from "@/lib/format-duration";
@@ -127,57 +127,43 @@ function SubagentCard({ item }: { item: Extract<Activity, { kind: "subagent" }> 
       : undefined);
 
   return (
-    <div className="overflow-hidden rounded-lg border border-border bg-card">
+    <div className="overflow-hidden rounded-md border border-border bg-card">
       <button
         type="button"
         aria-expanded={isOpen}
         onClick={() => setIsOpen((open) => !open)}
-        className="flex w-full items-start gap-2.5 px-3 py-2.5 text-left outline-none hover:bg-accent/40 focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-inset"
+        className="flex w-full items-start gap-2 px-2.5 py-2 text-left outline-none hover:bg-accent/40 focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-inset"
       >
-        <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-md border border-border bg-background text-muted-foreground">
-          <Bot className="size-3.5" aria-hidden />
-        </span>
+        <Bot className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden />
         <span className="min-w-0 flex-1">
-          <span className="block font-mono text-[10px] font-semibold tracking-wide text-muted-foreground uppercase">
-            Inline subagent · shared workspace
-          </span>
+          <span className="sr-only">Inline subagent, shared workspace. </span>
           <span className="block font-sans text-[13px] leading-5 font-medium text-foreground">
             {title}
           </span>
-          {meta.length > 0 && (
-            <span className="mt-0.5 block font-mono text-[11px] leading-4 text-muted-foreground">
-              {meta.join(" · ")}
-            </span>
-          )}
           {!isOpen && collapsedText && (
             <span
               className={cn(
-                "mt-1.5 flex gap-1.5 text-[13px] leading-5",
-                subagent.errorMessage ? "text-status-fail" : "text-foreground",
+                "mt-0.5 block text-xs leading-5 break-words",
+                subagent.errorMessage ? "text-status-fail" : "text-muted-foreground",
               )}
             >
-              {!subagent.errorMessage && status === "succeeded" && (
-                <Check className="mt-0.5 size-3.5 shrink-0 text-status-ok" aria-hidden />
-              )}
-              <span className="min-w-0 break-words">
-                {subagent.errorMessage && subagent.errorCode
-                  ? `${subagent.errorCode}: ${collapsedText}`
-                  : collapsedText}
-              </span>
+              {subagent.errorMessage && subagent.errorCode
+                ? `${subagent.errorCode}: ${collapsedText}`
+                : collapsedText}
             </span>
           )}
         </span>
-        <span className="flex shrink-0 items-center gap-2 pt-0.5">
+        <span className="flex shrink-0 items-center gap-1.5 pt-0.5 font-mono text-[11px] whitespace-nowrap">
           <span
             className={cn(
-              "flex items-center gap-1 font-mono text-[11px] whitespace-nowrap",
+              "flex items-center gap-1",
               status === "running"
                 ? "text-foreground"
-                : status === "succeeded"
-                  ? "text-status-ok"
-                  : status === "failed"
-                    ? "text-status-fail"
-                    : "text-status-warn",
+                : status === "failed"
+                  ? "text-status-fail"
+                  : status === "cancelled"
+                    ? "text-status-warn"
+                    : "text-muted-foreground",
             )}
           >
             {status === "running" && (
@@ -195,11 +181,11 @@ function SubagentCard({ item }: { item: Extract<Activity, { kind: "subagent" }> 
         </span>
       </button>
       {isOpen && (
-        <div className="space-y-3 border-t border-border bg-background px-3 py-3">
+        <div className="space-y-3 border-t border-border bg-background px-2.5 py-2.5">
           {subagent.prompt && (
             <div className="flex flex-col items-end gap-1">
               <h4 className="sr-only">Subagent prompt</h4>
-              <p className="max-w-[92%] rounded-md border border-border bg-secondary px-3 py-1.5 font-sans text-[13px] leading-5 whitespace-pre-wrap text-foreground [overflow-wrap:anywhere]">
+              <p className="max-w-[92%] rounded-md border border-border bg-secondary px-2.5 py-1.5 font-sans text-xs leading-5 whitespace-pre-wrap text-foreground [overflow-wrap:anywhere]">
                 {subagent.prompt}
               </p>
             </div>
@@ -218,6 +204,11 @@ function SubagentCard({ item }: { item: Extract<Activity, { kind: "subagent" }> 
           )}
           {activities.length === 0 && !showSummaryInTranscript && !subagent.errorMessage && (
             <p className="font-mono text-xs text-muted-foreground">No transcript recorded yet.</p>
+          )}
+          {meta.length > 0 && (
+            <p className="font-mono text-[10px] leading-4 text-muted-foreground">
+              {meta.join(" · ")}
+            </p>
           )}
         </div>
       )}

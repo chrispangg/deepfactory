@@ -180,7 +180,7 @@ test.describe("sample data", () => {
 
   test("an inline subagent opens as a chat card in the conversation, not in Details", async ({ page }) => {
     await page.goto("/chat?id=run_01j9cloud_002");
-    const card = page.getByRole("button", { name: /Inline subagent · shared workspace/ });
+    const card = page.getByRole("button", { name: /Inline subagent, shared workspace/ });
     await expect(card).toHaveAttribute("aria-expanded", "false");
     await expect(page.getByText("Added 3 cases for IPv6, CONNECT denial and query-string redaction; all pass.").first()).toBeVisible();
     await card.click();
