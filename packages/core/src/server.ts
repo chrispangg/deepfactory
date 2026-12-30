@@ -70,6 +70,7 @@ import {
   type ProviderCredentialStore,
 } from "./provider-credentials.ts";
 import { type CloudAgentRunEngine, type RunWorkerPool, UnknownWorkerError } from "./cloud-agent-runner.ts";
+import { MODEL_GATEWAY_PATH } from "./model-gateway.ts";
 import type { CoordinatorLoop } from "./coordinator-loop.ts";
 import { CronScheduler } from "./cron.ts";
 import {
@@ -2016,6 +2017,16 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           ...(d.run ? { runId: d.run.id, status: d.run.status } : {}),
         })),
       });
+    }
+
+    // Sandboxes that can't use the Docker egress proxy (ComputeSDK, Azure ACA) call the model
+    // gateway through the server's public URL. The gateway checks each run's own token, so this
+    // comes before the Control Plane's own API authentication.
+    if (pathname.startsWith(`${MODEL_GATEWAY_PATH}/`)) {
+      if (!deps.runEngine) {
+        return jsonResponse({ error: "CloudAgentRunEngine is not configured on this server." }, 501);
+      }
+      return deps.runEngine.handleModelGatewayRequest(req);
     }
 
     if (isCrossSiteWrite(req)) {

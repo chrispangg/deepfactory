@@ -187,6 +187,37 @@ function createRunner(harness: HarnessAdapter, sandboxProvider?: SandboxProvider
       await artifacts.put(workspaceSnapshotKey!, new TextEncoder().encode(JSON.stringify(saved)));
     },
     messages: () => stateStore.listRunMessages(runId),
+    snapshotKey: async () => (await stateStore.getRun(runId))!.workspaceSnapshotKey,
+    /** Runs a fresh, independent conversation, as another worker's Blueprint stage would. */
+    async startFresh(prompt: string) {
+      const { run } = await engine.enqueueRun({ prompt, harness: harness.type, worker: "implementer" });
+      runId = run.id;
+      seen = 0;
+      const outcome = await execute();
+      return { ...outcome, snapshotKey: (await stateStore.getRun(runId))!.workspaceSnapshotKey };
+    },
+    /**
+     * Starts a run whose workspace comes from another stage's snapshot while it resumes a worker's
+     * own conversation, whose files come from the session's snapshot.
+     */
+    async resumeFrom(opts: {
+      prompt: string;
+      resumeSessionId: string;
+      restoreSnapshotKey: string;
+      sessionSnapshotKey: string;
+    }) {
+      const { run } = await engine.enqueueRun({
+        prompt: opts.prompt,
+        harness: harness.type,
+        worker: "implementer",
+        resumeSessionId: opts.resumeSessionId,
+        restoreSnapshotKey: opts.restoreSnapshotKey,
+        sessionSnapshotKey: opts.sessionSnapshotKey,
+      });
+      runId = run.id;
+      seen = 0;
+      return execute();
+    },
     snapshots: () =>
       readdirSync(join(dir, "artifacts"), { recursive: true, withFileTypes: true })
         .filter((entry) => entry.isFile())
@@ -243,6 +274,26 @@ describe("when the conversation can't be restored", () => {
     expect((await agent.messages()).map((m) => m.status)).toEqual(["completed", "completed"]);
 
     expect(await agent.reply("three")).toMatchObject({ replies: ["two | three"], errors: [] });
+  });
+
+  test("a Blueprint stage that continues its own worker's session resumes it from the session's snapshot", async () => {
+    const agent = createRunner(new FakeCliHarness());
+    const first = await agent.start("one");
+    const sessionId = first.sessions[0]!;
+    const ownSnapshot = (await agent.snapshotKey())!;
+    // Another worker's stage leaves a workspace snapshot with no file for this conversation.
+    const other = await agent.startFresh("other worker");
+    expect(other.replies).toEqual(["other worker"]);
+
+    const stage = await agent.resumeFrom({
+      prompt: "two",
+      resumeSessionId: sessionId,
+      restoreSnapshotKey: other.snapshotKey!,
+      sessionSnapshotKey: ownSnapshot,
+    });
+    expect(stage.errors).toEqual([]);
+    expect(stage.replies).toEqual(["one | two"]);
+    expect(stage.sessions).toEqual([sessionId]);
   });
 
   test("the reply says so when the run never recorded a session", async () => {

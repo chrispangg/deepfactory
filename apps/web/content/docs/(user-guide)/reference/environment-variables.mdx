@@ -22,6 +22,7 @@ The `deepfactory` command [doesn't read a `.env` file by itself](/docs/reference
 | `DEEPFACTORY_RUNTIME` | `<factory>/runtime.yaml` (when present and `DATABASE_URL` is unset) | Path to a `runtime.yaml` profile |
 | `CONTROL_PLANE_URL` | `http://localhost:4310` | Public Control Plane URL embedded in gate notification links |
 | `DEEPFACTORY_INTERNAL_URL` | `http://<host>:<port>` | Control Plane URL that sandboxes use for `/api/v1/mcp/multi-agent`. See [Sandbox Reachability](/docs/cloud-runs/multi-agent-orchestration#configuring-sandbox-reachability) |
+| `DEEPFACTORY_PUBLIC_URL` | — | Public HTTPS base URL that reaches the server (e.g. a Cloudflare Tunnel hostname). Remote sandboxes call the model gateway at `/model-gateway/` and the MCP bridge through it; see [`server`](/docs/self-hosting/runtime-yaml#server) |
 | `DEEPFACTORY_MCP_SECRET` | Random per boot | Shared HMAC-SHA256 secret for signing run-scoped MCP tokens across replicas |
 
 ## Authentication & CLI Remote Access

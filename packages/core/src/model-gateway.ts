@@ -4,6 +4,12 @@ import { estimateTokens, ModelReplyReader, type ModelCall, type ModelPrices } fr
 
 const TOKEN_PREFIX = "model_run_";
 
+/**
+ * Path prefix for model gateway requests that arrive on the Control Plane's own HTTP server, for
+ * sandboxes that reach the server through a public URL instead of the Docker egress proxy.
+ */
+export const MODEL_GATEWAY_PATH = "/model-gateway";
+
 /** Requests whose reply says what it used. Nothing else that costs money gets through. */
 const COUNTED_PATHS: Record<ModelRoute["api"], RegExp> = {
   openai: /^\/(responses|responses\/compact|chat\/completions)$/,
@@ -104,6 +110,11 @@ export class ModelSession {
     private readonly onClose: (session: ModelSession) => Promise<void>,
     /** Whether the run could try to spend more than its limits allow. */
     readonly isStrict: boolean,
+    /**
+     * The same gateway reached through `server.publicUrl`, for sandboxes that can't use the loopback
+     * address (a ComputeSDK or Azure ACA sandbox). Absent when the server has no public URL.
+     */
+    readonly publicUrl?: string,
   ) {
     this.freePlaces = isStrict ? MAX_STRICT_CALLS : Infinity;
   }
@@ -170,8 +181,19 @@ export class ModelSession {
 export class ModelGateway {
   private server?: Bun.Server<undefined>;
   private readonly sessions = new Map<string, ModelSession>();
+  private readonly publicUrl?: string;
 
-  constructor(private readonly prices: ModelPrices = {}) {}
+  /**
+   * @param prices Prices of models DeepFactory doesn't know.
+   * @param options `publicUrl`: the server's public base URL, when remote sandboxes reach it there.
+   */
+  constructor(
+    private readonly prices: ModelPrices = {},
+    options: { publicUrl?: string } = {},
+  ) {
+    const publicUrl = options.publicUrl?.trim().replace(/\/+$/, "");
+    this.publicUrl = publicUrl ? publicUrl : undefined;
+  }
 
   open(onCall: (call: ModelCall) => Promise<void>, { isStrict = false } = {}): ModelSession {
     this.server ??= Bun.serve({
@@ -190,16 +212,29 @@ export class ModelGateway {
       this.server = undefined;
       await server?.stop(true);
     };
-    const session = new ModelSession(id, `http://127.0.0.1:${this.server.port}/${id}/`, onCall, onClose, isStrict);
+    const session = new ModelSession(
+      id,
+      `http://127.0.0.1:${this.server.port}/${id}/`,
+      onCall,
+      onClose,
+      isStrict,
+      this.publicUrl ? `${this.publicUrl}${MODEL_GATEWAY_PATH}/${id}/` : undefined,
+    );
     this.sessions.set(id, session);
     return session;
   }
 
-  private async handle(req: Request): Promise<Response> {
+  /** Takes a model request from either this gateway's loopback server or the Control Plane's. */
+  async handle(req: Request): Promise<Response> {
     // Claude Code checks this way that the address works.
     if (req.method === "HEAD") return new Response(null);
 
-    const { pathname, search } = new URL(req.url);
+    const url = new URL(req.url);
+    const search = url.search;
+    // On the Control Plane's own server the request arrives under MODEL_GATEWAY_PATH.
+    const pathname = url.pathname.startsWith(`${MODEL_GATEWAY_PATH}/`)
+      ? url.pathname.slice(MODEL_GATEWAY_PATH.length)
+      : url.pathname;
     const [, sessionId = "", routeId = "", path = ""] = pathname.match(/^\/(\w+)\/([\w-]+)(\/.*)$/) ?? [];
     const session = this.sessions.get(sessionId);
     const access = readToken(req.headers);

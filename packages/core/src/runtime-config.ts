@@ -181,6 +181,13 @@ export interface RuntimeProfileConfig {
     port?: number;
     /** Base URL reachable from inside sandboxes for the Multi-Agent MCP bridge (e.g. http://host.docker.internal:4310). */
     internalUrl?: string;
+    /**
+     * Public HTTPS base URL that reaches this server from outside (e.g. through a Cloudflare Tunnel or
+     * a domain with TLS). Remote sandboxes (ComputeSDK, Azure ACA) call the model gateway and the
+     * Multi-Agent MCP bridge through it, so their agents stop calling model providers themselves.
+     * The server must be reachable at this address at `/model-gateway/` and `/api/v1/mcp/multi-agent`.
+     */
+    publicUrl?: string;
     /** Shared HMAC secret for signing run-scoped MCP tokens across replicas. */
     mcpTokenSecret?: string;
   };
@@ -246,6 +253,16 @@ function normalizeInterpolatedProfile(raw: Record<string, unknown>): RuntimeProf
     const coercedPort = coerceNumber((profile.server as { port?: unknown }).port);
     if (coercedPort !== undefined) {
       profile.server.port = coercedPort;
+    }
+    const publicUrl = (profile.server as { publicUrl?: unknown }).publicUrl;
+    if (typeof publicUrl === "string") {
+      const trimmed = publicUrl.trim().replace(/\/+$/, "");
+      if (trimmed === "") delete profile.server.publicUrl;
+      else if (!/^https?:\/\/[^/]+$/.test(trimmed)) {
+        throw new Error(`server.publicUrl must be an http(s) base URL, like https://factory.example.com, not '${publicUrl}'.`);
+      } else profile.server.publicUrl = trimmed;
+    } else if (publicUrl !== undefined) {
+      throw new Error("server.publicUrl must be a string.");
     }
   }
 

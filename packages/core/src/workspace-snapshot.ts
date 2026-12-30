@@ -420,6 +420,8 @@ export async function restoreWorkspaceSnapshot(params: {
   snapshotKey: string;
   /** Leaves out the agent's session files, for when no agent is going to run. */
   filesOnly?: boolean;
+  /** Puts back only the agent's session files, when the workspace comes from another snapshot. */
+  sessionOnly?: boolean;
   signal?: AbortSignal;
 }): Promise<{ missingFiles: string[]; hasSession: boolean }> {
   const { artifacts, sandbox, handle, snapshotKey, signal } = params;
@@ -446,13 +448,13 @@ export async function restoreWorkspaceSnapshot(params: {
 
   // Support legacy v1 CheckpointBundle transparently so BlueprintOrchestrator gate resumes work seamlessly
   if (bundle.version === 1) {
-    const files = params.filesOnly ? {} : (bundle.files ?? {});
+    const files = params.filesOnly || params.sessionOnly ? {} : (bundle.files ?? {});
     await putBase64Files(files);
     return { missingFiles: [], hasSession: Object.keys(files).length > 0 };
   }
 
   let missingFiles: string[] = [];
-  if (bundle.git) {
+  if (bundle.git && !params.sessionOnly) {
     const { restorePatch, uncommittedDiff, untrackedFiles, unsavedFiles = [] } = bundle.git;
     const patch = new Uint8Array(
       restorePatch === undefined ? Buffer.from(uncommittedDiff) : Buffer.from(restorePatch, "base64"),

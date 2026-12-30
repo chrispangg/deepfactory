@@ -140,6 +140,11 @@ export interface CreateCloudRunRequest {
   scopePath?: string[];
   resumeSessionId?: string;
   restoreSnapshotKey?: string;
+  /**
+   * The snapshot of the worker's own session, restored for its session files only when the run's
+   * workspace comes from another snapshot (a Blueprint stage that continues a worker's conversation).
+   */
+  sessionSnapshotKey?: string;
   /** Snapshots that make up the parent's files, which a child run starts from. */
   startSnapshotKeys?: string[];
   /** The runs whose work this one merges, for stages that ran at the same time. */
@@ -221,6 +226,12 @@ export interface CloudAgentRunEngineOptions {
   budgets?: RunBudgetConfig & TaskBudget & { repos?: Partial<RepoBudget> };
   /** Prices for models that DeepFactory doesn't know, or to use instead of the ones it does. */
   modelPrices?: ModelPrices;
+  /**
+   * Public base URL that reaches this server (e.g. a Cloudflare Tunnel hostname). With it, remote
+   * sandboxes call the model gateway and the MCP bridge through it, instead of their agents calling
+   * model providers with the real keys inside the sandbox.
+   */
+  publicUrl?: string;
   onRunEvent?: (
     runId: string,
     event: NormalizedEvent,
@@ -496,6 +507,8 @@ export class CloudAgentRunEngine {
   private onProjectDocumentUpdated?: ProjectDocumentUpdatedCallback;
   private readonly modelGateway: ModelGateway;
   private readonly modelConnector = new ModelConnector();
+  /** The server's public base URL, when remote sandboxes can reach it (e.g. through a tunnel). */
+  private readonly publicUrl?: string;
   private readonly activeControllers = new Map<string, ActiveExecutionControl>();
   private readonly activeRedactors = new Map<string, SecretRedactor>();
   private readonly activeWorkspaces = new Map<string, ActiveWorkspace>();
@@ -539,13 +552,19 @@ export class CloudAgentRunEngine {
     this.slots = new RunSlots(options.concurrency);
     this.budgets = options.budgets;
     this.usageLimits = new UsageLimits(options);
-    this.modelGateway = new ModelGateway(options.modelPrices);
+    this.publicUrl = options.publicUrl?.trim().replace(/\/+$/, "") || undefined;
+    this.modelGateway = new ModelGateway(options.modelPrices, { publicUrl: this.publicUrl });
     this.multiAgentMcp = options.multiAgentMcp;
     this.onRunEvent = options.onRunEvent;
     this.onRunUpdated = options.onRunUpdated;
     this.onMessageUpdated = options.onMessageUpdated;
     this.onProjectTaskUpdated = options.onProjectTaskUpdated;
     this.onProjectDocumentUpdated = options.onProjectDocumentUpdated;
+  }
+
+  /** Takes a model request from a sandbox through the server's public URL (`/model-gateway/...`). */
+  handleModelGatewayRequest(req: Request): Promise<Response> {
+    return this.modelGateway.handle(req);
   }
 
   getWorkspaceLibrary(): WorkspaceLibrary {
@@ -692,6 +711,7 @@ export class CloudAgentRunEngine {
         prompt,
         ...(req.resumeSessionId ? { resumed: true } : {}),
         ...(req.budget ? { budget: req.budget } : {}),
+        ...(req.sessionSnapshotKey ? { sessionSnapshotKey: req.sessionSnapshotKey } : {}),
         ...(req.startSnapshotKeys ? { startSnapshotKeys: req.startSnapshotKeys } : {}),
         ...(req.mergedRunIds ? { mergedRunIds: req.mergedRunIds } : {}),
         ...(req.projectTaskId ? { projectTaskId: req.projectTaskId } : {}),
@@ -2028,13 +2048,21 @@ export class CloudAgentRunEngine {
         { limits: this.limits, onLimit: (limit) => void stopAtLimit(limit).catch(() => {}) },
       );
       handle = sandbox.handle;
-      if (mcpUrl) mcpUrl = handle.serverUrls?.[0] ?? mcpUrl;
+      // A sandbox that can't use the egress proxy (ComputeSDK, Azure ACA) reaches the MCP bridge
+      // through the server's public URL, when it has one.
+      if (mcpUrl) {
+        mcpUrl =
+          handle.serverUrls?.[0] ??
+          (this.publicUrl ? `${this.publicUrl}${MULTI_AGENT_MCP_PATH}` : mcpUrl);
+      }
 
       let modelAccess: ModelAccess = { authEnv };
       if (modelSession) {
         modelAccess = await this.modelConnector.connect({
           session: modelSession,
-          sessionUrl: handle.serverUrls?.at(-1) ?? (handle.rootDir ? modelSession.url : undefined),
+          sessionUrl:
+            handle.serverUrls?.at(-1) ??
+            (handle.rootDir ? modelSession.url : modelSession.publicUrl),
           harness,
           sandbox: this.sandboxProvider,
           handle,
@@ -2100,6 +2128,27 @@ export class CloudAgentRunEngine {
         });
         hasSavedSession = hasSession;
         await reportMissingFiles(missingFiles);
+      }
+      // A Blueprint stage that continues its worker's conversation restores the workspace from the
+      // stage before it, so the worker's session files come from the session's own snapshot.
+      const sessionSnapshotKey =
+        typeof initialRun.inputs?.sessionSnapshotKey === "string"
+          ? initialRun.inputs.sessionSnapshotKey
+          : undefined;
+      if (sessionSnapshotKey && sessionSnapshotKey !== latestSnapshotKey) {
+        try {
+          const { hasSession } = await restoreWorkspaceSnapshot({
+            artifacts: this.artifactStore,
+            sandbox: this.sandboxProvider,
+            handle,
+            snapshotKey: sessionSnapshotKey,
+            sessionOnly: true,
+            signal: runAbort.signal,
+          });
+          hasSavedSession = hasSavedSession || hasSession;
+        } catch {
+          // The workspace is still there; the agent then starts a new conversation and reports it.
+        }
       }
 
       // Stage harness system prompt, skills, MCP servers (including deepfactory-agents bridge), and worker hooks

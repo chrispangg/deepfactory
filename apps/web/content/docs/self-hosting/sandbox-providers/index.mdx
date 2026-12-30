@@ -23,7 +23,7 @@ The same choice can come from `DEEPFACTORY_SANDBOX=<provider>`, or from `deepfac
 
 - **Time limit** — `limits.hours` (or `DEEPFACTORY_MAX_RUN_HOURS`) applies to every provider; the engine stops the run when it runs out.
 - **Disk limit** — `limits.diskGb` is measured per sandbox on the `docker` provider only.
-- **Model access** — with `docker` and `local` the sandbox reaches the Control Plane's model gateway, so the agent never holds a real provider key. A remote sandbox (`azure-aca-sessions`, `computesdk`) cannot, so the agent calls its model directly with the run's keys and the run shows a `MODEL_CALLED_BY_AGENT` warning.
+- **Model access** — with `docker` and `local` the sandbox reaches the Control Plane's model gateway, so the agent never holds a real provider key. A remote sandbox (`azure-aca-sessions`, `computesdk`) can't reach the server's internal address, so it calls its model directly with the run's keys and the run shows a `MODEL_CALLED_BY_AGENT` warning — unless you set [`server.publicUrl`](/docs/self-hosting/runtime-yaml#server) to a public HTTPS address that reaches the Control Plane, and then it works like Docker.
 - **Repo factories** — a repository's own `factory/` runs only on the `docker` provider, because only Docker sandboxes can be kept off private network addresses. See [Repo Factories](/docs/foundry-config/repo-factories#what-the-server-needs).
 - **Runner files** — `runners/<name>.yaml` is shared by every provider. [Runners & Sandboxes](/docs/foundry-config/runners-and-sandboxes#runner-definition) explains the fields, and provider-specific hints (`x-azure-aca`, `x-computesdk`) are listed on each page below.
 

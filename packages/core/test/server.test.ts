@@ -381,3 +381,57 @@ describe("ControlPlane HTTP & SSE API", () => {
     }
   });
 });
+
+describe("the model gateway on the server's public path", () => {
+  test("forwards /model-gateway requests to the run engine without the Control Plane's API key", async () => {
+    const dir = makeTempDir();
+    const compiled = compileFactory(SAMPLE_FACTORY);
+    if (!compiled.ok) throw new Error("Expected sample-factory to compile");
+    const store = new SqliteStateStore(join(dir, "state.db"));
+    const artifacts = new LocalFsArtifactStore(join(dir, "artifacts"));
+    const orchestrator = new BlueprintOrchestrator({
+      stateStore: store,
+      artifactStore: artifacts,
+      sandboxProvider: new LocalSandboxProvider(),
+      secretProvider: new EnvSecretProvider({}),
+      harnesses: { mock: new MockHarnessAdapter() },
+      forceHarnessType: "mock",
+    });
+    let asked: string | undefined;
+    const runEngine = {
+      getWorkspaceLibrary: () => null,
+      getCodeForge: () => [],
+      getMultiAgentMcpConfig: () => undefined,
+      handleModelGatewayRequest: async (req: Request) => {
+        asked = new URL(req.url).pathname;
+        return Response.json({ error: "This token doesn't belong to this run." }, { status: 401 });
+      },
+    };
+
+    try {
+      const handler = createControlPlaneHandler({
+        factory: compiled.factory,
+        stateStore: store,
+        orchestrator,
+        runEngine: runEngine as unknown as Parameters<typeof createControlPlaneHandler>[0]["runEngine"],
+        auth: { apiKeys: [{ key: "admin-key", user: "admin", role: "admin" }] },
+      });
+
+      const gatewayRes = await handler(
+        new Request("http://127.0.0.1/model-gateway/abc123/main/chat/completions", {
+          method: "POST",
+          headers: { authorization: "Bearer model_run_nope" },
+          body: "{}",
+        }),
+      );
+      expect(gatewayRes.status).toBe(401);
+      expect(asked).toBe("/model-gateway/abc123/main/chat/completions");
+
+      // The Control Plane's own API still asks for its key.
+      const apiRes = await handler(new Request("http://127.0.0.1/api/v1/runs"));
+      expect(apiRes.status).toBe(401);
+    } finally {
+      store.close();
+    }
+  });
+});

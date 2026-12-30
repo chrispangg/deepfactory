@@ -394,12 +394,27 @@ The server doesn't start if a limit isn't a number above 0, or if a key is missp
 
 ### `server`
 
-Configure the HTTP server and Multi-Agent MCP bridge:
+Configure the HTTP server, the Multi-Agent MCP bridge and the public address remote sandboxes use:
 
 ```yaml title="runtime.yaml"
 server:
   host: 0.0.0.0
   port: ${DEEPFACTORY_PORT:-4310}
   internalUrl: http://control-plane:4310
+  publicUrl: ${DEEPFACTORY_PUBLIC_URL:-}
   mcpTokenSecret: ${DEEPFACTORY_MCP_SECRET}
 ```
+
+`publicUrl` is the HTTPS base URL that reaches this server from outside, such as a Cloudflare Tunnel
+hostname or a domain behind a TLS reverse proxy. With it, remote sandboxes (`computesdk`,
+`azure-aca-sessions`) call the model gateway at `${publicUrl}/model-gateway/` and the Multi-Agent MCP
+bridge at `${publicUrl}/api/v1/mcp/multi-agent`. The agent then works through the server like in a
+Docker sandbox: the provider key stays on the server, the run gets the server's token instead, and
+its model calls are counted as they happen. Without it, remote sandboxes can't reach the server and
+the agent calls its model provider directly (see
+[When the Agent Calls Its Model Itself](/docs/foundry-config/workers-and-harnesses#when-the-agent-calls-its-model-itself)).
+
+The gateway checks each run's own token and only forwards the paths a run may use, so the public
+address doesn't open the Control Plane's authenticated `/api/` routes or the model providers' keys.
+Keep a Cloudflare Access login or similar off the `/model-gateway/` and `/api/v1/mcp/multi-agent`
+paths — sandboxes have no browser to sign in with.

@@ -2163,6 +2163,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
       workspaceStoreQuotas: rt.profile.coordinator?.store,
       budgets: rt.profile.budgets,
       modelPrices: rt.profile.modelPrices,
+      publicUrl: rt.profile.server?.publicUrl ?? process.env.DEEPFACTORY_PUBLIC_URL,
       onRunEvent: (runId, event, meta) => {
         eventBus.publish({
           type: "event",

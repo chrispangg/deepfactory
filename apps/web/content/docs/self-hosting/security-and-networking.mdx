@@ -247,7 +247,7 @@ Two agents behave differently in a Docker sandbox:
 
 In the `local` sandbox there is no container. Codex keeps its own sandbox there, but the other agents can change any file your user can. Use `local` only with prompts and repositories you trust. See [Permissions and Sandboxing](/docs/foundry-config/workers-and-harnesses#permissions-and-sandboxing).
 
-Agents can't read the provider keys they use, except in the cases where [the agent calls its model itself](/docs/foundry-config/workers-and-harnesses#when-the-agent-calls-its-model-itself), and in the `local` sandbox. For those, use keys with a spending limit, and a `networkPolicy` to limit where an agent could send them.
+Agents can't read the provider keys they use, except in the cases where [the agent calls its model itself](/docs/foundry-config/workers-and-harnesses#when-the-agent-calls-its-model-itself), and in the `local` sandbox. For those, use keys with a spending limit, and a `networkPolicy` to limit where an agent could send them. With [`server.publicUrl`](/docs/self-hosting/runtime-yaml#server) set, remote sandboxes use the same per-run tokens as Docker sandboxes; the public gateway at `/model-gateway/` and the MCP bridge at `/api/v1/mcp/multi-agent` accept only those tokens, so the rest of the Control Plane's `/api/` routes stay behind its sign-in.
 
 ## Docker Socket, Docker-in-Docker or Azure ACA
 

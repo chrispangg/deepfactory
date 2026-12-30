@@ -126,7 +126,7 @@ Some agents can't work through the server. They still run, but the key or login 
 - **Amazon Bedrock, Google Vertex AI or Microsoft Foundry**, which don't sign in with a simple key.
 - **A key that is part of the sandbox image.** Move it to **Settings → Providers**, the server's environment, or the worker's `secrets`.
 - **Custom agents**, because DeepFactory doesn't know how to give them another address.
-- **Azure Container Apps sandboxes**, which can't reach the server.
+- **A remote sandbox that can't reach the server** — Azure Container Apps and ComputeSDK sandboxes, until you set [`server.publicUrl`](/docs/self-hosting/runtime-yaml#server) (or `DEEPFACTORY_PUBLIC_URL`) to a public HTTPS address that reaches the Control Plane.
 - **An agent whose test request didn't reach the server.** The warning shows the last thing it said.
 
 If the worker has a `networkPolicy`, allow the provider's host for these agents.

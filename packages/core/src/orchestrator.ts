@@ -388,6 +388,11 @@ interface StageParams {
   sessionId?: string;
   resumeSessionId?: string;
   restoreCheckpointKey?: string;
+  /**
+   * The session's own snapshot, whose session files are restored on top of `restoreCheckpointKey`
+   * when that one comes from another worker's stage (so the conversation can be resumed).
+   */
+  sessionSnapshotKey?: string;
   /** What a parallel stage starts from. */
   startSnapshotKeys?: string[];
   mergedRunIds?: string[];
@@ -1302,6 +1307,15 @@ export class BlueprintOrchestrator {
         const restoreCheckpointKey = taskRepo
           ? (latestWorkspaceSnapshotKey ?? session.latestSnapshotKey)
           : session.latestSnapshotKey;
+        // A stage another worker ran holds only that worker's session files, so a worker that
+        // continues its own conversation gets them from the session's own snapshot.
+        const sessionSnapshotKey =
+          taskRepo &&
+          latestWorkspaceSnapshotKey &&
+          session.latestSnapshotKey &&
+          session.latestSnapshotKey !== restoreCheckpointKey
+            ? session.latestSnapshotKey
+            : undefined;
 
         const stagePrompt = [
           `Task: ${task.prompt}`,
@@ -1320,6 +1334,7 @@ export class BlueprintOrchestrator {
           sessionId: session.id,
           resumeSessionId,
           restoreCheckpointKey,
+          ...(sessionSnapshotKey ? { sessionSnapshotKey } : {}),
           ...(branch?.startSnapshotKey ? { startSnapshotKeys: [branch.startSnapshotKey] } : {}),
           repo: withoutPullRequest(taskRepo),
         });
@@ -2397,6 +2412,7 @@ export class BlueprintOrchestrator {
         triggerSource: task.triggerSource || "blueprint",
         ...(params.resumeSessionId ? { resumeSessionId: params.resumeSessionId } : {}),
         ...(params.restoreCheckpointKey ? { restoreSnapshotKey: params.restoreCheckpointKey } : {}),
+        ...(params.sessionSnapshotKey ? { sessionSnapshotKey: params.sessionSnapshotKey } : {}),
         ...(params.startSnapshotKeys ? { startSnapshotKeys: params.startSnapshotKeys } : {}),
         ...(params.mergedRunIds ? { mergedRunIds: params.mergedRunIds } : {}),
         ...(params.repo ? { repo: params.repo } : {}),

@@ -148,10 +148,15 @@ Capabilities reported by the provider: Linux only, live exec, one isolated sandb
   managed compute outside your network.
 - **No repo factories.** A repository's own `factory/` runs only on the Docker provider — see
   [Repo Factories](/docs/foundry-config/repo-factories#what-the-server-needs).
-- **Model calls come from the sandbox.** A ComputeSDK sandbox can't reach the Control Plane's model
-  gateway, so the agent calls its model provider directly and the run shows a `MODEL_CALLED_BY_AGENT`
-  warning (`This agent calls its model itself, because its sandbox can't reach the server.`). The run's
-  provider key is in the sandbox's environment for that run, and token counts are the agent's own.
+- **Model calls come from the sandbox unless the server has a public URL.** A ComputeSDK sandbox can't
+  reach the Control Plane's internal address, so without
+  [`server.publicUrl`](/docs/self-hosting/runtime-yaml#server) the agent calls its model provider
+  directly and the run shows a `MODEL_CALLED_BY_AGENT` warning (`This agent calls its model itself,
+  because its sandbox can't reach the server.`). The run's provider key is in the sandbox's
+  environment for that run, and token counts are the agent's own. With `publicUrl` set to an HTTPS
+  address that reaches the Control Plane (for example a Cloudflare Tunnel public hostname), the
+  sandbox calls the model gateway at `/model-gateway/` and the Multi-Agent MCP bridge instead: the
+  key stays on the server and its token counts and limits work as in a Docker sandbox.
 - **Billing.** ComputeSDK runs the sandbox on a managed provider (or one you bring with BYOK) — the
   sandbox keeps billing until it is destroyed or its lifetime expires, so keep `lifetimeMinutes` tight.
 - **The run's time limit** (`limits.hours`) still applies on top of `lifetimeMinutes`; the **disk
@@ -177,7 +182,7 @@ Capabilities reported by the provider: Linux only, live exec, one isolated sandb
 | `ComputeSDK sandbox provider needs a ComputeSDK API key` (when a run starts) | No key found — save one in Settings → Providers → Sandbox providers, or set `COMPUTESDK_API_KEY` / `sandbox.apiKey`. The server still boots and serves reads without one. |
 | `invalid_argument: size must be one of small/medium/large/xlarge/2xlarge/3xlarge` | `sandbox.size` isn't one of the six size classes. |
 | `The agent '…' exited with code 127` | The sandbox doesn't have that agent's CLI — set a template that includes it (e.g. `claude-code`, `opencode`, `pi`) or add the module. |
-| `MODEL_CALLED_BY_AGENT` warning on every run | Expected for remote sandboxes: the agent calls its provider directly instead of through the Control Plane gateway. |
+| `MODEL_CALLED_BY_AGENT` warning on every run | Expected without a public URL: the agent calls its provider directly instead of through the Control Plane gateway. Set `server.publicUrl` (or `DEEPFACTORY_PUBLIC_URL`) to an HTTPS address that reaches the Control Plane, such as a Cloudflare Tunnel public hostname, to clear it. |
 | Run succeeded but `repoFactories` is off in `/api/health` | Repo factories need the Docker provider; ComputeSDK sandboxes can't be held off private networks. |
 
 The full schema of the `sandbox` block is in the [runtime.yaml reference](/docs/self-hosting/runtime-yaml#sandbox-sandboxprovider);

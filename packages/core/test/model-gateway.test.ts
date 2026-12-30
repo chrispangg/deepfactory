@@ -210,3 +210,43 @@ describe("what a model reply costs", () => {
     }
   });
 });
+
+describe("a gateway with a public URL", () => {
+  test("gives each run a public address and answers on the server's /model-gateway path", async () => {
+    const provider = startFakeProvider(KEY);
+    cleanups.push(() => provider.stop());
+    const gateway = new ModelGateway({}, { publicUrl: "https://factory.example.com/" });
+    const calls: ModelCall[] = [];
+    const session = gateway.open(async (call) => void calls.push(call));
+    cleanups.push(() => session.close());
+    session.setRoutes([{ route: { id: "main", api: "openai", upstream: provider.url, keyName: "KEY" }, key: KEY }]);
+
+    expect(session.publicUrl).toBe(`https://factory.example.com/model-gateway/${session.id}/`);
+    const reply = await gateway.handle(
+      new Request(`${session.publicUrl}main/chat/completions`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${session.token}` },
+        body: JSON.stringify({ model: "gpt-5.5", stream: true }),
+      }),
+    );
+    expect(await reply.text()).toContain(REPLY_TEXT);
+    await session.settle();
+    expect(calls).toMatchObject([{ usage: REPLY_USAGE }]);
+    expect(provider.requests[0]!.path).toBe("/chat/completions");
+
+    const refused = await gateway.handle(
+      new Request(`${session.publicUrl}main/chat/completions`, {
+        method: "POST",
+        headers: { authorization: "Bearer model_run_wrong" },
+        body: "{}",
+      }),
+    );
+    expect(refused.status).toBe(401);
+  });
+
+  test("has no public address unless one is configured", async () => {
+    const session = new ModelGateway().open(async () => {});
+    expect(session.publicUrl).toBeUndefined();
+    await session.close();
+  });
+});

@@ -155,7 +155,19 @@ server:
   mcpTokenSecret: ${DEEPFACTORY_MCP_SECRET}
 ```
 
-Other sandbox providers have no such proxy, so they need an address that works from inside the sandbox.
+Other sandbox providers have no such proxy, so they need an address that works from inside the
+sandbox. Set `server.publicUrl` (or `DEEPFACTORY_PUBLIC_URL`) to a public HTTPS base URL that reaches
+the Control Plane — a tunnel public hostname or a TLS reverse proxy in front of the server:
+
+```yaml title="runtime.yaml"
+server:
+  publicUrl: https://factory.example.com
+```
+
+Remote sandboxes (`computesdk`, `azure-aca-sessions`) then call
+`https://factory.example.com/api/v1/mcp/multi-agent` and the model gateway at
+`https://factory.example.com/model-gateway/`. Both routes check the run's own scoped token, so no
+interactive login (such as Cloudflare Access) may sit in front of them.
 
 With several replicas, a run's requests need to reach the replica that runs it. On any other one, `apply_child_changes` fails, and a new child starts from the files the parent's last message left.
 
