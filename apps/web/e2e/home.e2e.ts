@@ -173,10 +173,9 @@ test("an approval that never arrived can be tried again", async ({
   consoleErrors.length = 0;
 });
 
-test("search filters as you type and closes", async ({ page, isMobile }) => {
+test("search filters as you type and closes", async ({ page }) => {
   await useSampleData(page);
   await page.goto("/");
-  if (isMobile) await openHomeDrawer(page);
   await page.getByRole("link", { name: "Search runs" }).click();
   await page.getByRole("textbox", { name: "Search runs" }).fill("#191");
   await expect(homeContent(page).getByRole("listitem")).toHaveCount(1);

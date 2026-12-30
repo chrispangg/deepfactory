@@ -223,12 +223,12 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
                 <span className="hidden sm:inline">Factory Manager</span>
               </TopBarLink>
             )}
+            <TopBarLink href="/?q=" label="Search runs">
+              <Search className="h-4 w-4" />
+            </TopBarLink>
             {!isHome && (
               <>
                 <TopBarLink href="/docs">Docs</TopBarLink>
-                <TopBarLink href="/?q=" label="Search runs">
-                  <Search className="h-4 w-4" />
-                </TopBarLink>
                 <TopBarLink
                   href={SETTINGS_ROUTE}
                   active={pathname.startsWith(SETTINGS_ROUTE)}
