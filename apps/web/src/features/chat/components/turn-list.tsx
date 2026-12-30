@@ -1,5 +1,6 @@
-import { ChevronRight, Loader2, TriangleAlert } from "lucide-react";
-import { memo, type ReactNode } from "react";
+import { Bot, Check, ChevronRight, Loader2, TriangleAlert } from "lucide-react";
+import { memo, type ReactNode, useState } from "react";
+import { getAgentName } from "@/lib/agents";
 import { formatDuration } from "@/lib/format-duration";
 import { describeVisit } from "@/lib/stages";
 import { useLiveClock } from "@/lib/use-live-clock";
@@ -83,6 +84,147 @@ function ToolCall({ step }: { step: ToolStep }) {
   );
 }
 
+const SUBAGENT_STATUS_LABELS = {
+  running: "Working",
+  succeeded: "Finished",
+  failed: "Failed",
+  cancelled: "Stopped",
+} as const;
+
+function formatCost(costUsd: number): string {
+  return `$${costUsd.toFixed(costUsd < 0.01 ? 4 : 2)}`;
+}
+
+/** Inline subagent shown as a native chat card in the parent turn. */
+function SubagentCard({ item }: { item: Extract<Activity, { kind: "subagent" }> }) {
+  const [isOpen, setIsOpen] = useState(false);
+  const { subagent, activities } = item;
+  const title = subagent.title || subagent.prompt.split("\n")[0] || subagent.id;
+  const meta = [
+    getAgentName(subagent.harnessType),
+    subagent.model,
+    subagent.usage
+      ? `${subagent.usage.inputTokens.toLocaleString()} in / ${subagent.usage.outputTokens.toLocaleString()} out`
+      : undefined,
+    subagent.usage?.costUsd !== undefined ? formatCost(subagent.usage.costUsd) : undefined,
+  ].filter(Boolean);
+  const status = subagent.status;
+  const hasSummaryInTranscript = activities.some(
+    (activity) =>
+      activity.kind === "text" && activity.text.trim() === (subagent.summary ?? "").trim(),
+  );
+  const showSummaryInTranscript = Boolean(subagent.summary && !hasSummaryInTranscript);
+  const latestText = [...activities]
+    .reverse()
+    .find((activity) => activity.kind === "text" || activity.kind === "subagent");
+  const collapsedText =
+    subagent.errorMessage ??
+    subagent.summary ??
+    (status === "running"
+      ? latestText && latestText.kind === "text"
+        ? latestText.text
+        : "Working in the shared workspace…"
+      : undefined);
+
+  return (
+    <div className="overflow-hidden rounded-lg border border-border bg-card">
+      <button
+        type="button"
+        aria-expanded={isOpen}
+        onClick={() => setIsOpen((open) => !open)}
+        className="flex w-full items-start gap-2.5 px-3 py-2.5 text-left outline-none hover:bg-accent/40 focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-inset"
+      >
+        <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-md border border-border bg-background text-muted-foreground">
+          <Bot className="size-3.5" aria-hidden />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block font-mono text-[10px] font-semibold tracking-wide text-muted-foreground uppercase">
+            Inline subagent · shared workspace
+          </span>
+          <span className="block font-sans text-[13px] leading-5 font-medium text-foreground">
+            {title}
+          </span>
+          {meta.length > 0 && (
+            <span className="mt-0.5 block font-mono text-[11px] leading-4 text-muted-foreground">
+              {meta.join(" · ")}
+            </span>
+          )}
+          {!isOpen && collapsedText && (
+            <span
+              className={cn(
+                "mt-1.5 flex gap-1.5 text-[13px] leading-5",
+                subagent.errorMessage ? "text-status-fail" : "text-foreground",
+              )}
+            >
+              {!subagent.errorMessage && status === "succeeded" && (
+                <Check className="mt-0.5 size-3.5 shrink-0 text-status-ok" aria-hidden />
+              )}
+              <span className="min-w-0 break-words">
+                {subagent.errorMessage && subagent.errorCode
+                  ? `${subagent.errorCode}: ${collapsedText}`
+                  : collapsedText}
+              </span>
+            </span>
+          )}
+        </span>
+        <span className="flex shrink-0 items-center gap-2 pt-0.5">
+          <span
+            className={cn(
+              "flex items-center gap-1 font-mono text-[11px] whitespace-nowrap",
+              status === "running"
+                ? "text-foreground"
+                : status === "succeeded"
+                  ? "text-status-ok"
+                  : status === "failed"
+                    ? "text-status-fail"
+                    : "text-status-warn",
+            )}
+          >
+            {status === "running" && (
+              <Loader2 className="size-3 shrink-0 motion-safe:animate-spin" aria-hidden />
+            )}
+            {SUBAGENT_STATUS_LABELS[status]}
+          </span>
+          <ChevronRight
+            className={cn(
+              "size-3.5 shrink-0 text-muted-foreground transition-transform",
+              isOpen && "rotate-90",
+            )}
+            aria-hidden
+          />
+        </span>
+      </button>
+      {isOpen && (
+        <div className="space-y-3 border-t border-border bg-background px-3 py-3">
+          {subagent.prompt && (
+            <div className="flex flex-col items-end gap-1">
+              <h4 className="sr-only">Subagent prompt</h4>
+              <p className="max-w-[92%] rounded-md border border-border bg-secondary px-3 py-1.5 font-sans text-[13px] leading-5 whitespace-pre-wrap text-foreground [overflow-wrap:anywhere]">
+                {subagent.prompt}
+              </p>
+            </div>
+          )}
+          {activities.length > 0 && (
+            <div className="space-y-3">
+              <ActivityList items={activities} />
+            </div>
+          )}
+          {showSummaryInTranscript && subagent.summary && <Markdown text={subagent.summary} />}
+          {subagent.errorMessage && (
+            <p className="font-mono text-xs leading-5 break-words text-status-fail">
+              {subagent.errorCode ? `${subagent.errorCode}: ` : ""}
+              {subagent.errorMessage}
+            </p>
+          )}
+          {activities.length === 0 && !showSummaryInTranscript && !subagent.errorMessage && (
+            <p className="font-mono text-xs text-muted-foreground">No transcript recorded yet.</p>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function ActivityList({ items }: { items: Activity[] }) {
   return items.map((item) => {
     switch (item.kind) {
@@ -104,7 +246,9 @@ function ActivityList({ items }: { items: Activity[] }) {
             </span>
           </p>
         );
-      default:
+      case "subagent":
+        return <SubagentCard key={item.id} item={item} />;
+      case "tools":
         return (
           <Fold key={item.id} label={<InlineCode text={describeSteps(item.steps)} />}>
             <ul className="mt-1.5 ml-[7px] space-y-1 border-l border-border pl-3.5">
