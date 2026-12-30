@@ -20,9 +20,11 @@ import {
   ModelConnector,
   ModelGateway,
   parseTaskBudget,
+  assertStagedOutsideWorkspace,
   resolveEnvironmentAuth,
   resolveWorkerModel,
   RunWorkerPool,
+  stageHarnessFiles,
   readAdminKey,
   resolveControlPlaneAuthConfig,
   setUpSignIn,
@@ -1569,14 +1571,22 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
         for (const warning of [...(handle.warnings ?? []), ...(access.warning ? [access.warning] : [])]) {
           printEvent({ kind: "error", ...warning, fatal: false });
         }
-        const stagedFiles = harness.buildStagedFiles({
-          systemPrompt: worker.prompt,
-          skills: worker.skills,
-          mcpServers: worker.mcpServers,
-          modelEndpoints: access.endpoints,
-          ...(handle.rootDir ? { rootDir: handle.rootDir } : {}),
+        const staged = await stageHarnessFiles({
+          sandbox,
+          handle,
+          harness,
+          validate: (files, activeHarness) =>
+            assertStagedOutsideWorkspace(Object.keys(files), handle.workspaceDir, activeHarness.type),
+          build: (activeHarness) =>
+            activeHarness.buildStagedFiles({
+              systemPrompt: worker.prompt,
+              skills: worker.skills,
+              mcpServers: worker.mcpServers,
+              modelEndpoints: access.endpoints,
+              ...(handle.rootDir ? { rootDir: handle.rootDir } : {}),
+            }),
         });
-        await sandbox.putFiles(handle, stagedFiles);
+        harness = staged.harness;
 
         const cmdSpec = harness.buildCommand({
           prompt,

@@ -1,13 +1,14 @@
 import { createCompute, platform } from "computesdk";
-import type {
-  ExecStreamChunk,
-  ResolvedRuntimeTarget,
-  SandboxAllocateRequest,
-  SandboxCapabilities,
-  SandboxExecRequest,
-  SandboxHandle,
-  SandboxProvider,
-  SandboxWarning,
+import {
+  SandboxStagingError,
+  type ExecStreamChunk,
+  type ResolvedRuntimeTarget,
+  type SandboxAllocateRequest,
+  type SandboxCapabilities,
+  type SandboxExecRequest,
+  type SandboxHandle,
+  type SandboxProvider,
+  type SandboxWarning,
 } from "@deepagentsdk/factory-protocol";
 import type { ResolvedRunner } from "@deepagentsdk/factory-spec";
 
@@ -88,6 +89,29 @@ function resolveSandboxPath(workspaceDir: string, filePath: string): string {
 function posixDirname(path: string): string {
   const index = path.lastIndexOf("/");
   return index <= 0 ? "/" : path.slice(0, index);
+}
+
+function isPermissionDenied(message: string): boolean {
+  return /\bEACCES\b|\bEPERM\b|permission denied|operation not permitted|access denied|read-only file system/i.test(
+    message,
+  );
+}
+
+function isAlreadyExists(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /\bEEXIST\b|already exists|file exists/i.test(message);
+}
+
+/** Wrap EACCES-style staging errors as a classified transient sandbox error. */
+function classifyPutError(path: string, error: unknown): Error {
+  const message = error instanceof Error ? error.message : String(error);
+  if (isPermissionDenied(message)) {
+    return new SandboxStagingError(`ComputeSDK putFiles('${path}') permission denied: ${message}`, {
+      path,
+      cause: error,
+    });
+  }
+  return error instanceof Error ? error : new Error(message);
 }
 
 function sandboxName(runId: string): string {
@@ -253,23 +277,43 @@ export class ComputeSdkSandboxProvider implements SandboxProvider {
     for (const [path, raw] of entries) {
       const target = resolveSandboxPath(handle.workspaceDir, path);
       if (typeof raw === "string") {
-        await instance.filesystem.writeFile(target, raw);
+        // The files API does not create parent folders for us; `/run` is not writable by non-root
+        // sandbox users, so this fails with EACCES there (and the engine falls back to /tmp).
+        try {
+          await instance.filesystem.mkdir(posixDirname(target));
+        } catch (error) {
+          if (!isAlreadyExists(error)) throw classifyPutError(path, error);
+        }
+        try {
+          await instance.filesystem.writeFile(target, raw);
+        } catch (error) {
+          throw classifyPutError(path, error);
+        }
         continue;
       }
       // Binary payloads travel as base64 through the shell: the filesystem API only takes text.
       const encoded = Buffer.from(raw).toString("base64");
-      await instance.runCommand(`mkdir -p ${shQuote(posixDirname(target))}`);
-      for (let offset = 0; offset < encoded.length || offset === 0; offset += B64_CHUNK) {
-        const chunk = encoded.slice(offset, offset + B64_CHUNK);
-        const append = offset === 0 ? ">" : ">>";
-        const res = await instance.runCommand(
-          `printf %s ${shQuote(chunk)} | base64 -d ${append} ${shQuote(target)}`,
-        );
-        if (res.exitCode !== 0) {
+      try {
+        const mkdir = await instance.runCommand(`mkdir -p ${shQuote(posixDirname(target))}`);
+        if (mkdir.exitCode !== 0) {
           throw new Error(
-            `ComputeSDK putFiles('${path}') failed (exit ${res.exitCode}): ${res.stderr.trim().slice(0, 200)}`,
+            `ComputeSDK putFiles('${path}') failed to create parent directory (exit ${mkdir.exitCode}): ${mkdir.stderr.trim().slice(0, 200)}`,
           );
         }
+        for (let offset = 0; offset < encoded.length || offset === 0; offset += B64_CHUNK) {
+          const chunk = encoded.slice(offset, offset + B64_CHUNK);
+          const append = offset === 0 ? ">" : ">>";
+          const res = await instance.runCommand(
+            `printf %s ${shQuote(chunk)} | base64 -d ${append} ${shQuote(target)}`,
+          );
+          if (res.exitCode !== 0) {
+            throw new Error(
+              `ComputeSDK putFiles('${path}') failed (exit ${res.exitCode}): ${res.stderr.trim().slice(0, 200)}`,
+            );
+          }
+        }
+      } catch (error) {
+        throw classifyPutError(path, error);
       }
     }
   }

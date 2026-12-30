@@ -42,13 +42,28 @@ export class PiHarnessAdapter implements HarnessAdapter {
     "DEEPSEEK_API_KEY",
   ];
 
-  private readonly runtimeDir: string;
+  readonly runtimeDir: string;
+  readonly runtimeDirExplicit: boolean;
+  private readonly options: PiAdapterOptions;
   private readonly binary: string;
 
   constructor(options: PiAdapterOptions = {}) {
+    this.options = { ...options };
     this.runtimeDir = (options.runtimeDir ?? "/run/factory/pi").replace(/\/+$/, "");
+    this.runtimeDirExplicit = options.runtimeDir !== undefined;
     this.binary = options.binary ?? "pi";
     this.sessionStatePaths = [`${this.runtimeDir}/sessions`];
+  }
+
+  withRuntimeDir(runtimeDir: string): PiHarnessAdapter {
+    const normalized = runtimeDir.replace(/\/+$/, "");
+    const clone = Object.assign(Object.create(Object.getPrototypeOf(this) as object), this, {
+      options: { ...this.options, runtimeDir: normalized },
+      runtimeDir: normalized,
+      runtimeDirExplicit: true,
+    }) as PiHarnessAdapter;
+    (clone as { sessionStatePaths: string[] }).sessionStatePaths = [`${normalized}/sessions`];
+    return clone;
   }
 
   async findModelRoutes({ env, model }: HarnessModelRequest): Promise<ModelRoute[]> {

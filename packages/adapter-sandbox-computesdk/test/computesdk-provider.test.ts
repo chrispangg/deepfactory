@@ -158,9 +158,33 @@ describe("ComputeSdkSandboxProvider", () => {
     });
 
     expect(instance.files.get("/workspace/notes.txt")).toBe("hello\n");
+    expect(instance.dirs.has("/workspace")).toBe(true);
     const writeCommands = instance.commands.map((c) => c.command);
     expect(writeCommands[0]).toBe("mkdir -p /abs");
     expect(writeCommands[1]).toMatch(/^printf %s .* \| base64 -d > \/abs\/data\.bin$/);
+  });
+
+  test("putFiles classifies permission denied as a transient staging error", async () => {
+    const instance = new FakeInstance();
+    instance.filesystem.writeFile = async (path: string) => {
+      throw new Error(
+        `Cannot write ${path}: daemond: write ${path}: permission denied`,
+      );
+    };
+    const provider = new ComputeSdkSandboxProvider({
+      apiKey: "csdk_test_key",
+      client: fakeClient(instance),
+    });
+    const handle = { sandboxId: "sbx-1", providerId: "computesdk", runId: "run-1", workspaceDir: "/workspace" };
+
+    await expect(
+      provider.putFiles(handle, { "/run/factory/pi/system-prompt.md": "hello" }),
+    ).rejects.toMatchObject({
+      code: "SANDBOX_STAGING_PERMISSION_DENIED",
+      transient: true,
+      path: "/run/factory/pi/system-prompt.md",
+    });
+    expect(instance.dirs.has("/run/factory/pi")).toBe(true);
   });
 
   test("getFiles returns file bytes and directory listings keyed by the asked path", async () => {
