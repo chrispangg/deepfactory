@@ -71,7 +71,27 @@ export {
   type MultiAgentMcpConfig,
   type RunDiffPayload,
   type RunWorkerPoolOptions,
+  type SpawnInlineSubagentRequest,
+  type WaitForInlineSubagentsOptions,
+  type WaitForInlineSubagentsResult,
 } from "./cloud-agent-runner.ts";
+export {
+  buildInlineSubagentSystemPrompt,
+  compressInlineSubagentSummary,
+  DEFAULT_INLINE_SUBAGENT_MAX_CONCURRENT,
+  DEFAULT_INLINE_SUBAGENT_MAX_PER_RUN,
+  DEFAULT_INLINE_SUBAGENT_MAX_SUMMARY_CHARS,
+  DEFAULT_INLINE_SUBAGENT_TIMEOUT_MS,
+  deriveInlineSubagentTitle,
+  inlineSubagentRuntimeDir,
+  isTerminalInlineSubagent,
+  isolateSubagentHarness,
+  presentInlineSubagent,
+  readInlineSubagentRecords,
+  resolveInlineSubagentsConfig,
+  type InlineSubagentsConfig,
+  type ResolvedInlineSubagentsConfig,
+} from "./in-sandbox-subagents.ts";
 export {
   MAX_USER_QUESTIONS,
   MAX_USER_QUESTION_OPTIONS,

@@ -6,6 +6,7 @@ import type {
   FactoryResponse,
   GateRecord,
   HealthResponse,
+  InlineSubagentRecord,
   OnboardingStatus,
   ProjectDocumentContentResponse,
   ProjectDocumentRecord,
@@ -1031,6 +1032,71 @@ const RUN_EVENTS_BY_ID: Record<string, EventRecord[]> = {
         say(
           "Blocked requests now add an `egress_blocked` event, with query strings and auth headers removed. A sub-agent is writing the IPv6 and `CONNECT` tests.",
         ),
+      ],
+      [
+        "2026-12-22T21:20:00.000Z",
+        {
+          kind: "subagent_started",
+          subagentId: "sub_01j9a7c3",
+          parentRunId: "run_01j9cloud_002",
+          mode: "inline",
+          title: "Add IPv6/CONNECT cases to egress audit tests",
+          prompt:
+            "Add IPv6 and CONNECT denial cases to the egress audit test helper, run the tests, and summarize the new coverage.",
+          workerName: "implementer",
+          harnessType: "claude-code",
+          model: "claude-sonnet-4-6",
+          reasoningLevel: "medium",
+        },
+      ],
+      [
+        "2026-12-22T21:20:40.000Z",
+        {
+          kind: "subagent_event",
+          subagentId: "sub_01j9a7c3",
+          parentRunId: "run_01j9cloud_002",
+          event: {
+            kind: "tool_use",
+            callId: "subtool_1",
+            name: "Edit",
+            input: { path: "test/egress-audit.test.ts" },
+          },
+        },
+        {
+          kind: "subagent_event",
+          subagentId: "sub_01j9a7c3",
+          parentRunId: "run_01j9cloud_002",
+          event: {
+            kind: "tool_result",
+            callId: "subtool_1",
+            output: "Added IPv6 [::1], blocked CONNECT and query-redaction cases.",
+            isError: false,
+          },
+        },
+      ],
+      [
+        "2026-12-22T21:23:10.000Z",
+        {
+          kind: "subagent_event",
+          subagentId: "sub_01j9a7c3",
+          parentRunId: "run_01j9cloud_002",
+          event: {
+            kind: "assistant_text",
+            text: "Added 3 cases for IPv6, CONNECT denial and query-string redaction; all pass.",
+          },
+        },
+        {
+          kind: "subagent_completed",
+          subagentId: "sub_01j9a7c3",
+          parentRunId: "run_01j9cloud_002",
+          mode: "inline",
+          status: "succeeded",
+          summary:
+            "Added 3 cases for IPv6, CONNECT denial and query-string redaction; all pass.",
+          usage: { inputTokens: 14200, outputTokens: 2100, cachedInputTokens: 6000, costUsd: 0.071 },
+          durationMs: 190000,
+          harnessSessionId: "sess_sub_7a31",
+        },
       ],
       [
         "2026-12-22T21:14:03.000Z",
@@ -2554,6 +2620,30 @@ export function getSampleTaskDetail(taskId: string): TaskDetailResponse | null {
   return detail ? withSampleSessions(detail) : null;
 }
 
+const SAMPLE_INLINE_SUBAGENTS: Record<string, InlineSubagentRecord[]> = {
+  run_01j9cloud_002: [
+    {
+      id: "sub_01j9a7c3",
+      parentRunId: "run_01j9cloud_002",
+      mode: "inline",
+      title: "Add IPv6/CONNECT cases to egress audit tests",
+      prompt:
+        "Add IPv6 and CONNECT denial cases to the egress audit test helper, run the tests, and summarize the new coverage.",
+      workerName: "implementer",
+      harnessType: "claude-code",
+      model: "claude-sonnet-4-6",
+      reasoningLevel: "medium",
+      status: "succeeded",
+      startedAt: "2026-12-22T21:20:00.000Z",
+      finishedAt: "2026-12-22T21:23:10.000Z",
+      durationMs: 190000,
+      harnessSessionId: "sess_sub_7a31",
+      summary: "Added 3 cases for IPv6, CONNECT denial and query-string redaction; all pass.",
+      usage: { inputTokens: 14200, outputTokens: 2100, cachedInputTokens: 6000, costUsd: 0.071 },
+    },
+  ],
+};
+
 export function getSampleRunDetail(runId: string): RunDetailResponse | null {
   const run = SAMPLE_CLOUD_RUNS.find((r) => r.id === runId);
   if (!run) return null;
@@ -2563,6 +2653,7 @@ export function getSampleRunDetail(runId: string): RunDetailResponse | null {
     (item) => item.score,
   );
   const children = SAMPLE_CLOUD_RUNS.filter((r) => r.parentRunId === runId);
+  const subagents = SAMPLE_INLINE_SUBAGENTS[runId] ?? [];
   const mailbox = MAILBOX_BY_RUN_ID[runId] ?? [];
   return {
     run,
@@ -2570,6 +2661,7 @@ export function getSampleRunDetail(runId: string): RunDetailResponse | null {
     eventsCount: events.length,
     scores,
     children,
+    subagents,
     mailbox,
   };
 }

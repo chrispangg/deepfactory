@@ -108,6 +108,7 @@ import {
   type RepoFactories,
 } from "./repo-factories.ts";
 import { ScorerEngine } from "./scorer-engine.ts";
+import { readInlineSubagentRecords } from "./in-sandbox-subagents.ts";
 import { removeLeftoverPushes } from "./server-push.ts";
 import { parseTaskBudget } from "./task-limit.ts";
 import { listTaskAgents, summarizeTaskStages, type TaskAgent, type TaskStage } from "./task-stages.ts";
@@ -4672,7 +4673,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       const run = await deps.stateStore.getRun(runId);
       if (!run) return jsonResponse({ error: `Run '${runId}' not found.` }, 404);
 
-      const [messages, events, scores, missingScores, children, mailbox, questions] =
+      const [messages, events, scores, missingScores, children, mailbox, questions, subagents] =
         await Promise.all([
           deps.stateStore.listRunMessages(runId),
           deps.stateStore.listEvents({ runId }),
@@ -4681,14 +4682,22 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           deps.stateStore.listRuns({ parentRunId: runId, limit: 50 }),
           deps.stateStore.listMailboxMessages(runId),
           deps.stateStore.listUserQuestions({ runId }),
+          deps.runEngine
+            ? deps.runEngine.listInlineSubagents(runId)
+            : Promise.resolve(readInlineSubagentRecords(run.outputs)),
         ]);
+      const runPayload =
+        subagents.length > 0
+          ? { ...run, outputs: { ...(run.outputs ?? {}), inlineSubagents: subagents } }
+          : run;
       return jsonResponse({
-        run,
+        run: runPayload,
         messages,
         eventsCount: events.length,
         scores,
         missingScores,
         children,
+        subagents,
         mailbox,
         questions,
       });
@@ -4987,13 +4996,29 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
     }
 
     // === Slice 10: Multi-Agent Child Runs & Durable Mailbox ===
+    const runSubagentsMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/subagents$/);
+    if (runSubagentsMatch && req.method === "GET") {
+      const runId = decodeURIComponent(runSubagentsMatch[1]!);
+      const parent = await deps.stateStore.getRun(runId);
+      if (!parent) return jsonResponse({ error: `Run '${runId}' not found.` }, 404);
+      const subagents = deps.runEngine
+        ? await deps.runEngine.listInlineSubagents(runId)
+        : readInlineSubagentRecords(parent.outputs);
+      return jsonResponse({ parentRunId: runId, subagents });
+    }
+
     const runChildrenMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/children$/);
     if (runChildrenMatch && req.method === "GET") {
       const runId = decodeURIComponent(runChildrenMatch[1]!);
       const parent = await deps.stateStore.getRun(runId);
       if (!parent) return jsonResponse({ error: `Run '${runId}' not found.` }, 404);
-      const children = await deps.stateStore.listRuns({ parentRunId: runId, limit: 100 });
-      return jsonResponse({ children });
+      const [children, subagents] = await Promise.all([
+        deps.stateStore.listRuns({ parentRunId: runId, limit: 100 }),
+        deps.runEngine
+          ? deps.runEngine.listInlineSubagents(runId)
+          : Promise.resolve(readInlineSubagentRecords(parent.outputs)),
+      ]);
+      return jsonResponse({ children, subagents });
     }
 
     if (runChildrenMatch && req.method === "POST") {

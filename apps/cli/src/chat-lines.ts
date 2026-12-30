@@ -31,6 +31,15 @@ function toStepLines(step: ToolStep): ChatLine[] {
 
 function toActivityLines(item: Activity): ChatLine[] {
   if (item.kind === "tools") return item.steps.flatMap(toStepLines);
+  if (item.kind === "subagent") {
+    const { subagent } = item;
+    const title = subagent.title || subagent.prompt.split("\n")[0] || subagent.id;
+    const result = subagent.errorMessage ?? subagent.summary;
+    return [
+      { id: item.id, text: indent(`[subagent:${subagent.status}] ${title}`, "  ") },
+      ...(result ? [{ id: `${item.id}:result`, text: indent(result, "    ") }] : []),
+    ];
+  }
   return [{ id: item.id, text: indent(item.text, item.kind === "text" ? "  " : "  ! ") }];
 }
 

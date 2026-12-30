@@ -9,6 +9,8 @@ const RELOAD_KINDS = new Set([
   "user_message",
   "run_status",
   "run_completed",
+  "subagent_started",
+  "subagent_completed",
   "stage_transition",
   "gate_opened",
   "gate_answered",

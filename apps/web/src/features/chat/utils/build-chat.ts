@@ -12,6 +12,7 @@ import type {
   BlueprintGraphPayload,
   EventRecord,
   GateRecord,
+  InlineSubagentRecord,
   RunMessageRecord,
   RunRecord,
   RunRepoSpec,
@@ -27,7 +28,15 @@ export type Activity =
   | { kind: "error"; id: string; text: string; at: string }
   /** A problem the agent worked on through, such as a sandbox smaller than its runner asked for. */
   | { kind: "warning"; id: string; text: string; at: string }
-  | { kind: "tools"; id: string; steps: ToolStep[]; at: string };
+  | { kind: "tools"; id: string; steps: ToolStep[]; at: string }
+  /** An in-sandbox subagent shown as a chat card in the parent turn. */
+  | {
+      kind: "subagent";
+      id: string;
+      at: string;
+      subagent: InlineSubagentRecord;
+      activities: Activity[];
+    };
 
 export type TurnLead =
   | { kind: "message"; text: string; author?: string; unsent?: boolean }
@@ -143,13 +152,24 @@ function getStagePath(graph: BlueprintGraphPayload | undefined, name: string): s
 
 const text = (value: unknown) => (typeof value === "string" ? value.trim() : "");
 
+function isSpawnSubagentTool(name: unknown): boolean {
+  return /(?:^|[_.:-])spawn_subagent$/i.test(text(name));
+}
+
 function toEntries(records: EventRecord[], gates: GateRecord[], graph?: BlueprintGraphPayload): Entry[] {
   const entries: Entry[] = [];
   const spoke = new Set<string>();
+  const hiddenCallIds = new Set<string>();
 
   records.forEach((record) => {
     const { event, runId, ts: at } = record;
     const id = eventKey(record);
+    const callKey = `${runId ?? ""}:${text(event.callId)}`;
+    if (event.kind === "tool_use" && isSpawnSubagentTool(event.name)) {
+      hiddenCallIds.add(callKey);
+      return;
+    }
+    if (event.kind === "tool_result" && hiddenCallIds.has(callKey)) return;
     switch (event.kind) {
       case "assistant_text":
         if (!text(event.text)) return;
@@ -228,6 +248,142 @@ function toEntries(records: EventRecord[], gates: GateRecord[], graph?: Blueprin
         return;
     }
   });
+  return entries;
+}
+
+function entriesToActivities(entries: Entry[]): Activity[] {
+  const activities: Activity[] = [];
+  const steps = new Map<string, ToolStep>();
+  const ordered = entries
+    .map((entry, index) => ({ entry, index, ms: Date.parse(entry.at) }))
+    .sort((a, b) => a.ms - b.ms || a.index - b.index)
+    .map(({ entry }) => entry);
+  for (const entry of ordered) {
+    if ("lead" in entry) continue;
+    if ("result" in entry) {
+      const step = steps.get(entry.callId);
+      if (step) Object.assign(step, entry.result);
+      continue;
+    }
+    if ("activity" in entry) {
+      activities.push(entry.activity);
+      continue;
+    }
+    const step = { ...entry.tool };
+    steps.set(entry.callId, step);
+    const last = activities.at(-1);
+    if (last?.kind === "tools") last.steps.push(step);
+    else activities.push({ kind: "tools", id: step.id, steps: [step], at: entry.at });
+  }
+  return activities;
+}
+
+/** Transcript activities for one inline subagent, rendered with the same chat grammar as its parent. */
+function toSubagentActivities(
+  records: EventRecord[],
+  subagentId: string,
+  graph?: BlueprintGraphPayload,
+): Activity[] {
+  const events = records
+    .filter((record) => record.event.kind === "subagent_event")
+    .map((record) => ({
+      ...record,
+      runId: subagentId,
+      event: (record.event.event ?? {}) as EventRecord["event"],
+    }));
+  return entriesToActivities(toEntries(events, [], graph));
+}
+
+function recordFromEvents(
+  records: EventRecord[],
+  record: InlineSubagentRecord | undefined,
+  subagentId: string,
+): InlineSubagentRecord {
+  let current: InlineSubagentRecord = record ?? {
+    id: subagentId,
+    parentRunId: "",
+    mode: "inline",
+    prompt: "",
+    workerName: "",
+    harnessType: "",
+    status: "running",
+    startedAt: records[0]?.ts ?? new Date(0).toISOString(),
+  };
+  for (const { event, ts, runId } of records) {
+    if (text(event.subagentId) !== subagentId) continue;
+    if (event.kind === "subagent_started") {
+      current = {
+        ...current,
+        parentRunId: text(event.parentRunId) || runId || current.parentRunId,
+        ...(text(event.title) ? { title: text(event.title) } : {}),
+        prompt: text(event.prompt) || current.prompt,
+        ...(text(event.workerName) ? { workerName: text(event.workerName) } : {}),
+        ...(text(event.harnessType) ? { harnessType: text(event.harnessType) } : {}),
+        ...(text(event.model) ? { model: text(event.model) } : {}),
+        ...(text(event.reasoningLevel) ? { reasoningLevel: text(event.reasoningLevel) } : {}),
+        status: "running",
+        startedAt: ts || current.startedAt,
+      };
+    } else if (event.kind === "subagent_completed") {
+      const status = text(event.status);
+      current = {
+        ...current,
+        status:
+          status === "succeeded" || status === "failed" || status === "cancelled"
+            ? status
+            : current.status,
+        ...(text(event.summary) ? { summary: text(event.summary) } : {}),
+        ...(text(event.errorCode) ? { errorCode: text(event.errorCode) } : {}),
+        ...(text(event.errorMessage) ? { errorMessage: text(event.errorMessage) } : {}),
+        ...(event.usage && typeof event.usage === "object"
+          ? { usage: event.usage as InlineSubagentRecord["usage"] }
+          : {}),
+        ...(text(event.harnessSessionId) ? { harnessSessionId: text(event.harnessSessionId) } : {}),
+        finishedAt: ts || current.finishedAt,
+        ...(typeof event.durationMs === "number" ? { durationMs: event.durationMs } : {}),
+      };
+    }
+  }
+  return current;
+}
+
+function toSubagentEntries(
+  records: EventRecord[],
+  known: Map<string, InlineSubagentRecord>,
+  graph?: BlueprintGraphPayload,
+): Entry[] {
+  const byId = new Map<string, EventRecord[]>();
+  for (const record of records) {
+    const event = record.event;
+    if (
+      event.kind !== "subagent_started" &&
+      event.kind !== "subagent_event" &&
+      event.kind !== "subagent_completed"
+    ) {
+      continue;
+    }
+    const subagentId = text(event.subagentId);
+    if (!subagentId) continue;
+    byId.set(subagentId, [...(byId.get(subagentId) ?? []), record]);
+  }
+  const entries: Entry[] = [];
+  for (const [subagentId, subagentRecords] of byId) {
+    const subagent = recordFromEvents(subagentRecords, known.get(subagentId), subagentId);
+    if (!subagent.title && !subagent.prompt) continue;
+    const activities = toSubagentActivities(subagentRecords, subagentId, graph);
+    const at = subagent.startedAt || subagentRecords[0]?.ts || new Date(0).toISOString();
+    entries.push({
+      at,
+      runId: subagent.parentRunId || subagentRecords[0]?.runId,
+      activity: {
+        kind: "subagent",
+        id: `subagent:${subagentId}`,
+        at,
+        subagent,
+        activities,
+      },
+    });
+  }
   return entries;
 }
 
@@ -463,6 +619,17 @@ export function buildChat(
   const firstMessage = isTask ? undefined : messages[0];
   const queued = messages.filter((m) => m.status === "queued" && m !== firstMessage);
 
+  const subagentRecords = new Map<string, InlineSubagentRecord>();
+  for (const run of runs) {
+    const detail = isTask ? source.steps.get(run.id) : source.detail;
+    const records =
+      detail?.subagents ??
+      (Array.isArray(run.outputs?.inlineSubagents)
+        ? (run.outputs.inlineSubagents as InlineSubagentRecord[])
+        : []);
+    for (const record of records) subagentRecords.set(record.id, record);
+  }
+  const subagentEntries = toSubagentEntries(events, subagentRecords, graph);
   const entries: Entry[] = [
     ...(isTask
       ? [
@@ -479,6 +646,7 @@ export function buildChat(
       (e) =>
         !("activity" in e && e.activity.kind === "error" && e.activity.text === request.errorMessage),
     ),
+    ...subagentEntries,
   ];
 
   const task = isTask ? source.detail.task : undefined;

@@ -80,6 +80,7 @@ Key invariants:
 - `sessionStatePaths` lists paths inside the sandbox that `captureWorkspaceSnapshot` extracts for follow-up `--resume` and gate checkpoints.
 - `buildStagedFiles` must return **byte-for-byte deterministic** output for identical inputs (sorted skills and MCP server keys) to preserve LLM prompt caching, and must stage files outside `/workspace` so git diffs stay clean.
 - `sessionStatePaths` lists the files and folders inside the sandbox that `captureWorkspaceSnapshot` extracts for follow-up `--resume` and gate checkpoints. Leave out anything that holds credentials.
+- In-sandbox subagents ask for a copy of the adapter through `withRuntimeDir(subagentRuntimeDir)` so their staged config and session files live under `/run/factory/<harness>/subagents/<id>` and don't overwrite the parent's staged runtime files. Built-in adapters implement it; a stateful custom adapter without `withRuntimeDir` is refused for `spawn_subagent` rather than sharing the parent's runtime dir.
 - `environmentAuthKeys` names the provider keys the CLI can use. Workers with `auth.source: environment` get those from the Control Plane's environment, in `authEnv`.
 - `buildCommand` may switch off the CLI's own sandbox only when `req.containerIsolation` is `true`.
 - `buildSessionExport` and `buildSessionImport` are for CLIs that don't keep each conversation in its own files. See [Resumable Sessions](/docs/developers/plugins/harness-adapter#resumable-sessions).
@@ -104,5 +105,10 @@ All coding harnesses and orchestrator transitions normalize onto a single discri
 | `run_status` | `status`, `reason?` | `CloudAgentRunEngine` |
 | `run_completed` | `status`, `summary?`, `outputs?`, `usage?` (counts like a `usage` event) | `HarnessAdapter` / Engine |
 | `error` | `code`, `message`, `fatal` (`false` shows it as a warning) | `HarnessAdapter` / Engine |
+| `subagent_started` | `subagentId`, `parentRunId`, `mode: "inline"`, `title?`, `prompt`, `workerName?`, `harnessType`, `model?`, `reasoningLevel?` | `CloudAgentRunEngine` (in-sandbox subagent spawned in parent's workspace) |
+| `subagent_event` | `subagentId`, `parentRunId`, `event: NormalizedEvent` | `CloudAgentRunEngine` (wrapped transcript event from an inline subagent) |
+| `subagent_completed` | `subagentId`, `parentRunId`, `mode: "inline"`, `status`, `summary?`, `errorCode?`, `errorMessage?`, `usage?`, `durationMs`, `harnessSessionId?` | `CloudAgentRunEngine` |
+
+Inline subagent lifecycle/transcript events are persisted on the parent run and redacted recursively. Each completed/active subagent also has an `InlineSubagentRecord` in `run.outputs.inlineSubagents` (separate from `RunRecord`s of child runs).
 
 `ExecStreamChunk` is the lower-level sandbox output stream: `{ stream: "stdout", data }`, `{ stream: "stderr", data }`, or `{ stream: "exit", code }`.

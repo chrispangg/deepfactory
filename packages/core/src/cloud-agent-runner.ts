@@ -7,6 +7,8 @@ import type {
   FactorySourceFile,
   HarnessAdapter,
   HarnessCommandSpec,
+  InlineSubagentRecord,
+  ModelEndpoint,
   NormalizedEvent,
   RunGitOutcome,
   RunMailboxKind,
@@ -50,11 +52,12 @@ import {
 } from "./child-handoff.ts";
 import { DEFAULT_COORDINATOR_DEBOUNCE_MS } from "./coordinator-loop.ts";
 import { saveFactoryVersion } from "./factory-version.ts";
-import { resolveEnvironmentAuth, resolveRunAgent } from "./harness-launch.ts";
+import { resolveEnvironmentAuth, resolveRunAgent, resolveWorkerModel } from "./harness-launch.ts";
 import { providerAuthEnv, type ProviderCredentialStore } from "./provider-credentials.ts";
 import { buildHookStagedFiles, HookStagingError } from "./hooks-staging.ts";
 import {
   assertStagedOutsideWorkspace,
+  ensureHarnessRuntimeDir,
   HarnessStagingError,
   harnessRuntimeDir,
   stageHarnessFiles,
@@ -64,6 +67,18 @@ import { LimitedSandbox, type ReachedLimit } from "./limited-sandbox.ts";
 import { DEFAULT_RUN_LIMITS, MAX_CHILD_RUNS } from "./run-limits.ts";
 import { ModelConnector, type ModelAccess } from "./model-access.ts";
 import { isTransientPiConnectionError } from "./pi-harness.ts";
+import {
+  buildInlineSubagentSystemPrompt,
+  compressInlineSubagentSummary,
+  deriveInlineSubagentTitle,
+  inlineSubagentRuntimeDir,
+  isTerminalInlineSubagent,
+  isolateSubagentHarness,
+  readInlineSubagentRecords,
+  resolveInlineSubagentsConfig,
+  type InlineSubagentsConfig,
+  type ResolvedInlineSubagentsConfig,
+} from "./in-sandbox-subagents.ts";
 import {
   buildPreAgentDiagnostics,
   classifyPreAgentError,
@@ -128,6 +143,28 @@ export interface MultiAgentMcpConfig {
   tokenSecret: string;
   /** Enable automatic injection of deepfactory-agents MCP server into runs (default true). */
   enabled?: boolean;
+}
+
+export interface SpawnInlineSubagentRequest {
+  prompt: string;
+  title?: string;
+  worker?: string;
+  harness?: string;
+  model?: string;
+  reasoningLevel?: string;
+}
+
+export interface WaitForInlineSubagentsOptions {
+  /** Only wait for these subagent IDs. Omit to wait for all inline subagents of the run. */
+  ids?: string[];
+  timeoutMs: number;
+  pollIntervalMs?: number;
+}
+
+export interface WaitForInlineSubagentsResult {
+  completed: boolean;
+  timedOut: boolean;
+  subagents: InlineSubagentRecord[];
 }
 
 export interface CreateCloudRunRequest {
@@ -237,6 +274,8 @@ export interface CloudAgentRunEngineOptions {
   concurrency?: number;
   /** Optional in-sandbox Multi-Agent MCP bridge configuration. */
   multiAgentMcp?: MultiAgentMcpConfig;
+  /** Optional limits/timeouts for in-sandbox (shared-workspace) subagents. */
+  inlineSubagents?: InlineSubagentsConfig;
   /** Optional default per-run token / USD cost budget guardrails. */
   budgets?: RunBudgetConfig & TaskBudget & { repos?: Partial<RepoBudget> };
   /** Prices for models that DeepFactory doesn't know, or to use instead of the ones it does. */
@@ -482,6 +521,42 @@ interface ActiveExecutionControl {
   turnAbort: AbortController;
 }
 
+/** The live sandbox and callbacks an in-sandbox subagent shares with its parent run. */
+interface InlineSubagentHost {
+  runId: string;
+  run: RunRecord;
+  handle: SandboxHandle;
+  workspace: ActiveWorkspace;
+  harness: HarnessAdapter;
+  model?: string;
+  reasoningLevel?: string;
+  modelAuthEnv: Record<string, string>;
+  baseAuthEnv: Record<string, string>;
+  modelEndpoints?: ModelEndpoint[];
+  modelToken?: string;
+  worker?: ResolvedWorker;
+  factory?: CompiledFactory;
+  factorySource?: FactorySource;
+  secretScope: SecretScope;
+  repoMeta?: HydrateRepoResult;
+  containerIsolation: boolean;
+  baseSystemPrompt: string;
+  workspaceContext?: string;
+  redactor: SecretRedactor;
+  runAbort: AbortSignal;
+  getTurnSignal: () => AbortSignal;
+  emit: (event: NormalizedEvent) => Promise<void>;
+  countUsage: (usage: UsageMetrics) => Promise<void>;
+  checkLease: () => Promise<void>;
+  getCumulativeUsage: () => UsageMetrics | undefined;
+  effectiveBudget?: RunBudgetConfig;
+  records: InlineSubagentRecord[];
+  active: Map<string, { controller: AbortController; promise: Promise<InlineSubagentRecord> }>;
+  /** Spawns that are still validating/staging; they count toward the concurrency cap. */
+  starting: Map<string, AbortController>;
+  pending: Map<string, Promise<InlineSubagentRecord>>;
+}
+
 const RUN_POLL_MS = 200;
 
 function isLeaseLive(run: RunRecord): boolean {
@@ -528,6 +603,7 @@ export class CloudAgentRunEngine {
   private readonly coordinatorDebounceMs: number;
   private readonly limits: SandboxLimits;
   private readonly budgets?: RunBudgetConfig & TaskBudget;
+  private readonly inlineSubagents: ResolvedInlineSubagentsConfig;
   private readonly preAgentRetry: ResolvedPreAgentRetryOptions;
   readonly usageLimits: UsageLimits;
   private multiAgentMcp?: MultiAgentMcpConfig;
@@ -543,6 +619,9 @@ export class CloudAgentRunEngine {
   private readonly activeControllers = new Map<string, ActiveExecutionControl>();
   private readonly activeRedactors = new Map<string, SecretRedactor>();
   private readonly activeWorkspaces = new Map<string, ActiveWorkspace>();
+  private readonly activeInlineHosts = new Map<string, InlineSubagentHost>();
+  /** Serializes merges into a run's `outputs` JSON so a subagent record can't clobber the parent's summary. */
+  private readonly runOutputUpdates = new Map<string, Promise<void>>();
   /** Who holds the lease of each run in progress. */
   private readonly leaseOwners = new Map<string, string>();
   /** Pushes that must finish before the server stops. */
@@ -583,6 +662,7 @@ export class CloudAgentRunEngine {
     this.preAgentRetry = resolvePreAgentRetryOptions(options.preAgentRetry);
     this.slots = new RunSlots(options.concurrency);
     this.budgets = options.budgets;
+    this.inlineSubagents = resolveInlineSubagentsConfig(options.inlineSubagents);
     this.usageLimits = new UsageLimits(options);
     this.publicUrl = options.publicUrl?.trim().replace(/\/+$/, "") || undefined;
     this.modelGateway = new ModelGateway(options.modelPrices, { publicUrl: this.publicUrl });
@@ -1560,6 +1640,638 @@ export class CloudAgentRunEngine {
     return { ...result, leftOut: changes?.leftOut ?? [] };
   }
 
+  /** Queues an update to a run's `outputs` JSON without overwriting concurrent keys. */
+  private queueRunOutputPatch(runId: string, patch: Record<string, unknown>): Promise<void> {
+    const previous = this.runOutputUpdates.get(runId) ?? Promise.resolve();
+    const next = previous.catch(() => {}).then(async () => {
+      const current = await this.stateStore.getRun(runId);
+      if (!current) return;
+      await this.stateStore.updateRun(runId, {
+        outputs: { ...(current.outputs ?? {}), ...patch },
+      });
+    });
+    this.runOutputUpdates.set(runId, next);
+    void next
+      .finally(() => {
+        if (this.runOutputUpdates.get(runId) === next) this.runOutputUpdates.delete(runId);
+      })
+      .catch(() => {});
+    return next;
+  }
+
+  private async persistInlineSubagents(host: InlineSubagentHost): Promise<void> {
+    const snapshot = host.records.map((record) => ({
+      ...record,
+      ...(record.usage ? { usage: { ...record.usage } } : {}),
+    }));
+    await this.queueRunOutputPatch(host.runId, { inlineSubagents: snapshot });
+  }
+
+  private async announceRunById(runId: string): Promise<void> {
+    const latest = await this.stateStore.getRun(runId);
+    if (latest) this.onRunUpdated?.(latest);
+  }
+
+  /** Lists the inline subagents of a run: live ones from the active sandbox, or the saved records. */
+  async listInlineSubagents(runId: string): Promise<InlineSubagentRecord[]> {
+    const host = this.activeInlineHosts.get(runId);
+    if (host) {
+      return host.records.map((record) => ({
+        ...record,
+        ...(record.usage ? { usage: { ...record.usage } } : {}),
+      }));
+    }
+    const run = await this.stateStore.getRun(runId);
+    return readInlineSubagentRecords(run?.outputs);
+  }
+
+  /**
+   * Starts an inline subagent in the parent run's live sandbox, sharing its workspace and git
+   * working tree. Returns as soon as the process is running; wait with `waitForInlineSubagents`.
+   */
+  async spawnInlineSubagent(
+    callerRunId: string,
+    req: SpawnInlineSubagentRequest,
+  ): Promise<InlineSubagentRecord> {
+    if (!this.inlineSubagents.enabled) {
+      throw new Error("In-sandbox subagents are disabled on this server.");
+    }
+    const host = this.activeInlineHosts.get(callerRunId);
+    if (!host) {
+      throw new Error(
+        `Run '${callerRunId}' has no active sandbox on this server, so it can't start an in-sandbox subagent. Use spawn_child_run for a separate sandbox.`,
+      );
+    }
+    if (host.runAbort.aborted || host.getTurnSignal().aborted) {
+      throw new Error("This run is stopping or its turn was interrupted, so it can't start an in-sandbox subagent.");
+    }
+    const parent = await this.stateStore.getRun(callerRunId);
+    if (
+      !parent ||
+      parent.cancelRequestedAt ||
+      parent.status === "succeeded" ||
+      parent.status === "failed" ||
+      parent.status === "cancelled"
+    ) {
+      throw new Error(`Run '${callerRunId}' is no longer active, so it can't start an in-sandbox subagent.`);
+    }
+    const prompt = typeof req.prompt === "string" ? req.prompt.trim() : "";
+    if (!prompt) throw new Error("Tool argument 'prompt' is required.");
+
+    const startingCount = host.active.size + host.starting.size;
+    if (startingCount >= this.inlineSubagents.maxConcurrentPerRun) {
+      throw new Error(
+        `Run '${callerRunId}' already has ${startingCount} in-sandbox subagent${startingCount === 1 ? "" : "s"} running (limit: ${this.inlineSubagents.maxConcurrentPerRun}). Wait for one to finish before starting another, or use spawn_child_run for a separate sandbox.`,
+      );
+    }
+    if (host.records.length + host.starting.size >= this.inlineSubagents.maxPerRun) {
+      throw new Error(
+        `Run '${callerRunId}' has started ${host.records.length} in-sandbox subagents, the most it may start (${this.inlineSubagents.maxPerRun}).`,
+      );
+    }
+    const subagentId = `sub-${randomUUID().slice(0, 8)}`;
+    const controller = new AbortController();
+    host.starting.set(subagentId, controller);
+    try {
+    const reachedLimit = await this.usageLimits.findReachedLimit(parent);
+    if (reachedLimit) {
+      throw new Error(`${reachedLimit} No in-sandbox subagents can start any more. Finish with what you have.`);
+    }
+    const budgetCheck = checkRunBudget(
+      host.getCumulativeUsage() ?? parent.usage,
+      host.effectiveBudget,
+    );
+    if (budgetCheck.exceeded) {
+      throw new Error(`${budgetCheck.reason} No in-sandbox subagents can start any more.`);
+    }
+
+    const requestedWorker = typeof req.worker === "string" ? req.worker.trim() : "";
+    let targetWorker = host.worker;
+    if (requestedWorker) {
+      const found = host.factory ? findWorker(host.factory, requestedWorker) : undefined;
+      if (!found) {
+        if (requestedWorker === parent.workerName && host.worker) targetWorker = host.worker;
+        else {
+          const names = host.factory ? Object.keys(host.factory.workers).join(", ") : "";
+          throw new UnknownWorkerError(
+            `Worker '${requestedWorker}' isn't in this factory.${names ? ` Choose one of: ${names}.` : ""}`,
+          );
+        }
+      } else {
+        targetWorker = found;
+      }
+      if (targetWorker && !targetWorker.spawnableBy.includes(parent.workerName)) {
+        throw new Error(
+          `Worker '${parent.workerName}' is not permitted to spawn worker '${requestedWorker}' (spawnableBy: [${targetWorker.spawnableBy.join(", ")}]).`,
+        );
+      }
+    }
+
+    const requestedHarness = typeof req.harness === "string" ? req.harness.trim() : "";
+    const harnessType = requestedHarness || host.harness.type;
+    const baseHarness =
+      harnessType === host.harness.type ? host.harness : this.harnesses[harnessType];
+    if (!baseHarness) {
+      throw new Error(
+        `Unsupported agent '${harnessType}'. Available: ${Object.keys(this.harnesses).join(", ")}`,
+      );
+    }
+
+    const inheritedModel = resolveWorkerModel(targetWorker, harnessType);
+    const sameHarness = harnessType === host.harness.type;
+    const workerChanged = Boolean(requestedWorker) && targetWorker !== host.worker;
+    const model =
+      (typeof req.model === "string" && req.model.trim()) ||
+      (workerChanged
+        ? inheritedModel.model
+        : sameHarness
+          ? host.model
+          : inheritedModel.model) ||
+      undefined;
+    const reasoningLevel =
+      (typeof req.reasoningLevel === "string" && req.reasoningLevel.trim()) ||
+      (workerChanged
+        ? inheritedModel.reasoningLevel
+        : sameHarness
+          ? host.reasoningLevel
+          : inheritedModel.reasoningLevel) ||
+      undefined;
+    if (host.factorySource) {
+      assertFitsSource(host.factorySource, host.factory, {
+        prompt,
+        ...(requestedWorker ? { worker: requestedWorker } : {}),
+        harness: harnessType,
+        ...(model ? { model } : {}),
+        ...(reasoningLevel ? { reasoningLevel } : {}),
+      });
+    }
+
+    const parentTurnSignal = host.getTurnSignal();
+    const spawnSignal = AbortSignal.any([
+      host.runAbort,
+      parentTurnSignal,
+      controller.signal,
+    ]);
+
+    try {
+      let authEnv: Record<string, string>;
+      if (!requestedWorker || targetWorker === host.worker) {
+        authEnv = { ...host.modelAuthEnv };
+      } else {
+        authEnv = { ...host.modelAuthEnv };
+        const envAuth = resolveEnvironmentAuth(
+          baseHarness,
+          targetWorker,
+          providerAuthEnv(process.env, this.providerCredentials),
+        );
+        for (const [name, value] of Object.entries(envAuth)) {
+          if (authEnv[name]) continue;
+          const endpointUsesKey = host.modelEndpoints?.some((endpoint) => endpoint.keyName === name);
+          authEnv[name] = endpointUsesKey && host.modelToken ? host.modelToken : value;
+        }
+        if (harnessType !== "mock" && targetWorker) {
+          const secretNames = new Set<string>(targetWorker.secrets);
+          if (
+            targetWorker.execution.kind === "harness" &&
+            targetWorker.execution.harness.auth?.source === "secret" &&
+            targetWorker.execution.harness.auth.secretName
+          ) {
+            secretNames.add(targetWorker.execution.harness.auth.secretName);
+          }
+          if (secretNames.size > 0) {
+            const resolved = host.factorySource
+              ? this.repoFactories!.secrets.resolve(host.factorySource, [...secretNames])
+              : await this.secretProvider.resolve([...secretNames], {
+                  factoryName: host.secretScope.factoryName,
+                  workerName: targetWorker.name,
+                  purpose: "worker",
+                });
+            for (const [name, value] of Object.entries(resolved)) {
+              const endpointUsesKey = host.modelEndpoints?.some(
+                (endpoint) => endpoint.keyName === name,
+              );
+              authEnv[name] = endpointUsesKey && host.modelToken ? host.modelToken : value;
+            }
+          }
+        }
+      }
+
+      const parentRuntimeDir = harnessRuntimeDir(host.harness);
+      const subRuntimeDir = inlineSubagentRuntimeDir(parentRuntimeDir, subagentId);
+      let isolated = isolateSubagentHarness(baseHarness, subRuntimeDir);
+      await ensureHarnessRuntimeDir(this.sandboxProvider, host.handle, subRuntimeDir, {
+        harnessType: isolated.type,
+        signal: spawnSignal,
+      });
+
+      const subMcpServers: Record<string, McpServerEntry> = {};
+      for (const [name, entry] of Object.entries(targetWorker?.mcpServers ?? {})) {
+        if (name === MULTI_AGENT_MCP_SERVER_NAME) continue;
+        subMcpServers[name] = entry;
+      }
+      const targetHooks = targetWorker?.hooks ?? [];
+      if (host.factorySource && targetHooks.length > 0) {
+        throw new HookStagingError(
+          "UNSUPPORTED_HOOK_FORMAT",
+          "Hooks aren't allowed in a repository's own factory.",
+        );
+      }
+      const baseWorkerPrompt =
+        targetWorker?.prompt ??
+        host.baseSystemPrompt ??
+        "You are a DeepFactory cloud software engineering agent. Inspect the workspace, make requested changes carefully, verify with tests, and summarize your work clearly.";
+      const subSystemPrompt = buildInlineSubagentSystemPrompt({
+        parentRunId: callerRunId,
+        subagentId,
+        basePrompt: baseWorkerPrompt,
+        ...(host.workspaceContext ? { workspaceContext: host.workspaceContext } : {}),
+      });
+      const staged = await stageHarnessFiles({
+        sandbox: this.sandboxProvider,
+        handle: host.handle,
+        harness: isolated,
+        signal: spawnSignal,
+        validate: (files, activeHarness) =>
+          assertStagedOutsideWorkspace(
+            Object.keys(files),
+            host.handle.workspaceDir,
+            activeHarness.type,
+          ),
+        build: async (activeHarness) => {
+          const runtimeDir = resolveInSandbox(
+            host.handle.rootDir,
+            harnessRuntimeDir(activeHarness),
+          );
+          const stagedHooks =
+            targetHooks.length > 0
+              ? await buildHookStagedFiles(
+                  targetHooks,
+                  activeHarness.type,
+                  runtimeDir,
+                  (hookPath) => this.sandboxProvider.getFiles(host.handle, [hookPath]),
+                )
+              : {};
+          return {
+            ...activeHarness.buildStagedFiles({
+              systemPrompt: subSystemPrompt,
+              skills: targetWorker?.skills ?? [],
+              mcpServers: subMcpServers,
+              ...(targetHooks.length > 0 ? { hooks: targetHooks } : {}),
+              ...(host.handle.rootDir ? { rootDir: host.handle.rootDir } : {}),
+              modelEndpoints: host.modelEndpoints,
+            }),
+            ...stagedHooks,
+          };
+        },
+      });
+      isolated = staged.harness;
+
+      const cmdSpec = isolated.buildCommand({
+        prompt,
+        ...(model ? { model } : {}),
+        ...(reasoningLevel ? { reasoningLevel } : {}),
+        authEnv,
+        ...(host.modelEndpoints ? { modelEndpoints: host.modelEndpoints } : {}),
+        containerIsolation: this.sandboxProvider.capabilities.containerIsolation === true,
+        ...(host.handle.rootDir ? { rootDir: host.handle.rootDir } : {}),
+      });
+
+      const rawTitle = typeof req.title === "string" && req.title.trim()
+        ? req.title.trim()
+        : deriveInlineSubagentTitle(prompt);
+      const title = host.redactor.redactString(rawTitle);
+      const safePrompt = host.redactor.redactString(prompt);
+      const record: InlineSubagentRecord = {
+        id: subagentId,
+        parentRunId: callerRunId,
+        mode: "inline",
+        title,
+        prompt: safePrompt,
+        workerName: targetWorker?.name ?? parent.workerName,
+        harnessType: isolated.type,
+        ...(model ? { model } : {}),
+        ...(reasoningLevel ? { reasoningLevel } : {}),
+        status: "running",
+        startedAt: new Date().toISOString(),
+      };
+      host.records.push(record);
+      await this.persistInlineSubagents(host);
+      await host.emit({
+        kind: "subagent_started",
+        subagentId,
+        parentRunId: callerRunId,
+        mode: "inline",
+        ...(title ? { title } : {}),
+        prompt: safePrompt,
+        workerName: record.workerName,
+        harnessType: record.harnessType,
+        ...(model ? { model } : {}),
+        ...(reasoningLevel ? { reasoningLevel } : {}),
+      });
+      await this.announceRunById(callerRunId);
+
+      const execution = this.executeInlineSubagent({
+        host,
+        record,
+        harness: isolated,
+        cmdSpec,
+        parentSignal: spawnSignal,
+        controller,
+      });
+      const tracked = execution.finally(() => {
+        const current = host.active.get(subagentId);
+        if (current?.controller === controller) host.active.delete(subagentId);
+      });
+      host.active.set(subagentId, { controller, promise: tracked });
+      host.pending.set(subagentId, tracked);
+      return record;
+    } catch (error) {
+      if (host.records.some((record) => record.id === subagentId)) {
+        // Record was created before a later error; keep the failure observable.
+        const record = host.records.find((entry) => entry.id === subagentId)!;
+        record.status = "failed";
+        record.finishedAt = new Date().toISOString();
+        record.errorCode = "SUBAGENT_START_FAILED";
+        record.errorMessage = host.redactor.redactString(
+          error instanceof Error ? error.message : String(error),
+        );
+      }
+      throw error;
+    }
+    } finally {
+      host.starting.delete(subagentId);
+    }
+  }
+
+  /** Waits for one or all inline subagents of a run to finish, bounded by `timeoutMs`. */
+  async waitForInlineSubagents(
+    runId: string,
+    options: WaitForInlineSubagentsOptions,
+  ): Promise<WaitForInlineSubagentsResult> {
+    const deadline = Date.now() + Math.max(0, options.timeoutMs);
+    const pollMs = Math.max(10, options.pollIntervalMs ?? 50);
+    let ids = options.ids?.filter(Boolean);
+    const readRecords = async (): Promise<InlineSubagentRecord[]> => {
+      const host = this.activeInlineHosts.get(runId);
+      if (host) { ids ??= host.records.map((record) => record.id); return host.records.filter((record) => ids!.includes(record.id)); }
+      const run = await this.stateStore.getRun(runId);
+      ids ??= readInlineSubagentRecords(run?.outputs).map((record) => record.id);
+      return readInlineSubagentRecords(run?.outputs).filter((record) => ids!.includes(record.id));
+    };
+    while (true) {
+      const records = await readRecords();
+      const allDone = records.every((record) => isTerminalInlineSubagent(record.status));
+      if (allDone || Date.now() >= deadline) {
+        return { completed: allDone, timedOut: !allDone && Date.now() >= deadline, subagents: records };
+      }
+      const host = this.activeInlineHosts.get(runId);
+      const pending = host
+        ? [...(ids ?? host.active.keys())]
+            .map((id) => host.pending.get(id))
+            .filter((promise): promise is Promise<InlineSubagentRecord> => Boolean(promise))
+        : [];
+      if (pending.length > 0) {
+        await Promise.race([
+          Promise.allSettled(pending as Promise<InlineSubagentRecord>[]),
+          Bun.sleep(Math.max(0, Math.min(pollMs, deadline - Date.now()))),
+        ]);
+      } else {
+        await Bun.sleep(Math.max(0, Math.min(pollMs, deadline - Date.now())));
+      }
+    }
+  }
+
+  /** Cancels one inline subagent of a run, if it is still active on this server. */
+  async cancelInlineSubagent(runId: string, subagentId: string): Promise<InlineSubagentRecord | null> {
+    const host = this.activeInlineHosts.get(runId);
+    if (!host) {
+      const records = await this.listInlineSubagents(runId);
+      return records.find((record) => record.id === subagentId) ?? null;
+    }
+    const active = host.active.get(subagentId);
+    const starting = host.starting.get(subagentId);
+    active?.controller.abort();
+    starting?.abort();
+    const pending = host.pending.get(subagentId);
+    if (pending) await Promise.allSettled([pending]);
+    return host.records.find((record) => record.id === subagentId) ?? null;
+  }
+
+  private async executeInlineSubagent(params: {
+    host: InlineSubagentHost;
+    record: InlineSubagentRecord;
+    harness: HarnessAdapter;
+    cmdSpec: HarnessCommandSpec;
+    parentSignal: AbortSignal;
+    controller: AbortController;
+  }): Promise<InlineSubagentRecord> {
+    const { host, record, harness, cmdSpec, parentSignal, controller } = params;
+    const startedMs = Date.parse(record.startedAt);
+    let timedOut = false;
+    const timeout = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, this.inlineSubagents.timeoutMs);
+    let lineBuf = "";
+    let stderrTail = "";
+    let exitCode = 0;
+    let lastSummary = "";
+    let agentResult: Extract<NormalizedEvent, { kind: "run_completed" }> | undefined;
+    let fatalError: { code: string; message: string } | undefined;
+    let reportedUsage: UsageMetrics | undefined;
+    let sessionId: string | undefined;
+    const modelCalledByServer = Boolean(host.modelEndpoints && host.modelEndpoints.length > 0);
+    // Includes any secrets resolved for a worker override, which the parent's redactor may not know.
+    const subRedactor = new SecretRedactor({
+      ...host.baseAuthEnv,
+      ...host.modelAuthEnv,
+      ...cmdSpec.env,
+    });
+    const redact = (text: string) => host.redactor.redactString(subRedactor.redactString(text));
+
+    const processEvent = async (event: NormalizedEvent): Promise<void> => {
+      if (event.kind === "session_init") {
+        sessionId = event.sessionId;
+        record.harnessSessionId = event.sessionId;
+      }
+      if (event.kind === "assistant_text") lastSummary = event.text;
+      if (event.kind === "run_completed") {
+        agentResult = event;
+        if (event.summary) lastSummary = event.summary;
+      }
+      if (event.kind === "error" && event.fatal) {
+        fatalError = { code: event.code, message: event.message };
+      }
+      const usage =
+        event.kind === "usage"
+          ? event.usage
+          : event.kind === "run_completed"
+            ? event.usage
+            : undefined;
+      if (usage) {
+        reportedUsage = mergeUsage(reportedUsage, usage);
+        record.usage = reportedUsage;
+      }
+      await host.emit({
+        kind: "subagent_event",
+        subagentId: record.id,
+        parentRunId: host.runId,
+        event: subRedactor.redactEvent(event),
+      });
+      if (usage && !modelCalledByServer) await host.countUsage(usage);
+    };
+
+    try {
+      const signal = AbortSignal.any([parentSignal, controller.signal]);
+      for await (const chunk of this.sandboxProvider.execStream(host.handle, {
+        cmd: cmdSpec.cmd,
+        env: {
+          ...cmdSpec.env,
+          DEEPFACTORY_RUN_ID: host.runId,
+          DEEPFACTORY_PARENT_RUN_ID: host.runId,
+          DEEPFACTORY_SUBAGENT_ID: record.id,
+        },
+        signal,
+      })) {
+        if (chunk.stream === "stderr") {
+          stderrTail = (stderrTail + chunk.data).slice(-20_000);
+          continue;
+        }
+        if (chunk.stream === "stdout") {
+          lineBuf += chunk.data;
+          const lines = lineBuf.split("\n");
+          lineBuf = lines.pop() ?? "";
+          for (const line of lines) {
+            const event = harness.parseOutputLine(line);
+            if (!event) continue;
+            await processEvent(event);
+            if (signal.aborted) break;
+          }
+          if (signal.aborted) break;
+        } else if (chunk.stream === "exit") {
+          exitCode = chunk.code;
+        }
+      }
+      if (!signal.aborted && lineBuf.trim()) {
+        const event = harness.parseOutputLine(lineBuf);
+        if (event) await processEvent(event);
+      }
+    } catch (error) {
+      if (!parentSignal.aborted && !timedOut && !controller.signal.aborted) {
+        fatalError ??= {
+          code: "SUBAGENT_EXECUTION_ERROR",
+          message: redact(error instanceof Error ? error.message : String(error)),
+        };
+      }
+    } finally {
+      clearTimeout(timeout);
+      const durationMs = Math.max(0, Date.now() - startedMs);
+      let status: InlineSubagentRecord["status"];
+      let errorCode: string | undefined;
+      let errorMessage: string | undefined;
+      if (timedOut) {
+        status = "failed";
+        errorCode = "SUBAGENT_TIMEOUT";
+        errorMessage = `Inline subagent '${record.id}' exceeded the ${Math.round(this.inlineSubagents.timeoutMs / 1000)} second timeout and was stopped.`;
+      } else if (parentSignal.aborted || controller.signal.aborted) {
+        status = "cancelled";
+        errorCode = "SUBAGENT_CANCELLED";
+        errorMessage = parentSignal.aborted
+          ? "The parent run, its turn or its budget stopped, so the inline subagent was cancelled."
+          : "The inline subagent was cancelled.";
+      } else if (agentResult?.status === "cancelled") {
+        status = "cancelled";
+        errorCode = fatalError?.code ?? "SUBAGENT_CANCELLED";
+        errorMessage = fatalError?.message;
+      } else if (agentResult?.status === "failed" || exitCode !== 0 || (fatalError && !agentResult)) {
+        status = "failed";
+        errorCode = fatalError?.code ?? (exitCode !== 0 ? "SUBAGENT_EXIT_NONZERO" : "SUBAGENT_FAILED");
+        const detail =
+          agentResult?.status === "failed"
+            ? agentResult.summary
+            : exitCode !== 0
+              ? (stderrTail.trim() || `exit ${exitCode}`).slice(-1_000)
+              : fatalError?.message;
+        errorMessage = fatalError?.message ??
+          `Inline subagent '${record.id}' failed${detail ? `: ${detail}` : "."}`;
+      } else {
+        status = "succeeded";
+      }
+
+      record.status = status;
+      record.finishedAt = new Date().toISOString();
+      record.durationMs = durationMs;
+      if (sessionId) record.harnessSessionId = sessionId;
+      if (reportedUsage) record.usage = reportedUsage;
+      const rawSummary = lastSummary || agentResult?.summary;
+      record.summary = compressInlineSubagentSummary(
+        rawSummary ? redact(rawSummary) : undefined,
+        this.inlineSubagents.maxSummaryChars,
+      );
+      if (errorCode) record.errorCode = errorCode;
+      if (errorMessage) {
+        record.errorMessage = redact(sanitizeDiagnosticText(errorMessage));
+      }
+      try {
+        await this.persistInlineSubagents(host);
+      } catch {
+        // Keep the completion event/state even if an outputs update races with a stopped store.
+      }
+      try {
+        await host.emit({
+          kind: "subagent_completed",
+          subagentId: record.id,
+          parentRunId: host.runId,
+          mode: "inline",
+          status,
+          ...(record.title ? { title: record.title } : {}),
+          ...(record.summary ? { summary: record.summary } : {}),
+          ...(errorCode ? { errorCode } : {}),
+          ...(record.errorMessage ? { errorMessage: record.errorMessage } : {}),
+          ...(record.usage ? { usage: record.usage } : {}),
+          durationMs,
+          ...(record.harnessSessionId ? { harnessSessionId: record.harnessSessionId } : {}),
+        });
+      } catch {
+        // The parent may already be gone; persisted outputs still hold the result.
+      }
+      try {
+        await this.announceRunById(host.runId);
+      } catch {
+        // Best-effort UI notification.
+      }
+    }
+    return record;
+  }
+
+  /** Cancels or drains active inline subagents before a parent turn snapshot is taken. */
+  private async settleInlineSubagents(
+    host: InlineSubagentHost,
+    options: { cancel: boolean },
+  ): Promise<void> {
+    if (options.cancel) {
+      for (const { controller } of host.active.values()) controller.abort();
+      for (const controller of host.starting.values()) controller.abort();
+    }
+    // A spawn may still be staging; let it either finish or abort before snapshotting.
+    while (host.starting.size > 0) {
+      await Bun.sleep(10);
+    }
+    if (options.cancel && host.active.size > 0) {
+      for (const { controller } of host.active.values()) controller.abort();
+    }
+    await Promise.allSettled([...host.pending.values()]);
+  }
+
+  /** Ends the active inline subagent host of a run, cancelling whatever is still running. */
+  private async shutdownInlineHost(host: InlineSubagentHost | undefined): Promise<void> {
+    if (!host) return;
+    await this.settleInlineSubagents(host, { cancel: true });
+    if (this.activeInlineHosts.get(host.runId) === host) {
+      this.activeInlineHosts.delete(host.runId);
+    }
+  }
+
   /** Marks a run as doing nothing but wait for its children, so that they can use its place. */
   async whileWaiting<T>(runId: string, wait: () => Promise<T>): Promise<T> {
     return this.slots.whileWaiting(runId, () => {
@@ -1874,6 +2586,7 @@ export class CloudAgentRunEngine {
     let redactor = new SecretRedactor();
     let repoMeta: HydrateRepoResult | undefined;
     let workspace: ActiveWorkspace | undefined;
+    let inlineHost: InlineSubagentHost | undefined;
     /** Conflicts that a merge left in the workspace, as of the last turn. */
     let leftover: string | undefined;
     let modelSession: ModelSession | undefined;
@@ -1906,8 +2619,9 @@ export class CloudAgentRunEngine {
     };
     /** Adds what a model reply, or an agent's turn, used, and stops the run at its limit. */
     const countUsage = async (usage: UsageMetrics) => {
-      await this.emit(runId, { kind: "usage", usage }, emitMeta);
+      // Merge before awaiting so concurrent parent/subagent usage events can't overwrite each other.
       cumulativeUsage = mergeUsage(cumulativeUsage, usage);
+      await this.emit(runId, { kind: "usage", usage }, emitMeta);
       const budgetCheck = checkRunBudget(cumulativeUsage, effectiveBudget);
       if (budgetCheck.exceeded && !isFinished) {
         await stopAtLimit({ code: "BUDGET_EXCEEDED", message: budgetCheck.reason });
@@ -2139,6 +2853,8 @@ export class CloudAgentRunEngine {
       };
 
       const cleanupPreAgentAttempt = async (): Promise<void> => {
+        await this.shutdownInlineHost(inlineHost);
+        inlineHost = undefined;
         this.activeWorkspaces.delete(runId);
         await workspace?.lastTask.catch(() => {});
         workspace = undefined;
@@ -2304,6 +3020,7 @@ export class CloudAgentRunEngine {
           }
 
           // Portable zero-bind-mount Workspace Library materialization & auto-context injection
+          let workspaceContext: string | undefined;
           if (effectiveWorkspaceId) {
             const workspaceRecord = await this.stateStore.getWorkspace(effectiveWorkspaceId);
             if (workspaceRecord) {
@@ -2316,7 +3033,7 @@ export class CloudAgentRunEngine {
                 redactor,
                 signal: runAbort.signal,
               });
-              stagedSystemPrompt = `${stagedSystemPrompt.trim()}${buildWorkspaceWorkerContextSection({
+              workspaceContext = buildWorkspaceWorkerContextSection({
                 workspace: workspaceRecord,
                 runId,
                 storeDir: materialized.storeDir,
@@ -2326,7 +3043,8 @@ export class CloudAgentRunEngine {
                 allowedWritePaths,
                 mcpLibraryToolsAvailable: Boolean(mcpEnabled && mcpUrl && mcpRunToken),
                 redactor,
-              })}`;
+              });
+              stagedSystemPrompt = `${stagedSystemPrompt.trim()}${workspaceContext}`;
             }
           }
 
@@ -2388,6 +3106,60 @@ export class CloudAgentRunEngine {
 
           workspace = { handle, repoMeta, redactor, lastTask: Promise.resolve() };
           this.activeWorkspaces.set(runId, workspace);
+          const hostStartedAt = new Date().toISOString();
+          let hadStaleInlineSubagents = false;
+          const priorInlineRecords = readInlineSubagentRecords(initialRun.outputs).map((record) => {
+            if (record.status !== "running") return record;
+            hadStaleInlineSubagents = true;
+            return {
+              ...record,
+              status: "cancelled" as const,
+              finishedAt: hostStartedAt,
+              errorCode: record.errorCode ?? "PARENT_RESTARTED",
+              errorMessage:
+                record.errorMessage ??
+                "The parent run restarted before this inline subagent finished.",
+            };
+          });
+          inlineHost = {
+            runId,
+            run: initialRun,
+            handle,
+            workspace,
+            harness,
+            ...(initialRun.model ? { model: initialRun.model } : {}),
+            ...(initialRun.reasoningLevel ? { reasoningLevel: initialRun.reasoningLevel } : {}),
+            modelAuthEnv: modelAccess.authEnv,
+            baseAuthEnv: authEnv,
+            ...(modelAccess.endpoints ? { modelEndpoints: modelAccess.endpoints } : {}),
+            ...(modelSession ? { modelToken: modelSession.token } : {}),
+            ...(worker ? { worker } : {}),
+            ...(effectiveFactory ? { factory: effectiveFactory } : {}),
+            ...(factorySource ? { factorySource } : {}),
+            secretScope,
+            ...(repoMeta ? { repoMeta } : {}),
+            containerIsolation: this.sandboxProvider.capabilities.containerIsolation === true,
+            baseSystemPrompt:
+              worker?.prompt ??
+              "You are a DeepFactory cloud software engineering agent. Inspect the workspace, make requested changes carefully, verify with tests, and summarize your work clearly.",
+            ...(workspaceContext ? { workspaceContext } : {}),
+            redactor,
+            runAbort: runAbort.signal,
+            getTurnSignal: () => control.turnAbort.signal,
+            emit: (event) => this.emit(runId, event, emitMeta),
+            countUsage,
+            checkLease,
+            getCumulativeUsage: () => cumulativeUsage,
+            ...(effectiveBudget ? { effectiveBudget } : {}),
+            records: priorInlineRecords,
+            active: new Map(),
+            starting: new Map(),
+            pending: new Map(),
+          };
+          this.activeInlineHosts.set(runId, inlineHost);
+          if (hadStaleInlineSubagents && inlineHost) {
+            await this.persistInlineSubagents(inlineHost).catch(() => {});
+          }
         } catch (error) {
           preAgentSetupFailed = true;
           if (takenOver || runAbort.signal.aborted || reachedLimit) throw error;
@@ -2657,6 +3429,11 @@ export class CloudAgentRunEngine {
         await flushHeldEvents();
         // Pi, for one, exits with 0 even when its model request failed.
         const agentFailed = exitCode !== 0 || agentResult?.status === "failed";
+        if (inlineHost) {
+          await this.settleInlineSubagents(inlineHost, {
+            cancel: combinedAbort.aborted || reachedLimit !== undefined || agentFailed,
+          });
+        }
         await modelSession?.settle();
         await checkLease();
 
@@ -2758,6 +3535,9 @@ export class CloudAgentRunEngine {
         break preAgentLoop;
       }
 
+      await this.shutdownInlineHost(inlineHost);
+      inlineHost = undefined;
+
       // Phase C: Opt-in branch push & PR creation on success
       if (
         finalStatus === "succeeded" &&
@@ -2814,6 +3594,8 @@ export class CloudAgentRunEngine {
         }
       }
     } catch (err) {
+      await this.shutdownInlineHost(inlineHost);
+      inlineHost = undefined;
       if (!takenOver) await checkLease().catch(() => {});
       // A turn cut short by an error still leaves work in the sandbox, which is about to be released.
       let lostWork = false;
@@ -2874,6 +3656,8 @@ export class CloudAgentRunEngine {
       }
     } finally {
       clearInterval(heartbeat);
+      await this.shutdownInlineHost(inlineHost).catch(() => {});
+      inlineHost = undefined;
       this.activeControllers.delete(runId);
       this.activeWorkspaces.delete(runId);
       await workspace?.lastTask;

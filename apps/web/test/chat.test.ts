@@ -196,6 +196,68 @@ describe("a run on its own", () => {
     );
     expect(turns[0]!.activity).toMatchObject([{ kind: "error", text: "Rate limited" }]);
   });
+
+  test("shows an inline subagent as a chat card with its own transcript, instead of its spawn tool call", () => {
+    const { turns } = buildChat(
+      standalone(run("r1", { status: "running" }), [message("r1", 1, 1)], [
+        event("r1", 1, 2, { kind: "tool_use", callId: "spawn1", name: "spawn_subagent", input: { prompt: "Do it" } }),
+        event("r1", 2, 3, {
+          kind: "subagent_started",
+          subagentId: "sub1",
+          parentRunId: "r1",
+          mode: "inline",
+          title: "Add tests",
+          prompt: "Do it",
+          workerName: "implementer",
+          harnessType: "claude-code",
+        }),
+        event("r1", 3, 4, {
+          kind: "subagent_event",
+          subagentId: "sub1",
+          parentRunId: "r1",
+          event: use("c1", "Edit", { path: "test/x.ts" }),
+        }),
+        event("r1", 4, 5, {
+          kind: "subagent_event",
+          subagentId: "sub1",
+          parentRunId: "r1",
+          event: result("c1", "ok"),
+        }),
+        event("r1", 5, 6, {
+          kind: "subagent_event",
+          subagentId: "sub1",
+          parentRunId: "r1",
+          event: say("Done"),
+        }),
+        event("r1", 6, 7, {
+          kind: "subagent_completed",
+          subagentId: "sub1",
+          parentRunId: "r1",
+          mode: "inline",
+          status: "succeeded",
+          summary: "Done",
+          durationMs: 1000,
+        }),
+        event("r1", 7, 8, {
+          kind: "tool_result",
+          callId: "spawn1",
+          output: "Done",
+        }),
+      ]),
+    );
+    expect(turns[0]!.activity).toMatchObject([
+      {
+        kind: "subagent",
+        subagent: { id: "sub1", title: "Add tests", status: "succeeded", summary: "Done" },
+      },
+    ]);
+    const card = turns[0]!.activity[0]!;
+    if (card.kind !== "subagent") throw new Error("Expected a subagent card");
+    expect(card.activities).toMatchObject([
+      { kind: "tools", steps: [{ name: "Edit", output: "ok" }] },
+      { kind: "text", text: "Done" },
+    ]);
+  });
 });
 
 describe("a Blueprint task", () => {
@@ -423,11 +485,9 @@ describe("splitTurn", () => {
       ).turns[0]!,
     );
     expect(work).toEqual([]);
-    expect(closing.map((a) => a.kind !== "tools" && a.text)).toEqual([
-      "First attempt",
-      "The server stopped",
-      "Second attempt",
-    ]);
+    expect(
+      closing.map((a) => (a.kind === "text" || a.kind === "error" || a.kind === "warning" ? a.text : a.kind)),
+    ).toEqual(["First attempt", "The server stopped", "Second attempt"]);
   });
 
   test("never folds a turn that was only talk", () => {
@@ -624,7 +684,15 @@ describe("stages that run at the same time", () => {
   const outline = (chat: ReturnType<typeof buildChat>) =>
     chat.turns.map((turn) => [
       turn.stage?.label ?? turn.lead?.kind,
-      turn.activity.map((item) => (item.kind === "tools" ? `${item.steps.length} steps` : item.text)).join(", "),
+      turn.activity
+        .map((item) =>
+          item.kind === "tools"
+            ? `${item.steps.length} steps`
+            : item.kind === "subagent"
+              ? `subagent:${item.subagent.status}`
+              : item.text,
+        )
+        .join(", "),
       turn.live?.step?.name ?? turn.live?.status,
     ]);
 

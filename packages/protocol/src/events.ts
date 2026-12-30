@@ -81,6 +81,39 @@ export type NormalizedEvent =
       fatal: boolean;
       /** Safe, redacted diagnostics such as classified cause and sandbox placement. */
       metadata?: Record<string, unknown>;
+    }
+  | {
+      /** An in-sandbox subagent started inside the parent run's sandbox and workspace. */
+      kind: "subagent_started";
+      subagentId: string;
+      parentRunId: string;
+      mode: "inline";
+      title?: string;
+      prompt: string;
+      workerName?: string;
+      harnessType: string;
+      model?: string;
+      reasoningLevel?: string;
+    }
+  | {
+      /** One transcript event from an in-sandbox subagent, stored on the parent run. */
+      kind: "subagent_event";
+      subagentId: string;
+      parentRunId: string;
+      event: NormalizedEvent;
+    }
+  | {
+      kind: "subagent_completed";
+      subagentId: string;
+      parentRunId: string;
+      mode: "inline";
+      status: "succeeded" | "failed" | "cancelled";
+      summary?: string;
+      errorCode?: string;
+      errorMessage?: string;
+      usage?: UsageMetrics;
+      durationMs: number;
+      harnessSessionId?: string;
     };
 
 export type ExecStreamChunk =

@@ -23,6 +23,8 @@ packages/adapter-<category>-<name>/
 
 Because root `package.json` includes `"workspaces": ["packages/*", "apps/*"]`, adding a directory under `packages/` registers it automatically in the Bun workspace.
 
+Harness adapters that own staged runtime or session files should implement `withRuntimeDir(runtimeDir)`. DeepFactory uses it for runtime-dir fallback (`/tmp/.deepfactory/...`) and to give each [in-sandbox subagent](/docs/cloud-runs/multi-agent-orchestration#in-sandbox-subagents-shared-workspace) an isolated runtime directory under `/run/factory/<harness>/subagents/<id>` instead of sharing the parent's staged files.
+
 ## Wiring a New Adapter into the Runtime
 
 All provider selection happens in two files — `packages/core` engines never import concrete adapters directly:

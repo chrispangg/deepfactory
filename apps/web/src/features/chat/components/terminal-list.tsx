@@ -113,7 +113,20 @@ function Entry({ item }: { item: Activity }) {
       return (
         <div className="text-status-warn">{removeControlCharacters(`Warning: ${item.text}`)}</div>
       );
-    default:
+    case "subagent": {
+      const title = item.subagent.title || item.subagent.prompt.split("\n")[0] || item.subagent.id;
+      const result = item.subagent.errorMessage ?? item.subagent.summary;
+      return (
+        <div className="text-foreground">
+          <span className="text-muted-foreground">[subagent:{item.subagent.status}] </span>
+          {removeControlCharacters(title)}
+          {result && (
+            <div className="text-muted-foreground">{removeControlCharacters(result)}</div>
+          )}
+        </div>
+      );
+    }
+    case "tools":
       return item.steps.map((step) => (
         <Step
           key={step.id}

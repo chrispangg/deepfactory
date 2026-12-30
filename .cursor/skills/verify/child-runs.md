@@ -8,7 +8,7 @@
 ## MCP bridge
 
 - The Control Plane serves Streamable HTTP JSON-RPC 2.0 MCP at `POST /api/v1/mcp/multi-agent`, authenticated with stateless HMAC-SHA256 run-scoped bearer tokens (`createRunScopedToken` / `verifyRunScopedToken`).
-- It is staged automatically into `claude-code` (`type: "http"`) and `codex` (`http_headers`) sandboxes with `spawn_child_run`, `list_child_runs`, `get_child_run`, `send_mailbox_message`, `read_mailbox`, and `wait_for_children`: `packages/core/test/unified-orchestrator-mcp.test.ts`.
+- It is staged automatically into `claude-code` (`type: "http"`) and `codex` (`http_headers`) sandboxes with `spawn_child_run`, `list_child_runs`, `get_child_run`, `send_mailbox_message`, `read_mailbox`, `wait_for_children`, and the inline shared-workspace tools `spawn_subagent`, `list_subagents`, `wait_for_subagents`: `packages/core/test/unified-orchestrator-mcp.test.ts`.
 - Tokens stop working when their run ends, and staged files stay out of the agent's commits, DeepFactory's own commits, snapshots and diffs: `packages/core/test/staged-config.test.ts`.
 
 ## Handing over changes
@@ -19,3 +19,8 @@
 - Which worker and `networkPolicy` a child gets, and that unknown workers are refused: `packages/core/test/child-worker.test.ts`.
 - Merging a child's changes: deletes against edits, renames, binary files, modes, links, folders, ignored files, submodules, large files, applying twice, the chat's warning about unresolved conflicts, and a git too old to merge, on both databases: `packages/core/test/safer-merging.test.ts`. A refused merge must change nothing, and every conflict must leave both versions in the workspace.
 - `packages/core/src/workspace-merge.ts` depends on what `git merge-tree` prints. After changing it, also run that test with the git of the sandbox image, not only your own.
+
+## In-sandbox subagents (shared workspace)
+
+- `spawn_subagent` runs a fresh harness process in the parent's existing sandbox/workspace (no new sandbox, no copy/apply), with a unique runtime/session dir under `/run/factory/<harness>/subagents/<id>`, no nested `deepfactory-agents` bridge, parent budget/usage accounting, cancellation cascade, concurrency/total caps, background wait/drain, API/SSE surfacing, and no secret leaks: `packages/core/test/in-sandbox-subagents.test.ts`.
+- Inline subagents are not child `RunRecord`s or Blueprint stages; `spawn_child_run` and child-handoff behavior is unchanged (`packages/core/test/child-handoff.test.ts`, `packages/core/test/child-worker.test.ts`, `packages/core/test/safer-merging.test.ts`).
