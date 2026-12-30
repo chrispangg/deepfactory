@@ -232,7 +232,7 @@ curl -X POST http://localhost:4310/api/v1/runs/<parent-run-id>/mailbox \
   -d '{ "toRunId": "<child-run-id>", "kind": "message", "body": "Prioritize 429 retry tests" }'
 ```
 
-In the [chat](/docs/cloud-runs/live-streaming-and-diffs#the-chat-page), an **inline subagent** appears as a card right in the parent conversation where the delegation happened: title, agent/model, status, usage and compressed result. Select the card to open it like a normal chat in place, showing its prompt and transcript (assistant messages, folded tool activity, errors). Separate-sandbox **sub-agents** are still listed under **Details** (which agent each one uses, and the messages between them), and a child sub-agent's own chat links back to the run that started it; inline subagents have no separate chat because they share the parent's workspace and transcript events.
+In the [chat](/docs/cloud-runs/live-streaming-and-diffs#the-chat-page), an **inline subagent** appears as a card right in the parent conversation where the delegation happened: title, agent/model, status, usage and compressed result. Select the card to open the subagent's chat interface in a modal, showing its prompt and transcript (assistant messages, folded tool activity, errors). Separate-sandbox **sub-agents** are still listed under **Details** (which agent each one uses, and the messages between them), and a child sub-agent's own chat links back to the run that started it; inline subagents have no separate chat because they share the parent's workspace and transcript events.
 
 ## Factory Manager Async Delegation & Lifecycle Wakes
 

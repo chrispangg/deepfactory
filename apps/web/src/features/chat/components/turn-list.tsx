@@ -20,6 +20,13 @@ import {
   type ToolStep,
 } from "../utils/describe-steps";
 import { InlineCode, Markdown } from "@/components/markdown";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 
 const SUMMARY_CLASS =
   "flex w-fit max-w-full cursor-pointer list-none items-center gap-1.5 rounded-md font-mono text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-signal [&::-webkit-details-marker]:hidden";
@@ -127,92 +134,108 @@ function SubagentCard({ item }: { item: Extract<Activity, { kind: "subagent" }> 
       : undefined);
 
   return (
-    <div className="overflow-hidden rounded-md border border-border bg-card">
-      <button
-        type="button"
-        aria-expanded={isOpen}
-        onClick={() => setIsOpen((open) => !open)}
-        className="flex w-full items-start gap-2 px-2.5 py-2 text-left outline-none hover:bg-accent/40 focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-inset"
-      >
-        <Bot className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-        <span className="min-w-0 flex-1">
-          <span className="sr-only">Inline subagent, shared workspace. </span>
-          <span className="block font-sans text-[13px] leading-5 font-medium text-foreground">
-            {title}
+    <>
+      <div className="overflow-hidden rounded-md border border-border bg-card">
+        <button
+          type="button"
+          aria-haspopup="dialog"
+          onClick={() => setIsOpen(true)}
+          className="flex w-full items-start gap-2 px-2.5 py-2 text-left outline-none hover:bg-accent/40 focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-inset"
+        >
+          <Bot className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+          <span className="min-w-0 flex-1">
+            <span className="sr-only">Inline subagent, shared workspace. </span>
+            <span className="block font-sans text-[13px] leading-5 font-medium text-foreground">
+              {title}
+            </span>
+            {collapsedText && (
+              <span
+                className={cn(
+                  "mt-0.5 block text-xs leading-5 break-words",
+                  subagent.errorMessage ? "text-status-fail" : "text-muted-foreground",
+                )}
+              >
+                {subagent.errorMessage && subagent.errorCode
+                  ? `${subagent.errorCode}: ${collapsedText}`
+                  : collapsedText}
+              </span>
+            )}
           </span>
-          {!isOpen && collapsedText && (
+          <span className="flex shrink-0 items-center gap-1.5 pt-0.5 font-mono text-[11px] whitespace-nowrap">
             <span
               className={cn(
-                "mt-0.5 block text-xs leading-5 break-words",
-                subagent.errorMessage ? "text-status-fail" : "text-muted-foreground",
+                "flex items-center gap-1",
+                status === "running"
+                  ? "text-foreground"
+                  : status === "failed"
+                    ? "text-status-fail"
+                    : status === "cancelled"
+                      ? "text-status-warn"
+                      : "text-muted-foreground",
               )}
             >
-              {subagent.errorMessage && subagent.errorCode
-                ? `${subagent.errorCode}: ${collapsedText}`
-                : collapsedText}
+              {status === "running" && (
+                <Loader2 className="size-3 shrink-0 motion-safe:animate-spin" aria-hidden />
+              )}
+              {SUBAGENT_STATUS_LABELS[status]}
             </span>
-          )}
-        </span>
-        <span className="flex shrink-0 items-center gap-1.5 pt-0.5 font-mono text-[11px] whitespace-nowrap">
-          <span
-            className={cn(
-              "flex items-center gap-1",
-              status === "running"
-                ? "text-foreground"
-                : status === "failed"
-                  ? "text-status-fail"
-                  : status === "cancelled"
-                    ? "text-status-warn"
-                    : "text-muted-foreground",
-            )}
-          >
-            {status === "running" && (
-              <Loader2 className="size-3 shrink-0 motion-safe:animate-spin" aria-hidden />
-            )}
-            {SUBAGENT_STATUS_LABELS[status]}
+            <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
           </span>
-          <ChevronRight
-            className={cn(
-              "size-3.5 shrink-0 text-muted-foreground transition-transform",
-              isOpen && "rotate-90",
-            )}
-            aria-hidden
-          />
-        </span>
-      </button>
-      {isOpen && (
-        <div className="space-y-3 border-t border-border bg-background px-2.5 py-2.5">
-          {subagent.prompt && (
-            <div className="flex flex-col items-end gap-1">
-              <h4 className="sr-only">Subagent prompt</h4>
-              <p className="max-w-[92%] rounded-md border border-border bg-secondary px-2.5 py-1.5 font-sans text-xs leading-5 whitespace-pre-wrap text-foreground [overflow-wrap:anywhere]">
-                {subagent.prompt}
-              </p>
+        </button>
+      </div>
+      <Dialog open={isOpen} onOpenChange={setIsOpen}>
+        <DialogContent className="flex max-h-[85dvh] flex-col gap-0 overflow-hidden p-0 sm:max-w-2xl">
+          <DialogHeader className="shrink-0 border-b border-border px-4 py-3 pr-11">
+            <DialogTitle className="font-sans text-sm leading-5 font-medium text-foreground">
+              {title}
+            </DialogTitle>
+            <DialogDescription className="font-mono text-[11px] leading-4">
+              <span
+                className={cn(
+                  status === "running"
+                    ? "text-foreground"
+                    : status === "failed"
+                      ? "text-status-fail"
+                      : status === "cancelled"
+                        ? "text-status-warn"
+                        : "text-muted-foreground",
+                )}
+              >
+                {SUBAGENT_STATUS_LABELS[status]}
+              </span>
+              {meta.length > 0 ? ` · ${meta.join(" · ")}` : ""}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="min-h-0 flex-1 overflow-y-auto bg-background px-4 py-4">
+            <div className="space-y-4">
+              {subagent.prompt && (
+                <div className="flex flex-col items-end gap-1">
+                  <h4 className="sr-only">Subagent prompt</h4>
+                  <p className="max-w-[85%] rounded-md border border-border bg-secondary px-3 py-2 font-sans text-sm leading-5 whitespace-pre-wrap text-foreground [overflow-wrap:anywhere]">
+                    {subagent.prompt}
+                  </p>
+                </div>
+              )}
+              {activities.length > 0 && (
+                <div className="space-y-4">
+                  <ActivityList items={activities} />
+                </div>
+              )}
+              {showSummaryInTranscript && subagent.summary && <Markdown text={subagent.summary} />}
+              {subagent.errorMessage && (
+                <p className="font-mono text-xs leading-5 break-words text-status-fail">
+                  {subagent.errorCode ? `${subagent.errorCode}: ` : ""}
+                  {subagent.errorMessage}
+                </p>
+              )}
+              {activities.length === 0 && !showSummaryInTranscript && !subagent.errorMessage && (
+                <p className="font-mono text-xs text-muted-foreground">No transcript recorded yet.</p>
+              )}
             </div>
-          )}
-          {activities.length > 0 && (
-            <div className="space-y-3">
-              <ActivityList items={activities} />
-            </div>
-          )}
-          {showSummaryInTranscript && subagent.summary && <Markdown text={subagent.summary} />}
-          {subagent.errorMessage && (
-            <p className="font-mono text-xs leading-5 break-words text-status-fail">
-              {subagent.errorCode ? `${subagent.errorCode}: ` : ""}
-              {subagent.errorMessage}
-            </p>
-          )}
-          {activities.length === 0 && !showSummaryInTranscript && !subagent.errorMessage && (
-            <p className="font-mono text-xs text-muted-foreground">No transcript recorded yet.</p>
-          )}
-          {meta.length > 0 && (
-            <p className="font-mono text-[10px] leading-4 text-muted-foreground">
-              {meta.join(" · ")}
-            </p>
-          )}
-        </div>
-      )}
-    </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </>
   );
 }
 

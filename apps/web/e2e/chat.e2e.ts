@@ -178,15 +178,18 @@ test.describe("sample data", () => {
     await expect(page.getByRole("complementary", { name: "Details panel" })).toBeVisible();
   });
 
-  test("an inline subagent opens as a chat card in the conversation, not in Details", async ({ page }) => {
+  test("an inline subagent opens its chat interface in a modal, not in Details", async ({ page }) => {
     await page.goto("/chat?id=run_01j9cloud_002");
     const card = page.getByRole("button", { name: /Inline subagent, shared workspace/ });
-    await expect(card).toHaveAttribute("aria-expanded", "false");
+    await expect(card).toHaveAttribute("aria-haspopup", "dialog");
     await expect(page.getByText("Added 3 cases for IPv6, CONNECT denial and query-string redaction; all pass.").first()).toBeVisible();
     await card.click();
-    await expect(card).toHaveAttribute("aria-expanded", "true");
-    await expect(page.getByText("Add IPv6 and CONNECT denial cases to the egress audit test helper", { exact: false })).toBeVisible();
-    await expect(page.getByText("egress-audit.test.ts").first()).toBeVisible();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByText("Add IPv6 and CONNECT denial cases to the egress audit test helper", { exact: false })).toBeVisible();
+    await expect(dialog.getByText("egress-audit.test.ts").first()).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
     await page.getByRole("button", { name: "Details" }).click();
     await expect(page.getByText("Inline subagents (shared sandbox)")).toHaveCount(0);
   });
