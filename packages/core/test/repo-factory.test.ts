@@ -511,7 +511,7 @@ describe("what a repo's factory gets", () => {
   });
 
   test("the default sandbox image under either name", () => {
-    expect(limits.images).toEqual(expect.arrayContaining(["deepfactory-agents:3", "specfoundry-agents:2"]));
+    expect(limits.images).toEqual(expect.arrayContaining(["deepfactory-agents:3", "specfoundry-agents:3"]));
   });
 
   test("a smaller sandbox than it asks for, and a note about it", async () => {
