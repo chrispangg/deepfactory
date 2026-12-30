@@ -33,7 +33,7 @@ export function ApprovalList({
   return (
     <div className="max-h-[45dvh] overflow-y-auto bg-signal-surface">
       {areSeveral && note && (
-        <p className="border-b border-border px-4 py-2 font-mono text-xs text-muted-foreground">
+        <p className="border-b border-border px-4 py-2 font-mono text-meta text-muted-foreground">
           {note}
         </p>
       )}
@@ -46,17 +46,17 @@ export function ApprovalList({
           >
             <div>
               {showLabels && (
-                <h3 className="mb-1 font-mono text-xs font-semibold text-signal-text">{label}</h3>
+                <h3 className="mb-1 font-mono text-meta font-semibold text-signal-text">{label}</h3>
               )}
               <Markdown text={gate.prompt} />
               {!areSeveral && note && (
-                <p className="mt-1 font-mono text-xs text-muted-foreground">{note}</p>
+                <p className="mt-1 font-mono text-meta text-muted-foreground">{note}</p>
               )}
             </div>
             <div className="flex flex-wrap justify-end gap-2 max-sm:[&>*]:flex-1">
               <Button
                 variant="outline"
-                className="px-3 text-xs"
+                size="sm"
                 aria-label={areSeveral ? `See changes: ${label}` : undefined}
                 aria-expanded={areChangesShown}
                 onClick={() => onToggleChanges(gate)}
@@ -66,7 +66,7 @@ export function ApprovalList({
               {showLabels && (
                 <Button
                   variant="outline"
-                  className="px-3 text-xs"
+                  size="sm"
                   aria-label={areSeveral ? `Ask for changes: ${label}` : undefined}
                   onClick={() => onAskForChanges(gate)}
                 >
@@ -75,7 +75,8 @@ export function ApprovalList({
               )}
               <Button
                 variant="signal"
-                className="px-3 text-xs font-semibold"
+                size="sm"
+                className="font-semibold"
                 aria-label={areSeveral ? `Approve: ${label}` : undefined}
                 onClick={() => onApprove(gate)}
               >

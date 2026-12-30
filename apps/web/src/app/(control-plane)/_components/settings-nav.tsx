@@ -47,11 +47,11 @@ export function SettingsNav() {
   return (
     <nav
       aria-label="Settings"
-      className="flex shrink-0 flex-wrap items-center gap-x-1 gap-y-1 border-b border-border bg-background px-2 py-2 font-mono sm:px-3 xl:w-52 xl:flex-col xl:flex-nowrap xl:items-stretch xl:overflow-y-auto xl:border-r xl:border-b-0 xl:py-4"
+      className="flex shrink-0 flex-wrap items-center gap-x-1 gap-y-1 border-b border-border bg-background px-[var(--df-gutter)] py-2 font-mono xl:w-52 xl:flex-col xl:flex-nowrap xl:items-stretch xl:overflow-y-auto xl:border-r xl:border-b-0 xl:py-4"
     >
       <Link
         href={HOME_ROUTE}
-        className="hidden items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground xl:flex"
+        className="hidden h-[var(--df-control-h)] items-center gap-2 rounded-control px-2.5 text-meta text-muted-foreground transition-colors hover:bg-muted hover:text-foreground xl:flex"
       >
         <ArrowLeft className="h-3.5 w-3.5" />
         All runs
@@ -63,7 +63,7 @@ export function SettingsNav() {
           aria-label={section.title}
           className="contents xl:mt-5 xl:flex xl:flex-col xl:gap-0.5"
         >
-          <div className="hidden px-2.5 pb-1.5 text-[11px] tracking-wider text-muted-foreground uppercase xl:block">
+          <div className="df-eyebrow hidden px-2.5 pb-1.5 xl:block">
             {section.title}
           </div>
           {section.items
@@ -76,7 +76,7 @@ export function SettingsNav() {
                   href={href}
                   aria-current={active ? "page" : undefined}
                   className={cn(
-                    "flex items-center gap-2.5 rounded-md border-b-2 px-2.5 py-1.5 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-signal xl:border-b-0 xl:border-l-2",
+                    "flex h-[var(--df-control-h)] items-center gap-2.5 rounded-control border-b-2 px-2.5 text-meta transition-colors outline-none focus-visible:ring-2 focus-visible:ring-signal xl:border-b-0 xl:border-l-2",
                     active
                       ? "border-signal bg-secondary font-medium text-foreground"
                       : "border-transparent text-muted-foreground hover:bg-muted hover:text-foreground",

@@ -404,7 +404,7 @@ export function ChatView({
   const composer = ((): ReactNode => {
     if (!canWrite) {
       return waiting.length > 0 || openQuestions.length > 0 ? (
-        <div className="max-h-[45dvh] space-y-4 overflow-y-auto rounded-md border border-signal bg-signal-surface px-4 py-3.5">
+        <div className="max-h-[45dvh] space-y-4 overflow-y-auto rounded-panel border border-signal/40 bg-signal-surface px-4 py-3.5">
           {waiting.map((gate) => (
             <div key={gate.id}>
               {waiting.length > 1 && (
@@ -610,12 +610,12 @@ export function ChatView({
           </Button>
           <div className="flex min-w-0 flex-col lg:pl-1 @3xl:flex-row @3xl:items-baseline @3xl:gap-3">
             <h1
-              className="min-w-0 truncate font-sans leading-5 font-medium text-foreground"
+              className="min-w-0 truncate font-sans text-body leading-5 font-medium text-foreground"
               title={request.title}
             >
               {request.title}
             </h1>
-            <p className="flex min-w-0 gap-3 font-mono text-[11px] leading-4 text-muted-foreground @3xl:shrink-0 @3xl:text-xs">
+            <p className="flex min-w-0 gap-3 font-mono text-meta text-muted-foreground @3xl:shrink-0">
               {repo && <span className="hidden shrink-0 sm:inline">{repo}</span>}
               {request.agents && (
                 <span className="truncate" title={request.agents}>
@@ -744,7 +744,7 @@ export function ChatView({
             aria-label="Messages"
             className="relative h-full overflow-y-auto outline-none focus-visible:ring-1 focus-visible:ring-signal focus-visible:ring-inset"
           >
-            <div className="mx-auto max-w-[44rem] space-y-6 px-4 py-6">
+            <div className="mx-auto max-w-[44rem] space-y-[var(--df-section-gap)] px-[var(--df-gutter)] py-[var(--df-page-y)]">
               {workspace && (
                 <p className="font-mono text-xs text-muted-foreground">
                   Workspace:{" "}
@@ -832,7 +832,7 @@ export function ChatView({
               {state === "failed" && (
                 <section
                   aria-label="Failure"
-                  className="space-y-2.5 rounded-md border border-status-fail/50 bg-status-fail-surface px-4 py-3.5"
+                  className="space-y-2.5 rounded-panel border border-status-fail/50 bg-status-fail-surface px-4 py-3.5"
                 >
                   <h2 className="flex items-center gap-2 font-mono text-xs font-semibold text-status-fail">
                     <CircleX className="size-4 shrink-0" aria-hidden />
@@ -853,7 +853,7 @@ export function ChatView({
               {state === "pr" && pr && (
                 <section
                   aria-label="Pull request"
-                  className="flex flex-wrap items-center gap-x-4 gap-y-3 rounded-md border border-border bg-card px-4 py-3.5"
+                  className="df-panel flex flex-wrap items-center gap-x-4 gap-y-3 px-4 py-3.5"
                 >
                   <h2 className="flex items-center gap-2 font-mono text-xs font-semibold text-foreground">
                     <GitPullRequest className="size-4 shrink-0 text-status-ok" aria-hidden />
@@ -889,7 +889,7 @@ export function ChatView({
         </div>
 
         {(composer || error || isStale) && (
-          <div className="mx-auto w-full max-w-[44rem] shrink-0 space-y-2 px-3 pt-1 pb-3 sm:px-4 sm:pb-4">
+          <div className="mx-auto w-full max-w-[44rem] shrink-0 space-y-2 px-[var(--df-gutter)] pt-1 pb-3">
             {isStale && !error && (
               <p role="alert" className="font-mono text-xs text-muted-foreground">
                 Can&apos;t reach the server, so this chat may be out of date. Trying again.
@@ -937,7 +937,7 @@ export function ChatView({
                     <select
                       value={changesBranch}
                       onChange={(e) => onChangesBranch(e.target.value)}
-                      className="h-7 min-w-0 rounded-md border border-border bg-card px-1.5 text-foreground focus-visible:border-signal focus-visible:outline-none"
+                      className="h-[var(--df-control-h-sm)] min-w-0 rounded-control border border-border bg-card px-1.5 text-meta text-foreground focus-visible:border-signal focus-visible:outline-none"
                     >
                       {chat.branches.map(({ name, label }) => (
                         <option key={name} value={name}>

@@ -42,8 +42,11 @@ Follow the Bulletproof React conventions in `apps/web/src/`:
 Both the Control Plane and `/docs` share a monochrome high-contrast token set in `apps/web/src/app/globals.css` with a dark default (`#0a0a0a` canvas, `#f5f5f5` ink) and a synchronized light mode (`#f5f5f5` canvas, `#0a0a0a` ink) managed by `next-themes` through `FumadocsProvider` (`apps/web/src/features/docs/components/fumadocs-provider.tsx`) and `<ThemeToggle />` (`apps/web/src/components/theme-toggle.tsx`).
 
 - **Typography (locally bundled, zero external font requests):** `Jersey 15` (`@fontsource/jersey-15`, `.font-display`) for display headings and KPI numbers, `IBM Plex Mono` (`@fontsource/ibm-plex-mono`, `font-mono`) for UI chrome, controls, metadata, and code, and `Geist` (`@fontsource-variable/geist`, `font-sans`) for long chat and docs prose.
-- **Geometry:** Sharp `2px` radii (`--radius: 2px`) and `1px` hairline borders (`border-border`, `border-border-strong`).
+- **Type, radius and density tokens:** `apps/web/src/app/design-tokens.css` (imported by `globals.css`) defines the semantic `text-micro` / `text-meta` / `text-body` / `text-body-lg` / `text-title` / `text-display*` scale, the `rounded-chip` / `rounded-control` / `rounded-panel` / `rounded-dialog` radius steps, and control-height/gutter/section-gap variables used by the prototype screens. Prefer these tokens over arbitrary `text-[11px]` or `rounded-[2px]` values.
+- **Geometry:** `4px` chips, `6px` controls, `8px` panels/cards, `12px` dialogs, and `1px` hairline borders (`border-border`, `border-border-strong`).
 - **Signal vs. status colors:** Reserve signal red (`bg-signal`, `text-signal-text`, `border-signal`, `bg-signal-surface`) for brand emphasis, focus/selection, primary CTA hover, approvals, and items that need user attention. Use muted semantic tokens (`text-status-ok`, `text-status-warn`, `text-status-fail`, `bg-diff-add-bg`, `bg-diff-del-bg`) for machine outcomes, diffs, and logs. Never hardcode dark-only Tailwind palette classes (`zinc-*`, `emerald-*`, `rose-*`) in components; use semantic tokens so both dark and light modes keep readable contrast.
+
+The T5 visual-system prototype (`docs/prototypes/t5-visual-system/PROPOSAL.md`) documents the audit behind these scales, before/after mockups in light and dark mode, and the remaining open questions.
 
 ## Authoring Fumadocs Documentation
 

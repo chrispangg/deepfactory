@@ -45,13 +45,13 @@ function Section({
         <h2
           id={id}
           className={cn(
-            "font-display text-[28px]",
+            "font-display text-display",
             signal ? "text-signal-text" : "text-foreground",
           )}
         >
           {title}
           {count !== undefined && (
-            <span className="ml-2 font-mono text-xs font-normal text-muted-foreground tabular-nums">
+            <span className="ml-2 font-mono text-meta font-normal text-muted-foreground tabular-nums">
               {count}
             </span>
           )}
@@ -133,8 +133,8 @@ export function RequestsHome({
     <div className="h-full overflow-y-auto">
       <div
         className={cn(
-          "mx-auto space-y-9 px-4 py-6 sm:px-6 sm:py-9",
-          hasProgressColumn ? "max-w-[67.5rem]" : "max-w-[54rem]",
+          "df-page mx-auto",
+          hasProgressColumn ? "max-w-[67.5rem]" : "max-w-[56rem]",
         )}
       >
         <h1 className="sr-only">Runs</h1>
@@ -149,7 +149,7 @@ export function RequestsHome({
             onStartBlueprint={onStartBlueprint}
           />
         ) : (
-          <p className="rounded-md border border-border bg-card px-4 py-3.5 text-sm text-muted-foreground">
+          <p className="df-panel px-[var(--df-panel-pad)] py-3 text-body text-muted-foreground">
             Your account can view runs, but not start or approve them.
           </p>
         )}
@@ -164,13 +164,13 @@ export function RequestsHome({
               value={search}
               onChange={(e) => onSearchChange(e.target.value)}
               onKeyDown={(e) => e.key === "Escape" && onSearchChange(null)}
-              className="h-9 w-full rounded-md border border-border bg-card pr-10 pl-9 font-mono text-[15px] text-foreground placeholder:text-muted-foreground focus-visible:border-signal focus-visible:outline-none sm:text-xs"
+              className="h-[var(--df-control-h-lg)] w-full rounded-control border border-border bg-card pr-10 pl-9 font-mono text-body text-foreground placeholder:text-muted-foreground focus-visible:border-signal focus-visible:outline-none"
             />
             <button
               type="button"
               aria-label="Close search"
               onClick={() => onSearchChange(null)}
-              className="absolute top-0.5 right-0.5 flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground hover:text-foreground"
+              className="absolute top-0.5 right-0.5 flex size-[var(--df-control-h)] items-center justify-center rounded-control text-muted-foreground hover:text-foreground"
             >
               <X className="h-4 w-4" />
             </button>
@@ -178,7 +178,7 @@ export function RequestsHome({
         )}
 
         {isEmpty && (
-          <p className="text-sm text-muted-foreground">
+          <p className="text-body text-muted-foreground">
             {query
               ? `No recent runs match "${query}".`
               : canWrite
@@ -204,7 +204,7 @@ export function RequestsHome({
                 <button
                   type="button"
                   onClick={() => setShowAllDone(true)}
-                  className="font-mono text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+                  className="font-mono text-meta text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
                 >
                   See all
                 </button>

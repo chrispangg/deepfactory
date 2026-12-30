@@ -73,7 +73,7 @@ export function Composer({
       onSubmit={handleSubmit}
       aria-label="Message"
       className={cn(
-        "rounded-md border bg-card transition-colors",
+        "df-panel overflow-hidden transition-colors",
         approval
           ? "border-signal focus-within:border-signal"
           : "border-border focus-within:border-foreground",
@@ -83,7 +83,7 @@ export function Composer({
       {(targets.length > 1 || mustChoose) && (
         <div
           className={cn(
-            "flex items-center gap-2 px-3.5 pt-2 font-mono text-xs",
+            "flex items-center gap-2 px-3.5 pt-2 font-mono text-meta",
             approval && "border-t border-border",
           )}
         >
@@ -94,7 +94,7 @@ export function Composer({
             id={selectId}
             value={target?.key ?? ""}
             onChange={(e) => onTargetChange?.(e.target.value)}
-            className="h-7 min-w-0 rounded-md border border-border bg-card px-1.5 text-foreground focus-visible:border-signal focus-visible:outline-none"
+            className="h-[var(--df-control-h-sm)] min-w-0 rounded-control border border-border bg-card px-1.5 text-meta text-foreground focus-visible:border-signal focus-visible:outline-none"
           >
             {mustChoose && (
               <option value="" disabled>
@@ -135,7 +135,7 @@ export function Composer({
               e.currentTarget.form?.requestSubmit();
             }
           }}
-          className="field-sizing-content max-h-48 min-h-8 flex-1 resize-none bg-transparent py-1.5 font-sans text-[15px] leading-5 text-foreground placeholder:text-muted-foreground focus:outline-none disabled:opacity-60 sm:text-sm"
+          className="field-sizing-content max-h-48 min-h-8 flex-1 resize-none bg-transparent py-1.5 font-sans text-body-lg leading-6 text-foreground placeholder:text-muted-foreground focus:outline-none disabled:opacity-60"
         />
         {onStop && (
           <Button
@@ -164,7 +164,7 @@ export function Composer({
         )}
       </div>
       {hint && (
-        <p className="border-t border-border px-3.5 py-2 font-mono text-[11px] text-muted-foreground">
+        <p className="border-t border-border px-3.5 py-2 font-mono text-meta text-muted-foreground">
           {hint}
         </p>
       )}

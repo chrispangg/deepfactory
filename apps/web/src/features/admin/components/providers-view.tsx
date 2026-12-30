@@ -434,12 +434,12 @@ export function ProvidersView({
   if (!isAdmin) {
     return (
       <div className="h-full overflow-y-auto">
-        <div className="mx-auto max-w-3xl p-4 sm:p-6 xl:mx-0 xl:px-10 xl:py-8">
-          <div className="rounded-md border border-border bg-card p-6">
+        <div className="df-page mx-auto max-w-3xl">
+          <div className="df-panel p-[var(--df-panel-pad)] sm:p-6">
             <div className="flex items-start gap-3">
               <Lock className="mt-0.5 size-5 shrink-0 text-muted-foreground" aria-hidden />
               <div className="space-y-1.5">
-                <h1 className="font-display text-2xl leading-none tracking-wide text-foreground">
+                <h1 className="font-display text-display-sm leading-none tracking-wide text-foreground">
                   Admin access required
                 </h1>
                 <p className="text-sm leading-relaxed text-muted-foreground">
@@ -497,40 +497,40 @@ export function ProvidersView({
         key={row.id}
         data-slot="provider-row"
         data-provider={row.id}
-        className="rounded-md border border-border bg-card p-4"
+        className="df-panel p-[var(--df-panel-pad)]"
       >
         <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <h3 className="font-mono text-sm font-medium text-foreground">{row.label}</h3>
+              <h3 className="font-mono text-body font-medium text-foreground">{row.label}</h3>
               {row.isDefault && (
                 <Badge variant="signal" data-slot="default-marker">
                   Default
                 </Badge>
               )}
             </div>
-            <p className="mt-0.5 font-mono text-[11px] text-muted-foreground">{row.envVar}</p>
+            <p className="mt-0.5 font-mono text-meta text-muted-foreground">{row.envVar}</p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
             <span data-slot="provider-key">
               {row.source === "stored" ? (
-                <code className="rounded-md border border-border bg-background px-1.5 py-0.5 font-mono text-xs text-foreground">
+                <code className="rounded-chip border border-border bg-background px-1.5 py-0.5 font-mono text-meta text-foreground">
                   {row.masked ?? "••••"}
                 </code>
               ) : row.source === "env" ? (
                 <Badge variant="outline">From environment</Badge>
               ) : (
-                <span className="font-mono text-xs text-muted-foreground">Not configured</span>
+                <span className="font-mono text-meta text-muted-foreground">Not configured</span>
               )}
             </span>
             <StatusBadge row={shown} />
           </div>
         </div>
 
-        <dl className="mt-3 grid grid-cols-1 gap-x-6 gap-y-2 text-xs sm:grid-cols-2">
+        <dl className="mt-3 grid grid-cols-1 gap-x-6 gap-y-2 text-meta sm:grid-cols-2">
           <div className="min-w-0">
-            <dt className="font-mono text-[10px] tracking-wider text-muted-foreground uppercase">
+            <dt className="df-eyebrow">
               Added
             </dt>
             <dd className="mt-0.5 font-mono text-foreground">
@@ -544,7 +544,7 @@ export function ProvidersView({
             </dd>
           </div>
           <div className="min-w-0">
-            <dt className="font-mono text-[10px] tracking-wider text-muted-foreground uppercase">
+            <dt className="df-eyebrow">
               Default model
             </dt>
             <dd className="mt-0.5 font-mono break-all text-foreground">
@@ -564,12 +564,12 @@ export function ProvidersView({
             </dd>
           </div>
           <div className="min-w-0 sm:col-span-2">
-            <dt className="font-mono text-[10px] tracking-wider text-muted-foreground uppercase">
+            <dt className="df-eyebrow">
               Unlocks
             </dt>
             <dd className="mt-1 flex flex-wrap items-center gap-1.5">
               {unlocks.length === 0 ? (
-                <span className="font-mono text-xs text-muted-foreground">—</span>
+                <span className="font-mono text-meta text-muted-foreground">—</span>
               ) : (
                 unlocks.map((harness) => (
                   <span
@@ -578,7 +578,7 @@ export function ProvidersView({
                     data-harness={harness}
                     title={hasKey ? `${getAgentName(harness)} can use ${row.label}` : "Add a key to unlock"}
                     className={cn(
-                      "inline-flex items-center rounded-md border px-1.5 py-0.5 font-mono text-[11px]",
+                      "inline-flex items-center rounded-chip border px-1.5 py-0.5 font-mono text-meta",
                       hasKey
                         ? "border-border bg-background text-foreground"
                         : "border-dashed border-border text-muted-foreground/70",
@@ -596,7 +596,7 @@ export function ProvidersView({
           <p
             data-slot="provider-error"
             title={shown.lastError}
-            className="mt-3 font-mono text-xs break-words text-status-fail"
+            className="mt-3 font-mono text-meta break-words text-status-fail"
           >
             {shown.lastError}
           </p>
@@ -614,7 +614,6 @@ export function ProvidersView({
                 ? sampleNotice()
                 : setKeyDialog({ provider: row, mode: row.source === "stored" ? "replace" : "add" })
             }
-            className="h-7 px-2.5 text-xs"
           >
             {row.source === "stored" ? "Replace key" : "Add key"}
           </Button>
@@ -634,7 +633,6 @@ export function ProvidersView({
                     : undefined
             }
             onClick={() => void handleTest(row)}
-            className="h-7 px-2.5 text-xs"
           >
             {isTesting && <Loader2 className="mr-1 size-3.5 animate-spin" aria-hidden />}
             {isTesting ? "Testing…" : "Test"}
@@ -648,7 +646,7 @@ export function ProvidersView({
               disabled={isSampleMode}
               title={isSampleMode ? SAMPLE_DISABLED_TITLE : undefined}
               onClick={() => (isSampleMode ? sampleNotice() : setRemoveTarget(row))}
-              className="h-7 px-2 text-xs text-muted-foreground hover:text-status-fail"
+              className="text-muted-foreground hover:text-status-fail"
             >
               <Trash2 className="mr-1 size-3.5" aria-hidden />
               Remove
@@ -665,7 +663,7 @@ export function ProvidersView({
                 onChange={(event) =>
                   void handleDefaultModel(row, event.target.value === "" ? null : event.target.value)
                 }
-                className="h-7 max-w-full min-w-0 rounded-md border border-border bg-background px-2 font-mono text-xs text-foreground focus-visible:border-signal focus-visible:outline-none disabled:opacity-50"
+                className="h-[var(--df-control-h-sm)] max-w-full min-w-0 rounded-control border border-border bg-background px-2 font-mono text-meta text-foreground focus-visible:border-signal focus-visible:outline-none disabled:opacity-50"
               >
                 <option value="">Not set</option>
                 {storedNotListed && row.defaultModel && (
@@ -684,7 +682,7 @@ export function ProvidersView({
                 disabled={isSampleMode || isRefreshing}
                 title={isSampleMode ? SAMPLE_DISABLED_TITLE : "Refresh the model list from the provider"}
                 onClick={() => void refreshModels(row)}
-                className="h-7 px-2 text-xs text-muted-foreground"
+                className="text-muted-foreground"
               >
                 <RefreshCw
                   className={cn("mr-1 size-3.5", isRefreshing && "animate-spin")}
@@ -697,13 +695,13 @@ export function ProvidersView({
         </div>
 
         {row.hasModelCatalogue && catalogue?.source === "builtin" && (
-          <p className="mt-1.5 font-mono text-[11px] text-muted-foreground">
+          <p className="mt-1.5 font-mono text-meta text-muted-foreground">
             Built-in list — live catalogue unavailable
             {catalogue.fallbackReason ? ` (${catalogue.fallbackReason})` : ""}
           </p>
         )}
         {modelsState?.status === "error" && modelsState.error && (
-          <p className="mt-1.5 font-mono text-[11px] text-status-fail">{modelsState.error}</p>
+          <p className="mt-1.5 font-mono text-meta text-status-fail">{modelsState.error}</p>
         )}
       </li>
     );
@@ -711,13 +709,13 @@ export function ProvidersView({
 
   return (
     <div className="h-full overflow-y-auto">
-      <div className="mx-auto max-w-4xl space-y-8 p-4 sm:p-6 xl:mx-0 xl:px-10 xl:py-8">
+      <div className="df-page mx-auto max-w-4xl">
         <div>
-          <h1 className="flex items-center gap-2.5 font-display text-[32px] leading-none tracking-wide text-foreground">
+          <h1 className="flex items-center gap-2.5 font-display text-display-lg leading-none tracking-wide text-foreground">
             <KeySquare className="h-5 w-5 text-signal-text" aria-hidden />
             Providers
           </h1>
-          <p className="mt-2 max-w-2xl text-xs leading-relaxed text-muted-foreground">
+          <p className="mt-2 max-w-2xl text-body leading-relaxed text-muted-foreground">
             API keys for the model providers your agents use and for repository and registry tokens.
             Keys are stored encrypted on the server and never shown again after you save. A key
             saved here takes precedence over the same variable set in the environment.
@@ -727,7 +725,7 @@ export function ProvidersView({
         {loadError && (
           <div
             role="alert"
-            className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-status-fail/50 bg-status-fail-surface px-4 py-3 font-mono text-xs text-status-fail"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-panel border border-status-fail/50 bg-status-fail-surface px-4 py-3 font-mono text-meta text-status-fail"
           >
             <span className="min-w-0 break-words">{loadError}</span>
             <Button variant="outline" size="sm" onClick={() => void loadProviders()}>
@@ -739,7 +737,7 @@ export function ProvidersView({
         {actionError && (
           <div
             role="alert"
-            className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-status-fail/50 bg-status-fail-surface px-4 py-3 font-mono text-xs text-status-fail"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-panel border border-status-fail/50 bg-status-fail-surface px-4 py-3 font-mono text-meta text-status-fail"
           >
             <span className="min-w-0 break-words">{actionError}</span>
             <Button
@@ -747,7 +745,7 @@ export function ProvidersView({
               size="sm"
               aria-label="Dismiss"
               onClick={() => setActionError(null)}
-              className="h-7 px-2 text-xs"
+              className="px-2"
             >
               <X className="size-3.5" aria-hidden />
             </Button>
@@ -764,7 +762,7 @@ export function ProvidersView({
             {[0, 1, 2].map((n) => (
               <div
                 key={n}
-                className="h-28 animate-pulse rounded-md border border-border bg-card"
+                className="h-28 animate-pulse rounded-panel border border-border bg-card"
               />
             ))}
           </div>
@@ -773,15 +771,15 @@ export function ProvidersView({
             {configuredProviders.length === 0 && (
               <section
                 data-slot="providers-empty"
-                className="space-y-2 rounded-md border border-dashed border-border bg-card p-5 text-center"
+                className="space-y-2 rounded-panel border border-dashed border-border bg-card p-5 text-center"
               >
-                <h2 className="font-mono text-sm font-medium text-foreground">No provider keys yet</h2>
-                <p className="text-xs leading-relaxed text-muted-foreground">
+                <h2 className="font-mono text-body font-medium text-foreground">No provider keys yet</h2>
+                <p className="text-body leading-relaxed text-muted-foreground">
                   Add a model provider key so agents can call real models. Until then runs use the
                   practice agent.
                 </p>
                 <div className="pt-1">
-                  <Button asChild variant="signal" size="sm" className="h-8 px-3 text-xs font-semibold">
+                  <Button asChild variant="signal" size="sm" className="font-semibold">
                     {/* No prefetch: the wizard route is not part of every build that has this page. */}
                     <Link href={ONBOARDING_ROUTE} prefetch={false}>
                       Start the setup wizard
@@ -794,24 +792,24 @@ export function ProvidersView({
             {/* Run defaults */}
             <section
               data-slot="run-defaults"
-              className="rounded-md border border-border bg-card p-4 sm:p-5"
+              className="df-panel p-[var(--df-panel-pad)] sm:p-5"
             >
-              <h2 className="font-mono text-xs font-semibold tracking-wider text-foreground uppercase">
+              <h2 className="df-eyebrow text-foreground">
                 Run defaults
               </h2>
-              <p className="mt-1 text-xs text-muted-foreground">
+              <p className="mt-1 text-body text-muted-foreground">
                 The agent and model new runs and factories use when they don&apos;t choose one.
               </p>
 
               {isSampleMode ? (
-                <p className="mt-3 font-mono text-xs text-muted-foreground">
+                <p className="mt-3 font-mono text-meta text-muted-foreground">
                   Sample data — defaults are read-only here.
                 </p>
               ) : (
                 <div className="mt-4 space-y-3">
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                    <label className="space-y-1.5 text-xs">
-                      <span className="block font-mono text-[11px] tracking-wider text-muted-foreground uppercase">
+                    <label className="space-y-1.5 text-body">
+                      <span className="df-eyebrow block">
                         Harness
                       </span>
                       <select
@@ -826,7 +824,7 @@ export function ProvidersView({
                             model: harness === PRACTICE_AGENT ? null : activeDraft.model,
                           });
                         }}
-                        className="h-8 w-full rounded-md border border-border bg-background px-2 font-mono text-xs text-foreground focus-visible:border-signal focus-visible:outline-none"
+                        className="h-[var(--df-control-h)] w-full rounded-control border border-border bg-background px-2 font-mono text-meta text-foreground focus-visible:border-signal focus-visible:outline-none"
                       >
                         <option value={PRACTICE_AGENT}>Practice agent (no key)</option>
                         {harnesses
@@ -845,8 +843,8 @@ export function ProvidersView({
                       </select>
                     </label>
 
-                    <label className="space-y-1.5 text-xs">
-                      <span className="block font-mono text-[11px] tracking-wider text-muted-foreground uppercase">
+                    <label className="space-y-1.5 text-body">
+                      <span className="df-eyebrow block">
                         Provider
                       </span>
                       <select
@@ -864,7 +862,7 @@ export function ProvidersView({
                             model: row?.defaultModel ?? ids[0] ?? null,
                           });
                         }}
-                        className="h-8 w-full rounded-md border border-border bg-background px-2 font-mono text-xs text-foreground focus-visible:border-signal focus-visible:outline-none disabled:opacity-50"
+                        className="h-[var(--df-control-h)] w-full rounded-control border border-border bg-background px-2 font-mono text-meta text-foreground focus-visible:border-signal focus-visible:outline-none disabled:opacity-50"
                       >
                         {activeDraft.harness === PRACTICE_AGENT && <option value="">No provider</option>}
                         {(activeHarness?.providers ?? []).map((id) => {
@@ -880,8 +878,8 @@ export function ProvidersView({
                       </select>
                     </label>
 
-                    <label className="space-y-1.5 text-xs">
-                      <span className="block font-mono text-[11px] tracking-wider text-muted-foreground uppercase">
+                    <label className="space-y-1.5 text-body">
+                      <span className="df-eyebrow block">
                         Model
                       </span>
                       <select
@@ -898,7 +896,7 @@ export function ProvidersView({
                             model: event.target.value || null,
                           });
                         }}
-                        className="h-8 w-full rounded-md border border-border bg-background px-2 font-mono text-xs text-foreground focus-visible:border-signal focus-visible:outline-none disabled:opacity-50"
+                        className="h-[var(--df-control-h)] w-full rounded-control border border-border bg-background px-2 font-mono text-meta text-foreground focus-visible:border-signal focus-visible:outline-none disabled:opacity-50"
                       >
                         <option value="">Not set</option>
                         {(() => {
@@ -925,7 +923,7 @@ export function ProvidersView({
                   </div>
 
                   {activeDraft.provider && models[activeDraft.provider]?.data?.source === "builtin" && (
-                    <p className="font-mono text-[11px] text-muted-foreground">
+                    <p className="font-mono text-meta text-muted-foreground">
                       Built-in list — live catalogue unavailable
                       {models[activeDraft.provider]?.data?.fallbackReason
                         ? ` (${models[activeDraft.provider]?.data?.fallbackReason})`
@@ -935,13 +933,13 @@ export function ProvidersView({
                   )}
 
                   {defaultsError && (
-                    <p role="alert" className="font-mono text-xs break-words text-status-fail">
+                    <p role="alert" className="font-mono text-meta break-words text-status-fail">
                       {defaultsError}
                     </p>
                   )}
 
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p data-slot="defaults-preview" className="font-mono text-xs text-muted-foreground">
+                    <p data-slot="defaults-preview" className="font-mono text-meta text-muted-foreground">
                       {previewText}
                     </p>
                     <Button
@@ -950,7 +948,7 @@ export function ProvidersView({
                       size="sm"
                       disabled={!canSaveDefaults}
                       onClick={() => void saveDefaults()}
-                      className="h-8 px-3 text-xs font-semibold"
+                      className="font-semibold"
                     >
                       {savingDefaults && (
                         <Loader2 className="mr-1.5 size-3.5 animate-spin" aria-hidden />
@@ -964,7 +962,7 @@ export function ProvidersView({
 
             {/* Model providers */}
             <section className="space-y-3">
-              <div className="font-mono text-[11px] font-medium tracking-wider text-muted-foreground uppercase">
+              <div className="df-eyebrow">
                 Model providers ({modelProviders.length})
               </div>
               <ul className="space-y-3">{modelProviders.map(renderRow)}</ul>
@@ -972,10 +970,10 @@ export function ProvidersView({
 
             {/* Service tokens */}
             <section className="space-y-3">
-              <div className="font-mono text-[11px] font-medium tracking-wider text-muted-foreground uppercase">
+              <div className="df-eyebrow">
                 Repository &amp; registry tokens
               </div>
-              <p className="text-xs text-muted-foreground">
+              <p className="text-body text-muted-foreground">
                 Used by workers&apos; <code className="font-mono text-foreground">secrets:</code> and
                 Git operations. They unlock no agent.
               </p>
@@ -985,10 +983,10 @@ export function ProvidersView({
             {/* Sandbox compute providers */}
             {sandboxProviders.length > 0 && (
               <section className="space-y-3" data-slot="sandbox-providers">
-                <div className="font-mono text-[11px] font-medium tracking-wider text-muted-foreground uppercase">
+                <div className="df-eyebrow">
                   Sandbox providers ({sandboxProviders.length})
                 </div>
-                <p className="text-xs text-muted-foreground">
+                <p className="text-body text-muted-foreground">
                   Runs cloud agents&apos; sandboxes on managed compute. Used when the runtime&apos;s
                   {" "}
                   <code className="font-mono text-foreground">sandbox.provider</code> names it; the
@@ -1033,7 +1031,6 @@ export function ProvidersView({
               size="sm"
               disabled={removing}
               onClick={() => setRemoveTarget(null)}
-              className="h-8 px-3 text-xs"
             >
               Cancel
             </Button>
@@ -1043,7 +1040,7 @@ export function ProvidersView({
               size="sm"
               disabled={removing}
               onClick={() => void handleRemove()}
-              className="h-8 px-3 text-xs font-semibold"
+              className="font-semibold"
             >
               {removing && <Loader2 className="mr-1.5 size-3.5 animate-spin" aria-hidden />}
               Remove key
@@ -1062,7 +1059,7 @@ function providerLabel(data: ProvidersListResponse, id: ProviderId): string {
 function StatusBadge({ row }: { row: ProviderRow }) {
   if (row.source === "none" || !row.status) {
     return (
-      <span data-slot="provider-status" data-status="none" className="font-mono text-xs text-muted-foreground">
+      <span data-slot="provider-status" data-status="none" className="font-mono text-meta text-muted-foreground">
         —
       </span>
     );

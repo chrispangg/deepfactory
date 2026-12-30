@@ -38,7 +38,7 @@ import { RepoFactoryNote } from "./repo-factory-note";
 
 const STORAGE_KEY = "deepfactory:run-options";
 const FIELD_CLASS =
-  "h-9 w-full rounded-md border border-border bg-background px-2.5 font-mono text-xs text-foreground placeholder:text-muted-foreground focus-visible:border-signal focus-visible:outline-none disabled:opacity-50 [&>option]:bg-popover [&>option]:text-popover-foreground";
+  "h-[var(--df-control-h-lg)] w-full rounded-control border border-border bg-background px-2.5 font-mono text-meta text-foreground placeholder:text-muted-foreground focus-visible:border-signal focus-visible:outline-none disabled:opacity-50 [&>option]:bg-popover [&>option]:text-popover-foreground";
 
 function Field({
   label,
@@ -50,7 +50,7 @@ function Field({
   const id = useId();
   return (
     <div className="space-y-1.5">
-      <label htmlFor={id} className="block font-mono text-xs text-muted-foreground">
+      <label htmlFor={id} className="block font-mono text-meta text-muted-foreground">
         {label}
       </label>
       {children(id)}
@@ -72,13 +72,13 @@ function ModeSwitch({
 }) {
   const name = useId();
   return (
-    <fieldset className="mr-1 flex h-8 rounded-md border border-border bg-background p-0.5 font-mono">
+    <fieldset className="mr-1 flex h-[var(--df-control-h)] rounded-control border border-border bg-background p-0.5 font-mono">
       <legend className="sr-only">Who does the work</legend>
       {(["agent", "blueprint"] as const).map((value) => (
         <label
           key={value}
           className={cn(
-            "flex cursor-pointer items-center rounded-md px-2.5 text-xs transition-colors has-focus-visible:ring-2 has-focus-visible:ring-signal",
+            "flex cursor-pointer items-center rounded-control px-2.5 text-meta transition-colors has-focus-visible:ring-2 has-focus-visible:ring-signal",
             mode === value
               ? "bg-primary font-medium text-primary-foreground"
               : "text-muted-foreground hover:text-foreground",
@@ -207,7 +207,7 @@ export function PromptBox({
     <form
       onSubmit={handleSubmit}
       aria-label="New run"
-      className="rounded-md border border-border bg-card transition-colors focus-within:border-foreground"
+      className="df-panel transition-colors focus-within:border-foreground"
     >
       <textarea
         aria-label="What needs doing?"
@@ -220,7 +220,7 @@ export function PromptBox({
             e.currentTarget.form?.requestSubmit();
           }
         }}
-        className="block field-sizing-content max-h-80 min-h-16 w-full resize-none bg-transparent px-4 pt-3.5 font-sans text-[15px] leading-relaxed text-foreground placeholder:text-muted-foreground focus:outline-none sm:text-sm"
+        className="block field-sizing-content max-h-80 min-h-16 w-full resize-none bg-transparent px-4 pt-3.5 font-sans text-body-lg leading-relaxed text-foreground placeholder:text-muted-foreground focus:outline-none"
       />
 
       <div className="flex flex-wrap items-center gap-x-1.5 gap-y-2 px-3 pt-1 pb-3 font-mono">
@@ -233,7 +233,7 @@ export function PromptBox({
               set("repo", e.target.value);
               set("baseBranch", "");
             }}
-            className="h-8 field-sizing-content max-w-52 cursor-pointer appearance-none truncate rounded-md border border-border bg-background pr-7 pl-7 text-xs text-foreground hover:border-foreground focus-visible:border-signal focus-visible:outline-none [&>option]:bg-popover [&>option]:text-popover-foreground"
+            className="h-[var(--df-control-h)] field-sizing-content max-w-52 cursor-pointer appearance-none truncate rounded-control border border-border bg-background pr-7 pl-7 text-meta text-foreground hover:border-foreground focus-visible:border-signal focus-visible:outline-none [&>option]:bg-popover [&>option]:text-popover-foreground"
           >
             <option value={NO_REPO}>No repository</option>
             {serverFactory.repositories.map((r) => (
@@ -255,7 +255,7 @@ export function PromptBox({
               placeholder={own.check && "commit" in own.check ? own.check.branch : "Default branch"}
               spellCheck={false}
               autoCapitalize="none"
-              className="h-8 field-sizing-content max-w-52 min-w-20 rounded-md border border-border bg-background pr-2 pl-7 text-xs text-foreground placeholder:text-muted-foreground hover:border-foreground focus-visible:border-signal focus-visible:outline-none"
+              className="h-[var(--df-control-h)] field-sizing-content max-w-52 min-w-20 rounded-control border border-border bg-background pr-2 pl-7 text-meta text-foreground placeholder:text-muted-foreground hover:border-foreground focus-visible:border-signal focus-visible:outline-none"
             />
           </div>
         )}
@@ -264,7 +264,7 @@ export function PromptBox({
         <label
           title={hasRepo ? undefined : "Choose a repository first"}
           className={cn(
-            "flex h-8 items-center gap-2 rounded-md px-2 text-xs",
+            "flex h-[var(--df-control-h)] items-center gap-2 rounded-control px-2 text-meta",
             hasRepo ? "cursor-pointer text-foreground/85 hover:text-foreground" : "text-muted-foreground",
           )}
         >
@@ -284,7 +284,7 @@ export function PromptBox({
             aria-expanded={showOptions}
             aria-controls={optionsId}
             onClick={() => setShowOptions((shown) => !shown)}
-            className="flex h-8 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-signal focus-visible:outline-none"
+            className="flex h-[var(--df-control-h)] items-center gap-1.5 rounded-control px-2 text-meta text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-signal focus-visible:outline-none"
           >
             <SlidersHorizontal className="h-3.5 w-3.5" />
             Options
@@ -302,7 +302,7 @@ export function PromptBox({
           variant={prompt.trim() ? "default" : "outline"}
           disabled={!canStart}
           title="Start run (Ctrl or ⌘ + Enter)"
-          className="ml-auto px-3 text-xs"
+          className="ml-auto"
         >
           {starting && <Loader2 className="animate-spin" />}
           {starting ? "Starting" : "Start run"}
@@ -320,7 +320,7 @@ export function PromptBox({
           renderGraph={renderGraph}
         />
       ) : (
-        <p className="border-t border-border px-4 py-2.5 text-xs break-words text-muted-foreground">
+        <p className="border-t border-border px-4 py-2.5 font-mono text-meta break-words text-muted-foreground">
           {offReason && `This run uses the server's factory. ${offReason} `}
           {serverNote}
         </p>
@@ -456,7 +456,7 @@ export function PromptBox({
       {error && (
         <p
           role="alert"
-          className="border-t border-status-fail/40 bg-status-fail-surface px-4 py-3 font-mono text-xs whitespace-pre-line text-status-fail"
+          className="border-t border-status-fail/40 bg-status-fail-surface px-4 py-3 font-mono text-meta whitespace-pre-line text-status-fail"
         >
           {error}
         </p>

@@ -1,0 +1,130 @@
+/*
+ * T5 prototype — candidate DeepFactory visual tokens.
+ *
+ * This file is the diffable source of truth for the proposed type, radius and
+ * density scales. It is imported by globals.css after Tailwind so the `@theme`
+ * block can extend the existing paper/ink palette without touching it.
+ *
+ * See docs/prototypes/t5-visual-system/PROPOSAL.md for the rationale.
+ */
+
+:root {
+  /* Type scale: 8 steps replace the ad-hoc 9px–32px sizes. */
+  --df-text-micro: 0.625rem; /* 10px — uppercase eyebrows, counters */
+  --df-text-micro-leading: 0.875rem;
+  --df-text-meta: 0.6875rem; /* 11px — mono metadata, chips, chrome */
+  --df-text-meta-leading: 1rem;
+  --df-text-body: 0.8125rem; /* 13px — default dense UI body */
+  --df-text-body-leading: 1.25rem;
+  --df-text-body-lg: 0.9375rem; /* 15px — composer, chat and docs prose */
+  --df-text-body-lg-leading: 1.5rem;
+  --df-text-title: 1rem; /* 16px — card and dialog titles */
+  --df-text-title-leading: 1.375rem;
+  --df-text-display-sm: 1.5rem; /* 24px — Jersey 15 section headings */
+  --df-text-display-sm-leading: 1.5rem;
+  --df-text-display: 1.75rem; /* 28px — Jersey 15 page headings */
+  --df-text-display-leading: 1.75rem;
+  --df-text-display-lg: 2rem; /* 32px — Jersey 15 route titles */
+  --df-text-display-lg-leading: 2rem;
+
+  /* Radius scale: 4 semantic steps replace the 4–24px tail. */
+  --df-radius-chip: 4px;
+  --df-radius-control: 6px;
+  --df-radius-panel: 8px;
+  --df-radius-dialog: 12px;
+
+  /* Density scale: shared control heights, gutters and section rhythm. */
+  --df-control-h-xs: 1.5rem; /* 24px */
+  --df-control-h-sm: 1.75rem; /* 28px */
+  --df-control-h: 2rem; /* 32px */
+  --df-control-h-lg: 2.25rem; /* 36px */
+  --df-gutter: 1rem;
+  --df-page-y: 1.5rem;
+  --df-section-gap: 1.75rem;
+  --df-panel-pad: 1rem;
+  --df-row-pad-y: 0.75rem;
+
+  /* Surface and overlay aliases for light/dark parity. */
+  --df-surface-inset: #ebebeb;
+  --df-border-subtle: #e4e4e4;
+  --df-overlay: rgba(10, 10, 10, 0.55);
+}
+
+@media (min-width: 640px) {
+  :root {
+    --df-gutter: 1.5rem;
+    --df-page-y: 1.75rem;
+  }
+}
+
+@media (min-width: 1280px) {
+  :root {
+    --df-gutter: 2rem;
+    --df-page-y: 2rem;
+  }
+}
+
+.dark {
+  --df-surface-inset: #0f0f0f;
+  --df-border-subtle: #1f1f1f;
+  --df-overlay: rgba(0, 0, 0, 0.65);
+}
+
+@theme inline {
+  --text-micro: var(--df-text-micro);
+  --text-micro--line-height: var(--df-text-micro-leading);
+  --text-meta: var(--df-text-meta);
+  --text-meta--line-height: var(--df-text-meta-leading);
+  --text-body: var(--df-text-body);
+  --text-body--line-height: var(--df-text-body-leading);
+  --text-body-lg: var(--df-text-body-lg);
+  --text-body-lg--line-height: var(--df-text-body-lg-leading);
+  --text-title: var(--df-text-title);
+  --text-title--line-height: var(--df-text-title-leading);
+  --text-display-sm: var(--df-text-display-sm);
+  --text-display-sm--line-height: var(--df-text-display-sm-leading);
+  --text-display: var(--df-text-display);
+  --text-display--line-height: var(--df-text-display-leading);
+  --text-display-lg: var(--df-text-display-lg);
+  --text-display-lg--line-height: var(--df-text-display-lg-leading);
+
+  --radius-chip: var(--df-radius-chip);
+  --radius-control: var(--df-radius-control);
+  --radius-panel: var(--df-radius-panel);
+  --radius-dialog: var(--df-radius-dialog);
+
+  --color-surface-inset: var(--df-surface-inset);
+  --color-border-subtle: var(--df-border-subtle);
+  --color-overlay: var(--df-overlay);
+}
+
+/* Prototype layout primitives: make the density scale concrete and reviewable. */
+.df-page {
+  display: flex;
+  width: 100%;
+  flex-direction: column;
+  gap: var(--df-section-gap);
+  padding: var(--df-page-y) var(--df-gutter);
+}
+
+.df-panel {
+  border: 1px solid var(--border);
+  border-radius: var(--df-radius-panel);
+  background: var(--card);
+}
+
+.df-eyebrow {
+  font-family: var(--font-mono);
+  font-size: var(--df-text-micro);
+  line-height: var(--df-text-micro-leading);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted-foreground);
+}
+
+.df-meta {
+  font-family: var(--font-mono);
+  font-size: var(--df-text-meta);
+  line-height: var(--df-text-meta-leading);
+  color: var(--muted-foreground);
+}

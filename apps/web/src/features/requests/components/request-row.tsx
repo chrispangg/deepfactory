@@ -210,7 +210,7 @@ export function RequestRow({
   return (
     <li
       className={cn(
-        "relative grid grid-cols-[1rem_minmax(0,1fr)_auto] gap-x-3 border-b border-border py-3.5 last:border-b-0",
+        "relative grid grid-cols-[1rem_minmax(0,1fr)_auto] gap-x-3 border-b border-border py-[var(--df-row-pad-y)] last:border-b-0",
         isWaiting && "border-l-2 border-l-signal bg-signal-surface px-3",
         !isDone && "sm:grid-cols-[1rem_minmax(0,1fr)_auto_auto]",
         hasProgressColumn &&
@@ -221,7 +221,7 @@ export function RequestRow({
       <Link
         href={href}
         className={cn(
-          "text-sm break-words underline-offset-4 after:absolute after:inset-0 hover:underline focus-visible:underline focus-visible:outline-none",
+          "text-body break-words underline-offset-4 after:absolute after:inset-0 hover:underline focus-visible:underline focus-visible:outline-none",
           isDone ? "text-muted-foreground" : "font-medium text-foreground",
         )}
       >
@@ -237,18 +237,19 @@ export function RequestRow({
         <RowProgress request={request} isDone={isDone} answeredStages={answeredStages} />
       </div>
       {areSeveral && (
-        <div className="col-start-2 col-end-4 row-start-3 mt-1.5 text-[13px] leading-relaxed text-muted-foreground sm:col-end-3">
+        <div className="col-start-2 col-end-4 row-start-3 mt-1.5 text-body leading-relaxed text-muted-foreground sm:col-end-3">
           <ul aria-label="Approvals" className="divide-y divide-border border-t border-border">
             {waiting.map((open) => (
               <li key={open.id} className="flex items-center gap-3 py-2">
                 <div className="min-w-0 flex-1 break-words">
-                  <p className="font-mono text-xs text-foreground">{placeOf(open.stageName)}</p>
+                  <p className="font-mono text-meta text-foreground">{placeOf(open.stageName)}</p>
                   <p className="line-clamp-2">{toPlainText(open.prompt)}</p>
                 </div>
                 {canApprove && (
                   <Button
                     variant="signal"
-                    className="relative z-10 px-3 text-xs font-semibold"
+                    size="sm"
+                    className="relative z-10 font-semibold"
                     aria-label={`Approve ${placeOf(open.stageName)}: ${request.title}`}
                     onClick={() => onApprove(open)}
                   >
@@ -258,20 +259,20 @@ export function RequestRow({
               </li>
             ))}
           </ul>
-          {others && <p className="border-t border-border pt-1.5 font-mono text-xs">{others}</p>}
+          {others && <p className="border-t border-border pt-1.5 font-mono text-meta">{others}</p>}
         </div>
       )}
       {description && !areSeveral && (
-        <div className="col-start-2 row-start-3 mt-0.5 text-[13px] leading-relaxed break-words text-muted-foreground">
+        <div className="col-start-2 row-start-3 mt-0.5 text-body leading-relaxed break-words text-muted-foreground">
           <p className="line-clamp-2">{description}</p>
           {(place || others) && (
-            <p className="font-mono text-xs">{[place, others].filter(Boolean).join(". ")}</p>
+            <p className="font-mono text-meta">{[place, others].filter(Boolean).join(". ")}</p>
           )}
         </div>
       )}
       <span
         className={cn(
-          "col-start-3 row-start-1 flex justify-end gap-2 pt-px font-mono text-xs whitespace-nowrap text-muted-foreground tabular-nums",
+          "col-start-3 row-start-1 flex justify-end gap-2 pt-px font-mono text-meta whitespace-nowrap text-muted-foreground tabular-nums",
           (action || isWaiting) && "sm:row-span-3 sm:self-center",
           hasProgressColumn && "lg:col-start-4 lg:row-span-3 lg:self-center",
           hasProgressColumn && isDone && "lg:col-span-2",
@@ -284,8 +285,9 @@ export function RequestRow({
         <Button
           asChild
           variant="outline"
+          size="sm"
           className={cn(
-            "relative z-10 col-start-4 row-span-3 row-start-1 hidden self-center px-3 text-xs sm:flex",
+            "relative z-10 col-start-4 row-span-3 row-start-1 hidden self-center sm:flex",
             hasProgressColumn && "lg:col-start-5",
           )}
         >
@@ -304,7 +306,8 @@ export function RequestRow({
           {showApprove && (
             <Button
               variant="signal"
-              className="px-3 text-xs font-semibold"
+              size="sm"
+              className="font-semibold"
               aria-label={`Approve: ${request.title}`}
               onClick={() => onApprove(gate)}
             >
@@ -314,7 +317,8 @@ export function RequestRow({
           <Button
             asChild
             variant="outline"
-            className={cn("px-3 text-xs", showApprove && "sm:hidden")}
+            size="sm"
+            className={cn(showApprove && "sm:hidden")}
           >
             <Link href={href} aria-label={`Open: ${request.title}`}>
               Open

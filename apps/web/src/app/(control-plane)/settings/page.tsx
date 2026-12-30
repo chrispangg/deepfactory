@@ -36,9 +36,9 @@ export default function AccountPage() {
 
   return (
     <div className="h-full overflow-y-auto">
-      <div className="mx-auto max-w-3xl space-y-10 p-4 sm:p-6 xl:mx-0 xl:px-10 xl:py-8">
+      <div className="df-page mx-auto max-w-3xl">
         <section>
-          <h1 className="font-display text-[32px] text-foreground">Account</h1>
+          <h1 className="font-display text-display-lg text-foreground">Account</h1>
           {user ? (
             <div className="mt-3 flex flex-wrap items-center justify-between gap-4 border-t border-border pt-4">
               <div className="space-y-1">
@@ -68,7 +68,7 @@ export default function AccountPage() {
         </section>
 
         <section>
-          <h2 className="mb-3 font-mono text-xs font-semibold tracking-wider text-muted-foreground uppercase">
+          <h2 className="df-eyebrow mb-3">
             This server
           </h2>
           <dl className="border-b border-border">
