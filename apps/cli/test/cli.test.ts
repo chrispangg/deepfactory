@@ -99,7 +99,7 @@ describe("apps/cli", () => {
       skills: Array<{ name: string; scope: string }>;
     };
     expect(worker.name).toBe("implementer");
-    expect(worker.skills.map((s) => s.name)).toEqual(["git-hygiene", "test-evidence"]);
+    expect(worker.skills.map((s) => s.name)).toEqual(["git-hygiene", "sandbox-tooling", "test-evidence"]);
   });
 
   test("run --worker fails when the agent says it failed, even if its command exits 0", async () => {
@@ -382,7 +382,7 @@ describe("apps/cli", () => {
     expect(parsed.plans[0]!.name).toBe("linux-standard");
     expect(parsed.plans[0]!.tag).toContain("acme.azurecr.io/deepfactory-runner-linux-standard:");
     expect(parsed.plans[0]!.push).toBe(true);
-    expect(parsed.plans[0]!.dockerfile).toContain("FROM deepfactory-agents:2");
+    expect(parsed.plans[0]!.dockerfile).toContain("FROM deepfactory-agents:3");
 
     const docRes = await captureCli([
       "doctor",

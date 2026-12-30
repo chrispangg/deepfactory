@@ -537,7 +537,7 @@ describe("a hostile factory", () => {
 
   test("gets no more than this server gives a run", async () => {
     const { createRepoFactories, factory } = createServer();
-    const runner = "platform: { os: linux, linux: { dockerImage: 'deepfactory-agents:2' } }\ninstanceShape: { vcpus: 64, memoryGb: 64 }\n";
+    const runner = "platform: { os: linux, linux: { dockerImage: 'deepfactory-agents:3' } }\ninstanceShape: { vcpus: 64, memoryGb: 64 }\n";
     const repo = repoOf(createRepo({ ...BASE, "runners/huge.yaml": runner }));
     const { factory: own } = await createRepoFactories(undefined, { vcpus: 1 }).choose(repo, "repo", factory);
     expect(own!.runners.huge!.instanceShape).toEqual({ vcpus: 1, memoryGb: 4 });

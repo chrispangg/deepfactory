@@ -33,7 +33,7 @@ services:
         condition: service_healthy
     environment:
       DOCKER_HOST: unix:///run/dind/docker.sock
-    command: ["docker", "build", "-t", "deepfactory-agents:2", "/sandbox"]
+    command: ["docker", "build", "-t", "deepfactory-agents:3", "/sandbox"]
     volumes:
       - ./deploy/sandbox:/sandbox:ro
       - dind_socket:/run/dind

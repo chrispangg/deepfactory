@@ -320,7 +320,7 @@ origin(({ event, branch }) => {
             "apk add --no-cache --initdb --root /tmp/image --keys-dir /etc/apk/keys --repositories-file /etc/apk/repositories alpine-baselayout busybox curl git nodejs",
             'tar -C /tmp/image -c . | docker import - "$DEEPFACTORY_TEST_DOCKER_IMAGE"',
             // Stands in for the default image, which each sandbox's network forwarder runs on.
-            'docker tag "$DEEPFACTORY_TEST_DOCKER_IMAGE" deepfactory-agents:2',
+            'docker tag "$DEEPFACTORY_TEST_DOCKER_IMAGE" deepfactory-agents:3',
           ].join("\n"),
           // The Docker suite starts containers, so it and the PostgreSQL suite run one after the other:
           // on a two-CPU runner, overlapping them made the Docker tests miss their timeouts. Each suite

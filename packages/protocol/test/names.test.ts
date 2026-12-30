@@ -36,7 +36,7 @@ describe("settings under both names", () => {
 
 test("only the default sandbox image has two names, and only with the same tag", () => {
   expect(sandboxImageNames("specfoundry-agents:1")).toEqual(["specfoundry-agents:1", "deepfactory-agents:1"]);
-  expect(sandboxImageNames("deepfactory-agents:2")).toEqual(["deepfactory-agents:2", "specfoundry-agents:2"]);
+  expect(sandboxImageNames("deepfactory-agents:3")).toEqual(["deepfactory-agents:3", "specfoundry-agents:3"]);
   expect(sandboxImageNames("ghcr.io/acme/specfoundry-agents:1")).toEqual(["ghcr.io/acme/specfoundry-agents:1"]);
 });
 

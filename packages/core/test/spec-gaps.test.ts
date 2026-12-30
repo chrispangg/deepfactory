@@ -297,7 +297,7 @@ blueprint:
           "runners/gui.yaml": `platform:
   os: linux
   linux:
-    dockerImage: deepfactory-agents:2
+    dockerImage: deepfactory-agents:3
 capabilities:
   computerUse: true
 `,

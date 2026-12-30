@@ -6,4 +6,4 @@ platform:
   os: linux
   arch: x86_64
   linux:
-    dockerImage: deepfactory-agents:2
+    dockerImage: deepfactory-agents:3

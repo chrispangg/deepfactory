@@ -120,7 +120,7 @@ cp .env.example .env
 docker compose up --build
 ```
 
-The first start builds the default sandbox image (`deepfactory-agents:2`, ~2.8 GB, containing Claude Code, Codex, Gemini CLI, OpenCode, and Pi), mounts the repo's self-hosting [`factory/`](./factory/factory.yaml) (with the Factory Manager enabled and `chrispangg/deepfactory` preconfigured as a selectable repository), runs PostgreSQL 16 migrations automatically, and prints an initial admin key in the logs (`docker compose exec control-plane deepfactory admin-key` prints it again). The `sandbox-image` builder container exits once the image is built.
+The first start builds the default sandbox image (`deepfactory-agents:3`, ~3 GB, containing Bun, Playwright Chromium, Claude Code, Codex, Gemini CLI, OpenCode, and Pi), mounts the repo's self-hosting [`factory/`](./factory/factory.yaml) (with the Factory Manager enabled and `chrispangg/deepfactory` preconfigured as a selectable repository), runs PostgreSQL 16 migrations automatically, and prints an initial admin key in the logs (`docker compose exec control-plane deepfactory admin-key` prints it again). The `sandbox-image` builder container exits once the image is built.
 
 - **Control Plane UI:** `http://localhost:4310`
 - **Integrated Docs:** `http://localhost:4310/docs`

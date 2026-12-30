@@ -28,10 +28,10 @@ services:
     networks:
       - specfoundry
 
-  # Builds the default sandbox image (Claude Code, Codex, Gemini CLI, OpenCode and Pi) and exits.
+  # Builds the default sandbox image (Bun, Playwright Chromium, Claude Code, Codex, Gemini CLI, OpenCode and Pi) and exits.
   # Agent sandboxes start from this image, so the exited container is expected.
   sandbox-image:
-    image: deepfactory-agents:2
+    image: deepfactory-agents:3
     build:
       context: ./deploy/sandbox
     command: ["true"]

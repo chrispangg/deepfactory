@@ -38,7 +38,7 @@ Runner fields that matter for Docker:
 
 | Runner field | Effect |
 | --- | --- |
-| `platform.linux.dockerImage` | Image the sandbox starts from. Defaults to `deepfactory-agents:2` when the runner doesn't name one. |
+| `platform.linux.dockerImage` | Image the sandbox starts from. Defaults to `deepfactory-agents:3` when the runner doesn't name one. |
 | `setupCommands` | Build a derived image `deepfactory-runner-<name>:<runnerHash>` when present (see [Derived Image Caching](/docs/foundry-config/runners-and-sandboxes#derived-image-caching-prebuilding)). |
 | `instanceShape` (vcpus / memoryGb) | Passed to Docker as the container's CPU and memory limits, clamped to what the host can give ([Sandbox Size](/docs/foundry-config/runners-and-sandboxes#sandbox-size)). |
 
@@ -81,7 +81,7 @@ factory run with spend limits ([what its runs may use](/docs/self-hosting/securi
 
 | Symptom | Where to look |
 | --- | --- |
-| `The default sandbox image 'deepfactory-agents:2' is not on this Docker host.` | Build it: `docker compose build sandbox-image` or `bun run sandbox:build`. |
+| `The default sandbox image 'deepfactory-agents:3' is not on this Docker host.` | Build it: `docker compose build sandbox-image` or `bun run sandbox:build`. |
 | Sandboxes can't reach the proxy or each other | [If Containers Can't Reach Each Other](/docs/self-hosting/security-and-networking#if-containers-cant-reach-each-other). |
-| A run ends with exit code 127 | The image doesn't contain the agent's CLI — start from `deepfactory-agents:2` or install it in `setupCommands`. |
+| A run ends with exit code 127 | The image doesn't contain the agent's CLI — start from `deepfactory-agents:3` or install it in `setupCommands`. |
 | `networkPolicy` seems ignored | Check `useInternalNetwork` is `true`; with `false` nothing keeps sandboxes off private networks. |

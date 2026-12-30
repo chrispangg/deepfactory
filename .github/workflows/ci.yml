@@ -277,7 +277,7 @@ jobs:
           FROM alpine:3.21
           RUN apk add --no-cache curl git nodejs
           EOF
-          docker tag "$DEEPFACTORY_TEST_DOCKER_IMAGE" deepfactory-agents:2
+          docker tag "$DEEPFACTORY_TEST_DOCKER_IMAGE" deepfactory-agents:3
       - name: Run Docker and PostgreSQL tests
         run: |
           log_dir=$(mktemp -d)

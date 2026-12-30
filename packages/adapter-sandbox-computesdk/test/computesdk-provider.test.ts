@@ -86,7 +86,7 @@ const runner: ResolvedRunner = {
   os: "linux",
   runnerHash: "abc123",
   setupCommands: [],
-  linux: { dockerImage: "deepfactory-agents:2" },
+  linux: { dockerImage: "deepfactory-agents:3" },
 } as unknown as ResolvedRunner;
 
 describe("ComputeSdkSandboxProvider", () => {

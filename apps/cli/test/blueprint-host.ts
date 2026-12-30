@@ -35,7 +35,7 @@ import { serveGit } from "../../../test/git-http.ts";
 const POSTGRES_URL = process.env.DEEPFACTORY_TEST_POSTGRES_URL;
 /**
  * An image with `sh` and `git`, and a tag. Set it to also check sandboxes on a real Docker daemon, which
- * needs `deepfactory-agents:2` too.
+ * needs `deepfactory-agents:3` too.
  */
 export const DOCKER_IMAGE = process.env.DEEPFACTORY_TEST_DOCKER_IMAGE;
 export const DATABASES = POSTGRES_URL ? (["sqlite", "postgres"] as const) : (["sqlite"] as const);

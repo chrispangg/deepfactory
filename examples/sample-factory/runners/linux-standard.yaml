@@ -6,9 +6,10 @@ platform:
   os: linux
   arch: x86_64
   linux:
-    dockerImage: deepfactory-agents:2
+    dockerImage: deepfactory-agents:3
 setupCommands:
   - export PAGER=cat
   - corepack enable
+  - command -v bun >/dev/null 2>&1 || npm install -g bun@1.5.0
 x-azure-aca:
   poolName: linux-standard

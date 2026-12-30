@@ -110,7 +110,7 @@ The factory folder you give the server is trusted. A factory from a repo's `fact
 | --- | --- |
 | A secret | Refused, unless [the secret was given to that repo](/docs/foundry-config/repo-factories#giving-a-repo-a-secret) |
 | Hooks, links, submodules, or files outside `factory/` | Refused |
-| A Docker image | Only `deepfactory-agents:2`, images that the server's own factory uses, and `repoFactories.images` |
+| A Docker image | Only `deepfactory-agents:3`, images that the server's own factory uses, and `repoFactories.images` |
 | Setup commands for the image | Refused |
 | A network host | Only the repo's git host, the common package sites, hosts that the server's own factory lists, and `repoFactories.hosts`. A factory that doesn't mention the network gets that same list |
 | An MCP server | Allowed. If it has a URL, the host must be on the list |
@@ -208,9 +208,9 @@ To confirm it, let one container call another on the host:
 
 ```bash
 docker network create firewall-check
-docker run -d --name firewall-check --network firewall-check deepfactory-agents:2 \
+docker run -d --name firewall-check --network firewall-check deepfactory-agents:3 \
   node -e 'require("http").createServer((_, res) => res.end("ok\n")).listen(8080)'
-docker run --rm --network firewall-check deepfactory-agents:2 \
+docker run --rm --network firewall-check deepfactory-agents:3 \
   curl -sS -m 5 --retry 3 --retry-connrefused http://firewall-check:8080
 docker rm -f firewall-check
 docker network rm firewall-check

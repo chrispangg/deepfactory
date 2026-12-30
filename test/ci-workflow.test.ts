@@ -234,7 +234,7 @@ describe(".github/workflows/ci.yml", () => {
     expect(services.services?.postgres?.command).toContain("-c max_connections=300");
     expect(services.services?.postgres?.ports).toContain("5432:5432");
     expect(
-      services.steps.some((step) => step.run?.includes('docker tag "$DEEPFACTORY_TEST_DOCKER_IMAGE" deepfactory-agents:2')),
+      services.steps.some((step) => step.run?.includes('docker tag "$DEEPFACTORY_TEST_DOCKER_IMAGE" deepfactory-agents:3')),
     ).toBe(true);
     const testStep = services.steps.find((step) => step.run?.includes("packages/adapter-sandbox-docker"))?.run ?? "";
     expect(testStep).toContain("bun test --parallel=2 packages/adapter-sandbox-docker");

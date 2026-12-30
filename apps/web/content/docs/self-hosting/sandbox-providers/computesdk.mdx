@@ -110,7 +110,7 @@ platform:
   os: linux
   arch: x86_64
   linux:
-    dockerImage: deepfactory-agents:2 # ignored by this provider
+    dockerImage: deepfactory-agents:3 # ignored by this provider
 x-computesdk:
   template: pi
   modules:
@@ -126,6 +126,31 @@ setupCommands:
   baked into an image, so there is no derived-image cache). A command that exits non-zero adds a
   `computesdk.setup-command-failed` warning to the run and the run continues.
 - **`instanceShape` is not used** — pick `size` instead.
+
+### Bun and browser tooling in a ComputeSDK sandbox
+
+The built-in starters (`pi`, `claude-code`, `opencode`, …) ship Node.js and their agent CLI but not Bun
+or a headless browser. Install Bun with `setupCommands` and a Chromium under `/tmp` on demand so agents
+can run `bun install` / `bun run verify` and capture real screenshots:
+
+```yaml title="runners/linux-standard.yaml"
+setupCommands:
+  - export PAGER=cat
+  - command -v bun >/dev/null 2>&1 || npm install -g bun@1.5.0
+```
+
+```bash
+mkdir -p /tmp/browser && cd /tmp/browser
+npm init -y >/dev/null && npm install playwright-core@1.66.1 @sparticuz/chromium
+apt-get update && apt-get install -y --no-install-recommends \
+  libnspr4 libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 \
+  libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2 libpango-1.0-0 \
+  libcairo2 libx11-6 libxcb1 libxext6 libxi6 libxtst6
+```
+
+Then launch it with the `@sparticuz/chromium` `executablePath()` helper from `playwright-core`. The
+[default Docker sandbox image](/docs/foundry-config/runners-and-sandboxes#default-sandbox-image)
+already includes Bun and a cached Playwright Chromium.
 
 ## What DeepFactory does for each run
 
