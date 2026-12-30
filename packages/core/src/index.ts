@@ -313,6 +313,27 @@ export {
   type ProviderDefaults,
 } from "./provider-credentials.ts";
 export { MODEL_CALLED_BY_AGENT, ModelConnector, type ModelAccess } from "./model-access.ts";
+export {
+  buildPreAgentDiagnostics,
+  classifyPreAgentError,
+  classifyPreAgentModelConnection,
+  PRE_AGENT_MAX_ATTEMPTS,
+  PRE_AGENT_MODEL_CONNECTION_CODE,
+  PRE_AGENT_RETRY_BASE_DELAY_MS,
+  PRE_AGENT_RETRY_CODE,
+  PRE_AGENT_RETRY_JITTER,
+  PRE_AGENT_RETRY_MAX_DELAY_MS,
+  preAgentRetryDelayMs,
+  preAgentRunErrorCode,
+  resolvePreAgentRetryOptions,
+  sanitizeDiagnosticText,
+  sanitizeDiagnosticValue,
+  type PreAgentClassificationContext,
+  type PreAgentDiagnosticsInput,
+  type PreAgentErrorClassification,
+  type PreAgentRetryOptions,
+  type ResolvedPreAgentRetryOptions,
+} from "./pre-agent-retry.ts";
 export { ModelGateway, type ModelSession } from "./model-gateway.ts";
 export type { ModelCall, ModelPrice, ModelPrices } from "./model-usage.ts";
 export {

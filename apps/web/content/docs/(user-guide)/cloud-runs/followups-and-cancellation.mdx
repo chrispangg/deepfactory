@@ -13,7 +13,7 @@ After each turn, including one that fails, a `WorkspaceSnapshotBundle` v2 is per
 - Everything the agent changed in the repository, committed or not: edits, deletions, binary files, and new files (up to 25 MiB of new files per snapshot).
 - Base branch, working branch, `headSha`, and `baseSha` (the commit the working branch started from).
 
-Submitting a follow-up allocates a fresh sandbox, re-hydrates the repository (which requires an empty workspace and clears partial clone files before any retry), puts the saved changes back as uncommitted changes, restores the harness session files, and resumes the CLI session (`resumeSessionId`).
+Submitting a follow-up allocates a fresh sandbox, re-hydrates the repository (which requires an empty workspace and clears partial clone files before any retry), puts the saved changes back as uncommitted changes, restores the harness session files, and resumes the CLI session (`resumeSessionId`). Transient sandbox placement, staging, or clone-network failures during this pre-agent setup release the bad sandbox and retry on a new one (non-fatal `PRE_AGENT_RETRY`), while fatal snapshot/data or branch/auth errors fail without retrying.
 
 A follow-up uses [the factory version the run started with](/docs/concepts/cloud-agent-runs#which-factory-version-a-run-uses). To use a changed worker or skill, start a new run.
 

@@ -63,6 +63,8 @@ export type NormalizedEvent =
       kind: "run_status";
       status: "queued" | "running" | "paused_on_gate" | "succeeded" | "failed" | "cancelling" | "cancelled";
       reason?: string;
+      /** Safe, redacted failure/placement diagnostics attached to a failed status. */
+      metadata?: Record<string, unknown>;
     }
   | {
       kind: "run_completed";
@@ -77,6 +79,8 @@ export type NormalizedEvent =
       code: string;
       message: string;
       fatal: boolean;
+      /** Safe, redacted diagnostics such as classified cause and sandbox placement. */
+      metadata?: Record<string, unknown>;
     };
 
 export type ExecStreamChunk =

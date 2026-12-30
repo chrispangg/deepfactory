@@ -3,7 +3,7 @@ title: Launching Runs
 description: Launch standalone Cloud Agent Runs from the Web UI, CLI, REST API, or interactive GitHub, Slack, and Teams mentions.
 ---
 
-You can launch Cloud Agent Runs from four surfaces: the Web Control Plane, the `deepfactory` CLI, the REST API, or interactive chat and PR comments. Before the agent starts, each new sandbox runs its own model gateway connectivity test; if that test fails, the run falls back to direct provider keys with a `MODEL_CALLED_BY_AGENT` warning instead of failing on an unreachable gateway path.
+You can launch Cloud Agent Runs from four surfaces: the Web Control Plane, the `deepfactory` CLI, the REST API, or interactive chat and PR comments. Before the agent starts, each new sandbox runs its own model gateway connectivity test; if that test fails, the run falls back to direct provider keys with a `MODEL_CALLED_BY_AGENT` warning instead of failing on an unreachable gateway path. Transient sandbox placement, staging, clone-network, or pre-activity model connection failures release the bad sandbox and retry on a fresh one (up to three total attempts by default), recorded as non-fatal `PRE_AGENT_RETRY` events; fatal branch/auth/config/limit errors fail immediately and nothing is retried after agent activity.
 
 ## Web Control Plane
 
