@@ -7,7 +7,7 @@ import { EnvSecretProvider } from "@deepagentsdk/factory-adapter-secrets-env";
 import { LocalFsArtifactStore, SqliteStateStore } from "@deepagentsdk/factory-adapter-store-drizzle";
 import { assertHarnessAdapterConformance, type NormalizedEvent } from "@deepagentsdk/factory-protocol";
 import type { CompiledFactory, McpServerEntry } from "@deepagentsdk/factory-spec";
-import { CloudAgentRunEngine, PiHarnessAdapter } from "../src/index.ts";
+import { CloudAgentRunEngine, isTransientPiConnectionError, PiHarnessAdapter } from "../src/index.ts";
 import { type FakeProvider, REPLY_TEXT, startFakeProvider, streamEvents } from "./fake-provider.ts";
 
 /** Set it to the agents' image to run the real Pi against a real Docker daemon. */
@@ -137,6 +137,9 @@ describe("how Pi is started", () => {
     expect(JSON.parse(files["/run/factory/pi/agent/models.json"]!)).toEqual({
       providers: { openai: { baseUrl: "http://server/run/openai" }, google: { baseUrl: "http://server/run/google/v1beta" } },
     });
+    expect(JSON.parse(files["/run/factory/pi/agent/settings.json"]!)).toEqual({
+      retry: { enabled: true, maxRetries: 4, baseDelayMs: 3000 },
+    });
   });
 });
 
@@ -243,6 +246,63 @@ describe("a run fails with the agent's reason", () => {
     expect(errorCode).toBe("HARNESS_EXIT_NONZERO");
     expect(errorMessage).toStartWith(`Agent 'pi' exited with code 1: Error: Model "x" not found.`);
     expect(errorMessage).not.toContain(KEY);
+  });
+});
+
+describe("a Pi connection failure before any activity", () => {
+  const connectionFailure = {
+    type: "agent_end",
+    messages: [assistant({ stopReason: "error", errorMessage: "Connection error.: AggregateError (ECONNREFUSED)" })],
+    willRetry: false,
+  };
+  const success = { type: "agent_end", messages: [assistant({ stopReason: "stop" })], willRetry: false };
+
+  function createRetrying(options: { activity?: boolean } = {}) {
+    const pi = new PiHarnessAdapter();
+    let attempts = 0;
+    pi.buildCommand = (req) => {
+      if (req.prompt === "Say hello.") return { cmd: ["sh", "-c", "exit 0"], env: {} };
+      attempts += 1;
+      const lines = options.activity
+        ? [{ type: "message_update", assistantMessageEvent: { type: "text_end", content: "Working" } }, connectionFailure]
+        : attempts === 1
+          ? [connectionFailure]
+          : [success];
+      const script = `${lines.map((line) => `echo '${JSON.stringify(line)}'`).join("\n")}\nexit 0`;
+      return { cmd: ["sh", "-c", script], env: {} };
+    };
+    return { ...createSetup({ pi }), attempts: () => attempts };
+  }
+
+  test("is classified as transient", () => {
+    expect(isTransientPiConnectionError("Connection error.: AggregateError (ECONNREFUSED)")).toBe(true);
+    expect(isTransientPiConnectionError("connect ETIMEDOUT 203.0.113.1:443")).toBe(true);
+    expect(isTransientPiConnectionError("Your credit balance is too low (HTTP 400)")).toBe(false);
+    expect(isTransientPiConnectionError(undefined)).toBe(false);
+  });
+
+  test("is retried once and can succeed", async () => {
+    const { engine, start, stateStore, readEvents, attempts } = createRetrying();
+    const runId = await start("Do the work");
+    expect((await engine.executeRun(runId)).status).toBe("succeeded");
+    expect(attempts()).toBe(2);
+    expect(await readEvents(runId)).toContainEqual(
+      expect.objectContaining({ kind: "error", code: "MODEL_CONNECTION_RETRY", fatal: false }),
+    );
+    expect((await stateStore.listRunMessages(runId)).map(({ status }) => status)).toEqual(["completed"]);
+  });
+
+  test("is not retried after the agent produced activity", async () => {
+    const { engine, start, readEvents, attempts } = createRetrying({ activity: true });
+    const runId = await start("Do the work");
+    expect(await engine.executeRun(runId)).toMatchObject({
+      status: "failed",
+      errorCode: "HARNESS_REPORTED_FAILURE",
+    });
+    expect(attempts()).toBe(1);
+    expect(
+      (await readEvents(runId)).some((event) => event.kind === "error" && event.code === "MODEL_CONNECTION_RETRY"),
+    ).toBe(false);
   });
 });
 

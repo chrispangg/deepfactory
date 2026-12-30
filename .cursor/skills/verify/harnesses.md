@@ -2,7 +2,7 @@
 
 - `packages/adapter-harness-{claude,codex,mock}` conformance tests, and the `run:sample:mock` end-to-end CLI smoke check.
 - `opencode`, `gemini-cli`, custom CLI harnesses (`packages/core/src/custom-harnesses.ts`), and runner-side hook staging (`packages/core/src/hooks-staging.ts`, reading hook files from the runner sandbox rather than the server host): `packages/core/test/spec-harnesses-hooks.test.ts`.
-- `pi` (`packages/core/src/pi-harness.ts`), and runs that fail although the agent exits with 0: `packages/core/test/pi-harness.test.ts`. With `DEEPFACTORY_TEST_DOCKER_IMAGE` it also runs the real Pi with a fake provider: a tool, an MCP server, a provider error, a stop, a lost session and no key.
+- `pi` (`packages/core/src/pi-harness.ts`), staged retry settings, runs that fail although the agent exits with 0, and one pre-activity connection-error retry (but none after activity): `packages/core/test/pi-harness.test.ts`. With `DEEPFACTORY_TEST_DOCKER_IMAGE` it also runs the real Pi with a fake provider: a tool, an MCP server, a provider error, a stop, a lost session and no key.
 - Which keys and model an agent gets: `packages/core/test/harness-launch.test.ts`.
 - Writable harness runtime directories across placements (fallback from `/run/factory/<type>` to `/tmp/.deepfactory/<type>` with mode `0700`, explicit `runtimeDir` preserved and classified as `HARNESS_RUNTIME_DIR_UNWRITABLE` on EACCES, and staged paths outside `/workspace`): `packages/core/test/harness-runtime-dir.test.ts` and the permission-denied `putFiles` test in `packages/adapter-sandbox-computesdk/test/computesdk-provider.test.ts`.
 
