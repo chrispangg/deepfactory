@@ -190,6 +190,7 @@ export {
   hydrateWorkspaceRepo,
   pushBranchAndOpenPr,
   restoreWorkspaceSnapshot,
+  WorkspaceNotEmptyError,
   type HydrateRepoResult,
   type RepoCacheAdapter,
   type SandboxCmdResult,

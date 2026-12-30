@@ -143,6 +143,8 @@ curl -X POST http://localhost:4310/api/v1/runs \
 
 The pull request goes to the same branch. If the branch or the commit isn't in the repository, the run fails and says so. Push it first, then start again.
 
+Hydration refuses to clone into a workspace that already contains files, failing with `WORKSPACE_NOT_EMPTY`. When a clone attempt fails partway through, the partial files are cleared before any retry, and the run reports the original failure if the retries also fail.
+
 `"baseBranch": "main"` on its own counts as no choice, so a repo without a `main` branch uses its default branch.
 
 ## Interactive Triggers

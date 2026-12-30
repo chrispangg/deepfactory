@@ -155,6 +155,68 @@ export interface RepoCacheAdapter {
   ensureMirror(cloneUrl: string, authHeaders?: Record<string, string>): Promise<string>;
 }
 
+/** The workspace already held files before hydration could clone the repository into it. */
+export class WorkspaceNotEmptyError extends Error {
+  override readonly name = "WorkspaceNotEmptyError";
+  readonly code = "WORKSPACE_NOT_EMPTY";
+  readonly workspaceDir: string;
+  readonly entries: string[];
+
+  constructor(workspaceDir: string, entries: string[]) {
+    const shown = entries.slice(0, 5).join(", ");
+    const more = entries.length > 5 ? ` and ${entries.length - 5} more` : "";
+    super(
+      `Workspace '${workspaceDir}' is not empty before cloning (found: ${shown}${more}). ` +
+        "Start the run in a fresh sandbox so the repository can be cloned safely.",
+    );
+    this.workspaceDir = workspaceDir;
+    this.entries = entries;
+  }
+}
+
+/** Entries directly inside the workspace, including hidden ones. */
+export async function listWorkspaceEntries(
+  sandbox: SandboxProvider,
+  handle: SandboxHandle,
+  signal?: AbortSignal,
+): Promise<string[]> {
+  const res = await execInSandbox(sandbox, handle, ["ls", "-A", "."], {
+    cwd: handle.workspaceDir,
+    signal,
+  });
+  if (res.exitCode !== 0) {
+    const detail = res.stderr.trim() || res.stdout.trim() || `exit code ${res.exitCode}`;
+    throw new Error(`Failed to inspect workspace '${handle.workspaceDir}': ${detail}`);
+  }
+  return res.stdout
+    .split(/\r?\n/)
+    .filter((line) => line.length > 0);
+}
+
+/** Restores a workspace to empty during hydration, before any user work exists. */
+async function clearWorkspaceForRetry(
+  sandbox: SandboxProvider,
+  handle: SandboxHandle,
+  signal?: AbortSignal,
+): Promise<void> {
+  const entries = await listWorkspaceEntries(sandbox, handle, signal);
+  if (entries.length === 0) return;
+  const res = await execInSandbox(sandbox, handle, ["rm", "-rf", "--", ...entries], {
+    cwd: handle.workspaceDir,
+    signal,
+  });
+  if (res.exitCode !== 0) {
+    const detail = res.stderr.trim() || res.stdout.trim() || `exit code ${res.exitCode}`;
+    throw new Error(`Failed to clear workspace '${handle.workspaceDir}': ${detail}`);
+  }
+  const remaining = await listWorkspaceEntries(sandbox, handle, signal);
+  if (remaining.length > 0) {
+    throw new Error(
+      `Failed to clear workspace '${handle.workspaceDir}': still contains ${remaining.slice(0, 5).join(", ")}`,
+    );
+  }
+}
+
 export interface HydrateRepoResult {
   /** Where the repository was cloned from, and where its work is pushed. */
   cloneUrl: string;
@@ -202,6 +264,11 @@ export async function hydrateWorkspaceRepo(params: {
     throw new Error("Run repoSpec requires either 'cloneUrl' or both 'owner' and 'name'.");
   }
 
+  const initialEntries = await listWorkspaceEntries(sandbox, handle, signal);
+  if (initialEntries.length > 0) {
+    throw new WorkspaceNotEmptyError(handle.workspaceDir, initialEntries);
+  }
+
   const { commit } = repoSpec;
   let baseBranch = repoSpec.baseBranch?.trim() || "main";
   const workingBranch =
@@ -221,47 +288,66 @@ export async function hydrateWorkspaceRepo(params: {
     }
   }
 
-  const runCloneAttempt = async (refPath?: string): Promise<SandboxCmdResult> => {
-    const refArgs = refPath ? ["--reference-if-able", refPath] : [];
-    const branchArgs = [
-      "git",
-      ...auth.args,
-      "clone",
-      ...refArgs,
-      "--branch",
-      baseBranch,
-      "--",
-      auth.url,
-      ".",
-    ];
-    let res = await execInSandbox(sandbox, handle, branchArgs, {
-      cwd: handle.workspaceDir,
-      signal,
-    });
+  let firstFailure: { detail: string; error: Error } | undefined;
 
-    // "main" is also what's saved when nobody chose a branch, so then the default branch will do.
-    if (res.exitCode !== 0 && baseBranch === "main" && !commit) {
-      const defaultBranchArgs = ["git", ...auth.args, "clone", ...refArgs, "--", auth.url, "."];
-      res = await execInSandbox(sandbox, handle, defaultBranchArgs, {
-        cwd: handle.workspaceDir,
-        signal,
-      });
+  const runCloneAttempt = async (opts: {
+    refPath?: string;
+    branch: boolean;
+  }): Promise<SandboxCmdResult> => {
+    const refArgs = opts.refPath ? ["--reference-if-able", opts.refPath] : [];
+    const branchArgs = opts.branch ? ["--branch", baseBranch] : [];
+    const res = await execInSandbox(
+      sandbox,
+      handle,
+      ["git", ...auth.args, "clone", ...refArgs, ...branchArgs, "--", auth.url, "."],
+      { cwd: handle.workspaceDir, signal },
+    );
+    if (res.exitCode !== 0 && !firstFailure) {
+      const detail = res.stderr.trim() || res.stdout.trim() || `exit code ${res.exitCode}`;
+      firstFailure = { detail, error: new Error(detail) };
     }
     return res;
   };
 
-  let cloneRes = await runCloneAttempt(mirrorPath);
+  const cleanBeforeRetry = async (): Promise<void> => {
+    try {
+      await clearWorkspaceForRetry(sandbox, handle, signal);
+    } catch (err) {
+      const first = firstFailure?.detail ?? "the previous clone attempt";
+      const reason = err instanceof Error ? err.message : String(err);
+      throw new Error(
+        `Cannot retry cloning '${auth.url}' after the first attempt failed (${first}): ${reason}`,
+        firstFailure ? { cause: firstFailure.error } : undefined,
+      );
+    }
+  };
+
+  // Clone with the selected branch, then retry the repo's default branch when "main" was only
+  // a placeholder. Every retry runs in an empty workspace: git clone won't clone into one that
+  // still has files from a failed attempt, and that secondary error would hide the real failure.
+  const tryBranchThenDefault = async (refPath?: string): Promise<SandboxCmdResult> => {
+    let res = await runCloneAttempt({ refPath, branch: true });
+    if (res.exitCode !== 0 && baseBranch === "main" && !commit) {
+      await cleanBeforeRetry();
+      res = await runCloneAttempt({ refPath, branch: false });
+    }
+    return res;
+  };
+
+  let cloneRes = await tryBranchThenDefault(mirrorPath);
   if (cloneRes.exitCode !== 0 && mirrorPath) {
     // Fall back cleanly to direct git clone if mirror-assisted clone fails
+    await cleanBeforeRetry();
     mirrorPath = undefined;
-    cloneRes = await runCloneAttempt(undefined);
+    cloneRes = await tryBranchThenDefault(undefined);
   }
 
   if (cloneRes.exitCode !== 0 && auth.args.length > 0) {
     const movedTo = await findMovedRepo(auth);
     if (movedTo) {
       auth = await resolveGitAuth(codeForge, movedTo, secretScope);
-      cloneRes = await runCloneAttempt(undefined);
+      await cleanBeforeRetry();
+      cloneRes = await tryBranchThenDefault(undefined);
     }
   }
 
@@ -275,8 +361,14 @@ export async function hydrateWorkspaceRepo(params: {
       codeForge && !auth.isForgeHost && /^https?:/i.test(auth.url)
         ? ` The ${codeForge.forge} token wasn't sent, because this address isn't on ${codeForge.webBaseUrl}.`
         : "";
+    const lastDetail =
+      cloneRes.stderr.trim() || cloneRes.stdout.trim() || `exit code ${cloneRes.exitCode}`;
+    const first = firstFailure ?? { detail: lastDetail, error: new Error(lastDetail) };
+    const retryDetail =
+      firstFailure && lastDetail !== first.detail ? ` (retry also failed: ${lastDetail})` : "";
     throw new Error(
-      `Failed to clone repository '${auth.url}': ${cloneRes.stderr.trim() || cloneRes.stdout.trim()}${hint}`,
+      `Failed to clone repository '${auth.url}': ${first.detail}${retryDetail}${hint}`,
+      { cause: first.error },
     );
   }
 

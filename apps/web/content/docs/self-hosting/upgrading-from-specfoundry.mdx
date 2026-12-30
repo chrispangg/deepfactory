@@ -23,7 +23,7 @@ To see which name you use now, run `docker volume ls`. The part before `_specfou
 - **Settings** that start with `SPECFOUNDRY_` still work, and so do your own Compose files and `runtime.yaml`. If both names are set, the `DEEPFACTORY_` one wins.
 - **The `specfoundry` command** still works inside the image. If you installed the command as one file, install the new `deepfactory` file and delete the old one.
 - **Comments** that start with `/specfoundry` or `@specfoundry` still start an agent.
-- **Sandbox images** can keep their old name. `specfoundry-agents:2` and `deepfactory-agents:3` mean the same image, and a run uses whichever your Docker host has. If a runner names an older one, such as `specfoundry-agents:1`, keep that image on the host. The `specfoundry.user` label still works too.
+- **Sandbox images** can keep their old name. `specfoundry-agents:3` and `deepfactory-agents:3` mean the same image, and a run uses whichever your Docker host has. If a runner names an older one, such as `specfoundry-agents:2`, keep that image on the host. The `specfoundry.user` label still works too.
 - **Servers saved by the command** are still there, because they were already saved under the new name.
 - **Sign-in** isn't interrupted.
 

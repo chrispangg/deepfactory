@@ -6,3 +6,4 @@
 - `deepfactory agent <run|list|logs|diff|followup|cancel>`: `apps/cli/test/cli.test.ts`, which doesn't run `diff`.
 - Failed-run recovery: setup errors end the run as `failed`, and a reply restores the last turn's work or fails with an error: `packages/core/test/run-recovery.test.ts`.
 - Conversation restore: replies resume the session in a new sandbox or say they couldn't, and snapshots hold no logins, secrets, or host files: `packages/core/test/session-restore.test.ts`. To run its link checks against real Docker, set `DEEPFACTORY_TEST_DOCKER_IMAGE` to an image with `sh` and `git`.
+- Workspace hydration rejects a non-empty workspace with `WORKSPACE_NOT_EMPTY`, clears partial clone files before main-branch, mirror, and moved-repository retries, and keeps the first clone failure: `packages/core/test/workspace-hydrate.test.ts`.
