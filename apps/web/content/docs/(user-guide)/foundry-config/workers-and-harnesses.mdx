@@ -63,6 +63,8 @@ DeepFactory ships six built-in `HarnessAdapter`s wired automatically by `bootstr
 
 Override binary paths or staged directories per adapter in `runtime.yaml` under `harnesses.adapters`, or force a single harness across all workers with `DEEPFACTORY_HARNESS` / `--harness` (`auto` honors each worker's spec).
 
+When the sandbox user cannot create the default `/run/factory/<type>` directory (for example a non-root ComputeSDK placement), DeepFactory retries staging in `/tmp/.deepfactory/<type>` (or `/tmp/.deepfactory/custom/<type>`) with mode `0700`. Explicitly configured `runtimeDir` values are used as-is: if that path is not writable the run fails with the classified transient error `HARNESS_RUNTIME_DIR_UNWRITABLE` instead of switching directories. Staged files are always outside the workspace.
+
 The [default sandbox image](/docs/foundry-config/runners-and-sandboxes#default-sandbox-image) has all five CLIs installed.
 
 ### Provider Keys
@@ -196,7 +198,7 @@ harnesses:
 
 Supported template placeholders in `argsTemplate`: `{{prompt}}`, `{{model}}`, `{{resumeSessionId}}`, `{{reasoningLevel}}`, `{{runtimeDir}}`, `{{systemPromptFile}}`, and `{{mcpConfigFile}}`. With `outputFormat: ndjson`, DeepFactory accepts either direct `NormalizedEvent` JSON lines or generic `type`-based NDJSON lines (`init`, `text`, `tool_use`, `tool_result`, `usage`, `result`, `error`). A last `result` that says it failed makes the run fail, even if the CLI exits with `0`.
 
-`runtimeDir` defaults to `/run/factory/<type>`. If you set it, use an absolute path outside the workspace. Otherwise the run fails before the agent starts, because the agent could commit the run's access token.
+`runtimeDir` defaults to `/run/factory/<type>`, falling back to `/tmp/.deepfactory/<type>` (mode `0700`) when the sandbox user cannot write the default. If you set it, use an absolute path outside the workspace; an explicit path is never silently replaced, and a permission failure fails the run with `HARNESS_RUNTIME_DIR_UNWRITABLE`. Otherwise the run fails before the agent starts, because the agent could commit the run's access token.
 
 The app shows a custom CLI by its `type`, so give it a name people recognize. With `outputFormat: ndjson`, add `model` to the `init` line to show which model it used.
 

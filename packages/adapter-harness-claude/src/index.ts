@@ -38,14 +38,27 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
   readonly sessionStatePaths = ["/root/.claude/projects", "/home/agent/.claude/projects"];
   readonly environmentAuthKeys = ["ANTHROPIC_API_KEY"];
 
-  private readonly runtimeDir: string;
+  readonly runtimeDir: string;
+  readonly runtimeDirExplicit: boolean;
+  private readonly options: ClaudeCodeAdapterOptions;
   private readonly binary: string;
   private readonly skipPermissions: boolean;
 
   constructor(options: ClaudeCodeAdapterOptions = {}) {
+    this.options = { ...options };
     this.runtimeDir = (options.runtimeDir ?? "/run/factory/claude").replace(/\/+$/, "");
+    this.runtimeDirExplicit = options.runtimeDir !== undefined;
     this.binary = options.binary ?? "claude";
     this.skipPermissions = options.dangerouslySkipPermissions ?? true;
+  }
+
+  withRuntimeDir(runtimeDir: string): ClaudeCodeHarnessAdapter {
+    const normalized = runtimeDir.replace(/\/+$/, "");
+    return Object.assign(Object.create(Object.getPrototypeOf(this) as object), this, {
+      options: { ...this.options, runtimeDir: normalized },
+      runtimeDir: normalized,
+      runtimeDirExplicit: true,
+    }) as ClaudeCodeHarnessAdapter;
   }
 
   async findModelRoutes({ env }: HarnessModelRequest): Promise<ModelRoute[]> {

@@ -102,6 +102,8 @@ With the label, DeepFactory gives that user the workspace and its home folder, a
 
 Without the label, commands run as the image's own user. That works for images that run as root. A non-root image needs the label, or it can't write to `/workspace`.
 
+Harness runtime files are staged outside the workspace. If the sandbox user cannot create the default `/run/factory/<harness>` directory, DeepFactory falls back to `/tmp/.deepfactory/<harness>` with mode `0700`. Set `harnesses.adapters.<harness>.runtimeDir` in `runtime.yaml` to choose another writable path; explicit paths are not replaced on permission errors.
+
 ## Sandbox Providers
 
 Select the sandbox provider in `runtime.yaml` (`sandbox.provider`), via `DEEPFACTORY_SANDBOX`, or with `--sandbox`:
@@ -115,7 +117,7 @@ Select the sandbox provider in `runtime.yaml` (`sandbox.provider`), via `DEEPFAC
 
 Each provider has its own page with every configuration key: [Docker](/docs/self-hosting/sandbox-providers/docker), [Local](/docs/self-hosting/sandbox-providers/local), [Azure ACA Dynamic Sessions](/docs/self-hosting/sandbox-providers/azure-aca-sessions), [ComputeSDK](/docs/self-hosting/sandbox-providers/computesdk).
 
-With `computesdk`, a runner's `platform.linux.dockerImage` is not built; the sandbox is created through the ComputeSDK platform router instead. Choose what is preinstalled with `sandbox.template` (a built-in starter such as `claude-code`, `opencode` or `pi`) or `sandbox.modules` (for example `node`, `github-cli`), and a runner may override them with an `x-computesdk:` block. A runner's `setupCommands` run as shell commands in the new sandbox right after it is created.
+With `computesdk`, a runner's `platform.linux.dockerImage` is not built; the sandbox is created through the ComputeSDK platform router instead. Before a handle is returned, the provider runs a readiness preflight (shell, empty workspace, writable runtime-dir parent or `/tmp/.deepfactory` fallback root) and destroys the sandbox if it fails with a typed `computesdk.*` error; the actual provider placement is recorded in the handle metadata. Choose what is preinstalled with `sandbox.template` (a built-in starter such as `claude-code`, `opencode` or `pi`) or `sandbox.modules` (for example `node`, `github-cli`), and a runner may override them with an `x-computesdk:` block. A runner's `setupCommands` run as shell commands in the new sandbox right after the preflight passes, with a 30-second timeout each.
 
 The `local` provider gives each run a temp directory. The agent works in `workspace/`. Prompts, MCP settings, and the run's access token go in `root/` beside it, where the agent won't commit them by accident.
 

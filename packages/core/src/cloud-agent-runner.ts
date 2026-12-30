@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { posix } from "node:path";
 import type {
   ArtifactStore,
   CodeForgeAdapter,
@@ -53,11 +52,13 @@ import { DEFAULT_COORDINATOR_DEBOUNCE_MS } from "./coordinator-loop.ts";
 import { saveFactoryVersion } from "./factory-version.ts";
 import { resolveEnvironmentAuth, resolveRunAgent } from "./harness-launch.ts";
 import { providerAuthEnv, type ProviderCredentialStore } from "./provider-credentials.ts";
+import { buildHookStagedFiles, HookStagingError } from "./hooks-staging.ts";
 import {
-  buildHookStagedFiles,
-  HookStagingError,
-  resolveDefaultHarnessRuntimeDir,
-} from "./hooks-staging.ts";
+  assertStagedOutsideWorkspace,
+  HarnessStagingError,
+  harnessRuntimeDir,
+  stageHarnessFiles,
+} from "./harness-runtime-dir.ts";
 import { addSecondAttemptNote, planCutOffRun, SERVER_STOPPED } from "./interrupted-run.ts";
 import { LimitedSandbox, type ReachedLimit } from "./limited-sandbox.ts";
 import { DEFAULT_RUN_LIMITS, MAX_CHILD_RUNS } from "./run-limits.ts";
@@ -355,22 +356,6 @@ function isSubAgentChildRun(run: Pick<RunRecord, "taskId" | "stageName" | "input
 function readStartSnapshotKeys(run: RunRecord): string[] {
   const keys = run.inputs?.startSnapshotKeys;
   return Array.isArray(keys) ? keys.map(String) : [];
-}
-
-/** Staged files hold the run's access token, and an agent may commit anything in its workspace. */
-function assertStagedOutsideWorkspace(
-  paths: string[],
-  workspaceDir: string,
-  harnessType: string,
-): void {
-  const inside = paths.find((path) => {
-    const fromWorkspace = posix.relative(workspaceDir, posix.resolve(workspaceDir, path));
-    return fromWorkspace !== ".." && !fromWorkspace.startsWith("../");
-  });
-  if (inside === undefined) return;
-  throw new Error(
-    `Agent '${harnessType}' puts '${inside}' inside the workspace, where the agent could commit it. Set its runtimeDir to an absolute path outside '${workspaceDir}'.`,
-  );
 }
 
 function resolveRunner(factory: CompiledFactory | undefined, runnerName?: string): ResolvedRunner {
@@ -1751,8 +1736,8 @@ export class CloudAgentRunEngine {
           (worker ? undefined : `The factory has no worker called "${initialRun.workerName}".`));
       if (message) return this.finishRun(runId, "failed", { code: "REPO_FACTORY_REFUSED", message });
     }
-    const harness = this.harnesses[initialRun.harnessType];
-    if (!harness) {
+    const registeredHarness = this.harnesses[initialRun.harnessType];
+    if (!registeredHarness) {
       const failedAt = new Date().toISOString();
       await this.stateStore.updateRun(runId, {
         status: "failed",
@@ -1764,6 +1749,7 @@ export class CloudAgentRunEngine {
       this.onRunUpdated?.(failed);
       return failed;
     }
+    let harness: HarnessAdapter = registeredHarness;
 
     const isSubAgent = isSubAgentChildRun(initialRun);
     if (isSubAgent || initialRun.factorySource) {
@@ -2209,31 +2195,48 @@ export class CloudAgentRunEngine {
         );
       }
       const activeHandle = handle;
-      const stagedHooks =
-        workerHooks.length > 0
-          ? await buildHookStagedFiles(
-              workerHooks,
-              harness.type,
-              resolveInSandbox(activeHandle.rootDir, resolveDefaultHarnessRuntimeDir(harness.type)),
-              (hookPath) => this.sandboxProvider.getFiles(activeHandle, [hookPath]),
-            )
-          : {};
-      const stagedFiles = {
-        ...harness.buildStagedFiles({
-          systemPrompt: stagedSystemPrompt,
-          skills: worker?.skills ?? [],
-          mcpServers: stagedMcpServers,
-          ...(workerHooks.length > 0 ? { hooks: workerHooks } : {}),
-          ...(handle.rootDir ? { rootDir: handle.rootDir } : {}),
-          modelEndpoints: modelAccess.endpoints,
-        }),
-        ...stagedHooks,
-      };
-      assertStagedOutsideWorkspace(Object.keys(stagedFiles), handle.workspaceDir, harness.type);
       if (latestSnapshotKey) {
         await removeLegacyStagedFiles(this.sandboxProvider, handle, runAbort.signal);
       }
-      await this.sandboxProvider.putFiles(handle, stagedFiles);
+      const staged = await stageHarnessFiles({
+        sandbox: this.sandboxProvider,
+        handle: activeHandle,
+        harness,
+        signal: runAbort.signal,
+        validate: (files, activeHarness) =>
+          assertStagedOutsideWorkspace(
+            Object.keys(files),
+            activeHandle.workspaceDir,
+            activeHarness.type,
+          ),
+        build: async (activeHarness) => {
+          const runtimeDir = resolveInSandbox(
+            activeHandle.rootDir,
+            harnessRuntimeDir(activeHarness),
+          );
+          const stagedHooks =
+            workerHooks.length > 0
+              ? await buildHookStagedFiles(
+                  workerHooks,
+                  activeHarness.type,
+                  runtimeDir,
+                  (hookPath) => this.sandboxProvider.getFiles(activeHandle, [hookPath]),
+                )
+              : {};
+          return {
+            ...activeHarness.buildStagedFiles({
+              systemPrompt: stagedSystemPrompt,
+              skills: worker?.skills ?? [],
+              mcpServers: stagedMcpServers,
+              ...(workerHooks.length > 0 ? { hooks: workerHooks } : {}),
+              ...(activeHandle.rootDir ? { rootDir: activeHandle.rootDir } : {}),
+              modelEndpoints: modelAccess.endpoints,
+            }),
+            ...stagedHooks,
+          };
+        },
+      });
+      harness = staged.harness;
 
       if (sessionId && hasSavedSession && harness.buildSessionImport) {
         const { rootDir } = handle;
@@ -2639,7 +2642,7 @@ export class CloudAgentRunEngine {
         finalStatus = "cancelled";
       } else {
         finalStatus = "failed";
-        errorCode = "RUN_EXECUTION_ERROR";
+        errorCode = err instanceof HarnessStagingError ? err.code : "RUN_EXECUTION_ERROR";
         errorMessage = redactor.redactString(err instanceof Error ? err.message : String(err));
         if (lostWork) errorMessage += LOST_WORK_NOTE;
         await this.emit(

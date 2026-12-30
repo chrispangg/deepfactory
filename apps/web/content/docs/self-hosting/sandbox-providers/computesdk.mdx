@@ -123,7 +123,8 @@ setupCommands:
 - **`platform.linux.dockerImage` is ignored** — the sandbox boots from the template/modules image. If
   a harness needs a CLI the image doesn't have, add a template/module instead of an image.
 - **`setupCommands` are run as shell commands** in the new sandbox right after it is created (not
-  baked into an image, so there is no derived-image cache). A command that exits non-zero adds a
+  baked into an image, so there is no derived-image cache) and after the allocate preflight passes.
+  Each command has an explicit 30-second timeout by default; a non-zero exit or timeout adds a
   `computesdk.setup-command-failed` warning to the run and the run continues.
 - **`instanceShape` is not used** — pick `size` instead.
 
@@ -156,12 +157,37 @@ already includes Bun and a cached Playwright Chromium.
 
 1. `resolveRunner` refuses non-Linux runners and records the template / modules / size for the run.
 2. `allocate` calls the ComputeSDK platform API to create a sandbox named `deepfactory-<runId>` with
-   `template`, `modules`, `size`, `providerOrder`, `timeout` and the run's environment (`envs`), then
-   creates `workspaceDir` and runs the runner's `setupCommands`.
-3. The harness's staged files are written through the sandbox filesystem API (binary payloads travel
-   as base64), commands run through ComputeSDK's `runCommand` with streaming stdout/stderr, and
-   `getFiles` reads results back.
-4. `release` destroys the sandbox. If the run is cancelled first, the sandbox is destroyed as well as
+   `template`, `modules`, `size`, `providerOrder`, `timeout` and the run's environment (`envs`). When
+   the sandbox exposes `getInfo()`, DeepFactory copies the actual placement (`provider`, `region`,
+   `image`, `placement`, `providerSandboxId`, `platformStatus`) into the handle metadata so a failed
+   run can say which ComputeSDK provider was used.
+3. Before returning the handle, `allocate` runs readiness preflight probes with an explicit 30-second
+   timeout each (configurable through the adapter's `preflightTimeoutMs` option):
+   - create `workspaceDir` and check the command succeeded;
+   - verify `/bin/sh` can execute a trivial command;
+   - verify `workspaceDir` exists and is empty;
+   - verify the harness runtime-dir parent (`/run/factory` by default, configurable through
+     `runtimeDirParent`) can be created and is writable, or—when a non-root placement cannot write
+     it—that the `/tmp/.deepfactory` fallback root used by harness staging can be created and is
+     writable.
+
+   If a probe fails, the sandbox is destroyed before `allocate` throws a typed
+   `ComputeSdkSandboxError` with `code`, `classification` (`temporary` when a different placement may
+   work), `sandboxId` and the placement metadata. Codes include `computesdk.shell-missing`,
+   `computesdk.workspace-missing`, `computesdk.workspace-not-empty`,
+   `computesdk.runtime-dir-unwritable`, `computesdk.setup-command-failed`,
+   `computesdk.preflight-failed` and `computesdk.preflight-timeout`.
+4. The runner's `setupCommands` run with an explicit 30-second timeout each (configurable through
+   `setupCommandTimeoutMs`); a non-zero exit or timeout adds a `computesdk.setup-command-failed`
+   warning and the run continues.
+5. The harness's staged files are written through the sandbox filesystem API (parent directories are
+   created first; binary payloads travel as base64), commands run through ComputeSDK's `runCommand`
+   with streaming stdout/stderr, and `getFiles` reads results back. Staging defaults to
+   `/run/factory/<harness>`; if the placement runs as a non-root user and cannot create it,
+   DeepFactory retries in `/tmp/.deepfactory/<harness>` with mode `0700` unless `runtimeDir` was
+   explicitly configured (see [Workers & Harnesses](/docs/foundry-config/workers-and-harnesses)).
+   Permission-denied staging failures are classified as `HARNESS_RUNTIME_DIR_UNWRITABLE`.
+6. `release` destroys the sandbox. If the run is cancelled first, the sandbox is destroyed as well as
    soon as the run is released; a sandbox whose run crashed is left to its `lifetimeMinutes` timeout.
 
 Capabilities reported by the provider: Linux only, live exec, one isolated sandbox per run,
@@ -212,7 +238,13 @@ Capabilities reported by the provider: Linux only, live exec, one isolated sandb
 | --- | --- |
 | `ComputeSDK sandbox provider needs a ComputeSDK API key` (when a run starts) | No key found — save one in Settings → Providers → Sandbox providers, or set `COMPUTESDK_API_KEY` / `sandbox.apiKey`. The server still boots and serves reads without one. |
 | `invalid_argument: size must be one of small/medium/large/xlarge/2xlarge/3xlarge` | `sandbox.size` isn't one of the six size classes. |
+| `ComputeSDK sandbox '…' failed preflight: …` (`computesdk.shell-missing`) | The router placed the sandbox on an image without a working `/bin/sh` or before its shell was ready. DeepFactory destroyed the sandbox; retry the run, or pin a known-good `providerOrder`. |
+| `computesdk.workspace-not-empty` / `computesdk.workspace-missing` | The fresh sandbox's `workspaceDir` already contained files or wasn't created. Retry on another placement, or use a clean template / `workspaceDir`. |
+| `computesdk.runtime-dir-unwritable` | The placement runs as a user that can't create or write either `/run/factory` or the `/tmp/.deepfactory` fallback root for harness runtime staging. Pin a provider that runs as root, or configure a writable runtime dir for that placement. |
+| `computesdk.preflight-timeout` | A readiness probe did not finish within its 30-second timeout, so the sandbox was destroyed. Retry, or pin a provider placement. |
+| `computesdk.setup-command-failed` warning | A `setupCommands` command exited non-zero or hit its 30-second timeout and the run continued. Make the command faster/idempotent, or move the tool into a template/module. |
 | `The agent '…' exited with code 127` | The sandbox doesn't have that agent's CLI — set a template that includes it (e.g. `claude-code`, `opencode`, `pi`) or add the module. |
+| `Cannot write /run/factory/... permission denied` / `HARNESS_RUNTIME_DIR_UNWRITABLE` | A non-root placement cannot create `/run/factory/<harness>`. The default path automatically falls back to `/tmp/.deepfactory/<harness>` (mode `0700`); if you explicitly set `harnesses.adapters.<harness>.runtimeDir`, point it at a writable absolute path outside `/workspace`. |
 | `MODEL_CALLED_BY_AGENT` warning on every run | Expected without a public URL: the agent calls its provider directly instead of through the Control Plane gateway. Set `server.publicUrl` (or `DEEPFACTORY_PUBLIC_URL`) to an HTTPS address that reaches the Control Plane, such as a Cloudflare Tunnel public hostname, to clear it. |
 | `Agent 'pi' failed: Connection error.: AggregateError (ECONNREFUSED)` | The sandbox couldn't reach the model gateway or direct provider. Each sandbox re-tests the gateway before the agent starts; a failed test falls back to direct keys with `MODEL_CALLED_BY_AGENT`, and a pre-activity Pi connection failure is retried once (`MODEL_CONNECTION_RETRY`). If it persists, check that `server.publicUrl` and its tunnel are reachable from ComputeSDK placements, or allow the provider host in the sandbox's egress. |
 | Run succeeded but `repoFactories` is off in `/api/health` | Repo factories need the Docker provider; ComputeSDK sandboxes can't be held off private networks. |

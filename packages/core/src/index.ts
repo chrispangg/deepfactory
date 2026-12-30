@@ -190,6 +190,7 @@ export {
   hydrateWorkspaceRepo,
   pushBranchAndOpenPr,
   restoreWorkspaceSnapshot,
+  WorkspaceNotEmptyError,
   type HydrateRepoResult,
   type RepoCacheAdapter,
   type SandboxCmdResult,
@@ -323,6 +324,20 @@ export {
   type HookStagingErrorCode,
   type RunnerHookFileReader,
 } from "./hooks-staging.ts";
+export {
+  assertStagedOutsideWorkspace,
+  DEFAULT_HARNESS_RUNTIME_ROOT,
+  ensureHarnessRuntimeDir,
+  FALLBACK_HARNESS_RUNTIME_ROOT,
+  fallbackHarnessRuntimeDir,
+  harnessRuntimeDir,
+  HarnessStagingError,
+  isPermissionDeniedError,
+  stageHarnessFiles,
+  type HarnessStagingErrorCode,
+  type StagedHarnessFiles,
+  type StageHarnessFilesParams,
+} from "./harness-runtime-dir.ts";
 export { readAdminKey, setUpSignIn, type SignIn } from "./sign-in.ts";
 export {
   buildRepoFactoryLimits,
