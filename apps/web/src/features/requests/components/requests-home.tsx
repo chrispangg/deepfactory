@@ -1,10 +1,12 @@
 "use client";
 
-import { Search, X } from "lucide-react";
+import { ArchiveRestore, Search, X } from "lucide-react";
 import { type ReactNode, useId, useMemo, useState } from "react";
 import { groupRequests, matchesSearch, type RequestItem } from "@/lib/requests";
 import { getStageNames } from "@/lib/stages";
+import { partitionSettled } from "@/lib/settled-requests";
 import { useLiveClock } from "@/lib/use-live-clock";
+import { useSettledRequests, useShowSettled } from "@/lib/use-settled-requests";
 import { cn } from "@/lib/utils";
 import type {
   BlueprintGraphPayload,
@@ -98,15 +100,34 @@ export function RequestsHome({
 }) {
   const nowMs = useLiveClock(true, 30_000);
   const isOpened = useOpenedRequests(requests, isSampleMode);
+  const { state: settledState, settle, unsettle } = useSettledRequests(isSampleMode);
+  const [showSettled, setShowSettled] = useShowSettled();
+  const [settledNotice, setSettledNotice] = useState<{ id: string; title: string } | null>(null);
   const [showAllDone, setShowAllDone] = useState(false);
 
   const query = search?.trim() ?? "";
-  const groups = useMemo(
-    () => groupRequests(query ? requests.filter((r) => matchesSearch(r, query)) : requests, isOpened),
-    [requests, query, isOpened],
+  const filtered = useMemo(
+    () => (query ? requests.filter((r) => matchesSearch(r, query)) : requests),
+    [requests, query],
   );
-  const isEmpty = groups.needsYou.length + groups.working.length + groups.done.length === 0;
+  const { active, settled } = useMemo(
+    () => partitionSettled(filtered, settledState),
+    [filtered, settledState],
+  );
+  const groups = useMemo(() => groupRequests(active, isOpened), [active, isOpened]);
+  const isEmpty = filtered.length === 0;
+  const hasVisibleGroups =
+    groups.needsYou.length + groups.working.length + groups.done.length > 0;
   const doneLimit = showAllDone || query ? groups.done.length : RECENT_DONE;
+
+  const handleSettle = (request: RequestItem) => {
+    settle(request);
+    setSettledNotice({ id: request.id, title: request.title });
+  };
+  const handleUnsettle = (id: string) => {
+    unsettle(id);
+    setSettledNotice((current) => (current?.id === id ? null : current));
+  };
 
   const hasProgressColumn = useMemo(
     () =>
@@ -115,7 +136,15 @@ export function RequestsHome({
     [blueprintGraph, requests],
   );
 
-  const renderRow = (request: RequestItem, isDone = false) => (
+  const renderRow = (
+    request: RequestItem,
+    isDone = false,
+    settleProps?: {
+      isSettled?: boolean;
+      onSettle?: () => void;
+      onUnsettle?: () => void;
+    },
+  ) => (
     <RequestRow
       key={request.id}
       request={request}
@@ -126,6 +155,9 @@ export function RequestsHome({
       canApprove={canWrite}
       approvingGateIds={approvingGateIds}
       onApprove={onApprove}
+      isSettled={settleProps?.isSettled}
+      onSettle={settleProps?.onSettle}
+      onUnsettle={settleProps?.onUnsettle}
     />
   );
 
@@ -177,6 +209,41 @@ export function RequestsHome({
           </div>
         )}
 
+        {settledNotice && (
+          <div
+            role="status"
+            className="flex items-center justify-between gap-3 rounded-md border border-border bg-muted/50 px-3 py-2 font-mono text-xs text-muted-foreground"
+          >
+            <span className="min-w-0 truncate">
+              Settled “{settledNotice.title}”. It is hidden from Needs you.
+            </span>
+            <button
+              type="button"
+              onClick={() => handleUnsettle(settledNotice.id)}
+              className="shrink-0 font-medium text-foreground underline underline-offset-4 outline-none hover:text-signal-text focus-visible:ring-2 focus-visible:ring-signal"
+            >
+              Undo
+            </button>
+          </div>
+        )}
+        {settled.length > 0 && (
+          <div className="flex justify-end">
+            <button
+              type="button"
+              aria-pressed={showSettled}
+              onClick={() => setShowSettled(!showSettled)}
+              className={cn(
+                "inline-flex h-7 items-center gap-1.5 rounded-md border bg-card px-2.5 font-mono text-xs text-muted-foreground outline-none hover:border-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-signal",
+                showSettled ? "border-foreground text-foreground" : "border-border",
+              )}
+            >
+              <ArchiveRestore className="size-3.5" aria-hidden />
+              {showSettled ? "Hide settled" : "Show settled"}
+              <span className="tabular-nums">({settled.length})</span>
+            </button>
+          </div>
+        )}
+
         {isEmpty && (
           <p className="text-sm text-muted-foreground">
             {query
@@ -186,9 +253,29 @@ export function RequestsHome({
                 : "No runs yet."}
           </p>
         )}
+        {!hasVisibleGroups && !isEmpty && settled.length > 0 && !showSettled && (
+          <p className="text-sm text-muted-foreground">
+            {query
+              ? `All runs matching "${query}" are settled.`
+              : "All runs are settled."}{" "}
+            Use Show settled to view them.
+          </p>
+        )}
         {groups.needsYou.length > 0 && (
           <Section title="Needs you" count={groups.needsYou.length} signal>
-            {groups.needsYou.map((r) => renderRow(r))}
+            {groups.needsYou.map((r) =>
+              renderRow(r, false, { onSettle: () => handleSettle(r) }),
+            )}
+          </Section>
+        )}
+        {showSettled && settled.length > 0 && (
+          <Section title="Settled" count={settled.length}>
+            {settled.map((r) =>
+              renderRow(r, false, {
+                isSettled: true,
+                onUnsettle: () => handleUnsettle(r.id),
+              }),
+            )}
           </Section>
         )}
         {groups.working.length > 0 && (

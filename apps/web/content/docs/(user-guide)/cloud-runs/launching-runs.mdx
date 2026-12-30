@@ -31,7 +31,7 @@ Your browser remembers these choices for next time, but not the prompt. The numb
 
 Below the prompt box, each request has one row, however many Blueprint stages it goes through:
 
-- **Needs you** — Waiting for approval, failed, stopped responding, or has a new pull request. Approvals stay until someone answers them. Failed runs and pull requests stay until you open them.
+- **Needs you** — Waiting for approval, failed, stopped responding, or has a new pull request. Approvals stay until someone answers them. Failed runs and pull requests stay until you open them. Swipe a row left or right, or use its **Settle** button, to settle it and hide it from the default list. **Show settled (N)** brings settled rows back muted, with their approvals still answerable and an **Un-settle** control. The sidebar's **Needs you** group has the same gesture, button, and toggle.
 - **Working** — Running, stopping, or waiting to start.
 - **Done** — Everything else.
 
@@ -42,6 +42,8 @@ If [stages that run at the same time](/docs/concepts/blueprints-and-gates#stages
 Each row names the agent that did the work, and its model if there was only one. Sub-agents are named in the chat, under **Details**.
 
 What you have opened is remembered in your browser, not shared with your team. Anything that finished before your first visit starts in **Done**.
+
+Settled requests are remembered in your browser too, separately for live and sample data, and never sent to the server. Settling is only a view preference: it does not answer a gate, stop a run, or change a request record. A settled request comes back automatically if its state or `since` timestamp changes, such as when a new approval opens. Search still finds settled matches and the **Show settled** count reflects them.
 
 The home page covers the latest 100 runs and 50 Blueprint tasks, and search looks through the same set. Sub-agent runs are listed under **Details** in their parent's chat, and benchmark runs stay on the [Benchmarks](/docs/foundry-config/scorers-and-benchmarks) page. For older runs, use `deepfactory agent list` or the [REST API](/docs/reference/rest-api).
 

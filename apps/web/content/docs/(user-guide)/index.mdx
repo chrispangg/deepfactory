@@ -23,7 +23,7 @@ The bundled Web Control Plane serves on port `4310` alongside the REST API, SSE 
 
 | Route | Purpose |
 | --- | --- |
-| `/` | Start a run, see what needs you, and approve Blueprint gates |
+| `/` | Start a run, see what needs you, settle finished requests, and approve Blueprint gates |
 | `/onboarding` | First-run setup wizard: add a provider key, test it, and choose the default agent and model. Skippable; shown only to an admin when sign-in is on |
 | `/manager?id=<id>` | Coordinate incoming work and factory health in a persistent Factory Manager workspace with async workers, Blueprints, docked multi-gate approvals, and an inline worker inspector |
 | `/chat?id=<id>` | Follow one run or Blueprint as a chat or as terminal output, review its changes, reply, approve, move it to a workspace, or stop it |
