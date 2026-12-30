@@ -8,6 +8,7 @@ import {
   type SandboxProvider,
   type SandboxWarning,
 } from "@deepagentsdk/factory-protocol";
+import { stageHarnessFiles } from "./harness-runtime-dir.ts";
 import type { ModelSession } from "./model-gateway.ts";
 
 export const MODEL_CALLED_BY_AGENT = "MODEL_CALLED_BY_AGENT";
@@ -144,11 +145,24 @@ export class ModelConnector {
   private async test(req: ConnectModelsRequest, { authEnv, endpoints }: ModelAccess): Promise<void> {
     const { session, harness, sandbox, handle, model, signal } = req;
     const rootDir = handle.rootDir ? { rootDir: handle.rootDir } : {};
-    await sandbox.putFiles(
+    // Use the same writable runtime-dir fallback as the run itself: on non-root placements,
+    // writing to the default /run/factory/<harness> path fails with a permission error.
+    const staged = await stageHarnessFiles({
+      sandbox,
       handle,
-      harness.buildStagedFiles({ systemPrompt: "Say hello.", skills: [], mcpServers: {}, modelEndpoints: endpoints, ...rootDir }),
-    );
-    const { cmd, env } = harness.buildCommand({
+      harness,
+      signal,
+      build: (activeHarness) =>
+        activeHarness.buildStagedFiles({
+          systemPrompt: "Say hello.",
+          skills: [],
+          mcpServers: {},
+          modelEndpoints: endpoints,
+          ...rootDir,
+        }),
+    });
+    const testHarness = staged.harness;
+    const { cmd, env } = testHarness.buildCommand({
       prompt: "Say hello.",
       authEnv,
       modelEndpoints: endpoints,
@@ -179,7 +193,7 @@ export class ModelConnector {
       throw new ModelRouteError(`it didn't call the model gateway at ${host} when tested${said ? ` ("${said}")` : ""}`);
     }
 
-    const leftovers = harness.sessionStatePaths.map((path) => resolveInSandbox(handle.rootDir, path));
+    const leftovers = testHarness.sessionStatePaths.map((path) => resolveInSandbox(handle.rootDir, path));
     if (leftovers.length > 0) await this.createRunner(req)(["rm", "-rf", ...leftovers]);
   }
 }

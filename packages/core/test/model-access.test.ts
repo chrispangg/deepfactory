@@ -62,6 +62,56 @@ describe("ModelConnector connectivity tests", () => {
     expect(tests).toBe(2);
   });
 
+  test("stages the connectivity test with the writable runtime-dir fallback", async () => {
+    const session = createSession();
+    const harness = new PiHarnessAdapter();
+    const connector = new ModelConnector();
+    const putAttempts: string[][] = [];
+    const systemPromptPaths: string[] = [];
+    const rmArgs: string[][] = [];
+    const sandbox = {
+      capabilities: { containerIsolation: false },
+      async putFiles(_handle: unknown, files: Record<string, string>) {
+        const paths = Object.keys(files);
+        putAttempts.push(paths);
+        if (paths.some((path) => path.includes("/run/factory/pi/"))) {
+          throw new Error("daemond: write /run/factory/pi/system-prompt.md: permission denied");
+        }
+      },
+      async *execStream(_handle: unknown, req: { cmd: string[] }) {
+        if (req.cmd[0] === "env") {
+          yield { stream: "stdout" as const, data: "PATH=/usr/bin\nHOME=/root\n" };
+        } else if (req.cmd[0] === "rm") {
+          rmArgs.push(req.cmd);
+        } else if (req.cmd[0] !== "sh") {
+          const promptIndex = req.cmd.indexOf("--append-system-prompt");
+          if (promptIndex !== -1) systemPromptPaths.push(req.cmd[promptIndex + 1]!);
+          session.takeTestCall();
+        }
+        yield { stream: "exit" as const, code: 0 };
+      },
+    } as unknown as Parameters<ModelConnector["connect"]>[0]["sandbox"];
+
+    const access = await connector.connect({
+      session,
+      sessionUrl: "http://127.0.0.1:4310/api/v1/runs/run-1/models/",
+      harness,
+      sandbox,
+      handle: { rootDir: "/work", sandboxId: "sandbox-1" } as unknown as SandboxHandle,
+      targetRef: "computesdk:pi",
+      authEnv: { DEEPSEEK_API_KEY: SECRET },
+      model: "deepseek/deepseek-flash",
+    });
+
+    expect(access.warning).toBeUndefined();
+    expect(access.endpoints).toBeDefined();
+    expect(putAttempts).toHaveLength(2);
+    expect(putAttempts[0]!.some((path) => path.endsWith("/run/factory/pi/system-prompt.md"))).toBe(true);
+    expect(putAttempts[1]!.some((path) => path.endsWith("/tmp/.deepfactory/pi/system-prompt.md"))).toBe(true);
+    expect(systemPromptPaths).toEqual(["/work/tmp/.deepfactory/pi/system-prompt.md"]);
+    expect(rmArgs.some((args) => args.includes("/work/tmp/.deepfactory/pi/sessions"))).toBe(true);
+  });
+
   test("fall back to direct keys with a warning that keeps only the gateway host", async () => {
     const session = createSession();
     const harness = new PiHarnessAdapter();
