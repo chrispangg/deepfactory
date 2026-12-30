@@ -1,0 +1,165 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="960" viewBox="0 0 1440 960" role="img">
+<title>After: run workbench — Waiting for you (mockup)</title>
+<rect width="1440" height="960" fill="#0a0a0a"/>
+<rect x="0" y="0" width="1440" height="44" rx="0" fill="#161616"/>
+<line x1="0" y1="44" x2="1440" y2="44" stroke="#262626"/>
+<rect x="28" y="11" width="154.71" height="22" rx="11" fill="rgba(255,75,43,0.11)" stroke="#ff4b2b" stroke-width="1"/><text x="37" y="25.675" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="10.5" font-weight="500" fill="#ff4b2b" text-anchor="start">PROTOTYPE · MOCK DATA</text>
+<text x="196.71" y="26" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="11" font-weight="400" fill="#9a9a9a" text-anchor="start">T3 · Run workbench</text>
+<rect x="1338" y="8" width="62" height="28" rx="6" fill="#0a0a0a" stroke="#262626" stroke-width="1"/><text x="1369" y="25.675" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="10.5" font-weight="500" fill="#f5f5f5" text-anchor="middle">Failed</text>
+<rect x="1278" y="8" width="54" height="28" rx="6" fill="#0a0a0a" stroke="#262626" stroke-width="1"/><text x="1305" y="25.675" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="10.5" font-weight="500" fill="#f5f5f5" text-anchor="middle">Done</text>
+<rect x="1144" y="8" width="128" height="28" rx="6" fill="#ff4b2b" stroke="#ff4b2b" stroke-width="1"/><text x="1208" y="25.675" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="10.5" font-weight="600" fill="#0a0a0a" text-anchor="middle">Waiting on gate</text>
+<rect x="1060" y="8" width="78" height="28" rx="6" fill="#0a0a0a" stroke="#262626" stroke-width="1"/><text x="1099" y="25.675" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="10.5" font-weight="500" fill="#f5f5f5" text-anchor="middle">Running</text>
+<text x="1054" y="26" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="9.5" font-weight="400" fill="#9a9a9a" text-anchor="end">STATE</text>
+<line x1="0" y1="178" x2="1440" y2="178" stroke="#262626"/>
+<text x="40" y="76" font-family="Geist, DejaVu Sans, sans-serif" font-size="18" font-weight="400" fill="#9a9a9a" text-anchor="start">←</text>
+<text x="66" y="78" font-family="Geist, DejaVu Sans, sans-serif" font-size="17" font-weight="600" fill="#f5f5f5" text-anchor="start">Harden webhook signature verification</text>
+<rect x="590" y="60" width="143.5" height="25" rx="13" fill="rgba(255,75,43,0.11)" stroke="#ff4b2b" stroke-width="1"/>
+<text x="602" y="77" font-family="Geist, DejaVu Sans, sans-serif" font-size="12" font-weight="400" fill="#ff4b2b" text-anchor="start">●</text>
+<text x="620" y="77" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="11" font-weight="500" fill="#ff4b2b" text-anchor="start">Waiting for you</text>
+<text x="66" y="104" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="11" font-weight="400" fill="#9a9a9a" text-anchor="start">acme-eng/payments-api   ·   fix/webhook-signature-replay   ·   Codex · gpt-5.2-codex   ·   4m 12s</text>
+<rect x="1192" y="66" width="90" height="30" rx="6" fill="#0a0a0a" stroke="#262626" stroke-width="1"/><text x="1237" y="84.85" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="11" font-weight="500" fill="#f5f5f5" text-anchor="middle">Advanced</text>
+<rect x="1292" y="66" width="108" height="30" rx="6" fill="#0a0a0a" stroke="#262626" stroke-width="1"/><text x="1346" y="84.85" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="11" font-weight="500" fill="#f5f5f5" text-anchor="middle">Stop task</text>
+<rect x="40" y="116" width="332" height="56" rx="6" fill="#121212" stroke="#262626" stroke-width="1"/>
+<text x="52" y="134" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="9" font-weight="400" fill="#9a9a9a" text-anchor="start">01</text>
+<text x="74" y="135" font-family="Geist, DejaVu Sans, sans-serif" font-size="12" font-weight="400" fill="#4ade80" text-anchor="start">✓</text>
+<text x="90" y="135" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="11.5" font-weight="500" fill="#f5f5f5" text-anchor="start">Plan</text>
+<text x="360" y="135" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="9.5" font-weight="400" fill="#9a9a9a" text-anchor="end">42s</text>
+<text x="52" y="157" font-family="Geist, DejaVu Sans, sans-serif" font-size="11" font-weight="400" fill="#9a9a9a" text-anchor="start">Scoped the verifier and test gaps</text>
+<rect x="382" y="116" width="332" height="56" rx="6" fill="#121212" stroke="#262626" stroke-width="1"/>
+<text x="394" y="134" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="9" font-weight="400" fill="#9a9a9a" text-anchor="start">02</text>
+<text x="416" y="135" font-family="Geist, DejaVu Sans, sans-serif" font-size="12" font-weight="400" fill="#4ade80" text-anchor="start">✓</text>
+<text x="432" y="135" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="11.5" font-weight="500" fill="#f5f5f5" text-anchor="start">Build</text>
+<text x="702" y="135" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="9.5" font-weight="400" fill="#9a9a9a" text-anchor="end">3m 10s</text>
+<text x="394" y="157" font-family="Geist, DejaVu Sans, sans-serif" font-size="11" font-weight="400" fill="#9a9a9a" text-anchor="start">Implemented and tested</text>
+<rect x="724" y="116" width="332" height="56" rx="6" fill="rgba(255,75,43,0.11)" stroke="#ff4b2b" stroke-width="1"/>
+<text x="736" y="134" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="9" font-weight="400" fill="#9a9a9a" text-anchor="start">03</text>
+<text x="758" y="135" font-family="Geist, DejaVu Sans, sans-serif" font-size="12" font-weight="400" fill="#ff4b2b" text-anchor="start">●</text>
+<text x="774" y="135" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="11.5" font-weight="500" fill="#f5f5f5" text-anchor="start">Review</text>
+<text x="1044" y="135" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="9.5" font-weight="400" fill="#9a9a9a" text-anchor="end">2m ago</text>
+<text x="736" y="157" font-family="Geist, DejaVu Sans, sans-serif" font-size="11" font-weight="400" fill="#9a9a9a" text-anchor="start">Waiting for your approval</text>
+<rect x="1066" y="116" width="332" height="56" rx="6" fill="#121212" stroke="#262626" stroke-width="1"/>
+<text x="1078" y="134" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="9" font-weight="400" fill="#9a9a9a" text-anchor="start">04</text>
+<text x="1100" y="135" font-family="Geist, DejaVu Sans, sans-serif" font-size="12" font-weight="400" fill="#9a9a9a" text-anchor="start">○</text>
+<text x="1116" y="135" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="11.5" font-weight="500" fill="#f5f5f5" text-anchor="start">Deliver</text>
+<text x="1078" y="157" font-family="Geist, DejaVu Sans, sans-serif" font-size="11" font-weight="400" fill="#9a9a9a" text-anchor="start">Draft PR after approval</text>
+<rect x="40" y="200" width="800" height="548" rx="6" fill="#121212" stroke="#262626" stroke-width="1"/>
+<text x="56" y="226" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="12" font-weight="600" fill="#f5f5f5" text-anchor="start">Activity</text>
+<text x="120" y="226" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="9.5" font-weight="400" fill="#9a9a9a" text-anchor="start">live stream</text>
+<rect x="658" y="210" width="80" height="26" rx="6" fill="#0a0a0a" stroke="#262626" stroke-width="1"/><text x="698" y="226.5" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="10" font-weight="500" fill="#f5f5f5" text-anchor="middle">Conversation</text>
+<rect x="658" y="210" width="80" height="26" rx="6" fill="#161616" stroke="#262626" stroke-width="1"/>
+<text x="698" y="227" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="10" font-weight="400" fill="#f5f5f5" text-anchor="middle">Conversation</text>
+<text x="782" y="227" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="10" font-weight="400" fill="#9a9a9a" text-anchor="middle">Logs</text>
+<line x1="40" y1="244" x2="840" y2="244" stroke="#262626"/>
+<rect x="56" y="262" width="24" height="24" rx="12" fill="#0a0a0a" stroke="#262626" stroke-width="1"/>
+<text x="68" y="278" font-family="Geist, DejaVu Sans, sans-serif" font-size="11" font-weight="400" fill="#9a9a9a" text-anchor="middle">▢</text>
+<rect x="92" y="258" width="732" height="56" rx="5" fill="#161616" stroke="#262626" stroke-width="1"/>
+<rect x="56" y="262" width="24" height="24" rx="12" fill="#0a0a0a" stroke="#262626" stroke-width="1"/>
+<text x="68" y="278" font-family="Geist, DejaVu Sans, sans-serif" font-size="11" font-weight="400" fill="#9a9a9a" text-anchor="middle">▢</text>
+<text x="102" y="278" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="8.5" font-weight="400" fill="#9a9a9a" text-anchor="start" letter-spacing="1">YOU</text>
+<text x="814" y="278" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="9" font-weight="400" fill="#9a9a9a" text-anchor="end">Started 3m ago</text>
+<text x="102" y="296" font-family="Geist, DejaVu Sans, sans-serif" font-size="11.5" font-weight="400" fill="#f5f5f5" text-anchor="start">Harden webhook signature verification with replay protection and add regression tests.</text>
+<rect x="56" y="334" width="24" height="24" rx="12" fill="#0a0a0a" stroke="#262626" stroke-width="1"/>
+<text x="68" y="350" font-family="Geist, DejaVu Sans, sans-serif" font-size="11" font-weight="400" fill="#ff4b2b" text-anchor="middle">✦</text>
+<rect x="92" y="330" width="732" height="88" rx="5" fill="#121212" stroke="#262626" stroke-width="1"/>
+<rect x="56" y="334" width="24" height="24" rx="12" fill="#0a0a0a" stroke="#262626" stroke-width="1"/>
+<text x="68" y="350" font-family="Geist, DejaVu Sans, sans-serif" font-size="11" font-weight="400" fill="#ff4b2b" text-anchor="middle">✦</text>
+<text x="102" y="350" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="8.5" font-weight="400" fill="#9a9a9a" text-anchor="start" letter-spacing="1">AGENT</text>
+<text x="814" y="350" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="9" font-weight="400" fill="#9a9a9a" text-anchor="end">Build complete</text>
+<text x="102" y="368" font-family="Geist, DejaVu Sans, sans-serif" font-size="11.5" font-weight="400" fill="#f5f5f5" text-anchor="start">Implemented a five-minute timestamp window and a bounded replay cache in</text>
+<text x="102" y="384" font-family="Geist, DejaVu Sans, sans-serif" font-size="11.5" font-weight="400" fill="#f5f5f5" text-anchor="start">src/webhooks/verify.ts. Added tests for stale signatures and replayed nonces.</text>
+<text x="102" y="400" font-family="Geist, DejaVu Sans, sans-serif" font-size="11.5" font-weight="400" fill="#f5f5f5" text-anchor="start">All 18 tests pass.</text>
+<rect x="56" y="438" width="24" height="24" rx="12" fill="#0a0a0a" stroke="#262626" stroke-width="1"/>
+<text x="68" y="454" font-family="Geist, DejaVu Sans, sans-serif" font-size="11" font-weight="400" fill="#9a9a9a" text-anchor="middle">▸</text>
+<text x="102" y="454" font-family="Geist, DejaVu Sans, sans-serif" font-size="10" font-weight="400" fill="#9a9a9a" text-anchor="start">▸</text>
+<text x="118" y="454" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="11" font-weight="400" fill="#f5f5f5" text-anchor="start">Ran checks — 18 tests passing</text>
+<text x="814" y="454" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="9.5" font-weight="400" fill="#9a9a9a" text-anchor="end">4 steps</text>
+<rect x="92" y="434" width="732" height="32" rx="5" fill="#121212" stroke="#262626" stroke-width="1"/>
+<rect x="56" y="438" width="24" height="24" rx="12" fill="#0a0a0a" stroke="#262626" stroke-width="1"/>
+<text x="68" y="454" font-family="Geist, DejaVu Sans, sans-serif" font-size="11" font-weight="400" fill="#9a9a9a" text-anchor="middle">▸</text>
+<text x="102" y="454" font-family="Geist, DejaVu Sans, sans-serif" font-size="10" font-weight="400" fill="#9a9a9a" text-anchor="start">▸</text>
+<text x="118" y="454" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="11" font-weight="400" fill="#f5f5f5" text-anchor="start">Ran checks — 18 tests passing</text>
+<text x="814" y="454" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="9.5" font-weight="400" fill="#9a9a9a" text-anchor="end">4 steps</text>
+<rect x="56" y="480" width="24" height="24" rx="12" fill="#0a0a0a" stroke="#262626" stroke-width="1"/>
+<text x="68" y="496" font-family="Geist, DejaVu Sans, sans-serif" font-size="11" font-weight="400" fill="#ff4b2b" text-anchor="middle">●</text>
+<text x="92" y="492" font-family="Geist, DejaVu Sans, sans-serif" font-size="11" font-weight="400" fill="#9a9a9a" text-anchor="start">Review requested. Approve to open the draft pull request, or send a note to send this step back.</text>
+<text x="824" y="492" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="9" font-weight="400" fill="#9a9a9a" text-anchor="end">2m ago</text>
+<rect x="40" y="764" width="800" height="74" rx="6" fill="transparent" stroke="#262626" stroke-width="1"/>
+<text x="60" y="794" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="11.5" font-weight="400" fill="#9a9a9a" text-anchor="start">Waiting on your approval. Approve or request changes in the action area;</text>
+<text x="60" y="812" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="11.5" font-weight="400" fill="#9a9a9a" text-anchor="start">follow-ups stay disabled while a gate is open.</text>
+<rect x="860" y="200" width="540" height="260" rx="6" fill="#121212" stroke="#ff4b2b" stroke-width="1.5"/>
+<rect x="876" y="214" width="129.91" height="20" rx="11" fill="#ff4b2b" stroke="#ff4b2b" stroke-width="1"/><text x="885" y="227.325" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="9.5" font-weight="500" fill="#0a0a0a" text-anchor="start">NEEDS YOUR APPROVAL</text>
+<text x="1015.91" y="228" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="10.5" font-weight="400" fill="#9a9a9a" text-anchor="start">Step: Review</text>
+<text x="876" y="264" font-family="Geist, DejaVu Sans, sans-serif" font-size="15" font-weight="600" fill="#f5f5f5" text-anchor="start">Approve this change before opening the pull request?</text>
+<text x="876" y="288" font-family="Geist, DejaVu Sans, sans-serif" font-size="11.5" font-weight="400" fill="#9a9a9a" text-anchor="start">The verifier now checks a five-minute timestamp window and replay nonces.</text>
+<text x="876" y="305" font-family="Geist, DejaVu Sans, sans-serif" font-size="11.5" font-weight="400" fill="#9a9a9a" text-anchor="start">3 files changed, 18 tests pass.</text>
+<text x="876" y="336" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="10.5" font-weight="400" fill="#9a9a9a" text-anchor="start">3 files changed  +25  −3</text>
+<line x1="876" y1="352" x2="1384" y2="352" stroke="#262626"/>
+<rect x="876" y="368" width="158" height="34" rx="6" fill="#ff4b2b" stroke="#ff4b2b" stroke-width="1"/><text x="955" y="389.025" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="11.5" font-weight="600" fill="#0a0a0a" text-anchor="middle">Approve &amp; open PR</text>
+<rect x="1046" y="368" width="138" height="34" rx="6" fill="#0a0a0a" stroke="#262626" stroke-width="1"/><text x="1115" y="389.025" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="11.5" font-weight="500" fill="#f5f5f5" text-anchor="middle">Request changes</text>
+<text x="876" y="428" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="9.5" font-weight="400" fill="#9a9a9a" text-anchor="start">Request changes sends your note back to Build. Only this step re-runs.</text>
+<rect x="860" y="476" width="540" height="446" rx="6" fill="#121212" stroke="#262626" stroke-width="1"/>
+<text x="876" y="502" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="12" font-weight="600" fill="#f5f5f5" text-anchor="start">Changes</text>
+<text x="942" y="502" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="9.5" font-weight="400" fill="#9a9a9a" text-anchor="start">3 files</text>
+<text x="1384" y="502" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="11.5" font-weight="400" fill="#f5f5f5" text-anchor="end">+25   −3</text>
+<line x1="860" y1="518" x2="1400" y2="518" stroke="#262626"/>
+<text x="876" y="539" font-family="Geist, DejaVu Sans, sans-serif" font-size="10" font-weight="400" fill="#9a9a9a" text-anchor="start">▾</text>
+<text x="892" y="539" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="11" font-weight="400" fill="#f5f5f5" text-anchor="start">src/webhooks/verify.ts</text>
+<text x="1284" y="539" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="9" font-weight="400" fill="#9a9a9a" text-anchor="end">Modified</text>
+<text x="1384" y="539" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="10" font-weight="400" fill="#9a9a9a" text-anchor="end">+10  −2</text>
+<line x1="860" y1="552" x2="1400" y2="552" stroke="#262626"/>
+<rect x="861" y="552" width="538" height="199" rx="0" fill="#0a0a0a" stroke="none" stroke-width="1"/>
+<text x="894" y="569" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="9.5" font-weight="400" fill="#9a9a9a" text-anchor="end">28</text>
+<text x="904" y="569" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="10.5" font-weight="400" fill="#9a9a9a" text-anchor="start"> </text>
+<text x="918" y="569" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="10.5" font-weight="400" fill="#9a9a9a" text-anchor="start">export function verifySignature(</text>
+<text x="894" y="586" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="9.5" font-weight="400" fill="#9a9a9a" text-anchor="end">29</text>
+<text x="904" y="586" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="10.5" font-weight="400" fill="#9a9a9a" text-anchor="start"> </text>
+<text x="918" y="586" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="10.5" font-weight="400" fill="#9a9a9a" text-anchor="start">  rawBody: string,</text>
+<rect x="861" y="591" width="538" height="17" rx="0" fill="rgba(244,63,94,0.14)"/>
+<text x="894" y="603" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="9.5" font-weight="400" fill="#9a9a9a" text-anchor="end">23</text>
+<text x="904" y="603" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="10.5" font-weight="400" fill="#fecdd3" text-anchor="start">−</text>
+<text x="918" y="603" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="10.5" font-weight="400" fill="#fecdd3" text-anchor="start">  if (!signature) return false;</text>
+<rect x="861" y="608" width="538" height="17" rx="0" fill="rgba(34,197,94,0.14)"/>
+<text x="894" y="620" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="9.5" font-weight="400" fill="#9a9a9a" text-anchor="end">23</text>
+<text x="904" y="620" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="10.5" font-weight="400" fill="#bbf7d0" text-anchor="start">+</text>
+<text x="918" y="620" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="10.5" font-weight="400" fill="#bbf7d0" text-anchor="start">  const timestamp = readTimestamp(signature);</text>
+<rect x="861" y="625" width="538" height="17" rx="0" fill="rgba(34,197,94,0.14)"/>
+<text x="894" y="637" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="9.5" font-weight="400" fill="#9a9a9a" text-anchor="end">24</text>
+<text x="904" y="637" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="10.5" font-weight="400" fill="#bbf7d0" text-anchor="start">+</text>
+<text x="918" y="637" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="10.5" font-weight="400" fill="#bbf7d0" text-anchor="start">  if (!timestamp || Date.now() - timestamp &gt; MAX_AGE_MS) {</text>
+<rect x="861" y="642" width="538" height="17" rx="0" fill="rgba(34,197,94,0.14)"/>
+<text x="894" y="654" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="9.5" font-weight="400" fill="#9a9a9a" text-anchor="end">25</text>
+<text x="904" y="654" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="10.5" font-weight="400" fill="#bbf7d0" text-anchor="start">+</text>
+<text x="918" y="654" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="10.5" font-weight="400" fill="#bbf7d0" text-anchor="start">    return false;</text>
+<rect x="861" y="659" width="538" height="17" rx="0" fill="rgba(34,197,94,0.14)"/>
+<text x="894" y="671" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="9.5" font-weight="400" fill="#9a9a9a" text-anchor="end">26</text>
+<text x="904" y="671" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="10.5" font-weight="400" fill="#bbf7d0" text-anchor="start">+</text>
+<text x="918" y="671" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="10.5" font-weight="400" fill="#bbf7d0" text-anchor="start">  }</text>
+<rect x="861" y="676" width="538" height="17" rx="0" fill="rgba(34,197,94,0.14)"/>
+<text x="894" y="688" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="9.5" font-weight="400" fill="#9a9a9a" text-anchor="end">27</text>
+<text x="904" y="688" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="10.5" font-weight="400" fill="#bbf7d0" text-anchor="start">+</text>
+<text x="918" y="688" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="10.5" font-weight="400" fill="#bbf7d0" text-anchor="start">  const nonce = readNonce(signature);</text>
+<rect x="861" y="693" width="538" height="17" rx="0" fill="rgba(34,197,94,0.14)"/>
+<text x="894" y="705" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="9.5" font-weight="400" fill="#9a9a9a" text-anchor="end">28</text>
+<text x="904" y="705" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="10.5" font-weight="400" fill="#bbf7d0" text-anchor="start">+</text>
+<text x="918" y="705" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="10.5" font-weight="400" fill="#bbf7d0" text-anchor="start">  if (!nonce || replayCache.has(nonce)) return false;</text>
+<rect x="861" y="710" width="538" height="17" rx="0" fill="rgba(34,197,94,0.14)"/>
+<text x="894" y="722" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="9.5" font-weight="400" fill="#9a9a9a" text-anchor="end">29</text>
+<text x="904" y="722" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="10.5" font-weight="400" fill="#bbf7d0" text-anchor="start">+</text>
+<text x="918" y="722" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="10.5" font-weight="400" fill="#bbf7d0" text-anchor="start">  const valid = timingSafeEqual(expected, signature);</text>
+<rect x="861" y="727" width="538" height="17" rx="0" fill="rgba(34,197,94,0.14)"/>
+<text x="894" y="739" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="9.5" font-weight="400" fill="#9a9a9a" text-anchor="end">30</text>
+<text x="904" y="739" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="10.5" font-weight="400" fill="#bbf7d0" text-anchor="start">+</text>
+<text x="918" y="739" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="10.5" font-weight="400" fill="#bbf7d0" text-anchor="start">  if (valid) replayCache.add(nonce, timestamp);</text>
+<text x="876" y="774" font-family="Geist, DejaVu Sans, sans-serif" font-size="10" font-weight="400" fill="#9a9a9a" text-anchor="start">▸</text>
+<text x="892" y="774" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="11" font-weight="400" fill="#f5f5f5" text-anchor="start">test/webhooks/verify.test.ts</text>
+<text x="1284" y="774" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="9" font-weight="400" fill="#4ade80" text-anchor="end">New</text>
+<text x="1384" y="774" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="10" font-weight="400" fill="#9a9a9a" text-anchor="end">+13  −0</text>
+<line x1="860" y1="787" x2="1400" y2="787" stroke="#262626"/>
+<text x="876" y="808" font-family="Geist, DejaVu Sans, sans-serif" font-size="10" font-weight="400" fill="#9a9a9a" text-anchor="start">▸</text>
+<text x="892" y="808" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="11" font-weight="400" fill="#f5f5f5" text-anchor="start">docs/webhooks.md</text>
+<text x="1284" y="808" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="9" font-weight="400" fill="#9a9a9a" text-anchor="end">Modified</text>
+<text x="1384" y="808" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="10" font-weight="400" fill="#9a9a9a" text-anchor="end">+2  −1</text>
+<line x1="860" y1="821" x2="1400" y2="821" stroke="#262626"/>
+<text x="40" y="946" font-family="IBM Plex Mono, DejaVu Sans Mono, monospace" font-size="10" font-weight="400" fill="#9a9a9a" text-anchor="start">Mockup — not a screenshot. Interactive prototype: /workbench?state=running|gate|done|failed (mock data).</text>
+</svg>
