@@ -26,7 +26,7 @@ export interface ComputeSdkInstance {
       onStdout?: (data: string) => void;
       onStderr?: (data: string) => void;
     },
-  ): Promise<{ stdout: string; stderr: string; exitCode: number }>;
+  ): Promise<{ stdout: string; stderr: string; exitCode: number; truncated?: boolean }>;
   destroy(): Promise<void>;
   filesystem: {
     readFile(path: string): Promise<string>;
@@ -97,6 +97,12 @@ function sandboxName(runId: string): string {
 
 /** Base64 transfer chunks: a multiple of 4 so each chunk decodes on its own. */
 const B64_CHUNK = 60_000;
+/**
+ * How long one streamed command (an agent run, a stage, a setup command) may take when the
+ * caller names no timeout. ComputeSDK's platform applies its own default when none is given
+ * (minutes, not hours), which killed long agent runs with "seed daemon: command timed out".
+ */
+const DEFAULT_EXEC_TIMEOUT_MS = 60 * 60 * 1000;
 
 function buildClient(options: ComputeSdkSandboxProviderOptions): ComputeSdkClient {
   const apiKey = options.apiKey?.trim();
@@ -284,13 +290,27 @@ export class ComputeSdkSandboxProvider implements SandboxProvider {
         `  printf '%s\\t' "$t"; base64 -w0 "$t"; printf '\\n'`,
         `fi`,
       ].join("\n");
-      const res = await instance.runCommand(script);
+      // Plain runCommand output is cut to its tail past the provider's cap, which drops the
+      // "<path>\t" prefix the parser needs (a large patch looked like "the sandbox didn't
+      // return the patch"). Streaming callbacks deliver every chunk, so read through them.
+      let streamed = "";
+      const res = await instance.runCommand(script, {
+        onStdout: (data) => {
+          if (data) streamed += data;
+        },
+      });
       if (res.exitCode !== 0) {
         throw new Error(
           `ComputeSDK getFiles('${path}') failed (exit ${res.exitCode}): ${res.stderr.trim().slice(0, 200)}`,
         );
       }
-      for (const line of res.stdout.split("\n")) {
+      if (!streamed && res.truncated) {
+        throw new Error(
+          `ComputeSDK getFiles('${path}') was truncated by the provider (${res.stdout.length} chars returned).`,
+        );
+      }
+      const stdout = streamed || res.stdout;
+      for (const line of stdout.split("\n")) {
         const tab = line.indexOf("\t");
         if (tab <= 0) continue;
         const file = line.slice(0, tab);
@@ -326,11 +346,12 @@ export class ComputeSdkSandboxProvider implements SandboxProvider {
       wake = undefined;
     };
 
+    const timeoutMs = req.timeoutSec ? req.timeoutSec * 1000 : DEFAULT_EXEC_TIMEOUT_MS;
     void instance
       .runCommand(command, {
         cwd: req.cwd ?? this.workspaceDir,
         ...(req.env ? { env: req.env } : {}),
-        ...(req.timeoutSec ? { timeout: req.timeoutSec * 1000 } : {}),
+        timeout: timeoutMs,
         onStdout: (data) => {
           if (!data) return;
           streamed = true;

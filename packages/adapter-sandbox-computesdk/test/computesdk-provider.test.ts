@@ -7,7 +7,7 @@ import {
   type ComputeSdkSandboxProviderOptions,
 } from "../src/index.ts";
 
-type RunResult = { stdout?: string; stderr?: string; exitCode?: number };
+type RunResult = { stdout?: string; stderr?: string; exitCode?: number; streamedStdout?: string; truncated?: boolean };
 
 class FakeInstance implements ComputeSdkInstance {
   instanceId = "sbx-1";
@@ -38,12 +38,18 @@ class FakeInstance implements ComputeSdkInstance {
   async runCommand(
     command: string,
     options?: Parameters<ComputeSdkInstance["runCommand"]>[1],
-  ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+  ): Promise<{ stdout: string; stderr: string; exitCode: number; truncated?: boolean }> {
     this.commands.push({ command, options: options as Record<string, unknown> | undefined });
     const result = this.respond(command) ?? {};
-    if (options?.onStdout && result.stdout) options.onStdout(result.stdout);
+    const streamed = result.streamedStdout ?? result.stdout;
+    if (options?.onStdout && streamed) options.onStdout(streamed);
     if (options?.onStderr && result.stderr) options.onStderr(result.stderr);
-    return { stdout: result.stdout ?? "", stderr: result.stderr ?? "", exitCode: result.exitCode ?? 0 };
+    return {
+      stdout: result.stdout ?? "",
+      stderr: result.stderr ?? "",
+      exitCode: result.exitCode ?? 0,
+      ...(result.truncated ? { truncated: true } : {}),
+    };
   }
 
   async destroy(): Promise<void> {
@@ -190,6 +196,32 @@ describe("ComputeSdkSandboxProvider", () => {
     expect(files["missing.patch"]).toBeUndefined();
   });
 
+  test("getFiles reads through streaming callbacks when plain stdout is truncated", async () => {
+    const content = "large patch ".repeat(2000);
+    const b64 = Buffer.from(content).toString("base64");
+    const { provider, instance } = makeProvider((command) => {
+      if (command.includes("t=/workspace/big.patch")) {
+        return {
+          stdout: `${b64.slice(0, 40)}tail`,
+          streamedStdout: `/workspace/big.patch\t${b64}\n`,
+          truncated: true,
+        };
+      }
+      return {};
+    });
+    const handle = { sandboxId: "sbx-1", providerId: "computesdk", runId: "run-1", workspaceDir: "/workspace" };
+
+    const files = await provider.getFiles(handle, ["big.patch"]);
+    expect(new TextDecoder().decode(files["big.patch"])).toBe(content);
+    expect(typeof instance.commands[0]?.options?.onStdout).toBe("function");
+  });
+
+  test("getFiles fails clearly when a provider truncates output without streaming", async () => {
+    const { provider } = makeProvider(() => ({ stdout: "tail-without-prefix", truncated: true, streamedStdout: "" }));
+    const handle = { sandboxId: "sbx-1", providerId: "computesdk", runId: "run-1", workspaceDir: "/workspace" };
+    await expect(provider.getFiles(handle, ["big.patch"])).rejects.toThrow(/truncated/);
+  });
+
   test("execStream streams stdout/stderr chunks and the exit code", async () => {
     const { provider, instance } = makeProvider(() => ({
       stdout: "hello\n",
@@ -207,7 +239,7 @@ describe("ComputeSdkSandboxProvider", () => {
       { stream: "exit", code: 3 },
     ]);
     expect(instance.commands[0]?.command).toBe("bash -lc 'echo hello'");
-    expect(instance.commands[0]?.options).toMatchObject({ cwd: "/workspace" });
+    expect(instance.commands[0]?.options).toMatchObject({ cwd: "/workspace", timeout: 60 * 60 * 1000 });
   });
 
   test("execStream reports a pre-aborted signal without running anything", async () => {
