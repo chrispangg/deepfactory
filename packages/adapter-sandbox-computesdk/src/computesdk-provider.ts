@@ -221,6 +221,8 @@ function placementMetadataFromInfo(info: ComputeSdkInstanceInfo | undefined): Re
   pick("provider", info.provider);
   pick("providerSandboxId");
   pick("region");
+  pick("uid");
+  pick("sandboxUid");
   pick("image");
   pick("requestedImage");
   pick("placement");
@@ -371,9 +373,10 @@ export class ComputeSdkSandboxProvider implements SandboxProvider {
 
     const warnings: SandboxWarning[] = [];
     let placementMetadata: Record<string, unknown> = {};
+    let preflightReport: Record<string, unknown> = {};
     try {
       placementMetadata = await this.capturePlacementMetadata(instance);
-      await this.preflight(instance, placementMetadata);
+      preflightReport = await this.preflight(instance, placementMetadata);
       for (const command of setupCommands) {
         const result = await instance.runCommand(command, {
           cwd: this.workspaceDir,
@@ -413,6 +416,14 @@ export class ComputeSdkSandboxProvider implements SandboxProvider {
         targetRef: req.target.targetRef,
         ...(template ? { template } : {}),
         ...placementMetadata,
+        ...(preflightReport.sandboxUid !== undefined
+          ? { sandboxUid: preflightReport.sandboxUid }
+          : placementMetadata.sandboxUid !== undefined
+            ? { sandboxUid: placementMetadata.sandboxUid }
+            : placementMetadata.uid !== undefined
+              ? { sandboxUid: placementMetadata.uid }
+              : {}),
+        preflight: preflightReport,
       },
     };
   }
@@ -427,8 +438,12 @@ export class ComputeSdkSandboxProvider implements SandboxProvider {
     }
   }
 
-  private async preflight(instance: ComputeSdkInstance, placement: Record<string, unknown>): Promise<void> {
+  private async preflight(
+    instance: ComputeSdkInstance,
+    placement: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
     const timeout = this.preflightTimeoutMs;
+    const report: Record<string, unknown> = { runtimeDirParent: this.runtimeDirParent };
     const failure = (
       code: ComputeSdkSandboxErrorCode,
       detail: string,
@@ -439,7 +454,7 @@ export class ComputeSdkSandboxProvider implements SandboxProvider {
         `ComputeSDK sandbox '${instance.instanceId}' failed preflight: ${detail}${formatPlacement(placement)}`,
         {
           sandboxId: instance.instanceId,
-          metadata: placement,
+          metadata: { ...placement, preflight: { ...report } },
           ...(options.cause !== undefined ? { cause: options.cause } : {}),
           ...(options.classification ? { classification: options.classification } : {}),
         },
@@ -450,6 +465,7 @@ export class ComputeSdkSandboxProvider implements SandboxProvider {
       try {
         result = await instance.runCommand(command, { timeout });
       } catch (error) {
+        report.failed = label;
         const message = errorMessage(error);
         if (looksLikeTimeout(message)) {
           throw failure("computesdk.preflight-timeout", `${label} timed out after ${timeout}ms: ${message}`, {
@@ -459,6 +475,7 @@ export class ComputeSdkSandboxProvider implements SandboxProvider {
         throw failure(failureCode, `${label} failed: ${message}`, { cause: error });
       }
       if (result.timedOut || result.exitCode === 124) {
+        report.failed = label;
         throw failure("computesdk.preflight-timeout", `${label} timed out after ${timeout}ms`, {});
       }
       return result;
@@ -468,26 +485,34 @@ export class ComputeSdkSandboxProvider implements SandboxProvider {
     const mkdirCommand = `mkdir -p ${shQuote(this.workspaceDir)}`;
     const mkdir = await probe(mkdirCommand, "computesdk.setup-command-failed", "workspace creation");
     if (mkdir.exitCode !== 0) {
+      report.mkdir = "failed";
+      report.failed = "workspace creation";
       const output = `${mkdir.stderr}\n${mkdir.stdout}`.trim();
       const code = looksLikeMissingShell(output)
         ? "computesdk.shell-missing"
         : "computesdk.setup-command-failed";
       throw failure(code, `'${mkdirCommand}' exited ${mkdir.exitCode}: ${output.slice(0, 200)}`, {});
     }
+    report.mkdir = "ok";
 
     // 2. /bin/sh can run a trivial command (some placements report running before the shell works).
     const shell = await probe("/bin/sh -c true", "computesdk.shell-missing", "/bin/sh readiness probe");
     if (shell.exitCode !== 0) {
+      report.shell = "failed";
+      report.failed = "/bin/sh readiness probe";
       throw failure(
         "computesdk.shell-missing",
         `/bin/sh could not run 'true' (exit ${shell.exitCode}): ${(shell.stderr || shell.stdout).trim().slice(0, 200)}`,
         {},
       );
     }
+    report.shell = "ok";
 
-    // 3. The workspace exists and is empty before the clone/agent writes into it.
+    // 3. The workspace exists and is empty before the clone/agent writes into it. The same probe
+    // also records the effective uid for failure diagnostics.
     const workspace = shQuote(this.workspaceDir);
     const workspaceProbe = [
+      `printf 'computesdk.uid=%s\\n' "$(id -u 2>/dev/null || echo unknown)"`,
       `if [ ! -d ${workspace} ]; then printf 'computesdk.workspace-missing\\n'; exit 21; fi`,
       `if [ -n "$(ls -A ${workspace} 2>/dev/null)" ]; then printf 'computesdk.workspace-not-empty\\n'; exit 22; fi`,
     ].join("; ");
@@ -497,10 +522,17 @@ export class ComputeSdkSandboxProvider implements SandboxProvider {
       "workspace readiness probe",
     );
     const workspaceOutput = `${workspaceResult.stdout}\n${workspaceResult.stderr}`.trim();
+    const uidMatch = workspaceOutput.match(/computesdk\.uid=(\S+)/);
+    if (uidMatch) {
+      const raw = uidMatch[1]!;
+      report.sandboxUid = /^\d+$/.test(raw) ? Number(raw) : raw;
+    }
     if (
       workspaceResult.exitCode !== 0 ||
       /computesdk\.workspace-(?:not-empty|missing)/.test(workspaceOutput)
     ) {
+      report.workspace = "failed";
+      report.failed = "workspace readiness probe";
       const missing =
         workspaceResult.exitCode === 21 || /computesdk\.workspace-missing/.test(workspaceOutput);
       throw failure(
@@ -511,6 +543,7 @@ export class ComputeSdkSandboxProvider implements SandboxProvider {
         {},
       );
     }
+    report.workspace = "empty";
 
     // 4. The harness runtime-dir parent (or, when it is unwritable, the fallback root the engine
     // stages into for non-root placements) can be created and is writable on this placement.
@@ -544,13 +577,21 @@ export class ComputeSdkSandboxProvider implements SandboxProvider {
         "fallback runtime-dir readiness probe",
       );
       if (!fallbackResult.writable) {
+        report.runtimeDir = "unwritable";
+        report.runtimeDirFallback = "unwritable";
+        report.failed = "runtime-dir readiness probe";
         throw failure(
           "computesdk.runtime-dir-unwritable",
           `harness runtime-dir parent '${this.runtimeDirParent}' and fallback root '${FALLBACK_RUNTIME_DIR_ROOT}' are not writable: ${runtimeResult.detail || fallbackResult.detail}`,
           {},
         );
       }
+      report.runtimeDir = "fallback";
+      report.runtimeDirFallback = "writable";
+    } else {
+      report.runtimeDir = "writable";
     }
+    return report;
   }
 
   async putFiles(handle: SandboxHandle, files: Record<string, Uint8Array | string>): Promise<void> {

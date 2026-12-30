@@ -160,12 +160,14 @@ already includes Bun and a cached Playwright Chromium.
    `template`, `modules`, `size`, `providerOrder`, `timeout` and the run's environment (`envs`). When
    the sandbox exposes `getInfo()`, DeepFactory copies the actual placement (`provider`, `region`,
    `image`, `placement`, `providerSandboxId`, `platformStatus`) into the handle metadata so a failed
-   run can say which ComputeSDK provider was used.
+   run can say which ComputeSDK provider was used. It also records `sandboxUid` and a redacted
+   `preflight` report (mkdir, shell, workspace, runtime-dir, and uid) on the handle and on failure
+   metadata.
 3. Before returning the handle, `allocate` runs readiness preflight probes with an explicit 30-second
    timeout each (configurable through the adapter's `preflightTimeoutMs` option):
    - create `workspaceDir` and check the command succeeded;
    - verify `/bin/sh` can execute a trivial command;
-   - verify `workspaceDir` exists and is empty;
+   - verify `workspaceDir` exists and is empty (and record the sandbox user's uid);
    - verify the harness runtime-dir parent (`/run/factory` by default, configurable through
      `runtimeDirParent`) can be created and is writable, or—when a non-root placement cannot write
      it—that the `/tmp/.deepfactory` fallback root used by harness staging can be created and is
@@ -173,10 +175,13 @@ already includes Bun and a cached Playwright Chromium.
 
    If a probe fails, the sandbox is destroyed before `allocate` throws a typed
    `ComputeSdkSandboxError` with `code`, `classification` (`temporary` when a different placement may
-   work), `sandboxId` and the placement metadata. Codes include `computesdk.shell-missing`,
+   work), `sandboxId` and the placement/preflight metadata. Codes include `computesdk.shell-missing`,
    `computesdk.workspace-missing`, `computesdk.workspace-not-empty`,
    `computesdk.runtime-dir-unwritable`, `computesdk.setup-command-failed`,
-   `computesdk.preflight-failed` and `computesdk.preflight-timeout`.
+   `computesdk.preflight-failed` and `computesdk.preflight-timeout`. The run engine retries
+   temporary preflight/placement failures, staging permission failures, transient clone/network
+   failures, and pre-activity model connection failures on a fresh sandbox (up to three attempts by
+   default) with non-fatal `PRE_AGENT_RETRY` diagnostics; fatal auth/branch/config errors do not retry.
 4. The runner's `setupCommands` run with an explicit 30-second timeout each (configurable through
    `setupCommandTimeoutMs`); a non-zero exit or timeout adds a `computesdk.setup-command-failed`
    warning and the run continues.
@@ -212,8 +217,8 @@ Capabilities reported by the provider: Linux only, live exec, one isolated sandb
   success from another placement is never reused. If the gateway test fails, the run falls back to
   direct provider keys with a `MODEL_CALLED_BY_AGENT` warning that records the gateway's redacted
   host and port. A Pi `Connection error`, `ECONNREFUSED`, or `ETIMEDOUT` with no agent activity is
-  classified as transient and retried once (`MODEL_CONNECTION_RETRY`), using Pi's staged retry
-  settings.
+  classified as transient, releases the bad sandbox, and retries the pre-agent setup on a fresh
+  sandbox (`MODEL_CONNECTION_RETRY` plus `PRE_AGENT_RETRY`), using Pi's staged retry settings.
 - **Billing.** ComputeSDK runs the sandbox on a managed provider (or one you bring with BYOK) — the
   sandbox keeps billing until it is destroyed or its lifetime expires, so keep `lifetimeMinutes` tight.
 - **The run's time limit** (`limits.hours`) still applies on top of `lifetimeMinutes`; the **disk

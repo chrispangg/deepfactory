@@ -18,7 +18,7 @@ If the network checks fail with "can't reach this server" or time out, container
 - Docker-in-Docker (`docker-compose.dind.yml`): `packages/core/test/runtime-azure.test.ts` checks that the second Docker has no network port and the server no host socket. After changing it, start the stack and run an agent that tries the second Docker, PostgreSQL and the server. All must be closed, with the internet open.
 - Which addresses count as private: `packages/adapter-sandbox-docker/test/private-addresses.test.ts`.
 - A worker's secrets reach the agent, but not the sandbox's own environment: `packages/core/test/staged-config.test.ts`.
-- ComputeSDK allocation preflight, placement metadata, and setup timeout warnings (fake instances): `packages/adapter-sandbox-computesdk/test/computesdk-provider.test.ts`.
+- ComputeSDK allocation preflight, placement/uid/preflight metadata, setup timeout warnings, and the engine's fresh-sandbox pre-agent retry with diagnostics (fake instances): `packages/adapter-sandbox-computesdk/test/computesdk-provider.test.ts` and `packages/core/test/pre-agent-retry.test.ts`.
 - Link escapes: `packages/adapter-sandbox-docker/test/links.test.ts`.
 - Aborts: `packages/adapter-sandbox-docker/test/stop.test.ts`.
 

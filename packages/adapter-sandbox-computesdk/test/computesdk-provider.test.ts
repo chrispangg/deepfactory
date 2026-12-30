@@ -197,6 +197,7 @@ describe("ComputeSdkSandboxProvider", () => {
       sandboxId: "sbx-1",
     });
     expect(error.message).toMatch(/failed preflight.*mkdir -p \/workspace/);
+    expect(error.metadata?.preflight).toMatchObject({ mkdir: "failed", failed: "workspace creation" });
     expect(instance.destroyed).toBe(true);
   });
 
@@ -298,7 +299,11 @@ describe("ComputeSdkSandboxProvider", () => {
         platformStatus: "running",
       },
     };
-    const { provider } = makeProvider(() => ({}), {}, info);
+    const { provider } = makeProvider(
+      (command) => (command.includes("ls -A /workspace") ? { stdout: "computesdk.uid=1000\n" } : {}),
+      {},
+      info,
+    );
     const target = await provider.resolveRunner({
       ...runner,
       extensions: { "x-computesdk": { template: "pi" } },
@@ -314,6 +319,14 @@ describe("ComputeSdkSandboxProvider", () => {
       image: "ghcr.io/computesdk/pi:1",
       placement: { source: "house", size: "medium" },
       platformStatus: "running",
+      sandboxUid: 1000,
+      preflight: {
+        mkdir: "ok",
+        shell: "ok",
+        workspace: "empty",
+        runtimeDir: "writable",
+        sandboxUid: 1000,
+      },
     });
   });
 
@@ -325,7 +338,10 @@ describe("ComputeSdkSandboxProvider", () => {
     const target = await provider.resolveRunner(runner);
     const handle = await provider.allocate({ runId: "run-1", target, env: {} });
     expect(handle.sandboxId).toBe("sbx-1");
-    expect(handle.metadata).toEqual({ targetRef: "computesdk:router" });
+    expect(handle.metadata).toMatchObject({
+      targetRef: "computesdk:router",
+      preflight: { mkdir: "ok", shell: "ok", workspace: "empty", runtimeDir: "writable" },
+    });
   });
 
   test("allocate passes setup timeouts and records setup warnings on failures", async () => {

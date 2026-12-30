@@ -64,6 +64,19 @@ import { LimitedSandbox, type ReachedLimit } from "./limited-sandbox.ts";
 import { DEFAULT_RUN_LIMITS, MAX_CHILD_RUNS } from "./run-limits.ts";
 import { ModelConnector, type ModelAccess } from "./model-access.ts";
 import { isTransientPiConnectionError } from "./pi-harness.ts";
+import {
+  buildPreAgentDiagnostics,
+  classifyPreAgentError,
+  classifyPreAgentModelConnection,
+  PRE_AGENT_RETRY_CODE,
+  preAgentRetryDelayMs,
+  preAgentRunErrorCode,
+  resolvePreAgentRetryOptions,
+  sanitizeDiagnosticText,
+  type PreAgentErrorClassification,
+  type PreAgentRetryOptions,
+  type ResolvedPreAgentRetryOptions,
+} from "./pre-agent-retry.ts";
 import { ModelGateway, type ModelSession } from "./model-gateway.ts";
 import type { ModelCall, ModelPrices } from "./model-usage.ts";
 import { joinNames, type StageConflict } from "./parallel-stages.ts";
@@ -228,6 +241,8 @@ export interface CloudAgentRunEngineOptions {
   budgets?: RunBudgetConfig & TaskBudget & { repos?: Partial<RepoBudget> };
   /** Prices for models that DeepFactory doesn't know, or to use instead of the ones it does. */
   modelPrices?: ModelPrices;
+  /** Bounded fresh-sandbox retries for transient pre-agent placement/network failures. */
+  preAgentRetry?: PreAgentRetryOptions;
   /**
    * Public base URL that reaches this server (e.g. a Cloudflare Tunnel hostname). With it, remote
    * sandboxes call the model gateway and the MCP bridge through it, instead of their agents calling
@@ -320,8 +335,34 @@ const AGENT_ACTIVITY: ReadonlySet<NormalizedEvent["kind"]> = new Set([
   "usage",
 ]);
 
-/** One extra attempt for a transient model connection error before the agent has done any work. */
-const MAX_PRE_AGENT_MODEL_CONNECTION_RETRIES = 1;
+/** Emits one structured, redacted line per pre-agent retry or failed run. */
+function logRunDiagnostic(
+  event: "pre_agent_retry" | "run_failure",
+  runId: string,
+  data: Record<string, unknown>,
+  redactor: SecretRedactor,
+): void {
+  try {
+    const safe = redactor.redactUnknown({ runId, ...data }) as Record<string, unknown>;
+    console.warn(`[cloud-agent-run] ${event} ${JSON.stringify(safe)}`);
+  } catch {
+    console.warn(`[cloud-agent-run] ${event} ${JSON.stringify({ runId })}`);
+  }
+}
+
+function sleepForRetry(ms: number, signal: AbortSignal): Promise<void> {
+  if (ms <= 0 || signal.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(done, ms);
+    const onAbort = () => done();
+    function done() {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
 
 function extractRunBudget(inputs: Record<string, unknown> | undefined): RunBudgetConfig | undefined {
   const raw = inputs?.budget;
@@ -487,6 +528,7 @@ export class CloudAgentRunEngine {
   private readonly coordinatorDebounceMs: number;
   private readonly limits: SandboxLimits;
   private readonly budgets?: RunBudgetConfig & TaskBudget;
+  private readonly preAgentRetry: ResolvedPreAgentRetryOptions;
   readonly usageLimits: UsageLimits;
   private multiAgentMcp?: MultiAgentMcpConfig;
   private readonly onRunEvent?: CloudAgentRunEngineOptions["onRunEvent"];
@@ -538,6 +580,7 @@ export class CloudAgentRunEngine {
     this.maxHandoffBytes = options.maxHandoffBytes;
     this.coordinatorDebounceMs = Math.max(0, options.coordinatorDebounceMs ?? DEFAULT_COORDINATOR_DEBOUNCE_MS);
     this.limits = { ...DEFAULT_RUN_LIMITS, ...options.limits };
+    this.preAgentRetry = resolvePreAgentRetryOptions(options.preAgentRetry);
     this.slots = new RunSlots(options.concurrency);
     this.budgets = options.budgets;
     this.usageLimits = new UsageLimits(options);
@@ -1835,6 +1878,15 @@ export class CloudAgentRunEngine {
     let leftover: string | undefined;
     let modelSession: ModelSession | undefined;
     let activeTurn: { message: RunMessageRecord; saved: boolean } | undefined;
+    let modelAccess: ModelAccess = { authEnv: {} };
+    let preAgentAttempts = 0;
+    const maxPreAgentAttempts = this.preAgentRetry.maxAttempts;
+    let lastPreAgentFailure:
+      | { classification: PreAgentErrorClassification; diagnostics: Record<string, unknown> }
+      | undefined;
+    let failureDiagnostics: Record<string, unknown> | undefined;
+    let preAgentSetupFailed = false;
+    const preAgentFailureHistory: Array<Record<string, unknown>> = [];
 
     const stopAtLimit = async (limit: ReachedLimit) => {
       if (reachedLimit || takenOver) return;
@@ -2015,237 +2067,10 @@ export class CloudAgentRunEngine {
         ...(mcpRunToken ? { __SF_MCP_TOKEN__: mcpRunToken } : {}),
       });
       this.activeRedactors.set(runId, redactor);
-      const serverUrls: string[] = mcpUrl ? [mcpUrl] : [];
-
+      const baseMcpUrl = mcpUrl;
       const runner = resolveRunner(effectiveFactory, initialRun.runnerName);
       const target = await this.sandboxProvider.resolveRunner(runner);
-      if (modelSession) serverUrls.push(modelSession.url);
       await this.stateStore.updateRun(runId, { sandboxTarget: target.targetRef });
-
-      sandbox = await LimitedSandbox.allocate(
-        this.sandboxProvider,
-        {
-          taskId: initialRun.taskId,
-          runId,
-          target,
-          isServerFactory: !initialRun.factorySource,
-          // Secrets go to the agent's own process, because the sandbox's environment can be read by
-          // anything in it for as long as it exists.
-          env: withBothSettingNames({ DEEPFACTORY_RUN_ID: runId }),
-          networkPolicy: findNetworkPolicy(effectiveFactory, initialRun.workerName),
-          serverUrls,
-        },
-        { limits: this.limits, onLimit: (limit) => void stopAtLimit(limit).catch(() => {}) },
-      );
-      handle = sandbox.handle;
-      // A sandbox that can't use the egress proxy (ComputeSDK, Azure ACA) reaches the MCP bridge
-      // through the server's public URL, when it has one.
-      if (mcpUrl) {
-        mcpUrl =
-          handle.serverUrls?.[0] ??
-          (this.publicUrl ? `${this.publicUrl}${MULTI_AGENT_MCP_PATH}` : mcpUrl);
-      }
-
-      let modelAccess: ModelAccess = { authEnv };
-      if (modelSession) {
-        modelAccess = await this.modelConnector.connect({
-          session: modelSession,
-          sessionUrl:
-            handle.serverUrls?.at(-1) ??
-            (handle.rootDir ? modelSession.url : modelSession.publicUrl),
-          harness,
-          sandbox: this.sandboxProvider,
-          handle,
-          targetRef: target.targetRef,
-          authEnv,
-          model: initialRun.model,
-          signal: runAbort.signal,
-        });
-      }
-
-      if (initialRun.factorySource && !modelAccess.endpoints && !harness.callsNoModel) {
-        const reason = modelAccess.reason ?? `the server doesn't support '${harness.type}'`;
-        throw new Error(
-          `A repo's own factory only runs with agents whose model the server calls, so that it can limit what they spend. This agent would call its model itself, because ${reason}.`,
-        );
-      }
-
-      // Phase A: Hydrate repository if configured
-      if (initialRun.repoSpec) {
-        // A request the agent left open mustn't change files while they're committed.
-        this.activeWorkspaces.delete(runId);
-        await workspace?.lastTask;
-        const forgeName = initialRun.repoSpec.codeForge ?? "github";
-        const codeForge = this.codeForges[forgeName];
-        repoMeta = await hydrateWorkspaceRepo({
-          sandbox: this.sandboxProvider,
-          handle,
-          runId,
-          repoSpec: initialRun.repoSpec,
-          codeForge,
-          repoCache: this.repoCache,
-          secretScope,
-          signal: runAbort.signal,
-        });
-        const snapshotKeys = readStartSnapshotKeys(initialRun);
-        if (snapshotKeys.length > 0) {
-          const isSameTask = !isSubAgentChildRun(initialRun);
-          const start = await startFromSnapshots({
-            artifacts: this.artifactStore,
-            sandbox: this.sandboxProvider,
-            handle,
-            snapshotKeys,
-            repoMeta,
-            isSameTask,
-            maxBytes: this.maxHandoffBytes,
-            signal: runAbort.signal,
-          });
-          repoMeta = start.repoMeta;
-          // A parent hears about these when it starts its child.
-          if (isSameTask && !latestSnapshotKey) await reportMissingFiles(start.leftOut);
-        }
-      }
-
-      // Restore prior snapshot for cloud-to-cloud follow-up or Blueprint stage continuation
-      let hasSavedSession = false;
-      if (latestSnapshotKey) {
-        const { missingFiles, hasSession } = await restoreWorkspaceSnapshot({
-          artifacts: this.artifactStore,
-          sandbox: this.sandboxProvider,
-          handle,
-          snapshotKey: latestSnapshotKey,
-          signal: runAbort.signal,
-        });
-        hasSavedSession = hasSession;
-        await reportMissingFiles(missingFiles);
-      }
-      // A Blueprint stage that continues its worker's conversation restores the workspace from the
-      // stage before it, so the worker's session files come from the session's own snapshot.
-      const sessionSnapshotKey =
-        typeof initialRun.inputs?.sessionSnapshotKey === "string"
-          ? initialRun.inputs.sessionSnapshotKey
-          : undefined;
-      if (sessionSnapshotKey && sessionSnapshotKey !== latestSnapshotKey) {
-        try {
-          const { hasSession } = await restoreWorkspaceSnapshot({
-            artifacts: this.artifactStore,
-            sandbox: this.sandboxProvider,
-            handle,
-            snapshotKey: sessionSnapshotKey,
-            sessionOnly: true,
-            signal: runAbort.signal,
-          });
-          hasSavedSession = hasSavedSession || hasSession;
-        } catch {
-          // The workspace is still there; the agent then starts a new conversation and reports it.
-        }
-      }
-
-      // Stage harness system prompt, skills, MCP servers (including deepfactory-agents bridge), and worker hooks
-      const stagedMcpServers: Record<string, McpServerEntry> = {
-        ...(worker?.mcpServers ?? {}),
-      };
-      let stagedSystemPrompt =
-        worker?.prompt ??
-        "You are a DeepFactory cloud software engineering agent. Inspect the workspace, make requested changes carefully, verify with tests, and summarize your work clearly.";
-
-      if (mcpEnabled && mcpUrl && mcpRunToken) {
-        stagedMcpServers[MULTI_AGENT_MCP_SERVER_NAME] = {
-          url: mcpUrl,
-          headers: { Authorization: `Bearer ${mcpRunToken}` },
-        };
-        stagedSystemPrompt = `${stagedSystemPrompt.trim()}${buildMultiAgentSystemPromptHint(runId, {
-          isChild: isSubAgent && readStartSnapshotKeys(initialRun).length > 0,
-          ...(initialRun.factorySource ? { maxChildRuns: isSubAgent ? 0 : MAX_CHILD_RUNS } : {}),
-        })}`;
-      }
-
-      // Portable zero-bind-mount Workspace Library materialization & auto-context injection
-      if (effectiveWorkspaceId) {
-        const workspaceRecord = await this.stateStore.getWorkspace(effectiveWorkspaceId);
-        if (workspaceRecord) {
-          const materialized = await materializeWorkspaceStoreInSandbox({
-            sandbox: this.sandboxProvider,
-            handle,
-            workspaceLibrary: this.workspaceLibrary,
-            workspaceId: effectiveWorkspaceId,
-            runId,
-            redactor,
-            signal: runAbort.signal,
-          });
-          stagedSystemPrompt = `${stagedSystemPrompt.trim()}${buildWorkspaceWorkerContextSection({
-            workspace: workspaceRecord,
-            runId,
-            storeDir: materialized.storeDir,
-            mediaDir: materialized.mediaDir,
-            materializedPaths: materialized.materializedPaths,
-            memoryContent: materialized.memoryContent,
-            allowedWritePaths,
-            mcpLibraryToolsAvailable: Boolean(mcpEnabled && mcpUrl && mcpRunToken),
-            redactor,
-          })}`;
-        }
-      }
-
-      const workerHooks = worker?.hooks ?? [];
-      if (factorySource && workerHooks.length > 0) {
-        throw new HookStagingError(
-          "UNSUPPORTED_HOOK_FORMAT",
-          "Hooks aren't allowed in a repository's own factory.",
-        );
-      }
-      const activeHandle = handle;
-      if (latestSnapshotKey) {
-        await removeLegacyStagedFiles(this.sandboxProvider, handle, runAbort.signal);
-      }
-      const staged = await stageHarnessFiles({
-        sandbox: this.sandboxProvider,
-        handle: activeHandle,
-        harness,
-        signal: runAbort.signal,
-        validate: (files, activeHarness) =>
-          assertStagedOutsideWorkspace(
-            Object.keys(files),
-            activeHandle.workspaceDir,
-            activeHarness.type,
-          ),
-        build: async (activeHarness) => {
-          const runtimeDir = resolveInSandbox(
-            activeHandle.rootDir,
-            harnessRuntimeDir(activeHarness),
-          );
-          const stagedHooks =
-            workerHooks.length > 0
-              ? await buildHookStagedFiles(
-                  workerHooks,
-                  activeHarness.type,
-                  runtimeDir,
-                  (hookPath) => this.sandboxProvider.getFiles(activeHandle, [hookPath]),
-                )
-              : {};
-          return {
-            ...activeHarness.buildStagedFiles({
-              systemPrompt: stagedSystemPrompt,
-              skills: worker?.skills ?? [],
-              mcpServers: stagedMcpServers,
-              ...(workerHooks.length > 0 ? { hooks: workerHooks } : {}),
-              ...(activeHandle.rootDir ? { rootDir: activeHandle.rootDir } : {}),
-              modelEndpoints: modelAccess.endpoints,
-            }),
-            ...stagedHooks,
-          };
-        },
-      });
-      harness = staged.harness;
-
-      if (sessionId && hasSavedSession && harness.buildSessionImport) {
-        const { rootDir } = handle;
-        await runSessionCommand(handle, harness.buildSessionImport({ sessionId, rootDir }));
-      }
-
-      workspace = { handle, repoMeta, redactor, lastTask: Promise.resolve() };
-      this.activeWorkspaces.set(runId, workspace);
-
       const reportLostSession = () =>
         this.emit(
           runId,
@@ -2257,11 +2082,348 @@ export class CloudAgentRunEngine {
           },
           emitMeta,
         );
-      let isFirstTurn = true;
-      const modelConnectionRetries = new Map<string, number>();
 
-      // Phase B: Execute all queued turns inside this live sandbox
-      while (true) {
+      const emitPreAgentRetry = async (
+        classification: PreAgentErrorClassification,
+        diagnostics: Record<string, unknown>,
+        options: { nextAttempt: number; modelConnection?: boolean },
+      ): Promise<void> => {
+        const attempt = Number(diagnostics.attempt ?? 1);
+        const maxAttempts = Number(diagnostics.maxAttempts ?? this.preAgentRetry.maxAttempts);
+        const code = String(diagnostics.code ?? classification.code);
+        const reason = redactor.redactString(String(diagnostics.reason ?? classification.reason));
+        const metadata = redactor.redactUnknown({
+          ...diagnostics,
+          nextAttempt: options.nextAttempt,
+        }) as Record<string, unknown>;
+        const message = `Pre-agent attempt ${attempt} of ${maxAttempts} failed (${code}): ${reason || "unknown error"}. Retrying on a fresh sandbox.`;
+        await this.emit(
+          runId,
+          { kind: "error", code: PRE_AGENT_RETRY_CODE, message, fatal: false, metadata },
+          emitMeta,
+        );
+        if (options.modelConnection) {
+          await this.emit(
+            runId,
+            {
+              kind: "error",
+              code: "MODEL_CONNECTION_RETRY",
+              message: `Agent '${harness.type}' couldn't reach its model before doing any work${reason ? ` (${reason})` : ""}. Trying once more in a fresh sandbox.`,
+              fatal: false,
+              metadata,
+            },
+            emitMeta,
+          );
+        }
+        logRunDiagnostic(
+          "pre_agent_retry",
+          runId,
+          {
+            attempt,
+            nextAttempt: options.nextAttempt,
+            maxAttempts,
+            code,
+            classification: classification.classification,
+            retryable: classification.retryable,
+            harnessType: harness.type,
+            reason,
+            sandboxId: metadata.sandboxId,
+            provider: metadata.provider,
+            providerSandboxId: metadata.providerSandboxId,
+            region: metadata.region,
+            image: metadata.image,
+            sandboxUid: metadata.sandboxUid,
+          },
+          redactor,
+        );
+      };
+
+      const cleanupPreAgentAttempt = async (): Promise<void> => {
+        this.activeWorkspaces.delete(runId);
+        await workspace?.lastTask.catch(() => {});
+        workspace = undefined;
+        modelSession?.setRoutes([]);
+        const failedSandbox = sandbox;
+        sandbox = undefined;
+        handle = null;
+        repoMeta = undefined;
+        harness = registeredHarness;
+        modelAccess = { authEnv };
+        if (failedSandbox) await failedSandbox.release().catch(() => {});
+      };
+
+      preAgentLoop: for (let attempt = 1; attempt <= maxPreAgentAttempts; attempt += 1) {
+        preAgentAttempts = attempt;
+        let retryFreshSandbox = false;
+        let hasSavedSession = false;
+        let mcpUrl = baseMcpUrl;
+        preAgentSetupFailed = false;
+        lastPreAgentFailure = undefined;
+        try {
+          harness = registeredHarness;
+          modelAccess = { authEnv };
+          repoMeta = undefined;
+          workspace = undefined;
+          mcpUrl = baseMcpUrl;
+          const serverUrls: string[] = mcpUrl ? [mcpUrl] : [];
+          if (modelSession) serverUrls.push(modelSession.url);
+
+          sandbox = await LimitedSandbox.allocate(
+            this.sandboxProvider,
+            {
+              taskId: initialRun.taskId,
+              runId,
+              target,
+              isServerFactory: !initialRun.factorySource,
+              // Secrets go to the agent's own process, because the sandbox's environment can be read by
+              // anything in it for as long as it exists.
+              env: withBothSettingNames({ DEEPFACTORY_RUN_ID: runId }),
+              networkPolicy: findNetworkPolicy(effectiveFactory, initialRun.workerName),
+              serverUrls,
+            },
+            { limits: this.limits, onLimit: (limit) => void stopAtLimit(limit).catch(() => {}) },
+          );
+          handle = sandbox.handle;
+          // A sandbox that can't use the egress proxy (ComputeSDK, Azure ACA) reaches the MCP bridge
+          // through the server's public URL, when it has one.
+          if (mcpUrl) {
+            mcpUrl =
+              handle.serverUrls?.[0] ??
+              (this.publicUrl ? `${this.publicUrl}${MULTI_AGENT_MCP_PATH}` : mcpUrl);
+          }
+
+          if (modelSession) {
+            modelAccess = await this.modelConnector.connect({
+              session: modelSession,
+              sessionUrl:
+                handle.serverUrls?.at(-1) ??
+                (handle.rootDir ? modelSession.url : modelSession.publicUrl),
+              harness,
+              sandbox: this.sandboxProvider,
+              handle,
+              targetRef: target.targetRef,
+              authEnv,
+              model: initialRun.model,
+              signal: runAbort.signal,
+            });
+          }
+
+          if (initialRun.factorySource && !modelAccess.endpoints && !harness.callsNoModel) {
+            const reason = modelAccess.reason ?? `the server doesn't support '${harness.type}'`;
+            throw new Error(
+              `A repo's own factory only runs with agents whose model the server calls, so that it can limit what they spend. This agent would call its model itself, because ${reason}.`,
+            );
+          }
+
+          // Phase A: Hydrate repository if configured
+          if (initialRun.repoSpec) {
+            // A request the agent left open mustn't change files while they're committed.
+            this.activeWorkspaces.delete(runId);
+            const forgeName = initialRun.repoSpec.codeForge ?? "github";
+            const codeForge = this.codeForges[forgeName];
+            repoMeta = await hydrateWorkspaceRepo({
+              sandbox: this.sandboxProvider,
+              handle,
+              runId,
+              repoSpec: initialRun.repoSpec,
+              codeForge,
+              repoCache: this.repoCache,
+              secretScope,
+              signal: runAbort.signal,
+            });
+            const snapshotKeys = readStartSnapshotKeys(initialRun);
+            if (snapshotKeys.length > 0) {
+              const isSameTask = !isSubAgentChildRun(initialRun);
+              const start = await startFromSnapshots({
+                artifacts: this.artifactStore,
+                sandbox: this.sandboxProvider,
+                handle,
+                snapshotKeys,
+                repoMeta,
+                isSameTask,
+                maxBytes: this.maxHandoffBytes,
+                signal: runAbort.signal,
+              });
+              repoMeta = start.repoMeta;
+              // A parent hears about these when it starts its child.
+              if (isSameTask && !latestSnapshotKey) await reportMissingFiles(start.leftOut);
+            }
+          }
+
+          // Restore prior snapshot for cloud-to-cloud follow-up or Blueprint stage continuation
+          if (latestSnapshotKey) {
+            const { missingFiles, hasSession } = await restoreWorkspaceSnapshot({
+              artifacts: this.artifactStore,
+              sandbox: this.sandboxProvider,
+              handle,
+              snapshotKey: latestSnapshotKey,
+              signal: runAbort.signal,
+            });
+            hasSavedSession = hasSession;
+            await reportMissingFiles(missingFiles);
+          }
+          // A Blueprint stage that continues its worker's conversation restores the workspace from the
+          // stage before it, so the worker's session files come from the session's own snapshot.
+          const sessionSnapshotKey =
+            typeof initialRun.inputs?.sessionSnapshotKey === "string"
+              ? initialRun.inputs.sessionSnapshotKey
+              : undefined;
+          if (sessionSnapshotKey && sessionSnapshotKey !== latestSnapshotKey) {
+            try {
+              const { hasSession } = await restoreWorkspaceSnapshot({
+                artifacts: this.artifactStore,
+                sandbox: this.sandboxProvider,
+                handle,
+                snapshotKey: sessionSnapshotKey,
+                sessionOnly: true,
+                signal: runAbort.signal,
+              });
+              hasSavedSession = hasSavedSession || hasSession;
+            } catch {
+              // The workspace is still there; the agent then starts a new conversation and reports it.
+            }
+          }
+
+          // Stage harness system prompt, skills, MCP servers (including deepfactory-agents bridge), and worker hooks
+          const stagedMcpServers: Record<string, McpServerEntry> = {
+            ...(worker?.mcpServers ?? {}),
+          };
+          let stagedSystemPrompt =
+            worker?.prompt ??
+            "You are a DeepFactory cloud software engineering agent. Inspect the workspace, make requested changes carefully, verify with tests, and summarize your work clearly.";
+
+          if (mcpEnabled && mcpUrl && mcpRunToken) {
+            stagedMcpServers[MULTI_AGENT_MCP_SERVER_NAME] = {
+              url: mcpUrl,
+              headers: { Authorization: `Bearer ${mcpRunToken}` },
+            };
+            stagedSystemPrompt = `${stagedSystemPrompt.trim()}${buildMultiAgentSystemPromptHint(runId, {
+              isChild: isSubAgent && readStartSnapshotKeys(initialRun).length > 0,
+              ...(initialRun.factorySource ? { maxChildRuns: isSubAgent ? 0 : MAX_CHILD_RUNS } : {}),
+            })}`;
+          }
+
+          // Portable zero-bind-mount Workspace Library materialization & auto-context injection
+          if (effectiveWorkspaceId) {
+            const workspaceRecord = await this.stateStore.getWorkspace(effectiveWorkspaceId);
+            if (workspaceRecord) {
+              const materialized = await materializeWorkspaceStoreInSandbox({
+                sandbox: this.sandboxProvider,
+                handle,
+                workspaceLibrary: this.workspaceLibrary,
+                workspaceId: effectiveWorkspaceId,
+                runId,
+                redactor,
+                signal: runAbort.signal,
+              });
+              stagedSystemPrompt = `${stagedSystemPrompt.trim()}${buildWorkspaceWorkerContextSection({
+                workspace: workspaceRecord,
+                runId,
+                storeDir: materialized.storeDir,
+                mediaDir: materialized.mediaDir,
+                materializedPaths: materialized.materializedPaths,
+                memoryContent: materialized.memoryContent,
+                allowedWritePaths,
+                mcpLibraryToolsAvailable: Boolean(mcpEnabled && mcpUrl && mcpRunToken),
+                redactor,
+              })}`;
+            }
+          }
+
+          const workerHooks = worker?.hooks ?? [];
+          if (factorySource && workerHooks.length > 0) {
+            throw new HookStagingError(
+              "UNSUPPORTED_HOOK_FORMAT",
+              "Hooks aren't allowed in a repository's own factory.",
+            );
+          }
+          const activeHandle = handle;
+          if (latestSnapshotKey) {
+            await removeLegacyStagedFiles(this.sandboxProvider, handle, runAbort.signal);
+          }
+          const staged = await stageHarnessFiles({
+            sandbox: this.sandboxProvider,
+            handle: activeHandle,
+            harness,
+            signal: runAbort.signal,
+            validate: (files, activeHarness) =>
+              assertStagedOutsideWorkspace(
+                Object.keys(files),
+                activeHandle.workspaceDir,
+                activeHarness.type,
+              ),
+            build: async (activeHarness) => {
+              const runtimeDir = resolveInSandbox(
+                activeHandle.rootDir,
+                harnessRuntimeDir(activeHarness),
+              );
+              const stagedHooks =
+                workerHooks.length > 0
+                  ? await buildHookStagedFiles(
+                      workerHooks,
+                      activeHarness.type,
+                      runtimeDir,
+                      (hookPath) => this.sandboxProvider.getFiles(activeHandle, [hookPath]),
+                    )
+                  : {};
+              return {
+                ...activeHarness.buildStagedFiles({
+                  systemPrompt: stagedSystemPrompt,
+                  skills: worker?.skills ?? [],
+                  mcpServers: stagedMcpServers,
+                  ...(workerHooks.length > 0 ? { hooks: workerHooks } : {}),
+                  ...(activeHandle.rootDir ? { rootDir: activeHandle.rootDir } : {}),
+                  modelEndpoints: modelAccess.endpoints,
+                }),
+                ...stagedHooks,
+              };
+            },
+          });
+          harness = staged.harness;
+
+          if (sessionId && hasSavedSession && harness.buildSessionImport) {
+            const { rootDir } = handle;
+            await runSessionCommand(handle, harness.buildSessionImport({ sessionId, rootDir }));
+          }
+
+          workspace = { handle, repoMeta, redactor, lastTask: Promise.resolve() };
+          this.activeWorkspaces.set(runId, workspace);
+        } catch (error) {
+          preAgentSetupFailed = true;
+          if (takenOver || runAbort.signal.aborted || reachedLimit) throw error;
+          const classification = classifyPreAgentError(error, { harness: registeredHarness });
+          const diagnostics = buildPreAgentDiagnostics({
+            attempt,
+            maxAttempts: maxPreAgentAttempts,
+            classification,
+            handle,
+            harnessType: registeredHarness.type,
+            extra: { phase: "setup" },
+          });
+          lastPreAgentFailure = { classification, diagnostics };
+          if (!classification.retryable || attempt >= maxPreAgentAttempts) throw error;
+          preAgentFailureHistory.push({
+            attempt,
+            code: classification.code,
+            classification: classification.classification,
+            retryable: classification.retryable,
+            reason: classification.reason,
+            phase: "setup",
+          });
+          const nextAttempt = attempt + 1;
+          await emitPreAgentRetry(classification, diagnostics, { nextAttempt });
+          await cleanupPreAgentAttempt();
+          const delay = preAgentRetryDelayMs(attempt, this.preAgentRetry);
+          await sleepForRetry(delay, runAbort.signal);
+          if (takenOver || runAbort.signal.aborted) throw error;
+          continue preAgentLoop;
+        }
+
+        if (!handle) throw new Error("Pre-agent setup finished without a sandbox handle.");
+        let isFirstTurn = true;
+
+        // Phase B: Execute all queued turns inside this live sandbox
+        while (true) {
         if (reachedLimit) {
           failAtLimit(reachedLimit);
           break;
@@ -2441,29 +2603,41 @@ export class CloudAgentRunEngine {
               ? redactor.redactString(stderrTail).trim()
               : undefined;
         const transientPiConnection =
-          harness.type === "pi" &&
           !sawAgentActivity &&
           (agentResult?.status === "failed" || exitCode !== 0) &&
           isTransientPiConnectionError(failureSummary);
         if (transientPiConnection && !combinedAbort.aborted) {
-          const retried = modelConnectionRetries.get(nextMsg.id) ?? 0;
-          if (retried < MAX_PRE_AGENT_MODEL_CONNECTION_RETRIES) {
-            modelConnectionRetries.set(nextMsg.id, retried + 1);
-            const detail = redactor.redactString(failureSummary ?? "").trim();
-            await this.emit(
-              runId,
-              {
-                kind: "error",
-                code: "MODEL_CONNECTION_RETRY",
-                message: `Agent '${harness.type}' couldn't reach its model before doing any work${detail ? ` (${detail})` : ""}. Trying once more.`,
-                fatal: false,
-              },
-              emitMeta,
-            );
+          const classification = classifyPreAgentModelConnection(failureSummary, {
+            ...(handle?.sandboxId ? { sandboxId: handle.sandboxId } : {}),
+            ...(handle?.metadata ? { metadata: handle.metadata } : {}),
+          });
+          const diagnostics = buildPreAgentDiagnostics({
+            attempt,
+            maxAttempts: maxPreAgentAttempts,
+            classification,
+            handle,
+            harnessType: harness.type,
+            extra: { phase: "model_connect", messageId: nextMsg.id },
+          });
+          lastPreAgentFailure = { classification, diagnostics };
+          if (attempt < maxPreAgentAttempts) {
+            preAgentFailureHistory.push({
+              attempt,
+              code: classification.code,
+              classification: classification.classification,
+              retryable: classification.retryable,
+              reason: classification.reason,
+              phase: "model_connect",
+            });
+            await emitPreAgentRetry(classification, diagnostics, {
+              nextAttempt: attempt + 1,
+              modelConnection: true,
+            });
             sessionId = sessionIdBeforeTurn;
             await this.stateStore.updateRunMessage(nextMsg.id, { status: "queued" });
             activeTurn = undefined;
-            continue;
+            retryFreshSandbox = true;
+            break;
           }
         }
 
@@ -2569,6 +2743,19 @@ export class CloudAgentRunEngine {
                 : `Agent '${harness.type}' exited with code ${exitCode}${details ? `: ${details}` : "."}`;
           break;
         }
+        }
+
+        if (retryFreshSandbox) {
+          await cleanupPreAgentAttempt();
+          const delay = preAgentRetryDelayMs(attempt, this.preAgentRetry);
+          await sleepForRetry(delay, runAbort.signal);
+          if (takenOver || runAbort.signal.aborted) {
+            finalStatus = "cancelled";
+            break preAgentLoop;
+          }
+          continue preAgentLoop;
+        }
+        break preAgentLoop;
       }
 
       // Phase C: Opt-in branch push & PR creation on success
@@ -2576,7 +2763,8 @@ export class CloudAgentRunEngine {
         finalStatus === "succeeded" &&
         initialRun.repoSpec?.autoCreatePr &&
         repoMeta &&
-        latestGitOutcome
+        latestGitOutcome &&
+        handle
       ) {
         // A request the agent left open mustn't change files while they're committed.
         this.activeWorkspaces.delete(runId);
@@ -2587,7 +2775,7 @@ export class CloudAgentRunEngine {
         try {
           const pushed = await pushBranchAndOpenPr({
             sandbox: this.sandboxProvider,
-            handle,
+            handle: handle!,
             runId,
             title: getPullRequestTitle(initialRun),
             summary: lastSummary,
@@ -2642,9 +2830,36 @@ export class CloudAgentRunEngine {
         finalStatus = "cancelled";
       } else {
         finalStatus = "failed";
-        errorCode = err instanceof HarnessStagingError ? err.code : "RUN_EXECUTION_ERROR";
-        errorMessage = redactor.redactString(err instanceof Error ? err.message : String(err));
+        const classification = lastPreAgentFailure?.classification ?? classifyPreAgentError(err, {
+          harness: registeredHarness,
+        });
+        errorCode = preAgentSetupFailed && lastPreAgentFailure
+          ? preAgentRunErrorCode(err, classification)
+          : err instanceof HarnessStagingError
+            ? err.code
+            : "RUN_EXECUTION_ERROR";
+        errorMessage = redactor.redactString(
+          sanitizeDiagnosticText(err instanceof Error ? err.message : String(err)),
+        );
         if (lostWork) errorMessage += LOST_WORK_NOTE;
+        const diagnostics =
+          preAgentSetupFailed && lastPreAgentFailure
+            ? { ...lastPreAgentFailure.diagnostics }
+            : buildPreAgentDiagnostics({
+                attempt: preAgentAttempts || 1,
+                maxAttempts: maxPreAgentAttempts,
+                classification: { ...classification, retryable: false },
+                handle,
+                harnessType: harness.type,
+                extra: { phase: "execution", errorCode },
+              });
+        failureDiagnostics = redactor.redactUnknown(diagnostics) as Record<string, unknown>;
+        if (preAgentFailureHistory.length > 0) {
+          failureDiagnostics = redactor.redactUnknown({
+            ...failureDiagnostics,
+            retries: preAgentFailureHistory,
+          }) as Record<string, unknown>;
+        }
         await this.emit(
           runId,
           {
@@ -2652,6 +2867,7 @@ export class CloudAgentRunEngine {
             code: errorCode,
             message: errorMessage,
             fatal: true,
+            ...(failureDiagnostics ? { metadata: failureDiagnostics } : {}),
           },
           emitMeta,
         );
@@ -2674,9 +2890,38 @@ export class CloudAgentRunEngine {
       return (await this.stateStore.getRun(runId))!;
     }
 
-    const safeErrorMessage = errorMessage ? redactor.redactString(errorMessage) : undefined;
+    const safeErrorMessage = errorMessage
+      ? redactor.redactString(sanitizeDiagnosticText(errorMessage))
+      : undefined;
     const safeSummary = redactor.redactString(lastSummary);
     const finishedAt = new Date().toISOString();
+    if (finalStatus === "failed") {
+      if (!failureDiagnostics) {
+        const baseClassification: PreAgentErrorClassification = lastPreAgentFailure?.classification ?? {
+          retryable: false,
+          classification: "fatal",
+          code: errorCode ?? "RUN_EXECUTION_ERROR",
+          reason: sanitizeDiagnosticText(safeErrorMessage ?? errorCode ?? "The run failed."),
+          ...(handle?.metadata ? { metadata: handle.metadata } : {}),
+          ...(handle?.sandboxId ? { sandboxId: handle.sandboxId } : {}),
+        };
+        failureDiagnostics = buildPreAgentDiagnostics({
+          attempt: preAgentAttempts || 1,
+          maxAttempts: maxPreAgentAttempts,
+          classification: baseClassification,
+          handle,
+          harnessType: harness.type,
+          extra: { phase: "execution", errorCode },
+        });
+      }
+      failureDiagnostics = redactor.redactUnknown({
+        ...failureDiagnostics,
+        attempt: preAgentAttempts || failureDiagnostics.attempt || 1,
+        attempts: preAgentAttempts || failureDiagnostics.attempts || 1,
+        maxAttempts: maxPreAgentAttempts,
+        ...(preAgentFailureHistory.length > 0 ? { retries: preAgentFailureHistory } : {}),
+      }) as Record<string, unknown>;
+    }
     try {
       if (activeTurn && finalStatus === "failed") {
         const settled = {
@@ -2703,11 +2948,38 @@ export class CloudAgentRunEngine {
         ...(latestSnapshotKey ? { workspaceSnapshotKey: latestSnapshotKey } : {}),
         ...(latestGitOutcome ? { gitOutcome: latestGitOutcome } : {}),
         ...(cumulativeUsage ? { usage: cumulativeUsage } : {}),
-        outputs: { ...finalOutputs, summary: safeSummary },
+        outputs: {
+          ...finalOutputs,
+          summary: safeSummary,
+          ...(failureDiagnostics ? { preAgentDiagnostics: failureDiagnostics } : {}),
+        },
         ...(errorCode ? { errorCode } : {}),
         ...(safeErrorMessage ? { errorMessage: safeErrorMessage } : {}),
         finishedAt,
       });
+
+      if (finalStatus === "failed") {
+        logRunDiagnostic(
+          "run_failure",
+          runId,
+          {
+            errorCode: errorCode ?? "RUN_EXECUTION_ERROR",
+            classification: failureDiagnostics?.classification ?? "fatal",
+            code: failureDiagnostics?.code ?? errorCode ?? "RUN_EXECUTION_ERROR",
+            attempts: preAgentAttempts || 1,
+            maxAttempts: maxPreAgentAttempts,
+            harnessType: harness.type,
+            sandboxId: failureDiagnostics?.sandboxId,
+            provider: failureDiagnostics?.provider,
+            providerSandboxId: failureDiagnostics?.providerSandboxId,
+            region: failureDiagnostics?.region,
+            image: failureDiagnostics?.image,
+            sandboxUid: failureDiagnostics?.sandboxUid,
+            reason: failureDiagnostics?.reason ?? safeErrorMessage,
+          },
+          redactor,
+        );
+      }
 
       await this.emit(
         runId,
@@ -2715,6 +2987,9 @@ export class CloudAgentRunEngine {
           kind: "run_status",
           status: finalStatus,
           ...(safeErrorMessage ? { reason: safeErrorMessage } : {}),
+          ...(finalStatus === "failed" && failureDiagnostics
+            ? { metadata: failureDiagnostics }
+            : {}),
         },
         emitMeta,
       );

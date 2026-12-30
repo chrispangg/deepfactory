@@ -647,7 +647,13 @@ export class SecretRedactor {
       case "tool_result":
         return { ...event, output: this.redactString(event.output) };
       case "error":
-        return { ...event, message: this.redactString(event.message) };
+        return {
+          ...event,
+          message: this.redactString(event.message),
+          ...(event.metadata !== undefined
+            ? { metadata: this.redactUnknown(event.metadata) as Record<string, unknown> }
+            : {}),
+        };
       case "run_completed":
         return {
           ...event,
@@ -660,6 +666,9 @@ export class SecretRedactor {
         return {
           ...event,
           ...(event.reason !== undefined ? { reason: this.redactString(event.reason) } : {}),
+          ...(event.metadata !== undefined
+            ? { metadata: this.redactUnknown(event.metadata) as Record<string, unknown> }
+            : {}),
         };
       default:
         return event;
