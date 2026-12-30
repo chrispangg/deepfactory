@@ -2,6 +2,7 @@ import { BookOpen, FolderKanban, PanelLeftClose, Plus, Search, Settings } from "
 import Link from "next/link";
 import { type ReactNode, useEffect, useId, useMemo, useState } from "react";
 import { BrandMark } from "@/components/brand-mark";
+import { ControlPlaneNav } from "@/components/control-plane-nav";
 import { ResizeHandle } from "@/components/resize-handle";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { browserStorage } from "@/lib/browser-storage";
@@ -176,6 +177,14 @@ export function RequestSidebar({
           </Link>
         </div>
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-2 pb-4">
+          <Group title="Go to">
+            <ControlPlaneNav
+              variant="compact"
+              showAdminOnly={false}
+              showWorkspaces={showWorkspaces}
+              groupIds={["work", "factory", "measure"]}
+            />
+          </Group>
           {showWorkspaces && (
             <Group
               title="Workspaces"

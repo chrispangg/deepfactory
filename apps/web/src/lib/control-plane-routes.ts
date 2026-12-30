@@ -9,6 +9,7 @@ export const ADMIN_ROUTES = {
   scores: "/settings/admin/scores",
   benchmarks: "/settings/admin/benchmarks",
   analytics: "/settings/admin/analytics",
+  quality: "/settings/admin/quality",
 } as const;
 
 /** The first-run setup wizard (admin-only, full-screen). */
