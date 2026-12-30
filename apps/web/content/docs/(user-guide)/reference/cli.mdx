@@ -25,6 +25,13 @@ The file also has the licenses of the packages and the Bun inside it. `deepfacto
 
 Every command works, and `deepfactory serve` includes the web app and these docs. To update, replace the file. Your saved servers and keys stay.
 
+## Getting Help
+
+- `deepfactory --help` starts with the quick-start commands (`start`, `help`) before the grouped command reference.
+- `deepfactory help <command>` or `deepfactory <command> --help` prints that command's usage, flags, examples, and next steps (for example `deepfactory help start` or `deepfactory agent run --help`).
+- A typo'd command suggests the closest match: `deepfactory valdate` prints `Did you mean 'validate'?` and the help hint.
+- `validate` ends with suggested next commands, and `start` ends with the UI/docs URLs, sign-in hint, and a ready-to-run smoke test.
+
 ## Inside a Repository You Don't Trust
 
 The command doesn't read `.env`, `bunfig.toml` or `tsconfig.json` from the folder you're in. A repository you cloned could use them to send your key to another server, or to run its own code.
@@ -422,9 +429,38 @@ Build derived Docker images (`deepfactory-runner-<name>:<runnerHash>`) for every
 
 ## Control Plane Server
 
+### `deepfactory start [dir]`
+
+Local-first shortcut for `deepfactory serve`: serves this repository's factory at `http://127.0.0.1:4310` with the `local` sandbox by default, checks that `factory.yaml` exists (and says how to point at `examples/sample-factory` if not), and prints a **Next steps** block with the UI URL, docs link, admin-key hint, and a copy-paste smoke-test command. With no provider key configured, runs fall back to the `mock` harness.
+
+```bash
+# Serve the root factory in this repository
+./apps/cli/src/index.ts start
+
+# Serve the sample factory with no keys or Docker daemon
+./apps/cli/src/index.ts start examples/sample-factory --harness mock --sandbox local
+```
+
+From a repository checkout, `bun run quickstart` builds the static Web UI once and runs `bun run start:sample`; after that, `bun run start` starts the same way.
+
+All `serve` flags below also work with `start`.
+
+```text title="Output"
+DeepFactory Control Plane serving 'acme-engineering'
+  URL:       http://127.0.0.1:4310
+  ...
+  Web UI:    /path/to/apps/web/out
+
+Next steps:
+  Open:    http://127.0.0.1:4310
+  Docs:    http://127.0.0.1:4310/docs
+  Run:     deepfactory run "Smoke test" examples/sample-factory --harness mock --sandbox local
+  Stop:    Ctrl-C
+```
+
 ### `deepfactory serve [dir]`
 
-Start the Control Plane HTTP + SSE API, CronScheduler, RunWorkerPool, Multi-Agent MCP bridge, and static Web UI.
+Start the Control Plane HTTP + SSE API, CronScheduler, RunWorkerPool, Multi-Agent MCP bridge, and static Web UI. Same flags as `start`; `start` is the friendlier local-first alias.
 
 | Flag | Description |
 | --- | --- |

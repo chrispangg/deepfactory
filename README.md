@@ -149,11 +149,14 @@ Requires [Bun](https://bun.sh) `>= 1.4` and Node.js `>= 22` (for building the Ne
 
 ```bash
 bun install
-bun run build:web
-bun run serve -- --sandbox local
+bun run quickstart
 ```
 
-Running `deepfactory serve` (or `bun run serve`) from a repository checkout automatically loads the root [`factory/`](./factory/factory.yaml) and [`factory/runtime.yaml`](./factory/runtime.yaml) with the Factory Manager enabled and `chrispangg/deepfactory` ready to select in the repo picker. Explicit `--factory <dir>`, `--dir <dir>`, positional `[dir]`, or `DEEPFACTORY_FACTORY_DIR` overrides always take precedence (and `bun run serve:sample` continues to run `examples/sample-factory`).
+`bun run quickstart` builds the static Web UI once and serves `examples/sample-factory` at `http://127.0.0.1:4310` with the `mock` harness and `local` sandbox — no provider keys or Docker daemon needed. After that first build, `bun run start` serves the repository's root [`factory/`](./factory/factory.yaml) and [`factory/runtime.yaml`](./factory/runtime.yaml), and `bun run start:sample` serves the sample factory again. The CLI equivalent is `deepfactory start examples/sample-factory --harness mock --sandbox local` (see `deepfactory help start`).
+
+Running `deepfactory start` or `deepfactory serve` (or `bun run start` / `bun run serve`) from a repository checkout automatically loads the root factory with the Factory Manager enabled and `chrispangg/deepfactory` ready to select in the repo picker. Explicit `--factory <dir>`, `--dir <dir>`, positional `[dir]`, or `DEEPFACTORY_FACTORY_DIR` overrides always take precedence (and `bun run serve:sample` continues to run `examples/sample-factory`).
+
+`deepfactory --help` now starts with the quick-start commands, `deepfactory help <command>` (or `<command> --help`) shows per-command flags and examples, and typo'd commands suggest the closest match.
 
 To build a single self-contained `deepfactory` binary (no Bun or Node.js required on target machines) and send work directly from any repository on your machine:
 
@@ -167,7 +170,7 @@ deepfactory send "Fix the login page"
 deepfactory approve
 ```
 
-> With no provider key stored or set in the environment, `bun run serve` runs the practice agent (`mock`) and the examples below stay on it with `--harness mock`. Add a key in **Settings → Providers** to run the factory's real agent. To run real agents in Docker without Compose, build the sandbox image once with `bun run sandbox:build`.
+> With no provider key stored or set in the environment, `bun run start` / `bun run serve` runs the practice agent (`mock`) and the examples below stay on it with `--harness mock`. Add a key in **Settings → Providers** to run the factory's real agent. To run real agents in Docker without Compose, build the sandbox image once with `bun run sandbox:build`.
 
 <details>
 <summary>Common CLI workflows against <code>examples/sample-factory</code></summary>

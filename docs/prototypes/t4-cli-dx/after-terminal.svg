@@ -1,0 +1,123 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="2604" viewBox="0 0 1400 2604">
+<rect width="1400" height="10000" fill="#070b16"/>
+<rect x="0" y="0" width="1400" height="128" fill="#0b1220"/>
+<rect x="0" y="126" width="1400" height="2" fill="#4ade80"/>
+<text x="60" y="50" font-family="JetBrains Mono" font-size="30" font-weight="700" fill="#e2e8f0">T4 AFTER — prototype CLI &amp; docs changes on this branch</text>
+<text x="60" y="80" font-family="JetBrains Mono" font-size="16" fill="#94a3b8">Mockup reconstructed from the new CLI source output templates (not a live capture). Branch: prototype/t4-cli-dx</text>
+<rect x="1171" y="32" width="169" height="34" rx="17" fill="#4ade80" fill-opacity="0.16" stroke="#4ade80" stroke-width="1.5"/>
+<text x="1255.5" y="54" text-anchor="middle" font-family="JetBrains Mono" font-size="14" font-weight="700" fill="#4ade80">MOCKUP · AFTER</text>
+<text x="60" y="178" font-family="JetBrains Mono" font-size="20" font-weight="700" fill="#4ade80">New path: 4 shell steps to serve the sample factory, then 1 smoke run</text>
+<rect x="60" y="196" width="1280" height="449" rx="12" fill="#0b1220" stroke="#334155" stroke-width="1.5"/>
+<path d="M 60 208 a 12 12 0 0 1 12 -12 h 1256 a 12 12 0 0 1 12 12 v 28 h -1280 z" fill="#1e293b"/>
+<circle cx="82" cy="216" r="5.5" fill="#f87171"/><circle cx="102" cy="216" r="5.5" fill="#fbbf24"/><circle cx="122" cy="216" r="5.5" fill="#4ade80"/>
+<text x="144" y="221" font-family="JetBrains Mono" font-size="14" fill="#94a3b8">terminal 1 — clone to running sample factory with UI</text>
+<text x="84" y="252" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#4ade80" xml:space="preserve">$ git clone https://github.com/chrispangg/deepfactory.git deepfactory</text>
+<text x="84" y="277" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#4ade80" xml:space="preserve">$ cd deepfactory</text>
+<text x="84" y="302" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#4ade80" xml:space="preserve">$ bun install</text>
+<rect x="68" y="309" width="1264" height="24" rx="4" fill="#4ade80" fill-opacity="0.12"/>
+<rect x="68" y="309" width="4" height="24" rx="2" fill="#4ade80"/>
+<text x="84" y="327" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#4ade80" xml:space="preserve">$ bun run quickstart          # one command: build UI + serve sample (mock, local)</text>
+<text x="84" y="352" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#94a3b8" xml:space="preserve">  DeepFactory Control Plane serving 'acme-engineering'</text>
+<text x="84" y="377" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#94a3b8" xml:space="preserve">  URL:       http://127.0.0.1:4310</text>
+<text x="84" y="402" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#94a3b8" xml:space="preserve">  Web UI:    /workspace/apps/web/out</text>
+<text x="84" y="427" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#64748b" xml:space="preserve">  … runtime status lines …</text>
+<rect x="68" y="434" width="1264" height="24" rx="4" fill="#4ade80" fill-opacity="0.12"/>
+<rect x="68" y="434" width="4" height="24" rx="2" fill="#4ade80"/>
+<text x="84" y="452" font-family="JetBrains Mono" font-size="16.5" font-weight="700" fill="#4ade80" xml:space="preserve">  Next steps:</text>
+<text x="84" y="477" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#4ade80" xml:space="preserve">    Open:    http://127.0.0.1:4310</text>
+<text x="84" y="502" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#4ade80" xml:space="preserve">    Docs:    http://127.0.0.1:4310/docs</text>
+<text x="84" y="527" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#4ade80" xml:space="preserve">    Sign in: deepfactory admin-key prints the first-run admin key</text>
+<text x="84" y="552" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#4ade80" xml:space="preserve">    Run:     deepfactory run "Smoke test" examples/sample-factory --harness mock --sandbox local</text>
+<text x="84" y="577" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#4ade80" xml:space="preserve">    Stop:    Ctrl-C</text>
+<text x="84" y="602" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#64748b" xml:space="preserve">  # later: `bun run start` serves root factory/; `bun run start:sample` serves sample again</text>
+<rect x="60" y="669" width="1280" height="174" rx="12" fill="#0b1220" stroke="#334155" stroke-width="1.5"/>
+<path d="M 60 681 a 12 12 0 0 1 12 -12 h 1256 a 12 12 0 0 1 12 12 v 28 h -1280 z" fill="#1e293b"/>
+<circle cx="82" cy="689" r="5.5" fill="#f87171"/><circle cx="102" cy="689" r="5.5" fill="#fbbf24"/><circle cx="122" cy="689" r="5.5" fill="#4ade80"/>
+<text x="144" y="694" font-family="JetBrains Mono" font-size="14" fill="#94a3b8">terminal 2 — smoke run (root script unchanged; docs match)</text>
+<text x="84" y="725" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#4ade80" xml:space="preserve">$ bun run run:sample:mock</text>
+<text x="84" y="750" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#94a3b8" xml:space="preserve">[session] mock session=mock-session-1</text>
+<text x="84" y="775" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#94a3b8" xml:space="preserve">[assistant] [mock] Completed: Smoke test Slice 2</text>
+<text x="84" y="800" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#94a3b8" xml:space="preserve">[done:succeeded]</text>
+<rect x="60" y="867" width="1280" height="157" rx="10" fill="#4ade80" fill-opacity="0.07" stroke="#4ade80" stroke-opacity="0.55" stroke-width="1.2"/>
+<text x="80" y="895" font-family="JetBrains Mono" font-size="16" font-weight="700" fill="#4ade80">What changed in the prototype</text>
+<text x="80" y="920" font-family="JetBrains Mono" font-size="15.5" fill="#e2e8f0">• `deepfactory start` (local-first serve alias) validates the factory path, prints Next steps, and flags a missing Web UI build.</text>
+<text x="80" y="943" font-family="JetBrains Mono" font-size="15.5" fill="#e2e8f0">• Root scripts: `bun run quickstart` (build + start sample), `bun run start` (root factory), `bun run start:sample`.</text>
+<text x="80" y="966" font-family="JetBrains Mono" font-size="15.5" fill="#e2e8f0">• `--help` opens with Start here (start / start sample / help); every command has `help &lt;cmd&gt;` and `&lt;cmd&gt; --help`.</text>
+<text x="80" y="989" font-family="JetBrains Mono" font-size="15.5" fill="#e2e8f0">• Typos suggest the closest command; `validate` prints Next steps; `doctor` checks Node and explains missing items.</text>
+<text x="80" y="1012" font-family="JetBrains Mono" font-size="15.5" fill="#e2e8f0">• README, quickstart, CLI reference, contributing, and validation docs updated to the same 4-step path.</text>
+<text x="60" y="1064" font-family="JetBrains Mono" font-size="20" font-weight="700" fill="#4ade80">Per-command help, typo correction, and actionable next steps</text>
+<rect x="60" y="1082" width="1280" height="574" rx="12" fill="#0b1220" stroke="#334155" stroke-width="1.5"/>
+<path d="M 60 1094 a 12 12 0 0 1 12 -12 h 1256 a 12 12 0 0 1 12 12 v 28 h -1280 z" fill="#1e293b"/>
+<circle cx="82" cy="1102" r="5.5" fill="#f87171"/><circle cx="102" cy="1102" r="5.5" fill="#fbbf24"/><circle cx="122" cy="1102" r="5.5" fill="#4ade80"/>
+<text x="144" y="1107" font-family="JetBrains Mono" font-size="14" fill="#94a3b8">$ deepfactory help start   (same as: deepfactory start --help)</text>
+<text x="84" y="1138" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#e2e8f0" xml:space="preserve">deepfactory start — Start the local Control Plane in one step</text>
+<text x="84" y="1163" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#e2e8f0" xml:space="preserve"></text>
+<text x="84" y="1188" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#e2e8f0" xml:space="preserve">Usage:</text>
+<text x="84" y="1213" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#e2e8f0" xml:space="preserve">  deepfactory start [dir] [--port 4310] [--host 127.0.0.1] [--sandbox local|docker] [--harness auto|mock|…]</text>
+<text x="84" y="1238" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#e2e8f0" xml:space="preserve"></text>
+<text x="84" y="1263" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#e2e8f0" xml:space="preserve">Flags:</text>
+<text x="84" y="1288" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#e2e8f0" xml:space="preserve">  --port &lt;num&gt;      Listen port (default 4310)</text>
+<text x="84" y="1313" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#e2e8f0" xml:space="preserve">  --host &lt;addr&gt;     Bind address (default 127.0.0.1)</text>
+<text x="84" y="1338" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#e2e8f0" xml:space="preserve">  --harness &lt;name&gt;  Force a harness for every worker (auto falls back to mock with no provider key)</text>
+<text x="84" y="1363" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#e2e8f0" xml:space="preserve">  --sandbox &lt;kind&gt;  local (default) or docker</text>
+<text x="84" y="1388" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#e2e8f0" xml:space="preserve">  --runtime &lt;path&gt;  Use a runtime.yaml profile</text>
+<text x="84" y="1413" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#e2e8f0" xml:space="preserve">  --web-dir &lt;dir&gt;   Serve the static UI from another directory (defaults to apps/web/out)</text>
+<text x="84" y="1438" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#e2e8f0" xml:space="preserve"></text>
+<text x="84" y="1463" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#e2e8f0" xml:space="preserve">Examples:</text>
+<text x="84" y="1488" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#e2e8f0" xml:space="preserve">  deepfactory start</text>
+<text x="84" y="1513" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#e2e8f0" xml:space="preserve">  deepfactory start examples/sample-factory --harness mock --sandbox local</text>
+<text x="84" y="1538" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#e2e8f0" xml:space="preserve"></text>
+<text x="84" y="1563" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#e2e8f0" xml:space="preserve">Next:</text>
+<text x="84" y="1588" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#e2e8f0" xml:space="preserve">  Run a smoke test in another terminal: bun run run:sample:mock</text>
+<text x="84" y="1613" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#e2e8f0" xml:space="preserve">  Show the admin key: deepfactory admin-key</text>
+<rect x="60" y="1680" width="1280" height="474" rx="12" fill="#0b1220" stroke="#334155" stroke-width="1.5"/>
+<path d="M 60 1692 a 12 12 0 0 1 12 -12 h 1256 a 12 12 0 0 1 12 12 v 28 h -1280 z" fill="#1e293b"/>
+<circle cx="82" cy="1700" r="5.5" fill="#f87171"/><circle cx="102" cy="1700" r="5.5" fill="#fbbf24"/><circle cx="122" cy="1700" r="5.5" fill="#4ade80"/>
+<text x="144" y="1705" font-family="JetBrains Mono" font-size="14" fill="#94a3b8">$ deepfactory valdate   →   $ deepfactory validate examples/sample-factory</text>
+<text x="84" y="1736" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#4ade80" xml:space="preserve">$ deepfactory valdate</text>
+<rect x="68" y="1743" width="1264" height="24" rx="4" fill="#4ade80" fill-opacity="0.12"/>
+<rect x="68" y="1743" width="4" height="24" rx="2" fill="#4ade80"/>
+<text x="84" y="1761" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#4ade80" xml:space="preserve">Unknown command 'valdate'. Did you mean 'validate'?</text>
+<text x="84" y="1786" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#94a3b8" xml:space="preserve">Run 'deepfactory --help' for usage, or 'deepfactory help &lt;command&gt;' for details.</text>
+<text x="84" y="1811" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#94a3b8" xml:space="preserve"></text>
+<text x="84" y="1836" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#4ade80" xml:space="preserve">$ deepfactory validate examples/sample-factory</text>
+<text x="84" y="1861" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#94a3b8" xml:space="preserve">Valid Open Factory Spec v0.2.0: acme-engineering (3 workers, 1 runners, 4 blueprint stages, 1 scorers)</text>
+<text x="84" y="1886" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#94a3b8" xml:space="preserve"></text>
+<rect x="68" y="1893" width="1264" height="24" rx="4" fill="#4ade80" fill-opacity="0.12"/>
+<rect x="68" y="1893" width="4" height="24" rx="2" fill="#4ade80"/>
+<text x="84" y="1911" font-family="JetBrains Mono" font-size="16.5" font-weight="700" fill="#4ade80" xml:space="preserve">Next steps:</text>
+<text x="84" y="1936" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#4ade80" xml:space="preserve">  deepfactory inspect examples/sample-factory                 # see resolved workers, stages, and runners</text>
+<text x="84" y="1961" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#4ade80" xml:space="preserve">  deepfactory start examples/sample-factory --sandbox local   # serve the Control Plane locally</text>
+<text x="84" y="1986" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#4ade80" xml:space="preserve">  deepfactory run "Smoke test" examples/sample-factory --harness mock --sandbox local</text>
+<text x="84" y="2011" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#94a3b8" xml:space="preserve"></text>
+<text x="84" y="2036" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#4ade80" xml:space="preserve">$ deepfactory start /tmp/empty-folder</text>
+<rect x="68" y="2043" width="1264" height="24" rx="4" fill="#fbbf24" fill-opacity="0.12"/>
+<rect x="68" y="2043" width="4" height="24" rx="2" fill="#fbbf24"/>
+<text x="84" y="2061" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#fbbf24" xml:space="preserve">No factory.yaml found in /tmp/empty-folder.</text>
+<text x="84" y="2086" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#94a3b8" xml:space="preserve">Run this from a repository with a factory/ folder, or point to one:</text>
+<text x="84" y="2111" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#4ade80" xml:space="preserve">  deepfactory start examples/sample-factory --harness mock --sandbox local</text>
+<rect x="60" y="2178" width="1280" height="324" rx="12" fill="#0b1220" stroke="#334155" stroke-width="1.5"/>
+<path d="M 60 2190 a 12 12 0 0 1 12 -12 h 1256 a 12 12 0 0 1 12 12 v 28 h -1280 z" fill="#1e293b"/>
+<circle cx="82" cy="2198" r="5.5" fill="#f87171"/><circle cx="102" cy="2198" r="5.5" fill="#fbbf24"/><circle cx="122" cy="2198" r="5.5" fill="#4ade80"/>
+<text x="144" y="2203" font-family="JetBrains Mono" font-size="14" fill="#94a3b8">$ deepfactory doctor examples/sample-factory   (new Node check + tips)</text>
+<text x="84" y="2234" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#e2e8f0" xml:space="preserve">DeepFactory Doctor:</text>
+<text x="84" y="2259" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#e2e8f0" xml:space="preserve">  [OK] bun: v1.5.0</text>
+<text x="84" y="2284" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#e2e8f0" xml:space="preserve">  [OK] node: v24.24.0</text>
+<text x="84" y="2309" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#e2e8f0" xml:space="preserve">  [OK] git: git version 2.43.0</text>
+<text x="84" y="2334" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#e2e8f0" xml:space="preserve">  [MISSING] docker: not found</text>
+<text x="84" y="2359" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#e2e8f0" xml:space="preserve">  [OK] factory-spec: acme-engineering (v0.2.0)</text>
+<text x="84" y="2384" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#e2e8f0" xml:space="preserve">  [MISSING] secret:NPM_READ_TOKEN: missing from env and .env.secrets</text>
+<text x="84" y="2409" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#e2e8f0" xml:space="preserve"></text>
+<text x="84" y="2434" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#e2e8f0" xml:space="preserve">Add missing secrets to .env.secrets, your environment, or Settings → Providers.</text>
+<text x="84" y="2459" font-family="JetBrains Mono" font-size="16.5" font-weight="400" fill="#e2e8f0" xml:space="preserve">No Docker? Keep going with the local sandbox: deepfactory start examples/sample-factory --sandbox local</text>
+<rect x="60" y="2526" width="235" height="34" rx="8" fill="#4ade80" fill-opacity="0.12" stroke="#4ade80" stroke-opacity="0.5"/>
+<text x="177.5" y="2548" text-anchor="middle" font-family="JetBrains Mono" font-size="14.5" fill="#4ade80">4 steps to serve sample</text>
+<rect x="307" y="2526" width="136" height="34" rx="8" fill="#4ade80" fill-opacity="0.12" stroke="#4ade80" stroke-opacity="0.5"/>
+<text x="375" y="2548" text-anchor="middle" font-family="JetBrains Mono" font-size="14.5" fill="#4ade80">+1 smoke run</text>
+<rect x="455" y="2526" width="154" height="34" rx="8" fill="#4ade80" fill-opacity="0.12" stroke="#4ade80" stroke-opacity="0.5"/>
+<text x="532" y="2548" text-anchor="middle" font-family="JetBrains Mono" font-size="14.5" fill="#4ade80">38 help topics</text>
+<rect x="621" y="2526" width="172" height="34" rx="8" fill="#4ade80" fill-opacity="0.12" stroke="#4ade80" stroke-opacity="0.5"/>
+<text x="707" y="2548" text-anchor="middle" font-family="JetBrains Mono" font-size="14.5" fill="#4ade80">typo suggestions</text>
+<rect x="805" y="2526" width="262" height="34" rx="8" fill="#4ade80" fill-opacity="0.12" stroke="#4ade80" stroke-opacity="0.5"/>
+<text x="936" y="2548" text-anchor="middle" font-family="JetBrains Mono" font-size="14.5" fill="#4ade80">next-step hints everywhere</text>
+</svg>

@@ -19,13 +19,19 @@ bun install
 
 ### Running Control Plane + Web UI Locally
 
-Start the backend Control Plane API on port `4310` in one terminal:
+Fastest local start — build the static Web UI once and serve `examples/sample-factory` with the mock harness and local sandbox on port `4310`:
+
+```bash
+bun run quickstart
+```
+
+After the first build, `bun run start` serves the repository's self-hosting `factory/` and `factory/runtime.yaml` in one command, and `bun run start:sample` serves `examples/sample-factory` again. Both call `deepfactory start`, which prints the UI URL plus a **Next steps** block. To serve with the older explicit flags:
 
 ```bash
 bun run serve -- --harness mock --sandbox local
 ```
 
-`bun run serve` loads the repository's self-hosting `factory/` and `factory/runtime.yaml` by default (use `bun run serve:sample` for `examples/sample-factory`).
+`bun run serve` loads the repository's self-hosting `factory/` and `factory/runtime.yaml` by default (use `bun run serve:sample` for `examples/sample-factory`). For per-command usage, run `./apps/cli/src/index.ts help <command>` or `deepfactory <command> --help`.
 
 Start the Next.js dev server on `http://127.0.0.1:4311` in a second terminal (`next.config.mjs` automatically rewrites `/api/:path*` and `/webhooks/:path*` to `DEEPFACTORY_API_URL`, defaulting to `http://127.0.0.1:4310`):
 

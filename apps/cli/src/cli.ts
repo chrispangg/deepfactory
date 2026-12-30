@@ -58,6 +58,7 @@ import { CliError } from "./cli-error.ts";
 import { findUnusedEnvFiles, loadEnvFile, useBothSettingNames } from "./env-file.ts";
 import { resolveFactoryDir } from "./factory-dir.ts";
 import { findWebApp, readLicenses } from "./included-files.ts";
+import { helpTopicFor, renderCommandHelp, suggestCommand } from "./help.ts";
 import { COMMAND, ENV_PREFIX } from "./names.ts";
 import { manageRepoSecrets, readSecret } from "./repo-secrets.ts";
 import { resolveServer, runRemoteCommand } from "./remotes.ts";
@@ -360,6 +361,11 @@ function printHelp(io: CliIo): void {
     [
       `${COMMAND} — Open Factory Spec (v0.2.0) runtime CLI`,
       "",
+      "Start here:",
+      `  ${COMMAND} start                                  Start locally with this repo's factory (local sandbox)`,
+      `  ${COMMAND} start examples/sample-factory --harness mock --sandbox local  Serve the sample factory with no API keys`,
+      `  ${COMMAND} help [command]                         Show detailed help for a command`,
+      "",
       "Send work to a server:",
       `  ${COMMAND} remote   [add|use|login|remove] ...      Connect to servers`,
       `  ${COMMAND} send     "<what to do>" [--branch <name>] [--no-pr] [--pushed-only] [--detach] [--wait]  Send work on this repo, and watch it`,
@@ -388,6 +394,7 @@ function printHelp(io: CliIo): void {
       `  ${COMMAND} scores   [dir] [--task <id>] [--runtime <runtime.yaml>] [--db <path>] [--json]  Inspect persisted scorer evaluations`,
       `  ${COMMAND} trigger  <automation> [dir] [--payload <json>] [--runtime <runtime.yaml>] [--harness auto|mock|claude-code|codex|opencode|gemini-cli|pi] [--sandbox local|docker|azure-aca-sessions] [--json]`,
       `  ${COMMAND} runners  build [dir] [--registry <acr.azurecr.io>] [--push] [--dry-run] [--json]`,
+      `  ${COMMAND} start    [dir] [--port 4310] [--host 127.0.0.1] [--runtime <runtime.yaml>] [--harness auto|mock|claude-code|codex|opencode|gemini-cli|pi] [--sandbox local|docker] [--web-dir <dir>]  Start the local Control Plane in one step`,
       `  ${COMMAND} serve    [dir] [--factory <dir>] [--runtime <runtime.yaml>] [--port 4310] [--host 0.0.0.0|127.0.0.1] [--harness auto|mock|claude-code|codex|opencode|gemini-cli|pi] [--sandbox local|docker|azure-aca-sessions] [--web-dir <dir>]`,
       `  ${COMMAND} admin-key [dir] [--runtime <runtime.yaml>] [--db <path>]  Show the admin key the server made on its first start`,
       `  ${COMMAND} doctor   [dir] [--runtime <runtime.yaml>]  Check local prerequisites and runtime profile`,
@@ -396,6 +403,7 @@ function printHelp(io: CliIo): void {
       "",
       "When [dir] is omitted, commands check --factory/--dir, DEEPFACTORY_FACTORY_DIR, ./factory.yaml, then ./factory/factory.yaml.",
       "Any command takes --env-file <file> to read variables from a file. A .env file isn't read by itself.",
+      "Run 'deepfactory help <command>' or 'deepfactory <command> --help' for usage, flags, and examples.",
       "",
     ].join("\n"),
   );
@@ -522,7 +530,7 @@ function formatFactorySummary(factory: CompiledFactory): string {
 const SERVER_COMMANDS = new Set(["agent", "task"]);
 /** The ones that only show or change what's on this machine, where someone may expect a server's. */
 const LOCAL_RECORD_COMMANDS = new Set(["runs", "gate", "scores", "admin-key"]);
-const LOCAL_WORK_COMMANDS = new Set([...LOCAL_RECORD_COMMANDS, "run", "trigger", "benchmark", "doctor", "serve"]);
+const LOCAL_WORK_COMMANDS = new Set([...LOCAL_RECORD_COMMANDS, "run", "trigger", "benchmark", "doctor", "serve", "start"]);
 
 /** Reads --env-file, and refuses what the command would otherwise ignore. Returns an error to show, if any. */
 function prepareCommand(command: string, flags: Record<string, string | boolean>, io: CliIo): string | undefined {
@@ -543,7 +551,7 @@ function prepareCommand(command: string, flags: Record<string, string | boolean>
     useBothSettingNames(command);
   } else if (LOCAL_WORK_COMMANDS.has(command) || (SERVER_COMMANDS.has(command) && !resolveServer(flags).serverUrl)) {
     const { files, signIn } = findUnusedEnvFiles();
-    if (command === "serve" && signIn) {
+    if ((command === "serve" || command === "start") && signIn) {
       return `A .env file in this folder sets ${signIn}, but it's no longer read by itself, so this server would start without it. Add --env-file <file>, or set ${signIn} another way.`;
     }
     if (files.length > 0) {
@@ -576,14 +584,37 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
     io.stdout(readLicenses());
     return 0;
   }
-  if (!command || command === "--help" || command === "-h" || command === "help") {
+  if (!command || command === "--help" || command === "-h") {
     printHelp(io);
     return 0;
+  }
+  if (command === "help") {
+    const topic = rest
+      .filter((arg) => !arg.startsWith("-"))
+      .join(" ")
+      .trim();
+    if (!topic) {
+      printHelp(io);
+      return 0;
+    }
+    const rendered = renderCommandHelp(topic);
+    if (rendered) {
+      io.stdout(rendered);
+      return 0;
+    }
+    const suggestion = suggestCommand(topic);
+    io.stderr(
+      `Unknown command '${topic}'.${suggestion ? ` Did you mean '${suggestion}'?` : ""}\n` +
+        `Run '${COMMAND} --help' for usage.\n`,
+    );
+    return 1;
   }
 
   const { positional, flags } = parseFlags(rest);
   if (flags.help || flags.h) {
-    printHelp(io);
+    const rendered = renderCommandHelp(helpTopicFor(command, rest));
+    if (rendered) io.stdout(rendered);
+    else printHelp(io);
     return 0;
   }
 
@@ -2116,9 +2147,18 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
     }
   }
 
-  // === serve ===
-  if (command === "serve") {
+  // === serve / start ===
+  if (command === "serve" || command === "start") {
     const factoryDir = resolveCliFactoryDir(flags, positional[0]);
+    const isStart = command === "start";
+    if (!existsSync(join(factoryDir, "factory.yaml"))) {
+      io.stderr(
+        `No factory.yaml found in ${factoryDir}.\n` +
+          `Run this from a repository with a factory/ folder, or point to one:\n` +
+          `  ${COMMAND} ${command} examples/sample-factory --harness mock --sandbox local\n`,
+      );
+      return 1;
+    }
     const compiled = compileFactory(factoryDir);
     if (!compiled.ok) {
       io.stderr(`Cannot serve invalid factory at ${factoryDir}:\n`);
@@ -2394,7 +2434,18 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
         `  Manager:   ${enableCoordinator ? `enabled (mode=${coordinatorExecutionMode})` : "disabled"}`,
         `  Factories: ${rt.repoFactories.withSignIn(signIn.auth.enabled).offReason ?? "a repo with its own factory/ folder uses that, within limits"}`,
         `  Sign-in:   ${describeSignIn(signIn)}`,
-        ...(staticDir ? [`  Web UI:    ${isWebAppInFile ? "included" : staticDir}`] : ["  Web UI:    API-only (run apps/web dev or build apps/web)"]),
+        ...(staticDir ? [`  Web UI:    ${isWebAppInFile ? "included" : staticDir}`] : ["  Web UI:    not built — run `bun run build:web` then restart (API-only for now)"]),
+        ...(isStart
+          ? [
+              "",
+              "Next steps:",
+              `  Open:    http://${server.hostname}:${server.port}`,
+              `  Docs:    http://${server.hostname}:${server.port}/docs`,
+              ...(signIn.auth.enabled ? [`  Sign in: ${COMMAND} admin-key prints the first-run admin key`] : []),
+              `  Run:     ${COMMAND} run "Smoke test"${positional[0] ? ` ${positional[0]}` : ""} --harness mock --sandbox local`,
+              "  Stop:    Ctrl-C",
+            ]
+          : []),
         "",
       ].join("\n"),
     );
@@ -2479,6 +2530,10 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
   }
 
   const targetDir = resolveCliFactoryDir(flags, positional[0]);
+  const factoryDisplay =
+    positional[0] ??
+    (typeof flags.factory === "string" ? flags.factory : typeof flags.dir === "string" ? flags.dir : "");
+  const factoryExample = factoryDisplay ? ` ${factoryDisplay}` : "";
 
   if (command === "validate" && flags.repo !== undefined) {
     return checkRepoFactory(io, {
@@ -2543,6 +2598,16 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
         `${stageCount} blueprint stages, ` +
         `${Object.keys(factory.scorers).length} scorers)\n`,
     );
+    io.stdout(
+      [
+        "",
+        "Next steps:",
+        `  ${COMMAND} inspect${factoryExample}                 # see resolved workers, stages, and runners`,
+        `  ${COMMAND} start${factoryExample} --sandbox local   # serve the Control Plane locally`,
+        `  ${COMMAND} run "Smoke test"${factoryExample} --harness mock --sandbox local`,
+        "",
+      ].join("\n") + "\n",
+    );
     return 0;
   }
 
@@ -2592,6 +2657,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
   if (command === "doctor") {
     const checks: Array<{ name: string; ok: boolean; detail: string }> = [
       { name: "bun", ok: true, detail: `v${Bun.version}` },
+      { name: "node", ...checkCommandExists("node", ["--version"]) },
       { name: "git", ...checkCommandExists("git", ["--version"]) },
       { name: "docker", ...checkCommandExists("docker", ["info", "--format", "{{.ServerVersion}}"]) },
     ];
@@ -2651,9 +2717,28 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
     for (const c of checks) {
       io.stdout(`  [${c.ok ? "OK" : "MISSING"}] ${c.name}: ${c.detail}\n`);
     }
+    const missing = checks.filter((c) => !c.ok);
+    if (missing.length > 0) {
+      if (missing.some((c) => c.name.startsWith("secret:"))) {
+        io.stdout("\nAdd missing secrets to .env.secrets, your environment, or Settings → Providers.\n");
+      }
+      if (missing.some((c) => c.name === "node")) {
+        io.stdout("Node.js >= 22 is needed to build the Web UI with `bun run build:web`.\n");
+      }
+      if (missing.some((c) => c.name === "docker")) {
+        io.stdout(`No Docker? Keep going with the local sandbox: ${COMMAND} start${factoryExample} --sandbox local\n`);
+      }
+      if (missing.some((c) => c.name === "factory-spec")) {
+        io.stdout(`Fix the factory errors shown by: ${COMMAND} validate${factoryExample}\n`);
+      }
+    }
     return 0;
   }
 
-  io.stderr(`Unknown command '${command}'. Run '${COMMAND} --help' for usage.\n`);
+  const suggestion = suggestCommand(command);
+  io.stderr(
+    `Unknown command '${command}'.${suggestion ? ` Did you mean '${suggestion}'?` : ""}\n` +
+      `Run '${COMMAND} --help' for usage, or '${COMMAND} help <command>' for details.\n`,
+  );
   return 1;
 }

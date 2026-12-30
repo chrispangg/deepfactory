@@ -107,15 +107,44 @@ bun run validate:factory
 
 ```text title="Output"
 Valid Open Factory Spec v0.2.0: deepfactory (4 workers, 1 runners, 4 blueprint stages, 1 scorers)
+
+Next steps:
+  deepfactory inspect                 # see resolved workers, stages, and runners
+  deepfactory start --sandbox local   # serve the Control Plane locally
+  deepfactory run "Smoke test" --harness mock --sandbox local
 ```
 
 Commands without an explicit factory path automatically detect `./factory.yaml` or `./factory/factory.yaml`. Pass `--factory <path>`, `--dir <path>`, a positional `[dir]`, or `DEEPFACTORY_FACTORY_DIR` to target another factory (such as `examples/sample-factory`).
 </Step>
 
 <Step>
+### Start the local Control Plane in one command
+
+Build the static Web UI once and serve the sample factory on `http://127.0.0.1:4310` with the `mock` harness and `local` sandbox (no provider keys or Docker daemon required):
+
+```bash
+bun run quickstart
+```
+
+After the first build, `bun run start` serves the repository's `factory/` and `factory/runtime.yaml` at the same URL, and `bun run start:sample` serves `examples/sample-factory` again. The equivalent CLI command, once you have a built Web UI, is:
+
+```bash
+./apps/cli/src/index.ts start examples/sample-factory --harness mock --sandbox local
+```
+
+`start` and `serve` print a **Next steps** block with the UI URL, docs link, admin-key hint, and a ready-to-run smoke test. Add provider keys under **Settings → Providers** in the UI; until you do, runs use the practice agent. To inspect active prerequisites and the runtime profile at any time, run `./apps/cli/src/index.ts doctor`.
+</Step>
+
+<Step>
 ### Launch your first Cloud Agent Run
 
-Run a standalone agent with the `mock` harness and local sandbox:
+In a second terminal, launch a standalone run against the sample factory with the `mock` harness and local sandbox:
+
+```bash
+bun run run:sample:mock
+```
+
+Or run the agent CLI directly, or launch the same run from the prompt box in the Control Plane:
 
 ```bash
 ./apps/cli/src/index.ts agent run \
@@ -123,23 +152,8 @@ Run a standalone agent with the `mock` harness and local sandbox:
   --harness mock \
   --sandbox local
 ```
-</Step>
 
-<Step>
-### Start the local Control Plane server
-
-Build the static web UI once, then serve the API and UI together on `http://127.0.0.1:4310`:
-
-```bash
-bun run build:web
-bun run serve -- --sandbox local
-```
-
-`bun run serve` loads `factory/` and `factory/runtime.yaml` by default (use `bun run serve:sample` for `examples/sample-factory`). Add provider keys under **Settings → Providers** in the UI; until you do, runs use the practice agent. To inspect active prerequisites and the runtime profile at any time, run:
-
-```bash
-./apps/cli/src/index.ts doctor
-```
+Run `deepfactory --help` for the quick-start commands, or `deepfactory help <command>` (equivalently `<command> --help`) for per-command flags and examples.
 </Step>
 </Steps>
 

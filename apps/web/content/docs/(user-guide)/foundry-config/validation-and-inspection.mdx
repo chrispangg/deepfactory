@@ -15,6 +15,11 @@ deepfactory validate examples/sample-factory
 
 ```text title="Output"
 Valid Open Factory Spec v0.2.0: acme-engineering (3 workers, 1 runners, 4 blueprint stages, 1 scorers)
+
+Next steps:
+  deepfactory inspect examples/sample-factory                 # see resolved workers, stages, and runners
+  deepfactory start examples/sample-factory --sandbox local   # serve the Control Plane locally
+  deepfactory run "Smoke test" examples/sample-factory --harness mock --sandbox local
 ```
 
 Pass `--json` in CI pipelines to receive machine-readable counts and diagnostics (exits `1` on any error):
@@ -99,6 +104,7 @@ deepfactory doctor examples/sample-factory --runtime examples/runtime.local.yaml
 ```text title="Output"
 DeepFactory Doctor:
   [OK] bun: v1.5.0
+  [OK] node: v22.12.0
   [OK] git: git version 2.43.0
   [OK] docker: 28.0.1
   [OK] factory-spec: acme-engineering (v0.2.0)

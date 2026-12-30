@@ -5,7 +5,8 @@
 - `deepfactory remote` and `--remote`, with real terminals, two servers, changed addresses, hostile Git settings, and servers that a repo suggests: `apps/cli/test/remotes.test.ts`. A new message reads the command's name from `apps/cli/src/names.ts`.
 - `send`, `follow`, `list` and `open`, with real servers, a real terminal, pushes, a repo that another user owns, and a server that's killed partway: `apps/cli/test/send-and-follow.test.ts`. What's printed, and only once: `apps/cli/test/chat-lines.test.ts`. The Docker image needs `apps/web/src`, because the CLI builds chats with the web app's code.
 - `approve`, `revise`, `reply` and `stop`, with an answer in the browser at the same moment, several tasks waiting, parallel stages that each wait, and a reply that gets lost: `apps/cli/test/answer.test.ts`.
-- `validate`, `inspect` and `doctor`: `apps/cli/test/cli.test.ts`.
+- `validate`, `inspect` and `doctor` (including next-step hints): `apps/cli/test/cli.test.ts` and `apps/cli/test/dx-cli.test.ts`.
+- Per-command help, typo suggestions, and `deepfactory start` (local-first serve alias): `apps/cli/test/help.test.ts` and `apps/cli/test/dx-cli.test.ts`.
 - Default root `factory/` compilation, repo-factory confinement, `chrispangg/deepfactory` default repo, Factory Manager runtime profile, and CLI/override precedence (`--factory`, `--dir`, positional, `DEEPFACTORY_FACTORY_DIR`, `SPECFOUNDRY_FACTORY_DIR`): `apps/cli/test/default-factory.test.ts`.
 - Settings, GitHub mentions and sandbox images under the app's old and new names (`packages/protocol/src/names.ts`): `packages/protocol/test/names.test.ts`, `apps/cli/test/both-names.test.ts` and `packages/adapter-sandbox-docker/test/both-image-names.test.ts`.
 - Every command in `--help` after the Docker image's name: `apps/cli/test/entrypoint.test.ts`. A new command goes in the list in `deploy/docker/entrypoint.sh`.
