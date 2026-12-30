@@ -28,6 +28,32 @@ The workers, their `spawnableBy` lists and their `networkPolicy` come from [the 
 
 When [a repo brings its own factory](/docs/self-hosting/security-and-networking#what-its-runs-may-use), each task or request can start 10 child runs, and child runs can't start their own. A reply or a retry can start 10 more.
 
+## In-Sandbox Subagents (Shared Workspace)
+
+For delegation that should work **inside the parent's own sandbox**, DeepFactory provides first-class inline subagents through the same `deepfactory-agents` MCP bridge (`spawn_subagent`, `list_subagents`, `wait_for_subagents`). Unlike `spawn_child_run`, an inline subagent:
+
+- runs a fresh agent process in the **parent's existing sandbox, working directory, git repository and environment** — no new sandbox, no clone, no file copy and no `apply_child_changes` step
+- uses the parent's harness adapter by default (fresh session, optional `model` / `reasoningLevel` / `worker` / `harness` overrides), staged into its own runtime directory under `/run/factory/<harness>/subagents/<subagent-id>` with unique session paths, outside the workspace and out of commits/snapshots
+- does **not** receive the `deepfactory-agents` MCP bridge, so it cannot recursively start child runs or more inline subagents
+- is recorded on the parent run as an `InlineSubagentRecord` (`mode: "inline"`) in `run.outputs.inlineSubagents`, with `subagent_started` / `subagent_event` / `subagent_completed` events on the parent's SSE stream and transcript, and returned as `subagents` by `GET /api/v1/runs/:id`, `GET /api/v1/runs/:id/subagents` and `GET /api/v1/runs/:id/children`
+- shares the parent run's budget: token/cost usage from its harness or the parent's model gateway counts against the parent run's limits, and the parent's budget/usage limits stop it
+- inherits only the allowed environment/auth values for its worker (never the full server environment); its outputs, errors and transcript pass through the parent's secret redactor
+
+### Blocking and Background Subagents
+
+`spawn_subagent` defaults to **blocking** (`wait: true`): the tool call waits for the subagent up to the bounded MCP wait time (at most 110 seconds by default) and returns its compressed summary (`summary` / `result`) plus metadata. If the subagent is still working when that wait times out, the call returns its `running` record and a note; the subagent keeps running in the parent sandbox and the parent can collect it with `wait_for_subagents` or inspect it with `list_subagents`.
+
+Pass `wait: false` to launch in the background immediately. A background subagent's transcript events and status stream into the parent run while the parent continues. **Before a parent turn ends**, DeepFactory waits for active inline subagents of that turn to finish (or cancels them if the turn was interrupted, cancelled, failed, or stopped at a budget/limit), so their edits are captured in the turn's snapshot and no process is left behind. A background subagent shares the working tree with the parent, so avoid editing the same files concurrently; give parallel subagents disjoint files.
+
+### Lifecycle, Limits and Safety
+
+- **Concurrency:** by default one inline subagent runs at a time per parent run (`maxConcurrentPerRun: 1`), plus a total cap of 24 per run (`maxPerRun: 24`) and a 10-minute wall-clock timeout (`timeoutMs`). These limits can be overridden programmatically with `CloudAgentRunEngineOptions.inlineSubagents` for embedders. A second `spawn_subagent` while the limit is reached is refused with a clear error; use `spawn_child_run` for parallel separate-sandbox work.
+- **Cancellation:** cancelling the parent run (`POST /api/v1/runs/:id/cancel` / `deepfactory agent cancel`), interrupting its turn, stopping its task, or hitting a budget/limit aborts the subagent process inside the same sandbox and records it as `cancelled`. When the parent finishes, its sandbox is released only after inline subagents have settled.
+- **Files and git:** edits are immediate in the parent's working tree, including uncommitted changes. Subagents are instructed not to reset/checkout/stash/clean, commit, branch or push by default, and to keep edits scoped to their task. DeepFactory does not put a filesystem lock on the shared tree, so default concurrency of one avoids subagent-vs-subagent races; with `wait: false` the parent and subagent can still edit concurrently.
+- **No persistence/restart:** inline subagents are live processes in the active sandbox and are not separate durable runs. They exist only while that sandbox is active on the server/replica running the parent; after a server crash/restart or on another replica there is no inline sandbox to attach to (use `spawn_child_run` there). On a fresh attempt, any previously `running` inline subagent record is marked `cancelled` with `PARENT_RESTARTED`; the old sandbox is removed by normal run recovery. Follow-ups start a new sandbox and can start new inline subagents; historical records stay in `run.outputs.inlineSubagents`.
+- **Harness compatibility:** built-in adapters (`pi`, `claude-code`, `codex`, `opencode`, `gemini-cli`, `mock`) implement `withRuntimeDir` and work with isolated subagent runtime dirs. A custom adapter that owns runtime/session files must implement `withRuntimeDir`; otherwise `spawn_subagent` refuses it with a clear error instead of overwriting parent staged files. Session-dir isolation is complete for adapters driven by `runtimeDir` (for example Pi); adapters that keep sessions in a shared CLI home directory still get fresh sessions and unique staged config, and their session files are not included in the parent snapshot unless listed by the parent adapter.
+- **Not Blueprint stages:** inline subagents are not `RunRecord`s, are not Blueprint stages or foreman children, do not consume worker concurrency slots, and don't open pull requests. Their edits flow into the parent run's normal snapshot and pull request (when enabled).
+
 ## How Files Move Between Runs
 
 Each child run has its own sandbox and workspace. Files move between runs only when a child starts and when its parent applies its changes.
@@ -98,7 +124,10 @@ A token stops working when its run ends, and after 24 hours at most. A follow-up
 
 | MCP Tool | Arguments | Purpose |
 | --- | --- | --- |
-| `spawn_child_run` | `prompt`, `title?`, `worker?`, `harness?`, `model?`, `wait?` | Launch a child run asynchronously (`wait: false`, default) or wait up to 110 seconds for it to finish (`wait: true`) |
+| `spawn_subagent` | `prompt`, `title?`, `worker?`, `harness?`, `model?`, `reasoningLevel?`, `wait?`, `timeoutSec?` | Launch an in-sandbox subagent in the parent's own sandbox/workspace (default waits for its result; `wait: false` runs in background) |
+| `list_subagents` | — | List this run's inline (shared-sandbox) subagents with status, prompt, summary and usage |
+| `wait_for_subagents` | `subagentIds?`, `timeoutSec?` (`1`–`110`, default `60`) | Wait for inline subagents to finish and return their statuses and compressed summaries |
+| `spawn_child_run` | `prompt`, `title?`, `worker?`, `harness?`, `model?`, `wait?` | Launch a separate-sandbox child run asynchronously (`wait: false`, default) or wait up to 110 seconds for it to finish (`wait: true`) |
 | `get_child_changes` | `runId`, `path?`, `offset?` | List the files a finished child changed, with the diff. Long diffs come in pages: pass `nextOffset` as `offset` |
 | `apply_child_changes` | `runId`, `allowConflicts?`, `allowUnfinished?` | Merge a finished child's changes into the caller's workspace, as uncommitted changes |
 | `list_child_runs` | — | List all child runs spawned by the current run with status, summary, and git outcome |
@@ -203,7 +232,7 @@ curl -X POST http://localhost:4310/api/v1/runs/<parent-run-id>/mailbox \
   -d '{ "toRunId": "<child-run-id>", "kind": "message", "body": "Prioritize 429 retry tests" }'
 ```
 
-In the [chat](/docs/cloud-runs/live-streaming-and-diffs#the-chat-page), **Details** lists a run's sub-agents, which agent each one uses and the messages between them, and lets you start another sub-agent. A sub-agent's own chat links back to the run that started it.
+In the [chat](/docs/cloud-runs/live-streaming-and-diffs#the-chat-page), **Details** lists both **inline subagents** (shared sandbox, with prompt, status, usage, result and transcript) and separate-sandbox **sub-agents** (which agent each one uses, and the messages between them), and lets you start another child sub-agent. A child sub-agent's own chat links back to the run that started it; inline subagents have no separate chat because they share the parent's workspace and transcript events.
 
 ## Factory Manager Async Delegation & Lifecycle Wakes
 

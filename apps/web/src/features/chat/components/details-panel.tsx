@@ -13,7 +13,12 @@ import { chatRoute } from "@/lib/control-plane-routes";
 import { formatDuration } from "@/lib/format-duration";
 import { isMergeStage, stageLabel, withMergeNames } from "@/lib/stages";
 import { useLiveClock } from "@/lib/use-live-clock";
-import type { RunDetailResponse, RunRecord, RunStatus } from "@/types/api";
+import type {
+  InlineSubagentRecord,
+  RunDetailResponse,
+  RunRecord,
+  RunStatus,
+} from "@/types/api";
 import type { ChatActions } from "../hooks/use-chat-actions";
 import type { ChatSource } from "../utils/chat-source";
 
@@ -156,6 +161,11 @@ export function DetailsPanel({
   const missingScores = step?.missingScores ?? [];
   const children = step?.children ?? [];
   const childAgents = summarizeAgents(children);
+  const subagents =
+    step?.subagents ??
+    (Array.isArray(run.outputs?.inlineSubagents)
+      ? (run.outputs.inlineSubagents as InlineSubagentRecord[])
+      : []);
   const mailbox = step?.mailbox ?? [];
   const events =
     source.kind === "task"
@@ -403,8 +413,102 @@ export function DetailsPanel({
         </Section>
       )}
 
+      {subagents.length > 0 && (
+        <Section title="Inline subagents (shared sandbox)">
+          <p className="font-mono text-[11px] text-muted-foreground">
+            Each ran inside this run&apos;s sandbox and working tree; edits were immediately in the run&apos;s workspace.
+          </p>
+          <ul className="space-y-3">
+            {subagents.map((subagent) => {
+              const transcript = events
+                .map((record) => record.event)
+                .filter(
+                  (event) =>
+                    event.kind === "subagent_event" &&
+                    event.subagentId === subagent.id &&
+                    event.event &&
+                    typeof event.event === "object",
+                )
+                .map((event) => event.event as Record<string, unknown>);
+              return (
+                <li key={subagent.id} className="space-y-1 border-t border-border pt-2 first:border-t-0 first:pt-0">
+                  <div className="flex justify-between gap-3">
+                    <span className="min-w-0 font-mono text-xs text-foreground">
+                      <span className="block truncate">{subagent.title || subagent.id}</span>
+                      <span className="block text-[11px] text-muted-foreground">
+                        {[
+                          subagent.id,
+                          getAgentName(subagent.harnessType),
+                          subagent.model ?? undefined,
+                          subagent.workerName,
+                        ]
+                          .filter(Boolean)
+                          .join(", ")}
+                      </span>
+                    </span>
+                    <span className="shrink-0 font-mono text-xs text-muted-foreground">
+                      {STATUS_LABELS[subagent.status]}
+                    </span>
+                  </div>
+                  {subagent.usage && (
+                    <p className="font-mono text-[11px] text-muted-foreground">
+                      {subagent.usage.inputTokens.toLocaleString()} in, {subagent.usage.outputTokens.toLocaleString()} out
+                      {subagent.usage.costUsd !== undefined && `, ${formatCost(subagent.usage.costUsd)}`}
+                    </p>
+                  )}
+                  <p className="line-clamp-4 whitespace-pre-wrap break-words text-muted-foreground">
+                    {subagent.prompt}
+                  </p>
+                  {subagent.summary && (
+                    <p className="whitespace-pre-wrap break-words text-foreground">{subagent.summary}</p>
+                  )}
+                  {subagent.errorMessage && (
+                    <p className="whitespace-pre-wrap break-words text-status-fail">
+                      {subagent.errorCode ? `${subagent.errorCode}: ` : ""}
+                      {subagent.errorMessage}
+                    </p>
+                  )}
+                  {transcript.length > 0 && (
+                    <details>
+                      <summary className="cursor-pointer font-mono text-[11px] text-muted-foreground">
+                        Transcript ({transcript.length})
+                      </summary>
+                      <ul className="mt-1.5 space-y-1.5">
+                        {transcript.map((entry, index) => {
+                          const kind = typeof entry.kind === "string" ? entry.kind : "event";
+                          const text =
+                            kind === "assistant_text"
+                              ? String(entry.text ?? "")
+                              : kind === "tool_use"
+                                ? `${String(entry.name ?? "tool")} ${JSON.stringify(entry.input ?? {})}`
+                                : kind === "tool_result"
+                                  ? String(entry.output ?? "").slice(0, 400)
+                                  : kind === "error"
+                                    ? `${String(entry.code ?? "error")}: ${String(entry.message ?? "")}`
+                                    : JSON.stringify(entry).slice(0, 400);
+                          return (
+                            <li key={`${subagent.id}-${index}`} className="font-mono text-[11px] break-words text-muted-foreground">
+                              <span className="text-foreground">{kind}</span> {text}
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </details>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </Section>
+      )}
+
       {(children.length > 0 || canWrite) && (
         <Section title="Sub-agents">
+          {children.length > 0 && (
+            <p className="font-mono text-[11px] text-muted-foreground">
+              Each child runs in a separate sandbox and its changes are applied with apply_child_changes.
+            </p>
+          )}
           {children.length > 0 && (
             <>
               {childAgents?.differsBy !== "agent" && (

@@ -315,7 +315,7 @@ List standalone Cloud Agent Runs. Supports `--status <csv>` (e.g. `running,queue
 
 Print normalized events for a run. Supports `--server`, `--token`, and `--json`.
 
-A line that starts with `[error:<code>]` is an error. One that starts with `[warning:<code>]` is a problem the run carried on through, such as a [smaller sandbox](/docs/foundry-config/runners-and-sandboxes#sandbox-size).
+A line that starts with `[error:<code>]` is an error. One that starts with `[warning:<code>]` is a problem the run carried on through, such as a [smaller sandbox](/docs/foundry-config/runners-and-sandboxes#sandbox-size). Inline shared-workspace subagents appear as `[subagent:started]`, `[subagent:<subagent-id>] ...` transcript lines and `[subagent:<status>]` completion lines on the parent run.
 
 ### `deepfactory agent diff <run-id> [dir]`
 

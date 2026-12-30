@@ -356,6 +356,33 @@ export interface RunRecord extends RunAgent {
   updatedAt?: string;
 }
 
+/** A subagent that ran inside its parent run's sandbox and shared its working tree. */
+export interface InlineSubagentRecord {
+  id: string;
+  parentRunId: string;
+  mode: "inline";
+  title?: string;
+  prompt: string;
+  workerName: string;
+  harnessType: string;
+  model?: string;
+  reasoningLevel?: string;
+  status: "running" | "succeeded" | "failed" | "cancelled";
+  startedAt: string;
+  finishedAt?: string;
+  durationMs?: number;
+  harnessSessionId?: string;
+  summary?: string;
+  errorCode?: string;
+  errorMessage?: string;
+  usage?: {
+    inputTokens: number;
+    outputTokens: number;
+    cachedInputTokens?: number;
+    costUsd?: number;
+  };
+}
+
 export interface RunMessageRecord {
   id: string;
   runId: string;
@@ -421,6 +448,8 @@ export interface RunDetailResponse {
   scores?: ScoreRecord[];
   missingScores?: MissingScoreRecord[];
   children?: RunRecord[];
+  /** In-sandbox subagents that ran inside this run's sandbox/workspace. */
+  subagents?: InlineSubagentRecord[];
   mailbox?: RunMailboxMessage[];
   questions?: UserQuestionRecord[];
 }

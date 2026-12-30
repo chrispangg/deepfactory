@@ -173,6 +173,12 @@ function formatNormalizedEvent(event: NormalizedEvent): string {
       return `[done:${event.status}]${event.summary ? ` ${event.summary}` : ""}`;
     case "error":
       return `[${event.fatal === false ? "warning" : "error"}:${event.code}] ${event.message}`;
+    case "subagent_started":
+      return `[subagent:started] ${event.subagentId} ${event.title ?? event.harnessType}`;
+    case "subagent_event":
+      return `[subagent:${event.subagentId}] ${formatNormalizedEvent(event.event)}`;
+    case "subagent_completed":
+      return `[subagent:${event.status}] ${event.subagentId}${event.summary ? ` ${event.summary}` : ""}`;
     case "stage_transition":
       return `[stage] ${event.fromStage ?? "start"} -> ${event.toStage}${event.reason ? ` (${event.reason})` : ""}`;
     case "gate_opened":

@@ -512,6 +512,38 @@ export interface TaskSessionRecord {
   updatedAt: string;
 }
 
+export type InlineSubagentStatus = "running" | "succeeded" | "failed" | "cancelled";
+
+/**
+ * A subagent that runs inside its parent Cloud Agent Run's sandbox, sharing the same workspace,
+ * working tree and environment. Unlike a child run (`parentRunId`), an inline subagent has no
+ * RunRecord of its own and its file edits are immediately part of the parent's workspace.
+ */
+export interface InlineSubagentRecord {
+  id: string;
+  parentRunId: string;
+  /** Always `inline`: it runs in the parent's sandbox, not a copied workspace or a new sandbox. */
+  mode: "inline";
+  title?: string;
+  prompt: string;
+  workerName: string;
+  harnessType: string;
+  model?: string;
+  reasoningLevel?: string;
+  status: InlineSubagentStatus;
+  startedAt: string;
+  finishedAt?: string;
+  durationMs?: number;
+  /** The subagent harness's own session id, when it reports one. */
+  harnessSessionId?: string;
+  /** Redacted, bounded final summary (or the last assistant text when the harness gave no summary). */
+  summary?: string;
+  errorCode?: string;
+  errorMessage?: string;
+  /** What this subagent reported using. Counted against the parent run's budget. */
+  usage?: UsageMetrics;
+}
+
 export interface RunRecord {
   id: string;
   /** Present for Factory Blueprint runs; omitted for standalone Cloud Agent Runs. */

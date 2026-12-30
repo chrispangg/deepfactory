@@ -670,6 +670,25 @@ export class SecretRedactor {
             ? { metadata: this.redactUnknown(event.metadata) as Record<string, unknown> }
             : {}),
         };
+      case "subagent_started":
+        return {
+          ...event,
+          prompt: this.redactString(event.prompt),
+          ...(event.title !== undefined ? { title: this.redactString(event.title) } : {}),
+        };
+      case "subagent_event":
+        return {
+          ...event,
+          event: this.redactEvent(event.event),
+        };
+      case "subagent_completed":
+        return {
+          ...event,
+          ...(event.summary !== undefined ? { summary: this.redactString(event.summary) } : {}),
+          ...(event.errorMessage !== undefined
+            ? { errorMessage: this.redactString(event.errorMessage) }
+            : {}),
+        };
       default:
         return event;
     }

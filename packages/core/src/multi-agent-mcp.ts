@@ -22,6 +22,7 @@ import type {
   ProjectTaskUpdatedCallback,
 } from "./project-task-sync.ts";
 import { normalizeAllowedWritePaths, type WorkspaceLibrary } from "./workspace-library.ts";
+import { presentInlineSubagent } from "./in-sandbox-subagents.ts";
 import { normalizeUserQuestions } from "./user-questions.ts";
 
 export const MULTI_AGENT_MCP_PATH = "/api/v1/mcp/multi-agent";
@@ -305,6 +306,80 @@ export const MULTI_AGENT_MCP_TOOLS: MultiAgentMcpToolDef[] = [
           type: "boolean",
           description:
             `If true, wait up to ${MAX_WAIT_SEC} seconds for the child run to finish and return its summary. If it takes longer, it keeps going: call wait_for_children. Defaults to false (async background spawn).`,
+        },
+      },
+    },
+  },
+  {
+    name: "spawn_subagent",
+    description:
+      "Start an in-sandbox subagent inside your own sandbox, working tree and environment. Unlike spawn_child_run, it does NOT get a new sandbox or copy of your files: edits it makes are immediately in your workspace, with no apply_child_changes step. It gets a fresh harness session in an isolated runtime directory and shares your run's events, status, cancellation and budget. By default the call waits up to a bounded timeout for it to finish and returns its compressed summary; pass wait:false to run it in the background (then call wait_for_subagents or list_subagents). Concurrent subagents share the same files, so give parallel ones disjoint files.",
+    inputSchema: {
+      type: "object",
+      required: ["prompt"],
+      properties: {
+        prompt: {
+          type: "string",
+          description: "Detailed instructions for the in-sandbox subagent.",
+        },
+        title: {
+          type: "string",
+          description: "Optional short title for the subagent.",
+        },
+        worker: {
+          type: "string",
+          description:
+            "Optional worker name from the same factory. Defaults to your own worker and must allow being spawned by your worker through spawnableBy.",
+        },
+        harness: {
+          type: "string",
+          description:
+            "Optional harness adapter override (defaults to your own harness). Staged into an isolated runtime directory.",
+        },
+        model: {
+          type: "string",
+          description: "Optional model override (defaults to the model of your run).",
+        },
+        reasoningLevel: {
+          type: "string",
+          description: "Optional reasoning level override.",
+        },
+        wait: {
+          type: "boolean",
+          description:
+            `Wait up to ${MAX_WAIT_SEC} seconds for the subagent to finish and return its summary. Defaults to true; set false for background execution.`,
+        },
+        timeoutSec: {
+          type: "number",
+          description: `Maximum seconds this tool call waits when wait is true (1 to ${MAX_WAIT_SEC}, default ${MAX_WAIT_SEC}).`,
+        },
+      },
+    },
+  },
+  {
+    name: "list_subagents",
+    description:
+      "List the in-sandbox subagents started by this run (shared sandbox), with status, prompt, transcript summary and usage. Separate-sandbox child runs are listed by list_child_runs.",
+    inputSchema: {
+      type: "object",
+      properties: {},
+    },
+  },
+  {
+    name: "wait_for_subagents",
+    description:
+      "Wait until the specified in-sandbox subagents (or all of this run's in-sandbox subagents) finish, or the timeout expires, then return their statuses and compressed summaries.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        subagentIds: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional subset of inline subagent IDs to wait for.",
+        },
+        timeoutSec: {
+          type: "number",
+          description: `Maximum seconds to wait (1 to ${MAX_WAIT_SEC}, default 60).`,
         },
       },
     },
@@ -1022,6 +1097,91 @@ export class MultiAgentMcpServer {
     toolName: string,
     args: Record<string, unknown>,
   ): Promise<unknown> {
+    if (toolName === "spawn_subagent") {
+      const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
+      if (!prompt) throw new Error("Tool argument 'prompt' is required.");
+      const subagent = await this.runEngine.spawnInlineSubagent(callerRun.id, {
+        prompt,
+        ...(typeof args.title === "string" ? { title: args.title } : {}),
+        ...(typeof args.worker === "string" ? { worker: args.worker } : {}),
+        ...(typeof args.harness === "string" ? { harness: args.harness } : {}),
+        ...(typeof args.model === "string" ? { model: args.model } : {}),
+        ...(typeof args.reasoningLevel === "string"
+          ? { reasoningLevel: args.reasoningLevel }
+          : {}),
+      });
+      const wait = args.wait !== false;
+      if (!wait) {
+        return {
+          ok: true,
+          subagentId: subagent.id,
+          subagent: presentInlineSubagent(subagent),
+          status: subagent.status,
+          completed: false,
+          note: "The inline subagent is working in your shared workspace. Call wait_for_subagents or list_subagents to collect its result.",
+        };
+      }
+      const timeoutSec =
+        typeof args.timeoutSec === "number" && Number.isFinite(args.timeoutSec)
+          ? Math.min(MAX_WAIT_SEC, Math.max(1, args.timeoutSec))
+          : Math.min(MAX_WAIT_SEC, Math.max(1, Math.floor(this.maxWaitMs / 1000)));
+      const waited = await this.runEngine.waitForInlineSubagents(callerRun.id, {
+        ids: [subagent.id],
+        timeoutMs: Math.min(this.maxWaitMs, timeoutSec * 1000),
+        pollIntervalMs: this.pollIntervalMs,
+      });
+      const current = waited.subagents.find((record) => record.id === subagent.id) ?? subagent;
+      return {
+        ok: true,
+        subagentId: current.id,
+        subagent: presentInlineSubagent(current),
+        status: current.status,
+        completed: isTerminalStatus(current.status),
+        ...(current.summary ? { result: current.summary, summary: current.summary } : {}),
+        ...(waited.timedOut
+          ? {
+              note: "The subagent is still working. Call wait_for_subagents with its id to wait for it, or list_subagents to inspect it.",
+            }
+          : {}),
+      };
+    }
+
+    if (toolName === "list_subagents") {
+      const records = await this.runEngine.listInlineSubagents(callerRun.id);
+      return {
+        parentRunId: callerRun.id,
+        subagents: records.map(presentInlineSubagent),
+      };
+    }
+
+    if (toolName === "wait_for_subagents") {
+      const ids = Array.isArray(args.subagentIds)
+        ? args.subagentIds.map(String).filter(Boolean)
+        : undefined;
+      const timeoutSec =
+        typeof args.timeoutSec === "number" && Number.isFinite(args.timeoutSec)
+          ? Math.min(MAX_WAIT_SEC, Math.max(1, args.timeoutSec))
+          : 60;
+      const waited = await this.runEngine.waitForInlineSubagents(callerRun.id, {
+        ...(ids && ids.length > 0 ? { ids } : {}),
+        timeoutMs: Math.min(this.maxWaitMs, timeoutSec * 1000),
+        pollIntervalMs: this.pollIntervalMs,
+      });
+      return {
+        parentRunId: callerRun.id,
+        completed: waited.completed,
+        timedOut: waited.timedOut,
+        subagents: waited.subagents.map(presentInlineSubagent),
+        results: waited.subagents.map((record) => ({
+          subagentId: record.id,
+          status: record.status,
+          summary: record.summary ?? null,
+          errorCode: record.errorCode ?? null,
+          errorMessage: record.errorMessage ?? null,
+        })),
+      };
+    }
+
     if (toolName === "spawn_child_run") {
       const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
       if (!prompt) throw new Error("Tool argument 'prompt' is required.");
@@ -1281,11 +1441,12 @@ export function buildMultiAgentSystemPromptHint(
         ]
       : [
           "When a task benefits from parallel or specialized delegation, you can call:",
-          "- `spawn_child_run` to launch a child sub-agent run (set `wait: true` to block for its result, or `wait: false` to run in parallel)",
+          "- `spawn_subagent` to run an in-sandbox subagent in YOUR OWN sandbox and working tree. It defaults to waiting for its compressed result (`wait: false` runs in the background, then use `wait_for_subagents` / `list_subagents`). Its file edits are immediately in your workspace, so no `apply_child_changes` is needed; give concurrent subagents different files to change.",
+          "- `spawn_child_run` to launch a separate-sandbox child Cloud Agent Run on a copy of your files (set `wait: true` to block for its result, or `wait: false` to run in parallel)",
           "- `wait_for_children` / `list_child_runs` / `get_child_run` to track child progress and outcomes",
           "- `get_child_changes` to review what a finished child changed, then `apply_child_changes` to merge it into your workspace",
           "- `read_mailbox` / `send_mailbox_message` to exchange durable messages with child runs or your parent run",
-          "A child starts with a copy of your files as they are when you spawn it, except files git ignores. Give parallel children different files to change. A child's work is lost from the final result unless you apply it.",
+          "A child run starts with a copy of your files as they are when you spawn it, except files git ignores. Give parallel children different files to change. A child's work is lost from the final result unless you apply it.",
           ...(opts.maxChildRuns ? [`You can start at most ${opts.maxChildRuns} child runs for this task.`] : []),
         ]),
     "- `AskUserQuestion` to ask the user multiple-choice questions when you need a human decision; always provide 2-4 options per question and put your recommended option first with ' (Recommended)' at the end of its label (for example 'Option 1 (Recommended)'). Use `wait_for_user_answer` if a question call times out.",

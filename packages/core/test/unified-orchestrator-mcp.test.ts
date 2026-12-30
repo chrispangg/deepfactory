@@ -238,6 +238,9 @@ describe("Unified BlueprintOrchestrator + In-Sandbox Multi-Agent MCP Bridge", ()
       };
       expect(listToolsJson.result.tools.map((t) => t.name)).toEqual([
         "spawn_child_run",
+        "spawn_subagent",
+        "list_subagents",
+        "wait_for_subagents",
         "list_child_runs",
         "get_child_run",
         "get_child_changes",
