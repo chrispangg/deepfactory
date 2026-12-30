@@ -47,6 +47,7 @@ import {
   type CoordinatorToolDef,
 } from "./coordinator-tools.ts";
 import { resolveEnvironmentAuth, resolveRunAgent } from "./harness-launch.ts";
+import { assertStagedOutsideWorkspace, stageHarnessFiles } from "./harness-runtime-dir.ts";
 import {
   getActiveProviderCredentialStore,
   providerAuthEnv,
@@ -2287,12 +2288,13 @@ export class SandboxCoordinatorTurnRunner implements CoordinatorTurnRunner {
     const agent = resolveRunAgent({}, executionProfile, this.forceHarnessType, {
       credentials: this.providerCredentials,
     });
-    const harness = this.harnesses[agent.harnessType];
-    if (!harness) {
+    const registeredHarness = this.harnesses[agent.harnessType];
+    if (!registeredHarness) {
       throw new Error(
         `Coordinator sandbox harness '${agent.harnessType}' is not registered. Available: ${Object.keys(this.harnesses).join(", ")}.`,
       );
     }
+    let harness: HarnessAdapter = registeredHarness;
 
     const turnId = `coord-${workspace.id}-${randomUUID().slice(0, 8)}`;
     const mcpToken = createRunScopedToken(turnId, mcpConfig.tokenSecret, 3600, {
@@ -2489,14 +2491,27 @@ export class SandboxCoordinatorTurnRunner implements CoordinatorTurnRunner {
         },
       };
 
-      const stagedFiles = harness.buildStagedFiles({
-        systemPrompt,
-        skills: executionProfile?.skills ?? [],
-        mcpServers: stagedMcpServers,
-        ...(activeHandle.rootDir ? { rootDir: activeHandle.rootDir } : {}),
-        modelEndpoints: modelAccess.endpoints,
+      const staged = await stageHarnessFiles({
+        sandbox: this.sandboxProvider,
+        handle: activeHandle,
+        harness,
+        signal: combinedSignal,
+        validate: (files, activeHarness) =>
+          assertStagedOutsideWorkspace(
+            Object.keys(files),
+            activeHandle.workspaceDir,
+            activeHarness.type,
+          ),
+        build: (activeHarness) =>
+          activeHarness.buildStagedFiles({
+            systemPrompt,
+            skills: executionProfile?.skills ?? [],
+            mcpServers: stagedMcpServers,
+            ...(activeHandle.rootDir ? { rootDir: activeHandle.rootDir } : {}),
+            modelEndpoints: modelAccess.endpoints,
+          }),
       });
-      await this.sandboxProvider.putFiles(activeHandle, stagedFiles);
+      harness = staged.harness;
 
       const cmdSpec = harness.buildCommand({
         prompt: turnPrompt,

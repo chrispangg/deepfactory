@@ -104,7 +104,9 @@ export class OpenCodeHarnessAdapter implements HarnessAdapter {
   readonly type = "opencode";
   readonly sessionStatePaths: string[];
 
-  private readonly runtimeDir: string;
+  readonly runtimeDir: string;
+  readonly runtimeDirExplicit: boolean;
+  private readonly options: OpenCodeAdapterOptions;
   private readonly sessionFile: string;
   private readonly binary: string;
 
@@ -117,11 +119,25 @@ export class OpenCodeHarnessAdapter implements HarnessAdapter {
   ];
 
   constructor(options: OpenCodeAdapterOptions = {}) {
+    this.options = { ...options };
     this.runtimeDir = (options.runtimeDir ?? "/run/factory/opencode").replace(/\/+$/, "");
+    this.runtimeDirExplicit = options.runtimeDir !== undefined;
     this.binary = options.binary ?? "opencode";
     // OpenCode's own data folder also holds its logins, so save an export of the session instead.
     this.sessionFile = `${this.runtimeDir}/session.json`;
     this.sessionStatePaths = [this.sessionFile];
+  }
+
+  withRuntimeDir(runtimeDir: string): OpenCodeHarnessAdapter {
+    const normalized = runtimeDir.replace(/\/+$/, "");
+    const clone = Object.assign(Object.create(Object.getPrototypeOf(this) as object), this, {
+      options: { ...this.options, runtimeDir: normalized },
+      runtimeDir: normalized,
+      runtimeDirExplicit: true,
+      sessionFile: `${normalized}/session.json`,
+    }) as OpenCodeHarnessAdapter;
+    (clone as { sessionStatePaths: string[] }).sessionStatePaths = [`${normalized}/session.json`];
+    return clone;
   }
 
   async findModelRoutes({ env, model }: HarnessModelRequest): Promise<ModelRoute[]> {
@@ -442,14 +458,27 @@ export class GeminiCliHarnessAdapter implements HarnessAdapter {
   readonly sessionStatePaths = ["/root/.gemini/tmp", "/home/agent/.gemini/tmp"];
   readonly environmentAuthKeys = ["GEMINI_API_KEY"];
 
-  private readonly runtimeDir: string;
+  readonly runtimeDir: string;
+  readonly runtimeDirExplicit: boolean;
+  private readonly options: GeminiCliAdapterOptions;
   private readonly binary: string;
   private readonly yolo: boolean;
 
   constructor(options: GeminiCliAdapterOptions = {}) {
+    this.options = { ...options };
     this.runtimeDir = (options.runtimeDir ?? "/run/factory/gemini").replace(/\/+$/, "");
+    this.runtimeDirExplicit = options.runtimeDir !== undefined;
     this.binary = options.binary ?? "gemini";
     this.yolo = options.yolo ?? true;
+  }
+
+  withRuntimeDir(runtimeDir: string): GeminiCliHarnessAdapter {
+    const normalized = runtimeDir.replace(/\/+$/, "");
+    return Object.assign(Object.create(Object.getPrototypeOf(this) as object), this, {
+      options: { ...this.options, runtimeDir: normalized },
+      runtimeDir: normalized,
+      runtimeDirExplicit: true,
+    }) as GeminiCliHarnessAdapter;
   }
 
   async findModelRoutes({ env }: HarnessModelRequest): Promise<ModelRoute[]> {
@@ -732,7 +761,9 @@ export class CustomCliHarnessAdapter implements HarnessAdapter {
   readonly sessionStatePaths: string[];
 
   private readonly binary: string;
-  private readonly runtimeDir: string;
+  readonly runtimeDir: string;
+  readonly runtimeDirExplicit: boolean;
+  private readonly config: CustomHarnessConfig;
   private readonly argsTemplate: string[];
   private readonly promptFlag?: string;
   private readonly modelFlag?: string;
@@ -748,9 +779,11 @@ export class CustomCliHarnessAdapter implements HarnessAdapter {
       throw new Error(`CustomHarnessConfig '${config.type}' requires a non-empty 'binary'.`);
     }
 
+    this.config = { ...config };
     this.type = config.type.trim();
     this.binary = config.binary.trim();
     this.runtimeDir = (config.runtimeDir ?? `/run/factory/custom/${this.type}`).replace(/\/+$/, "");
+    this.runtimeDirExplicit = config.runtimeDir !== undefined;
     this.argsTemplate = [...(config.argsTemplate ?? [])];
     this.promptFlag = config.promptFlag;
     this.modelFlag = config.modelFlag;
@@ -758,6 +791,15 @@ export class CustomCliHarnessAdapter implements HarnessAdapter {
     this.staticEnv = { ...(config.env ?? {}) };
     this.outputFormat = config.outputFormat === "plain" ? "plain" : "ndjson";
     this.sessionStatePaths = [...(config.sessionStatePaths ?? [])];
+  }
+
+  withRuntimeDir(runtimeDir: string): CustomCliHarnessAdapter {
+    const normalized = runtimeDir.replace(/\/+$/, "");
+    return Object.assign(Object.create(Object.getPrototypeOf(this) as object), this, {
+      config: { ...this.config, runtimeDir: normalized },
+      runtimeDir: normalized,
+      runtimeDirExplicit: true,
+    }) as CustomCliHarnessAdapter;
   }
 
   async findModelRoutes(): Promise<ModelRoute[]> {

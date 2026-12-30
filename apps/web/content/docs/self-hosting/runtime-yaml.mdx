@@ -154,6 +154,8 @@ harnesses:
 
 `runtimeDir` must be an absolute path outside the workspace. Runs fail before the agent starts if it isn't, because the files there include the run's access token.
 
+By default each adapter stages under `/run/factory/<type>`. If the sandbox user cannot create that directory (for example a non-root ComputeSDK placement), DeepFactory falls back to `/tmp/.deepfactory/<type>` with mode `0700`. A `runtimeDir` configured here is honored exactly: if it is not writable, the run fails with the classified transient error `HARNESS_RUNTIME_DIR_UNWRITABLE` rather than silently switching directories.
+
 `defaultOverride: auto` (or empty) honours each worker's own harness; with no provider key stored in **Settings → Providers** or set in the environment, `auto` runs the practice agent (`mock`).
 
 ### `worker`

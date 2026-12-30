@@ -21,5 +21,6 @@ export {
   getRepoKey,
   ModelRouteError,
   resolveInSandbox,
+  SandboxStagingError,
   VersionConflictError,
 } from "./ports.ts";

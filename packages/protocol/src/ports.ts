@@ -163,6 +163,27 @@ export interface HarnessModelRequest {
 /** Why an agent has to call its model itself, as the end of a sentence that starts with "because". */
 export class ModelRouteError extends Error {}
 
+/**
+ * A sandbox file operation failed for a reason worth retrying on another placement (for example
+ * EACCES creating a staged runtime directory). It is non-fatal to the provider contract when the
+ * engine can fall back to a writable directory or a fresh sandbox.
+ */
+export class SandboxStagingError extends Error {
+  readonly code: "SANDBOX_STAGING_PERMISSION_DENIED";
+  readonly transient = true;
+  readonly path?: string;
+
+  constructor(
+    message: string,
+    options: { code?: "SANDBOX_STAGING_PERMISSION_DENIED"; path?: string; cause?: unknown } = {},
+  ) {
+    super(message, options.cause !== undefined ? { cause: options.cause } : undefined);
+    this.name = "SandboxStagingError";
+    this.code = options.code ?? "SANDBOX_STAGING_PERMISSION_DENIED";
+    if (options.path !== undefined) this.path = options.path;
+  }
+}
+
 export interface HarnessStageContext {
   systemPrompt: string;
   skills: ResolvedSkill[];
@@ -212,6 +233,19 @@ export interface HarnessAdapter {
    * resume it. Leave out anything that holds credentials.
    */
   readonly sessionStatePaths: string[];
+  /**
+   * Base directory inside the sandbox for staged runtime files (default `/run/factory/<type>`).
+   * When it is not writable, the run engine retries staging in `/tmp/.deepfactory/<harness>` unless
+   * this was explicitly configured.
+   */
+  readonly runtimeDir?: string;
+  /** True when `runtimeDir` came from explicit configuration and must not be replaced by fallback. */
+  readonly runtimeDirExplicit?: boolean;
+  /**
+   * Returns a copy of this adapter that stages runtime files into `runtimeDir`. Built-in adapters
+   * implement it so the run engine can retry in a writable fallback directory.
+   */
+  withRuntimeDir?(runtimeDir: string): HarnessAdapter;
   /** Provider keys this CLI can use, passed through for workers with `auth.source: environment`. */
   readonly environmentAuthKeys?: string[];
   /**

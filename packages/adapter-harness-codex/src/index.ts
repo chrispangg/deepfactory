@@ -51,18 +51,33 @@ export class CodexHarnessAdapter implements HarnessAdapter {
   readonly type = "codex";
   readonly sessionStatePaths: string[];
 
-  private readonly runtimeDir: string;
+  readonly runtimeDir: string;
+  readonly runtimeDirExplicit: boolean;
+  private readonly options: CodexAdapterOptions;
   private readonly binary: string;
   private readonly fullAuto: boolean;
 
   readonly environmentAuthKeys = ["OPENAI_API_KEY"];
 
   constructor(options: CodexAdapterOptions = {}) {
+    this.options = { ...options };
     this.runtimeDir = (options.runtimeDir ?? "/run/factory/codex").replace(/\/+$/, "");
+    this.runtimeDirExplicit = options.runtimeDir !== undefined;
     // Codex keeps its login in `auth.json` next to this folder, so don't save the whole directory.
     this.sessionStatePaths = [`${this.runtimeDir}/sessions`];
     this.binary = options.binary ?? "codex";
     this.fullAuto = options.fullAuto ?? true;
+  }
+
+  withRuntimeDir(runtimeDir: string): CodexHarnessAdapter {
+    const normalized = runtimeDir.replace(/\/+$/, "");
+    const clone = Object.assign(Object.create(Object.getPrototypeOf(this) as object), this, {
+      options: { ...this.options, runtimeDir: normalized },
+      runtimeDir: normalized,
+      runtimeDirExplicit: true,
+    }) as CodexHarnessAdapter;
+    (clone as { sessionStatePaths: string[] }).sessionStatePaths = [`${normalized}/sessions`];
+    return clone;
   }
 
   async findModelRoutes({ env, run }: HarnessModelRequest): Promise<ModelRoute[]> {
