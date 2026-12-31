@@ -695,7 +695,19 @@ describe("Workspace Library REST API (/api/v1/workspaces/:id/documents)", () => 
       (await handler(new Request(`http://127.0.0.1/api/v1/workspaces/${ws.id}/documents`))).status,
     ).toBe(401);
 
-    // Viewer can read everything (200)
+    // A non-member viewer cannot read another user's workspace content.
+    expect(
+      (await handler(new Request(`http://127.0.0.1/api/v1/workspaces/${ws.id}/tasks`, { headers: { authorization: viewerAuth } }))).status,
+    ).toBe(403);
+    // Owner adds the viewer explicitly; viewer can now read everything (200).
+    const addViewer = await handler(
+      new Request(`http://127.0.0.1/api/v1/workspaces/${ws.id}/members`, {
+        method: "POST",
+        headers: { authorization: opAuth, "content-type": "application/json" },
+        body: JSON.stringify({ email: "vera@example.com", role: "viewer" }),
+      }),
+    );
+    expect(addViewer.status).toBe(201);
     for (const url of [
       `http://127.0.0.1/api/v1/workspaces/${ws.id}/tasks`,
       `http://127.0.0.1/api/v1/workspaces/${ws.id}/tasks/${task.id}`,

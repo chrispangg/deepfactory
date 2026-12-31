@@ -418,8 +418,8 @@ ${settings}
       };
       expect(opRunData.messages[0]?.author).toBe("bob");
 
-      // Follow-up also auto-populates author when omitted
-      const opFollowUp = await ctx.handler(
+      // Instance admins have no content bypass: Alice cannot see Bob's personal run.
+      const adminFollowUp = await ctx.handler(
         new Request(`http://localhost/api/v1/runs/${opRunData.run.id}/followups?sync=true`, {
           method: "POST",
           headers: {
@@ -429,9 +429,22 @@ ${settings}
           body: JSON.stringify({ content: "Admin follow-up" }),
         }),
       );
+      expect(adminFollowUp.status).toBe(403);
+
+      // Follow-up auto-populates author for the owner when omitted
+      const opFollowUp = await ctx.handler(
+        new Request(`http://localhost/api/v1/runs/${opRunData.run.id}/followups?sync=true`, {
+          method: "POST",
+          headers: {
+            authorization: "Bearer sk-op-key-2",
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({ content: "Owner follow-up" }),
+        }),
+      );
       expect(opFollowUp.status).toBe(200);
       const followData = (await opFollowUp.json()) as { message: { author?: string } };
-      expect(followData.message.author).toBe("alice");
+      expect(followData.message.author).toBe("bob");
 
       // Gate response auto-populates answeredBy from authenticated principal when omitted
       const taskRes = await ctx.handler(
@@ -448,19 +461,25 @@ ${settings}
       const taskPayload = (await taskRes.json()) as { openGate?: { id: string } };
       expect(taskPayload.openGate?.id).toBeDefined();
 
+      // Admin cannot answer gates in Bob's private personal task.
+      const adminGateRes = await ctx.handler(
+        new Request(`http://localhost/api/gates/${taskPayload.openGate!.id}/respond`, {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: "Bearer sk-admin-key-1" },
+          body: JSON.stringify({ answer: "approved" }),
+        }),
+      );
+      expect(adminGateRes.status).toBe(403);
       const gateRes = await ctx.handler(
         new Request(`http://localhost/api/gates/${taskPayload.openGate!.id}/respond`, {
           method: "POST",
-          headers: {
-            "content-type": "application/json",
-            authorization: "Bearer sk-admin-key-1",
-          },
+          headers: { "content-type": "application/json", authorization: "Bearer sk-op-key-2" },
           body: JSON.stringify({ answer: "approved" }),
         }),
       );
       expect(gateRes.status).toBe(200);
       const gateData = (await gateRes.json()) as { gate: { answeredBy?: string } };
-      expect(gateData.gate.answeredBy).toBe("alice");
+      expect(gateData.gate.answeredBy).toBe("bob");
     } finally {
       ctx.close();
     }

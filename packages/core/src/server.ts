@@ -29,22 +29,41 @@ import type {
   UserQuestionAnswer,
   UserQuestionRecord,
   WorkspaceFactoryChoice,
+  WorkspaceKind,
   WorkspaceRecord,
+  WorkspaceRole,
   WorkspaceStatus,
   WorkspaceUpdatePatch,
+  OrganizationRole,
+  InvitationScope,
 } from "@deepagentsdk/factory-protocol";
 import { getRepoKey, VersionConflictError } from "@deepagentsdk/factory-protocol";
 import type { BlueprintEdge, CompiledFactory, ResolvedBlueprint } from "@deepagentsdk/factory-spec";
 import {
   buildSetCookieHeader,
   checkAuthenticatedRequest,
+  parseCookieHeader,
   requireAdminRole,
+  sha256Hex as sha256HexForInvite,
   SecretRedactor,
   type AuthenticatedPrincipal,
   type ControlPlaneAuthConfig,
   type RunBudgetConfig,
 } from "./auth-guardrails.ts";
 import { createAccountsService, INVITE_COOKIE_NAME } from "./accounts.ts";
+import {
+  DEFAULT_ORGANIZATION_ID,
+  isOrganizationRole,
+  isTeamRole,
+  isWorkspaceRole,
+  organizationRoleCanManage,
+  organizationRoleCanOwn,
+  principalIsInstanceAdmin,
+  slugifyOrganizationName,
+  teamRoleCanManage,
+  workspaceRoleCanWrite,
+  workspaceRoleCanManage,
+} from "./tenancy.ts";
 import packageJson from "../package.json";
 import { AutomationDispatcher } from "./automation-dispatcher.ts";
 import { summarizeBenchmarkTrials, type BenchmarkEngine } from "./benchmark-engine.ts";
@@ -682,6 +701,11 @@ function jsonResponse(
       ...extraHeaders,
     },
   });
+}
+
+function readCookieToken(req: Request): string | undefined {
+  const cookies = parseCookieHeader(req.headers.get("cookie"));
+  return cookies[INVITE_COOKIE_NAME];
 }
 
 /** A request that couldn't start something. Says which problems a repo's factory has, if it was that. */
@@ -2107,7 +2131,11 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         name: current?.name ?? null,
         email: current?.email ?? null,
         role: current?.role ?? null,
+        isAdmin: current ? principalIsInstanceAdmin(current) : false,
         method: current?.method ?? null,
+        organizations: current?.orgMemberships ?? [],
+        teams: current?.teamMemberships ?? [],
+        workspaces: current?.workspaceMemberships ?? [],
         authEnabled: true,
         bootstrapRequired,
         providers: accounts.providers(),
@@ -2172,6 +2200,159 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
     /** With sign-in on, the name always comes from the signed-in account, so nobody can write as someone else. */
     const getAuthor = (claimed: string | undefined) => principal?.user ?? (claimed?.trim() || undefined);
 
+    // === Central tenancy / content authorization ===
+    const tenancyService = accounts.tenancy;
+    const isAuthEnforced = authConfig.enabled;
+    const isInstanceAdmin = principalIsInstanceAdmin(principal);
+    const principalUserId = principal?.userId;
+
+    const requirePrincipalId = (): string | null => {
+      if (!isAuthEnforced) return principalUserId ?? "local";
+      return principalUserId ?? null;
+    };
+
+    const getOrgRole = async (organizationId: string): Promise<OrganizationRole | null> => {
+      if (!principalUserId) return null;
+      const member = await deps.stateStore.tenancy?.getOrganizationMember(organizationId, principalUserId);
+      return member?.role ?? null;
+    };
+    const getTeamRole = async (teamId: string) => {
+      if (!principalUserId) return null;
+      return (await deps.stateStore.tenancy?.getTeamMember(teamId, principalUserId))?.role ?? null;
+    };
+    const canManageOrg = async (organizationId: string) =>
+      isInstanceAdmin || organizationRoleCanManage(await getOrgRole(organizationId));
+    const canOwnOrg = async (organizationId: string) =>
+      isInstanceAdmin || organizationRoleCanOwn(await getOrgRole(organizationId));
+    const canManageTeam = async (teamId: string, organizationId?: string) => {
+      if (isInstanceAdmin) return true;
+      if (teamRoleCanManage(await getTeamRole(teamId))) return true;
+      if (organizationId) return organizationRoleCanManage(await getOrgRole(organizationId));
+      return false;
+    };
+
+    const authorizeWorkspace = async (
+      workspaceId: string,
+      level: "read" | "write" | "manage",
+    ): Promise<{ ok: true; workspace: WorkspaceRecord; role: WorkspaceRole } | { ok: false; response: Response }> => {
+      const workspace = await deps.stateStore.getWorkspace(workspaceId);
+      if (!workspace) {
+        return { ok: false, response: jsonResponse({ error: `Workspace '${workspaceId}' not found.` }, 404) };
+      }
+      if (!isAuthEnforced) {
+        return { ok: true, workspace, role: "owner" };
+      }
+      if (!principalUserId) {
+        return { ok: false, response: jsonResponse({ error: "Authentication required." }, 401) };
+      }
+      const role = await tenancyService.workspaceRole(principalUserId, workspace);
+      if (!role) {
+        return {
+          ok: false,
+          response: jsonResponse(
+            {
+              error:
+                workspace.kind === "personal"
+                  ? "Personal spaces are visible only to their owner."
+                  : "You are not a member of this workspace.",
+            },
+            403,
+          ),
+        };
+      }
+      if (level === "write" && !workspaceRoleCanWrite(role)) {
+        return { ok: false, response: jsonResponse({ error: "Your workspace role is read-only." }, 403) };
+      }
+      if (level === "manage" && !workspaceRoleCanManage(role)) {
+        return { ok: false, response: jsonResponse({ error: "Only the workspace owner can manage this workspace." }, 403) };
+      }
+      return { ok: true, workspace, role };
+    };
+
+    const authorizeRun = async (
+      runId: string,
+      write: boolean,
+    ): Promise<{ ok: true; run: NonNullable<Awaited<ReturnType<typeof deps.stateStore.getRun>>> } | { ok: false; response: Response }> => {
+      const run = await deps.stateStore.getRun(runId);
+      if (!run) return { ok: false, response: jsonResponse({ error: `Run '${runId}' not found.` }, 404) };
+      if (!isAuthEnforced) return { ok: true, run };
+      if (!principalUserId) return { ok: false, response: jsonResponse({ error: "Authentication required." }, 401) };
+      const allowed = write
+        ? await tenancyService.canWriteRun(principalUserId, run)
+        : await tenancyService.canReadRun(principalUserId, run);
+      if (!allowed) {
+        return {
+          ok: false,
+          response: jsonResponse(
+            { error: write ? "You don't have write access to this run." : "You don't have access to this run." },
+            403,
+          ),
+        };
+      }
+      return { ok: true, run };
+    };
+
+    const authorizeTask = async (
+      taskId: string,
+      write: boolean,
+    ): Promise<{ ok: true; task: NonNullable<Awaited<ReturnType<typeof deps.stateStore.getTask>>> } | { ok: false; response: Response }> => {
+      const task = await deps.stateStore.getTask(taskId);
+      if (!task) return { ok: false, response: jsonResponse({ error: `Task '${taskId}' not found.` }, 404) };
+      if (!isAuthEnforced) return { ok: true, task };
+      if (!principalUserId) return { ok: false, response: jsonResponse({ error: "Authentication required." }, 401) };
+      const allowed = write
+        ? await tenancyService.canWriteTask(principalUserId, task)
+        : await tenancyService.canReadTask(principalUserId, task);
+      if (!allowed) {
+        return {
+          ok: false,
+          response: jsonResponse(
+            { error: write ? "You don't have write access to this task." : "You don't have access to this task." },
+            403,
+          ),
+        };
+      }
+      return { ok: true, task };
+    };
+
+    const canReadRunRecord = async (run: { workspaceId?: string; ownerUserId?: string }) => {
+      if (!isAuthEnforced) return true;
+      if (!principalUserId) return false;
+      return tenancyService.canReadRun(principalUserId, run);
+    };
+    const canReadTaskRecord = async (task: { workspaceId?: string; ownerUserId?: string }) => {
+      if (!isAuthEnforced) return true;
+      if (!principalUserId) return false;
+      return tenancyService.canReadTask(principalUserId, task);
+    };
+    const canManageInvitationScope = async (invite: {
+      scope?: InvitationScope;
+      organizationId?: string;
+      teamId?: string;
+      workspaceId?: string;
+    }) => {
+      if (!isAuthEnforced) return true;
+      if (!principalUserId) return false;
+      if (isInstanceAdmin) return true;
+      const scope = invite.scope ?? "instance";
+      if (scope === "instance") return false;
+      if (scope === "organization") {
+        return invite.organizationId ? organizationRoleCanManage(await getOrgRole(invite.organizationId)) : false;
+      }
+      if (scope === "team") {
+        if (!invite.teamId) return false;
+        const team = await deps.stateStore.tenancy?.getTeam(invite.teamId);
+        return canManageTeam(invite.teamId, team?.organizationId);
+      }
+      if (scope === "workspace") {
+        if (!invite.workspaceId) return false;
+        const workspace = await deps.stateStore.getWorkspace(invite.workspaceId);
+        if (!workspace || workspace.kind === "personal") return false;
+        return workspaceRoleCanManage(await tenancyService.workspaceRole(principalUserId, workspace));
+      }
+      return false;
+    };
+
     // === Account, personal API keys, sessions ===
     if (pathname === "/api/v1/account" && req.method === "GET") {
       if (!principal) return jsonResponse({ error: "Authentication required." }, 401);
@@ -2194,6 +2375,9 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
               email: principal.email,
               role: principal.role === "admin" ? "admin" : "member",
             },
+        organizations: principal.orgMemberships ?? [],
+        teams: principal.teamMemberships ?? [],
+        workspaces: principal.workspaceMemberships ?? [],
         providers: accounts.providers(),
       });
     }
@@ -2303,14 +2487,71 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
     }
 
+    if (pathname === "/api/v1/invitations/accept" && req.method === "POST") {
+      if (!principal) return jsonResponse({ error: "Authentication required." }, 401);
+      let body: { token?: unknown } = {};
+      try { body = (await req.json()) as typeof body; } catch { return jsonResponse({ error: "Invalid JSON body." }, 400); }
+      const token = typeof body.token === "string" ? body.token.trim() : readCookieToken(req);
+      if (!token) return jsonResponse({ error: "Field 'token' is required." }, 400);
+      const invite = await deps.stateStore.auth?.getInvitationByTokenHash(sha256HexForInvite(token));
+      if (!invite) return jsonResponse({ error: "Invitation not found." }, 404);
+      if (invite.acceptedAt) return jsonResponse({ error: "This invitation has already been used." }, 409);
+      if (invite.revokedAt) return jsonResponse({ error: "This invitation was revoked." }, 409);
+      if (invite.expiresAt && Date.parse(invite.expiresAt) <= Date.now()) {
+        return jsonResponse({ error: "This invitation has expired." }, 410);
+      }
+      if (invite.email.toLowerCase() !== principal.email.toLowerCase()) {
+        return jsonResponse({ error: "This invitation is for a different email address." }, 403);
+      }
+      if (invite.scope === "workspace" && invite.workspaceId) {
+        const workspace = await deps.stateStore.getWorkspace(invite.workspaceId);
+        if (!workspace) return jsonResponse({ error: "Workspace not found." }, 404);
+        if (workspace.kind === "personal") return jsonResponse({ error: "Personal spaces cannot have invitations." }, 400);
+      }
+      const accepted = await deps.stateStore.auth?.acceptInvitation(invite.id, principal.userId, new Date().toISOString());
+      if (!accepted) return jsonResponse({ error: "This invitation has already been used." }, 409);
+      await tenancyService.applyInvitation(invite, principal.userId);
+      return jsonResponse({ ok: true, invitation: { id: invite.id, scope: invite.scope ?? "instance", role: invite.role } });
+    }
+
     if (pathname === "/api/v1/invitations") {
-      const adminCheck = requireAdminRole(authConfig.enabled, principal);
-      if (!adminCheck.ok) return jsonResponse({ error: adminCheck.error }, adminCheck.status);
       if (req.method === "GET") {
-        return jsonResponse({ invitations: await accounts.listInvitations() });
+        if (isAuthEnforced && !isInstanceAdmin) {
+          if (!principalUserId) return jsonResponse({ error: "Authentication required." }, 401);
+          const memberships = await tenancyService.getMemberships(principalUserId);
+          let ownsSharedWorkspace = false;
+          for (const m of memberships.workspaces) {
+            if (m.role !== "owner") continue;
+            const workspace = await deps.stateStore.getWorkspace(m.workspaceId);
+            if (workspace && workspace.kind !== "personal") {
+              ownsSharedWorkspace = true;
+              break;
+            }
+          }
+          const canManageSome = memberships.organizations.some((m) => m.role === "owner" || m.role === "admin") ||
+            memberships.teams.some((m) => m.role === "admin") ||
+            ownsSharedWorkspace;
+          if (!canManageSome) {
+            return jsonResponse({ error: "Forbidden: admin access required." }, 403);
+          }
+        }
+        const all = await accounts.listInvitations();
+        const visible: typeof all = [];
+        for (const invite of all) {
+          if (await canManageInvitationScope(invite)) visible.push(invite);
+        }
+        return jsonResponse({ invitations: visible });
       }
       if (req.method === "POST") {
-        let body: { email?: string; role?: string; expiresInHours?: number } = {};
+        let body: {
+          email?: string;
+          role?: string;
+          scope?: string;
+          organizationId?: string;
+          teamId?: string;
+          workspaceId?: string;
+          expiresInHours?: number;
+        } = {};
         try {
           const text = await req.text();
           if (text.trim()) body = JSON.parse(text) as typeof body;
@@ -2320,14 +2561,48 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         if (!body.email || typeof body.email !== "string") {
           return jsonResponse({ error: "Field 'email' is required." }, 400);
         }
-        if (body.role !== undefined && body.role !== "admin" && body.role !== "member") {
-          return jsonResponse({ error: "Role must be 'admin' or 'member'." }, 400);
+        const scope: InvitationScope =
+          body.scope === undefined
+            ? "instance"
+            : body.scope === "instance" || body.scope === "organization" || body.scope === "team" || body.scope === "workspace"
+              ? body.scope
+              : ("" as InvitationScope);
+        if (!scope) {
+          return jsonResponse({ error: "Field 'scope' must be one of: instance, organization, team, workspace." }, 400);
+        }
+        if (scope === "instance") {
+          const adminCheck = requireAdminRole(authConfig.enabled, principal);
+          if (!adminCheck.ok) return jsonResponse({ error: adminCheck.error }, adminCheck.status);
+        } else if (scope === "organization") {
+          if (!body.organizationId) return jsonResponse({ error: "Field 'organizationId' is required." }, 400);
+          const org = await deps.stateStore.tenancy?.getOrganization(body.organizationId);
+          if (!org) return jsonResponse({ error: "Organization not found." }, 404);
+          if (!(await canManageOrg(org.id))) return jsonResponse({ error: "Forbidden: you cannot invite members to this organization." }, 403);
+        } else if (scope === "team") {
+          if (!body.teamId) return jsonResponse({ error: "Field 'teamId' is required." }, 400);
+          const team = await deps.stateStore.tenancy?.getTeam(body.teamId);
+          if (!team) return jsonResponse({ error: "Team not found." }, 404);
+          if (!(await canManageTeam(team.id, team.organizationId))) return jsonResponse({ error: "Forbidden: you cannot invite members to this team." }, 403);
+        } else if (scope === "workspace") {
+          if (!body.workspaceId) return jsonResponse({ error: "Field 'workspaceId' is required." }, 400);
+          const workspace = await deps.stateStore.getWorkspace(body.workspaceId);
+          if (!workspace) return jsonResponse({ error: "Workspace not found." }, 404);
+          if (workspace.kind === "personal") return jsonResponse({ error: "Personal spaces cannot have invitations." }, 400);
+          if (!isAuthEnforced) {
+            // allowed
+          } else if (!isInstanceAdmin && !(principalUserId && await workspaceRoleCanManage(await tenancyService.workspaceRole(principalUserId, workspace)))) {
+            return jsonResponse({ error: "Forbidden: only the workspace owner can invite members." }, 403);
+          }
         }
         try {
           const created = await accounts.createInvitation(
             {
               email: body.email,
-              ...(body.role === "admin" || body.role === "member" ? { role: body.role } : {}),
+              scope,
+              ...(body.role !== undefined ? { role: body.role } : {}),
+              ...(body.organizationId ? { organizationId: body.organizationId } : {}),
+              ...(body.teamId ? { teamId: body.teamId } : {}),
+              ...(body.workspaceId ? { workspaceId: body.workspaceId } : {}),
               ...(typeof body.expiresInHours === "number" ? { expiresInHours: body.expiresInHours } : {}),
             },
             principal?.userId,
@@ -2345,9 +2620,13 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
     }
     const invitationIdMatch = pathname.match(/^\/api\/v1\/invitations\/([^/]+)(?:\/(regenerate))?$/);
     if (invitationIdMatch) {
-      const adminCheck = requireAdminRole(authConfig.enabled, principal);
-      if (!adminCheck.ok) return jsonResponse({ error: adminCheck.error }, adminCheck.status);
       const id = decodeURIComponent(invitationIdMatch[1]!);
+      const invites = await accounts.listInvitations();
+      const existingInvite = invites.find((invite) => invite.id === id);
+      if (!existingInvite) return jsonResponse({ error: "Invitation not found." }, 404);
+      if (!(await canManageInvitationScope(existingInvite))) {
+        return jsonResponse({ error: "Forbidden: you cannot manage this invitation." }, 403);
+      }
       if (invitationIdMatch[2] === "regenerate") {
         if (req.method !== "POST") return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
         let expiresInHours: number | undefined;
@@ -2367,6 +2646,294 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       if (req.method === "DELETE") {
         const revoked = await accounts.revokeInvitation(id);
         if (!revoked) return jsonResponse({ error: "Pending invitation not found." }, 404);
+        return jsonResponse({ ok: true });
+      }
+      return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
+    }
+
+    // === Organizations, teams and membership management ===
+    const lookupUserForMembership = async (body: { userId?: unknown; email?: unknown }) => {
+      if (typeof body.userId === "string" && body.userId.trim()) {
+        return await deps.stateStore.auth?.getUser(body.userId.trim()) ?? null;
+      }
+      if (typeof body.email === "string" && body.email.trim()) {
+        return await deps.stateStore.auth?.getUserByEmail(body.email.trim().toLowerCase()) ?? null;
+      }
+      return null;
+    };
+
+    if (pathname === "/api/v1/organizations") {
+      if (req.method === "GET") {
+        const orgs = (await deps.stateStore.tenancy?.listOrganizations()) ?? [];
+        if (!isAuthEnforced || isInstanceAdmin) return jsonResponse({ organizations: orgs });
+        if (!principalUserId) return jsonResponse({ error: "Authentication required." }, 401);
+        const memberships = await deps.stateStore.tenancy?.listOrganizationMembershipsForUser(principalUserId) ?? [];
+        const ids = new Set(memberships.map((m) => m.organizationId));
+        return jsonResponse({ organizations: orgs.filter((org) => ids.has(org.id)) });
+      }
+      if (req.method === "POST") {
+        if (!authConfig.enabled && !principal) {
+          // auth disabled: allow local bootstrap operations
+        }
+        let body: { name?: unknown; slug?: unknown; logo?: unknown; metadata?: unknown } = {};
+        try { body = (await req.json()) as typeof body; } catch { return jsonResponse({ error: "Invalid JSON body." }, 400); }
+        if (typeof body.name !== "string" || !body.name.trim()) return jsonResponse({ error: "Field 'name' is required." }, 400);
+        const baseSlug = typeof body.slug === "string" && body.slug.trim()
+          ? slugifyOrganizationName(body.slug)
+          : slugifyOrganizationName(body.name);
+        let slug = baseSlug;
+        for (let attempt = 1; attempt < 100; attempt++) {
+          if (!(await deps.stateStore.tenancy?.getOrganizationBySlug(slug))) break;
+          slug = `${baseSlug}-${attempt + 1}`;
+        }
+        const org = await deps.stateStore.tenancy!.createOrganization({
+          name: body.name.trim(),
+          slug,
+          ...(typeof body.logo === "string" && body.logo.trim() ? { logo: body.logo.trim() } : {}),
+          ...(typeof body.metadata === "string" ? { metadata: body.metadata } : {}),
+        });
+        if (principalUserId) {
+          await deps.stateStore.tenancy!.addOrganizationMember(org.id, principalUserId, "owner");
+          const team = await deps.stateStore.tenancy!.createTeam({ name: "General", organizationId: org.id });
+          await deps.stateStore.tenancy!.addTeamMember(team.id, principalUserId, "admin");
+        }
+        await deps.stateStore.tenancy!.getOrganizationSettings(org.id);
+        return jsonResponse({ organization: org }, 201);
+      }
+      return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
+    }
+
+    const orgSingleMatch = pathname.match(/^\/api\/v1\/organizations\/([^/]+)$/);
+    if (orgSingleMatch) {
+      const orgId = decodeURIComponent(orgSingleMatch[1]!);
+      const org = await deps.stateStore.tenancy?.getOrganization(orgId);
+      if (!org) return jsonResponse({ error: "Organization not found." }, 404);
+      const isOrgMember = principalUserId ? Boolean(await getOrgRole(orgId)) : false;
+      if (isAuthEnforced && !isInstanceAdmin && !isOrgMember) {
+        return jsonResponse({ error: "Forbidden: you are not a member of this organization." }, 403);
+      }
+      if (req.method === "GET") {
+        const members = await deps.stateStore.tenancy?.listOrganizationMembers(orgId) ?? [];
+        const teams = await deps.stateStore.tenancy?.listTeams(orgId) ?? [];
+        const settings = await deps.stateStore.tenancy?.getOrganizationSettings(orgId);
+        return jsonResponse({ organization: org, members, teams, settings: settings?.settings ?? {}, role: await getOrgRole(orgId) });
+      }
+      if (req.method === "PATCH" || req.method === "PUT") {
+        if (!(await canManageOrg(orgId))) return jsonResponse({ error: "Forbidden: organization admin access required." }, 403);
+        let body: { name?: unknown; slug?: unknown; logo?: unknown; metadata?: unknown } = {};
+        try { body = (await req.json()) as typeof body; } catch { return jsonResponse({ error: "Invalid JSON body." }, 400); }
+        const patch: Record<string, unknown> = {};
+        if (body.name !== undefined) {
+          if (typeof body.name !== "string" || !body.name.trim()) return jsonResponse({ error: "Field 'name' must be a non-empty string." }, 400);
+          patch.name = body.name.trim();
+        }
+        if (body.slug !== undefined) {
+          if (typeof body.slug !== "string" || !body.slug.trim()) return jsonResponse({ error: "Field 'slug' must be a non-empty string." }, 400);
+          patch.slug = slugifyOrganizationName(body.slug);
+        }
+        if (body.logo !== undefined) patch.logo = typeof body.logo === "string" ? body.logo.trim() : null;
+        if (body.metadata !== undefined) patch.metadata = typeof body.metadata === "string" ? body.metadata : null;
+        try {
+          const updated = await deps.stateStore.tenancy!.updateOrganization(orgId, patch as never);
+          return jsonResponse({ organization: updated });
+        } catch (err) {
+          return jsonResponse({ error: err instanceof Error ? err.message : String(err) }, 400);
+        }
+      }
+      if (req.method === "DELETE") {
+        if (!(await canOwnOrg(orgId))) return jsonResponse({ error: "Forbidden: organization owner access required." }, 403);
+        await deps.stateStore.tenancy!.deleteOrganization(orgId);
+        return jsonResponse({ ok: true });
+      }
+      return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
+    }
+
+    const orgMembersMatch = pathname.match(/^\/api\/v1\/organizations\/([^/]+)\/members(?:\/([^/]+))?$/);
+    if (orgMembersMatch) {
+      const orgId = decodeURIComponent(orgMembersMatch[1]!);
+      const targetUserId = orgMembersMatch[2] ? decodeURIComponent(orgMembersMatch[2]) : undefined;
+      const org = await deps.stateStore.tenancy?.getOrganization(orgId);
+      if (!org) return jsonResponse({ error: "Organization not found." }, 404);
+      if (req.method === "GET" && !targetUserId) {
+        const isOrgMember = principalUserId ? Boolean(await getOrgRole(orgId)) : false;
+        if (isAuthEnforced && !isInstanceAdmin && !isOrgMember) {
+          return jsonResponse({ error: "Forbidden: you are not a member of this organization." }, 403);
+        }
+        return jsonResponse({ members: await deps.stateStore.tenancy!.listOrganizationMembers(orgId) });
+      }
+      if (!(await canManageOrg(orgId))) {
+        return jsonResponse({ error: "Forbidden: organization admin access required." }, 403);
+      }
+      if (!targetUserId && req.method === "POST") {
+        let body: { userId?: unknown; email?: unknown; role?: unknown } = {};
+        try { body = (await req.json()) as typeof body; } catch { return jsonResponse({ error: "Invalid JSON body." }, 400); }
+        const user = await lookupUserForMembership(body);
+        if (!user) return jsonResponse({ error: "User not found." }, 404);
+        const role = body.role === undefined ? "member" : body.role;
+        if (!isOrganizationRole(role)) return jsonResponse({ error: "Role must be 'owner', 'admin' or 'member'." }, 400);
+        const member = await deps.stateStore.tenancy!.addOrganizationMember(orgId, user.id, role);
+        return jsonResponse({ member }, 201);
+      }
+      if (targetUserId && (req.method === "PATCH" || req.method === "PUT")) {
+        let body: { role?: unknown } = {};
+        try { body = (await req.json()) as typeof body; } catch { return jsonResponse({ error: "Invalid JSON body." }, 400); }
+        if (!isOrganizationRole(body.role)) return jsonResponse({ error: "Role must be 'owner', 'admin' or 'member'." }, 400);
+        const existing = await deps.stateStore.tenancy!.getOrganizationMember(orgId, targetUserId);
+        if (!existing) return jsonResponse({ error: "Organization member not found." }, 404);
+        if (existing.role === "owner" && body.role !== "owner") {
+          const owners = (await deps.stateStore.tenancy!.listOrganizationMembers(orgId)).filter((m) => m.role === "owner");
+          if (owners.length <= 1) return jsonResponse({ error: "At least one organization owner is required." }, 400);
+        }
+        const member = await deps.stateStore.tenancy!.updateOrganizationMember(orgId, targetUserId, body.role);
+        return jsonResponse({ member });
+      }
+      if (targetUserId && req.method === "DELETE") {
+        const existing = await deps.stateStore.tenancy!.getOrganizationMember(orgId, targetUserId);
+        if (!existing) return jsonResponse({ error: "Organization member not found." }, 404);
+        if (existing.role === "owner") {
+          const owners = (await deps.stateStore.tenancy!.listOrganizationMembers(orgId)).filter((m) => m.role === "owner");
+          if (owners.length <= 1) return jsonResponse({ error: "At least one organization owner is required." }, 400);
+        }
+        await deps.stateStore.tenancy!.removeOrganizationMember(orgId, targetUserId);
+        return jsonResponse({ ok: true });
+      }
+      return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
+    }
+
+    const orgTeamsMatch = pathname.match(/^\/api\/v1\/organizations\/([^/]+)\/teams(?:\/([^/]+))?$/);
+    if (orgTeamsMatch) {
+      const orgId = decodeURIComponent(orgTeamsMatch[1]!);
+      const teamIdPath = orgTeamsMatch[2] ? decodeURIComponent(orgTeamsMatch[2]) : undefined;
+      const org = await deps.stateStore.tenancy?.getOrganization(orgId);
+      if (!org) return jsonResponse({ error: "Organization not found." }, 404);
+      const isOrgMember = principalUserId ? Boolean(await getOrgRole(orgId)) : false;
+      if (req.method === "GET" && !teamIdPath) {
+        if (isAuthEnforced && !isInstanceAdmin && !isOrgMember) {
+          return jsonResponse({ error: "Forbidden: you are not a member of this organization." }, 403);
+        }
+        return jsonResponse({ teams: await deps.stateStore.tenancy!.listTeams(orgId) });
+      }
+      if (!teamIdPath && req.method === "POST") {
+        if (!(await canManageOrg(orgId))) return jsonResponse({ error: "Forbidden: organization admin access required." }, 403);
+        let body: { name?: unknown } = {};
+        try { body = (await req.json()) as typeof body; } catch { return jsonResponse({ error: "Invalid JSON body." }, 400); }
+        if (typeof body.name !== "string" || !body.name.trim()) return jsonResponse({ error: "Field 'name' is required." }, 400);
+        const team = await deps.stateStore.tenancy!.createTeam({ name: body.name.trim(), organizationId: orgId });
+        return jsonResponse({ team }, 201);
+      }
+      if (teamIdPath) {
+        const team = await deps.stateStore.tenancy!.getTeam(teamIdPath);
+        if (!team || team.organizationId !== orgId) return jsonResponse({ error: "Team not found." }, 404);
+        if (req.method === "GET") {
+          if (isAuthEnforced && !isInstanceAdmin && !isOrgMember) {
+            return jsonResponse({ error: "Forbidden: you are not a member of this organization." }, 403);
+          }
+          return jsonResponse({ team, members: await deps.stateStore.tenancy!.listTeamMembers(team.id) });
+        }
+        if (req.method === "PATCH" || req.method === "PUT") {
+          if (!(await canManageTeam(team.id, orgId))) return jsonResponse({ error: "Forbidden: team admin access required." }, 403);
+          let body: { name?: unknown } = {};
+          try { body = (await req.json()) as typeof body; } catch { return jsonResponse({ error: "Invalid JSON body." }, 400); }
+          if (typeof body.name !== "string" || !body.name.trim()) return jsonResponse({ error: "Field 'name' must be a non-empty string." }, 400);
+          const updated = await deps.stateStore.tenancy!.updateTeam(team.id, { name: body.name.trim() });
+          return jsonResponse({ team: updated });
+        }
+        if (req.method === "DELETE") {
+          if (!(await canManageTeam(team.id, orgId))) return jsonResponse({ error: "Forbidden: team admin access required." }, 403);
+          await deps.stateStore.tenancy!.deleteTeam(team.id);
+          return jsonResponse({ ok: true });
+        }
+      }
+      return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
+    }
+
+    if (pathname === "/api/v1/teams" && req.method === "GET") {
+      const allTeams = (await deps.stateStore.tenancy?.listTeams()) ?? [];
+      if (!isAuthEnforced || isInstanceAdmin) return jsonResponse({ teams: allTeams });
+      const memberships = principalUserId ? await deps.stateStore.tenancy?.listTeamMembershipsForUser(principalUserId) ?? [] : [];
+      const ids = new Set(memberships.map((m) => m.teamId));
+      const orgMemberships = principalUserId ? await deps.stateStore.tenancy?.listOrganizationMembershipsForUser(principalUserId) ?? [] : [];
+      const adminOrgs = new Set(orgMemberships.filter((m) => m.role === "owner" || m.role === "admin").map((m) => m.organizationId));
+      return jsonResponse({ teams: allTeams.filter((team) => ids.has(team.id) || adminOrgs.has(team.organizationId)) });
+    }
+
+    const teamSingleMatch = pathname.match(/^\/api\/v1\/teams\/([^/]+)$/);
+    if (teamSingleMatch) {
+      const teamId = decodeURIComponent(teamSingleMatch[1]!);
+      const team = await deps.stateStore.tenancy?.getTeam(teamId);
+      if (!team) return jsonResponse({ error: "Team not found." }, 404);
+      const member = principalUserId ? await getTeamRole(teamId) : null;
+      const orgMember = principalUserId ? await getOrgRole(team.organizationId) : null;
+      if (isAuthEnforced && !isInstanceAdmin && !member && !orgMember) {
+        return jsonResponse({ error: "Forbidden: you are not a member of this team." }, 403);
+      }
+      if (req.method === "GET") {
+        return jsonResponse({ team, members: await deps.stateStore.tenancy!.listTeamMembers(teamId), organizationId: team.organizationId });
+      }
+      if (req.method === "PATCH" || req.method === "PUT") {
+        if (!(await canManageTeam(teamId, team.organizationId))) return jsonResponse({ error: "Forbidden: team admin access required." }, 403);
+        let body: { name?: unknown } = {};
+        try { body = (await req.json()) as typeof body; } catch { return jsonResponse({ error: "Invalid JSON body." }, 400); }
+        if (typeof body.name !== "string" || !body.name.trim()) return jsonResponse({ error: "Field 'name' must be a non-empty string." }, 400);
+        return jsonResponse({ team: await deps.stateStore.tenancy!.updateTeam(teamId, { name: body.name.trim() }) });
+      }
+      if (req.method === "DELETE") {
+        if (!(await canManageTeam(teamId, team.organizationId))) return jsonResponse({ error: "Forbidden: team admin access required." }, 403);
+        await deps.stateStore.tenancy!.deleteTeam(teamId);
+        return jsonResponse({ ok: true });
+      }
+      return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
+    }
+
+    const teamMembersMatch = pathname.match(/^\/api\/v1\/teams\/([^/]+)\/members(?:\/([^/]+))?$/);
+    if (teamMembersMatch) {
+      const teamId = decodeURIComponent(teamMembersMatch[1]!);
+      const targetUserId = teamMembersMatch[2] ? decodeURIComponent(teamMembersMatch[2]) : undefined;
+      const team = await deps.stateStore.tenancy?.getTeam(teamId);
+      if (!team) return jsonResponse({ error: "Team not found." }, 404);
+      if (req.method === "GET" && !targetUserId) {
+        const orgMember = principalUserId ? await getOrgRole(team.organizationId) : null;
+        const member = principalUserId ? await getTeamRole(teamId) : null;
+        if (isAuthEnforced && !isInstanceAdmin && !member && !orgMember) {
+          return jsonResponse({ error: "Forbidden: you are not a member of this team." }, 403);
+        }
+        return jsonResponse({ members: await deps.stateStore.tenancy!.listTeamMembers(teamId) });
+      }
+      if (!(await canManageTeam(teamId, team.organizationId))) {
+        return jsonResponse({ error: "Forbidden: team admin access required." }, 403);
+      }
+      if (!targetUserId && req.method === "POST") {
+        let body: { userId?: unknown; email?: unknown; role?: unknown } = {};
+        try { body = (await req.json()) as typeof body; } catch { return jsonResponse({ error: "Invalid JSON body." }, 400); }
+        const user = await lookupUserForMembership(body);
+        if (!user) return jsonResponse({ error: "User not found." }, 404);
+        const role = body.role === undefined ? "member" : body.role;
+        if (!isTeamRole(role)) return jsonResponse({ error: "Role must be 'admin' or 'member'." }, 400);
+        const member = await deps.stateStore.tenancy!.addTeamMember(teamId, user.id, role);
+        const orgMember = await deps.stateStore.tenancy!.getOrganizationMember(team.organizationId, user.id);
+        if (!orgMember) await deps.stateStore.tenancy!.addOrganizationMember(team.organizationId, user.id, "member");
+        return jsonResponse({ member }, 201);
+      }
+      if (targetUserId && (req.method === "PATCH" || req.method === "PUT")) {
+        let body: { role?: unknown } = {};
+        try { body = (await req.json()) as typeof body; } catch { return jsonResponse({ error: "Invalid JSON body." }, 400); }
+        if (!isTeamRole(body.role)) return jsonResponse({ error: "Role must be 'admin' or 'member'." }, 400);
+        const existing = await deps.stateStore.tenancy!.getTeamMember(teamId, targetUserId);
+        if (!existing) return jsonResponse({ error: "Team member not found." }, 404);
+        if (existing.role === "admin" && body.role !== "admin") {
+          const admins = (await deps.stateStore.tenancy!.listTeamMembers(teamId)).filter((m) => m.role === "admin");
+          if (admins.length <= 1) {
+            const orgAdmins = (await deps.stateStore.tenancy!.listOrganizationMembers(team.organizationId)).filter((m) => m.role === "owner" || m.role === "admin");
+            if (orgAdmins.length === 0) return jsonResponse({ error: "At least one team admin is required." }, 400);
+          }
+        }
+        const member = await deps.stateStore.tenancy!.updateTeamMember(teamId, targetUserId, body.role);
+        return jsonResponse({ member });
+      }
+      if (targetUserId && req.method === "DELETE") {
+        const existing = await deps.stateStore.tenancy!.getTeamMember(teamId, targetUserId);
+        if (!existing) return jsonResponse({ error: "Team member not found." }, 404);
+        await deps.stateStore.tenancy!.removeTeamMember(teamId, targetUserId);
         return jsonResponse({ ok: true });
       }
       return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
@@ -2418,21 +2985,62 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       const taskFilter = url.searchParams.get("taskId");
       const runFilter = url.searchParams.get("runId");
       const workspaceFilter = url.searchParams.get("workspaceId");
+      if (isAuthEnforced) {
+        if (workspaceFilter) {
+          const authz = await authorizeWorkspace(workspaceFilter, "read");
+          if (!authz.ok) return authz.response;
+        }
+        if (runFilter) {
+          const authz = await authorizeRun(runFilter, false);
+          if (!authz.ok) return authz.response;
+        }
+        if (taskFilter) {
+          const authz = await authorizeTask(taskFilter, false);
+          if (!authz.ok) return authz.response;
+        }
+      }
       const encoder = new TextEncoder();
       let unsubscribe: (() => void) | undefined;
       let heartbeat: ReturnType<typeof setInterval> | undefined;
 
       const stream = new ReadableStream<Uint8Array>({
         start(controller) {
+          const enqueueMessage = (msg: LiveStreamMessage) => {
+            try {
+              const idLine = msg.seq !== undefined ? `id: ${msg.seq}\n` : "";
+              const payload = `${idLine}event: ${msg.type}\ndata: ${JSON.stringify(msg)}\n\n`;
+              controller.enqueue(encoder.encode(payload));
+            } catch {
+              // Stream closed by the client.
+            }
+          };
           const send = (msg: LiveStreamMessage) => {
             if (taskFilter && msg.taskId && msg.taskId !== taskFilter) return;
             if (runFilter && msg.runId && msg.runId !== runFilter) return;
             if (workspaceFilter && msg.type !== "connected" && msg.workspaceId !== workspaceFilter) {
               return;
             }
-            const idLine = msg.seq !== undefined ? `id: ${msg.seq}\n` : "";
-            const payload = `${idLine}event: ${msg.type}\ndata: ${JSON.stringify(msg)}\n\n`;
-            controller.enqueue(encoder.encode(payload));
+            if (!isAuthEnforced || msg.type === "connected" || (!msg.workspaceId && !msg.runId && !msg.taskId)) {
+              enqueueMessage(msg);
+              return;
+            }
+            void (async () => {
+              try {
+                if (msg.workspaceId) {
+                  const workspace = await deps.stateStore.getWorkspace(msg.workspaceId);
+                  if (!workspace || !principalUserId || !(await tenancyService.canReadWorkspace(principalUserId, workspace))) return;
+                } else if (msg.runId) {
+                  const run = await deps.stateStore.getRun(msg.runId);
+                  if (!run || !principalUserId || !(await tenancyService.canReadRun(principalUserId, run))) return;
+                } else if (msg.taskId) {
+                  const task = await deps.stateStore.getTask(msg.taskId);
+                  if (!task || !principalUserId || !(await tenancyService.canReadTask(principalUserId, task))) return;
+                }
+              } catch {
+                return;
+              }
+              enqueueMessage(msg);
+            })();
           };
 
           send({
@@ -2494,9 +3102,17 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       const limitParam = Number(url.searchParams.get("limit") ?? 50);
       const limit = Number.isFinite(limitParam) ? limitParam : 50;
       const getRepo = (task: TaskRecord) => task.triggerPayload?._repo as RunRepoSpec | undefined;
-      const tasks = repoParam
+      let listedTasks = repoParam
         ? (await keepWithRepo(repoParam, await deps.stateStore.listTasks(REPO_FILTER_DEPTH), getRepo)).slice(0, limit)
-        : await deps.stateStore.listTasks(limit);
+        : await deps.stateStore.listTasks(Math.max(limit, 100));
+      if (isAuthEnforced) {
+        const filteredTasks: TaskRecord[] = [];
+        for (const task of listedTasks) {
+          if (await canReadTaskRecord(task)) filteredTasks.push(task);
+        }
+        listedTasks = filteredTasks.slice(0, limit);
+      }
+      const tasks = listedTasks;
       const items: TaskListItem[] = await Promise.all(
         tasks.map(async (task) => {
           const [runs, gates, scores, missingScores] = await Promise.all([
@@ -2538,6 +3154,8 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         repo?: RunRepoSpec;
         factory?: FactoryChoice;
         budget?: unknown;
+        workspaceId?: string;
+        ownerUserId?: string;
       };
       try {
         body = (await req.json()) as typeof body;
@@ -2550,18 +3168,27 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         return jsonResponse({ error: "Field 'prompt' is required." }, 400);
       }
 
+      if (isAuthEnforced && body.workspaceId) {
+        const authz = await authorizeWorkspace(body.workspaceId, "write");
+        if (!authz.ok) return authz.response;
+      }
       try {
         const budget = parseTaskBudget(body.budget);
         const chosen = await chooseFactory(body.repo, body.factory);
         const task = await deps.orchestrator.startTask(chosen.factory ?? currentFactory, {
           prompt,
           triggerSource: body.triggerSource ?? "web",
+          ...(body.workspaceId ? { workspaceId: body.workspaceId } : {}),
           ...(body.startStage ? { startStage: body.startStage } : {}),
           ...(chosen.repo ? { repo: chosen.repo } : {}),
           ...(chosen.factorySource ? { factorySource: chosen.factorySource } : {}),
           ...(chosen.factoryFiles ? { factoryFiles: chosen.factoryFiles } : {}),
           ...(budget ? { budget } : {}),
         });
+        if (isAuthEnforced && principalUserId) {
+          task.ownerUserId = principalUserId;
+          await deps.stateStore.tenancy?.setTaskOwner(task.id, principalUserId);
+        }
         eventBus.publish({ type: "task_updated", taskId: task.id, payload: task });
 
         const sync = url.searchParams.get("sync") !== "false";
@@ -2575,6 +3202,13 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       } catch (err) {
         return refusalResponse(err);
       }
+    }
+
+    const taskPathMatch = pathname.match(/^\/api(?:\/v1)?\/tasks\/([^/]+)(?:\/.*)?$/);
+    if (taskPathMatch) {
+      const taskId = decodeURIComponent(taskPathMatch[1]!);
+      const authz = await authorizeTask(taskId, req.method !== "GET");
+      if (!authz.ok) return authz.response;
     }
 
     const taskDetailMatch = pathname.match(/^\/api\/tasks\/([^/]+)$/);
@@ -2660,6 +3294,10 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         }
       }
       if (!session) return jsonResponse({ error: `Session '${sessionId}' not found.` }, 404);
+      {
+        const authz = await authorizeTask(session.taskId, false);
+        if (!authz.ok) return authz.response;
+      }
       const gates = (await deps.stateStore.listGatesForTask(session.taskId)).filter((gate) =>
         runs.some((run) => run.id === gate.runId),
       );
@@ -2740,11 +3378,18 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
 
     if (pathname === "/api/gates" && req.method === "GET") {
       const includeAll = url.searchParams.get("all") === "true";
-      const tasks = await deps.stateStore.listTasks(100);
+      let tasks = await deps.stateStore.listTasks(100);
+      if (isAuthEnforced) {
+        const allowedTasks: TaskRecord[] = [];
+        for (const task of tasks) {
+          if (await canReadTaskRecord(task)) allowedTasks.push(task);
+        }
+        tasks = allowedTasks;
+      }
       const taskMap = new Map(tasks.map((t) => [t.id, t]));
 
       let gates: GateRecord[];
-      if (includeAll) {
+      if (includeAll || isAuthEnforced) {
         const nested = await Promise.all(
           tasks.map((t) => deps.stateStore.listGatesForTask(t.id)),
         );
@@ -2752,6 +3397,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       } else {
         gates = await deps.stateStore.listOpenGates();
       }
+      if (isAuthEnforced && !includeAll) gates = gates.filter((gate) => gate.status === "open");
 
       const enriched = await Promise.all(
         gates.map(async (gate) => {
@@ -2776,6 +3422,12 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
     const gateRespondMatch = pathname.match(/^\/api\/gates\/([^/]+)\/respond$/);
     if (gateRespondMatch && req.method === "POST") {
       const gateId = decodeURIComponent(gateRespondMatch[1]!);
+      const gateRecord = await deps.stateStore.getGate(gateId);
+      if (!gateRecord) return jsonResponse({ error: `Gate '${gateId}' not found.` }, 404);
+      {
+        const authz = await authorizeTask(gateRecord.taskId, true);
+        if (!authz.ok) return authz.response;
+      }
       let body: { answer?: string; note?: string; answeredBy?: string };
       try {
         body = (await req.json()) as typeof body;
@@ -2829,12 +3481,28 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       const runId = url.searchParams.get("runId") ?? undefined;
       const taskId = url.searchParams.get("taskId") ?? undefined;
       const workspaceId = url.searchParams.get("workspaceId") ?? undefined;
-      const questions = await deps.stateStore.listUserQuestions({
+      let questions = await deps.stateStore.listUserQuestions({
         ...(runId ? { runId } : {}),
         ...(taskId ? { taskId } : {}),
         ...(workspaceId ? { workspaceId } : {}),
         ...(statusParam === "all" ? {} : { status }),
       });
+      if (isAuthEnforced) {
+        const allowedQuestions: UserQuestionRecord[] = [];
+        for (const question of questions) {
+          if (question.workspaceId) {
+            const workspace = await deps.stateStore.getWorkspace(question.workspaceId);
+            if (workspace && await tenancyService.canReadWorkspace(principalUserId ?? "", workspace)) allowedQuestions.push(question);
+          } else if (question.taskId) {
+            const task = await deps.stateStore.getTask(question.taskId);
+            if (task && await canReadTaskRecord(task)) allowedQuestions.push(question);
+          } else if (question.runId) {
+            const run = await deps.stateStore.getRun(question.runId);
+            if (run && await canReadRunRecord(run)) allowedQuestions.push(question);
+          }
+        }
+        questions = allowedQuestions;
+      }
       return jsonResponse({ questions });
     }
 
@@ -2844,6 +3512,18 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       const existing = await deps.stateStore.getUserQuestion(questionId);
       if (!existing) {
         return jsonResponse({ error: `Question '${questionId}' not found.` }, 404);
+      }
+      if (isAuthEnforced) {
+        if (existing.workspaceId) {
+          const authz = await authorizeWorkspace(existing.workspaceId, "write");
+          if (!authz.ok) return authz.response;
+        } else if (existing.taskId) {
+          const authz = await authorizeTask(existing.taskId, true);
+          if (!authz.ok) return authz.response;
+        } else if (existing.runId) {
+          const authz = await authorizeRun(existing.runId, true);
+          if (!authz.ok) return authz.response;
+        }
       }
       if (existing.status !== "open") {
         return jsonResponse(
@@ -2920,9 +3600,16 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
 
     if (pathname === "/api/scores" && req.method === "GET") {
       const taskIdParam = url.searchParams.get("taskId");
-      const tasks = taskIdParam
+      let tasks = taskIdParam
         ? ([await deps.stateStore.getTask(taskIdParam)].filter(Boolean) as TaskRecord[])
         : await deps.stateStore.listTasks(100);
+      if (isAuthEnforced) {
+        const allowedTasks: TaskRecord[] = [];
+        for (const task of tasks) {
+          if (await canReadTaskRecord(task)) allowedTasks.push(task);
+        }
+        tasks = allowedTasks;
+      }
 
       const rows: Array<{ score: ScoreRecord; taskPrompt: string }> = [];
       const missingRows: Array<{ missing: MissingScoreRecord; taskPrompt: string }> = [];
@@ -2961,6 +3648,122 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         return jsonResponse({ error: "Factory Manager is disabled on this server." }, 404);
       }
 
+      // Team/org members are the invite pool for a workspace; explicit membership remains the access boundary.
+      const inviteCandidatesMatch = pathname.match(/^\/api\/v1\/workspaces\/([^/]+)\/invite-candidates$/);
+      if (inviteCandidatesMatch && req.method === "GET") {
+        const workspaceId = decodeURIComponent(inviteCandidatesMatch[1]!);
+        const workspace = await deps.stateStore.getWorkspace(workspaceId);
+        if (!workspace) return jsonResponse({ error: `Workspace '${workspaceId}' not found.` }, 404);
+        if (workspace.kind === "personal") {
+          return jsonResponse({ error: "Personal spaces have no invite candidates." }, 400);
+        }
+        const authz = await authorizeWorkspace(workspaceId, "read");
+        if (!authz.ok) return authz.response;
+        const members = await deps.stateStore.tenancy!.listWorkspaceMembers(workspaceId);
+        const memberIds = new Set(members.map((m) => m.userId));
+        let poolUserIds: Array<{ userId: string; role?: string }> = [];
+        if (workspace.teamId) {
+          const teamMembers = await deps.stateStore.tenancy!.listTeamMembers(workspace.teamId);
+          poolUserIds = teamMembers.map((m) => ({ userId: m.userId, role: m.role }));
+        } else if (workspace.organizationId) {
+          const orgMembers = await deps.stateStore.tenancy!.listOrganizationMembers(workspace.organizationId);
+          poolUserIds = orgMembers.map((m) => ({ userId: m.userId, role: m.role }));
+        }
+        const allUsers = await deps.stateStore.auth?.listUsers() ?? [];
+        const userById = new Map(allUsers.map((u) => [u.id, u]));
+        const candidates = poolUserIds
+          .filter((entry) => !memberIds.has(entry.userId))
+          .map((entry) => {
+            const user = userById.get(entry.userId);
+            return {
+              userId: entry.userId,
+              name: user?.name ?? entry.userId,
+              email: user?.email ?? "",
+              ...(entry.role ? { sourceRole: entry.role } : {}),
+            };
+          });
+        return jsonResponse({ candidates, source: workspace.teamId ? "team" : workspace.organizationId ? "organization" : "none" });
+      }
+
+      // Workspace membership management (metadata only; content access still requires explicit membership).
+      const workspaceMembersMatch = pathname.match(/^\/api\/v1\/workspaces\/([^/]+)\/members(?:\/([^/]+))?$/);
+      if (workspaceMembersMatch) {
+        const workspaceId = decodeURIComponent(workspaceMembersMatch[1]!);
+        const targetUserId = workspaceMembersMatch[2] ? decodeURIComponent(workspaceMembersMatch[2]) : undefined;
+        const workspace = await deps.stateStore.getWorkspace(workspaceId);
+        if (!workspace) return jsonResponse({ error: `Workspace '${workspaceId}' not found.` }, 404);
+        const requesterRole = isAuthEnforced && principalUserId
+          ? await tenancyService.workspaceRole(principalUserId, workspace)
+          : "owner";
+        const isWorkspaceOwner = workspace.kind === "personal"
+          ? (principalUserId ? workspace.ownerUserId === principalUserId : true)
+          : requesterRole === "owner";
+        const canManageMembers = !isAuthEnforced || isInstanceAdmin || (workspace.kind !== "personal" && isWorkspaceOwner);
+        if (req.method === "GET" && !targetUserId) {
+          if (isAuthEnforced) {
+            if (workspace.kind === "personal") {
+              if (!isWorkspaceOwner) return jsonResponse({ error: "Personal spaces are visible only to their owner." }, 403);
+            } else if (!requesterRole && !isInstanceAdmin) {
+              return jsonResponse({ error: "Forbidden: workspace membership required." }, 403);
+            }
+          }
+          return jsonResponse({ members: await deps.stateStore.tenancy!.listWorkspaceMembers(workspaceId) });
+        }
+        if (!canManageMembers) {
+          return jsonResponse({ error: "Forbidden: only the workspace owner can manage members." }, 403);
+        }
+        if (workspace.kind === "personal") {
+          return jsonResponse({ error: "Personal spaces have no member management." }, 400);
+        }
+        if (!targetUserId && req.method === "POST") {
+          let body: { userId?: unknown; email?: unknown; role?: unknown } = {};
+          try { body = (await req.json()) as typeof body; } catch { return jsonResponse({ error: "Invalid JSON body." }, 400); }
+          const user = await lookupUserForMembership(body);
+          if (!user) return jsonResponse({ error: "User not found." }, 404);
+          const role = body.role === undefined ? "viewer" : body.role;
+          if (!isWorkspaceRole(role)) return jsonResponse({ error: "Role must be 'owner', 'editor' or 'viewer'." }, 400);
+          const member = await deps.stateStore.tenancy!.addWorkspaceMember(workspaceId, user.id, role);
+          return jsonResponse({ member }, 201);
+        }
+        if (targetUserId && (req.method === "PATCH" || req.method === "PUT")) {
+          let body: { role?: unknown } = {};
+          try { body = (await req.json()) as typeof body; } catch { return jsonResponse({ error: "Invalid JSON body." }, 400); }
+          if (!isWorkspaceRole(body.role)) return jsonResponse({ error: "Role must be 'owner', 'editor' or 'viewer'." }, 400);
+          const existing = await deps.stateStore.tenancy!.getWorkspaceMember(workspaceId, targetUserId);
+          if (!existing) return jsonResponse({ error: "Workspace member not found." }, 404);
+          if (existing.role === "owner" && body.role !== "owner") {
+            const owners = (await deps.stateStore.tenancy!.listWorkspaceMembers(workspaceId)).filter((m) => m.role === "owner");
+            if (owners.length <= 1) return jsonResponse({ error: "At least one workspace owner is required." }, 400);
+          }
+          const member = await deps.stateStore.tenancy!.updateWorkspaceMember(workspaceId, targetUserId, body.role);
+          return jsonResponse({ member });
+        }
+        if (targetUserId && req.method === "DELETE") {
+          const existing = await deps.stateStore.tenancy!.getWorkspaceMember(workspaceId, targetUserId);
+          if (!existing) return jsonResponse({ error: "Workspace member not found." }, 404);
+          if (existing.role === "owner" || targetUserId === workspace.ownerUserId) {
+            const owners = (await deps.stateStore.tenancy!.listWorkspaceMembers(workspaceId)).filter((m) => m.role === "owner");
+            if (owners.length <= 1 || targetUserId === workspace.ownerUserId) {
+              return jsonResponse({ error: "The workspace owner cannot be removed." }, 400);
+            }
+          }
+          await deps.stateStore.tenancy!.removeWorkspaceMember(workspaceId, targetUserId);
+          return jsonResponse({ ok: true });
+        }
+        return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
+      }
+
+      // Enforce explicit workspace membership/role on every /api/v1/workspaces/:id sub-route.
+      const workspacePathMatch = pathname.match(/^\/api\/v1\/workspaces\/([^/]+)(?:\/.*)?$/);
+      if (workspacePathMatch) {
+        const workspaceId = decodeURIComponent(workspacePathMatch[1]!);
+        const authz = await authorizeWorkspace(
+          workspaceId,
+          req.method === "GET" ? "read" : "write",
+        );
+        if (!authz.ok) return authz.response;
+      }
+
       if (pathname === "/api/v1/workspaces" && req.method === "GET") {
         const statusRaw = url.searchParams.get("status");
         let statuses: WorkspaceStatus[] | undefined;
@@ -2980,8 +3783,28 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           statuses = parsed as WorkspaceStatus[];
         }
         const limit = clampQueryLimit(url.searchParams.get("limit"), 50, 200);
+        const kindRaw = url.searchParams.get("kind");
+        const kind: WorkspaceKind | undefined = kindRaw === "personal" || kindRaw === "shared" ? kindRaw : undefined;
+        if (kindRaw && !kind) {
+          return jsonResponse({ error: "Field 'kind' must be 'personal' or 'shared'." }, 400);
+        }
+        const listFilter = {
+          ...(statuses ? { status: statuses } : {}),
+          ...(kind ? { kind } : {}),
+          ...(url.searchParams.get("organizationId") ? { organizationId: url.searchParams.get("organizationId")! } : {}),
+          ...(url.searchParams.get("teamId") ? { teamId: url.searchParams.get("teamId")! } : {}),
+          limit,
+        };
+        let listedWorkspaces = await deps.stateStore.listWorkspaces(listFilter);
+        if (isAuthEnforced) {
+          const memberships = principalUserId ? await tenancyService.getMemberships(principalUserId) : { organizations: [], teams: [], workspaces: [] };
+          listedWorkspaces = listedWorkspaces.filter((workspace) => {
+            if (workspace.kind === "personal") return workspace.ownerUserId === principalUserId;
+            return tenancyService.workspaceRoleFromMemberships(principalUserId ?? "", workspace, memberships) !== null;
+          });
+        }
         const [workspaces, allOpenGates] = await Promise.all([
-          deps.stateStore.listWorkspaces({ ...(statuses ? { status: statuses } : {}), limit }),
+          Promise.resolve(listedWorkspaces),
           deps.stateStore.listOpenGates(),
         ]);
 
@@ -3012,6 +3835,9 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           repos?: unknown;
           factoryChoice?: unknown;
           factoryName?: unknown;
+          organizationId?: unknown;
+          teamId?: unknown;
+          kind?: unknown;
         };
         try {
           body = (await req.json()) as typeof body;
@@ -3059,9 +3885,71 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             ? await redactWorkspaceText(body.instructions.trim())
             : undefined;
 
+        if (body.kind !== undefined && body.kind !== "shared") {
+          return jsonResponse(
+            { error: "Personal spaces are created automatically and cannot be created through this endpoint." },
+            400,
+          );
+        }
+        let organizationId = typeof body.organizationId === "string" && body.organizationId.trim()
+          ? body.organizationId.trim()
+          : undefined;
+        let teamId = typeof body.teamId === "string" && body.teamId.trim()
+          ? body.teamId.trim()
+          : undefined;
+        let ownerUserId: string | undefined;
+        if (isAuthEnforced) {
+          if (!principalUserId) return jsonResponse({ error: "Authentication required." }, 401);
+          ownerUserId = principalUserId;
+          const userOrgs = await deps.stateStore.tenancy?.listOrganizationMembershipsForUser(principalUserId) ?? [];
+          if (organizationId) {
+            const org = await deps.stateStore.tenancy?.getOrganization(organizationId);
+            if (!org) return jsonResponse({ error: "Organization not found." }, 404);
+            const orgRole = await getOrgRole(organizationId);
+            if (!orgRole && !isInstanceAdmin) {
+              return jsonResponse({ error: "Forbidden: you are not a member of this organization." }, 403);
+            }
+          } else if (userOrgs.length > 0) {
+            const preferred = userOrgs.find((m) => m.organizationId === DEFAULT_ORGANIZATION_ID) ?? userOrgs[0]!;
+            organizationId = preferred.organizationId;
+          } else {
+            const orgName = `${principal?.name || principal?.email || "User"}'s Organization`;
+            const baseSlug = slugifyOrganizationName(orgName);
+            let slug = baseSlug;
+            for (let attempt = 1; attempt < 100; attempt++) {
+              if (!(await deps.stateStore.tenancy?.getOrganizationBySlug(slug))) break;
+              slug = `${baseSlug}-${attempt + 1}`;
+            }
+            const createdOrg = await deps.stateStore.tenancy!.createOrganization({ name: orgName, slug });
+            await deps.stateStore.tenancy!.addOrganizationMember(createdOrg.id, principalUserId, "owner");
+            const team = await deps.stateStore.tenancy!.createTeam({ name: "General", organizationId: createdOrg.id });
+            await deps.stateStore.tenancy!.addTeamMember(team.id, principalUserId, "admin");
+            organizationId = createdOrg.id;
+          }
+          if (teamId) {
+            const team = await deps.stateStore.tenancy?.getTeam(teamId);
+            if (!team) return jsonResponse({ error: "Team not found." }, 404);
+            if (team.organizationId !== organizationId) {
+              return jsonResponse({ error: "Team does not belong to the selected organization." }, 400);
+            }
+            const teamMember = await deps.stateStore.tenancy!.getTeamMember(team.id, principalUserId);
+            const orgAdmin = organizationRoleCanManage(await getOrgRole(team.organizationId));
+            if (!teamMember && !orgAdmin && !isInstanceAdmin) {
+              return jsonResponse({ error: "Forbidden: you are not a member of this team." }, 403);
+            }
+          }
+        } else if (organizationId) {
+          const org = await deps.stateStore.tenancy?.getOrganization(organizationId);
+          if (!org) return jsonResponse({ error: "Organization not found." }, 404);
+        }
+
         const workspace = await deps.stateStore.createWorkspace({
           id: `ws-${randomUUID().slice(0, 8)}`,
           name: body.name.trim(),
+          ...(organizationId ? { organizationId } : {}),
+          ...(teamId ? { teamId } : {}),
+          ...(ownerUserId ? { ownerUserId } : {}),
+          kind: "shared",
           ...(goal !== undefined ? { goal } : {}),
           ...(instructions !== undefined ? { instructions } : {}),
           factoryChoice,
@@ -3074,6 +3962,9 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           createdAt: now,
           updatedAt: now,
         });
+        if (isAuthEnforced && ownerUserId) {
+          await deps.stateStore.tenancy!.addWorkspaceMember(workspace.id, ownerUserId, "owner");
+        }
 
         eventBus.publish({
           type: "workspace_updated",
@@ -3386,6 +4277,12 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           patch.repos = validated.repos;
         }
         if (body.factoryChoice !== undefined) {
+          if (existing.kind === "personal") {
+            return jsonResponse(
+              { error: "Personal spaces use the instance default factory and cannot define their own." },
+              400,
+            );
+          }
           if (
             typeof body.factoryChoice !== "string" ||
             !WORKSPACE_FACTORY_CHOICES.has(body.factoryChoice as WorkspaceFactoryChoice)
@@ -3448,6 +4345,20 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           payload: updated,
         });
         return jsonResponse({ workspace: updated });
+      }
+
+      if (workspaceSingleMatch && req.method === "DELETE") {
+        const workspaceId = decodeURIComponent(workspaceSingleMatch[1]!);
+        const authz = await authorizeWorkspace(workspaceId, "manage");
+        if (!authz.ok) return authz.response;
+        if (authz.workspace.kind === "personal") {
+          return jsonResponse({ error: "Personal spaces cannot be deleted." }, 400);
+        }
+        if (!deps.stateStore.deleteWorkspace) {
+          return jsonResponse({ error: "Workspace deletion is not supported by this StateStore." }, 501);
+        }
+        await deps.stateStore.deleteWorkspace(workspaceId);
+        return jsonResponse({ ok: true });
       }
 
       // === Promote Workspace to factory/ PR (/api/v1/workspaces/:id/promote-factory-pr) ===
@@ -4752,16 +5663,28 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       const limitParam = Number(url.searchParams.get("limit") ?? 50);
       const limit = Number.isFinite(limitParam) ? limitParam : 50;
 
-      const runs = await deps.stateStore.listRuns({
+      const workspaceIdParam = url.searchParams.get("workspaceId") ?? undefined;
+      if (isAuthEnforced && workspaceIdParam) {
+        const authz = await authorizeWorkspace(workspaceIdParam, "read");
+        if (!authz.ok) return authz.response;
+      }
+      let runs = await deps.stateStore.listRuns({
         ...(statusParam
           ? { status: statusParam.split(",").map((s) => s.trim()).filter(Boolean) as RunStatus[] }
           : {}),
         ...(harnessParam ? { harnessType: harnessParam } : {}),
         ...(parentRunIdParam ? { parentRunId: parentRunIdParam } : {}),
         ...(standaloneParam === "true" ? { standaloneOnly: true } : {}),
-        limit: repoParam ? REPO_FILTER_DEPTH : limit,
+        ...(workspaceIdParam ? { workspaceId: workspaceIdParam } : {}),
+        limit: repoParam ? REPO_FILTER_DEPTH : Math.max(limit, 100),
       });
-
+      if (isAuthEnforced) {
+        const allowedRuns: RunRecord[] = [];
+        for (const run of runs) {
+          if (await canReadRunRecord(run)) allowedRuns.push(run);
+        }
+        runs = allowedRuns.slice(0, limit);
+      }
       return jsonResponse({
         runs: repoParam
           ? (await keepWithRepo(repoParam, runs, (run) => run.repoSpec)).slice(0, limit)
@@ -4791,6 +5714,8 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         author?: string;
         factory?: FactoryChoice;
         budget?: RunBudgetConfig;
+        workspaceId?: string;
+        ownerUserId?: string;
       };
       try {
         body = (await req.json()) as typeof body;
@@ -4802,12 +5727,22 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         return jsonResponse({ error: "Field 'prompt' is required." }, 400);
       }
 
+      if (isAuthEnforced && body.parentRunId) {
+        const parentAuthz = await authorizeRun(body.parentRunId, true);
+        if (!parentAuthz.ok) return parentAuthz.response;
+      }
+      if (isAuthEnforced && body.workspaceId) {
+        const authz = await authorizeWorkspace(body.workspaceId, "write");
+        if (!authz.ok) return authz.response;
+      }
       const sync = url.searchParams.get("sync") === "true";
       try {
         // A child run has its parent's factory.
         const chosen: ChosenFactory = body.parentRunId
           ? { repo: body.repo }
           : await chooseFactory(body.repo, body.factory);
+        const parentRun = body.parentRunId ? await deps.stateStore.getRun(body.parentRunId) : null;
+        const effectiveWorkspaceId = body.workspaceId ?? parentRun?.workspaceId;
         const created = await deps.runEngine.enqueueRun(
           {
             prompt: body.prompt,
@@ -4824,11 +5759,19 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             triggerSource: body.triggerSource ?? "api",
             externalRef: body.externalRef,
             parentRunId: body.parentRunId,
+            ...(effectiveWorkspaceId ? { workspaceId: effectiveWorkspaceId } : {}),
             author: getAuthor(body.author),
             ...(body.budget ? { budget: body.budget } : {}),
           },
           { deferWake: sync },
         );
+        if (isAuthEnforced && principalUserId) {
+          const owner = parentRun?.ownerUserId && parentRun.ownerUserId !== principalUserId
+            ? principalUserId
+            : principalUserId;
+          created.run.ownerUserId = owner;
+          await deps.stateStore.tenancy?.setRunOwner(created.run.id, owner);
+        }
 
         if (sync) {
           const finalRun = await deps.runEngine.executeRun(created.run.id);
@@ -4840,6 +5783,13 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       } catch (err) {
         return refusalResponse(err);
       }
+    }
+
+    const runPathMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)(?:\/.*)?$/);
+    if (runPathMatch) {
+      const runId = decodeURIComponent(runPathMatch[1]!);
+      const authz = await authorizeRun(runId, req.method !== "GET");
+      if (!authz.ok) return authz.response;
     }
 
     const runDetailMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)$/);

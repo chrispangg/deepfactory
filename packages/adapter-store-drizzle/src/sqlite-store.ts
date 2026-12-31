@@ -11,6 +11,16 @@ import type {
   AuthInvitationRecord,
   AuthStore,
   AuthUserRecord,
+  OrganizationMemberRecord,
+  OrganizationRecord,
+  OrganizationRole,
+  OrganizationSettingsRecord,
+  TeamMemberRecord,
+  TeamRecord,
+  TeamRole,
+  TenancyStore,
+  WorkspaceMemberRecord,
+  WorkspaceRole,
   BenchmarkTrialRecord,
   CoordinatorEventBatch,
   CoordinatorEventKind,
@@ -60,6 +70,7 @@ import type {
   UserQuestionRecord,
   WebhookDeliveryRecord,
   WorkspaceFactoryChoice,
+  WorkspaceKind,
   WorkspaceListFilter,
   WorkspaceMessageRecord,
   WorkspaceMessageRole,
@@ -79,6 +90,10 @@ PRAGMA foreign_keys = ON;
 CREATE TABLE IF NOT EXISTS workspaces (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
+  organization_id TEXT,
+  team_id TEXT,
+  owner_user_id TEXT,
+  kind TEXT NOT NULL DEFAULT 'shared',
   goal TEXT,
   instructions TEXT,
   factory_choice TEXT NOT NULL DEFAULT 'auto',
@@ -195,6 +210,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   id TEXT PRIMARY KEY,
   snapshot_id TEXT NOT NULL REFERENCES factory_snapshots(id),
   workspace_id TEXT REFERENCES workspaces(id) ON DELETE SET NULL,
+  owner_user_id TEXT,
   trigger_source TEXT NOT NULL,
   trigger_payload_json TEXT,
   prompt TEXT NOT NULL,
@@ -232,6 +248,7 @@ CREATE TABLE IF NOT EXISTS runs (
   id TEXT PRIMARY KEY,
   task_id TEXT REFERENCES tasks(id),
   workspace_id TEXT REFERENCES workspaces(id) ON DELETE SET NULL,
+  owner_user_id TEXT,
   parent_run_id TEXT,
   session_id TEXT,
   scope_path_json TEXT NOT NULL,
@@ -453,7 +470,9 @@ CREATE TABLE IF NOT EXISTS auth_sessions (
   updated_at INTEGER NOT NULL,
   ip_address TEXT,
   user_agent TEXT,
-  user_id TEXT NOT NULL REFERENCES auth_users(id) ON DELETE CASCADE
+  user_id TEXT NOT NULL REFERENCES auth_users(id) ON DELETE CASCADE,
+  active_organization_id TEXT,
+  active_team_id TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_auth_sessions_user ON auth_sessions (user_id);
 
@@ -488,6 +507,10 @@ CREATE TABLE IF NOT EXISTS auth_invitations (
   id TEXT PRIMARY KEY,
   email TEXT NOT NULL,
   role TEXT NOT NULL DEFAULT 'member',
+  scope TEXT NOT NULL DEFAULT 'instance',
+  organization_id TEXT,
+  team_id TEXT,
+  workspace_id TEXT,
   token_hash TEXT NOT NULL UNIQUE,
   invited_by TEXT,
   expires_at TEXT,
@@ -510,14 +533,95 @@ CREATE TABLE IF NOT EXISTS personal_api_keys (
   expires_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_personal_api_keys_user ON personal_api_keys (user_id);
+
+CREATE TABLE IF NOT EXISTS organizations (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  slug TEXT NOT NULL UNIQUE,
+  logo TEXT,
+  metadata TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_organizations_slug ON organizations (slug);
+
+CREATE TABLE IF NOT EXISTS organization_settings (
+  organization_id TEXT PRIMARY KEY REFERENCES organizations(id) ON DELETE CASCADE,
+  settings_json TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS organization_members (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES auth_users(id) ON DELETE CASCADE,
+  role TEXT NOT NULL DEFAULT 'member',
+  created_at INTEGER NOT NULL,
+  UNIQUE (organization_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_organization_members_org ON organization_members (organization_id);
+CREATE INDEX IF NOT EXISTS idx_organization_members_user ON organization_members (user_id);
+
+CREATE TABLE IF NOT EXISTS teams (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+  member_count INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_teams_org ON teams (organization_id);
+
+CREATE TABLE IF NOT EXISTS team_members (
+  id TEXT PRIMARY KEY,
+  team_id TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES auth_users(id) ON DELETE CASCADE,
+  role TEXT NOT NULL DEFAULT 'member',
+  membership_key TEXT UNIQUE,
+  created_at INTEGER,
+  UNIQUE (team_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_team_members_team ON team_members (team_id);
+CREATE INDEX IF NOT EXISTS idx_team_members_user ON team_members (user_id);
+
+CREATE TABLE IF NOT EXISTS organization_invitations (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+  email TEXT NOT NULL,
+  role TEXT,
+  team_id TEXT,
+  status TEXT NOT NULL DEFAULT 'pending',
+  expires_at INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  inviter_id TEXT NOT NULL REFERENCES auth_users(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_organization_invitations_org ON organization_invitations (organization_id);
+
+CREATE TABLE IF NOT EXISTS workspace_members (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES auth_users(id) ON DELETE CASCADE,
+  role TEXT NOT NULL DEFAULT 'viewer',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE (workspace_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_workspace_members_ws ON workspace_members (workspace_id);
+CREATE INDEX IF NOT EXISTS idx_workspace_members_user ON workspace_members (user_id);
 `;
 
 const EXTRA_WORKSPACE_COLUMNS: Array<[string, string]> = [
   ["next_task_seq", "INTEGER NOT NULL DEFAULT 1"],
+  ["organization_id", "TEXT"],
+  ["team_id", "TEXT"],
+  ["owner_user_id", "TEXT"],
+  ["kind", "TEXT NOT NULL DEFAULT 'shared'"],
 ];
 
 const EXTRA_TASK_COLUMNS: Array<[string, string]> = [
   ["workspace_id", "TEXT"],
+  ["owner_user_id", "TEXT"],
   ["error_message", "TEXT"],
   ["version", "INTEGER NOT NULL DEFAULT 0"],
   ["budget_json", "TEXT"],
@@ -529,6 +633,7 @@ const EXTRA_BENCHMARK_TRIAL_COLUMNS: Array<[string, string]> = [["is_scored", "I
 
 const EXTRA_RUN_COLUMNS: Array<[string, string]> = [
   ["workspace_id", "TEXT"],
+  ["owner_user_id", "TEXT"],
   ["session_id", "TEXT"],
   ["title", "TEXT"],
   ["trigger_source", "TEXT NOT NULL DEFAULT 'blueprint'"],
@@ -597,6 +702,7 @@ function mapTaskRow(row: typeof schema.tasks.$inferSelect): TaskRecord {
     id: row.id,
     snapshotId: row.snapshotId,
     ...(row.workspaceId ? { workspaceId: row.workspaceId } : {}),
+    ...(row.ownerUserId ? { ownerUserId: row.ownerUserId } : {}),
     triggerSource: row.triggerSource,
     ...(row.triggerPayloadJson
       ? { triggerPayload: JSON.parse(row.triggerPayloadJson) as Record<string, unknown> }
@@ -621,6 +727,7 @@ function mapRunRow(row: typeof schema.runs.$inferSelect): RunRecord {
     id: row.id,
     ...(row.taskId ? { taskId: row.taskId } : {}),
     ...(row.workspaceId ? { workspaceId: row.workspaceId } : {}),
+    ...(row.ownerUserId ? { ownerUserId: row.ownerUserId } : {}),
     ...(row.parentRunId ? { parentRunId: row.parentRunId } : {}),
     ...(row.sessionId ? { sessionId: row.sessionId } : {}),
     scopePath: JSON.parse(row.scopePathJson) as string[],
@@ -746,6 +853,10 @@ function mapWorkspaceRow(row: typeof schema.workspaces.$inferSelect): WorkspaceR
   return {
     id: row.id,
     name: row.name,
+    ...(row.organizationId != null ? { organizationId: row.organizationId } : {}),
+    ...(row.teamId != null ? { teamId: row.teamId } : {}),
+    ...(row.ownerUserId != null ? { ownerUserId: row.ownerUserId } : {}),
+    kind: row.kind === "personal" ? "personal" : "shared",
     ...(row.goal != null ? { goal: row.goal } : {}),
     ...(row.instructions != null ? { instructions: row.instructions } : {}),
     factoryChoice: row.factoryChoice as WorkspaceFactoryChoice,
@@ -945,7 +1056,13 @@ function mapInvitationRow(row: Record<string, unknown>): AuthInvitationRecord {
   return {
     id: String(row.id),
     email: String(row.email),
-    role: row.role === "admin" ? "admin" : "member",
+    role: String(row.role ?? "member"),
+    scope: (row.scope === "organization" || row.scope === "team" || row.scope === "workspace"
+      ? row.scope
+      : "instance") as AuthInvitationRecord["scope"],
+    ...(row.organization_id != null ? { organizationId: String(row.organization_id) } : {}),
+    ...(row.team_id != null ? { teamId: String(row.team_id) } : {}),
+    ...(row.workspace_id != null ? { workspaceId: String(row.workspace_id) } : {}),
     tokenHash: String(row.token_hash),
     ...(row.invited_by != null ? { invitedBy: String(row.invited_by) } : {}),
     ...(row.expires_at != null ? { expiresAt: String(row.expires_at) } : {}),
@@ -1035,13 +1152,18 @@ function createSqliteAuthStore(
     async createInvitation(input) {
       const id = input.id ?? `inv_${randomUUID().replaceAll("-", "")}`;
       const createdAt = input.createdAt ?? new Date().toISOString();
+      const scope = input.scope ?? "instance";
       run(
         `INSERT INTO auth_invitations
-         (id, email, role, token_hash, invited_by, expires_at, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+         (id, email, role, scope, organization_id, team_id, workspace_id, token_hash, invited_by, expires_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         id,
         input.email.toLowerCase(),
         input.role,
+        scope,
+        input.organizationId ?? null,
+        input.teamId ?? null,
+        input.workspaceId ?? null,
         input.tokenHash,
         input.invitedBy ?? null,
         input.expiresAt ?? null,
@@ -1051,6 +1173,10 @@ function createSqliteAuthStore(
         id,
         email: input.email.toLowerCase(),
         role: input.role,
+        scope,
+        ...(input.organizationId ? { organizationId: input.organizationId } : {}),
+        ...(input.teamId ? { teamId: input.teamId } : {}),
+        ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
         tokenHash: input.tokenHash,
         ...(input.invitedBy ? { invitedBy: input.invitedBy } : {}),
         ...(input.expiresAt ? { expiresAt: input.expiresAt } : {}),
@@ -1154,9 +1280,329 @@ function createSqliteAuthStore(
   };
 }
 
+function createSqliteTenancyStore(sqlite: Database): TenancyStore {
+  const all = <T = Record<string, unknown>>(text: string, ...params: unknown[]): T[] =>
+    sqlite.query<T, any[]>(text).all(...(params as any[]));
+  const get = <T = Record<string, unknown>>(text: string, ...params: unknown[]): T | null =>
+    (sqlite.query<T, any[]>(text).get(...(params as any[])) as T | undefined) ?? null;
+  const run = (text: string, ...params: unknown[]) =>
+    sqlite.query(text).run(...(params as any[]));
+  const iso = sqliteIso;
+  const ms = (value: string | undefined) => (value ? Date.parse(value) : Date.now());
+
+  const mapOrg = (row: Record<string, unknown>): OrganizationRecord => ({
+    id: String(row.id),
+    name: String(row.name),
+    slug: String(row.slug),
+    ...(row.logo != null ? { logo: String(row.logo) } : {}),
+    ...(row.metadata != null ? { metadata: String(row.metadata) } : {}),
+    createdAt: iso(row.created_at),
+    updatedAt: iso(row.updated_at),
+  });
+  const mapOrgMember = (row: Record<string, unknown>): OrganizationMemberRecord => ({
+    id: String(row.id),
+    organizationId: String(row.organization_id),
+    userId: String(row.user_id),
+    role: (row.role === "owner" || row.role === "admin" ? row.role : "member") as OrganizationRole,
+    createdAt: iso(row.created_at),
+  });
+  const mapTeam = (row: Record<string, unknown>): TeamRecord => ({
+    id: String(row.id),
+    name: String(row.name),
+    organizationId: String(row.organization_id),
+    memberCount: Number(row.member_count ?? 0),
+    createdAt: iso(row.created_at),
+    updatedAt: iso(row.updated_at ?? row.created_at),
+  });
+  const mapTeamMember = (row: Record<string, unknown>): TeamMemberRecord => ({
+    id: String(row.id),
+    teamId: String(row.team_id),
+    userId: String(row.user_id),
+    role: row.role === "admin" ? "admin" : "member",
+    createdAt: iso(row.created_at),
+    ...(row.organization_id != null ? { organizationId: String(row.organization_id) } : {}),
+  });
+  const mapWorkspaceMember = (row: Record<string, unknown>): WorkspaceMemberRecord => ({
+    id: String(row.id),
+    workspaceId: String(row.workspace_id),
+    userId: String(row.user_id),
+    role: (row.role === "owner" || row.role === "editor" ? row.role : "viewer") as WorkspaceRole,
+    createdAt: iso(row.created_at),
+    updatedAt: iso(row.updated_at),
+  });
+
+  return {
+    async listOrganizations() {
+      return all("SELECT * FROM organizations ORDER BY created_at ASC, id ASC").map(mapOrg);
+    },
+    async getOrganization(id) {
+      const row = get("SELECT * FROM organizations WHERE id = ?", id);
+      return row ? mapOrg(row) : null;
+    },
+    async getOrganizationBySlug(slug) {
+      const row = get("SELECT * FROM organizations WHERE slug = ?", slug);
+      return row ? mapOrg(row) : null;
+    },
+    async createOrganization(input) {
+      const id = input.id ?? `org_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
+      const createdAt = input.createdAt ?? new Date().toISOString();
+      const updatedAt = input.updatedAt ?? createdAt;
+      run(
+        `INSERT INTO organizations (id, name, slug, logo, metadata, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        id,
+        input.name,
+        input.slug,
+        input.logo ?? null,
+        input.metadata ?? null,
+        ms(createdAt),
+        ms(updatedAt),
+      );
+      return {
+        id,
+        name: input.name,
+        slug: input.slug,
+        ...(input.logo ? { logo: input.logo } : {}),
+        ...(input.metadata ? { metadata: input.metadata } : {}),
+        createdAt,
+        updatedAt,
+      };
+    },
+    async updateOrganization(id, patch) {
+      const existing = get("SELECT * FROM organizations WHERE id = ?", id);
+      if (!existing) return null;
+      const sets: string[] = [];
+      const params: unknown[] = [];
+      if (patch.name !== undefined) { sets.push("name = ?"); params.push(patch.name); }
+      if (patch.slug !== undefined) { sets.push("slug = ?"); params.push(patch.slug); }
+      if (patch.logo !== undefined) { sets.push("logo = ?"); params.push(patch.logo); }
+      if (patch.metadata !== undefined) { sets.push("metadata = ?"); params.push(patch.metadata); }
+      sets.push("updated_at = ?");
+      params.push(ms(patch.updatedAt));
+      run(`UPDATE organizations SET ${sets.join(", ")} WHERE id = ?`, ...params, id);
+      const row = get("SELECT * FROM organizations WHERE id = ?", id);
+      return row ? mapOrg(row) : null;
+    },
+    async deleteOrganization(id) {
+      return run("DELETE FROM organizations WHERE id = ?", id).changes > 0;
+    },
+    async listOrganizationMembers(organizationId) {
+      return all("SELECT * FROM organization_members WHERE organization_id = ? ORDER BY created_at ASC, id ASC", organizationId).map(mapOrgMember);
+    },
+    async getOrganizationMember(organizationId, userId) {
+      const row = get("SELECT * FROM organization_members WHERE organization_id = ? AND user_id = ?", organizationId, userId);
+      return row ? mapOrgMember(row) : null;
+    },
+    async addOrganizationMember(organizationId, userId, role) {
+      const existing = get("SELECT * FROM organization_members WHERE organization_id = ? AND user_id = ?", organizationId, userId);
+      if (existing) {
+        run("UPDATE organization_members SET role = ? WHERE id = ?", role, String(existing.id));
+        return mapOrgMember({ ...existing, role });
+      }
+      const id = `om_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
+      const now = new Date().toISOString();
+      run(
+        "INSERT INTO organization_members (id, organization_id, user_id, role, created_at) VALUES (?, ?, ?, ?, ?)",
+        id, organizationId, userId, role, ms(now),
+      );
+      return { id, organizationId, userId, role, createdAt: now };
+    },
+    async updateOrganizationMember(organizationId, userId, role) {
+      const existing = get("SELECT * FROM organization_members WHERE organization_id = ? AND user_id = ?", organizationId, userId);
+      if (!existing) return null;
+      run("UPDATE organization_members SET role = ? WHERE id = ?", role, String(existing.id));
+      return mapOrgMember({ ...existing, role });
+    },
+    async removeOrganizationMember(organizationId, userId) {
+      return run("DELETE FROM organization_members WHERE organization_id = ? AND user_id = ?", organizationId, userId).changes > 0;
+    },
+    async listOrganizationMembershipsForUser(userId) {
+      return all("SELECT * FROM organization_members WHERE user_id = ? ORDER BY created_at ASC, id ASC", userId).map(mapOrgMember);
+    },
+    async getOrganizationSettings(organizationId) {
+      const row = get("SELECT * FROM organization_settings WHERE organization_id = ?", organizationId);
+      if (row) {
+        return {
+          organizationId,
+          settings: JSON.parse(String(row.settings_json || "{}")) as Record<string, unknown>,
+          createdAt: String(row.created_at),
+          updatedAt: String(row.updated_at),
+        };
+      }
+      const now = new Date().toISOString();
+      run(
+        "INSERT OR IGNORE INTO organization_settings (organization_id, settings_json, created_at, updated_at) VALUES (?, '{}', ?, ?)",
+        organizationId, now, now,
+      );
+      const created = get("SELECT * FROM organization_settings WHERE organization_id = ?", organizationId);
+      return {
+        organizationId,
+        settings: JSON.parse(String(created?.settings_json || "{}")) as Record<string, unknown>,
+        createdAt: String(created?.created_at ?? now),
+        updatedAt: String(created?.updated_at ?? now),
+      };
+    },
+    async saveOrganizationSettings(organizationId, settings) {
+      const now = new Date().toISOString();
+      run(
+        `INSERT INTO organization_settings (organization_id, settings_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(organization_id) DO UPDATE SET settings_json = excluded.settings_json, updated_at = excluded.updated_at`,
+        organizationId, JSON.stringify(settings), now, now,
+      );
+      const row = get("SELECT * FROM organization_settings WHERE organization_id = ?", organizationId)!;
+      return {
+        organizationId,
+        settings: JSON.parse(String(row.settings_json || "{}")) as Record<string, unknown>,
+        createdAt: String(row.created_at),
+        updatedAt: String(row.updated_at),
+      };
+    },
+    async listTeams(organizationId) {
+      const rows = organizationId
+        ? all("SELECT * FROM teams WHERE organization_id = ? ORDER BY created_at ASC, id ASC", organizationId)
+        : all("SELECT * FROM teams ORDER BY created_at ASC, id ASC");
+      return rows.map(mapTeam);
+    },
+    async getTeam(id) {
+      const row = get("SELECT * FROM teams WHERE id = ?", id);
+      return row ? mapTeam(row) : null;
+    },
+    async createTeam(input) {
+      const id = input.id ?? `team_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
+      const createdAt = input.createdAt ?? new Date().toISOString();
+      const updatedAt = input.updatedAt ?? createdAt;
+      run(
+        "INSERT INTO teams (id, name, organization_id, member_count, created_at, updated_at) VALUES (?, ?, ?, 0, ?, ?)",
+        id, input.name, input.organizationId, ms(createdAt), ms(updatedAt),
+      );
+      return { id, name: input.name, organizationId: input.organizationId, memberCount: 0, createdAt, updatedAt };
+    },
+    async updateTeam(id, patch) {
+      const existing = get("SELECT * FROM teams WHERE id = ?", id);
+      if (!existing) return null;
+      const sets: string[] = [];
+      const params: unknown[] = [];
+      if (patch.name !== undefined) { sets.push("name = ?"); params.push(patch.name); }
+      sets.push("updated_at = ?");
+      params.push(ms(patch.updatedAt));
+      run(`UPDATE teams SET ${sets.join(", ")} WHERE id = ?`, ...params, id);
+      const row = get("SELECT * FROM teams WHERE id = ?", id);
+      return row ? mapTeam(row) : null;
+    },
+    async deleteTeam(id) {
+      return run("DELETE FROM teams WHERE id = ?", id).changes > 0;
+    },
+    async listTeamMembers(teamId) {
+      return all(
+        `SELECT tm.*, t.organization_id FROM team_members tm JOIN teams t ON t.id = tm.team_id WHERE tm.team_id = ? ORDER BY tm.created_at ASC, tm.id ASC`,
+        teamId,
+      ).map(mapTeamMember);
+    },
+    async getTeamMember(teamId, userId) {
+      const row = get(
+        `SELECT tm.*, t.organization_id FROM team_members tm JOIN teams t ON t.id = tm.team_id WHERE tm.team_id = ? AND tm.user_id = ?`,
+        teamId, userId,
+      );
+      return row ? mapTeamMember(row) : null;
+    },
+    async addTeamMember(teamId, userId, role) {
+      const existing = get(
+        `SELECT tm.*, t.organization_id FROM team_members tm JOIN teams t ON t.id = tm.team_id WHERE tm.team_id = ? AND tm.user_id = ?`,
+        teamId, userId,
+      );
+      if (existing) {
+        run("UPDATE team_members SET role = ? WHERE id = ?", role, String(existing.id));
+        return mapTeamMember({ ...existing, role });
+      }
+      const id = `tmm_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
+      const now = new Date().toISOString();
+      run(
+        "INSERT INTO team_members (id, team_id, user_id, role, created_at) VALUES (?, ?, ?, ?, ?)",
+        id, teamId, userId, role, ms(now),
+      );
+      run("UPDATE teams SET member_count = (SELECT COUNT(*) FROM team_members WHERE team_id = ?) WHERE id = ?", teamId, teamId);
+      const team = get("SELECT organization_id FROM teams WHERE id = ?", teamId);
+      return {
+        id, teamId, userId, role, createdAt: now,
+        ...(team?.organization_id != null ? { organizationId: String(team.organization_id) } : {}),
+      };
+    },
+    async updateTeamMember(teamId, userId, role) {
+      const existing = get(
+        `SELECT tm.*, t.organization_id FROM team_members tm JOIN teams t ON t.id = tm.team_id WHERE tm.team_id = ? AND tm.user_id = ?`,
+        teamId, userId,
+      );
+      if (!existing) return null;
+      run("UPDATE team_members SET role = ? WHERE id = ?", role, String(existing.id));
+      return mapTeamMember({ ...existing, role });
+    },
+    async removeTeamMember(teamId, userId) {
+      const changed = run("DELETE FROM team_members WHERE team_id = ? AND user_id = ?", teamId, userId).changes > 0;
+      if (changed) {
+        run("UPDATE teams SET member_count = (SELECT COUNT(*) FROM team_members WHERE team_id = ?) WHERE id = ?", teamId, teamId);
+      }
+      return changed;
+    },
+    async listTeamMembershipsForUser(userId) {
+      return all(
+        `SELECT tm.*, t.organization_id FROM team_members tm JOIN teams t ON t.id = tm.team_id WHERE tm.user_id = ? ORDER BY tm.created_at ASC, tm.id ASC`,
+        userId,
+      ).map(mapTeamMember);
+    },
+    async listWorkspaceMembers(workspaceId) {
+      return all("SELECT * FROM workspace_members WHERE workspace_id = ? ORDER BY created_at ASC, id ASC", workspaceId).map(mapWorkspaceMember);
+    },
+    async getWorkspaceMember(workspaceId, userId) {
+      const row = get("SELECT * FROM workspace_members WHERE workspace_id = ? AND user_id = ?", workspaceId, userId);
+      return row ? mapWorkspaceMember(row) : null;
+    },
+    async addWorkspaceMember(workspaceId, userId, role) {
+      const existing = get("SELECT * FROM workspace_members WHERE workspace_id = ? AND user_id = ?", workspaceId, userId);
+      if (existing) {
+        run("UPDATE workspace_members SET role = ?, updated_at = ? WHERE id = ?", role, new Date().toISOString(), String(existing.id));
+        return mapWorkspaceMember({ ...existing, role });
+      }
+      const id = `wm_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
+      const now = new Date().toISOString();
+      run(
+        "INSERT INTO workspace_members (id, workspace_id, user_id, role, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+        id, workspaceId, userId, role, now, now,
+      );
+      return { id, workspaceId, userId, role, createdAt: now, updatedAt: now };
+    },
+    async updateWorkspaceMember(workspaceId, userId, role) {
+      const existing = get("SELECT * FROM workspace_members WHERE workspace_id = ? AND user_id = ?", workspaceId, userId);
+      if (!existing) return null;
+      const now = new Date().toISOString();
+      run("UPDATE workspace_members SET role = ?, updated_at = ? WHERE id = ?", role, now, String(existing.id));
+      return mapWorkspaceMember({ ...existing, role, updated_at: now });
+    },
+    async removeWorkspaceMember(workspaceId, userId) {
+      return run("DELETE FROM workspace_members WHERE workspace_id = ? AND user_id = ?", workspaceId, userId).changes > 0;
+    },
+    async listWorkspaceMembershipsForUser(userId) {
+      return all("SELECT * FROM workspace_members WHERE user_id = ? ORDER BY created_at ASC, id ASC", userId).map(mapWorkspaceMember);
+    },
+    async setRunOwner(runId, ownerUserId) {
+      run("UPDATE runs SET owner_user_id = ? WHERE id = ?", ownerUserId, runId);
+    },
+    async setTaskOwner(taskId, ownerUserId) {
+      run("UPDATE tasks SET owner_user_id = ? WHERE id = ?", ownerUserId, taskId);
+    },
+    async assignUnownedRuns(workspaceId, ownerUserId) {
+      return run("UPDATE runs SET workspace_id = ?, owner_user_id = COALESCE(owner_user_id, ?) WHERE workspace_id IS NULL", workspaceId, ownerUserId).changes;
+    },
+    async assignUnownedTasks(workspaceId, ownerUserId) {
+      return run("UPDATE tasks SET workspace_id = ?, owner_user_id = COALESCE(owner_user_id, ?) WHERE workspace_id IS NULL", workspaceId, ownerUserId).changes;
+    },
+  };
+}
+
 export class SqliteStateStore implements StateStore {
   readonly id = "sqlite";
   readonly auth: AuthStore;
+  readonly tenancy: TenancyStore;
   private readonly sqlite: Database;
   private readonly db: BunSQLiteDatabase<typeof schema>;
 
@@ -1169,6 +1615,7 @@ export class SqliteStateStore implements StateStore {
     this.ensureLegacyColumns();
     this.db = drizzle(this.sqlite, { schema });
     this.auth = createSqliteAuthStore(this.sqlite, this.db);
+    this.tenancy = createSqliteTenancyStore(this.sqlite);
   }
 
   private ensureLegacyColumns(): void {
@@ -1179,6 +1626,16 @@ export class SqliteStateStore implements StateStore {
       ["tasks", EXTRA_TASK_COLUMNS],
       ["gates", [["kind", "TEXT"]]],
       ["benchmark_trials", EXTRA_BENCHMARK_TRIAL_COLUMNS],
+      ["auth_sessions", [["active_organization_id", "TEXT"], ["active_team_id", "TEXT"]]],
+      [
+        "auth_invitations",
+        [
+          ["scope", "TEXT NOT NULL DEFAULT 'instance'"],
+          ["organization_id", "TEXT"],
+          ["team_id", "TEXT"],
+          ["workspace_id", "TEXT"],
+        ],
+      ],
     ];
     for (const [table, columns] of extraColumns) {
       const existing = new Set(
@@ -1242,6 +1699,7 @@ export class SqliteStateStore implements StateStore {
         id: task.id,
         snapshotId: task.snapshotId,
         workspaceId: task.workspaceId ?? null,
+        ownerUserId: task.ownerUserId ?? null,
         triggerSource: task.triggerSource,
         triggerPayloadJson: task.triggerPayload ? JSON.stringify(task.triggerPayload) : null,
         prompt: task.prompt,
@@ -1537,6 +1995,7 @@ export class SqliteStateStore implements StateStore {
         id: run.id,
         taskId: run.taskId ?? null,
         workspaceId: run.workspaceId ?? null,
+        ownerUserId: run.ownerUserId ?? null,
         parentRunId: run.parentRunId ?? null,
         sessionId: run.sessionId ?? null,
         scopePathJson: JSON.stringify(run.scopePath ?? []),
@@ -2441,7 +2900,7 @@ export class SqliteStateStore implements StateStore {
   }
 
   async createWorkspace(
-    workspace: Omit<WorkspaceRecord, "version" | "wakeCountWindow"> & { wakeCountWindow?: number },
+    workspace: Omit<WorkspaceRecord, "version" | "wakeCountWindow" | "kind"> & { wakeCountWindow?: number; kind?: WorkspaceKind },
   ): Promise<WorkspaceRecord> {
     const createdAt = normalizeIso(workspace.createdAt);
     const updatedAt = normalizeIso(workspace.updatedAt);
@@ -2450,6 +2909,10 @@ export class SqliteStateStore implements StateStore {
       .values({
         id: workspace.id,
         name: workspace.name,
+        organizationId: workspace.organizationId ?? null,
+        teamId: workspace.teamId ?? null,
+        ownerUserId: workspace.ownerUserId ?? null,
+        kind: workspace.kind ?? "shared",
         goal: workspace.goal ?? null,
         instructions: workspace.instructions ?? null,
         factoryChoice: workspace.factoryChoice ?? "auto",
@@ -2496,6 +2959,10 @@ export class SqliteStateStore implements StateStore {
         conditions.push(eq(schema.workspaces.status, filter.status));
       }
     }
+    if (filter.kind) conditions.push(eq(schema.workspaces.kind, filter.kind));
+    if (filter.organizationId) conditions.push(eq(schema.workspaces.organizationId, filter.organizationId));
+    if (filter.teamId) conditions.push(eq(schema.workspaces.teamId, filter.teamId));
+    if (filter.ownerUserId) conditions.push(eq(schema.workspaces.ownerUserId, filter.ownerUserId));
     const query = this.db.select().from(schema.workspaces);
     const filtered = conditions.length > 0 ? query.where(and(...conditions)) : query;
     const rows = filtered
@@ -2503,6 +2970,10 @@ export class SqliteStateStore implements StateStore {
       .limit(clampLimit(filter.limit, 50, 200))
       .all();
     return rows.map(mapWorkspaceRow);
+  }
+
+  async deleteWorkspace(id: string): Promise<boolean> {
+    return this.sqlite.query("DELETE FROM workspaces WHERE id = ?").run(id).changes > 0;
   }
 
   async updateWorkspace(
@@ -2518,6 +2989,22 @@ export class SqliteStateStore implements StateStore {
       if (patch.name !== undefined) {
         sets.push("name = ?");
         params.push(patch.name);
+      }
+      if (patch.organizationId !== undefined) {
+        sets.push("organization_id = ?");
+        params.push(patch.organizationId);
+      }
+      if (patch.teamId !== undefined) {
+        sets.push("team_id = ?");
+        params.push(patch.teamId);
+      }
+      if (patch.ownerUserId !== undefined) {
+        sets.push("owner_user_id = ?");
+        params.push(patch.ownerUserId);
+      }
+      if (patch.kind !== undefined) {
+        sets.push("kind = ?");
+        params.push(patch.kind);
       }
       if (patch.goal !== undefined) {
         sets.push("goal = ?");

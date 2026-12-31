@@ -22,6 +22,10 @@ export const pgWorkspaces = pgTable(
   {
     id: text("id").primaryKey(),
     name: text("name").notNull(),
+    organizationId: text("organization_id"),
+    teamId: text("team_id"),
+    ownerUserId: text("owner_user_id"),
+    kind: text("kind").notNull().default("shared"),
     goal: text("goal"),
     instructions: text("instructions"),
     factoryChoice: text("factory_choice").notNull().default("auto"),
@@ -182,6 +186,7 @@ export const pgTasks = pgTable(
       .notNull()
       .references(() => pgFactorySnapshots.id),
     workspaceId: text("workspace_id").references(() => pgWorkspaces.id, { onDelete: "set null" }),
+    ownerUserId: text("owner_user_id"),
     triggerSource: text("trigger_source").notNull(),
     triggerPayload: jsonb("trigger_payload"),
     prompt: text("prompt").notNull(),
@@ -233,6 +238,7 @@ export const pgRuns = pgTable(
     id: text("id").primaryKey(),
     taskId: text("task_id").references(() => pgTasks.id),
     workspaceId: text("workspace_id").references(() => pgWorkspaces.id, { onDelete: "set null" }),
+    ownerUserId: text("owner_user_id"),
     parentRunId: text("parent_run_id"),
     sessionId: text("session_id"),
     scopePath: jsonb("scope_path").notNull(),
@@ -494,6 +500,8 @@ export const pgAuthSessions = pgTable(
     userId: text("user_id")
       .notNull()
       .references(() => pgAuthUsers.id, { onDelete: "cascade" }),
+    activeOrganizationId: text("active_organization_id"),
+    activeTeamId: text("active_team_id"),
   },
   (t) => [index("idx_auth_sessions_user").on(t.userId)],
 );
@@ -539,6 +547,10 @@ export const pgAuthInvitations = pgTable(
     id: text("id").primaryKey(),
     email: text("email").notNull(),
     role: text("role").notNull().default("member"),
+    scope: text("scope").notNull().default("instance"),
+    organizationId: text("organization_id"),
+    teamId: text("team_id"),
+    workspaceId: text("workspace_id"),
     tokenHash: text("token_hash").notNull().unique(),
     invitedBy: text("invited_by"),
     expiresAt: text("expires_at"),
@@ -568,9 +580,134 @@ export const pgPersonalApiKeys = pgTable(
   (t) => [index("idx_personal_api_keys_user").on(t.userId)],
 );
 
+export const pgOrganizations = pgTable(
+  "organizations",
+  {
+    id: text("id").primaryKey(),
+    name: text("name").notNull(),
+    slug: text("slug").notNull().unique(),
+    logo: text("logo"),
+    metadata: text("metadata"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }),
+  },
+  (t) => [index("idx_organizations_slug").on(t.slug)],
+);
+
+export const pgOrganizationSettings = pgTable("organization_settings", {
+  organizationId: text("organization_id")
+    .primaryKey()
+    .references(() => pgOrganizations.id, { onDelete: "cascade" }),
+  settingsJson: jsonb("settings_json").notNull().default(sql`'{}'::jsonb`),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const pgOrganizationMembers = pgTable(
+  "organization_members",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => pgOrganizations.id, { onDelete: "cascade" }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => pgAuthUsers.id, { onDelete: "cascade" }),
+    role: text("role").notNull().default("member"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("idx_organization_members_org").on(t.organizationId),
+    index("idx_organization_members_user").on(t.userId),
+    uniqueIndex("idx_organization_members_org_user_uniq").on(t.organizationId, t.userId),
+  ],
+);
+
+export const pgTeams = pgTable(
+  "teams",
+  {
+    id: text("id").primaryKey(),
+    name: text("name").notNull(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => pgOrganizations.id, { onDelete: "cascade" }),
+    memberCount: integer("member_count").notNull().default(0),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }),
+  },
+  (t) => [index("idx_teams_org").on(t.organizationId)],
+);
+
+export const pgTeamMembers = pgTable(
+  "team_members",
+  {
+    id: text("id").primaryKey(),
+    teamId: text("team_id")
+      .notNull()
+      .references(() => pgTeams.id, { onDelete: "cascade" }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => pgAuthUsers.id, { onDelete: "cascade" }),
+    role: text("role").notNull().default("member"),
+    membershipKey: text("membership_key").unique(),
+    createdAt: timestamp("created_at", { withTimezone: true }),
+  },
+  (t) => [
+    index("idx_team_members_team").on(t.teamId),
+    index("idx_team_members_user").on(t.userId),
+    uniqueIndex("idx_team_members_team_user_uniq").on(t.teamId, t.userId),
+  ],
+);
+
+export const pgOrganizationInvitations = pgTable(
+  "organization_invitations",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => pgOrganizations.id, { onDelete: "cascade" }),
+    email: text("email").notNull(),
+    role: text("role"),
+    teamId: text("team_id"),
+    status: text("status").notNull().default("pending"),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    inviterId: text("inviter_id")
+      .notNull()
+      .references(() => pgAuthUsers.id, { onDelete: "cascade" }),
+  },
+  (t) => [index("idx_organization_invitations_org").on(t.organizationId)],
+);
+
+export const pgWorkspaceMembers = pgTable(
+  "workspace_members",
+  {
+    id: text("id").primaryKey(),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => pgWorkspaces.id, { onDelete: "cascade" }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => pgAuthUsers.id, { onDelete: "cascade" }),
+    role: text("role").notNull().default("viewer"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("idx_workspace_members_ws").on(t.workspaceId),
+    index("idx_workspace_members_user").on(t.userId),
+    uniqueIndex("idx_workspace_members_ws_user_uniq").on(t.workspaceId, t.userId),
+  ],
+);
+
 export const betterAuthSchemaPg = {
   user: pgAuthUsers,
   session: pgAuthSessions,
   account: pgAuthAccounts,
   verification: pgAuthVerifications,
+  organization: pgOrganizations,
+  member: pgOrganizationMembers,
+  invitation: pgOrganizationInvitations,
+  team: pgTeams,
+  teamMember: pgTeamMembers,
 };

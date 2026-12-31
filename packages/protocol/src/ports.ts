@@ -428,6 +428,8 @@ export interface TaskRecord {
   snapshotId: string;
   /** Optional Factory Manager workspace this Blueprint task belongs to. */
   workspaceId?: string;
+  /** User who created a standalone task; it lives in their personal space when no workspace is set. */
+  ownerUserId?: string;
   /** Missing when the task uses the server's own factory. */
   factorySource?: FactorySource;
   triggerSource: string;
@@ -550,6 +552,8 @@ export interface RunRecord {
   taskId?: string;
   /** Optional Factory Manager workspace this run belongs to. */
   workspaceId?: string;
+  /** User who created a standalone run; it lives in their personal space when no workspace is set. */
+  ownerUserId?: string;
   parentRunId?: string;
   /** The task session (worker conversation) this run belongs to. */
   sessionId?: string;
@@ -624,10 +628,23 @@ export interface RunListFilter {
 
 export type WorkspaceStatus = "active" | "paused" | "archived";
 export type WorkspaceFactoryChoice = "auto" | "repo" | "server";
+export type WorkspaceKind = "personal" | "shared";
+export type WorkspaceRole = "owner" | "editor" | "viewer";
+export type OrganizationRole = "owner" | "admin" | "member";
+export type TeamRole = "admin" | "member";
+export type InvitationScope = "instance" | "organization" | "team" | "workspace";
 
 export interface WorkspaceRecord {
   id: string;
   name: string;
+  /** Organization that owns a shared workspace. Personal spaces have no organization. */
+  organizationId?: string;
+  /** Team that owns a shared workspace, when it is team-scoped. */
+  teamId?: string;
+  /** User who owns this workspace (always set for personal spaces). */
+  ownerUserId?: string;
+  /** `personal` spaces are private to their owner; `shared` spaces use explicit membership. */
+  kind: WorkspaceKind;
   goal?: string;
   instructions?: string;
   factoryChoice: WorkspaceFactoryChoice;
@@ -649,11 +666,19 @@ export interface WorkspaceRecord {
 
 export interface WorkspaceListFilter {
   status?: WorkspaceStatus | WorkspaceStatus[];
+  kind?: WorkspaceKind;
+  organizationId?: string;
+  teamId?: string;
+  ownerUserId?: string;
   limit?: number;
 }
 
 export interface WorkspaceUpdatePatch {
   name?: string;
+  organizationId?: string | null;
+  teamId?: string | null;
+  ownerUserId?: string | null;
+  kind?: WorkspaceKind;
   goal?: string | null;
   instructions?: string | null;
   factoryChoice?: WorkspaceFactoryChoice;
@@ -1088,7 +1113,12 @@ export interface AuthUserRecord {
 export interface AuthInvitationRecord {
   id: string;
   email: string;
-  role: "admin" | "member";
+  /** Target role in the invited scope: instance admin/member, org owner/admin/member, team admin/member, workspace owner/editor/viewer. */
+  role: string;
+  scope: InvitationScope;
+  organizationId?: string;
+  teamId?: string;
+  workspaceId?: string;
   tokenHash: string;
   invitedBy?: string;
   expiresAt?: string;
@@ -1120,11 +1150,151 @@ export interface BetterAuthDatabaseHandle {
 export interface AuthInvitationInput {
   id?: string;
   email: string;
-  role: "admin" | "member";
+  role: string;
+  scope?: InvitationScope;
+  organizationId?: string;
+  teamId?: string;
+  workspaceId?: string;
   tokenHash: string;
   invitedBy?: string;
   expiresAt?: string;
   createdAt?: string;
+}
+
+// ---------------------------------------------------------------------------
+// Multi-tenant organizations, teams, workspaces and memberships
+// ---------------------------------------------------------------------------
+
+export interface OrganizationRecord {
+  id: string;
+  name: string;
+  slug: string;
+  logo?: string;
+  metadata?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OrganizationMemberRecord {
+  id: string;
+  organizationId: string;
+  userId: string;
+  role: OrganizationRole;
+  createdAt: string;
+}
+
+export interface TeamRecord {
+  id: string;
+  name: string;
+  organizationId: string;
+  memberCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TeamMemberRecord {
+  id: string;
+  teamId: string;
+  userId: string;
+  role: TeamRole;
+  createdAt: string;
+  organizationId?: string;
+}
+
+export interface WorkspaceMemberRecord {
+  id: string;
+  workspaceId: string;
+  userId: string;
+  role: WorkspaceRole;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OrganizationSettingsRecord {
+  organizationId: string;
+  settings: Record<string, unknown>;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TenancyStore {
+  listOrganizations(): Promise<OrganizationRecord[]>;
+  getOrganization(id: string): Promise<OrganizationRecord | null>;
+  getOrganizationBySlug(slug: string): Promise<OrganizationRecord | null>;
+  createOrganization(input: {
+    id?: string;
+    name: string;
+    slug: string;
+    logo?: string;
+    metadata?: string;
+    createdAt?: string;
+    updatedAt?: string;
+  }): Promise<OrganizationRecord>;
+  updateOrganization(
+    id: string,
+    patch: Partial<Pick<OrganizationRecord, "name" | "slug" | "logo" | "metadata" | "updatedAt">>,
+  ): Promise<OrganizationRecord | null>;
+  deleteOrganization(id: string): Promise<boolean>;
+
+  listOrganizationMembers(organizationId: string): Promise<OrganizationMemberRecord[]>;
+  getOrganizationMember(organizationId: string, userId: string): Promise<OrganizationMemberRecord | null>;
+  addOrganizationMember(
+    organizationId: string,
+    userId: string,
+    role: OrganizationRole,
+  ): Promise<OrganizationMemberRecord>;
+  updateOrganizationMember(
+    organizationId: string,
+    userId: string,
+    role: OrganizationRole,
+  ): Promise<OrganizationMemberRecord | null>;
+  removeOrganizationMember(organizationId: string, userId: string): Promise<boolean>;
+  listOrganizationMembershipsForUser(userId: string): Promise<OrganizationMemberRecord[]>;
+
+  getOrganizationSettings(organizationId: string): Promise<OrganizationSettingsRecord>;
+  saveOrganizationSettings(
+    organizationId: string,
+    settings: Record<string, unknown>,
+  ): Promise<OrganizationSettingsRecord>;
+
+  listTeams(organizationId?: string): Promise<TeamRecord[]>;
+  getTeam(id: string): Promise<TeamRecord | null>;
+  createTeam(input: {
+    id?: string;
+    name: string;
+    organizationId: string;
+    createdAt?: string;
+    updatedAt?: string;
+  }): Promise<TeamRecord>;
+  updateTeam(id: string, patch: Partial<Pick<TeamRecord, "name" | "updatedAt">>): Promise<TeamRecord | null>;
+  deleteTeam(id: string): Promise<boolean>;
+
+  listTeamMembers(teamId: string): Promise<TeamMemberRecord[]>;
+  getTeamMember(teamId: string, userId: string): Promise<TeamMemberRecord | null>;
+  addTeamMember(teamId: string, userId: string, role: TeamRole): Promise<TeamMemberRecord>;
+  updateTeamMember(teamId: string, userId: string, role: TeamRole): Promise<TeamMemberRecord | null>;
+  removeTeamMember(teamId: string, userId: string): Promise<boolean>;
+  listTeamMembershipsForUser(userId: string): Promise<TeamMemberRecord[]>;
+
+  listWorkspaceMembers(workspaceId: string): Promise<WorkspaceMemberRecord[]>;
+  getWorkspaceMember(workspaceId: string, userId: string): Promise<WorkspaceMemberRecord | null>;
+  addWorkspaceMember(
+    workspaceId: string,
+    userId: string,
+    role: WorkspaceRole,
+  ): Promise<WorkspaceMemberRecord>;
+  updateWorkspaceMember(
+    workspaceId: string,
+    userId: string,
+    role: WorkspaceRole,
+  ): Promise<WorkspaceMemberRecord | null>;
+  removeWorkspaceMember(workspaceId: string, userId: string): Promise<boolean>;
+  listWorkspaceMembershipsForUser(userId: string): Promise<WorkspaceMemberRecord[]>;
+
+  setRunOwner(runId: string, ownerUserId: string | null): Promise<void>;
+  setTaskOwner(taskId: string, ownerUserId: string | null): Promise<void>;
+  assignUnownedRuns(workspaceId: string, ownerUserId: string): Promise<number>;
+  assignUnownedTasks(workspaceId: string, ownerUserId: string): Promise<number>;
 }
 
 export interface PersonalApiKeyInput {
@@ -1358,7 +1528,7 @@ export interface StateStore {
   listWebhookDeliveries?(limit?: number): Promise<WebhookDeliveryRecord[]>;
 
   createWorkspace(
-    workspace: Omit<WorkspaceRecord, "version" | "wakeCountWindow"> & { wakeCountWindow?: number },
+    workspace: Omit<WorkspaceRecord, "version" | "wakeCountWindow" | "kind"> & { wakeCountWindow?: number; kind?: WorkspaceKind },
   ): Promise<WorkspaceRecord>;
   getWorkspace(id: string): Promise<WorkspaceRecord | null>;
   listWorkspaces(filter?: WorkspaceListFilter): Promise<WorkspaceRecord[]>;
@@ -1371,6 +1541,7 @@ export interface StateStore {
     patch: WorkspaceUpdatePatch,
     expectedVersion?: number,
   ): Promise<WorkspaceRecord | null>;
+  deleteWorkspace?(id: string): Promise<boolean>;
 
   appendWorkspaceMessage(
     msg: Omit<WorkspaceMessageRecord, "id" | "seq"> & { id?: string },
@@ -1497,6 +1668,8 @@ export interface StateStore {
   } | null>;
   /** Accounts, invitations and personal API keys (present on SQLite and PostgreSQL stores). */
   auth?: AuthStore;
+  /** Organizations, teams, workspace membership and tenancy migrations. */
+  tenancy?: TenancyStore;
 }
 
 // ---------------------------------------------------------------------------

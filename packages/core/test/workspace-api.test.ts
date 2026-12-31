@@ -448,7 +448,37 @@ sandbox: { provider: local }
       expect((await handler(req)).status).toBe(403);
     }
 
-    // Viewer CAN read detail
+    // Non-members cannot read another user's shared workspace content.
+    expect(
+      (
+        await handler(
+          new Request(`http://127.0.0.1/api/v1/workspaces/${workspace.id}`, {
+            headers: { authorization: "Bearer viewer-key-secret-1234" },
+          }),
+        )
+      ).status,
+    ).toBe(403);
+
+    // The owner adds the viewer as an explicit viewer; viewer can then read, still cannot write.
+    const members = await handler(
+      new Request(`http://127.0.0.1/api/v1/workspaces/${workspace.id}/members`, {
+        headers: { authorization: "Bearer operator-key-secret-5678" },
+      }),
+    );
+    expect(members.status).toBe(200);
+    const ownerMember = ((await members.json()) as { members: Array<{ userId: string; role: string }> }).members[0]!;
+    expect(ownerMember.role).toBe("owner");
+    const viewerAdd = await handler(
+      new Request(`http://127.0.0.1/api/v1/workspaces/${workspace.id}/members`, {
+        method: "POST",
+        headers: {
+          authorization: "Bearer operator-key-secret-5678",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ email: "vera@example.com", role: "viewer" }),
+      }),
+    );
+    expect(viewerAdd.status).toBe(201);
     expect(
       (
         await handler(
@@ -458,6 +488,20 @@ sandbox: { provider: local }
         )
       ).status,
     ).toBe(200);
+    expect(
+      (
+        await handler(
+          new Request(`http://127.0.0.1/api/v1/workspaces/${workspace.id}/messages`, {
+            method: "POST",
+            headers: {
+              authorization: "Bearer viewer-key-secret-1234",
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({ content: "Viewer still cannot write" }),
+          }),
+        )
+      ).status,
+    ).toBe(403);
   });
 
   test("redacts provider secrets and API keys from persisted workspace fields, messages, events, and SSE", async () => {

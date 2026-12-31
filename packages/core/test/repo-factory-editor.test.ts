@@ -815,8 +815,21 @@ describe("editing repo factory files inside a run", () => {
     expect(serverPr.status).toBe(400);
     expect(serverPr.body.code).toBe("not_repo_factory");
 
-    // Viewer role on a repo-factory run
+    // Viewer role on a repo-factory run: explicit workspace membership grants read, not write.
     const repoRun = await server.startRepoRun();
+    const sharedWs = await server.request("/api/v1/workspaces", {
+      body: { name: "Viewer Repo Workspace" },
+    });
+    expect(sharedWs.status).toBe(201);
+    const sharedWsId = String((sharedWs.body.workspace as { id: string }).id);
+    const addViewer = await server.request(`/api/v1/workspaces/${sharedWsId}/members`, {
+      body: { email: "vera@example.com", role: "viewer" },
+    });
+    expect(addViewer.status).toBe(201);
+    const attach = await server.request(`/api/v1/workspaces/${sharedWsId}/attach`, {
+      body: { runId: repoRun.id },
+    });
+    expect(attach.status).toBe(200);
     const viewerFactoryRes = await server.request(`/api/v1/runs/${repoRun.id}/factory`, {
       key: VIEWER_KEY,
     });

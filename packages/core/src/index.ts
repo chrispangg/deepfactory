@@ -603,3 +603,22 @@ export {
   type BuildWorkspaceFactoryFilesResult,
   type GeneratedWorkspaceFactoryFile,
 } from "./workspace-promote.ts";
+
+export {
+  createTenancyService,
+  DEFAULT_ORGANIZATION_ID,
+  DEFAULT_ORGANIZATION_SLUG,
+  DEFAULT_TEAM_ID,
+  DEFAULT_WORKSPACE_ID,
+  PERSONAL_WORKSPACE_PREFIX,
+  isOrganizationRole,
+  isTeamRole,
+  isWorkspaceRole,
+  workspaceRoleCanWrite,
+  workspaceRoleCanManage,
+  organizationRoleCanManage,
+  organizationRoleCanOwn,
+  teamRoleCanManage,
+  type TenancyMemberships,
+  type TenancyService,
+} from "./tenancy.ts";

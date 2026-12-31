@@ -1,5 +1,11 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import type { NormalizedEvent, UsageMetrics } from "@deepagentsdk/factory-protocol";
+import type {
+  NormalizedEvent,
+  OrganizationMemberRecord,
+  TeamMemberRecord,
+  UsageMetrics,
+  WorkspaceMemberRecord,
+} from "@deepagentsdk/factory-protocol";
 
 // ---------------------------------------------------------------------------
 // 1. Control Plane Authentication & RBAC
@@ -55,6 +61,12 @@ export interface AuthenticatedPrincipal {
   /** True only for instance admins. */
   isAdmin: boolean;
   method: "bearer" | "api-key" | "query-token" | "session-cookie";
+  /** Organizations the user belongs to, with their organization role (owner/admin/member). */
+  orgMemberships?: OrganizationMemberRecord[];
+  /** Teams the user belongs to, with their team role (admin/member). */
+  teamMemberships?: TeamMemberRecord[];
+  /** Shared workspaces the user explicitly belongs to, with their workspace role. */
+  workspaceMemberships?: WorkspaceMemberRecord[];
 }
 
 export type AuthCheckResult =
@@ -278,7 +290,7 @@ export function requireAdminRole(
   principal: AuthenticatedPrincipal | null,
 ): { ok: true } | { ok: false; status: 403; error: string } {
   if (!authEnabled) return { ok: true };
-  if (principal?.role === "admin") return { ok: true };
+  if (principal?.isAdmin === true || principal?.role === "admin") return { ok: true };
   const role = principal?.role ?? "unauthenticated";
   return {
     ok: false,

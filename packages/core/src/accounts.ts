@@ -1,7 +1,8 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
-import type { StateStore } from "@deepagentsdk/factory-protocol";
+import { organization } from "better-auth/plugins";
+import type { InvitationScope, StateStore } from "@deepagentsdk/factory-protocol";
 import {
   type AuthenticatedPrincipal,
   type AuthRole,
@@ -10,6 +11,7 @@ import {
   resolveControlPlaneAuthConfig,
   sha256Hex,
 } from "./auth-guardrails.ts";
+import { createTenancyService, isOrganizationRole, isTeamRole, isWorkspaceRole, type TenancyService } from "./tenancy.ts";
 
 export const INVITE_COOKIE_NAME = "df_invite";
 export const ACCOUNT_ROLE_ADMIN = "admin" as const;
@@ -31,7 +33,12 @@ export interface AccountsUser {
 export interface PublicInvitation {
   id: string;
   email: string;
-  role: AccountRole;
+  /** Target role in the invited scope. */
+  role: string;
+  scope: InvitationScope;
+  organizationId?: string;
+  teamId?: string;
+  workspaceId?: string;
   invitedBy?: string;
   expiresAt?: string;
   acceptedAt?: string;
@@ -64,6 +71,7 @@ export interface CreatedPersonalApiKey extends PublicPersonalApiKey {
 export interface AccountsService {
   readonly enabled: boolean;
   readonly config: ResolvedControlPlaneAuthConfig;
+  readonly tenancy: TenancyService;
   /** Available sign-in methods, for the login/setup UI. */
   providers(): { emailPassword: boolean; google: boolean; github: boolean };
   bootstrapRequired(): Promise<boolean>;
@@ -84,7 +92,15 @@ export interface AccountsService {
 
   listInvitations(): Promise<PublicInvitation[]>;
   createInvitation(
-    input: { email: string; role?: AccountRole; expiresInHours?: number },
+    input: {
+      email: string;
+      role?: string;
+      scope?: InvitationScope;
+      organizationId?: string;
+      teamId?: string;
+      workspaceId?: string;
+      expiresInHours?: number;
+    },
     invitedBy?: string,
   ): Promise<CreatedInvitation>;
   revokeInvitation(id: string): Promise<boolean>;
@@ -92,8 +108,26 @@ export interface AccountsService {
     id: string,
     expiresInHours?: number,
   ): Promise<CreatedInvitation | null>;
-  inspectInvitation(token: string): Promise<{ valid: boolean; email?: string; role?: AccountRole; reason?: string }>;
-  claimInvitationToken(token: string): Promise<{ valid: boolean; email?: string; role?: AccountRole; reason?: string }>;
+  inspectInvitation(token: string): Promise<{
+    valid: boolean;
+    email?: string;
+    role?: string;
+    scope?: InvitationScope;
+    organizationId?: string;
+    teamId?: string;
+    workspaceId?: string;
+    reason?: string;
+  }>;
+  claimInvitationToken(token: string): Promise<{
+    valid: boolean;
+    email?: string;
+    role?: string;
+    scope?: InvitationScope;
+    organizationId?: string;
+    teamId?: string;
+    workspaceId?: string;
+    reason?: string;
+  }>;
 
   listPersonalApiKeys(userId: string): Promise<PublicPersonalApiKey[]>;
   createPersonalApiKey(userId: string, name: string): Promise<CreatedPersonalApiKey>;
@@ -112,6 +146,10 @@ function publicInvitation(inv: {
   id: string;
   email: string;
   role: string;
+  scope?: InvitationScope;
+  organizationId?: string;
+  teamId?: string;
+  workspaceId?: string;
   invitedBy?: string;
   expiresAt?: string;
   acceptedAt?: string;
@@ -128,10 +166,15 @@ function publicInvitation(inv: {
       : expired
         ? "expired"
         : "pending";
+  const scope = inv.scope ?? "instance";
   return {
     id: inv.id,
     email: inv.email,
-    role: inv.role === "admin" ? "admin" : "member",
+    role: inv.role,
+    scope,
+    ...(inv.organizationId ? { organizationId: inv.organizationId } : {}),
+    ...(inv.teamId ? { teamId: inv.teamId } : {}),
+    ...(inv.workspaceId ? { workspaceId: inv.workspaceId } : {}),
     ...(inv.invitedBy ? { invitedBy: inv.invitedBy } : {}),
     ...(inv.expiresAt ? { expiresAt: inv.expiresAt } : {}),
     ...(inv.acceptedAt ? { acceptedAt: inv.acceptedAt } : {}),
@@ -263,6 +306,7 @@ export function createAccountsService(options: {
     throw new Error("StateStore does not implement AuthStore; use SqliteStateStore or PgStateStore.");
   }
   const resolved = resolveControlPlaneAuthConfig(options.config, env);
+  const tenancy = createTenancyService({ stateStore });
 
   let authPromise: Promise<Awaited<ReturnType<typeof betterAuth>>> | null = null;
 
@@ -316,6 +360,12 @@ export function createAccountsService(options: {
       basePath: "/api/auth",
       secret,
       ...(trustedOrigins.length > 0 ? { trustedOrigins } : {}),
+      plugins: [
+        organization({
+          teams: { enabled: true },
+          invitationExpiresIn: 48 * 60 * 60,
+        }),
+      ],
       database: drizzleAdapter(handle.db as never, {
         provider: handle.provider,
         schema: handle.schema,
@@ -405,7 +455,9 @@ export function createAccountsService(options: {
               if (users > 0) {
                 const invite = await inviteForContext(ctx, email);
                 if (!invite.ok) return false;
-                role = invite.invite.role;
+                role = invite.invite.scope === "instance" && invite.invite.role === "admin"
+                  ? "admin"
+                  : "member";
                 const token = inviteTokenFromContext(ctx, email);
                 if (token) pendingInvites.set(email, token);
               }
@@ -421,12 +473,29 @@ export function createAccountsService(options: {
               const email = typeof user.email === "string" ? user.email.toLowerCase() : "";
               const token = inviteTokenFromContext(ctx, email) ?? pendingInvites.get(email);
               pendingInvites.delete(email);
-              if (!token) return;
-              const invite = await authStore.getInvitationByTokenHash(sha256Hex(token));
-              if (!invite) return;
-              if (invite.email.toLowerCase() !== email) return;
-              if (invite.expiresAt && Date.parse(invite.expiresAt) <= Date.now()) return;
-              await authStore.acceptInvitation(invite.id, user.id, new Date().toISOString());
+              let acceptedInvite = null as Awaited<ReturnType<typeof authStore.getInvitationByTokenHash>>;
+              if (token) {
+                const invite = await authStore.getInvitationByTokenHash(sha256Hex(token));
+                if (
+                  invite &&
+                  invite.email.toLowerCase() === email &&
+                  (!invite.expiresAt || Date.parse(invite.expiresAt) > Date.now())
+                ) {
+                  const accepted = await authStore.acceptInvitation(invite.id, user.id, new Date().toISOString());
+                  if (accepted) acceptedInvite = invite;
+                }
+              }
+              try {
+                if (acceptedInvite) await tenancy.applyInvitation(acceptedInvite, user.id);
+              } catch (err) {
+                console.warn(`[tenancy] failed to apply invitation ${acceptedInvite?.id}: ${err instanceof Error ? err.message : String(err)}`);
+              }
+              try {
+                await tenancy.ensurePersonalWorkspace(user.id);
+                await tenancy.ensureReady();
+              } catch (err) {
+                console.warn(`[tenancy] failed to bootstrap tenancy for ${user.id}: ${err instanceof Error ? err.message : String(err)}`);
+              }
             },
           },
         },
@@ -461,7 +530,23 @@ export function createAccountsService(options: {
     return authPromise;
   };
 
+  const principalMemberships = async (userId: string) => {
+    try {
+      await tenancy.ensureReady();
+      await tenancy.ensurePersonalWorkspace(userId);
+      const memberships = await tenancy.getMemberships(userId);
+      return {
+        orgMemberships: memberships.organizations,
+        teamMemberships: memberships.teams,
+        workspaceMemberships: memberships.workspaces,
+      };
+    } catch {
+      return { orgMemberships: [], teamMemberships: [], workspaceMemberships: [] };
+    }
+  };
+
   const service: AccountsService = {
+    tenancy,
     enabled: resolved.enabled,
     config: resolved,
     providers() {
@@ -534,6 +619,7 @@ export function createAccountsService(options: {
         if (!user || user.disabled) continue;
         await authStore.touchPersonalApiKey(record.id, new Date().toISOString()).catch(() => {});
         const role: AuthRole = user.role;
+        const memberships = await principalMemberships(user.id);
         return {
           user: user.name || user.email,
           userId: user.id,
@@ -542,11 +628,13 @@ export function createAccountsService(options: {
           role,
           isAdmin: role === "admin",
           method: candidate.method,
+          ...memberships,
         };
       }
       const session = await service.getSession(req);
       if (session) {
         const role: AuthRole = session.user.role;
+        const memberships = await principalMemberships(session.user.id);
         return {
           user: session.user.name || session.user.email,
           userId: session.user.id,
@@ -555,6 +643,7 @@ export function createAccountsService(options: {
           role,
           isAdmin: role === "admin",
           method: "session-cookie",
+          ...memberships,
         };
       }
       return null;
@@ -636,7 +725,26 @@ export function createAccountsService(options: {
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
         throw new Error("A valid email address is required.");
       }
-      const role: AccountRole = input.role === "admin" ? "admin" : "member";
+      const scope: InvitationScope = input.scope ?? "instance";
+      let role: string;
+      if (scope === "instance") {
+        role = input.role === "admin" ? "admin" : input.role === undefined ? "member" : input.role === "member" ? "member" : "";
+        if (!role) throw new Error("Instance invitation role must be 'admin' or 'member'.");
+      } else if (scope === "organization") {
+        role = input.role ?? "member";
+        if (!isOrganizationRole(role)) throw new Error("Organization invitation role must be 'owner', 'admin' or 'member'.");
+        if (!input.organizationId) throw new Error("Field 'organizationId' is required for organization invitations.");
+      } else if (scope === "team") {
+        role = input.role ?? "member";
+        if (!isTeamRole(role)) throw new Error("Team invitation role must be 'admin' or 'member'.");
+        if (!input.teamId) throw new Error("Field 'teamId' is required for team invitations.");
+      } else if (scope === "workspace") {
+        role = input.role ?? "viewer";
+        if (!isWorkspaceRole(role)) throw new Error("Workspace invitation role must be 'owner', 'editor' or 'viewer'.");
+        if (!input.workspaceId) throw new Error("Field 'workspaceId' is required for workspace invitations.");
+      } else {
+        throw new Error("Invitation scope must be 'instance', 'organization', 'team' or 'workspace'.");
+      }
       let expiresAt: string | undefined;
       if (typeof input.expiresInHours === "number" && Number.isFinite(input.expiresInHours) && input.expiresInHours > 0) {
         expiresAt = new Date(Date.now() + input.expiresInHours * 60 * 60 * 1000).toISOString();
@@ -645,6 +753,10 @@ export function createAccountsService(options: {
       const inv = await authStore.createInvitation({
         email,
         role,
+        scope,
+        ...(input.organizationId ? { organizationId: input.organizationId } : {}),
+        ...(input.teamId ? { teamId: input.teamId } : {}),
+        ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
         tokenHash: sha256Hex(token),
         ...(invitedBy ? { invitedBy } : {}),
         ...(expiresAt ? { expiresAt } : {}),
@@ -687,7 +799,11 @@ export function createAccountsService(options: {
       return {
         valid: true,
         email: invite.email,
-        role: invite.role === "admin" ? "admin" : "member",
+        role: invite.role,
+        scope: invite.scope ?? "instance",
+        ...(invite.organizationId ? { organizationId: invite.organizationId } : {}),
+        ...(invite.teamId ? { teamId: invite.teamId } : {}),
+        ...(invite.workspaceId ? { workspaceId: invite.workspaceId } : {}),
       };
     },
     async claimInvitationToken(token) {

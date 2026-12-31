@@ -15,6 +15,10 @@ export const workspaces = sqliteTable(
   {
     id: text("id").primaryKey(),
     name: text("name").notNull(),
+    organizationId: text("organization_id"),
+    teamId: text("team_id"),
+    ownerUserId: text("owner_user_id"),
+    kind: text("kind").notNull().default("shared"),
     goal: text("goal"),
     instructions: text("instructions"),
     factoryChoice: text("factory_choice").notNull().default("auto"),
@@ -175,6 +179,7 @@ export const tasks = sqliteTable(
       .notNull()
       .references(() => factorySnapshots.id),
     workspaceId: text("workspace_id").references(() => workspaces.id, { onDelete: "set null" }),
+    ownerUserId: text("owner_user_id"),
     triggerSource: text("trigger_source").notNull(),
     triggerPayloadJson: text("trigger_payload_json"),
     prompt: text("prompt").notNull(),
@@ -223,6 +228,7 @@ export const runs = sqliteTable(
     id: text("id").primaryKey(),
     taskId: text("task_id").references(() => tasks.id),
     workspaceId: text("workspace_id").references(() => workspaces.id, { onDelete: "set null" }),
+    ownerUserId: text("owner_user_id"),
     parentRunId: text("parent_run_id"),
     sessionId: text("session_id"),
     scopePathJson: text("scope_path_json").notNull(),
@@ -484,6 +490,8 @@ export const authSessions = sqliteTable(
     userId: text("user_id")
       .notNull()
       .references(() => authUsers.id, { onDelete: "cascade" }),
+    activeOrganizationId: text("active_organization_id"),
+    activeTeamId: text("active_team_id"),
   },
   (t) => [index("idx_auth_sessions_user").on(t.userId)],
 );
@@ -529,6 +537,10 @@ export const authInvitations = sqliteTable(
     id: text("id").primaryKey(),
     email: text("email").notNull(),
     role: text("role").notNull().default("member"),
+    scope: text("scope").notNull().default("instance"),
+    organizationId: text("organization_id"),
+    teamId: text("team_id"),
+    workspaceId: text("workspace_id"),
     tokenHash: text("token_hash").notNull().unique(),
     invitedBy: text("invited_by"),
     expiresAt: text("expires_at"),
@@ -558,9 +570,139 @@ export const personalApiKeys = sqliteTable(
   (t) => [index("idx_personal_api_keys_user").on(t.userId)],
 );
 
+// ---------------------------------------------------------------------------
+// Multi-tenant organizations, teams and memberships (Better Auth organization
+// plugin tables plus DeepFactory workspace membership and settings)
+// ---------------------------------------------------------------------------
+
+export const organizations = sqliteTable(
+  "organizations",
+  {
+    id: text("id").primaryKey(),
+    name: text("name").notNull(),
+    slug: text("slug").notNull().unique(),
+    logo: text("logo"),
+    metadata: text("metadata"),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" }),
+  },
+  (t) => [index("idx_organizations_slug").on(t.slug)],
+);
+
+export const organizationSettings = sqliteTable("organization_settings", {
+  organizationId: text("organization_id")
+    .primaryKey()
+    .references(() => organizations.id, { onDelete: "cascade" }),
+  settingsJson: text("settings_json").notNull().default("{}"),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+});
+
+export const organizationMembers = sqliteTable(
+  "organization_members",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => authUsers.id, { onDelete: "cascade" }),
+    role: text("role").notNull().default("member"),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (t) => [
+    index("idx_organization_members_org").on(t.organizationId),
+    index("idx_organization_members_user").on(t.userId),
+    uniqueIndex("idx_organization_members_org_user_uniq").on(t.organizationId, t.userId),
+  ],
+);
+
+export const teams = sqliteTable(
+  "teams",
+  {
+    id: text("id").primaryKey(),
+    name: text("name").notNull(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    memberCount: integer("member_count").notNull().default(0),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" }),
+  },
+  (t) => [index("idx_teams_org").on(t.organizationId)],
+);
+
+export const teamMembers = sqliteTable(
+  "team_members",
+  {
+    id: text("id").primaryKey(),
+    teamId: text("team_id")
+      .notNull()
+      .references(() => teams.id, { onDelete: "cascade" }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => authUsers.id, { onDelete: "cascade" }),
+    role: text("role").notNull().default("member"),
+    membershipKey: text("membership_key").unique(),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }),
+  },
+  (t) => [
+    index("idx_team_members_team").on(t.teamId),
+    index("idx_team_members_user").on(t.userId),
+    uniqueIndex("idx_team_members_team_user_uniq").on(t.teamId, t.userId),
+  ],
+);
+
+export const organizationInvitations = sqliteTable(
+  "organization_invitations",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    email: text("email").notNull(),
+    role: text("role"),
+    teamId: text("team_id"),
+    status: text("status").notNull().default("pending"),
+    expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+    inviterId: text("inviter_id")
+      .notNull()
+      .references(() => authUsers.id, { onDelete: "cascade" }),
+  },
+  (t) => [index("idx_organization_invitations_org").on(t.organizationId)],
+);
+
+export const workspaceMembers = sqliteTable(
+  "workspace_members",
+  {
+    id: text("id").primaryKey(),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => authUsers.id, { onDelete: "cascade" }),
+    role: text("role").notNull().default("viewer"),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (t) => [
+    index("idx_workspace_members_ws").on(t.workspaceId),
+    index("idx_workspace_members_user").on(t.userId),
+    uniqueIndex("idx_workspace_members_ws_user_uniq").on(t.workspaceId, t.userId),
+  ],
+);
+
 export const betterAuthSchema = {
   user: authUsers,
   session: authSessions,
   account: authAccounts,
   verification: authVerifications,
+  organization: organizations,
+  member: organizationMembers,
+  invitation: organizationInvitations,
+  team: teams,
+  teamMember: teamMembers,
 };

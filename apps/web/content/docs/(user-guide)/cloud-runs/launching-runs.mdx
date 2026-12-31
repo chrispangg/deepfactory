@@ -45,7 +45,7 @@ What you have opened is remembered in your browser, not shared with your team. A
 
 Settled requests are remembered in your browser too, separately for live and sample data, and never sent to the server. Settling is only a view preference: it does not answer a gate, stop a run, or change a request record. A settled request comes back automatically if its state or `since` timestamp changes, such as when a new approval opens. Search still finds settled matches and the **Show settled** count at the bottom of the sidebar reflects them.
 
-The home page covers the latest 100 runs and 50 Blueprint tasks, and search looks through the same set. Sub-agent runs are listed under **Details** in their parent's chat, and benchmark runs stay on the [Benchmarks](/docs/foundry-config/scorers-and-benchmarks) page. For older runs, use `deepfactory agent list` or the [REST API](/docs/reference/rest-api).
+When sign-in is on, the home page and REST API only show runs/tasks you can access (your personal space and workspaces you explicitly belong to); pass `workspaceId` to create a run inside a workspace you can write to, otherwise it belongs to your personal space. The home page covers the latest 100 runs and 50 Blueprint tasks, and search looks through the same set. Sub-agent runs are listed under **Details** in their parent's chat, and benchmark runs stay on the [Benchmarks](/docs/foundry-config/scorers-and-benchmarks) page. For older runs, use `deepfactory agent list` or the [REST API](/docs/reference/rest-api).
 
 ## CLI (`deepfactory agent run`)
 

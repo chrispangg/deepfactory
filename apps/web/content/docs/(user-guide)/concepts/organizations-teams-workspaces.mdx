@@ -1,0 +1,56 @@
+---
+title: Organizations, Teams, Workspaces & Personal Spaces
+description: Understand DeepFactory's multi-tenant hierarchy, role matrix, invitation scopes, private personal spaces, and the admin content boundary.
+---
+
+DeepFactory organizes access as **Instance → Organizations → Teams → Workspaces**, plus an automatically created private **Personal space** for every user. The hierarchy and membership tables are shared by Better Auth's organization/team plugin and DeepFactory's REST API, and are persisted identically in SQLite and PostgreSQL.
+
+## Hierarchy
+
+| Level | Purpose | Roles |
+| --- | --- | --- |
+| **Instance** | The self-hosted Control Plane deployment. Instance admins manage accounts, memberships, invitations, provider keys and server settings. | `admin`, `member` (legacy `viewer` stays read-only) |
+| **Organization** | A tenant owned by one or more org owners. Holds teams, shared workspaces and future org-wide settings (for example the default factory reserved for a later ticket). | `owner`, `admin`, `member` |
+| **Team** | A group inside an organization. Team members are the default invite pool for team-scoped workspaces; being on a team does **not** grant workspace access by itself. | `admin`, `member` |
+| **Workspace** | A Factory Manager project. Shared workspaces are accessed only through explicit workspace membership. | `owner`, `editor`, `viewer` |
+| **Personal space** | Automatically created for every user (`kind: "personal"`). It is visible only to its owner and cannot be shared, invited to, deleted, or given its own default factory. | owner only |
+
+## Authorization Rules
+
+- **Personal space content** (`/api/v1/workspaces/:personalId`, standalone runs/tasks owned by the user) is owner-only. Instance admins and organization admins never bypass this boundary unless they are the owner.
+- **Shared workspace content** requires explicit membership in `workspace_members`:
+  - `viewer` — read/list/stream only; mutations return `403`.
+  - `editor` — read/write content (messages, tasks, documents, attached runs/tasks, workspace edits), but cannot manage members or delete the workspace.
+  - `owner` — everything an editor can do, plus manage members, invite members, and delete the workspace.
+- **Organization management** (`/api/v1/organizations/:id`, members, teams, org/team invitations) requires organization `owner`/`admin` or an instance admin. Regular members can read their organization.
+- **Team management** requires team `admin`, organization `owner`/`admin`, or an instance admin.
+- **Instance admins** can manage users, organization/team/workspace memberships, and invitations (metadata) across the instance, but **cannot read workspace or personal content** unless they are explicit members. Admin-only routes still require the instance `admin` role for personal API keys.
+- **Personal API keys** authenticate as their owning user and inherit that user's organization, team, workspace and instance roles. Run-scoped Multi-Agent MCP and model-gateway tokens are unchanged.
+- **Standalone runs/tasks** created without a workspace belong to their creator's personal space (`ownerUserId`). Runs and tasks attached to a shared workspace follow that workspace's membership and role rules.
+- **SSE streams** (`/api/events/stream`, `/api/v1/runs/:id/stream`, `/api/v1/workspaces/:id/stream`) apply the same read checks and filter out events for resources the caller cannot read.
+
+## Invitations
+
+Invitations are one-time, expiring, email-matched links (`/invite/<token>`) created through `POST /api/v1/invitations`:
+
+| Scope | Required fields | Target role | Who can create/manage |
+| --- | --- | --- | --- |
+| `instance` | `email` | `admin` or `member` | Instance admin |
+| `organization` | `email`, `organizationId` | `owner`, `admin` or `member` | Organization owner/admin or instance admin |
+| `team` | `email`, `teamId` | `admin` or `member` | Team admin, org owner/admin, or instance admin |
+| `workspace` | `email`, `workspaceId` (shared only) | `owner`, `editor` or `viewer` | Workspace owner or instance admin |
+
+- New users accept an invite by signing up with email/password or OAuth using the **exact invited email** while the `df_invite` cookie is set. A mismatched email is rejected.
+- Existing signed-in users accept a scoped invitation with `POST /api/v1/invitations/accept { token }` using their matching email. Tokens are consumed once; reused, revoked and expired tokens are rejected.
+- Accepting an organization, team or workspace invitation adds the corresponding membership row. Every new user also gets a private personal space automatically.
+
+## Legacy Data Migration
+
+On the first authenticated request after upgrading, DeepFactory bootstraps tenancy idempotently:
+
+1. A **Default Organization** (`org_default`) and **Default Team** (`team_default`) are created if missing, owned by the first active instance admin (or the earliest user in deployments without an admin role).
+2. Existing shared workspaces without tenancy metadata are assigned to the default organization/team and owned by that admin, with an owner membership row.
+3. A **Default Workspace** (`ws-default`) is created for legacy standalone content; pre-tenancy runs and tasks with no workspace are assigned to it and to the admin owner.
+4. Every existing user receives a private personal space (`personal-<userId>`) with an owner membership row.
+
+These migrations run in both SQLite (schema DDL + column upgrades) and PostgreSQL (`0022_tenancy_pg.sql`), and are safe to repeat on every boot.

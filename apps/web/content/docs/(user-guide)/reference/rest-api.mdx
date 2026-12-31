@@ -9,7 +9,8 @@ All Control Plane endpoints are served on port `4310` by default (`packages/core
 
 - **Public endpoints** — `GET /api/health`, `GET /api/auth/me`, `GET /api/auth/invite?token=...`, Better Auth sign-in/sign-up/callback routes under `/api/auth/*`, `GET /api/search`, and static UI/docs routes.
 - **Protected `/api/*` & `/api/v1/*`** — When [sign-in is on](/docs/self-hosting/security-and-networking#when-no-keys-are-set), requests must supply a Better Auth session cookie, a **personal API key** via `Authorization: Bearer <key>` or `X-API-Key: <key>`, or `?token=<key>` on SSE `/stream` endpoints. Legacy `DEEPFACTORY_API_KEYS` are not accepted.
-- **RBAC** — `admin` is the instance admin; `member` is a standard signed-in user (runs, Blueprints, gates, benchmarks, own account/personal keys); the legacy `viewer` role stays read-only (`403` on mutations). Admin-only routes return `403` for members: `/api/v1/providers*`, `/api/v1/repo-secrets`, `PUT /api/v1/factory/files`, `/api/v1/users*`, `/api/v1/invitations*`.
+- **RBAC** — `admin` is the instance admin; `member` is a standard signed-in user; the legacy `viewer` role stays read-only (`403` on mutations). Admin-only instance routes return `403` for members: `/api/v1/providers*`, `/api/v1/repo-secrets`, `PUT /api/v1/factory/files`, `/api/v1/users*`. `/api/v1/invitations*` is instance-admin-only for `instance` scope, and scope-role-gated for organization (`owner`/`admin`), team (`admin` or org admin) and shared workspace (`owner`) invitations.
+- **Tenancy & content authorization** — Organizations, teams and shared workspaces use explicit membership roles (`owner`/`admin`/`member`, `admin`/`member`, `owner`/`editor`/`viewer`). Personal spaces (`kind: "personal"`) and standalone content owned by a user are visible only to that user. Instance admins have no content bypass: they can manage memberships and invitations but need explicit workspace membership to read workspace content. List, detail, SSE and mutation routes enforce the same rules; filtered lists omit resources the caller cannot read. See [Organizations, Teams, Workspaces & Personal Spaces](/docs/concepts/organizations-teams-workspaces).
 - **CSRF protection** — Better Auth validates its own `Origin`/Fetch-Metadata rules, and the Control Plane rejects cross-site mutating requests when `Sec-Fetch-Site` is present and not `same-origin`/`none`.
 
 ## Health & Authentication
@@ -17,8 +18,8 @@ All Control Plane endpoints are served on port `4310` by default (`packages/core
 | Method | Path | Description |
 | --- | --- | --- |
 | `GET` | `/api/health` | Verifies `StateStore` connectivity; returns `factoryName`, `schemaVersion`, `authEnabled`, entity `counts`, and active `runtime` providers, with `repoFactories` and, if that's `false`, `repoFactoriesOffReason`, and a `providers` block (`configured` count plus `defaults`, or `null`) when provider credentials are wired (`503` if DB unreachable) |
-| `GET` | `/api/auth/me` | Returns `{ authenticated, user, userId, name, email, role, method, authEnabled, bootstrapRequired, providers }` for the current session cookie or personal key. `user` is the display email; `bootstrapRequired` is true while a fresh database has zero users; `providers` is `{ emailPassword, google, github }` |
-| `GET` | `/api/auth/invite?token=<token>` (or `POST { token }`) | Validates a one-time invitation and sets the short-lived `df_invite` cookie used while the invitee signs up with email/password or OAuth. Returns `{ valid, email, role }`, or `404 { valid: false, reason }` |
+| `GET` | `/api/auth/me` | Returns `{ authenticated, user, userId, name, email, role, isAdmin, method, organizations, teams, workspaces, authEnabled, bootstrapRequired, providers }` for the current session cookie or personal key. `user` is the display email; `bootstrapRequired` is true while a fresh database has zero users; `providers` is `{ emailPassword, google, github }` |
+| `GET` | `/api/auth/invite?token=<token>` (or `POST { token }`) | Validates a one-time invitation and sets the short-lived `df_invite` cookie used while the invitee signs up with email/password or OAuth. Returns `{ valid, email, role, scope, organizationId?, teamId?, workspaceId? }`, or `404 { valid: false, reason }` |
 | `POST` | `/api/auth/sign-up/email` | Better Auth email/password sign-up `{ name, email, password }`. Allowed only for first-admin bootstrap or with a valid `df_invite` cookie matching `email`; open registration returns `403 invitation_required` |
 | `POST` | `/api/auth/sign-in/email` | Better Auth email/password sign-in `{ email, password }`; sets the `HttpOnly` `SameSite=Lax` session cookie |
 | `POST` | `/api/auth/sign-in/social` | Starts Google or GitHub OAuth (`{ provider: "google" \| "github", callbackURL }`); returns `{ url }` to redirect the browser |
@@ -34,7 +35,7 @@ All routes below require a signed-in account (or a personal key), except admin-o
 
 | Method | Path | Description |
 | --- | --- | --- |
-| `GET` | `/api/v1/account` | Returns the current user's profile `{ user, providers }` |
+| `GET` | `/api/v1/account` | Returns the current user's profile `{ user, organizations, teams, workspaces, providers }` |
 | `GET` | `/api/v1/account/api-keys` | Lists your personal API keys (metadata only: `id`, `name`, `keyPrefix`, `createdAt`, `lastUsedAt`, `revokedAt`, `expiresAt`) |
 | `POST` | `/api/v1/account/api-keys` | Creates a personal API key `{ name }` -> `201 { key, token, apiKey }`. The `df_pat_...` token is shown once; only its SHA-256 hash is stored |
 | `DELETE` | `/api/v1/account/api-keys/:id` (also `POST .../revoke`) | Revokes one of your personal keys; it stops authenticating immediately |
@@ -43,10 +44,44 @@ All routes below require a signed-in account (or a personal key), except admin-o
 | `GET` | `/api/v1/users` | **Admin** — lists users (`id`, `name`, `email`, `role`, `disabled`, timestamps) |
 | `PATCH` | `/api/v1/users/:id` | **Admin** — change `{ role?: "admin" \| "member", disabled?: boolean, name?: string }`. You cannot disable/demote yourself or remove the last active admin |
 | `DELETE` | `/api/v1/users/:id` | **Admin** — removes the account and cascades its sessions/accounts/personal keys. You cannot remove yourself or the last active admin |
-| `GET` | `/api/v1/invitations` | **Admin** — lists invitations with computed `status` (`pending`, `accepted`, `revoked`, `expired`) |
-| `POST` | `/api/v1/invitations` | **Admin** — creates a one-time invite `{ email, role?: "admin" \| "member", expiresInHours? }` -> `201 { invitation, token, inviteUrl }`. `inviteUrl` is `/invite/<token>` |
-| `POST` | `/api/v1/invitations/:id/regenerate` | **Admin** — rotates the token for a pending invite and returns a fresh `token`/`inviteUrl` |
-| `DELETE` | `/api/v1/invitations/:id` | **Admin** — revokes a pending invitation |
+| `GET` | `/api/v1/invitations` | Instance admins see all invitations; org/team/workspace managers see invitations they can manage. Each has `{ id, email, role, scope, organizationId?, teamId?, workspaceId?, status }` (`pending`, `accepted`, `revoked`, `expired`) |
+| `POST` | `/api/v1/invitations` | Creates a one-time invite `{ email, scope?: "instance" \| "organization" \| "team" \| "workspace", role?, organizationId?, teamId?, workspaceId?, expiresInHours? }` -> `201 { invitation, token, inviteUrl }`. `inviteUrl` is `/invite/<token>`. `scope` defaults to `instance` (instance admin only); scoped roles are validated per scope and require management rights on the target |
+| `POST` | `/api/v1/invitations/accept` | Existing signed-in user accepts a scoped invite `{ token }` (or `df_invite` cookie) for their matching email; applies the membership/role once and returns `{ ok, invitation }`. Wrong email -> `403`, reused/revoked -> `409`, expired -> `410` |
+| `POST` | `/api/v1/invitations/:id/regenerate` | Rotates the token for a pending invite and returns a fresh `token`/`inviteUrl` (instance admin or manager of that invitation's scope) |
+| `DELETE` | `/api/v1/invitations/:id` | Revokes a pending invitation (instance admin or manager of that invitation's scope) |
+
+### Organizations, Teams & Workspace Memberships
+
+Organizations/teams use Better Auth's organization plugin tables (`/api/auth/organization/*` is also enabled for teams/invitations) and the same REST membership management below. All mutations reject `403` without management role (or explicit workspace ownership for workspace memberships).
+
+| Method | Path | Description |
+| --- | --- | --- |
+| `GET` | `/api/v1/organizations` | Lists organizations the caller belongs to (instance admins see all metadata) |
+| `POST` | `/api/v1/organizations` | Creates an organization `{ name, slug?, logo?, metadata? }` (`201`); the creator becomes owner and gets a `General` team |
+| `GET` | `/api/v1/organizations/:id` | Returns `{ organization, members, teams, settings, role }` for org members or instance admins |
+| `PATCH` | `/api/v1/organizations/:id` | Org owner/admin or instance admin updates `{ name?, slug?, logo?, metadata? }` |
+| `DELETE` | `/api/v1/organizations/:id` | Org owner or instance admin deletes the organization |
+| `GET` | `/api/v1/organizations/:id/members` | Org members or instance admins list `{ members }` |
+| `POST` | `/api/v1/organizations/:id/members` | Adds `{ userId \| email, role: "owner" \| "admin" \| "member" }` (`201`) |
+| `PATCH` | `/api/v1/organizations/:id/members/:userId` | Updates an org member's role; the last owner cannot be demoted |
+| `DELETE` | `/api/v1/organizations/:id/members/:userId` | Removes an org member; the last owner cannot be removed |
+| `GET` | `/api/v1/organizations/:id/teams` | Lists teams in the organization |
+| `POST` | `/api/v1/organizations/:id/teams` | Creates a team `{ name }` (`201`) |
+| `GET` | `/api/v1/teams` | Lists teams the caller belongs to or administers via their organization |
+| `GET` | `/api/v1/teams/:id` | Returns `{ team, members, organizationId }` for team/org members or instance admins |
+| `PATCH` | `/api/v1/teams/:id` | Team admin, org admin/owner or instance admin renames `{ name }` |
+| `DELETE` | `/api/v1/teams/:id` | Team admin, org admin/owner or instance admin deletes the team |
+| `GET` | `/api/v1/teams/:id/members` | Lists team members |
+| `POST` | `/api/v1/teams/:id/members` | Adds `{ userId \| email, role: "admin" \| "member" }` (`201`); also adds org membership as `member` if missing |
+| `PATCH` | `/api/v1/teams/:id/members/:userId` | Updates a team member's role (`admin`/`member`) |
+| `DELETE` | `/api/v1/teams/:id/members/:userId` | Removes a team member |
+| `GET` | `/api/v1/workspaces/:id/members` | Lists explicit workspace members (personal spaces: owner only; instance admins may read shared membership metadata) |
+| `POST` | `/api/v1/workspaces/:id/members` | Workspace owner or instance admin adds `{ userId \| email, role: "owner" \| "editor" \| "viewer" }` (`201`) |
+| `PATCH` | `/api/v1/workspaces/:id/members/:userId` | Workspace owner or instance admin changes a member's role; the last owner cannot be demoted |
+| `DELETE` | `/api/v1/workspaces/:id/members/:userId` | Workspace owner or instance admin removes a member; the workspace owner cannot be removed |
+| `GET` | `/api/v1/workspaces/:id/invite-candidates` | Returns team members (or org members when no team is set) who are not yet workspace members, as the default invite pool |
+
+Workspace creation accepts `{ organizationId?, teamId? }`; team-scoped workspaces require team membership or org admin. Workspace deletion (`DELETE /api/v1/workspaces/:id`) is owner-only and refuses personal spaces (`400`). Personal workspaces reject `factoryChoice` changes with `400`.
 
 ### Checking What a Server Supports
 
@@ -207,12 +242,13 @@ Scoring the run again replaces the entry, with a score or a newer reason.
 
 ## Factory Manager Workspaces (`/api/v1/workspaces`)
 
-Enabled by default (`coordinator.enabled: true` in `runtime.yaml`, exposing `"manager"` (legacy alias `"foreman"`) in `/api/version` `features`; returns `404` when opted out). Every write requires `member` or `admin` when auth is enabled (`403` for `viewer`), and `goal`, `instructions`, and message bodies are redacted through `SecretRedactor` before persistence or SSE broadcast.
+Enabled by default (`coordinator.enabled: true` in `runtime.yaml`, exposing `"manager"` (legacy alias `"foreman"`) in `/api/version` `features`; returns `404` when opted out). When sign-in is on, every workspace route requires explicit membership (or ownership for personal spaces): `viewer` is read-only (`403` on mutations), `editor` writes content, and `owner` manages members and deletes. Instance admins have no content bypass. `goal`, `instructions`, and message bodies are redacted through `SecretRedactor` before persistence or SSE broadcast.
 
 | Method | Path | Description |
 | --- | --- | --- |
-| `GET` | `/api/v1/workspaces` | Lists workspaces (`?status=active,paused,archived`, `?limit=50`, max `200`), each with `{ workspace, activeRunsCount, activeTasksCount, openGatesCount }` |
-| `POST` | `/api/v1/workspaces` | Creates a workspace (`201`). Body: `{ name, goal?, instructions?, repos?, factoryChoice?, factoryName? }`. `repos` supports `0..N` `RunRepoSpec` entries (`[]` by default) |
+| `GET` | `/api/v1/workspaces` | Lists workspaces the caller can read (personal space + explicit memberships; `?status=active,paused,archived`, `?kind=personal\|shared`, `?organizationId=`, `?teamId=`, `?limit=50`, max `200`), each with `{ workspace, activeRunsCount, activeTasksCount, openGatesCount }` |
+| `POST` | `/api/v1/workspaces` | Creates a shared workspace (`201`). Body: `{ name, goal?, instructions?, repos?, factoryChoice?, factoryName?, organizationId?, teamId? }`. `repos` supports `0..N` `RunRepoSpec` entries (`[]` by default). The creator becomes workspace owner; `kind: "personal"` is rejected because personal spaces are created automatically |
+| `DELETE` | `/api/v1/workspaces/:id` | Owner-only: deletes a shared workspace; personal spaces return `400` |
 | `GET` | `/api/v1/workspaces/:id` | Returns `{ workspace, messages, runs, tasks, gates, questions }` with bounded recent `messages` (`?limit=100`, max `200`, optional `?afterSeq=`), linked runs/tasks, open gates, and open agent questions |
 | `PATCH` | `/api/v1/workspaces/:id` | Updates `{ name?, goal?, instructions?, repos?, factoryChoice?, status?, expectedVersion? }` (`status`: `active`, `paused`, `archived`). Returns `409` with `code: "WORKSPACE_VERSION_CONFLICT"` when `expectedVersion` does not match |
 | `POST` | `/api/v1/workspaces/:id/messages` | Appends a user message `{ content, author? }` and enqueues an immediate `user_message` coordinator wake event (`202`). Returns `409` if the workspace is `archived` |

@@ -4,6 +4,7 @@
     "open-factory-spec",
     "spec-support",
     "cloud-agent-runs",
+    "organizations-teams-workspaces",
     "blueprints-and-gates"
   ]
 }

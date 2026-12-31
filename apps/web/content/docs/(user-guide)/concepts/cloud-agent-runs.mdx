@@ -5,6 +5,8 @@ description: The foundational execution primitive for standalone agents, Bluepri
 
 A **Cloud Agent Run** is DeepFactory's unified execution primitive. Both standalone runs (launched from the home page, `deepfactory agent run`, REST, Slack, Teams, or GitHub PR comments) and Blueprint stage runs execute on the same `CloudAgentRunEngine`.
 
+When sign-in is on, runs and tasks attached to a shared workspace are visible only to explicit workspace members according to their workspace role. Standalone runs/tasks without a workspace belong to their creator's private personal space (`ownerUserId`) and are visible only to that user. Instance admins cannot bypass either boundary. See [Organizations, Teams, Workspaces & Personal Spaces](/docs/concepts/organizations-teams-workspaces).
+
 ## Lifecycle
 
 Each run progresses through durable statuses persisted in `StateStore`:

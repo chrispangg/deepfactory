@@ -54,16 +54,17 @@ If `/api/health` shows `false`, anyone who can reach the server can read every r
 ### Invitations & Onboarding
 
 - Instance admins invite users from **Settings → Users** (`/settings/admin/users`) with an email, role (`admin` or `member`) and optional expiry.
+- Invitations are scoped to the **instance**, an **organization** (`owner`/`admin`/`member`), a **team** (`admin`/`member`), or a **shared workspace** (`owner`/`editor`/`viewer`). Organization owners/admins, team admins and workspace owners can create and manage invitations for their own scope through the REST API; instance admins can manage all invitation scopes.
 - Each invitation produces a copyable `/invite/<token>` link. Invitations are **one-time**, revocable, and expire if you set an expiry.
-- The invitee opens the link and signs up with email/password or OAuth using **the exact invited email address**. A different email is rejected (`invitation_email_mismatch`); used, revoked or expired links are rejected too.
-- The invited account's role comes from the invitation. Admins can later change roles, disable accounts, or remove users from the same page.
+- The invitee opens the link and signs up with email/password or OAuth using **the exact invited email address**. A different email is rejected (`invitation_email_mismatch`); used, revoked or expired links are rejected too. Existing signed-in users accept a scoped invitation via `POST /api/v1/invitations/accept { token }` with the matching email.
+- Accepting an invitation applies its scope and target role, and every user also receives an auto-created private **Personal space**. See [Organizations, Teams, Workspaces & Personal Spaces](/docs/concepts/organizations-teams-workspaces) for the full hierarchy and role matrix.
 
 ### Personal API Keys
 
 Every user (admin or member) can create and revoke their own personal API keys under **Settings → Account** (`/settings`). Use them with `deepfactory` CLI (`DEEPFACTORY_API_TOKEN` / `--token`) or REST calls.
 
 - Keys are shown **once** at creation, prefixed `df_pat_`, and stored only as a SHA-256 hash with a short display prefix and last-used timestamp. They are never logged or returned again.
-- A personal key acts as its owning user, with that user's permissions: a member's key gets `403` on admin-only routes, and an admin's key can use them. Revoked keys, expired keys and keys of disabled accounts are rejected immediately.
+- A personal key acts as its owning user, with that user's permissions (including organization, team and workspace memberships/roles): a member's key gets `403` on admin-only routes, and an admin's key can use them but still cannot read workspace or personal content unless the admin is explicitly a member. Revoked keys, expired keys and keys of disabled accounts are rejected immediately.
 - Legacy shared keys from `DEEPFACTORY_API_KEYS` are no longer accepted.
 
 ### Supported Credential Methods
@@ -79,9 +80,18 @@ Run-scoped Multi-Agent MCP tokens (`/api/v1/mcp/multi-agent`) and model-gateway 
 
 | Role | Allowed Operations |
 | --- | --- |
-| `admin` | Instance admin: runs, blueprints, gates, benchmarks, analytics, server factory updates (`PUT /api/v1/factory/files`), per-repository secrets (`/api/v1/repo-secrets`), providers/onboarding, and **Users & invitations** (`/api/v1/users`, `/api/v1/invitations`). Admins cannot read private content they are not authorized to see |
-| `member` | Standard signed-in user: runs, blueprints, gates, repo-factory PR edits, benchmarks, and their own profile/sessions/personal API keys. Admin-only routes return `403` |
+| `admin` | Instance admin: manages users, memberships, invitations, server factory updates (`PUT /api/v1/factory/files`), per-repository secrets (`/api/v1/repo-secrets`), providers/onboarding. Also sees the global instance default workspace. **No content bypass:** admins cannot read shared-workspace, personal-space, run or task content unless they are explicit members/owners |
+| `member` | Standard signed-in user: works in workspaces they belong to, runs, blueprints, gates, repo-factory PR edits, benchmarks, and their own profile/sessions/personal API keys. Admin-only routes return `403` |
 | `viewer` | Legacy read-only role if present in an upgraded database: `GET` access except admin routes; mutations return `403` |
+
+Scoped tenancy roles (independent of the instance role):
+
+| Scope | Roles | Key rules |
+| --- | --- | --- |
+| Organization | `owner`, `admin`, `member` | Owners/admins manage org metadata, members, teams and org invitations; only owners delete the org |
+| Team | `admin`, `member` | Admins manage team members; team members are the default invite pool for team workspaces but do not get workspace access implicitly |
+| Workspace | `owner`, `editor`, `viewer` | Explicit membership is the access boundary: viewers read, editors write content, owners manage members/invitations and delete |
+| Personal space | owner only | Private to one user (`kind: "personal"`). Instance/org admins never see it, and it uses the instance default factory |
 
 `deepfactory send` gives the server an address without a login, a branch and a commit. The server uses its own git token to read them, and only contacts [the git hosts it's set up for](/docs/reference/rest-api#checking-a-repo).
 
@@ -90,6 +100,10 @@ Approvals and messages are saved under the signed-in account name, and [a reques
 ### Built-In CSRF Protection
 
 Even when auth is disabled locally, `server.ts` rejects cross-site browser mutations (`POST`, `PUT`, `PATCH`, `DELETE`) whenever the `Sec-Fetch-Site` header is present and not `same-origin` or `none`.
+
+### Organizations, Teams, Workspaces & Personal Spaces
+
+See [Organizations, Teams, Workspaces & Personal Spaces](/docs/concepts/organizations-teams-workspaces) for the hierarchy, legacy migration behavior and scoped invitation rules. Tenancy tables and migrations are bundled for both SQLite and PostgreSQL (`0022_tenancy_pg.sql`) and need no new environment variables.
 
 ### Factory Foreman & Session Access
 

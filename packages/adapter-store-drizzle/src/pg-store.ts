@@ -8,6 +8,16 @@ import type {
   AuthInvitationRecord,
   AuthStore,
   AuthUserRecord,
+  OrganizationMemberRecord,
+  OrganizationRecord,
+  OrganizationRole,
+  OrganizationSettingsRecord,
+  TeamMemberRecord,
+  TeamRecord,
+  TeamRole,
+  TenancyStore,
+  WorkspaceMemberRecord,
+  WorkspaceRole,
   BenchmarkTrialRecord,
   CoordinatorEventBatch,
   CoordinatorEventKind,
@@ -57,6 +67,7 @@ import type {
   UserQuestionRecord,
   WebhookDeliveryRecord,
   WorkspaceFactoryChoice,
+  WorkspaceKind,
   WorkspaceListFilter,
   WorkspaceMessageRecord,
   WorkspaceMessageRole,
@@ -103,6 +114,7 @@ function mapTaskRow(row: Record<string, unknown>): TaskRecord {
     id: String(row.id),
     snapshotId: String(row.snapshot_id),
     ...(row.workspace_id ? { workspaceId: String(row.workspace_id) } : {}),
+    ...(row.owner_user_id ? { ownerUserId: String(row.owner_user_id) } : {}),
     triggerSource: String(row.trigger_source),
     ...(row.trigger_payload != null
       ? { triggerPayload: parseJson<Record<string, unknown>>(row.trigger_payload) }
@@ -127,6 +139,7 @@ function mapRunRow(row: Record<string, unknown>): RunRecord {
     id: String(row.id),
     ...(row.task_id ? { taskId: String(row.task_id) } : {}),
     ...(row.workspace_id ? { workspaceId: String(row.workspace_id) } : {}),
+    ...(row.owner_user_id ? { ownerUserId: String(row.owner_user_id) } : {}),
     ...(row.parent_run_id ? { parentRunId: String(row.parent_run_id) } : {}),
     ...(row.session_id ? { sessionId: String(row.session_id) } : {}),
     scopePath: row.scope_path != null ? parseJson<string[]>(row.scope_path) : [],
@@ -246,6 +259,10 @@ function mapWorkspaceRow(row: Record<string, unknown>): WorkspaceRecord {
   return {
     id: String(row.id),
     name: String(row.name),
+    ...(row.organization_id != null ? { organizationId: String(row.organization_id) } : {}),
+    ...(row.team_id != null ? { teamId: String(row.team_id) } : {}),
+    ...(row.owner_user_id != null ? { ownerUserId: String(row.owner_user_id) } : {}),
+    kind: row.kind === "personal" ? "personal" : "shared",
     ...(row.goal != null ? { goal: String(row.goal) } : {}),
     ...(row.instructions != null ? { instructions: String(row.instructions) } : {}),
     factoryChoice: String(row.factory_choice ?? "auto") as WorkspaceFactoryChoice,
@@ -411,7 +428,13 @@ function mapPgInvitationRow(row: Record<string, unknown>): AuthInvitationRecord 
   return {
     id: String(row.id),
     email: String(row.email),
-    role: row.role === "admin" ? "admin" : "member",
+    role: String(row.role ?? "member"),
+    scope: (row.scope === "organization" || row.scope === "team" || row.scope === "workspace"
+      ? row.scope
+      : "instance") as AuthInvitationRecord["scope"],
+    ...(row.organization_id != null ? { organizationId: String(row.organization_id) } : {}),
+    ...(row.team_id != null ? { teamId: String(row.team_id) } : {}),
+    ...(row.workspace_id != null ? { workspaceId: String(row.workspace_id) } : {}),
     tokenHash: String(row.token_hash),
     ...(row.invited_by != null ? { invitedBy: String(row.invited_by) } : {}),
     ...(row.expires_at != null ? { expiresAt: String(row.expires_at) } : {}),
@@ -506,14 +529,19 @@ function createPgAuthStore(pg: PgQueryExecutor): AuthStore {
     async createInvitation(input) {
       const id = input.id ?? `inv_${randomUUID().replaceAll("-", "")}`;
       const createdAt = input.createdAt ?? new Date().toISOString();
+      const scope = input.scope ?? "instance";
       const res = await pg.query(
         `INSERT INTO auth_invitations
-         (id, email, role, token_hash, invited_by, expires_at, created_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
+         (id, email, role, scope, organization_id, team_id, workspace_id, token_hash, invited_by, expires_at, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING *`,
         [
           id,
           input.email.toLowerCase(),
           input.role,
+          scope,
+          input.organizationId ?? null,
+          input.teamId ?? null,
+          input.workspaceId ?? null,
           input.tokenHash,
           input.invitedBy ?? null,
           input.expiresAt ?? null,
@@ -604,9 +632,329 @@ function createPgAuthStore(pg: PgQueryExecutor): AuthStore {
   };
 }
 
+function createPgTenancyStore(pg: PgQueryExecutor): TenancyStore {
+  const mapOrg = (row: Record<string, unknown>): OrganizationRecord => ({
+    id: String(row.id),
+    name: String(row.name),
+    slug: String(row.slug),
+    ...(row.logo != null ? { logo: String(row.logo) } : {}),
+    ...(row.metadata != null ? { metadata: String(row.metadata) } : {}),
+    createdAt: asIso(row.created_at),
+    updatedAt: asIso(row.updated_at),
+  });
+  const mapOrgMember = (row: Record<string, unknown>): OrganizationMemberRecord => ({
+    id: String(row.id),
+    organizationId: String(row.organization_id),
+    userId: String(row.user_id),
+    role: (row.role === "owner" || row.role === "admin" ? row.role : "member") as OrganizationRole,
+    createdAt: asIso(row.created_at),
+  });
+  const mapTeam = (row: Record<string, unknown>): TeamRecord => ({
+    id: String(row.id),
+    name: String(row.name),
+    organizationId: String(row.organization_id),
+    memberCount: Number(row.member_count ?? 0),
+    createdAt: asIso(row.created_at),
+    updatedAt: asIso(row.updated_at ?? row.created_at),
+  });
+  const mapTeamMember = (row: Record<string, unknown>): TeamMemberRecord => ({
+    id: String(row.id),
+    teamId: String(row.team_id),
+    userId: String(row.user_id),
+    role: row.role === "admin" ? "admin" : "member",
+    createdAt: asIso(row.created_at ?? new Date().toISOString()),
+    ...(row.organization_id != null ? { organizationId: String(row.organization_id) } : {}),
+  });
+  const mapWorkspaceMember = (row: Record<string, unknown>): WorkspaceMemberRecord => ({
+    id: String(row.id),
+    workspaceId: String(row.workspace_id),
+    userId: String(row.user_id),
+    role: (row.role === "owner" || row.role === "editor" ? row.role : "viewer") as WorkspaceRole,
+    createdAt: asIso(row.created_at),
+    updatedAt: asIso(row.updated_at),
+  });
+
+  return {
+    async listOrganizations() {
+      const res = await pg.query(`SELECT * FROM organizations ORDER BY created_at ASC, id ASC`);
+      return res.rows.map(mapOrg);
+    },
+    async getOrganization(id) {
+      const res = await pg.query(`SELECT * FROM organizations WHERE id = $1 LIMIT 1`, [id]);
+      return res.rows[0] ? mapOrg(res.rows[0]) : null;
+    },
+    async getOrganizationBySlug(slug) {
+      const res = await pg.query(`SELECT * FROM organizations WHERE slug = $1 LIMIT 1`, [slug]);
+      return res.rows[0] ? mapOrg(res.rows[0]) : null;
+    },
+    async createOrganization(input) {
+      const id = input.id ?? `org_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
+      const res = await pg.query(
+        `INSERT INTO organizations (id, name, slug, logo, metadata, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6::timestamptz, $7::timestamptz) RETURNING *`,
+        [
+          id, input.name, input.slug, input.logo ?? null, input.metadata ?? null,
+          input.createdAt ?? new Date().toISOString(),
+          input.updatedAt ?? input.createdAt ?? new Date().toISOString(),
+        ],
+      );
+      return mapOrg(res.rows[0]!);
+    },
+    async updateOrganization(id, patch) {
+      const sets: string[] = [];
+      const params: unknown[] = [];
+      let idx = 1;
+      if (patch.name !== undefined) { sets.push(`name = $${idx++}`); params.push(patch.name); }
+      if (patch.slug !== undefined) { sets.push(`slug = $${idx++}`); params.push(patch.slug); }
+      if (patch.logo !== undefined) { sets.push(`logo = $${idx++}`); params.push(patch.logo); }
+      if (patch.metadata !== undefined) { sets.push(`metadata = $${idx++}`); params.push(patch.metadata); }
+      sets.push(`updated_at = $${idx++}::timestamptz`);
+      params.push(patch.updatedAt ?? new Date().toISOString());
+      params.push(id);
+      const res = await pg.query(`UPDATE organizations SET ${sets.join(", ")} WHERE id = $${idx} RETURNING *`, params);
+      return res.rows[0] ? mapOrg(res.rows[0]) : null;
+    },
+    async deleteOrganization(id) {
+      const res = await pg.query(`DELETE FROM organizations WHERE id = $1`, [id]);
+      return (res.rowCount ?? res.rows.length) > 0;
+    },
+    async listOrganizationMembers(organizationId) {
+      const res = await pg.query(
+        `SELECT * FROM organization_members WHERE organization_id = $1 ORDER BY created_at ASC, id ASC`,
+        [organizationId],
+      );
+      return res.rows.map(mapOrgMember);
+    },
+    async getOrganizationMember(organizationId, userId) {
+      const res = await pg.query(
+        `SELECT * FROM organization_members WHERE organization_id = $1 AND user_id = $2 LIMIT 1`,
+        [organizationId, userId],
+      );
+      return res.rows[0] ? mapOrgMember(res.rows[0]) : null;
+    },
+    async addOrganizationMember(organizationId, userId, role) {
+      const id = `om_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
+      const res = await pg.query(
+        `INSERT INTO organization_members (id, organization_id, user_id, role)
+         VALUES ($1, $2, $3, $4)
+         ON CONFLICT (organization_id, user_id) DO UPDATE SET role = EXCLUDED.role
+         RETURNING *`,
+        [id, organizationId, userId, role],
+      );
+      return mapOrgMember(res.rows[0]!);
+    },
+    async updateOrganizationMember(organizationId, userId, role) {
+      const res = await pg.query(
+        `UPDATE organization_members SET role = $1 WHERE organization_id = $2 AND user_id = $3 RETURNING *`,
+        [role, organizationId, userId],
+      );
+      return res.rows[0] ? mapOrgMember(res.rows[0]) : null;
+    },
+    async removeOrganizationMember(organizationId, userId) {
+      const res = await pg.query(
+        `DELETE FROM organization_members WHERE organization_id = $1 AND user_id = $2`,
+        [organizationId, userId],
+      );
+      return (res.rowCount ?? res.rows.length) > 0;
+    },
+    async listOrganizationMembershipsForUser(userId) {
+      const res = await pg.query(
+        `SELECT * FROM organization_members WHERE user_id = $1 ORDER BY created_at ASC, id ASC`,
+        [userId],
+      );
+      return res.rows.map(mapOrgMember);
+    },
+    async getOrganizationSettings(organizationId) {
+      await pg.query(
+        `INSERT INTO organization_settings (organization_id) VALUES ($1) ON CONFLICT (organization_id) DO NOTHING`,
+        [organizationId],
+      );
+      const res = await pg.query(`SELECT * FROM organization_settings WHERE organization_id = $1`, [organizationId]);
+      const row = res.rows[0]!;
+      return {
+        organizationId,
+        settings: parseJson<Record<string, unknown>>(row.settings_json ?? {}),
+        createdAt: asIso(row.created_at),
+        updatedAt: asIso(row.updated_at),
+      };
+    },
+    async saveOrganizationSettings(organizationId, settings) {
+      const res = await pg.query(
+        `INSERT INTO organization_settings (organization_id, settings_json)
+         VALUES ($1, $2::jsonb)
+         ON CONFLICT (organization_id) DO UPDATE SET settings_json = EXCLUDED.settings_json, updated_at = NOW()
+         RETURNING *`,
+        [organizationId, JSON.stringify(settings)],
+      );
+      const row = res.rows[0]!;
+      return {
+        organizationId,
+        settings: parseJson<Record<string, unknown>>(row.settings_json ?? {}),
+        createdAt: asIso(row.created_at),
+        updatedAt: asIso(row.updated_at),
+      };
+    },
+    async listTeams(organizationId) {
+      const res = organizationId
+        ? await pg.query(`SELECT * FROM teams WHERE organization_id = $1 ORDER BY created_at ASC, id ASC`, [organizationId])
+        : await pg.query(`SELECT * FROM teams ORDER BY created_at ASC, id ASC`);
+      return res.rows.map(mapTeam);
+    },
+    async getTeam(id) {
+      const res = await pg.query(`SELECT * FROM teams WHERE id = $1 LIMIT 1`, [id]);
+      return res.rows[0] ? mapTeam(res.rows[0]) : null;
+    },
+    async createTeam(input) {
+      const id = input.id ?? `team_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
+      const res = await pg.query(
+        `INSERT INTO teams (id, name, organization_id, member_count, created_at, updated_at)
+         VALUES ($1, $2, $3, 0, $4::timestamptz, $5::timestamptz) RETURNING *`,
+        [id, input.name, input.organizationId, input.createdAt ?? new Date().toISOString(), input.updatedAt ?? input.createdAt ?? new Date().toISOString()],
+      );
+      return mapTeam(res.rows[0]!);
+    },
+    async updateTeam(id, patch) {
+      const sets: string[] = [];
+      const params: unknown[] = [];
+      let idx = 1;
+      if (patch.name !== undefined) { sets.push(`name = $${idx++}`); params.push(patch.name); }
+      sets.push(`updated_at = $${idx++}::timestamptz`);
+      params.push(patch.updatedAt ?? new Date().toISOString());
+      params.push(id);
+      const res = await pg.query(`UPDATE teams SET ${sets.join(", ")} WHERE id = $${idx} RETURNING *`, params);
+      return res.rows[0] ? mapTeam(res.rows[0]) : null;
+    },
+    async deleteTeam(id) {
+      const res = await pg.query(`DELETE FROM teams WHERE id = $1`, [id]);
+      return (res.rowCount ?? res.rows.length) > 0;
+    },
+    async listTeamMembers(teamId) {
+      const res = await pg.query(
+        `SELECT tm.*, t.organization_id FROM team_members tm JOIN teams t ON t.id = tm.team_id
+         WHERE tm.team_id = $1 ORDER BY tm.created_at ASC, tm.id ASC`,
+        [teamId],
+      );
+      return res.rows.map(mapTeamMember);
+    },
+    async getTeamMember(teamId, userId) {
+      const res = await pg.query(
+        `SELECT tm.*, t.organization_id FROM team_members tm JOIN teams t ON t.id = tm.team_id
+         WHERE tm.team_id = $1 AND tm.user_id = $2 LIMIT 1`,
+        [teamId, userId],
+      );
+      return res.rows[0] ? mapTeamMember(res.rows[0]) : null;
+    },
+    async addTeamMember(teamId, userId, role) {
+      const id = `tmm_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
+      const res = await pg.query(
+        `INSERT INTO team_members (id, team_id, user_id, role)
+         VALUES ($1, $2, $3, $4)
+         ON CONFLICT (team_id, user_id) DO UPDATE SET role = EXCLUDED.role
+         RETURNING *`,
+        [id, teamId, userId, role],
+      );
+      await pg.query(`UPDATE teams SET member_count = (SELECT COUNT(*) FROM team_members WHERE team_id = $1) WHERE id = $1`, [teamId]);
+      const team = await pg.query(`SELECT organization_id FROM teams WHERE id = $1`, [teamId]);
+      return mapTeamMember({ ...res.rows[0], organization_id: team.rows[0]?.organization_id });
+    },
+    async updateTeamMember(teamId, userId, role) {
+      const res = await pg.query(
+        `UPDATE team_members SET role = $1 WHERE team_id = $2 AND user_id = $3 RETURNING *`,
+        [role, teamId, userId],
+      );
+      if (!res.rows[0]) return null;
+      const team = await pg.query(`SELECT organization_id FROM teams WHERE id = $1`, [teamId]);
+      return mapTeamMember({ ...res.rows[0], organization_id: team.rows[0]?.organization_id });
+    },
+    async removeTeamMember(teamId, userId) {
+      const res = await pg.query(`DELETE FROM team_members WHERE team_id = $1 AND user_id = $2`, [teamId, userId]);
+      const changed = (res.rowCount ?? res.rows.length) > 0;
+      if (changed) {
+        await pg.query(`UPDATE teams SET member_count = (SELECT COUNT(*) FROM team_members WHERE team_id = $1) WHERE id = $1`, [teamId]);
+      }
+      return changed;
+    },
+    async listTeamMembershipsForUser(userId) {
+      const res = await pg.query(
+        `SELECT tm.*, t.organization_id FROM team_members tm JOIN teams t ON t.id = tm.team_id
+         WHERE tm.user_id = $1 ORDER BY tm.created_at ASC, tm.id ASC`,
+        [userId],
+      );
+      return res.rows.map(mapTeamMember);
+    },
+    async listWorkspaceMembers(workspaceId) {
+      const res = await pg.query(
+        `SELECT * FROM workspace_members WHERE workspace_id = $1 ORDER BY created_at ASC, id ASC`,
+        [workspaceId],
+      );
+      return res.rows.map(mapWorkspaceMember);
+    },
+    async getWorkspaceMember(workspaceId, userId) {
+      const res = await pg.query(
+        `SELECT * FROM workspace_members WHERE workspace_id = $1 AND user_id = $2 LIMIT 1`,
+        [workspaceId, userId],
+      );
+      return res.rows[0] ? mapWorkspaceMember(res.rows[0]) : null;
+    },
+    async addWorkspaceMember(workspaceId, userId, role) {
+      const id = `wm_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
+      const res = await pg.query(
+        `INSERT INTO workspace_members (id, workspace_id, user_id, role)
+         VALUES ($1, $2, $3, $4)
+         ON CONFLICT (workspace_id, user_id) DO UPDATE SET role = EXCLUDED.role, updated_at = NOW()
+         RETURNING *`,
+        [id, workspaceId, userId, role],
+      );
+      return mapWorkspaceMember(res.rows[0]!);
+    },
+    async updateWorkspaceMember(workspaceId, userId, role) {
+      const res = await pg.query(
+        `UPDATE workspace_members SET role = $1, updated_at = NOW() WHERE workspace_id = $2 AND user_id = $3 RETURNING *`,
+        [role, workspaceId, userId],
+      );
+      return res.rows[0] ? mapWorkspaceMember(res.rows[0]) : null;
+    },
+    async removeWorkspaceMember(workspaceId, userId) {
+      const res = await pg.query(
+        `DELETE FROM workspace_members WHERE workspace_id = $1 AND user_id = $2`,
+        [workspaceId, userId],
+      );
+      return (res.rowCount ?? res.rows.length) > 0;
+    },
+    async listWorkspaceMembershipsForUser(userId) {
+      const res = await pg.query(
+        `SELECT * FROM workspace_members WHERE user_id = $1 ORDER BY created_at ASC, id ASC`,
+        [userId],
+      );
+      return res.rows.map(mapWorkspaceMember);
+    },
+    async setRunOwner(runId, ownerUserId) {
+      await pg.query(`UPDATE runs SET owner_user_id = $1 WHERE id = $2`, [ownerUserId, runId]);
+    },
+    async setTaskOwner(taskId, ownerUserId) {
+      await pg.query(`UPDATE tasks SET owner_user_id = $1 WHERE id = $2`, [ownerUserId, taskId]);
+    },
+    async assignUnownedRuns(workspaceId, ownerUserId) {
+      const res = await pg.query(
+        `UPDATE runs SET workspace_id = $1, owner_user_id = COALESCE(owner_user_id, $2) WHERE workspace_id IS NULL`,
+        [workspaceId, ownerUserId],
+      );
+      return res.rowCount ?? res.rows.length;
+    },
+    async assignUnownedTasks(workspaceId, ownerUserId) {
+      const res = await pg.query(
+        `UPDATE tasks SET workspace_id = $1, owner_user_id = COALESCE(owner_user_id, $2) WHERE workspace_id IS NULL`,
+        [workspaceId, ownerUserId],
+      );
+      return res.rowCount ?? res.rows.length;
+    },
+  };
+}
+
 export class PgStateStore implements StateStore {
   readonly id = "drizzle-postgres";
   readonly auth: AuthStore;
+  readonly tenancy: TenancyStore;
   private readonly notifyChannel?: string;
 
   constructor(
@@ -615,6 +963,7 @@ export class PgStateStore implements StateStore {
   ) {
     this.notifyChannel = options.notifyChannel;
     this.auth = createPgAuthStore(pg);
+    this.tenancy = createPgTenancyStore(pg);
   }
 
   async saveSnapshot(snapshot: FactorySnapshotRecord): Promise<void> {
@@ -650,12 +999,13 @@ export class PgStateStore implements StateStore {
   async createTask(task: Omit<TaskRecord, "version">): Promise<void> {
     await this.pg.query(
       `INSERT INTO tasks
-       (id, snapshot_id, workspace_id, trigger_source, trigger_payload, prompt, status, scope_stack, error_message, budget, created_at, updated_at, factory_source)
-       VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8::jsonb, $9, $10::jsonb, $11::timestamptz, $12::timestamptz, $13::jsonb)`,
+       (id, snapshot_id, workspace_id, owner_user_id, trigger_source, trigger_payload, prompt, status, scope_stack, error_message, budget, created_at, updated_at, factory_source)
+       VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9::jsonb, $10, $11::jsonb, $12::timestamptz, $13::timestamptz, $14::jsonb)`,
       [
         task.id,
         task.snapshotId,
         task.workspaceId ?? null,
+        task.ownerUserId ?? null,
         task.triggerSource,
         task.triggerPayload ? JSON.stringify(task.triggerPayload) : null,
         task.prompt,
@@ -953,12 +1303,13 @@ export class PgStateStore implements StateStore {
     const now = new Date().toISOString();
     await this.pg.query(
       `INSERT INTO runs
-       (id, task_id, workspace_id, parent_run_id, scope_path, stage_name, title, trigger_source, external_ref, factory_name, worker_name, harness_type, model, reasoning_level, runner_name, harness_session_id, sandbox_target, repo_spec, workspace_snapshot_key, git_outcome, status, inputs, outputs, usage, lease_owner, lease_expires_at, cancel_requested_at, error_code, error_message, created_at, started_at, finished_at, updated_at, factory_snapshot_id, reported_model, factory_source, session_id)
-       VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18::jsonb, $19, $20::jsonb, $21, $22::jsonb, $23::jsonb, $24::jsonb, $25, $26::timestamptz, $27::timestamptz, $28, $29, $30::timestamptz, $31::timestamptz, $32::timestamptz, $33::timestamptz, $34, $35, $36::jsonb, $37)`,
+       (id, task_id, workspace_id, owner_user_id, parent_run_id, scope_path, stage_name, title, trigger_source, external_ref, factory_name, worker_name, harness_type, model, reasoning_level, runner_name, harness_session_id, sandbox_target, repo_spec, workspace_snapshot_key, git_outcome, status, inputs, outputs, usage, lease_owner, lease_expires_at, cancel_requested_at, error_code, error_message, created_at, started_at, finished_at, updated_at, factory_snapshot_id, reported_model, factory_source, session_id)
+       VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19::jsonb, $20, $21::jsonb, $22, $23::jsonb, $24::jsonb, $25::jsonb, $26, $27::timestamptz, $28::timestamptz, $29, $30, $31::timestamptz, $32::timestamptz, $33::timestamptz, $34::timestamptz, $35, $36, $37::jsonb, $38)`,
       [
         run.id,
         run.taskId ?? null,
         run.workspaceId ?? null,
+        run.ownerUserId ?? null,
         run.parentRunId ?? null,
         JSON.stringify(run.scopePath ?? []),
         run.stageName ?? null,
@@ -1940,16 +2291,20 @@ export class PgStateStore implements StateStore {
   }
 
   async createWorkspace(
-    workspace: Omit<WorkspaceRecord, "version" | "wakeCountWindow"> & { wakeCountWindow?: number },
+    workspace: Omit<WorkspaceRecord, "version" | "wakeCountWindow" | "kind"> & { wakeCountWindow?: number; kind?: WorkspaceKind },
   ): Promise<WorkspaceRecord> {
     const res = await this.pg.query(
       `INSERT INTO workspaces
-       (id, name, goal, instructions, factory_choice, factory_name, factory_source_json, repos_json, status, version, lease_owner, lease_expires_at, last_wake_at, wake_count_window, wake_window_started_at, session_summary, created_at, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 0, $10, $11::timestamptz, $12::timestamptz, $13, $14::timestamptz, $15, $16::timestamptz, $17::timestamptz)
+       (id, name, organization_id, team_id, owner_user_id, kind, goal, instructions, factory_choice, factory_name, factory_source_json, repos_json, status, version, lease_owner, lease_expires_at, last_wake_at, wake_count_window, wake_window_started_at, session_summary, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 0, $14, $15::timestamptz, $16::timestamptz, $17, $18::timestamptz, $19, $20::timestamptz, $21::timestamptz)
        RETURNING *`,
       [
         workspace.id,
         workspace.name,
+        workspace.organizationId ?? null,
+        workspace.teamId ?? null,
+        workspace.ownerUserId ?? null,
+        workspace.kind ?? "shared",
         workspace.goal ?? null,
         workspace.instructions ?? null,
         workspace.factoryChoice ?? "auto",
@@ -1973,6 +2328,7 @@ export class PgStateStore implements StateStore {
       factoryChoice: workspace.factoryChoice ?? "auto",
       repos: workspace.repos ?? [],
       status: workspace.status ?? "active",
+      kind: workspace.kind ?? "shared",
       version: 0,
       wakeCountWindow: workspace.wakeCountWindow ?? 0,
     };
@@ -2000,6 +2356,10 @@ export class PgStateStore implements StateStore {
         params.push(filter.status);
       }
     }
+    if (filter.kind) { conds.push(`kind = $${idx++}`); params.push(filter.kind); }
+    if (filter.organizationId) { conds.push(`organization_id = $${idx++}`); params.push(filter.organizationId); }
+    if (filter.teamId) { conds.push(`team_id = $${idx++}`); params.push(filter.teamId); }
+    if (filter.ownerUserId) { conds.push(`owner_user_id = $${idx++}`); params.push(filter.ownerUserId); }
 
     const whereClause = conds.length > 0 ? `WHERE ${conds.join(" AND ")}` : "";
     params.push(clampLimit(filter.limit, 50, 200));
@@ -2008,6 +2368,11 @@ export class PgStateStore implements StateStore {
       params,
     );
     return res.rows.map(mapWorkspaceRow);
+  }
+
+  async deleteWorkspace(id: string): Promise<boolean> {
+    const res = await this.pg.query(`DELETE FROM workspaces WHERE id = $1`, [id]);
+    return (res.rowCount ?? res.rows.length) > 0;
   }
 
   async updateWorkspace(
@@ -2022,6 +2387,22 @@ export class PgStateStore implements StateStore {
     if (patch.name !== undefined) {
       sets.push(`name = $${idx++}`);
       params.push(patch.name);
+    }
+    if (patch.organizationId !== undefined) {
+      sets.push(`organization_id = $${idx++}`);
+      params.push(patch.organizationId);
+    }
+    if (patch.teamId !== undefined) {
+      sets.push(`team_id = $${idx++}`);
+      params.push(patch.teamId);
+    }
+    if (patch.ownerUserId !== undefined) {
+      sets.push(`owner_user_id = $${idx++}`);
+      params.push(patch.ownerUserId);
+    }
+    if (patch.kind !== undefined) {
+      sets.push(`kind = $${idx++}`);
+      params.push(patch.kind);
     }
     if (patch.goal !== undefined) {
       sets.push(`goal = $${idx++}`);
