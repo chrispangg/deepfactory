@@ -125,6 +125,7 @@ export const factoryMessages = sqliteTable(
     seq: integer("seq").notNull(),
     role: text("role").notNull(),
     content: text("content").notNull(),
+    userId: text("user_id"),
     toolCallsJson: text("tool_calls_json"),
     triggerEventIdsJson: text("trigger_event_ids_json"),
     usageJson: text("usage_json"),
@@ -145,6 +146,7 @@ export const coordinatorEvents = sqliteTable(
       .references(() => factories.id, { onDelete: "cascade" }),
     kind: text("kind").notNull(),
     dedupeKey: text("dedupe_key"),
+    userId: text("user_id"),
     payloadJson: text("payload_json").notNull(),
     status: text("status").notNull().default("pending"),
     attempts: integer("attempts").notNull().default(0),
@@ -158,6 +160,24 @@ export const coordinatorEvents = sqliteTable(
     uniqueIndex("idx_coord_events_dedupe")
       .on(t.factoryId, t.dedupeKey)
       .where(sql`${t.dedupeKey} IS NOT NULL`),
+  ],
+);
+
+export const factoryUserContext = sqliteTable(
+  "factory_user_context",
+  {
+    factoryId: text("factory_id")
+      .notNull()
+      .references(() => factories.id, { onDelete: "cascade" }),
+    userId: text("user_id").notNull(),
+    preferencesJson: text("preferences_json").notNull().default("{}"),
+    sessionSummary: text("session_summary"),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (t) => [
+    uniqueIndex("idx_factory_user_context_factory_user_uniq").on(t.factoryId, t.userId),
+    index("idx_factory_user_context_factory_user").on(t.factoryId, t.userId),
   ],
 );
 
@@ -327,6 +347,7 @@ export const userQuestions = sqliteTable(
     runId: text("run_id"),
     blueprintRunId: text("blueprint_run_id"),
     factoryId: text("factory_id"),
+    userId: text("user_id"),
     questionsJson: text("questions_json").notNull(),
     status: text("status").notNull().default("open"),
     answersJson: text("answers_json"),

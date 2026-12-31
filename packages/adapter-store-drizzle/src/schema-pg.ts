@@ -132,6 +132,7 @@ export const pgFactoryMessages = pgTable(
     seq: integer("seq").notNull(),
     role: text("role").notNull(),
     content: text("content").notNull(),
+    userId: text("user_id"),
     toolCallsJson: text("tool_calls_json"),
     triggerEventIdsJson: text("trigger_event_ids_json"),
     usageJson: text("usage_json"),
@@ -152,6 +153,7 @@ export const pgCoordinatorEvents = pgTable(
       .references(() => pgFactories.id, { onDelete: "cascade" }),
     kind: text("kind").notNull(),
     dedupeKey: text("dedupe_key"),
+    userId: text("user_id"),
     payloadJson: text("payload_json").notNull(),
     status: text("status").notNull().default("pending"),
     attempts: integer("attempts").notNull().default(0),
@@ -165,6 +167,24 @@ export const pgCoordinatorEvents = pgTable(
     uniqueIndex("idx_coord_events_dedupe")
       .on(t.factoryId, t.dedupeKey)
       .where(sql`${t.dedupeKey} IS NOT NULL`),
+  ],
+);
+
+export const pgFactoryUserContext = pgTable(
+  "factory_user_context",
+  {
+    factoryId: text("factory_id")
+      .notNull()
+      .references(() => pgFactories.id, { onDelete: "cascade" }),
+    userId: text("user_id").notNull(),
+    preferencesJson: jsonb("preferences_json").notNull().default(sql`'{}'::jsonb`),
+    sessionSummary: text("session_summary"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("idx_factory_user_context_factory_user_uniq").on(t.factoryId, t.userId),
+    index("idx_factory_user_context_factory_user").on(t.factoryId, t.userId),
   ],
 );
 
@@ -337,6 +357,7 @@ export const pgUserQuestions = pgTable(
     runId: text("run_id"),
     blueprintRunId: text("blueprint_run_id"),
     factoryId: text("factory_id"),
+    userId: text("user_id"),
     questionsJson: jsonb("questions_json").notNull(),
     status: text("status").notNull().default("open"),
     answersJson: jsonb("answers_json"),

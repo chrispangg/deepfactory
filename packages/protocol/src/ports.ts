@@ -717,6 +717,9 @@ export interface OrganizationMemberRecord {
   userId: string;
   role: OrganizationRole;
   createdAt: string;
+  /** Enriched by API responses for member lists. */
+  name?: string;
+  email?: string;
 }
 
 export interface TeamRecord {
@@ -732,6 +735,9 @@ export interface TeamMemberRecord {
   userId: string;
   role: TeamRole;
   createdAt: string;
+  /** Enriched by API responses for member lists. */
+  name?: string;
+  email?: string;
 }
 
 export interface FactoryMemberRecord {
@@ -739,6 +745,9 @@ export interface FactoryMemberRecord {
   userId: string;
   role: FactoryMemberRole;
   createdAt: string;
+  /** Enriched by API responses for member lists. */
+  name?: string;
+  email?: string;
 }
 
 export interface ScopedInvitationRecord {
@@ -764,10 +773,28 @@ export interface FactoryMessageRecord {
   seq: number;
   role: FactoryMessageRole;
   content: string;
+  /** User whose private Factory Manager conversation this message belongs to. */
+  userId?: string;
   toolCalls?: unknown[];
   triggerEventIds?: string[];
   usage?: UsageMetrics;
   createdAt: string;
+}
+
+/** Per-(user, Factory) private Factory Manager context: preferences and rolling session summary. */
+export interface FactoryUserContextRecord {
+  factoryId: string;
+  userId: string;
+  /** e.g. `privateInstructions`, `includeSharedLibrary`; visible only to this user. */
+  preferences: Record<string, unknown>;
+  sessionSummary?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface FactoryUserContextPatch {
+  preferences?: Record<string, unknown>;
+  sessionSummary?: string | null;
 }
 
 export type CoordinatorEventStatus = "pending" | "processing" | "done" | "failed";
@@ -784,6 +811,8 @@ export interface CoordinatorEventRecord {
   factoryId: string;
   kind: CoordinatorEventKind;
   dedupeKey?: string;
+  /** User whose private Factory Manager context handles this event (owner for background events). */
+  userId?: string;
   payload: Record<string, unknown>;
   status: CoordinatorEventStatus;
   attempts: number;
@@ -1084,8 +1113,10 @@ export interface UserQuestionRecord {
   runId?: string;
   /** The Blueprint task that run belongs to, when it is one. */
   blueprintRunId?: string;
-  /** The workspace that run belongs to, when it is one. */
+  /** The Factory that run belongs to, when it is one. */
   factoryId?: string;
+  /** User whose private Factory Manager conversation asked the question, when not a shared task/run. */
+  userId?: string;
   questions: UserQuestionItem[];
   status: "open" | "answered";
   answers?: UserQuestionAnswer[];
@@ -1514,6 +1545,7 @@ export interface StateStore {
     runId?: string;
     blueprintRunId?: string;
     factoryId?: string;
+    userId?: string;
     status?: UserQuestionRecord["status"];
   }): Promise<UserQuestionRecord[]>;
   /** Answers an open user question. Returns false if it isn't open any more. */
@@ -1583,6 +1615,7 @@ export interface StateStore {
     factory: Omit<FactoryRecord, "version" | "wakeCountWindow"> & { wakeCountWindow?: number },
   ): Promise<FactoryRecord>;
   getFactory(id: string): Promise<FactoryRecord | null>;
+  deleteFactory?(id: string): Promise<boolean>;
   listFactories(filter?: FactoryListFilter): Promise<FactoryRecord[]>;
   /**
    * Updates a factory and increments `version`. When `expectedVersion` is provided, returns
@@ -1599,8 +1632,21 @@ export interface StateStore {
   ): Promise<FactoryMessageRecord>;
   listFactoryMessages(
     factoryId: string,
-    options?: { limit?: number; afterSeq?: number },
+    options?: { limit?: number; afterSeq?: number; userId?: string },
   ): Promise<FactoryMessageRecord[]>;
+
+  /** Per-(user, Factory) private Factory Manager context (preferences + rolling summary). */
+  getFactoryUserContext?(
+    factoryId: string,
+    userId: string,
+  ): Promise<FactoryUserContextRecord | null>;
+  saveFactoryUserContext?(
+    factoryId: string,
+    userId: string,
+    patch: FactoryUserContextPatch,
+  ): Promise<FactoryUserContextRecord>;
+  /** Moves legacy unscoped Factory messages/events/summary to the Factory owner's private context. */
+  assignFactoryPrivateDataToUser?(factoryId: string, userId: string): Promise<void>;
 
   /**
    * Enqueues a coordinator wake event. When `dedupeKey` is non-empty and an event with the same

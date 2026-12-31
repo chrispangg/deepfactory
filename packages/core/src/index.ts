@@ -202,6 +202,7 @@ export {
   OpenAICoordinatorLlmClient,
   parseCompactedThroughSeq,
   resolveCoordinatorLlmClient,
+  resolveTurnAudienceUserId,
   SandboxCoordinatorTurnRunner,
   stripCompactedWatermark,
   type AnthropicCoordinatorClientOptions,

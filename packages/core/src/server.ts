@@ -2984,9 +2984,20 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
               valid: true,
               email: scoped.email,
               role: "member",
-              ...(scoped.targetType ? { targetType: scoped.targetType } : {}),
+              targetRole: scoped.role,
+              ...(scoped.targetType
+                ? {
+                    scope: scoped.targetType,
+                    targetType: scoped.targetType,
+                    ...(scoped.targetType === "organization"
+                      ? { organizationId: scoped.targetId }
+                      : scoped.targetType === "team"
+                        ? { teamId: scoped.targetId }
+                        : { factoryId: scoped.targetId }),
+                  }
+                : {}),
               ...(scoped.targetId ? { targetId: scoped.targetId } : {}),
-            } as typeof inspection;
+            } as unknown as typeof inspection;
           }
         }
       }
@@ -3228,6 +3239,23 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
     );
     const actorId = principal?.userId ?? (authConfig.enabled ? undefined : "local-user");
     const actorName = principal?.name ?? principal?.email ?? (authConfig.enabled ? undefined : "local-user");
+    const enrichMembers = async <T extends { userId: string }>(
+      members: T[],
+    ): Promise<Array<T & { name?: string; email?: string }>> => {
+      const users = (await deps.stateStore.auth?.listUsers()) ?? [];
+      const byId = new Map(users.map((user) => [user.id, user]));
+      return members.map((member) => {
+        const user = byId.get(member.userId);
+        return user ? { ...member, name: user.name, email: user.email } : member;
+      });
+    };
+    const publicFactory = (factory: FactoryRecord): FactoryRecord => {
+      const { sessionSummary: _privateSummary, ...rest } = factory;
+      return rest;
+    };
+    /** Context key for the current caller: their user id, or "local" when sign-in is off. */
+    const privateContextUserId = (): string =>
+      authConfig.enabled ? (principal?.userId ?? "anonymous") : "local";
     const factoryMemberRole = (factoryId: string): string | undefined => {
       if (!principal) return undefined;
       if (principal.factories !== undefined) {
@@ -3458,7 +3486,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         : allFactories;
       return jsonResponse({
         factories: accessible.map((factory) => ({
-          ...factory,
+          ...publicFactory(factory),
           role: authConfig.enabled ? factoryMemberRole(factory.id) ?? null : "owner",
         })),
       });
@@ -3519,8 +3547,35 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         if (!canReadOrganization(orgId)) {
           return jsonResponse({ error: "Forbidden: organization membership is required.", code: "FORBIDDEN_SCOPE" }, 403);
         }
+        const rawMembers = await tenancy.listOrganizationMembers(orgId);
+        const members = await enrichMembers(rawMembers);
+        const rawTeams = await tenancy.listTeams(orgId);
+        const orgFactories = await deps.stateStore.listFactories({ organizationId: orgId, limit: 200 });
+        const factories = await Promise.all(
+          orgFactories.map(async (factory) => {
+            const factoryMembers = await tenancy.listFactoryMembers(factory.id);
+            return {
+              id: factory.id,
+              name: factory.name,
+              organizationId: factory.organizationId,
+              teamId: factory.teamId,
+              ownerUserId: factory.ownerUserId,
+              kind: factory.kind ?? "shared",
+              status: factory.status,
+              version: factory.version,
+              memberCount: factoryMembers.length,
+              createdAt: factory.createdAt,
+              updatedAt: factory.updatedAt,
+            };
+          }),
+        );
         return jsonResponse({
           organization: { ...org, role: authConfig.enabled ? orgRoleOf(orgId) ?? null : "owner" },
+          members,
+          teams: rawTeams,
+          factories,
+          settings: {},
+          role: authConfig.enabled ? orgRoleOf(orgId) ?? null : "owner",
         });
       }
       if (req.method === "PATCH" || req.method === "PUT") {
@@ -3582,7 +3637,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         if (!canReadOrganization(orgId)) {
           return jsonResponse({ error: "Forbidden: organization membership is required.", code: "FORBIDDEN_SCOPE" }, 403);
         }
-        return jsonResponse({ members: await tenancy.listOrganizationMembers(orgId) });
+        return jsonResponse({ members: await enrichMembers(await tenancy.listOrganizationMembers(orgId)) });
       }
       return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
     }
@@ -3672,7 +3727,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
     }
     const orgInviteRevokeMatch = pathname.match(
-      /^\/api\/v1\/organizations\/([^/]+)\/invitations\/([^/]+)(?:\/revoke)?$/,
+      /^\/api\/v1\/organizations\/([^/]+)\/invitations\/([^/]+)(?:\/(revoke|regenerate))?$/,
     );
     if (orgInviteRevokeMatch) {
       if (!tenancy) return tenancyUnavailable();
@@ -3691,6 +3746,19 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       const revoked = await tenancy.revokeScopedInvitation(inviteId, new Date().toISOString());
       if (!revoked) return jsonResponse({ error: "Pending invitation not found." }, 404);
       return jsonResponse({ ok: true });
+    }
+
+    if (pathname === "/api/v1/teams" && req.method === "GET") {
+      if (!tenancy) return tenancyUnavailable();
+      if (authConfig.enabled && !principal) return jsonResponse({ error: "Authentication required." }, 401);
+      const teams = await tenancy.listTeams();
+      const visible = teams.filter((team) => canReadTeam(team));
+      return jsonResponse({
+        teams: visible.map((team) => ({
+          ...team,
+          role: authConfig.enabled ? teamRoleOf(team.id) ?? orgRoleOf(team.organizationId) ?? null : "admin",
+        })),
+      });
     }
 
     const orgTeamsMatch = pathname.match(/^\/api\/v1\/organizations\/([^/]+)\/teams$/);
@@ -3743,6 +3811,8 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         }
         return jsonResponse({
           team: { ...team, role: authConfig.enabled ? teamRoleOf(teamId) ?? orgRoleOf(team.organizationId) ?? null : "admin" },
+          members: await enrichMembers(await tenancy.listTeamMembers(teamId)),
+          organizationId: team.organizationId,
         });
       }
       if (req.method === "PATCH" || req.method === "PUT") {
@@ -3787,7 +3857,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         return jsonResponse({ error: "Forbidden: team or organization membership is required.", code: "FORBIDDEN_SCOPE" }, 403);
       }
       if (req.method === "GET") {
-        return jsonResponse({ members: await tenancy.listTeamMembers(teamId) });
+        return jsonResponse({ members: await enrichMembers(await tenancy.listTeamMembers(teamId)) });
       }
       if (req.method === "POST") {
         if (!canManageTeam(team)) {
@@ -3890,7 +3960,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
     }
     const teamInviteRevokeMatch = pathname.match(
-      /^\/api\/v1\/teams\/([^/]+)\/invitations\/([^/]+)(?:\/revoke)?$/,
+      /^\/api\/v1\/teams\/([^/]+)\/invitations\/([^/]+)(?:\/(revoke|regenerate))?$/,
     );
     if (teamInviteRevokeMatch) {
       if (!tenancy) return tenancyUnavailable();
@@ -3907,6 +3977,28 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       }
       if (req.method !== "POST" && req.method !== "DELETE") {
         return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
+      }
+      if (teamInviteRevokeMatch[3] === "regenerate") {
+        let expiresInHours: unknown;
+        try {
+          const text = await req.text();
+          if (text.trim()) expiresInHours = (JSON.parse(text) as { expiresInHours?: unknown }).expiresInHours;
+        } catch {
+          return jsonResponse({ error: "Invalid JSON body." }, 400);
+        }
+        if (invite.acceptedAt) return jsonResponse({ error: "Invitation has already been used.", code: "INVITATION_USED" }, 409);
+        if (!invite.revokedAt && !(invite.expiresAt && Date.parse(invite.expiresAt) <= Date.now())) {
+          await tenancy.revokeScopedInvitation(inviteId, new Date().toISOString());
+        }
+        return createScopedInvitationRoute({
+          targetType: "team",
+          targetId: teamId,
+          email: invite.email,
+          role: invite.role,
+          allowedRoles: ["admin", "member"],
+          expiresInHours,
+          ...(actorId ? { invitedBy: actorId } : {}),
+        });
       }
       const revoked = await tenancy.revokeScopedInvitation(inviteId, new Date().toISOString());
       if (!revoked) return jsonResponse({ error: "Pending invitation not found." }, 404);
@@ -3969,6 +4061,49 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       });
     }
 
+    if (pathname === "/api/v1/scoped-invitations" && req.method === "GET") {
+      if (!tenancy) return tenancyUnavailable();
+      if (authConfig.enabled && !isInstanceAdmin) {
+        return jsonResponse({ error: "Forbidden: instance admin access is required.", code: "FORBIDDEN_ROLE" }, 403);
+      }
+      const invites = await tenancy.listScopedInvitations();
+      return jsonResponse({ invitations: invites.map(publicScopedInvitation) });
+    }
+    const inviteCandidatesMatch = pathname.match(/^\/api\/v1\/factories\/([^/]+)\/invite-candidates$/);
+    if (inviteCandidatesMatch && req.method === "GET") {
+      if (!tenancy) return tenancyUnavailable();
+      const factoryId = decodeURIComponent(inviteCandidatesMatch[1]!);
+      const factory = await deps.stateStore.getFactory(factoryId);
+      if (!factory) return jsonResponse({ error: `Factory '${factoryId}' not found.` }, 404);
+      if (factory.kind === "personal") {
+        return jsonResponse({ error: "Personal Factories have no invite candidates." }, 400);
+      }
+      const read = authorizeFactory(req, principal, authConfig.enabled, factoryId, "read");
+      if (!read.ok) return jsonResponse({ error: read.error, code: read.code }, read.status);
+      const members = await tenancy.listFactoryMembers(factoryId);
+      const memberIds = new Set(members.map((m) => m.userId));
+      let pool: Array<{ userId: string; role?: string }> = [];
+      if (factory.teamId) {
+        pool = (await tenancy.listTeamMembers(factory.teamId)).map((m) => ({ userId: m.userId, role: m.role }));
+      } else if (factory.organizationId) {
+        pool = (await tenancy.listOrganizationMembers(factory.organizationId)).map((m) => ({ userId: m.userId, role: m.role }));
+      }
+      const allUsers = (await deps.stateStore.auth?.listUsers()) ?? [];
+      const userById = new Map(allUsers.map((u) => [u.id, u]));
+      const candidates = pool
+        .filter((entry) => !memberIds.has(entry.userId))
+        .map((entry) => {
+          const user = userById.get(entry.userId);
+          return {
+            userId: entry.userId,
+            name: user?.name ?? entry.userId,
+            email: user?.email ?? "",
+            ...(entry.role ? { sourceRole: entry.role } : {}),
+          };
+        });
+      return jsonResponse({ candidates, source: factory.teamId ? "team" : factory.organizationId ? "organization" : "none" });
+    }
+
     const factoryMembersMatch = pathname.match(/^\/api\/v1\/factories\/([^/]+)\/members$/);
     if (factoryMembersMatch) {
       if (!tenancy) return tenancyUnavailable();
@@ -3979,7 +4114,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       }
       const factory = permission.factory;
       if (req.method === "GET") {
-        return jsonResponse({ members: await tenancy.listFactoryMembers(factoryId) });
+        return jsonResponse({ members: await enrichMembers(await tenancy.listFactoryMembers(factoryId)) });
       }
       if (req.method === "POST") {
         if (factory.kind === "personal") {
@@ -4117,7 +4252,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
     }
     const factoryInviteRevokeMatch = pathname.match(
-      /^\/api\/v1\/factories\/([^/]+)\/invitations\/([^/]+)(?:\/revoke)?$/,
+      /^\/api\/v1\/factories\/([^/]+)\/invitations\/([^/]+)(?:\/(revoke|regenerate))?$/,
     );
     if (factoryInviteRevokeMatch) {
       if (!tenancy) return tenancyUnavailable();
@@ -4133,6 +4268,28 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       }
       if (req.method !== "POST" && req.method !== "DELETE") {
         return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
+      }
+      if (factoryInviteRevokeMatch[3] === "regenerate") {
+        let expiresInHours: unknown;
+        try {
+          const text = await req.text();
+          if (text.trim()) expiresInHours = (JSON.parse(text) as { expiresInHours?: unknown }).expiresInHours;
+        } catch {
+          return jsonResponse({ error: "Invalid JSON body." }, 400);
+        }
+        if (invite.acceptedAt) return jsonResponse({ error: "Invitation has already been used.", code: "INVITATION_USED" }, 409);
+        if (!invite.revokedAt && !(invite.expiresAt && Date.parse(invite.expiresAt) <= Date.now())) {
+          await tenancy.revokeScopedInvitation(inviteId, new Date().toISOString());
+        }
+        return createScopedInvitationRoute({
+          targetType: "factory",
+          targetId: factoryId,
+          email: invite.email,
+          role: invite.role,
+          allowedRoles: ["owner", "manager", "approver", "viewer"],
+          expiresInHours,
+          ...(actorId ? { invitedBy: actorId } : {}),
+        });
       }
       const revoked = await tenancy.revokeScopedInvitation(inviteId, new Date().toISOString());
       if (!revoked) return jsonResponse({ error: "Pending invitation not found." }, 404);
@@ -4342,6 +4499,17 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           const send = (msg: LiveStreamMessage) => {
             if (scoped && msg.type !== "connected") {
               if (!msg.factoryId || !allowedFactories.has(msg.factoryId)) return;
+            }
+            if (authConfig.enabled && msg.type === "factory_message_updated") {
+              const payload = msg.payload as { userId?: string } | null;
+              if (!principal?.userId || payload?.userId !== principal.userId) return;
+            }
+            if (
+              authConfig.enabled &&
+              (msg.type === "question_opened" || msg.type === "question_answered")
+            ) {
+              const payload = msg.payload as { userId?: string } | null;
+              if (payload?.userId && payload.userId !== principal?.userId) return;
             }
             if (blueprintRunFilter && msg.blueprintRunId && msg.blueprintRunId !== blueprintRunFilter) return;
             if (runFilter && msg.runId && msg.runId !== runFilter) return;
@@ -4976,6 +5144,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       if (!scoped) return jsonResponse({ questions });
       const visible: UserQuestionRecord[] = [];
       for (const question of questions) {
+        if (question.userId && question.userId !== principal?.userId) continue;
         if (isFactoryInScope(principal, await resolveQuestionFactoryId(question))) {
           visible.push(question);
         }
@@ -4989,6 +5158,12 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       const existing = await deps.stateStore.getUserQuestion(questionId);
       if (!existing) {
         return jsonResponse({ error: `Question '${questionId}' not found.` }, 404);
+      }
+      if (existing.userId && authConfig.enabled && existing.userId !== principal?.userId) {
+        return jsonResponse(
+          { error: "This question belongs to another user's private Factory Manager context." },
+          403,
+        );
       }
       const decision = requireFactoryAccess(await resolveQuestionFactoryId(existing), "manageRuns");
       if (!decision.ok) return authFailure(decision);
@@ -5228,7 +5403,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
               (g) => taskIds.has(g.blueprintRunId) || runIds.has(g.runId),
             ).length;
             return {
-              factory: workspace,
+              factory: publicFactory(workspace),
               activeRunsCount,
               activeBlueprintRunsCount: activeTasksCount,
               openGatesCount,
@@ -5407,12 +5582,13 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           updatedAt: now,
         });
 
+        const publicCreated = publicFactory(workspace);
         eventBus.publish({
           type: "factory_updated",
           factoryId: workspace.id,
-          payload: workspace,
+          payload: publicCreated,
         });
-        return sendFactory({ factory: workspace, existing: false }, 201);
+        return sendFactory({ factory: publicCreated, existing: false }, 201);
       }
 
       const workspaceMessagesMatch = factoryApiPath.match(/^\/api\/v1\/factories\/([^/]+)\/messages$/);
@@ -5448,10 +5624,12 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         const redactedContent = await redactWorkspaceText(body.content.trim());
         const author = getAuthor(typeof body.author === "string" ? body.author : undefined);
 
+        const privateUserId = authConfig.enabled ? principal?.userId : undefined;
         const message = await deps.stateStore.appendFactoryMessage({
           factoryId,
           role: "user",
           content: redactedContent,
+          ...(privateUserId ? { userId: privateUserId } : {}),
           createdAt: now,
         });
 
@@ -5459,6 +5637,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           factoryId,
           kind: "user_message",
           dedupeKey: `user_message:${message.id}`,
+          ...(privateUserId ? { userId: privateUserId } : {}),
           payload: {
             messageId: message.id,
             seq: message.seq,
@@ -5576,14 +5755,15 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           });
         }
 
+        const publicAttached = publicFactory(workspace);
         eventBus.publish({
           type: "factory_updated",
           factoryId,
-          payload: workspace,
+          payload: publicAttached,
         });
 
         return sendFactory({
-          factory: workspace,
+          factory: publicAttached,
           ...(attachedRun ? { run: attachedRun } : {}),
           ...(attachedTask ? { blueprintRun: attachedTask } : {}),
         });
@@ -5606,8 +5786,10 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           afterSeqParsed !== undefined && Number.isFinite(afterSeqParsed)
             ? afterSeqParsed
             : undefined;
+        const streamUserId = authConfig.enabled ? principal?.userId : undefined;
         const backlog = await deps.stateStore.listFactoryMessages(factoryId, {
           ...(afterSeq !== undefined ? { afterSeq } : {}),
+          ...(streamUserId ? { userId: streamUserId } : {}),
           limit: 200,
         });
 
@@ -5620,6 +5802,14 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           start(controller) {
             const send = (msg: LiveStreamMessage) => {
               if (msg.factoryId && msg.factoryId !== factoryId) return;
+              if (authConfig.enabled && msg.type === "factory_message_updated") {
+                const payload = msg.payload as { userId?: string } | null;
+                if (!principal?.userId || payload?.userId !== principal.userId) return;
+              }
+              if (authConfig.enabled && (msg.type === "question_opened" || msg.type === "question_answered")) {
+                const payload = msg.payload as { userId?: string } | null;
+                if (payload?.userId && payload.userId !== principal?.userId) return;
+              }
               const serialized = serializeStreamMessage(msg, streamSchema);
               const idLine = msg.seq !== undefined ? `id: ${msg.seq}\n` : "";
               const payload = `${idLine}event: ${String(serialized.type)}\ndata: ${JSON.stringify(serialized)}\n\n`;
@@ -5677,6 +5867,114 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         });
       }
 
+      const factoryContextMatch = factoryApiPath.match(/^\/api\/v1\/factories\/([^/]+)\/context$/);
+      if (factoryContextMatch) {
+        const factoryId = decodeURIComponent(factoryContextMatch[1]!);
+        const contextAccess = denyFactoryAccess(factoryId, "read");
+        if (contextAccess) return contextAccess;
+        const factory = await deps.stateStore.getFactory(factoryId);
+        if (!factory) {
+          return sendFactory({ error: `${entityLabel} '${factoryId}' not found.` }, 404);
+        }
+        if (factory.status === "archived" && req.method !== "GET") {
+          return sendFactory(
+            { error: `Cannot change context of an archived ${entityLabel.toLowerCase()}.` },
+            409,
+          );
+        }
+        const contextUserId = privateContextUserId();
+        if (req.method === "GET") {
+          const existing = await deps.stateStore.getFactoryUserContext?.(factoryId, contextUserId);
+          const context = existing ?? {
+            factoryId,
+            userId: contextUserId,
+            preferences: {},
+            createdAt: factory.createdAt,
+            updatedAt: factory.updatedAt,
+          };
+          return sendFactory({ context });
+        }
+        if (req.method === "PATCH" || req.method === "PUT") {
+          let body: { preferences?: unknown; sessionSummary?: unknown } = {};
+          try {
+            body = (await req.json()) as typeof body;
+          } catch {
+            return sendFactory({ error: "Invalid JSON body." }, 400);
+          }
+          const hasPreferences = body.preferences !== undefined;
+          const hasSummary = body.sessionSummary !== undefined;
+          if (!hasPreferences && !hasSummary) {
+            return sendFactory(
+              { error: "Provide 'preferences' and/or 'sessionSummary'." },
+              400,
+            );
+          }
+          const patch: { preferences?: Record<string, unknown>; sessionSummary?: string | null } = {};
+          if (hasPreferences) {
+            if (
+              typeof body.preferences !== "object" ||
+              body.preferences === null ||
+              Array.isArray(body.preferences)
+            ) {
+              return sendFactory({ error: "Field 'preferences' must be an object." }, 400);
+            }
+            const entries = Object.entries(body.preferences as Record<string, unknown>);
+            if (entries.length > 40) {
+              return sendFactory({ error: "Too many preference keys." }, 400);
+            }
+            const sanitized: Record<string, unknown> = {};
+            for (const [key, value] of entries) {
+              if (!key.trim() || key.length > 64) {
+                return sendFactory(
+                  { error: "Preference keys must be 1-64 characters." },
+                  400,
+                );
+              }
+              if (typeof value === "string") {
+                sanitized[key] = await redactWorkspaceText(value.slice(0, 4_000));
+              } else if (
+                typeof value === "boolean" ||
+                value === null ||
+                (typeof value === "number" && Number.isFinite(value))
+              ) {
+                sanitized[key] = value;
+              } else {
+                return sendFactory(
+                  { error: `Preference '${key}' must be a string, number, boolean or null.` },
+                  400,
+                );
+              }
+            }
+            patch.preferences = sanitized;
+          }
+          if (hasSummary) {
+            if (body.sessionSummary !== null && typeof body.sessionSummary !== "string") {
+              return sendFactory(
+                { error: "Field 'sessionSummary' must be a string or null." },
+                400,
+              );
+            }
+            patch.sessionSummary =
+              typeof body.sessionSummary === "string"
+                ? await redactWorkspaceText(body.sessionSummary.slice(0, 16_000))
+                : null;
+          }
+          if (!deps.stateStore.saveFactoryUserContext) {
+            return sendFactory(
+              { error: "Factory context storage is unavailable." },
+              501,
+            );
+          }
+          const context = await deps.stateStore.saveFactoryUserContext(
+            factoryId,
+            contextUserId,
+            patch,
+          );
+          return sendFactory({ context });
+        }
+        return sendFactory({ error: `Method ${req.method} not allowed.` }, 405);
+      }
+
       const workspaceSingleMatch = factoryApiPath.match(/^\/api\/v1\/factories\/([^/]+)$/);
       if (workspaceSingleMatch && req.method === "GET") {
         const factoryId = decodeURIComponent(workspaceSingleMatch[1]!);
@@ -5699,28 +5997,55 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             ? afterSeqParsed
             : undefined;
 
-        const [messages, runs, tasks, allOpenGates, allOpenQuestions] = await Promise.all([
-          deps.stateStore.listFactoryMessages(factoryId, {
-            limit: messagesLimit,
-            ...(afterSeq !== undefined ? { afterSeq } : {}),
-          }),
-          deps.stateStore.listRuns({ factoryId, limit: 100 }),
-          deps.stateStore.listBlueprintRunsForFactory(factoryId, 100),
-          deps.stateStore.listOpenGates(),
-          deps.stateStore.listUserQuestions({ status: "open" }),
-        ]);
+        const contextUserId = privateContextUserId();
+        const [messages, runs, tasks, allOpenGates, allOpenQuestions, rawMembers, managerContext] =
+          await Promise.all([
+            deps.stateStore.listFactoryMessages(factoryId, {
+              limit: messagesLimit,
+              ...(afterSeq !== undefined ? { afterSeq } : {}),
+              ...(authConfig.enabled && principal?.userId ? { userId: principal.userId } : {}),
+            }),
+            deps.stateStore.listRuns({ factoryId, limit: 100 }),
+            deps.stateStore.listBlueprintRunsForFactory(factoryId, 100),
+            deps.stateStore.listOpenGates(),
+            deps.stateStore.listUserQuestions({ status: "open" }),
+            deps.stateStore.tenancy?.listFactoryMembers(factoryId) ?? Promise.resolve([]),
+            deps.stateStore.getFactoryUserContext?.(factoryId, contextUserId) ??
+              Promise.resolve(null),
+          ]);
+        const members = await enrichMembers(rawMembers);
+        const role = !authConfig.enabled
+          ? "owner"
+          : factoryMemberRole(factoryId) ?? null;
 
         const taskIds = new Set(tasks.map((t) => t.id));
         const runIds = new Set(runs.map((r) => r.id));
         const gates = allOpenGates.filter((g) => taskIds.has(g.blueprintRunId) || runIds.has(g.runId));
         const questions = allOpenQuestions.filter(
           (q) =>
-            (q.factoryId !== undefined && q.factoryId === factoryId) ||
-            (q.blueprintRunId !== undefined && taskIds.has(q.blueprintRunId)) ||
-            (q.runId !== undefined && runIds.has(q.runId)),
+            (!authConfig.enabled || !q.userId || q.userId === principal?.userId) &&
+            ((q.factoryId !== undefined && q.factoryId === factoryId) ||
+              (q.blueprintRunId !== undefined && taskIds.has(q.blueprintRunId)) ||
+              (q.runId !== undefined && runIds.has(q.runId))),
         );
 
-        return sendFactory({ factory: workspace, messages, runs, blueprintRuns: tasks, gates, questions });
+        return sendFactory({
+          factory: publicFactory(workspace),
+          role,
+          members,
+          managerContext: managerContext ?? {
+            factoryId,
+            userId: contextUserId,
+            preferences: {},
+            createdAt: workspace.createdAt,
+            updatedAt: workspace.updatedAt,
+          },
+          messages,
+          runs,
+          blueprintRuns: tasks,
+          gates,
+          questions,
+        });
       }
 
       if (workspaceSingleMatch && req.method === "PATCH") {
@@ -5847,18 +6172,40 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
               error: `${entityLabel} '${factoryId}' version conflict: expected ${expectedVersion}, current is ${current.version}.`,
               code: factoryConflictCode,
               currentVersion: current.version,
-              factory: current,
+              factory: publicFactory(current),
             },
             409,
           );
         }
 
+        const publicUpdated = publicFactory(updated);
         eventBus.publish({
           type: "factory_updated",
           factoryId: updated.id,
-          payload: updated,
+          payload: publicUpdated,
         });
-        return sendFactory({ factory: updated });
+        return sendFactory({ factory: publicUpdated });
+      }
+
+      if (workspaceSingleMatch && req.method === "DELETE") {
+        const factoryId = decodeURIComponent(workspaceSingleMatch[1]!);
+        const factory = await deps.stateStore.getFactory(factoryId);
+        if (!factory) {
+          return sendFactory({ error: `${entityLabel} '${factoryId}' not found.` }, 404);
+        }
+        if (factory.kind === "personal") {
+          return sendFactory(
+            { error: "Personal Factories cannot be deleted.", code: "PERSONAL_FACTORY" },
+            409,
+          );
+        }
+        const deleteAccess = denyFactoryAccess(factoryId, "manageFactory");
+        if (deleteAccess) return deleteAccess;
+        if (!deps.stateStore.deleteFactory) {
+          return sendFactory({ error: `${entityLabel} deletion is not supported.` }, 501);
+        }
+        await deps.stateStore.deleteFactory(factoryId);
+        return sendFactory({ ok: true });
       }
 
       // === Promote Workspace to factory/ PR (/api/v1/factories/:id/promote-factory-pr) ===

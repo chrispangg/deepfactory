@@ -717,6 +717,9 @@ export function checkAuthenticatedRequest(
   }
   if (MUTATING_METHODS.has(req.method.toUpperCase()) && principal.role === "viewer") {
     const pathname = new URL(req.url).pathname;
+    if (pathname === "/api/v1/invitations/accept") {
+      return { ok: true, authEnabled: true, principal };
+    }
     if (/^\/api\/gates\/[^/]+\/respond$/.test(pathname)) {
       return {
         ok: false,

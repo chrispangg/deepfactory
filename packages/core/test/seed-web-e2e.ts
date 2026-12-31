@@ -11,6 +11,7 @@ const accounts = [
   { name: "ada", email: "ada@example.com", role: "admin", key: "e2e-admin-key" },
   { name: "omar", email: "omar@example.com", role: "member", key: "e2e-operator-key" },
   { name: "vera", email: "vera@example.com", role: "viewer", key: "e2e-viewer-key" },
+  { name: "sam", email: "sam@example.com", role: "member", key: "e2e-sam-key" },
 ];
 // Shared Factory used by signed-in browser tests so the viewer reads work the operator starts
 // through an explicit Factory viewer membership. Keep in sync with SHARED_FACTORY_ID in
@@ -77,4 +78,5 @@ if (!shared) {
 }
 await store.tenancy!.upsertFactoryMember(SHARED_FACTORY_ID, "usr_omar", "owner");
 await store.tenancy!.upsertFactoryMember(SHARED_FACTORY_ID, "usr_vera", "viewer");
+await store.tenancy!.upsertFactoryMember(SHARED_FACTORY_ID, "usr_sam", "manager");
 store.close();

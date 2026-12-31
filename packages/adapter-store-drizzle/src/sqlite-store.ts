@@ -68,6 +68,8 @@ import type {
   FactoryMessageRecord,
   FactoryMessageRole,
   FactoryRecord,
+  FactoryUserContextPatch,
+  FactoryUserContextRecord,
   FactoryStatus,
   FactoryUpdatePatch,
   OrganizationMemberRecord,
@@ -174,6 +176,7 @@ CREATE TABLE IF NOT EXISTS factory_messages (
   seq INTEGER NOT NULL,
   role TEXT NOT NULL,
   content TEXT NOT NULL,
+  user_id TEXT,
   tool_calls_json TEXT,
   trigger_event_ids_json TEXT,
   usage_json TEXT,
@@ -187,6 +190,7 @@ CREATE TABLE IF NOT EXISTS coordinator_events (
   factory_id TEXT NOT NULL REFERENCES factories(id) ON DELETE CASCADE,
   kind TEXT NOT NULL,
   dedupe_key TEXT,
+  user_id TEXT,
   payload_json TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'pending',
   attempts INTEGER NOT NULL DEFAULT 0,
@@ -197,6 +201,17 @@ CREATE TABLE IF NOT EXISTS coordinator_events (
 );
 CREATE INDEX IF NOT EXISTS idx_coord_events_factory_status_avail ON coordinator_events (factory_id, status, available_at);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_coord_events_dedupe ON coordinator_events (factory_id, dedupe_key) WHERE dedupe_key IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS factory_user_context (
+  factory_id TEXT NOT NULL REFERENCES factories(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL,
+  preferences_json TEXT NOT NULL DEFAULT '{}',
+  session_summary TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (factory_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_factory_user_context_factory_user ON factory_user_context (factory_id, user_id);
 
 CREATE TABLE IF NOT EXISTS factory_snapshots (
   id TEXT PRIMARY KEY,
@@ -332,6 +347,7 @@ CREATE TABLE IF NOT EXISTS user_questions (
   run_id TEXT,
   blueprint_run_id TEXT,
   factory_id TEXT,
+  user_id TEXT,
   questions_json TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'open',
   answers_json TEXT,
@@ -824,6 +840,7 @@ function mapUserQuestionRow(row: Record<string, unknown>): UserQuestionRecord {
     ...(row.run_id != null ? { runId: String(row.run_id) } : {}),
     ...(row.blueprint_run_id != null ? { blueprintRunId: String(row.blueprint_run_id) } : {}),
     ...(row.factory_id != null ? { factoryId: String(row.factory_id) } : {}),
+    ...(row.user_id != null ? { userId: String(row.user_id) } : {}),
     questions: JSON.parse(String(row.questions_json)) as UserQuestionRecord["questions"],
     status: String(row.status) as UserQuestionRecord["status"],
     ...(rawAnswers != null
@@ -883,6 +900,7 @@ function mapFactoryMessageRow(
     seq: row.seq,
     role: row.role as FactoryMessageRole,
     content: row.content,
+    ...(row.userId != null ? { userId: row.userId } : {}),
     ...(row.toolCallsJson ? { toolCalls: JSON.parse(row.toolCallsJson) as unknown[] } : {}),
     ...(row.triggerEventIdsJson
       ? { triggerEventIds: JSON.parse(row.triggerEventIdsJson) as string[] }
@@ -900,6 +918,7 @@ function mapCoordinatorEventRow(
     factoryId: row.factoryId,
     kind: row.kind as CoordinatorEventKind,
     ...(row.dedupeKey != null ? { dedupeKey: row.dedupeKey } : {}),
+    ...(row.userId != null ? { userId: row.userId } : {}),
     payload: JSON.parse(row.payloadJson) as Record<string, unknown>,
     status: row.status as CoordinatorEventStatus,
     attempts: row.attempts,
@@ -907,6 +926,17 @@ function mapCoordinatorEventRow(
     ...(row.errorMessage != null ? { errorMessage: row.errorMessage } : {}),
     createdAt: row.createdAt,
     ...(row.processedAt != null ? { processedAt: row.processedAt } : {}),
+  };
+}
+
+function mapFactoryUserContextRow(row: Record<string, unknown>): FactoryUserContextRecord {
+  return {
+    factoryId: String(row.factory_id),
+    userId: String(row.user_id),
+    preferences: JSON.parse(String(row.preferences_json || "{}")) as Record<string, unknown>,
+    ...(row.session_summary != null ? { sessionSummary: String(row.session_summary) } : {}),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
   };
 }
 
@@ -1561,6 +1591,25 @@ function createSqliteTenancyStore(sqlite: Database): TenancyStore {
           String(factory.id),
         );
         insertFactoryMember(String(factory.id), owner, "owner", now);
+        run("UPDATE factory_messages SET user_id = ? WHERE factory_id = ? AND user_id IS NULL", owner, String(factory.id));
+        run("UPDATE coordinator_events SET user_id = ? WHERE factory_id = ? AND user_id IS NULL", owner, String(factory.id));
+        run("UPDATE user_questions SET user_id = ? WHERE factory_id = ? AND user_id IS NULL", owner, String(factory.id));
+        const legacySummary = factory.session_summary != null ? String(factory.session_summary) : null;
+        if (legacySummary) {
+          run(
+            `INSERT INTO factory_user_context (factory_id, user_id, preferences_json, session_summary, created_at, updated_at)
+             VALUES (?, ?, '{}', ?, ?, ?)
+             ON CONFLICT(factory_id, user_id) DO UPDATE SET
+               session_summary = COALESCE(factory_user_context.session_summary, excluded.session_summary),
+               updated_at = excluded.updated_at`,
+            String(factory.id),
+            owner,
+            legacySummary,
+            now,
+            now,
+          );
+          run("UPDATE factories SET session_summary = NULL WHERE id = ?", String(factory.id));
+        }
         for (const user of legacyUsers) {
           const userId = String(user.id);
           if (userId === owner) continue;
@@ -1885,6 +1934,14 @@ export class SqliteStateStore implements StateStore {
   }
 
   private migrateTenancyDefaults(): void {
+    const ownedFactories = this.sqlite
+      .query<{ id: string; owner_user_id: string }, []>(
+        "SELECT id, owner_user_id FROM factories WHERE owner_user_id IS NOT NULL",
+      )
+      .all();
+    for (const factory of ownedFactories) {
+      this.assignPrivateDataSync(factory.id, factory.owner_user_id);
+    }
     const users = this.sqlite
       .query<{ id: string; name: string; email: string; role: string }, []>(
         "SELECT id, name, email, role FROM auth_users ORDER BY created_at ASC, id ASC",
@@ -1915,6 +1972,40 @@ export class SqliteStateStore implements StateStore {
           email: user.email,
         })
         .catch(() => {});
+    }
+  }
+
+  private assignPrivateDataSync(factoryId: string, userId: string): void {
+    this.sqlite
+      .query("UPDATE factory_messages SET user_id = ? WHERE factory_id = ? AND user_id IS NULL")
+      .run(userId, factoryId);
+    this.sqlite
+      .query("UPDATE coordinator_events SET user_id = ? WHERE factory_id = ? AND user_id IS NULL")
+      .run(userId, factoryId);
+    const factory = this.sqlite
+      .query<{ session_summary: string | null }, [string]>(
+        "SELECT session_summary FROM factories WHERE id = ?",
+      )
+      .get(factoryId);
+    if (factory?.session_summary) {
+      const now = new Date().toISOString();
+      const existing = this.sqlite
+        .query<{ session_summary: string | null; created_at: string }, [string, string]>(
+          "SELECT session_summary, created_at FROM factory_user_context WHERE factory_id = ? AND user_id = ?",
+        )
+        .get(factoryId, userId);
+      const summary = existing?.session_summary ?? factory.session_summary;
+      this.sqlite
+        .query(
+          `INSERT INTO factory_user_context
+           (factory_id, user_id, preferences_json, session_summary, created_at, updated_at)
+           VALUES (?, ?, '{}', ?, ?, ?)
+           ON CONFLICT(factory_id, user_id) DO UPDATE SET
+             session_summary = excluded.session_summary,
+             updated_at = excluded.updated_at`,
+        )
+        .run(factoryId, userId, summary, existing?.created_at ?? now, now);
+      this.sqlite.query("UPDATE factories SET session_summary = NULL WHERE id = ?").run(factoryId);
     }
   }
 
@@ -2026,6 +2117,9 @@ export class SqliteStateStore implements StateStore {
       ["blueprint_runs", EXTRA_BLUEPRINT_RUN_COLUMNS],
       ["gates", [["kind", "TEXT"]]],
       ["benchmark_trials", EXTRA_BENCHMARK_TRIAL_COLUMNS],
+      ["factory_messages", [["user_id", "TEXT"]]],
+      ["coordinator_events", [["user_id", "TEXT"]]],
+      ["user_questions", [["user_id", "TEXT"]]],
     ];
     for (const [table, columns] of extraColumns) {
       const existing = new Set(
@@ -2043,6 +2137,7 @@ export class SqliteStateStore implements StateStore {
     this.sqlite.exec(`
       CREATE INDEX IF NOT EXISTS idx_runs_factory ON runs (factory_id, updated_at DESC);
       CREATE INDEX IF NOT EXISTS idx_blueprint_runs_factory ON blueprint_runs (factory_id, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_factory_messages_factory_user_seq ON factory_messages (factory_id, user_id, seq);
     `);
   }
 
@@ -2888,14 +2983,15 @@ export class SqliteStateStore implements StateStore {
     this.sqlite
       .query(
         `INSERT INTO user_questions
-         (id, run_id, blueprint_run_id, factory_id, questions_json, status, answers_json, answered_by, created_at, answered_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (id, run_id, blueprint_run_id, factory_id, user_id, questions_json, status, answers_json, answered_by, created_at, answered_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         question.id,
         question.runId ?? null,
         question.blueprintRunId ?? null,
         question.factoryId ?? null,
+        question.userId ?? null,
         JSON.stringify(question.questions),
         question.status,
         question.answers ? JSON.stringify(question.answers) : null,
@@ -2918,6 +3014,7 @@ export class SqliteStateStore implements StateStore {
     runId?: string;
     blueprintRunId?: string;
     factoryId?: string;
+    userId?: string;
     status?: UserQuestionRecord["status"];
   } = {}): Promise<UserQuestionRecord[]> {
     const conds: string[] = [];
@@ -2933,6 +3030,10 @@ export class SqliteStateStore implements StateStore {
     if (filter.factoryId !== undefined) {
       conds.push("factory_id = ?");
       params.push(filter.factoryId);
+    }
+    if (filter.userId !== undefined) {
+      conds.push("user_id = ?");
+      params.push(filter.userId);
     }
     if (filter.status !== undefined) {
       conds.push("status = ?");
@@ -3461,6 +3562,10 @@ export class SqliteStateStore implements StateStore {
     return row ? mapFactoryRow(row) : null;
   }
 
+  async deleteFactory(id: string): Promise<boolean> {
+    return this.sqlite.query("DELETE FROM factories WHERE id = ?").run(id).changes > 0;
+  }
+
   async listFactories(filter: FactoryListFilter = {}): Promise<FactoryRecord[]> {
     const conditions = [];
     if (filter.status) {
@@ -3615,6 +3720,7 @@ export class SqliteStateStore implements StateStore {
           seq,
           role: msg.role,
           content: msg.content,
+          userId: msg.userId ?? null,
           toolCallsJson: msg.toolCalls ? JSON.stringify(msg.toolCalls) : null,
           triggerEventIdsJson: msg.triggerEventIds ? JSON.stringify(msg.triggerEventIds) : null,
           usageJson: msg.usage ? JSON.stringify(msg.usage) : null,
@@ -3628,6 +3734,7 @@ export class SqliteStateStore implements StateStore {
         seq,
         role: msg.role,
         content: msg.content,
+        ...(msg.userId ? { userId: msg.userId } : {}),
         ...(msg.toolCalls ? { toolCalls: msg.toolCalls } : {}),
         ...(msg.triggerEventIds ? { triggerEventIds: msg.triggerEventIds } : {}),
         ...(msg.usage ? { usage: msg.usage } : {}),
@@ -3639,19 +3746,18 @@ export class SqliteStateStore implements StateStore {
 
   async listFactoryMessages(
     factoryId: string,
-    options: { limit?: number; afterSeq?: number } = {},
+    options: { limit?: number; afterSeq?: number; userId?: string } = {},
   ): Promise<FactoryMessageRecord[]> {
     const limit = clampLimit(options.limit, 100, 200);
+    const filters = [eq(schema.factoryMessages.factoryId, factoryId)];
+    if (options.userId !== undefined) {
+      filters.push(eq(schema.factoryMessages.userId, options.userId));
+    }
     if (options.afterSeq !== undefined) {
       const rows = this.db
         .select()
         .from(schema.factoryMessages)
-        .where(
-          and(
-            eq(schema.factoryMessages.factoryId, factoryId),
-            gt(schema.factoryMessages.seq, options.afterSeq),
-          ),
-        )
+        .where(and(...filters, gt(schema.factoryMessages.seq, options.afterSeq)))
         .orderBy(asc(schema.factoryMessages.seq))
         .limit(limit)
         .all();
@@ -3661,12 +3767,71 @@ export class SqliteStateStore implements StateStore {
     const rows = this.db
       .select()
       .from(schema.factoryMessages)
-      .where(eq(schema.factoryMessages.factoryId, factoryId))
+      .where(and(...filters))
       .orderBy(desc(schema.factoryMessages.seq))
       .limit(limit)
       .all();
     rows.reverse();
     return rows.map(mapFactoryMessageRow);
+  }
+
+  async getFactoryUserContext(
+    factoryId: string,
+    userId: string,
+  ): Promise<FactoryUserContextRecord | null> {
+    const row = this.sqlite
+      .query<Record<string, unknown>, [string, string]>(
+        "SELECT * FROM factory_user_context WHERE factory_id = ? AND user_id = ?",
+      )
+      .get(factoryId, userId);
+    return row ? mapFactoryUserContextRow(row) : null;
+  }
+
+  async saveFactoryUserContext(
+    factoryId: string,
+    userId: string,
+    patch: FactoryUserContextPatch,
+  ): Promise<FactoryUserContextRecord> {
+    const existing = await this.getFactoryUserContext(factoryId, userId);
+    const now = new Date().toISOString();
+    const preferences = {
+      ...(existing?.preferences ?? {}),
+      ...(patch.preferences ?? {}),
+    };
+    const sessionSummary =
+      patch.sessionSummary !== undefined
+        ? patch.sessionSummary
+        : (existing?.sessionSummary ?? null);
+    this.sqlite
+      .query(
+        `INSERT INTO factory_user_context
+         (factory_id, user_id, preferences_json, session_summary, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(factory_id, user_id) DO UPDATE SET
+           preferences_json = excluded.preferences_json,
+           session_summary = excluded.session_summary,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        factoryId,
+        userId,
+        JSON.stringify(preferences),
+        sessionSummary,
+        existing?.createdAt ?? now,
+        now,
+      );
+    return {
+      factoryId,
+      userId,
+      preferences,
+      ...(sessionSummary ? { sessionSummary } : {}),
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    };
+  }
+
+  async assignFactoryPrivateDataToUser(factoryId: string, userId: string): Promise<void> {
+    this.assignPrivateDataSync(factoryId, userId);
   }
 
   async enqueueCoordinatorEvent(
@@ -3687,8 +3852,8 @@ export class SqliteStateStore implements StateStore {
     const res = this.sqlite
       .query(
         `INSERT INTO coordinator_events
-           (id, factory_id, kind, dedupe_key, payload_json, status, attempts, available_at, error_message, created_at, processed_at)
-         VALUES (?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, NULL)
+           (id, factory_id, kind, dedupe_key, user_id, payload_json, status, attempts, available_at, error_message, created_at, processed_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, NULL)
          ON CONFLICT (factory_id, dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING`,
       )
       .run(
@@ -3696,6 +3861,7 @@ export class SqliteStateStore implements StateStore {
         event.factoryId,
         event.kind,
         dedupeKey,
+        event.userId ?? null,
         payloadJson,
         availableAt,
         event.errorMessage ?? null,
@@ -3709,6 +3875,7 @@ export class SqliteStateStore implements StateStore {
       factoryId: event.factoryId,
       kind: event.kind,
       ...(dedupeKey ? { dedupeKey } : {}),
+      ...(event.userId ? { userId: event.userId } : {}),
       payload: event.payload ?? {},
       status: "pending",
       attempts: 0,
