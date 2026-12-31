@@ -42,21 +42,21 @@ import { useFollowOutput } from "@/lib/use-follow-output";
 import { useMediaQuery, WIDE_SCREEN } from "@/lib/use-media-query";
 import { cn } from "@/lib/utils";
 import type {
-  CreateProjectTaskRequest,
+  CreateTaskRequest,
   FactoryInfo,
   GateRecord,
-  ProjectDocumentContentResponse,
-  ProjectDocumentRecord,
-  ProjectDocumentRevisionRecord,
-  ProjectTaskRecord,
-  PromoteWorkspaceFactoryPrRequest,
-  PromoteWorkspaceFactoryPrResponse,
-  RollbackProjectDocumentRequest,
-  UpdateProjectTaskRequest,
-  UpdateWorkspaceRequest,
-  UpsertProjectDocumentRequest,
+  LibraryDocumentContentResponse,
+  LibraryDocumentRecord,
+  LibraryDocumentRevisionRecord,
+  TaskRecord,
+  PromoteFactoryPrRequest,
+  PromoteFactoryPrResponse,
+  RollbackLibraryDocumentRequest,
+  UpdateTaskRequest,
+  UpdateFactoryRequest,
+  UpsertLibraryDocumentRequest,
   UserQuestionRecord,
-  WorkspaceDetailResponse,
+  FactoryDetailResponse,
 } from "@/types/api";
 import type {
   DocumentMutationResult,
@@ -147,8 +147,8 @@ const DROP_ZONE_LABELS: Record<DropZone, string> = {
   center: "Move here",
 };
 
-function multiplexerStorageKey(workspaceId: string): string {
-  return `deepfactory:manager-multiplexer:${workspaceId}`;
+function multiplexerStorageKey(factoryId: string): string {
+  return `deepfactory:manager-multiplexer:${factoryId}`;
 }
 
 function tileFromId(id: string): MultiplexerTile | null {
@@ -249,9 +249,9 @@ function serializePersistedNode(node: MultiplexerNode): unknown {
   };
 }
 
-function loadMultiplexerLayout(workspaceId: string): MultiplexerLayoutState {
+function loadMultiplexerLayout(factoryId: string): MultiplexerLayoutState {
   const fallback = defaultMultiplexerLayout();
-  const raw = browserStorage.get(multiplexerStorageKey(workspaceId));
+  const raw = browserStorage.get(multiplexerStorageKey(factoryId));
   if (!raw) return fallback;
   try {
     const parsed = JSON.parse(raw) as {
@@ -362,10 +362,10 @@ export function FactoryManagerView({
   onNewWorkspace,
   renderWorkerInspector,
 }: {
-  detail: WorkspaceDetailResponse;
+  detail: FactoryDetailResponse;
   workspaceRequests: RequestItem[];
-  projectTasks: ProjectTaskRecord[];
-  documents: ProjectDocumentRecord[];
+  projectTasks: TaskRecord[];
+  documents: LibraryDocumentRecord[];
   documentsRevision: number;
   factory: FactoryInfo | undefined;
   isSampleMode: boolean;
@@ -380,27 +380,27 @@ export function FactoryManagerView({
   isStale: boolean;
   onDismissError: () => void;
   onSendMessage: (content: string) => Promise<boolean>;
-  onUpdateWorkspace: (patch: UpdateWorkspaceRequest) => Promise<boolean>;
+  onUpdateWorkspace: (patch: UpdateFactoryRequest) => Promise<boolean>;
   onStopRun: (runId: string) => Promise<boolean>;
-  onStopTask: (taskId: string) => Promise<boolean>;
+  onStopTask: (blueprintRunId: string) => Promise<boolean>;
   onAnswerGate: (gate: GateRecord, answer: FactoryManagerGateAnswer) => Promise<boolean>;
   onAnswerQuestion?: (
     question: UserQuestionRecord,
     answers: QuestionAnswerInput[],
   ) => Promise<boolean>;
-  onCreateProjectTask: (body: CreateProjectTaskRequest) => Promise<TaskMutationResult>;
+  onCreateProjectTask: (body: CreateTaskRequest) => Promise<TaskMutationResult>;
   onUpdateProjectTask: (
-    taskId: string,
-    patch: UpdateProjectTaskRequest,
+    blueprintRunId: string,
+    patch: UpdateTaskRequest,
   ) => Promise<TaskMutationResult>;
-  onDeleteProjectTask: (taskId: string, expectedVersion?: number) => Promise<TaskMutationResult>;
+  onDeleteProjectTask: (blueprintRunId: string, expectedVersion?: number) => Promise<TaskMutationResult>;
   onReadDocumentContent: (target: {
     path?: string;
     id?: string;
     version?: number;
-  }) => Promise<ProjectDocumentContentResponse | null>;
-  onListDocumentRevisions: (documentId: string) => Promise<ProjectDocumentRevisionRecord[]>;
-  onUpsertDocument: (body: UpsertProjectDocumentRequest) => Promise<DocumentMutationResult>;
+  }) => Promise<LibraryDocumentContentResponse | null>;
+  onListDocumentRevisions: (documentId: string) => Promise<LibraryDocumentRevisionRecord[]>;
+  onUpsertDocument: (body: UpsertLibraryDocumentRequest) => Promise<DocumentMutationResult>;
   onDeleteDocument: (target: {
     id?: string;
     path?: string;
@@ -409,11 +409,11 @@ export function FactoryManagerView({
   }) => Promise<DocumentMutationResult>;
   onRollbackDocument: (
     documentId: string,
-    body: RollbackProjectDocumentRequest,
+    body: RollbackLibraryDocumentRequest,
   ) => Promise<DocumentMutationResult>;
   onPromoteFactoryPr: (
-    body: PromoteWorkspaceFactoryPrRequest,
-  ) => Promise<PromoteWorkspaceFactoryPrResponse | null>;
+    body: PromoteFactoryPrRequest,
+  ) => Promise<PromoteFactoryPrResponse | null>;
   onNewWorkspace?: () => void;
   renderWorkerInspector: (props: {
     targetId: string;
@@ -423,7 +423,7 @@ export function FactoryManagerView({
   }) => ReactNode;
 }) {
   const isWideScreen = useMediaQuery(WIDE_SCREEN);
-  const { workspace, messages, runs, tasks, gates } = detail;
+  const { factory: workspace, messages, runs, blueprintRuns: tasks, gates } = detail;
   const [layout, setLayout] = useState<MultiplexerLayoutState>(() =>
     loadMultiplexerLayout(workspace.id),
   );
@@ -881,7 +881,7 @@ export function FactoryManagerView({
       if (run?.stageName) return stageLabel(run.stageName);
       if (run?.title) return run.title;
       if (run?.workerName) return run.workerName;
-      const task = question.taskId ? tasks.find((candidate) => candidate.id === question.taskId) : undefined;
+      const task = question.blueprintRunId ? tasks.find((candidate) => candidate.id === question.blueprintRunId) : undefined;
       return task?.prompt ?? "Factory Manager";
     },
     [runs, tasks],
@@ -889,12 +889,12 @@ export function FactoryManagerView({
 
   const gateLabel = useCallback(
     (gate: GateRecord) => {
-      const task = tasks.find((t) => t.id === gate.taskId);
+      const task = tasks.find((t) => t.id === gate.blueprintRunId);
       const taskTitle = task?.prompt
         ? task.prompt.length > 42
           ? `${task.prompt.slice(0, 42)}…`
           : task.prompt
-        : gate.taskId;
+        : gate.blueprintRunId;
       return `${taskTitle} › ${stageLabel(gate.stageName)}`;
     },
     [tasks],
@@ -948,8 +948,8 @@ export function FactoryManagerView({
   const isPaused = workspace.status === "paused";
 
   const handleStopItem = (item: RequestItem) => {
-    if (item.taskId) {
-      void onStopTask(item.taskId);
+    if (item.blueprintRunId) {
+      void onStopTask(item.blueprintRunId);
     } else {
       void onStopRun(item.id);
     }
@@ -1016,7 +1016,7 @@ export function FactoryManagerView({
             <ApprovalList
               alwaysShowLabels
               approvals={waitingGates.map((gate) => {
-                const target = gate.taskId || gate.runId;
+                const target = gate.blueprintRunId || gate.runId;
                 return {
                   gate,
                   label: gateLabel(gate),
@@ -1034,7 +1034,7 @@ export function FactoryManagerView({
                 inputRef.current?.focus();
               }}
               onToggleChanges={(gate) => {
-                const target = gate.taskId || gate.runId;
+                const target = gate.blueprintRunId || gate.runId;
                 const alreadyShowing =
                   activeTile?.kind === "inspector" &&
                   activeTile.targetId === target &&
@@ -1173,7 +1173,7 @@ export function FactoryManagerView({
     if (tile.kind === "library") {
       return (
         <WorkspaceLibraryPanel
-          workspaceId={workspace.id}
+          factoryId={workspace.id}
           documents={documents}
           documentsRevision={documentsRevision}
           isSampleMode={isSampleMode}

@@ -1,4 +1,4 @@
-import type { GateRecord, RunRecord, TaskRecord } from "@deepagentsdk/factory-protocol";
+import type { GateRecord, RunRecord, BlueprintRunRecord } from "@deepagentsdk/factory-protocol";
 import type { CompiledFactory, ResolvedBlueprintStage } from "@deepagentsdk/factory-spec";
 
 /** What the foreman can decide after a stage run (or after reading worker answers). */
@@ -16,7 +16,7 @@ export type ForemanAction =
 
 /** What the foreman is told before each decision. */
 export interface ForemanDecisionContext {
-  taskId: string;
+  blueprintRunId: string;
   taskPrompt: string;
   factoryName: string;
   /** Stage whose work just ended. */
@@ -122,9 +122,9 @@ export function readForemanActionFromRun(run: RunRecord): ForemanAction | null {
 }
 
 /** The prompt that opens the foreman's long-lived conversation when a task is accepted. */
-export function buildForemanIntakePrompt(factoryName: string, taskId: string, taskPrompt: string): string {
+export function buildForemanIntakePrompt(factoryName: string, blueprintRunId: string, taskPrompt: string): string {
   return [
-    `You are the Factory Foreman for the factory "${factoryName}" and the work item ${taskId}.`,
+    `You are the Factory Foreman for the factory "${factoryName}" and the work item ${blueprintRunId}.`,
     "A Blueprint task has just arrived. You will receive a follow-up after each stage finishes with its outputs and outgoing edges, and you will choose the next declared stage, open gates, ask the user, message workers, or finish.",
     "For now, acknowledge the work item briefly. Do not invent stages or call control tools before a decision request.",
     "",
@@ -136,7 +136,7 @@ export function buildForemanIntakePrompt(factoryName: string, taskId: string, ta
 /** The prompt a foreman agent run is given for one decision. */
 export function buildForemanDecisionPrompt(ctx: ForemanDecisionContext): string {
   const lines: string[] = [];
-  lines.push(`You are the Factory Foreman for the factory "${ctx.factoryName}" and the work item ${ctx.taskId}.`);
+  lines.push(`You are the Factory Foreman for the factory "${ctx.factoryName}" and the work item ${ctx.blueprintRunId}.`);
   lines.push(
     "You coordinate the Blueprint: read the finished stage's outputs, then choose exactly one action. " +
       "Only choose stages and gates the Blueprint declares. Reply with one control-tool call, or with JSON " +
@@ -250,6 +250,6 @@ export function gatesForDecision(
 }
 
 /** Whether a task record is still running work a foreman can decide about. */
-export function taskIsOpenForForeman(task: TaskRecord): boolean {
+export function taskIsOpenForForeman(task: BlueprintRunRecord): boolean {
   return task.status === "running" || task.status === "waiting_on_gate" || task.status === "queued";
 }

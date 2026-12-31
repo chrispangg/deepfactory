@@ -126,6 +126,8 @@ Check `bun`, `git`, and `docker` availability, validate `factory.yaml`, verify r
 deepfactory doctor examples/sample-factory --runtime examples/runtime.local.yaml
 ```
 
+The CLI keeps the existing command surface and stable IDs (`ws-*`, `ptask-*`, `task-*`, `run-*`, `DF-N`). The server's canonical Factory API is `/api/v1/factories`; `/api/v1/workspaces` and `task cancel|retry` remain available as compatibility aliases in this release.
+
 ## Sending Work (`deepfactory send`)
 
 Connect to a server once, then send it work from any repo:

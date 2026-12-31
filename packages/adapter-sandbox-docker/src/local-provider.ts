@@ -95,7 +95,7 @@ export class LocalSandboxProvider implements SandboxProvider {
     return {
       sandboxId,
       providerId: this.id,
-      taskId: req.taskId,
+      blueprintRunId: req.blueprintRunId,
       runId: req.runId,
       workspaceDir,
       rootDir,

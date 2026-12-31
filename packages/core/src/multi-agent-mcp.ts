@@ -11,17 +11,17 @@ import type { CloudAgentRunEngine } from "./cloud-agent-runner.ts";
 import {
   COORDINATOR_TOOLS,
   executeCoordinatorTool,
-  executeWorkspaceLibraryTool,
+  executeFactoryLibraryTool,
   WORKSPACE_LIBRARY_TOOL_NAMES,
   WORKSPACE_LIBRARY_TOOLS,
 } from "./coordinator-tools.ts";
 import type { BlueprintOrchestrator } from "./orchestrator.ts";
 import { findRootSession } from "./task-sessions.ts";
 import type {
-  ProjectDocumentUpdatedCallback,
-  ProjectTaskUpdatedCallback,
+  LibraryDocumentUpdatedCallback,
+  TaskUpdatedCallback,
 } from "./project-task-sync.ts";
-import { normalizeAllowedWritePaths, type WorkspaceLibrary } from "./workspace-library.ts";
+import { normalizeAllowedWritePaths, type FactoryLibrary } from "./workspace-library.ts";
 import { presentInlineSubagent } from "./in-sandbox-subagents.ts";
 import { normalizeUserQuestions } from "./user-questions.ts";
 
@@ -31,9 +31,11 @@ export const MULTI_AGENT_MCP_SERVER_NAME = "deepfactory-agents";
 export type RunScopedTokenRole = "coordinator" | "worker";
 
 export interface RunScopedTokenClaims {
+  factoryId?: string;
+  /** Legacy alias accepted while minting; new tokens always carry `factoryId`. */
   workspaceId?: string;
   role?: RunScopedTokenRole;
-  /** Optional explicit Workspace Library paths a workspace worker is permitted to write. */
+  /** Optional explicit Factory Library paths a factory worker is permitted to write. */
   allowedWritePaths?: string[];
 }
 
@@ -42,11 +44,13 @@ export interface RunScopedTokenPayload {
   /** When the token was issued, in milliseconds. It stops working once the run ends after this. */
   iat: number;
   exp: number;
-  /** Optional workspace scope for Factory Manager or workspace-linked turns. */
+  /** Optional factory scope for Factory Manager or factory-linked turns. */
+  factoryId?: string;
+  /** Legacy pre-vocabulary workspace claim accepted during the compatibility window. */
   workspaceId?: string;
   /** Optional role claim ("coordinator" unlocks coordinator tools; defaults to "worker"). */
   role?: RunScopedTokenRole;
-  /** Optional explicit normalized Workspace Library paths permitted for worker writes. */
+  /** Optional explicit normalized Factory Library paths permitted for worker writes. */
   allowedWritePaths?: string[];
 }
 
@@ -70,7 +74,7 @@ function signPayload(encodedPayload: string, secret: string): string {
  * Mints a stateless HMAC-SHA256 bearer token scoped strictly to a single Cloud Agent Run
  * (or to a Factory Manager workspace when `claims.role === "coordinator"`).
  * Passed into the sandbox's `deepfactory-agents` MCP headers so an in-sandbox agent
- * can call its allowed tools without being able to spoof another runId or workspaceId.
+ * can call its allowed tools without being able to spoof another runId or factoryId.
  */
 export function createRunScopedToken(
   runId: string,
@@ -78,15 +82,15 @@ export function createRunScopedToken(
   ttlSec = 24 * 60 * 60,
   claims?: RunScopedTokenClaims,
 ): string {
-  const workspaceId = claims?.workspaceId?.trim() || undefined;
+  const factoryId = claims?.factoryId?.trim() || claims?.workspaceId?.trim() || undefined;
   const role = claims?.role;
-  if (role === "coordinator" && !workspaceId) {
-    throw new Error("Coordinator-scoped MCP token requires a non-empty 'workspaceId' claim.");
+  if (role === "coordinator" && !factoryId) {
+    throw new Error("Coordinator-scoped MCP token requires a non-empty 'factoryId' claim.");
   }
   let allowedWritePaths: string[] | undefined;
   if (claims?.allowedWritePaths && claims.allowedWritePaths.length > 0) {
-    if (!workspaceId) {
-      throw new Error("MCP token 'allowedWritePaths' claim requires a non-empty 'workspaceId' claim.");
+    if (!factoryId) {
+      throw new Error("MCP token 'allowedWritePaths' claim requires a non-empty 'factoryId' claim.");
     }
     allowedWritePaths = normalizeAllowedWritePaths(claims.allowedWritePaths);
   }
@@ -94,7 +98,7 @@ export function createRunScopedToken(
     runId,
     iat: Date.now(),
     exp: Math.floor(Date.now() / 1000) + ttlSec,
-    ...(workspaceId ? { workspaceId } : {}),
+    ...(factoryId ? { factoryId } : {}),
     ...(role ? { role } : {}),
     ...(allowedWritePaths && allowedWritePaths.length > 0 ? { allowedWritePaths } : {}),
   };
@@ -125,22 +129,49 @@ export function verifyRunScopedToken(
 
   try {
     const parsed = JSON.parse(fromBase64Url(encoded).toString("utf8")) as Partial<RunScopedTokenPayload>;
-    const { runId, iat, exp, workspaceId, role, allowedWritePaths } = parsed;
+    const {
+      runId,
+      iat,
+      exp,
+      factoryId: rawFactoryId,
+      workspaceId: rawLegacyWorkspaceId,
+      role,
+      allowedWritePaths,
+    } = parsed;
     // Tokens from versions before `iat` could have been committed to a repository, so none are accepted.
     if (typeof runId !== "string" || typeof iat !== "number" || typeof exp !== "number") return null;
     if (exp < nowSec) return null;
-    if (workspaceId !== undefined && (typeof workspaceId !== "string" || !workspaceId.trim())) {
+    if (rawFactoryId !== undefined && (typeof rawFactoryId !== "string" || !rawFactoryId.trim())) {
       return null;
     }
+    if (
+      rawLegacyWorkspaceId !== undefined &&
+      (typeof rawLegacyWorkspaceId !== "string" || !rawLegacyWorkspaceId.trim())
+    ) {
+      return null;
+    }
+    if (
+      typeof rawFactoryId === "string" &&
+      typeof rawLegacyWorkspaceId === "string" &&
+      rawFactoryId.trim() !== rawLegacyWorkspaceId.trim()
+    ) {
+      return null;
+    }
+    const factoryId =
+      typeof rawFactoryId === "string" && rawFactoryId.trim()
+        ? rawFactoryId.trim()
+        : typeof rawLegacyWorkspaceId === "string" && rawLegacyWorkspaceId.trim()
+          ? rawLegacyWorkspaceId.trim()
+          : undefined;
     if (role !== undefined && role !== "coordinator" && role !== "worker") {
       return null;
     }
-    if (role === "coordinator" && !workspaceId) {
+    if (role === "coordinator" && !factoryId) {
       return null;
     }
     let normalizedAllowedPaths: string[] | undefined;
     if (allowedWritePaths !== undefined) {
-      if (!workspaceId || !Array.isArray(allowedWritePaths)) return null;
+      if (!factoryId || !Array.isArray(allowedWritePaths)) return null;
       if (!allowedWritePaths.every((p): p is string => typeof p === "string")) return null;
       normalizedAllowedPaths = normalizeAllowedWritePaths(allowedWritePaths);
     }
@@ -148,7 +179,7 @@ export function verifyRunScopedToken(
       runId,
       iat,
       exp,
-      ...(workspaceId ? { workspaceId } : {}),
+      ...(factoryId ? { factoryId } : {}),
       ...(role ? { role } : {}),
       ...(normalizedAllowedPaths && normalizedAllowedPaths.length > 0
         ? { allowedWritePaths: normalizedAllowedPaths }
@@ -655,8 +686,10 @@ export interface MultiAgentMcpServerOptions {
   orchestrator?: BlueprintOrchestrator;
   /** Optional getter for the active server CompiledFactory (used by coordinator-role MCP calls). */
   getFactory?: () => CompiledFactory | undefined;
-  /** Optional WorkspaceLibrary instance (defaults to runEngine.getWorkspaceLibrary()). */
-  workspaceLibrary?: WorkspaceLibrary;
+  /** Optional FactoryLibrary instance (defaults to runEngine.getFactoryLibrary()). */
+  factoryLibrary?: FactoryLibrary;
+  /** Deprecated alias for `factoryLibrary`. */
+  workspaceLibrary?: FactoryLibrary;
   /** Optional SecretRedactor applied to coordinator and Library tool responses. */
   secretRedactor?: SecretRedactor;
   /** Optional cap on simultaneously active child runs and Blueprint tasks per workspace. */
@@ -664,11 +697,11 @@ export interface MultiAgentMcpServerOptions {
   /** Optional UTC daily spend cap (USD) per workspace across coordinator turns and workspace runs. */
   maxDailySpendUsd?: number;
   /** Optional callback to run newly started Blueprint tasks asynchronously (with SSE broadcasting). */
-  onTaskStarted?: (taskId: string) => void;
-  /** Optional callback invoked when coordinator tools create/update project_tasks rows. */
-  onProjectTaskUpdated?: ProjectTaskUpdatedCallback;
-  /** Optional callback invoked when coordinator or worker store_write updates project_documents rows. */
-  onProjectDocumentUpdated?: ProjectDocumentUpdatedCallback;
+  onTaskStarted?: (blueprintRunId: string) => void;
+  /** Optional callback invoked when coordinator tools create/update board task rows. */
+  onProjectTaskUpdated?: TaskUpdatedCallback;
+  /** Optional callback invoked when coordinator or worker store_write updates library document rows. */
+  onProjectDocumentUpdated?: LibraryDocumentUpdatedCallback;
   /** Polling interval in ms used by wait_for_children (default 200ms). */
   pollIntervalMs?: number;
   /** Longest a spawn_child_run or AskUserQuestion call stays open. */
@@ -681,9 +714,9 @@ export interface MultiAgentMcpServerOptions {
  * Streamable HTTP JSON-RPC 2.0 MCP server enabling live agents inside any sandbox
  * (Claude Code, Codex, custom harnesses) to autonomously spawn child runs,
  * inspect child progress, wait for completion, exchange durable mailbox messages,
- * access ACL-gated Workspace Library tools (`store_list`, `store_read`, `store_write`)
+ * access ACL-gated Factory Library tools (`store_list`, `store_read`, `store_write`)
  * when running inside a workspace, and enabling coordinator-role tokens
- * (`role: "coordinator"`, `workspaceId`) to invoke the workspace Factory Manager
+ * (`role: "coordinator"`, `factoryId`) to invoke the workspace Factory Manager
  * toolset (including board tools `create_task`/`update_task`/`list_tasks`) over the same endpoint.
  */
 export class MultiAgentMcpServer {
@@ -692,13 +725,13 @@ export class MultiAgentMcpServer {
   private readonly tokenSecret: string;
   private readonly orchestrator?: BlueprintOrchestrator;
   private readonly getFactory?: () => CompiledFactory | undefined;
-  private readonly workspaceLibrary?: WorkspaceLibrary;
+  private readonly factoryLibrary?: FactoryLibrary;
   private readonly secretRedactor?: SecretRedactor;
   private readonly maxActiveChildrenPerWorkspace?: number;
   private readonly maxDailySpendUsd?: number;
-  private readonly onTaskStarted?: (taskId: string) => void;
-  private readonly onProjectTaskUpdated?: ProjectTaskUpdatedCallback;
-  private readonly onProjectDocumentUpdated?: ProjectDocumentUpdatedCallback;
+  private readonly onTaskStarted?: (blueprintRunId: string) => void;
+  private readonly onProjectTaskUpdated?: TaskUpdatedCallback;
+  private readonly onProjectDocumentUpdated?: LibraryDocumentUpdatedCallback;
   private readonly pollIntervalMs: number;
   private readonly maxWaitMs: number;
   private readonly onUserQuestionOpened?: (question: UserQuestionRecord) => void | Promise<void>;
@@ -709,7 +742,7 @@ export class MultiAgentMcpServer {
     this.tokenSecret = options.tokenSecret;
     this.orchestrator = options.orchestrator;
     this.getFactory = options.getFactory;
-    this.workspaceLibrary = options.workspaceLibrary;
+    this.factoryLibrary = options.factoryLibrary ?? options.workspaceLibrary;
     this.secretRedactor = options.secretRedactor;
     this.maxActiveChildrenPerWorkspace = options.maxActiveChildrenPerWorkspace;
     this.maxDailySpendUsd = options.maxDailySpendUsd;
@@ -757,23 +790,23 @@ export class MultiAgentMcpServer {
     let coordinatorWorkspace = null;
 
     if (isCoordinator) {
-      if (!verified.workspaceId) {
-        return jsonRpcError(null, -32001, "Coordinator token requires a workspaceId claim.", 401);
+      if (!verified.factoryId) {
+        return jsonRpcError(null, -32001, "Coordinator token requires a factoryId claim.", 401);
       }
-      coordinatorWorkspace = await this.stateStore.getWorkspace(verified.workspaceId);
+      coordinatorWorkspace = await this.stateStore.getFactory(verified.factoryId);
       if (!coordinatorWorkspace || coordinatorWorkspace.status === "archived") {
         return jsonRpcError(
           null,
           -32001,
-          `Coordinator workspace '${verified.workspaceId}' does not exist or is archived.`,
+          `Coordinator workspace '${verified.factoryId}' does not exist or is archived.`,
           401,
         );
       }
       // If the coordinator turn is also backed by a RunRecord, enforce the same liveness & workspace bounds.
       callerRun = await this.stateStore.getRun(verified.runId);
       if (callerRun) {
-        if (callerRun.workspaceId && callerRun.workspaceId !== coordinatorWorkspace.id) {
-          return jsonRpcError(null, -32001, "Token runId does not match token workspaceId.", 401);
+        if (callerRun.factoryId && callerRun.factoryId !== coordinatorWorkspace.id) {
+          return jsonRpcError(null, -32001, "Token runId does not match token factoryId.", 401);
         }
         if (
           isTerminalStatus(callerRun.status) ||
@@ -797,20 +830,20 @@ export class MultiAgentMcpServer {
         return jsonRpcError(null, -32001, "This token stopped working when its run ended.", 401);
       }
 
-      // When a worker token carries a workspaceId claim, verify that the run (or its Blueprint task)
+      // When a worker token carries a factoryId claim, verify that the run (or its Blueprint task)
       // actually belongs to that non-archived workspace.
-      if (verified.workspaceId) {
-        const callerTask = callerRun.taskId ? await this.stateStore.getTask(callerRun.taskId) : null;
-        const effectiveWorkspaceId = callerRun.workspaceId ?? callerTask?.workspaceId;
-        if (effectiveWorkspaceId !== verified.workspaceId) {
-          return jsonRpcError(null, -32001, "Token runId does not match token workspaceId.", 401);
+      if (verified.factoryId) {
+        const callerTask = callerRun.blueprintRunId ? await this.stateStore.getBlueprintRun(callerRun.blueprintRunId) : null;
+        const effectiveWorkspaceId = callerRun.factoryId ?? callerTask?.factoryId;
+        if (effectiveWorkspaceId !== verified.factoryId) {
+          return jsonRpcError(null, -32001, "Token runId does not match token factoryId.", 401);
         }
-        const workerWorkspace = await this.stateStore.getWorkspace(verified.workspaceId);
+        const workerWorkspace = await this.stateStore.getFactory(verified.factoryId);
         if (!workerWorkspace || workerWorkspace.status === "archived") {
           return jsonRpcError(
             null,
             -32001,
-            `Workspace '${verified.workspaceId}' does not exist or is archived.`,
+            `Workspace '${verified.factoryId}' does not exist or is archived.`,
             401,
           );
         }
@@ -846,7 +879,7 @@ export class MultiAgentMcpServer {
     }
 
     if (method === "tools/list") {
-      const workerTools = verified.workspaceId
+      const workerTools = verified.factoryId
         ? [...MULTI_AGENT_MCP_TOOLS, ...WORKSPACE_LIBRARY_TOOLS]
         : MULTI_AGENT_MCP_TOOLS;
       if (isCoordinator) return jsonRpcOk(rpc.id, { tools: COORDINATOR_TOOLS });
@@ -889,12 +922,12 @@ export class MultiAgentMcpServer {
           (await this.isBlueprintWorkerCaller(callerRun))
         ) {
           result = await this.invokeMessageForeman(callerRun, args);
-        } else if (verified.workspaceId && WORKSPACE_LIBRARY_TOOL_NAMES.has(toolName)) {
-          result = await executeWorkspaceLibraryTool(
+        } else if (verified.factoryId && WORKSPACE_LIBRARY_TOOL_NAMES.has(toolName)) {
+          result = await executeFactoryLibraryTool(
             {
-              workspaceId: verified.workspaceId,
+              factoryId: verified.factoryId,
               role: "worker",
-              workspaceLibrary: this.workspaceLibrary ?? this.runEngine.getWorkspaceLibrary(),
+              factoryLibrary: this.factoryLibrary ?? this.runEngine.getFactoryLibrary(),
               runId: callerRun!.id,
               allowedWritePaths: verified.allowedWritePaths,
               secretRedactor: this.secretRedactor,
@@ -928,24 +961,24 @@ export class MultiAgentMcpServer {
 
   /** Whether this run is the foreman (root session) of a Blueprint task. */
   private async isForemanCaller(callerRun: RunRecord): Promise<boolean> {
-    if (!callerRun.taskId) return false;
-    const root = findRootSession(await this.stateStore.listSessionsForTask(callerRun.taskId));
+    if (!callerRun.blueprintRunId) return false;
+    const root = findRootSession(await this.stateStore.listSessionsForBlueprintRun(callerRun.blueprintRunId));
     return root?.primaryRunId === callerRun.id;
   }
 
   /** Whether this run is a worker run of a Blueprint task whose foreman can take messages. */
   private async isBlueprintWorkerCaller(callerRun: RunRecord): Promise<boolean> {
-    if (!callerRun.taskId) return false;
-    const root = findRootSession(await this.stateStore.listSessionsForTask(callerRun.taskId));
+    if (!callerRun.blueprintRunId) return false;
+    const root = findRootSession(await this.stateStore.listSessionsForBlueprintRun(callerRun.blueprintRunId));
     return Boolean(root?.primaryRunId && root.primaryRunId !== callerRun.id);
   }
 
   /** A Blueprint worker sends a message or question to its task's long-lived foreman run. */
   private async invokeMessageForeman(callerRun: RunRecord, args: Record<string, unknown>): Promise<unknown> {
-    if (!callerRun.taskId) throw new Error("Only a Blueprint task worker can message a foreman.");
+    if (!callerRun.blueprintRunId) throw new Error("Only a Blueprint task worker can message a foreman.");
     const text = typeof args.text === "string" ? args.text.trim() : "";
     if (!text) throw new Error("Tool argument 'text' is required.");
-    const root = findRootSession(await this.stateStore.listSessionsForTask(callerRun.taskId));
+    const root = findRootSession(await this.stateStore.listSessionsForBlueprintRun(callerRun.blueprintRunId));
     if (!root?.primaryRunId) throw new Error("This task has no foreman conversation yet.");
     const message = await this.runEngine.postMailboxMessage({
       fromRunId: callerRun.id,
@@ -1004,10 +1037,10 @@ export class MultiAgentMcpServer {
     if (toolName === "read_session") {
       const sessionId = str("sessionId");
       const session = await this.stateStore.getSession(sessionId);
-      if (!session || session.taskId !== callerRun.taskId) {
+      if (!session || session.blueprintRunId !== callerRun.blueprintRunId) {
         throw new Error(`Session '${sessionId}' not found for this work item.`);
       }
-      const runs = (await this.stateStore.listRunsForTask(session.taskId)).filter(
+      const runs = (await this.stateStore.listRunsForBlueprintRun(session.blueprintRunId)).filter(
         (run) => run.sessionId === session.id,
       );
       const tail = typeof args.tail === "number" ? Math.max(1, Math.floor(args.tail)) : runs.length;
@@ -1031,7 +1064,7 @@ export class MultiAgentMcpServer {
     if (toolName === "read_run") {
       const runId = str("runId");
       const run = await this.stateStore.getRun(runId);
-      if (!run || run.taskId !== callerRun.taskId) {
+      if (!run || run.blueprintRunId !== callerRun.blueprintRunId) {
         throw new Error(`Run '${runId}' not found for this work item.`);
       }
       return {
@@ -1050,7 +1083,7 @@ export class MultiAgentMcpServer {
   }
 
   private async invokeCoordinatorTool(
-    workspace: NonNullable<Awaited<ReturnType<StateStore["getWorkspace"]>>>,
+    workspace: NonNullable<Awaited<ReturnType<StateStore["getFactory"]>>>,
     authorRunId: string,
     toolName: string,
     args: Record<string, unknown>,
@@ -1065,7 +1098,7 @@ export class MultiAgentMcpServer {
         runEngine: this.runEngine,
         orchestrator: this.orchestrator,
         factory: this.getFactory?.(),
-        workspaceLibrary: this.workspaceLibrary ?? this.runEngine.getWorkspaceLibrary(),
+        factoryLibrary: this.factoryLibrary ?? this.runEngine.getFactoryLibrary(),
         authorRunId,
         secretRedactor: this.secretRedactor,
         maxActiveChildrenPerWorkspace: this.maxActiveChildrenPerWorkspace,
@@ -1188,7 +1221,7 @@ export class MultiAgentMcpServer {
 
       const wait = args.wait === true;
       // A run of a repo's factory leaves its child to the workers, which keep to the repo's share.
-      const runsHere = wait && !callerRun.factorySource;
+      const runsHere = wait && !callerRun.definitionSource;
       // Claimed up front then, or a worker could start the same run a second time.
       const leaseOwner = `mcp-parent:${callerRun.id}`;
       const spawned = await this.runEngine.spawnChildRun(
@@ -1352,13 +1385,13 @@ export class MultiAgentMcpServer {
 
     if (toolName === "AskUserQuestion") {
       const questions = normalizeUserQuestions(args);
-      const task = callerRun.taskId ? await this.stateStore.getTask(callerRun.taskId) : null;
-      const workspaceId = callerRun.workspaceId ?? task?.workspaceId;
+      const task = callerRun.blueprintRunId ? await this.stateStore.getBlueprintRun(callerRun.blueprintRunId) : null;
+      const factoryId = callerRun.factoryId ?? task?.factoryId;
       const record: UserQuestionRecord = {
         id: `uq-${randomUUID()}`,
         runId: callerRun.id,
-        ...(callerRun.taskId ? { taskId: callerRun.taskId } : {}),
-        ...(workspaceId ? { workspaceId } : {}),
+        ...(callerRun.blueprintRunId ? { blueprintRunId: callerRun.blueprintRunId } : {}),
+        ...(factoryId ? { factoryId } : {}),
         questions,
         status: "open",
         createdAt: new Date().toISOString(),

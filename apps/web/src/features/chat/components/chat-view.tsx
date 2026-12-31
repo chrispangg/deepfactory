@@ -344,7 +344,7 @@ export function ChatView({
   };
   const foremanSession = chat.sessions?.find((session) => session.isRoot);
   const foremanTarget: ComposerTarget | undefined =
-    chat.taskId && chat.foremanRunId && isActive && foremanSession
+    chat.blueprintRunId && chat.foremanRunId && isActive && foremanSession
       ? {
           key: chat.foremanRunId,
           label: "Factory Foreman",
@@ -374,8 +374,8 @@ export function ChatView({
   const raisedLimit = source.kind === "task" ? getRaisedLimit(source.detail) : undefined;
   const retry = async () => {
     setIsRetrying(true);
-    await (chat.taskId
-      ? actions.retryTask(chat.taskId, raisedLimit?.budget)
+    await (chat.blueprintRunId
+      ? actions.retryBlueprintRun(chat.blueprintRunId, raisedLimit?.budget)
       : actions.send(chat.id, retryMessage(chat)));
     setIsRetrying(false);
   };
@@ -446,8 +446,8 @@ export function ChatView({
     }
     const shared = { chatId: chat.id, inputRef };
     const onStop =
-      chat.taskId && chat.canStopTask
-        ? () => void actions.stopTask(chat.taskId!)
+      chat.blueprintRunId && chat.canStopTask
+        ? () => void actions.stopBlueprintRun(chat.blueprintRunId!)
         : messageable[0]
           ? () => void actions.stop(messageable[0]!.id)
           : undefined;
@@ -521,7 +521,7 @@ export function ChatView({
         />
       );
     }
-    if (chat.taskId) {
+    if (chat.blueprintRunId) {
       if (chat.sessionId && chat.followUpRunId) {
         return (
           <Composer
@@ -582,11 +582,11 @@ export function ChatView({
       ? stages
       : undefined;
   const fallbackFactorySource =
-    source.kind === "task" ? source.detail.task.factorySource : source.detail.run.factorySource;
+    source.kind === "task" ? source.detail.task.definitionSource : source.detail.run.definitionSource;
   const runFactoryName =
     source.kind === "task"
-      ? source.detail.runs.at(-1)?.factoryName ?? fallbackFactoryName
-      : source.detail.run.factoryName ?? fallbackFactoryName;
+      ? source.detail.runs.at(-1)?.definitionName ?? fallbackFactoryName
+      : source.detail.run.definitionName ?? fallbackFactoryName;
   const nowMs = useLiveClock(isStalled, 30_000);
   const repo = repoName(chat.repoSpec);
   const fileCount = `${changes.files} ${changes.files === 1 ? "file" : "files"}`;
@@ -727,9 +727,9 @@ export function ChatView({
             if (panel !== "details") togglePanel("details");
           }}
         />
-        {chat.taskId && chat.sessions && chat.sessions.length > 0 && (
+        {chat.blueprintRunId && chat.sessions && chat.sessions.length > 0 && (
           <SessionStrip
-            taskId={chat.taskId}
+            blueprintRunId={chat.blueprintRunId}
             sessions={chat.sessions}
             activeSessionId={chat.sessionId}
           />
@@ -826,7 +826,7 @@ export function ChatView({
               {state === "stopped" && (
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-3 font-mono text-xs text-muted-foreground">
                   Stopped
-                  {chat.taskId && retryButton("Continue")}
+                  {chat.blueprintRunId && retryButton("Continue")}
                 </div>
               )}
               {state === "failed" && (

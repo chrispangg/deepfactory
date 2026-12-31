@@ -18,19 +18,19 @@ import type {
   FactorySourceFile,
   GateRecord,
   NormalizedEvent,
-  ProjectDocumentAuthorKind,
-  ProjectDocumentListFilter,
-  ProjectDocumentRecord,
-  ProjectDocumentRevisionRecord,
-  ProjectDocumentRollbackInput,
-  ProjectDocumentUpsertInput,
-  ProjectTaskCreateInput,
-  ProjectTaskListFilter,
-  ProjectTaskPriority,
-  ProjectTaskPrRef,
-  ProjectTaskRecord,
-  ProjectTaskStatus,
-  ProjectTaskUpdatePatch,
+  LibraryDocumentAuthorKind,
+  LibraryDocumentListFilter,
+  LibraryDocumentRecord,
+  LibraryDocumentRevisionRecord,
+  LibraryDocumentRollbackInput,
+  LibraryDocumentUpsertInput,
+  TaskCreateInput,
+  TaskListFilter,
+  TaskPriority,
+  TaskPrRef,
+  TaskRecord,
+  TaskStatus,
+  TaskUpdatePatch,
   RunGitOutcome,
   RunListFilter,
   RunMailboxKind,
@@ -44,22 +44,22 @@ import type {
   ScoreRecord,
   StateStore,
   TaskBudget,
-  TaskRecord,
-  TaskRetry,
-  TaskSessionRecord,
-  TaskStatus,
-  TaskStep,
+  BlueprintRunRecord,
+  BlueprintRunRetry,
+  BlueprintRunSessionRecord,
+  BlueprintRunStatus,
+  BlueprintRunStep,
   UsageMetrics,
   UserQuestionAnswer,
   UserQuestionRecord,
   WebhookDeliveryRecord,
-  WorkspaceFactoryChoice,
-  WorkspaceListFilter,
-  WorkspaceMessageRecord,
-  WorkspaceMessageRole,
-  WorkspaceRecord,
-  WorkspaceStatus,
-  WorkspaceUpdatePatch,
+  FactoryDefinitionMode,
+  FactoryListFilter,
+  FactoryMessageRecord,
+  FactoryMessageRole,
+  FactoryRecord,
+  FactoryStatus,
+  FactoryUpdatePatch,
 } from "@deepagentsdk/factory-protocol";
 import { getRepoKey, VersionConflictError } from "@deepagentsdk/factory-protocol";
 import type { CompiledFactory } from "@deepagentsdk/factory-spec";
@@ -70,14 +70,14 @@ PRAGMA busy_timeout = 5000;
 PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
 
-CREATE TABLE IF NOT EXISTS workspaces (
+CREATE TABLE IF NOT EXISTS factories (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
   goal TEXT,
   instructions TEXT,
-  factory_choice TEXT NOT NULL DEFAULT 'auto',
-  factory_name TEXT,
-  factory_source_json TEXT,
+  definition_mode TEXT NOT NULL DEFAULT 'auto',
+  definition_name TEXT,
+  definition_source_json TEXT,
   repos_json TEXT NOT NULL DEFAULT '[]',
   status TEXT NOT NULL DEFAULT 'active',
   version INTEGER NOT NULL DEFAULT 0,
@@ -91,13 +91,13 @@ CREATE TABLE IF NOT EXISTS workspaces (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_workspaces_status_updated ON workspaces (status, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_factories_status_updated ON factories (status, updated_at DESC);
 
-CREATE TABLE IF NOT EXISTS project_tasks (
+CREATE TABLE IF NOT EXISTS tasks (
   id TEXT PRIMARY KEY,
-  workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+  factory_id TEXT NOT NULL REFERENCES factories(id) ON DELETE CASCADE,
   task_key TEXT NOT NULL,
-  parent_task_id TEXT REFERENCES project_tasks(id) ON DELETE SET NULL,
+  parent_task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
   title TEXT NOT NULL,
   description TEXT,
   status TEXT NOT NULL DEFAULT 'queued',
@@ -105,19 +105,19 @@ CREATE TABLE IF NOT EXISTS project_tasks (
   tags_json TEXT NOT NULL DEFAULT '[]',
   notes TEXT,
   linked_run_ids_json TEXT NOT NULL DEFAULT '[]',
-  linked_task_ids_json TEXT NOT NULL DEFAULT '[]',
+  linked_blueprint_run_ids_json TEXT NOT NULL DEFAULT '[]',
   pr_refs_json TEXT NOT NULL DEFAULT '[]',
   version INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
-  UNIQUE (workspace_id, task_key)
+  UNIQUE (factory_id, task_key)
 );
-CREATE INDEX IF NOT EXISTS idx_project_tasks_ws_status_updated ON project_tasks (workspace_id, status, updated_at DESC);
-CREATE INDEX IF NOT EXISTS idx_project_tasks_ws_parent ON project_tasks (workspace_id, parent_task_id);
+CREATE INDEX IF NOT EXISTS idx_tasks_factory_status_updated ON tasks (factory_id, status, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_tasks_factory_parent ON tasks (factory_id, parent_task_id);
 
-CREATE TABLE IF NOT EXISTS project_documents (
+CREATE TABLE IF NOT EXISTS library_documents (
   id TEXT PRIMARY KEY,
-  workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+  factory_id TEXT NOT NULL REFERENCES factories(id) ON DELETE CASCADE,
   path TEXT NOT NULL,
   content_type TEXT NOT NULL,
   blob_key TEXT NOT NULL,
@@ -128,13 +128,13 @@ CREATE TABLE IF NOT EXISTS project_documents (
   author_run_id TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
-  UNIQUE (workspace_id, path)
+  UNIQUE (factory_id, path)
 );
-CREATE INDEX IF NOT EXISTS idx_project_documents_ws_path ON project_documents (workspace_id, path);
+CREATE INDEX IF NOT EXISTS idx_library_documents_factory_path ON library_documents (factory_id, path);
 
-CREATE TABLE IF NOT EXISTS project_document_revisions (
+CREATE TABLE IF NOT EXISTS library_document_revisions (
   id TEXT PRIMARY KEY,
-  document_id TEXT NOT NULL REFERENCES project_documents(id) ON DELETE CASCADE,
+  document_id TEXT NOT NULL REFERENCES library_documents(id) ON DELETE CASCADE,
   version INTEGER NOT NULL,
   blob_key TEXT NOT NULL,
   size_bytes INTEGER NOT NULL,
@@ -144,11 +144,11 @@ CREATE TABLE IF NOT EXISTS project_document_revisions (
   created_at TEXT NOT NULL,
   UNIQUE (document_id, version)
 );
-CREATE INDEX IF NOT EXISTS idx_project_doc_revisions_doc_ver ON project_document_revisions (document_id, version DESC);
+CREATE INDEX IF NOT EXISTS idx_library_doc_revisions_doc_ver ON library_document_revisions (document_id, version DESC);
 
-CREATE TABLE IF NOT EXISTS workspace_messages (
+CREATE TABLE IF NOT EXISTS factory_messages (
   id TEXT PRIMARY KEY,
-  workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+  factory_id TEXT NOT NULL REFERENCES factories(id) ON DELETE CASCADE,
   seq INTEGER NOT NULL,
   role TEXT NOT NULL,
   content TEXT NOT NULL,
@@ -156,13 +156,13 @@ CREATE TABLE IF NOT EXISTS workspace_messages (
   trigger_event_ids_json TEXT,
   usage_json TEXT,
   created_at TEXT NOT NULL,
-  UNIQUE (workspace_id, seq)
+  UNIQUE (factory_id, seq)
 );
-CREATE INDEX IF NOT EXISTS idx_workspace_messages_ws_seq ON workspace_messages (workspace_id, seq);
+CREATE INDEX IF NOT EXISTS idx_factory_messages_factory_seq ON factory_messages (factory_id, seq);
 
 CREATE TABLE IF NOT EXISTS coordinator_events (
   id TEXT PRIMARY KEY,
-  workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+  factory_id TEXT NOT NULL REFERENCES factories(id) ON DELETE CASCADE,
   kind TEXT NOT NULL,
   dedupe_key TEXT,
   payload_json TEXT NOT NULL,
@@ -173,8 +173,8 @@ CREATE TABLE IF NOT EXISTS coordinator_events (
   created_at TEXT NOT NULL,
   processed_at TEXT
 );
-CREATE INDEX IF NOT EXISTS idx_coord_events_ws_status_avail ON coordinator_events (workspace_id, status, available_at);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_coord_events_dedupe ON coordinator_events (workspace_id, dedupe_key) WHERE dedupe_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_coord_events_factory_status_avail ON coordinator_events (factory_id, status, available_at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_coord_events_dedupe ON coordinator_events (factory_id, dedupe_key) WHERE dedupe_key IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS factory_snapshots (
   id TEXT PRIMARY KEY,
@@ -185,10 +185,10 @@ CREATE TABLE IF NOT EXISTS factory_snapshots (
   created_at TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS tasks (
+CREATE TABLE IF NOT EXISTS blueprint_runs (
   id TEXT PRIMARY KEY,
   snapshot_id TEXT NOT NULL REFERENCES factory_snapshots(id),
-  workspace_id TEXT REFERENCES workspaces(id) ON DELETE SET NULL,
+  factory_id TEXT REFERENCES factories(id) ON DELETE SET NULL,
   trigger_source TEXT NOT NULL,
   trigger_payload_json TEXT,
   prompt TEXT NOT NULL,
@@ -197,18 +197,19 @@ CREATE TABLE IF NOT EXISTS tasks (
   error_message TEXT,
   version INTEGER NOT NULL DEFAULT 0,
   budget_json TEXT,
-  factory_source_json TEXT,
+  definition_source_json TEXT,
   retried_at TEXT,
   lease_owner TEXT,
   lease_expires_at TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_tasks_status_updated ON tasks (status, updated_at);
+CREATE INDEX IF NOT EXISTS idx_blueprint_runs_status_updated ON blueprint_runs (status, updated_at);
+CREATE INDEX IF NOT EXISTS idx_blueprint_runs_factory ON blueprint_runs (factory_id, updated_at DESC);
 
-CREATE TABLE IF NOT EXISTS task_sessions (
+CREATE TABLE IF NOT EXISTS blueprint_run_sessions (
   id TEXT PRIMARY KEY,
-  task_id TEXT NOT NULL REFERENCES tasks(id),
+  blueprint_run_id TEXT NOT NULL REFERENCES blueprint_runs(id),
   worker_name TEXT NOT NULL,
   is_root INTEGER NOT NULL DEFAULT 0,
   parent_session_id TEXT,
@@ -220,12 +221,13 @@ CREATE TABLE IF NOT EXISTS task_sessions (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_task_sessions_task ON task_sessions (task_id);
+CREATE INDEX IF NOT EXISTS idx_blueprint_run_sessions_run ON blueprint_run_sessions (blueprint_run_id);
+CREATE INDEX IF NOT EXISTS idx_blueprint_run_sessions_worker ON blueprint_run_sessions (blueprint_run_id, worker_name);
 
 CREATE TABLE IF NOT EXISTS runs (
   id TEXT PRIMARY KEY,
-  task_id TEXT REFERENCES tasks(id),
-  workspace_id TEXT REFERENCES workspaces(id) ON DELETE SET NULL,
+  blueprint_run_id TEXT REFERENCES blueprint_runs(id),
+  factory_id TEXT REFERENCES factories(id) ON DELETE SET NULL,
   parent_run_id TEXT,
   session_id TEXT,
   scope_path_json TEXT NOT NULL,
@@ -233,9 +235,9 @@ CREATE TABLE IF NOT EXISTS runs (
   title TEXT,
   trigger_source TEXT NOT NULL DEFAULT 'blueprint',
   external_ref TEXT,
-  factory_name TEXT,
+  definition_name TEXT,
   factory_snapshot_id TEXT,
-  factory_source_json TEXT,
+  definition_source_json TEXT,
   worker_name TEXT NOT NULL,
   harness_type TEXT NOT NULL,
   model TEXT,
@@ -262,10 +264,11 @@ CREATE TABLE IF NOT EXISTS runs (
   finished_at TEXT,
   updated_at TEXT NOT NULL DEFAULT ''
 );
-CREATE INDEX IF NOT EXISTS idx_runs_task ON runs (task_id);
+CREATE INDEX IF NOT EXISTS idx_runs_blueprint_run ON runs (blueprint_run_id);
 CREATE INDEX IF NOT EXISTS idx_runs_status_updated ON runs (status, updated_at);
 CREATE INDEX IF NOT EXISTS idx_runs_parent ON runs (parent_run_id);
 CREATE INDEX IF NOT EXISTS idx_runs_session ON runs (session_id);
+CREATE INDEX IF NOT EXISTS idx_runs_factory ON runs (factory_id, updated_at DESC);
 
 CREATE TABLE IF NOT EXISTS run_messages (
   id TEXT PRIMARY KEY,
@@ -284,7 +287,7 @@ CREATE INDEX IF NOT EXISTS idx_run_messages_run_seq ON run_messages (run_id, seq
 
 CREATE TABLE IF NOT EXISTS gates (
   id TEXT PRIMARY KEY,
-  task_id TEXT NOT NULL REFERENCES tasks(id),
+  blueprint_run_id TEXT NOT NULL REFERENCES blueprint_runs(id),
   run_id TEXT NOT NULL REFERENCES runs(id),
   stage_name TEXT NOT NULL,
   gate_name TEXT NOT NULL,
@@ -300,13 +303,13 @@ CREATE TABLE IF NOT EXISTS gates (
   answered_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_gates_status ON gates (status);
-CREATE INDEX IF NOT EXISTS idx_gates_task ON gates (task_id);
+CREATE INDEX IF NOT EXISTS idx_gates_blueprint_run ON gates (blueprint_run_id);
 
 CREATE TABLE IF NOT EXISTS user_questions (
   id TEXT PRIMARY KEY,
   run_id TEXT,
-  task_id TEXT,
-  workspace_id TEXT,
+  blueprint_run_id TEXT,
+  factory_id TEXT,
   questions_json TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'open',
   answers_json TEXT,
@@ -316,12 +319,12 @@ CREATE TABLE IF NOT EXISTS user_questions (
 );
 CREATE INDEX IF NOT EXISTS idx_user_questions_status ON user_questions (status);
 CREATE INDEX IF NOT EXISTS idx_user_questions_run ON user_questions (run_id);
-CREATE INDEX IF NOT EXISTS idx_user_questions_task ON user_questions (task_id);
-CREATE INDEX IF NOT EXISTS idx_user_questions_workspace ON user_questions (workspace_id);
+CREATE INDEX IF NOT EXISTS idx_user_questions_blueprint_run ON user_questions (blueprint_run_id);
+CREATE INDEX IF NOT EXISTS idx_user_questions_factory ON user_questions (factory_id);
 
 CREATE TABLE IF NOT EXISTS events (
   id TEXT PRIMARY KEY,
-  task_id TEXT REFERENCES tasks(id),
+  blueprint_run_id TEXT REFERENCES blueprint_runs(id),
   run_id TEXT,
   stage_name TEXT,
   seq INTEGER NOT NULL,
@@ -329,12 +332,12 @@ CREATE TABLE IF NOT EXISTS events (
   payload_json TEXT NOT NULL,
   ts TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_events_task_seq ON events (task_id, seq);
+CREATE INDEX IF NOT EXISTS idx_events_blueprint_run_seq ON events (blueprint_run_id, seq);
 CREATE INDEX IF NOT EXISTS idx_events_run_seq ON events (run_id, seq);
 
 CREATE TABLE IF NOT EXISTS scores (
   id TEXT PRIMARY KEY,
-  task_id TEXT REFERENCES tasks(id),
+  blueprint_run_id TEXT REFERENCES blueprint_runs(id),
   run_id TEXT,
   stage_name TEXT,
   scorer_name TEXT NOT NULL,
@@ -345,13 +348,13 @@ CREATE TABLE IF NOT EXISTS scores (
   model_used TEXT,
   created_at TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_scores_task ON scores (task_id);
+CREATE INDEX IF NOT EXISTS idx_scores_blueprint_run ON scores (blueprint_run_id);
 CREATE INDEX IF NOT EXISTS idx_scores_run ON scores (run_id);
 
 CREATE TABLE IF NOT EXISTS missing_scores (
   target_id TEXT NOT NULL,
   scorer_name TEXT NOT NULL,
-  task_id TEXT REFERENCES tasks(id),
+  blueprint_run_id TEXT REFERENCES blueprint_runs(id),
   run_id TEXT,
   stage_name TEXT,
   model TEXT,
@@ -359,7 +362,7 @@ CREATE TABLE IF NOT EXISTS missing_scores (
   created_at TEXT NOT NULL,
   PRIMARY KEY (target_id, scorer_name)
 );
-CREATE INDEX IF NOT EXISTS idx_missing_scores_task ON missing_scores (task_id);
+CREATE INDEX IF NOT EXISTS idx_missing_scores_blueprint_run ON missing_scores (blueprint_run_id);
 
 CREATE TABLE IF NOT EXISTS run_mailbox (
   id TEXT PRIMARY KEY,
@@ -428,30 +431,33 @@ CREATE TABLE IF NOT EXISTS server_model_usage (
 );
 `;
 
-const EXTRA_WORKSPACE_COLUMNS: Array<[string, string]> = [
+const EXTRA_FACTORY_COLUMNS: Array<[string, string]> = [
   ["next_task_seq", "INTEGER NOT NULL DEFAULT 1"],
+  ["definition_mode", "TEXT NOT NULL DEFAULT 'auto'"],
+  ["definition_name", "TEXT"],
+  ["definition_source_json", "TEXT"],
 ];
 
-const EXTRA_TASK_COLUMNS: Array<[string, string]> = [
-  ["workspace_id", "TEXT"],
+const EXTRA_BLUEPRINT_RUN_COLUMNS: Array<[string, string]> = [
+  ["factory_id", "TEXT"],
   ["error_message", "TEXT"],
   ["version", "INTEGER NOT NULL DEFAULT 0"],
   ["budget_json", "TEXT"],
-  ["factory_source_json", "TEXT"],
+  ["definition_source_json", "TEXT"],
   ["retried_at", "TEXT"],
 ];
 
 const EXTRA_BENCHMARK_TRIAL_COLUMNS: Array<[string, string]> = [["is_scored", "INTEGER NOT NULL DEFAULT 1"]];
 
 const EXTRA_RUN_COLUMNS: Array<[string, string]> = [
-  ["workspace_id", "TEXT"],
+  ["factory_id", "TEXT"],
   ["session_id", "TEXT"],
   ["title", "TEXT"],
   ["trigger_source", "TEXT NOT NULL DEFAULT 'blueprint'"],
   ["external_ref", "TEXT"],
-  ["factory_name", "TEXT"],
+  ["definition_name", "TEXT"],
   ["factory_snapshot_id", "TEXT"],
-  ["factory_source_json", "TEXT"],
+  ["definition_source_json", "TEXT"],
   ["model", "TEXT"],
   ["reported_model", "TEXT"],
   ["reasoning_level", "TEXT"],
@@ -470,9 +476,9 @@ const EXTRA_RUN_COLUMNS: Array<[string, string]> = [
 ];
 
 /** Whether no unfinished Blueprint task takes care of the run. */
-const RUN_IS_FREE = `(task_id IS NULL OR EXISTS (
-  SELECT 1 FROM tasks
-  WHERE tasks.id = runs.task_id AND tasks.status IN ('completed', 'failed', 'cancelled')
+const RUN_IS_FREE = `(blueprint_run_id IS NULL OR EXISTS (
+  SELECT 1 FROM blueprint_runs
+  WHERE blueprint_runs.id = runs.blueprint_run_id AND blueprint_runs.status IN ('completed', 'failed', 'cancelled')
 ))`;
 
 /** Takes the time half a lease from now. */
@@ -485,20 +491,20 @@ const PARENT_MAY_BE_CUT_OFF = `EXISTS (
 
 /** Takes the task's id. */
 const RUN_TREE = `WITH RECURSIVE tree(id) AS (
-  SELECT id FROM runs WHERE task_id = ?
+  SELECT id FROM runs WHERE blueprint_run_id = ?
   UNION
   SELECT runs.id FROM runs JOIN tree ON runs.parent_run_id = tree.id
 )`;
 
 /** Runs of a task that someone has answered an approval of, and that wait for no other. */
 const ANSWERED_RUNS = `SELECT id FROM runs
-  WHERE task_id = ? AND status = 'paused_on_gate' AND NOT EXISTS (
+  WHERE blueprint_run_id = ? AND status = 'paused_on_gate' AND NOT EXISTS (
     SELECT 1 FROM gates WHERE gates.run_id = runs.id AND gates.status = 'open'
   )`;
 
 function toTaskValues(
-  patch: Partial<Pick<TaskRecord, "status" | "scopeStack" | "errorMessage" | "updatedAt">>,
-): Partial<typeof schema.tasks.$inferInsert> {
+  patch: Partial<Pick<BlueprintRunRecord, "status" | "scopeStack" | "errorMessage" | "updatedAt">>,
+): Partial<typeof schema.blueprintRuns.$inferInsert> {
   return {
     updatedAt: patch.updatedAt ?? new Date().toISOString(),
     ...(patch.status !== undefined ? { status: patch.status } : {}),
@@ -508,22 +514,22 @@ function toTaskValues(
   };
 }
 
-function mapTaskRow(row: typeof schema.tasks.$inferSelect): TaskRecord {
+function mapBlueprintRunRow(row: typeof schema.blueprintRuns.$inferSelect): BlueprintRunRecord {
   return {
     id: row.id,
     snapshotId: row.snapshotId,
-    ...(row.workspaceId ? { workspaceId: row.workspaceId } : {}),
+    ...(row.factoryId ? { factoryId: row.factoryId } : {}),
     triggerSource: row.triggerSource,
     ...(row.triggerPayloadJson
       ? { triggerPayload: JSON.parse(row.triggerPayloadJson) as Record<string, unknown> }
       : {}),
     prompt: row.prompt,
-    status: row.status as TaskStatus,
+    status: row.status as BlueprintRunStatus,
     scopeStack: JSON.parse(row.scopeStackJson) as ScopeFrame[],
     ...(row.errorMessage ? { errorMessage: row.errorMessage } : {}),
     ...(row.budgetJson ? { budget: JSON.parse(row.budgetJson) as TaskBudget } : {}),
-    ...(row.factorySourceJson
-      ? { factorySource: JSON.parse(row.factorySourceJson) as FactorySource }
+    ...(row.definitionSourceJson
+      ? { definitionSource: JSON.parse(row.definitionSourceJson) as FactorySource }
       : {}),
     ...(row.retriedAt ? { retriedAt: row.retriedAt } : {}),
     version: row.version,
@@ -535,8 +541,8 @@ function mapTaskRow(row: typeof schema.tasks.$inferSelect): TaskRecord {
 function mapRunRow(row: typeof schema.runs.$inferSelect): RunRecord {
   return {
     id: row.id,
-    ...(row.taskId ? { taskId: row.taskId } : {}),
-    ...(row.workspaceId ? { workspaceId: row.workspaceId } : {}),
+    ...(row.blueprintRunId ? { blueprintRunId: row.blueprintRunId } : {}),
+    ...(row.factoryId ? { factoryId: row.factoryId } : {}),
     ...(row.parentRunId ? { parentRunId: row.parentRunId } : {}),
     ...(row.sessionId ? { sessionId: row.sessionId } : {}),
     scopePath: JSON.parse(row.scopePathJson) as string[],
@@ -544,10 +550,10 @@ function mapRunRow(row: typeof schema.runs.$inferSelect): RunRecord {
     ...(row.title ? { title: row.title } : {}),
     ...(row.triggerSource ? { triggerSource: row.triggerSource } : {}),
     ...(row.externalRef ? { externalRef: row.externalRef } : {}),
-    ...(row.factoryName ? { factoryName: row.factoryName } : {}),
+    ...(row.definitionName ? { definitionName: row.definitionName } : {}),
     ...(row.factorySnapshotId ? { factorySnapshotId: row.factorySnapshotId } : {}),
-    ...(row.factorySourceJson
-      ? { factorySource: JSON.parse(row.factorySourceJson) as FactorySource }
+    ...(row.definitionSourceJson
+      ? { definitionSource: JSON.parse(row.definitionSourceJson) as FactorySource }
       : {}),
     workerName: row.workerName,
     harnessType: row.harnessType,
@@ -577,10 +583,10 @@ function mapRunRow(row: typeof schema.runs.$inferSelect): RunRecord {
   };
 }
 
-function mapTaskSessionRow(row: typeof schema.taskSessions.$inferSelect): TaskSessionRecord {
+function mapTaskSessionRow(row: typeof schema.blueprintRunSessions.$inferSelect): BlueprintRunSessionRecord {
   return {
     id: row.id,
-    taskId: row.taskId,
+    blueprintRunId: row.blueprintRunId,
     workerName: row.workerName,
     ...(row.isRoot ? { isRoot: true } : {}),
     ...(row.parentSessionId ? { parentSessionId: row.parentSessionId } : {}),
@@ -613,7 +619,7 @@ function mapRunMessageRow(row: typeof schema.runMessages.$inferSelect): RunMessa
 function mapGateRow(row: typeof schema.gates.$inferSelect): GateRecord {
   return {
     id: row.id,
-    taskId: row.taskId,
+    blueprintRunId: row.blueprintRunId,
     runId: row.runId,
     stageName: row.stageName,
     gateName: row.gateName,
@@ -635,8 +641,8 @@ function mapUserQuestionRow(row: Record<string, unknown>): UserQuestionRecord {
   return {
     id: String(row.id),
     ...(row.run_id != null ? { runId: String(row.run_id) } : {}),
-    ...(row.task_id != null ? { taskId: String(row.task_id) } : {}),
-    ...(row.workspace_id != null ? { workspaceId: String(row.workspace_id) } : {}),
+    ...(row.blueprint_run_id != null ? { blueprintRunId: String(row.blueprint_run_id) } : {}),
+    ...(row.factory_id != null ? { factoryId: String(row.factory_id) } : {}),
     questions: JSON.parse(String(row.questions_json)) as UserQuestionRecord["questions"],
     status: String(row.status) as UserQuestionRecord["status"],
     ...(rawAnswers != null
@@ -658,19 +664,19 @@ function normalizeIso(ts: string): string {
   return Number.isNaN(parsed) ? ts : new Date(parsed).toISOString();
 }
 
-function mapWorkspaceRow(row: typeof schema.workspaces.$inferSelect): WorkspaceRecord {
+function mapFactoryRow(row: typeof schema.factories.$inferSelect): FactoryRecord {
   return {
     id: row.id,
     name: row.name,
     ...(row.goal != null ? { goal: row.goal } : {}),
     ...(row.instructions != null ? { instructions: row.instructions } : {}),
-    factoryChoice: row.factoryChoice as WorkspaceFactoryChoice,
-    ...(row.factoryName != null ? { factoryName: row.factoryName } : {}),
-    ...(row.factorySourceJson
-      ? { factorySource: JSON.parse(row.factorySourceJson) as FactorySource }
+    definitionMode: row.definitionMode as FactoryDefinitionMode,
+    ...(row.definitionName != null ? { definitionName: row.definitionName } : {}),
+    ...(row.definitionSourceJson
+      ? { definitionSource: JSON.parse(row.definitionSourceJson) as FactorySource }
       : {}),
     repos: JSON.parse(row.reposJson || "[]") as RunRepoSpec[],
-    status: row.status as WorkspaceStatus,
+    status: row.status as FactoryStatus,
     version: row.version,
     ...(row.leaseOwner != null ? { leaseOwner: row.leaseOwner } : {}),
     ...(row.leaseExpiresAt != null ? { leaseExpiresAt: row.leaseExpiresAt } : {}),
@@ -683,14 +689,14 @@ function mapWorkspaceRow(row: typeof schema.workspaces.$inferSelect): WorkspaceR
   };
 }
 
-function mapWorkspaceMessageRow(
-  row: typeof schema.workspaceMessages.$inferSelect,
-): WorkspaceMessageRecord {
+function mapFactoryMessageRow(
+  row: typeof schema.factoryMessages.$inferSelect,
+): FactoryMessageRecord {
   return {
     id: row.id,
-    workspaceId: row.workspaceId,
+    factoryId: row.factoryId,
     seq: row.seq,
-    role: row.role as WorkspaceMessageRole,
+    role: row.role as FactoryMessageRole,
     content: row.content,
     ...(row.toolCallsJson ? { toolCalls: JSON.parse(row.toolCallsJson) as unknown[] } : {}),
     ...(row.triggerEventIdsJson
@@ -706,7 +712,7 @@ function mapCoordinatorEventRow(
 ): CoordinatorEventRecord {
   return {
     id: row.id,
-    workspaceId: row.workspaceId,
+    factoryId: row.factoryId,
     kind: row.kind as CoordinatorEventKind,
     ...(row.dedupeKey != null ? { dedupeKey: row.dedupeKey } : {}),
     payload: JSON.parse(row.payloadJson) as Record<string, unknown>,
@@ -723,108 +729,108 @@ function escapeLikePattern(prefix: string): string {
   return prefix.replace(/[\\%_]/g, (ch) => `\\${ch}`);
 }
 
-function mapProjectTaskRow(row: typeof schema.projectTasks.$inferSelect): ProjectTaskRecord {
+function mapTaskRow(row: typeof schema.tasks.$inferSelect): TaskRecord {
   return {
     id: row.id,
-    workspaceId: row.workspaceId,
+    factoryId: row.factoryId,
     taskKey: row.taskKey,
     ...(row.parentTaskId != null ? { parentTaskId: row.parentTaskId } : {}),
     title: row.title,
     ...(row.description != null ? { description: row.description } : {}),
-    status: row.status as ProjectTaskStatus,
-    priority: row.priority as ProjectTaskPriority,
+    status: row.status as TaskStatus,
+    priority: row.priority as TaskPriority,
     tags: JSON.parse(row.tagsJson || "[]") as string[],
     ...(row.notes != null ? { notes: row.notes } : {}),
     linkedRunIds: JSON.parse(row.linkedRunIdsJson || "[]") as string[],
-    linkedTaskIds: JSON.parse(row.linkedTaskIdsJson || "[]") as string[],
-    prRefs: JSON.parse(row.prRefsJson || "[]") as ProjectTaskPrRef[],
+    linkedBlueprintRunIds: JSON.parse(row.linkedBlueprintRunIdsJson || "[]") as string[],
+    prRefs: JSON.parse(row.prRefsJson || "[]") as TaskPrRef[],
     version: row.version,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
 }
 
-function mapRawProjectTaskRow(row: Record<string, unknown>): ProjectTaskRecord {
+function mapRawTaskRow(row: Record<string, unknown>): TaskRecord {
   return {
     id: String(row.id),
-    workspaceId: String(row.workspace_id),
+    factoryId: String(row.factory_id),
     taskKey: String(row.task_key),
     ...(row.parent_task_id != null ? { parentTaskId: String(row.parent_task_id) } : {}),
     title: String(row.title),
     ...(row.description != null ? { description: String(row.description) } : {}),
-    status: String(row.status) as ProjectTaskStatus,
-    priority: String(row.priority) as ProjectTaskPriority,
+    status: String(row.status) as TaskStatus,
+    priority: String(row.priority) as TaskPriority,
     tags: JSON.parse(String(row.tags_json || "[]")) as string[],
     ...(row.notes != null ? { notes: String(row.notes) } : {}),
     linkedRunIds: JSON.parse(String(row.linked_run_ids_json || "[]")) as string[],
-    linkedTaskIds: JSON.parse(String(row.linked_task_ids_json || "[]")) as string[],
-    prRefs: JSON.parse(String(row.pr_refs_json || "[]")) as ProjectTaskPrRef[],
+    linkedBlueprintRunIds: JSON.parse(String(row.linked_blueprint_run_ids_json || "[]")) as string[],
+    prRefs: JSON.parse(String(row.pr_refs_json || "[]")) as TaskPrRef[],
     version: Number(row.version ?? 0),
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
   };
 }
 
-function mapProjectDocumentRow(row: typeof schema.projectDocuments.$inferSelect): ProjectDocumentRecord {
+function mapLibraryDocumentRow(row: typeof schema.libraryDocuments.$inferSelect): LibraryDocumentRecord {
   return {
     id: row.id,
-    workspaceId: row.workspaceId,
+    factoryId: row.factoryId,
     path: row.path,
     contentType: row.contentType,
     blobKey: row.blobKey,
     sizeBytes: row.sizeBytes,
     version: row.version,
     etag: row.etag,
-    authorKind: row.authorKind as ProjectDocumentAuthorKind,
+    authorKind: row.authorKind as LibraryDocumentAuthorKind,
     ...(row.authorRunId != null ? { authorRunId: row.authorRunId } : {}),
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
 }
 
-function mapRawProjectDocumentRow(row: Record<string, unknown>): ProjectDocumentRecord {
+function mapRawLibraryDocumentRow(row: Record<string, unknown>): LibraryDocumentRecord {
   return {
     id: String(row.id),
-    workspaceId: String(row.workspace_id),
+    factoryId: String(row.factory_id),
     path: String(row.path),
     contentType: String(row.content_type),
     blobKey: String(row.blob_key),
     sizeBytes: Number(row.size_bytes),
     version: Number(row.version),
     etag: String(row.etag),
-    authorKind: String(row.author_kind) as ProjectDocumentAuthorKind,
+    authorKind: String(row.author_kind) as LibraryDocumentAuthorKind,
     ...(row.author_run_id != null ? { authorRunId: String(row.author_run_id) } : {}),
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
   };
 }
 
-function mapProjectDocumentRevisionRow(
-  row: typeof schema.projectDocumentRevisions.$inferSelect,
-): ProjectDocumentRevisionRecord {
+function mapLibraryDocumentRevisionRow(
+  row: typeof schema.libraryDocumentRevisions.$inferSelect,
+): LibraryDocumentRevisionRecord {
   return {
     id: row.id,
     documentId: row.documentId,
     version: row.version,
     blobKey: row.blobKey,
     sizeBytes: row.sizeBytes,
-    authorKind: row.authorKind as ProjectDocumentAuthorKind,
+    authorKind: row.authorKind as LibraryDocumentAuthorKind,
     ...(row.authorRunId != null ? { authorRunId: row.authorRunId } : {}),
     ...(row.summary != null ? { summary: row.summary } : {}),
     createdAt: row.createdAt,
   };
 }
 
-function mapRawProjectDocumentRevisionRow(
+function mapRawLibraryDocumentRevisionRow(
   row: Record<string, unknown>,
-): ProjectDocumentRevisionRecord {
+): LibraryDocumentRevisionRecord {
   return {
     id: String(row.id),
     documentId: String(row.document_id),
     version: Number(row.version),
     blobKey: String(row.blob_key),
     sizeBytes: Number(row.size_bytes),
-    authorKind: String(row.author_kind) as ProjectDocumentAuthorKind,
+    authorKind: String(row.author_kind) as LibraryDocumentAuthorKind,
     ...(row.author_run_id != null ? { authorRunId: String(row.author_run_id) } : {}),
     ...(row.summary != null ? { summary: String(row.summary) } : {}),
     createdAt: String(row.created_at),
@@ -841,17 +847,118 @@ export class SqliteStateStore implements StateStore {
       mkdirSync(dirname(dbPath), { recursive: true });
     }
     this.sqlite = new Database(dbPath);
+    this.upgradeLegacySchema();
     this.sqlite.exec(SQLITE_DDL);
     this.ensureLegacyColumns();
     this.db = drizzle(this.sqlite, { schema });
   }
 
+  private upgradeLegacySchema(): void {
+    const tableExists = (name: string): boolean =>
+      Boolean(
+        this.sqlite
+          .query<{ name: string }, [string]>(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?",
+          )
+          .get(name),
+      );
+    const columnNames = (table: string): Set<string> =>
+      new Set(
+        this.sqlite
+          .query<{ name: string }, []>(`PRAGMA table_info(${table})`)
+          .all()
+          .map((c) => c.name),
+      );
+    const hasLegacyTables =
+      tableExists("workspaces") ||
+      tableExists("project_tasks") ||
+      (tableExists("tasks") &&
+        !tableExists("blueprint_runs") &&
+        columnNames("tasks").has("snapshot_id"));
+    if (!hasLegacyTables) return;
+
+    const indices = this.sqlite
+      .query<{ name: string }, []>(
+        "SELECT name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%'",
+      )
+      .all()
+      .map((row) => row.name);
+    const renameTable = (from: string, to: string): void => {
+      if (tableExists(from) && !tableExists(to)) {
+        this.sqlite.exec(`ALTER TABLE ${from} RENAME TO ${to}`);
+      }
+    };
+    const renameColumn = (table: string, from: string, to: string): void => {
+      if (!tableExists(table)) return;
+      const cols = columnNames(table);
+      if (cols.has(from) && !cols.has(to)) {
+        this.sqlite.exec(`ALTER TABLE ${table} RENAME COLUMN ${from} TO ${to}`);
+      }
+    };
+
+    const tx = this.sqlite.transaction(() => {
+      renameTable("workspaces", "factories");
+      renameTable("workspace_messages", "factory_messages");
+      renameTable("project_documents", "library_documents");
+      renameTable("project_document_revisions", "library_document_revisions");
+      // Old Blueprint-execution table must move aside before board tasks take the name.
+      if (tableExists("tasks") && !tableExists("blueprint_runs") && columnNames("tasks").has("snapshot_id")) {
+        renameTable("tasks", "blueprint_runs");
+      }
+      renameTable("project_tasks", "tasks");
+      renameTable("task_sessions", "blueprint_run_sessions");
+
+      for (const [table, pairs] of [
+        ["factories", [["factory_choice", "definition_mode"], ["factory_name", "definition_name"], ["factory_source_json", "definition_source_json"]]],
+        ["factory_messages", [["workspace_id", "factory_id"]]],
+        ["coordinator_events", [["workspace_id", "factory_id"]]],
+        ["blueprint_runs", [["workspace_id", "factory_id"], ["factory_name", "definition_name"], ["factory_source_json", "definition_source_json"]]],
+        ["runs", [["workspace_id", "factory_id"], ["task_id", "blueprint_run_id"], ["factory_name", "definition_name"], ["factory_source_json", "definition_source_json"]]],
+        ["tasks", [["workspace_id", "factory_id"], ["linked_task_ids_json", "linked_blueprint_run_ids_json"]]],
+        ["library_documents", [["workspace_id", "factory_id"]]],
+        ["blueprint_run_sessions", [["task_id", "blueprint_run_id"]]],
+        ["gates", [["task_id", "blueprint_run_id"]]],
+        ["user_questions", [["workspace_id", "factory_id"], ["task_id", "blueprint_run_id"]]],
+        ["events", [["task_id", "blueprint_run_id"]]],
+        ["scores", [["task_id", "blueprint_run_id"]]],
+        ["missing_scores", [["task_id", "blueprint_run_id"]]],
+      ] as Array<[string, Array<[string, string]>]>) {
+        for (const [from, to] of pairs) renameColumn(table, from, to);
+      }
+
+      const legacyIndexes = [
+        "idx_workspaces_status_updated",
+        "idx_project_tasks_ws_status_updated",
+        "idx_project_tasks_ws_parent",
+        "idx_project_documents_ws_path",
+        "idx_project_doc_revisions_doc_ver",
+        "idx_workspace_messages_ws_seq",
+        "idx_coord_events_ws_status_avail",
+        "idx_tasks_status_updated",
+        "idx_tasks_workspace",
+        "idx_task_sessions_task",
+        "idx_runs_task",
+        "idx_runs_workspace",
+        "idx_gates_task",
+        "idx_user_questions_task",
+        "idx_user_questions_workspace",
+        "idx_events_task_seq",
+        "idx_scores_task",
+        "idx_missing_scores_task",
+      ];
+      for (const idx of legacyIndexes) {
+        if (indices.includes(idx)) this.sqlite.exec(`DROP INDEX IF EXISTS ${idx}`);
+      }
+    });
+    tx();
+  }
+
   private ensureLegacyColumns(): void {
     const extraColumns: Array<[table: string, columns: Array<[string, string]>]> = [
-      ["workspaces", EXTRA_WORKSPACE_COLUMNS],
+      ["factories", EXTRA_FACTORY_COLUMNS],
       ["factory_snapshots", [["files_json", "TEXT"]]],
       ["runs", EXTRA_RUN_COLUMNS],
-      ["tasks", EXTRA_TASK_COLUMNS],
+      ["blueprint_runs", EXTRA_BLUEPRINT_RUN_COLUMNS],
       ["gates", [["kind", "TEXT"]]],
       ["benchmark_trials", EXTRA_BENCHMARK_TRIAL_COLUMNS],
     ];
@@ -869,8 +976,8 @@ export class SqliteStateStore implements StateStore {
       }
     }
     this.sqlite.exec(`
-      CREATE INDEX IF NOT EXISTS idx_runs_workspace ON runs (workspace_id, updated_at DESC);
-      CREATE INDEX IF NOT EXISTS idx_tasks_workspace ON tasks (workspace_id, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_runs_factory ON runs (factory_id, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_blueprint_runs_factory ON blueprint_runs (factory_id, updated_at DESC);
     `);
   }
 
@@ -910,13 +1017,13 @@ export class SqliteStateStore implements StateStore {
     };
   }
 
-  async createTask(task: Omit<TaskRecord, "version">): Promise<void> {
+  async createBlueprintRun(task: Omit<BlueprintRunRecord, "version">): Promise<void> {
     this.db
-      .insert(schema.tasks)
+      .insert(schema.blueprintRuns)
       .values({
         id: task.id,
         snapshotId: task.snapshotId,
-        workspaceId: task.workspaceId ?? null,
+        factoryId: task.factoryId ?? null,
         triggerSource: task.triggerSource,
         triggerPayloadJson: task.triggerPayload ? JSON.stringify(task.triggerPayload) : null,
         prompt: task.prompt,
@@ -924,55 +1031,55 @@ export class SqliteStateStore implements StateStore {
         scopeStackJson: JSON.stringify(task.scopeStack),
         errorMessage: task.errorMessage ?? null,
         budgetJson: task.budget ? JSON.stringify(task.budget) : null,
-        factorySourceJson: task.factorySource ? JSON.stringify(task.factorySource) : null,
+        definitionSourceJson: task.definitionSource ? JSON.stringify(task.definitionSource) : null,
         createdAt: task.createdAt,
         updatedAt: task.updatedAt,
       })
       .run();
   }
 
-  async getTask(id: string): Promise<TaskRecord | null> {
-    const row = this.db.select().from(schema.tasks).where(eq(schema.tasks.id, id)).get();
-    return row ? mapTaskRow(row) : null;
+  async getBlueprintRun(id: string): Promise<BlueprintRunRecord | null> {
+    const row = this.db.select().from(schema.blueprintRuns).where(eq(schema.blueprintRuns.id, id)).get();
+    return row ? mapBlueprintRunRow(row) : null;
   }
 
-  async listTasks(limit = 50): Promise<TaskRecord[]> {
+  async listBlueprintRuns(limit = 50): Promise<BlueprintRunRecord[]> {
     const rows = this.db
       .select()
-      .from(schema.tasks)
-      .orderBy(desc(schema.tasks.createdAt))
+      .from(schema.blueprintRuns)
+      .orderBy(desc(schema.blueprintRuns.createdAt))
       .limit(limit)
       .all();
-    return rows.map(mapTaskRow);
+    return rows.map(mapBlueprintRunRow);
   }
 
-  async updateTask(
+  async updateBlueprintRun(
     id: string,
-    patch: Partial<Pick<TaskRecord, "status" | "scopeStack" | "errorMessage" | "updatedAt">>,
+    patch: Partial<Pick<BlueprintRunRecord, "status" | "scopeStack" | "errorMessage" | "updatedAt">>,
   ): Promise<void> {
-    this.db.update(schema.tasks).set(toTaskValues(patch)).where(eq(schema.tasks.id, id)).run();
+    this.db.update(schema.blueprintRuns).set(toTaskValues(patch)).where(eq(schema.blueprintRuns.id, id)).run();
   }
 
-  async claimNextRunnableTask(leaseOwner: string, leaseTtlMs: number): Promise<TaskRecord | null> {
+  async claimNextRunnableBlueprintRun(leaseOwner: string, leaseTtlMs: number): Promise<BlueprintRunRecord | null> {
     const nowIso = new Date().toISOString();
     const expiresIso = new Date(Date.now() + leaseTtlMs).toISOString();
     const idleSinceIso = new Date(Date.now() - leaseTtlMs).toISOString();
 
-    const claimTx = this.sqlite.transaction((): TaskRecord | null => {
+    const claimTx = this.sqlite.transaction((): BlueprintRunRecord | null => {
       const candidate = this.sqlite
         .query<{ id: string }, [string, string, string, string]>(
-          `SELECT id FROM tasks
+          `SELECT id FROM blueprint_runs
            WHERE (
                status IN ('queued', 'running')
                OR (status = 'waiting_on_gate' AND NOT EXISTS (
                  SELECT 1 FROM gates
-                 WHERE gates.task_id = tasks.id AND (gates.status = 'open' OR gates.answered_at > ?)
+                 WHERE gates.blueprint_run_id = blueprint_runs.id AND (gates.status = 'open' OR gates.answered_at > ?)
                ))
              )
              AND (
                lease_expires_at <= ?
                OR (lease_expires_at IS NULL AND updated_at <= ? AND NOT EXISTS (
-                 SELECT 1 FROM runs WHERE runs.task_id = tasks.id AND runs.lease_expires_at > ?
+                 SELECT 1 FROM runs WHERE runs.blueprint_run_id = blueprint_runs.id AND runs.lease_expires_at > ?
                ))
              )
            ORDER BY updated_at ASC
@@ -984,24 +1091,24 @@ export class SqliteStateStore implements StateStore {
 
       this.sqlite
         .query(
-          `UPDATE tasks
+          `UPDATE blueprint_runs
            SET status = 'running', lease_owner = ?, lease_expires_at = ?, updated_at = ?
            WHERE id = ?`,
         )
         .run(leaseOwner, expiresIso, nowIso, candidate.id);
 
-      const row = this.db.select().from(schema.tasks).where(eq(schema.tasks.id, candidate.id)).get();
-      return row ? mapTaskRow(row) : null;
+      const row = this.db.select().from(schema.blueprintRuns).where(eq(schema.blueprintRuns.id, candidate.id)).get();
+      return row ? mapBlueprintRunRow(row) : null;
     });
 
     return claimTx.immediate();
   }
 
-  async leaseTask(id: string, leaseOwner: string, leaseTtlMs: number): Promise<boolean> {
+  async leaseBlueprintRun(id: string, leaseOwner: string, leaseTtlMs: number): Promise<boolean> {
     const now = Date.now();
     const res = this.sqlite
       .query(
-        `UPDATE tasks
+        `UPDATE blueprint_runs
          SET lease_owner = ?, lease_expires_at = ?, status = 'running', updated_at = ?
          WHERE id = ? AND status IN ('queued', 'running')
            AND (lease_expires_at IS NULL OR lease_expires_at <= ?)`,
@@ -1016,26 +1123,26 @@ export class SqliteStateStore implements StateStore {
     return res.changes > 0;
   }
 
-  async renewTaskLease(id: string, leaseOwner: string, leaseTtlMs: number): Promise<boolean> {
+  async renewBlueprintRunLease(id: string, leaseOwner: string, leaseTtlMs: number): Promise<boolean> {
     const res = this.sqlite
-      .query("UPDATE tasks SET lease_expires_at = ? WHERE id = ? AND lease_owner = ? AND status = 'running'")
+      .query("UPDATE blueprint_runs SET lease_expires_at = ? WHERE id = ? AND lease_owner = ? AND status = 'running'")
       .run(new Date(Date.now() + leaseTtlMs).toISOString(), id, leaseOwner);
     return res.changes > 0;
   }
 
-  async commitTaskStep({ taskId, leaseOwner, version, task, run, gate }: TaskStep): Promise<boolean> {
+  async commitBlueprintRunStep({ blueprintRunId, leaseOwner, version, task, run, gate }: BlueprintRunStep): Promise<boolean> {
     return this.sqlite.transaction((): boolean => {
       const moved = this.db
-        .update(schema.tasks)
+        .update(schema.blueprintRuns)
         .set({ version: version + 1 })
         .where(
           and(
-            eq(schema.tasks.id, taskId),
-            eq(schema.tasks.version, version),
-            eq(schema.tasks.leaseOwner, leaseOwner),
+            eq(schema.blueprintRuns.id, blueprintRunId),
+            eq(schema.blueprintRuns.version, version),
+            eq(schema.blueprintRuns.leaseOwner, leaseOwner),
           ),
         )
-        .returning({ id: schema.tasks.id })
+        .returning({ id: schema.blueprintRuns.id })
         .get();
       if (!moved) return false;
       if (run) {
@@ -1046,26 +1153,26 @@ export class SqliteStateStore implements StateStore {
         this.patchRun(gate.runId, { status: "paused_on_gate" });
         this.insertGate(gate);
       }
-      const isAnswered = task.status === "waiting_on_gate" && this.sqlite.query(ANSWERED_RUNS).get(taskId);
+      const isAnswered = task.status === "waiting_on_gate" && this.sqlite.query(ANSWERED_RUNS).get(blueprintRunId);
       this.db
-        .update(schema.tasks)
+        .update(schema.blueprintRuns)
         .set(toTaskValues(isAnswered ? { ...task, status: undefined } : task))
-        .where(eq(schema.tasks.id, taskId))
+        .where(eq(schema.blueprintRuns.id, blueprintRunId))
         .run();
       return true;
     }).immediate();
   }
 
-  async stopTask(id: string, stoppedAt: string): Promise<RunRecord[] | null> {
+  async stopBlueprintRun(id: string, stoppedAt: string): Promise<RunRecord[] | null> {
     const ids = this.sqlite.transaction((): string[] | null => {
       const task = this.sqlite
-        .query("SELECT id FROM tasks WHERE id = ? AND status IN ('queued', 'running', 'waiting_on_gate')")
+        .query("SELECT id FROM blueprint_runs WHERE id = ? AND status IN ('queued', 'running', 'waiting_on_gate')")
         .get(id);
       if (!task) return null;
       const latestRun = this.db
         .select()
         .from(schema.runs)
-        .where(eq(schema.runs.taskId, id))
+        .where(eq(schema.runs.blueprintRunId, id))
         .orderBy(desc(schema.runs.startedAt))
         .limit(1)
         .get();
@@ -1074,17 +1181,17 @@ export class SqliteStateStore implements StateStore {
 
       this.sqlite
         .query(
-          `UPDATE tasks
+          `UPDATE blueprint_runs
            SET status = 'cancelled', version = version + 1, lease_owner = NULL, lease_expires_at = NULL, updated_at = ?
            WHERE id = ?`,
         )
         .run(stoppedAt, id);
-      this.sqlite.query("UPDATE gates SET status = 'expired' WHERE task_id = ? AND status = 'open'").run(id);
+      this.sqlite.query("UPDATE gates SET status = 'expired' WHERE blueprint_run_id = ? AND status = 'open'").run(id);
       // Its agent had finished, and only the approval was missing.
       this.sqlite
         .query(
           `UPDATE runs SET status = 'succeeded', finished_at = ?, updated_at = ?
-           WHERE task_id = ? AND status = 'paused_on_gate'`,
+           WHERE blueprint_run_id = ? AND status = 'paused_on_gate'`,
         )
         .run(stoppedAt, stoppedAt, id);
       const stopped = this.sqlite
@@ -1113,16 +1220,16 @@ export class SqliteStateStore implements StateStore {
     return Promise.all(ids.map(async (runId) => (await this.getRun(runId))!));
   }
 
-  async retryTask({ taskId, version, scopeStack, budget, retriedAt, reopen = [], waits, push }: TaskRetry): Promise<boolean> {
+  async retryBlueprintRun({ blueprintRunId, version, scopeStack, budget, retriedAt, reopen = [], waits, push }: BlueprintRunRetry): Promise<boolean> {
     return this.sqlite.transaction((): boolean => {
       const moved = this.sqlite
         .query(
-          `UPDATE tasks
+          `UPDATE blueprint_runs
            SET status = ?, scope_stack_json = ?, budget_json = ?, retried_at = ?, error_message = NULL,
                version = version + 1, lease_owner = NULL, lease_expires_at = ?, updated_at = ?
            WHERE id = ? AND version = ? AND status IN ('failed', 'cancelled', 'waiting_on_gate') AND NOT EXISTS (
              SELECT 1 FROM runs
-             WHERE runs.task_id = tasks.id AND runs.status IN ('queued', 'running', 'cancelling')
+             WHERE runs.blueprint_run_id = blueprint_runs.id AND runs.status IN ('queued', 'running', 'cancelling')
            )`,
         )
         .run(
@@ -1132,7 +1239,7 @@ export class SqliteStateStore implements StateStore {
           retriedAt,
           waits ? null : retriedAt,
           retriedAt,
-          taskId,
+          blueprintRunId,
           version,
         );
       if (moved.changes === 0) return false;
@@ -1148,12 +1255,12 @@ export class SqliteStateStore implements StateStore {
     }).immediate();
   }
 
-  async createSession(session: TaskSessionRecord): Promise<void> {
+  async createSession(session: BlueprintRunSessionRecord): Promise<void> {
     this.db
-      .insert(schema.taskSessions)
+      .insert(schema.blueprintRunSessions)
       .values({
         id: session.id,
-        taskId: session.taskId,
+        blueprintRunId: session.blueprintRunId,
         workerName: session.workerName,
         isRoot: session.isRoot ? 1 : 0,
         parentSessionId: session.parentSessionId ?? null,
@@ -1168,34 +1275,34 @@ export class SqliteStateStore implements StateStore {
       .run();
   }
 
-  async getSession(id: string): Promise<TaskSessionRecord | null> {
-    const row = this.db.select().from(schema.taskSessions).where(eq(schema.taskSessions.id, id)).get();
+  async getSession(id: string): Promise<BlueprintRunSessionRecord | null> {
+    const row = this.db.select().from(schema.blueprintRunSessions).where(eq(schema.blueprintRunSessions.id, id)).get();
     return row ? mapTaskSessionRow(row) : null;
   }
 
   async updateSession(
     id: string,
     patch: Partial<
-      Pick<TaskSessionRecord, "harnessSessionId" | "latestSnapshotKey" | "latestRunId" | "primaryRunId" | "updatedAt">
+      Pick<BlueprintRunSessionRecord, "harnessSessionId" | "latestSnapshotKey" | "latestRunId" | "primaryRunId" | "updatedAt">
     >,
-  ): Promise<TaskSessionRecord | null> {
-    const values: Partial<typeof schema.taskSessions.$inferInsert> = {
+  ): Promise<BlueprintRunSessionRecord | null> {
+    const values: Partial<typeof schema.blueprintRunSessions.$inferInsert> = {
       updatedAt: patch.updatedAt ?? new Date().toISOString(),
     };
     if (patch.harnessSessionId !== undefined) values.harnessSessionId = patch.harnessSessionId;
     if (patch.latestSnapshotKey !== undefined) values.latestSnapshotKey = patch.latestSnapshotKey;
     if (patch.latestRunId !== undefined) values.latestRunId = patch.latestRunId;
     if (patch.primaryRunId !== undefined) values.primaryRunId = patch.primaryRunId;
-    this.db.update(schema.taskSessions).set(values).where(eq(schema.taskSessions.id, id)).run();
+    this.db.update(schema.blueprintRunSessions).set(values).where(eq(schema.blueprintRunSessions.id, id)).run();
     return this.getSession(id);
   }
 
-  async listSessionsForTask(taskId: string): Promise<TaskSessionRecord[]> {
+  async listSessionsForBlueprintRun(blueprintRunId: string): Promise<BlueprintRunSessionRecord[]> {
     const rows = this.db
       .select()
-      .from(schema.taskSessions)
-      .where(eq(schema.taskSessions.taskId, taskId))
-      .orderBy(asc(schema.taskSessions.createdAt), asc(schema.taskSessions.id))
+      .from(schema.blueprintRunSessions)
+      .where(eq(schema.blueprintRunSessions.blueprintRunId, blueprintRunId))
+      .orderBy(asc(schema.blueprintRunSessions.createdAt), asc(schema.blueprintRunSessions.id))
       .all();
     return rows.map(mapTaskSessionRow);
   }
@@ -1210,18 +1317,18 @@ export class SqliteStateStore implements StateStore {
       .insert(schema.runs)
       .values({
         id: run.id,
-        taskId: run.taskId ?? null,
-        workspaceId: run.workspaceId ?? null,
+        blueprintRunId: run.blueprintRunId ?? null,
+        factoryId: run.factoryId ?? null,
         parentRunId: run.parentRunId ?? null,
         sessionId: run.sessionId ?? null,
         scopePathJson: JSON.stringify(run.scopePath ?? []),
         stageName: run.stageName ?? null,
         title: run.title ?? null,
-        triggerSource: run.triggerSource ?? (run.taskId ? "blueprint" : "api"),
+        triggerSource: run.triggerSource ?? (run.blueprintRunId ? "blueprint" : "api"),
         externalRef: run.externalRef ?? null,
-        factoryName: run.factoryName ?? null,
+        definitionName: run.definitionName ?? null,
         factorySnapshotId: run.factorySnapshotId ?? null,
-        factorySourceJson: run.factorySource ? JSON.stringify(run.factorySource) : null,
+        definitionSourceJson: run.definitionSource ? JSON.stringify(run.definitionSource) : null,
         workerName: run.workerName,
         harnessType: run.harnessType,
         model: run.model ?? null,
@@ -1265,8 +1372,8 @@ export class SqliteStateStore implements StateStore {
       }
     }
     if (filter.harnessType) conditions.push(eq(schema.runs.harnessType, filter.harnessType));
-    if (filter.standaloneOnly) conditions.push(isNull(schema.runs.taskId));
-    if (filter.workspaceId) conditions.push(eq(schema.runs.workspaceId, filter.workspaceId));
+    if (filter.standaloneOnly) conditions.push(isNull(schema.runs.blueprintRunId));
+    if (filter.factoryId) conditions.push(eq(schema.runs.factoryId, filter.factoryId));
     if (filter.parentRunId) conditions.push(eq(schema.runs.parentRunId, filter.parentRunId));
     if (filter.externalRef) conditions.push(eq(schema.runs.externalRef, filter.externalRef));
 
@@ -1288,7 +1395,7 @@ export class SqliteStateStore implements StateStore {
       updatedAt: patch.updatedAt ?? new Date().toISOString(),
     };
     if (patch.title !== undefined) values.title = patch.title;
-    if (patch.workspaceId !== undefined) values.workspaceId = patch.workspaceId;
+    if (patch.factoryId !== undefined) values.factoryId = patch.factoryId;
     if (patch.parentRunId !== undefined) values.parentRunId = patch.parentRunId;
     if (patch.sessionId !== undefined) values.sessionId = patch.sessionId;
     if (patch.factorySnapshotId !== undefined) values.factorySnapshotId = patch.factorySnapshotId;
@@ -1325,19 +1432,19 @@ export class SqliteStateStore implements StateStore {
     this.db.update(schema.runs).set(values).where(eq(schema.runs.id, id)).run();
   }
 
-  async listRunTree(taskId: string): Promise<RunRecord[]> {
+  async listRunTree(blueprintRunId: string): Promise<RunRecord[]> {
     const ids = this.sqlite
       .query<{ id: string }, [string]>(`${RUN_TREE} SELECT id FROM tree`)
-      .all(taskId)
+      .all(blueprintRunId)
       .map((row) => row.id);
     return this.db.select().from(schema.runs).where(inArray(schema.runs.id, ids)).all().map(mapRunRow);
   }
 
-  async listRunsForTask(taskId: string): Promise<RunRecord[]> {
+  async listRunsForBlueprintRun(blueprintRunId: string): Promise<RunRecord[]> {
     const rows = this.db
       .select()
       .from(schema.runs)
-      .where(eq(schema.runs.taskId, taskId))
+      .where(eq(schema.runs.blueprintRunId, blueprintRunId))
       .orderBy(asc(schema.runs.startedAt))
       .all();
     return rows.map(mapRunRow);
@@ -1355,7 +1462,7 @@ export class SqliteStateStore implements StateStore {
     const claimTx = this.sqlite.transaction((): RunRecord | null => {
       const queued = this.sqlite
         .query<{ id: string; source: string | null }, string[]>(
-          `SELECT id, factory_source_json AS source FROM runs
+          `SELECT id, definition_source_json AS source FROM runs
            WHERE ${RUN_IS_FREE}
              AND status = 'queued'
              AND cancel_requested_at IS NULL
@@ -1572,7 +1679,7 @@ export class SqliteStateStore implements StateStore {
       .insert(schema.gates)
       .values({
         id: gate.id,
-        taskId: gate.taskId,
+        blueprintRunId: gate.blueprintRunId,
         runId: gate.runId,
         stageName: gate.stageName,
         gateName: gate.gateName,
@@ -1605,11 +1712,11 @@ export class SqliteStateStore implements StateStore {
     return rows.map(mapGateRow);
   }
 
-  async listGatesForTask(taskId: string): Promise<GateRecord[]> {
+  async listGatesForBlueprintRun(blueprintRunId: string): Promise<GateRecord[]> {
     const rows = this.db
       .select()
       .from(schema.gates)
-      .where(eq(schema.gates.taskId, taskId))
+      .where(eq(schema.gates.blueprintRunId, blueprintRunId))
       .orderBy(asc(schema.gates.createdAt))
       .all();
     return rows.map(mapGateRow);
@@ -1635,13 +1742,13 @@ export class SqliteStateStore implements StateStore {
           answeredAt: answer.answeredAt,
         })
         .where(and(eq(schema.gates.id, id), eq(schema.gates.status, "open")))
-        .returning({ taskId: schema.gates.taskId })
+        .returning({ blueprintRunId: schema.gates.blueprintRunId })
         .get();
       if (!gate) return false;
       this.db
-        .update(schema.tasks)
+        .update(schema.blueprintRuns)
         .set({ status: "running", updatedAt: answer.answeredAt })
-        .where(and(eq(schema.tasks.id, gate.taskId), eq(schema.tasks.status, "waiting_on_gate")))
+        .where(and(eq(schema.blueprintRuns.id, gate.blueprintRunId), eq(schema.blueprintRuns.status, "waiting_on_gate")))
         .run();
       return true;
     }).immediate();
@@ -1651,14 +1758,14 @@ export class SqliteStateStore implements StateStore {
     this.sqlite
       .query(
         `INSERT INTO user_questions
-         (id, run_id, task_id, workspace_id, questions_json, status, answers_json, answered_by, created_at, answered_at)
+         (id, run_id, blueprint_run_id, factory_id, questions_json, status, answers_json, answered_by, created_at, answered_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         question.id,
         question.runId ?? null,
-        question.taskId ?? null,
-        question.workspaceId ?? null,
+        question.blueprintRunId ?? null,
+        question.factoryId ?? null,
         JSON.stringify(question.questions),
         question.status,
         question.answers ? JSON.stringify(question.answers) : null,
@@ -1679,8 +1786,8 @@ export class SqliteStateStore implements StateStore {
 
   async listUserQuestions(filter: {
     runId?: string;
-    taskId?: string;
-    workspaceId?: string;
+    blueprintRunId?: string;
+    factoryId?: string;
     status?: UserQuestionRecord["status"];
   } = {}): Promise<UserQuestionRecord[]> {
     const conds: string[] = [];
@@ -1689,13 +1796,13 @@ export class SqliteStateStore implements StateStore {
       conds.push("run_id = ?");
       params.push(filter.runId);
     }
-    if (filter.taskId !== undefined) {
-      conds.push("task_id = ?");
-      params.push(filter.taskId);
+    if (filter.blueprintRunId !== undefined) {
+      conds.push("blueprint_run_id = ?");
+      params.push(filter.blueprintRunId);
     }
-    if (filter.workspaceId !== undefined) {
-      conds.push("workspace_id = ?");
-      params.push(filter.workspaceId);
+    if (filter.factoryId !== undefined) {
+      conds.push("factory_id = ?");
+      params.push(filter.factoryId);
     }
     if (filter.status !== undefined) {
       conds.push("status = ?");
@@ -1730,8 +1837,8 @@ export class SqliteStateStore implements StateStore {
   }
 
   async appendEvent(input: Omit<EventRecord, "id" | "seq">): Promise<EventRecord> {
-    const scopeCond = input.taskId
-      ? eq(schema.events.taskId, input.taskId)
+    const scopeCond = input.blueprintRunId
+      ? eq(schema.events.blueprintRunId, input.blueprintRunId)
       : input.runId
         ? eq(schema.events.runId, input.runId)
         : undefined;
@@ -1750,7 +1857,7 @@ export class SqliteStateStore implements StateStore {
       .insert(schema.events)
       .values({
         id,
-        taskId: input.taskId ?? null,
+        blueprintRunId: input.blueprintRunId ?? null,
         runId: input.runId ?? null,
         stageName: input.stageName ?? null,
         seq,
@@ -1768,13 +1875,13 @@ export class SqliteStateStore implements StateStore {
   }
 
   async listEvents(filter: {
-    taskId?: string;
+    blueprintRunId?: string;
     runId?: string;
     stageName?: string;
     afterSeq?: number;
   }): Promise<EventRecord[]> {
     const conditions = [];
-    if (filter.taskId) conditions.push(eq(schema.events.taskId, filter.taskId));
+    if (filter.blueprintRunId) conditions.push(eq(schema.events.blueprintRunId, filter.blueprintRunId));
     if (filter.runId) conditions.push(eq(schema.events.runId, filter.runId));
     if (filter.stageName) conditions.push(eq(schema.events.stageName, filter.stageName));
     if (filter.afterSeq !== undefined) conditions.push(gt(schema.events.seq, filter.afterSeq));
@@ -1785,7 +1892,7 @@ export class SqliteStateStore implements StateStore {
 
     return rows.map((row) => ({
       id: row.id,
-      ...(row.taskId ? { taskId: row.taskId } : {}),
+      ...(row.blueprintRunId ? { blueprintRunId: row.blueprintRunId } : {}),
       ...(row.runId ? { runId: row.runId } : {}),
       ...(row.stageName ? { stageName: row.stageName } : {}),
       seq: row.seq,
@@ -1799,7 +1906,7 @@ export class SqliteStateStore implements StateStore {
       tx.insert(schema.scores)
         .values({
           id: score.id,
-          taskId: score.taskId ?? null,
+          blueprintRunId: score.blueprintRunId ?? null,
           runId: score.runId ?? null,
           stageName: score.stageName ?? null,
           scorerName: score.scorerName,
@@ -1813,16 +1920,16 @@ export class SqliteStateStore implements StateStore {
         .run();
       const { targetId, scorerName } = schema.missingScores;
       tx.delete(schema.missingScores)
-        .where(and(eq(targetId, score.runId ?? score.taskId ?? ""), eq(scorerName, score.scorerName)))
+        .where(and(eq(targetId, score.runId ?? score.blueprintRunId ?? ""), eq(scorerName, score.scorerName)))
         .run();
     });
   }
 
   async saveMissingScore(missing: MissingScoreRecord): Promise<void> {
     const row = {
-      targetId: missing.runId ?? missing.taskId ?? "",
+      targetId: missing.runId ?? missing.blueprintRunId ?? "",
       scorerName: missing.scorerName,
-      taskId: missing.taskId ?? null,
+      blueprintRunId: missing.blueprintRunId ?? null,
       runId: missing.runId ?? null,
       stageName: missing.stageName ?? null,
       model: missing.model ?? null,
@@ -1836,15 +1943,15 @@ export class SqliteStateStore implements StateStore {
       .onConflictDoUpdate({ target: [targetId, scorerName], set: row });
   }
 
-  async listMissingScores(filter: { taskId: string } | { runId: string }): Promise<MissingScoreRecord[]> {
-    const { taskId, runId, createdAt } = schema.missingScores;
+  async listMissingScores(filter: { blueprintRunId: string } | { runId: string }): Promise<MissingScoreRecord[]> {
+    const { blueprintRunId, runId, createdAt } = schema.missingScores;
     const rows = await this.db
       .select()
       .from(schema.missingScores)
-      .where("taskId" in filter ? eq(taskId, filter.taskId) : eq(runId, filter.runId))
+      .where("blueprintRunId" in filter ? eq(blueprintRunId, filter.blueprintRunId) : eq(runId, filter.runId))
       .orderBy(asc(createdAt));
     return rows.map((row) => ({
-      ...(row.taskId ? { taskId: row.taskId } : {}),
+      ...(row.blueprintRunId ? { blueprintRunId: row.blueprintRunId } : {}),
       ...(row.runId ? { runId: row.runId } : {}),
       ...(row.stageName ? { stageName: row.stageName } : {}),
       scorerName: row.scorerName,
@@ -1854,17 +1961,17 @@ export class SqliteStateStore implements StateStore {
     }));
   }
 
-  async listScoresForTask(taskId: string): Promise<ScoreRecord[]> {
+  async listScoresForBlueprintRun(blueprintRunId: string): Promise<ScoreRecord[]> {
     const rows = this.db
       .select()
       .from(schema.scores)
-      .where(eq(schema.scores.taskId, taskId))
+      .where(eq(schema.scores.blueprintRunId, blueprintRunId))
       .orderBy(asc(schema.scores.createdAt))
       .all();
 
     return rows.map((row) => ({
       id: row.id,
-      ...(row.taskId ? { taskId: row.taskId } : {}),
+      ...(row.blueprintRunId ? { blueprintRunId: row.blueprintRunId } : {}),
       ...(row.runId ? { runId: row.runId } : {}),
       ...(row.stageName ? { stageName: row.stageName } : {}),
       scorerName: row.scorerName,
@@ -1887,7 +1994,7 @@ export class SqliteStateStore implements StateStore {
 
     return rows.map((row) => ({
       id: row.id,
-      ...(row.taskId ? { taskId: row.taskId } : {}),
+      ...(row.blueprintRunId ? { blueprintRunId: row.blueprintRunId } : {}),
       ...(row.runId ? { runId: row.runId } : {}),
       ...(row.stageName ? { stageName: row.stageName } : {}),
       scorerName: row.scorerName,
@@ -2115,21 +2222,21 @@ export class SqliteStateStore implements StateStore {
     }));
   }
 
-  async createWorkspace(
-    workspace: Omit<WorkspaceRecord, "version" | "wakeCountWindow"> & { wakeCountWindow?: number },
-  ): Promise<WorkspaceRecord> {
+  async createFactory(
+    workspace: Omit<FactoryRecord, "version" | "wakeCountWindow"> & { wakeCountWindow?: number },
+  ): Promise<FactoryRecord> {
     const createdAt = normalizeIso(workspace.createdAt);
     const updatedAt = normalizeIso(workspace.updatedAt);
     this.db
-      .insert(schema.workspaces)
+      .insert(schema.factories)
       .values({
         id: workspace.id,
         name: workspace.name,
         goal: workspace.goal ?? null,
         instructions: workspace.instructions ?? null,
-        factoryChoice: workspace.factoryChoice ?? "auto",
-        factoryName: workspace.factoryName ?? null,
-        factorySourceJson: workspace.factorySource ? JSON.stringify(workspace.factorySource) : null,
+        definitionMode: workspace.definitionMode ?? "auto",
+        definitionName: workspace.definitionName ?? null,
+        definitionSourceJson: workspace.definitionSource ? JSON.stringify(workspace.definitionSource) : null,
         reposJson: JSON.stringify(workspace.repos ?? []),
         status: workspace.status ?? "active",
         version: 0,
@@ -2147,46 +2254,46 @@ export class SqliteStateStore implements StateStore {
       .run();
     const saved = this.db
       .select()
-      .from(schema.workspaces)
-      .where(eq(schema.workspaces.id, workspace.id))
+      .from(schema.factories)
+      .where(eq(schema.factories.id, workspace.id))
       .get();
-    return mapWorkspaceRow(saved!);
+    return mapFactoryRow(saved!);
   }
 
-  async getWorkspace(id: string): Promise<WorkspaceRecord | null> {
+  async getFactory(id: string): Promise<FactoryRecord | null> {
     const row = this.db
       .select()
-      .from(schema.workspaces)
-      .where(eq(schema.workspaces.id, id))
+      .from(schema.factories)
+      .where(eq(schema.factories.id, id))
       .get();
-    return row ? mapWorkspaceRow(row) : null;
+    return row ? mapFactoryRow(row) : null;
   }
 
-  async listWorkspaces(filter: WorkspaceListFilter = {}): Promise<WorkspaceRecord[]> {
+  async listFactories(filter: FactoryListFilter = {}): Promise<FactoryRecord[]> {
     const conditions = [];
     if (filter.status) {
       if (Array.isArray(filter.status)) {
-        if (filter.status.length > 0) conditions.push(inArray(schema.workspaces.status, filter.status));
+        if (filter.status.length > 0) conditions.push(inArray(schema.factories.status, filter.status));
       } else {
-        conditions.push(eq(schema.workspaces.status, filter.status));
+        conditions.push(eq(schema.factories.status, filter.status));
       }
     }
-    const query = this.db.select().from(schema.workspaces);
+    const query = this.db.select().from(schema.factories);
     const filtered = conditions.length > 0 ? query.where(and(...conditions)) : query;
     const rows = filtered
-      .orderBy(desc(schema.workspaces.updatedAt), desc(schema.workspaces.createdAt))
+      .orderBy(desc(schema.factories.updatedAt), desc(schema.factories.createdAt))
       .limit(clampLimit(filter.limit, 50, 200))
       .all();
-    return rows.map(mapWorkspaceRow);
+    return rows.map(mapFactoryRow);
   }
 
-  async updateWorkspace(
+  async updateFactory(
     id: string,
-    patch: WorkspaceUpdatePatch,
+    patch: FactoryUpdatePatch,
     expectedVersion?: number,
-  ): Promise<WorkspaceRecord | null> {
+  ): Promise<FactoryRecord | null> {
     const nowIso = normalizeIso(patch.updatedAt ?? new Date().toISOString());
-    const tx = this.sqlite.transaction((): WorkspaceRecord | null => {
+    const tx = this.sqlite.transaction((): FactoryRecord | null => {
       const sets: string[] = ["version = version + 1", "updated_at = ?"];
       const params: Array<string | number | null> = [nowIso];
 
@@ -2202,17 +2309,17 @@ export class SqliteStateStore implements StateStore {
         sets.push("instructions = ?");
         params.push(patch.instructions);
       }
-      if (patch.factoryChoice !== undefined) {
-        sets.push("factory_choice = ?");
-        params.push(patch.factoryChoice);
+      if (patch.definitionMode !== undefined) {
+        sets.push("definition_mode = ?");
+        params.push(patch.definitionMode);
       }
-      if (patch.factoryName !== undefined) {
-        sets.push("factory_name = ?");
-        params.push(patch.factoryName);
+      if (patch.definitionName !== undefined) {
+        sets.push("definition_name = ?");
+        params.push(patch.definitionName);
       }
-      if (patch.factorySource !== undefined) {
-        sets.push("factory_source_json = ?");
-        params.push(patch.factorySource ? JSON.stringify(patch.factorySource) : null);
+      if (patch.definitionSource !== undefined) {
+        sets.push("definition_source_json = ?");
+        params.push(patch.definitionSource ? JSON.stringify(patch.definitionSource) : null);
       }
       if (patch.repos !== undefined) {
         sets.push("repos_json = ?");
@@ -2246,33 +2353,33 @@ export class SqliteStateStore implements StateStore {
       params.push(id);
       if (expectedVersion !== undefined) params.push(expectedVersion);
 
-      const res = this.sqlite.query(`UPDATE workspaces SET ${sets.join(", ")} ${where}`).run(...params);
+      const res = this.sqlite.query(`UPDATE factories SET ${sets.join(", ")} ${where}`).run(...params);
       if (res.changes === 0) return null;
 
-      const row = this.db.select().from(schema.workspaces).where(eq(schema.workspaces.id, id)).get();
-      return row ? mapWorkspaceRow(row) : null;
+      const row = this.db.select().from(schema.factories).where(eq(schema.factories.id, id)).get();
+      return row ? mapFactoryRow(row) : null;
     });
     return tx.immediate();
   }
 
-  async appendWorkspaceMessage(
-    msg: Omit<WorkspaceMessageRecord, "id" | "seq"> & { id?: string },
-  ): Promise<WorkspaceMessageRecord> {
+  async appendFactoryMessage(
+    msg: Omit<FactoryMessageRecord, "id" | "seq"> & { id?: string },
+  ): Promise<FactoryMessageRecord> {
     const id = msg.id ?? `wmsg-${randomUUID().slice(0, 8)}`;
     const createdAt = normalizeIso(msg.createdAt);
-    const tx = this.sqlite.transaction((): WorkspaceMessageRecord => {
+    const tx = this.sqlite.transaction((): FactoryMessageRecord => {
       const latest = this.sqlite
         .query<{ max_seq: number | null }, [string]>(
-          `SELECT MAX(seq) AS max_seq FROM workspace_messages WHERE workspace_id = ?`,
+          `SELECT MAX(seq) AS max_seq FROM factory_messages WHERE factory_id = ?`,
         )
-        .get(msg.workspaceId);
+        .get(msg.factoryId);
       const seq = (latest?.max_seq ?? 0) + 1;
 
       this.db
-        .insert(schema.workspaceMessages)
+        .insert(schema.factoryMessages)
         .values({
           id,
-          workspaceId: msg.workspaceId,
+          factoryId: msg.factoryId,
           seq,
           role: msg.role,
           content: msg.content,
@@ -2285,7 +2392,7 @@ export class SqliteStateStore implements StateStore {
 
       return {
         id,
-        workspaceId: msg.workspaceId,
+        factoryId: msg.factoryId,
         seq,
         role: msg.role,
         content: msg.content,
@@ -2298,36 +2405,36 @@ export class SqliteStateStore implements StateStore {
     return tx.immediate();
   }
 
-  async listWorkspaceMessages(
-    workspaceId: string,
+  async listFactoryMessages(
+    factoryId: string,
     options: { limit?: number; afterSeq?: number } = {},
-  ): Promise<WorkspaceMessageRecord[]> {
+  ): Promise<FactoryMessageRecord[]> {
     const limit = clampLimit(options.limit, 100, 200);
     if (options.afterSeq !== undefined) {
       const rows = this.db
         .select()
-        .from(schema.workspaceMessages)
+        .from(schema.factoryMessages)
         .where(
           and(
-            eq(schema.workspaceMessages.workspaceId, workspaceId),
-            gt(schema.workspaceMessages.seq, options.afterSeq),
+            eq(schema.factoryMessages.factoryId, factoryId),
+            gt(schema.factoryMessages.seq, options.afterSeq),
           ),
         )
-        .orderBy(asc(schema.workspaceMessages.seq))
+        .orderBy(asc(schema.factoryMessages.seq))
         .limit(limit)
         .all();
-      return rows.map(mapWorkspaceMessageRow);
+      return rows.map(mapFactoryMessageRow);
     }
 
     const rows = this.db
       .select()
-      .from(schema.workspaceMessages)
-      .where(eq(schema.workspaceMessages.workspaceId, workspaceId))
-      .orderBy(desc(schema.workspaceMessages.seq))
+      .from(schema.factoryMessages)
+      .where(eq(schema.factoryMessages.factoryId, factoryId))
+      .orderBy(desc(schema.factoryMessages.seq))
       .limit(limit)
       .all();
     rows.reverse();
-    return rows.map(mapWorkspaceMessageRow);
+    return rows.map(mapFactoryMessageRow);
   }
 
   async enqueueCoordinatorEvent(
@@ -2348,13 +2455,13 @@ export class SqliteStateStore implements StateStore {
     const res = this.sqlite
       .query(
         `INSERT INTO coordinator_events
-           (id, workspace_id, kind, dedupe_key, payload_json, status, attempts, available_at, error_message, created_at, processed_at)
+           (id, factory_id, kind, dedupe_key, payload_json, status, attempts, available_at, error_message, created_at, processed_at)
          VALUES (?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, NULL)
-         ON CONFLICT (workspace_id, dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING`,
+         ON CONFLICT (factory_id, dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING`,
       )
       .run(
         id,
-        event.workspaceId,
+        event.factoryId,
         event.kind,
         dedupeKey,
         payloadJson,
@@ -2367,7 +2474,7 @@ export class SqliteStateStore implements StateStore {
 
     return {
       id,
-      workspaceId: event.workspaceId,
+      factoryId: event.factoryId,
       kind: event.kind,
       ...(dedupeKey ? { dedupeKey } : {}),
       payload: event.payload ?? {},
@@ -2380,10 +2487,10 @@ export class SqliteStateStore implements StateStore {
   }
 
   async listCoordinatorEvents(
-    workspaceId: string,
+    factoryId: string,
     options: { status?: CoordinatorEventStatus | CoordinatorEventStatus[]; limit?: number } = {},
   ): Promise<CoordinatorEventRecord[]> {
-    const conditions = [eq(schema.coordinatorEvents.workspaceId, workspaceId)];
+    const conditions = [eq(schema.coordinatorEvents.factoryId, factoryId)];
     if (options.status) {
       if (Array.isArray(options.status)) {
         if (options.status.length > 0) {
@@ -2416,12 +2523,12 @@ export class SqliteStateStore implements StateStore {
     const tx = this.sqlite.transaction((): CoordinatorEventBatch | null => {
       const candidate = this.sqlite
         .query<{ id: string }, [string, string, string]>(
-          `SELECT w.id FROM workspaces w
+          `SELECT w.id FROM factories w
            WHERE w.status = 'active'
              AND (w.lease_expires_at IS NULL OR w.lease_expires_at <= ?)
              AND EXISTS (
                SELECT 1 FROM coordinator_events e
-               WHERE e.workspace_id = w.id
+               WHERE e.factory_id = w.id
                  AND (
                    (e.status = 'pending' AND e.available_at <= ?)
                    OR (e.status = 'processing' AND w.lease_expires_at IS NOT NULL AND w.lease_expires_at <= ?)
@@ -2437,7 +2544,7 @@ export class SqliteStateStore implements StateStore {
       const eventIds = this.sqlite
         .query<{ id: string }, [string, string, number]>(
           `SELECT id FROM coordinator_events
-           WHERE workspace_id = ?
+           WHERE factory_id = ?
              AND ((status = 'pending' AND available_at <= ?) OR status = 'processing')
            ORDER BY available_at ASC, created_at ASC, id ASC
            LIMIT ?`,
@@ -2449,7 +2556,7 @@ export class SqliteStateStore implements StateStore {
 
       this.sqlite
         .query(
-          `UPDATE workspaces
+          `UPDATE factories
            SET lease_owner = ?, lease_expires_at = ?, updated_at = ?
            WHERE id = ?`,
         )
@@ -2466,8 +2573,8 @@ export class SqliteStateStore implements StateStore {
 
       const wsRow = this.db
         .select()
-        .from(schema.workspaces)
-        .where(eq(schema.workspaces.id, candidate.id))
+        .from(schema.factories)
+        .where(eq(schema.factories.id, candidate.id))
         .get();
       if (!wsRow) return null;
 
@@ -2483,7 +2590,7 @@ export class SqliteStateStore implements StateStore {
         .all();
 
       return {
-        workspace: mapWorkspaceRow(wsRow),
+        factory: mapFactoryRow(wsRow),
         events: eventRows.map(mapCoordinatorEventRow),
       };
     });
@@ -2532,89 +2639,89 @@ export class SqliteStateStore implements StateStore {
       .run(outcome.errorMessage, nowIso, ...eventIds);
   }
 
-  async renewWorkspaceLease(
-    workspaceId: string,
+  async renewFactoryLease(
+    factoryId: string,
     leaseOwner: string,
     leaseTtlMs: number,
   ): Promise<boolean> {
     const now = Date.now();
     const res = this.sqlite
       .query(
-        `UPDATE workspaces
+        `UPDATE factories
          SET lease_expires_at = ?, updated_at = ?
          WHERE id = ? AND status = 'active' AND lease_owner = ?`,
       )
-      .run(new Date(now + leaseTtlMs).toISOString(), new Date(now).toISOString(), workspaceId, leaseOwner);
+      .run(new Date(now + leaseTtlMs).toISOString(), new Date(now).toISOString(), factoryId, leaseOwner);
     return res.changes > 0;
   }
 
-  async releaseWorkspaceLease(workspaceId: string, leaseOwner: string): Promise<boolean> {
+  async releaseFactoryLease(factoryId: string, leaseOwner: string): Promise<boolean> {
     const res = this.sqlite
       .query(
-        `UPDATE workspaces
+        `UPDATE factories
          SET lease_owner = NULL, lease_expires_at = NULL, updated_at = ?
          WHERE id = ? AND lease_owner = ?`,
       )
-      .run(new Date().toISOString(), workspaceId, leaseOwner);
+      .run(new Date().toISOString(), factoryId, leaseOwner);
     return res.changes > 0;
   }
 
-  async attachRunToWorkspace(runId: string, workspaceId: string | null): Promise<RunRecord | null> {
+  async attachRunToFactory(runId: string, factoryId: string | null): Promise<RunRecord | null> {
     const res = this.sqlite
-      .query(`UPDATE runs SET workspace_id = ?, updated_at = ? WHERE id = ?`)
-      .run(workspaceId, new Date().toISOString(), runId);
+      .query(`UPDATE runs SET factory_id = ?, updated_at = ? WHERE id = ?`)
+      .run(factoryId, new Date().toISOString(), runId);
     if (res.changes === 0) return null;
     const row = this.db.select().from(schema.runs).where(eq(schema.runs.id, runId)).get();
     return row ? mapRunRow(row) : null;
   }
 
-  async attachTaskToWorkspace(taskId: string, workspaceId: string | null): Promise<TaskRecord | null> {
+  async attachBlueprintRunToFactory(blueprintRunId: string, factoryId: string | null): Promise<BlueprintRunRecord | null> {
     const res = this.sqlite
-      .query(`UPDATE tasks SET workspace_id = ?, updated_at = ? WHERE id = ?`)
-      .run(workspaceId, new Date().toISOString(), taskId);
+      .query(`UPDATE blueprint_runs SET factory_id = ?, updated_at = ? WHERE id = ?`)
+      .run(factoryId, new Date().toISOString(), blueprintRunId);
     if (res.changes === 0) return null;
-    const row = this.db.select().from(schema.tasks).where(eq(schema.tasks.id, taskId)).get();
-    return row ? mapTaskRow(row) : null;
+    const row = this.db.select().from(schema.blueprintRuns).where(eq(schema.blueprintRuns.id, blueprintRunId)).get();
+    return row ? mapBlueprintRunRow(row) : null;
   }
 
-  async listTasksForWorkspace(workspaceId: string, limit = 50): Promise<TaskRecord[]> {
+  async listBlueprintRunsForFactory(factoryId: string, limit = 50): Promise<BlueprintRunRecord[]> {
     const rows = this.db
       .select()
-      .from(schema.tasks)
-      .where(eq(schema.tasks.workspaceId, workspaceId))
-      .orderBy(desc(schema.tasks.updatedAt))
+      .from(schema.blueprintRuns)
+      .where(eq(schema.blueprintRuns.factoryId, factoryId))
+      .orderBy(desc(schema.blueprintRuns.updatedAt))
       .limit(clampLimit(limit, 50, 200))
       .all();
-    return rows.map(mapTaskRow);
+    return rows.map(mapBlueprintRunRow);
   }
 
-  async createProjectTask(input: ProjectTaskCreateInput): Promise<ProjectTaskRecord> {
+  async createTask(input: TaskCreateInput): Promise<TaskRecord> {
     const id = input.id ?? `ptask-${randomUUID().slice(0, 8)}`;
     const createdAt = normalizeIso(input.createdAt);
     const updatedAt = normalizeIso(input.updatedAt ?? createdAt);
-    const status: ProjectTaskStatus = input.status ?? "queued";
-    const priority: ProjectTaskPriority = input.priority ?? "medium";
+    const status: TaskStatus = input.status ?? "queued";
+    const priority: TaskPriority = input.priority ?? "medium";
     const tags = input.tags ?? [];
     const linkedRunIds = input.linkedRunIds ?? [];
-    const linkedTaskIds = input.linkedTaskIds ?? [];
+    const linkedBlueprintRunIds = input.linkedBlueprintRunIds ?? [];
     const prRefs = input.prRefs ?? [];
 
-    const tx = this.sqlite.transaction((): ProjectTaskRecord => {
+    const tx = this.sqlite.transaction((): TaskRecord => {
       const seqRow = this.sqlite
         .query<{ next_task_seq: number }, [string]>(
-          `UPDATE workspaces SET next_task_seq = next_task_seq + 1 WHERE id = ? RETURNING next_task_seq`,
+          `UPDATE factories SET next_task_seq = next_task_seq + 1 WHERE id = ? RETURNING next_task_seq`,
         )
-        .get(input.workspaceId);
+        .get(input.factoryId);
       if (!seqRow) {
-        throw new Error(`Workspace '${input.workspaceId}' not found.`);
+        throw new Error(`Workspace '${input.factoryId}' not found.`);
       }
       const taskKey = `DF-${seqRow.next_task_seq - 1}`;
 
       this.db
-        .insert(schema.projectTasks)
+        .insert(schema.tasks)
         .values({
           id,
-          workspaceId: input.workspaceId,
+          factoryId: input.factoryId,
           taskKey,
           parentTaskId: input.parentTaskId ?? null,
           title: input.title,
@@ -2624,7 +2731,7 @@ export class SqliteStateStore implements StateStore {
           tagsJson: JSON.stringify(tags),
           notes: input.notes ?? null,
           linkedRunIdsJson: JSON.stringify(linkedRunIds),
-          linkedTaskIdsJson: JSON.stringify(linkedTaskIds),
+          linkedBlueprintRunIdsJson: JSON.stringify(linkedBlueprintRunIds),
           prRefsJson: JSON.stringify(prRefs),
           version: 0,
           createdAt,
@@ -2634,32 +2741,32 @@ export class SqliteStateStore implements StateStore {
 
       const saved = this.db
         .select()
-        .from(schema.projectTasks)
-        .where(eq(schema.projectTasks.id, id))
+        .from(schema.tasks)
+        .where(eq(schema.tasks.id, id))
         .get();
-      return mapProjectTaskRow(saved!);
+      return mapTaskRow(saved!);
     });
     return tx.immediate();
   }
 
-  async getProjectTask(
-    workspaceId: string,
+  async getTask(
+    factoryId: string,
     taskIdOrKey: string,
-  ): Promise<ProjectTaskRecord | null> {
+  ): Promise<TaskRecord | null> {
     const row = this.sqlite
       .query<Record<string, unknown>, [string, string, string]>(
-        `SELECT * FROM project_tasks WHERE workspace_id = ? AND (id = ? OR task_key = ?) LIMIT 1`,
+        `SELECT * FROM tasks WHERE factory_id = ? AND (id = ? OR task_key = ?) LIMIT 1`,
       )
-      .get(workspaceId, taskIdOrKey, taskIdOrKey);
-    return row ? mapRawProjectTaskRow(row) : null;
+      .get(factoryId, taskIdOrKey, taskIdOrKey);
+    return row ? mapRawTaskRow(row) : null;
   }
 
-  async listProjectTasks(
-    workspaceId: string,
-    filter: ProjectTaskListFilter = {},
-  ): Promise<ProjectTaskRecord[]> {
-    const conds: string[] = ["workspace_id = ?"];
-    const params: Array<string | number> = [workspaceId];
+  async listTasks(
+    factoryId: string,
+    filter: TaskListFilter = {},
+  ): Promise<TaskRecord[]> {
+    const conds: string[] = ["factory_id = ?"];
+    const params: Array<string | number> = [factoryId];
 
     if (filter.status !== undefined) {
       if (Array.isArray(filter.status)) {
@@ -2693,34 +2800,34 @@ export class SqliteStateStore implements StateStore {
 
     const rows = this.sqlite
       .query<Record<string, unknown>, Array<string | number>>(
-        `SELECT * FROM project_tasks
+        `SELECT * FROM tasks
          WHERE ${conds.join(" AND ")}
          ORDER BY updated_at DESC, created_at DESC, id DESC
          LIMIT ?`,
       )
       .all(...params);
-    return rows.map(mapRawProjectTaskRow);
+    return rows.map(mapRawTaskRow);
   }
 
-  async updateProjectTask(
-    workspaceId: string,
+  async updateTask(
+    factoryId: string,
     taskIdOrKey: string,
-    patch: ProjectTaskUpdatePatch,
+    patch: TaskUpdatePatch,
     expectedVersion?: number,
-  ): Promise<ProjectTaskRecord | null> {
+  ): Promise<TaskRecord | null> {
     const nowIso = normalizeIso(patch.updatedAt ?? new Date().toISOString());
-    const tx = this.sqlite.transaction((): ProjectTaskRecord | null => {
+    const tx = this.sqlite.transaction((): TaskRecord | null => {
       const currentRow = this.sqlite
         .query<Record<string, unknown>, [string, string, string]>(
-          `SELECT * FROM project_tasks WHERE workspace_id = ? AND (id = ? OR task_key = ?) LIMIT 1`,
+          `SELECT * FROM tasks WHERE factory_id = ? AND (id = ? OR task_key = ?) LIMIT 1`,
         )
-        .get(workspaceId, taskIdOrKey, taskIdOrKey);
+        .get(factoryId, taskIdOrKey, taskIdOrKey);
       if (!currentRow) return null;
 
-      const current = mapRawProjectTaskRow(currentRow);
+      const current = mapRawTaskRow(currentRow);
       if (expectedVersion !== undefined && current.version !== expectedVersion) {
         throw new VersionConflictError({
-          code: "PROJECT_TASK_VERSION_CONFLICT",
+          code: "TASK_VERSION_CONFLICT",
           entityId: current.id,
           expectedVersion,
           currentVersion: current.version,
@@ -2763,47 +2870,47 @@ export class SqliteStateStore implements StateStore {
         sets.push("linked_run_ids_json = ?");
         params.push(JSON.stringify(patch.linkedRunIds));
       }
-      if (patch.linkedTaskIds !== undefined) {
-        sets.push("linked_task_ids_json = ?");
-        params.push(JSON.stringify(patch.linkedTaskIds));
+      if (patch.linkedBlueprintRunIds !== undefined) {
+        sets.push("linked_blueprint_run_ids_json = ?");
+        params.push(JSON.stringify(patch.linkedBlueprintRunIds));
       }
       if (patch.prRefs !== undefined) {
         sets.push("pr_refs_json = ?");
         params.push(JSON.stringify(patch.prRefs));
       }
 
-      params.push(current.id, workspaceId);
+      params.push(current.id, factoryId);
       this.sqlite
-        .query(`UPDATE project_tasks SET ${sets.join(", ")} WHERE id = ? AND workspace_id = ?`)
+        .query(`UPDATE tasks SET ${sets.join(", ")} WHERE id = ? AND factory_id = ?`)
         .run(...params);
 
       const updated = this.db
         .select()
-        .from(schema.projectTasks)
-        .where(eq(schema.projectTasks.id, current.id))
+        .from(schema.tasks)
+        .where(eq(schema.tasks.id, current.id))
         .get();
-      return updated ? mapProjectTaskRow(updated) : null;
+      return updated ? mapTaskRow(updated) : null;
     });
     return tx.immediate();
   }
 
-  async deleteProjectTask(
-    workspaceId: string,
+  async deleteTask(
+    factoryId: string,
     taskIdOrKey: string,
     expectedVersion?: number,
   ): Promise<boolean> {
     const tx = this.sqlite.transaction((): boolean => {
       const currentRow = this.sqlite
         .query<Record<string, unknown>, [string, string, string]>(
-          `SELECT * FROM project_tasks WHERE workspace_id = ? AND (id = ? OR task_key = ?) LIMIT 1`,
+          `SELECT * FROM tasks WHERE factory_id = ? AND (id = ? OR task_key = ?) LIMIT 1`,
         )
-        .get(workspaceId, taskIdOrKey, taskIdOrKey);
+        .get(factoryId, taskIdOrKey, taskIdOrKey);
       if (!currentRow) return false;
 
-      const current = mapRawProjectTaskRow(currentRow);
+      const current = mapRawTaskRow(currentRow);
       if (expectedVersion !== undefined && current.version !== expectedVersion) {
         throw new VersionConflictError({
-          code: "PROJECT_TASK_VERSION_CONFLICT",
+          code: "TASK_VERSION_CONFLICT",
           entityId: current.id,
           expectedVersion,
           currentVersion: current.version,
@@ -2812,39 +2919,39 @@ export class SqliteStateStore implements StateStore {
       }
 
       const res = this.sqlite
-        .query(`DELETE FROM project_tasks WHERE id = ? AND workspace_id = ?`)
-        .run(current.id, workspaceId);
+        .query(`DELETE FROM tasks WHERE id = ? AND factory_id = ?`)
+        .run(current.id, factoryId);
       return res.changes > 0;
     });
     return tx.immediate();
   }
 
-  async upsertProjectDocument(
-    input: ProjectDocumentUpsertInput,
+  async upsertLibraryDocument(
+    input: LibraryDocumentUpsertInput,
   ): Promise<{
-    document: ProjectDocumentRecord;
-    revision: ProjectDocumentRevisionRecord;
+    document: LibraryDocumentRecord;
+    revision: LibraryDocumentRevisionRecord;
     created: boolean;
   }> {
     const nowIso = normalizeIso(input.nowIso ?? new Date().toISOString());
     const tx = this.sqlite.transaction(() => {
       const ws = this.sqlite
-        .query<{ id: string }, [string]>(`SELECT id FROM workspaces WHERE id = ? LIMIT 1`)
-        .get(input.workspaceId);
+        .query<{ id: string }, [string]>(`SELECT id FROM factories WHERE id = ? LIMIT 1`)
+        .get(input.factoryId);
       if (!ws) {
-        throw new Error(`Workspace '${input.workspaceId}' not found.`);
+        throw new Error(`Workspace '${input.factoryId}' not found.`);
       }
 
       const existingRow = this.sqlite
         .query<Record<string, unknown>, [string, string]>(
-          `SELECT * FROM project_documents WHERE workspace_id = ? AND path = ? LIMIT 1`,
+          `SELECT * FROM library_documents WHERE factory_id = ? AND path = ? LIMIT 1`,
         )
-        .get(input.workspaceId, input.path);
+        .get(input.factoryId, input.path);
 
       if (!existingRow) {
         if (input.expectedVersion !== undefined && input.expectedVersion !== 0) {
           throw new VersionConflictError({
-            code: "PROJECT_DOCUMENT_VERSION_CONFLICT",
+            code: "LIBRARY_DOCUMENT_VERSION_CONFLICT",
             entityId: input.path,
             expectedVersion: input.expectedVersion,
             message: `Document '${input.path}' does not exist; expected version ${input.expectedVersion}.`,
@@ -2852,7 +2959,7 @@ export class SqliteStateStore implements StateStore {
         }
         if (input.expectedEtag !== undefined) {
           throw new VersionConflictError({
-            code: "PROJECT_DOCUMENT_VERSION_CONFLICT",
+            code: "LIBRARY_DOCUMENT_VERSION_CONFLICT",
             entityId: input.path,
             expectedEtag: input.expectedEtag,
             message: `Document '${input.path}' does not exist; expected ETag '${input.expectedEtag}'.`,
@@ -2862,10 +2969,10 @@ export class SqliteStateStore implements StateStore {
         const docId = input.id ?? `pdoc-${randomUUID().slice(0, 8)}`;
         const revId = `pdrev-${randomUUID().slice(0, 8)}`;
         this.db
-          .insert(schema.projectDocuments)
+          .insert(schema.libraryDocuments)
           .values({
             id: docId,
-            workspaceId: input.workspaceId,
+            factoryId: input.factoryId,
             path: input.path,
             contentType: input.contentType,
             blobKey: input.blobKey,
@@ -2880,7 +2987,7 @@ export class SqliteStateStore implements StateStore {
           .run();
 
         this.db
-          .insert(schema.projectDocumentRevisions)
+          .insert(schema.libraryDocumentRevisions)
           .values({
             id: revId,
             documentId: docId,
@@ -2896,25 +3003,25 @@ export class SqliteStateStore implements StateStore {
 
         const savedDoc = this.db
           .select()
-          .from(schema.projectDocuments)
-          .where(eq(schema.projectDocuments.id, docId))
+          .from(schema.libraryDocuments)
+          .where(eq(schema.libraryDocuments.id, docId))
           .get();
         const savedRev = this.db
           .select()
-          .from(schema.projectDocumentRevisions)
-          .where(eq(schema.projectDocumentRevisions.id, revId))
+          .from(schema.libraryDocumentRevisions)
+          .where(eq(schema.libraryDocumentRevisions.id, revId))
           .get();
         return {
-          document: mapProjectDocumentRow(savedDoc!),
-          revision: mapProjectDocumentRevisionRow(savedRev!),
+          document: mapLibraryDocumentRow(savedDoc!),
+          revision: mapLibraryDocumentRevisionRow(savedRev!),
           created: true,
         };
       }
 
-      const existing = mapRawProjectDocumentRow(existingRow);
+      const existing = mapRawLibraryDocumentRow(existingRow);
       if (input.expectedVersion !== undefined && existing.version !== input.expectedVersion) {
         throw new VersionConflictError({
-          code: "PROJECT_DOCUMENT_VERSION_CONFLICT",
+          code: "LIBRARY_DOCUMENT_VERSION_CONFLICT",
           entityId: existing.id,
           expectedVersion: input.expectedVersion,
           currentVersion: existing.version,
@@ -2924,7 +3031,7 @@ export class SqliteStateStore implements StateStore {
       }
       if (input.expectedEtag !== undefined && existing.etag !== input.expectedEtag) {
         throw new VersionConflictError({
-          code: "PROJECT_DOCUMENT_VERSION_CONFLICT",
+          code: "LIBRARY_DOCUMENT_VERSION_CONFLICT",
           entityId: existing.id,
           expectedEtag: input.expectedEtag,
           currentVersion: existing.version,
@@ -2938,10 +3045,10 @@ export class SqliteStateStore implements StateStore {
 
       this.sqlite
         .query(
-          `UPDATE project_documents
+          `UPDATE library_documents
            SET content_type = ?, blob_key = ?, size_bytes = ?, version = ?, etag = ?,
                author_kind = ?, author_run_id = ?, updated_at = ?
-           WHERE id = ? AND workspace_id = ?`,
+           WHERE id = ? AND factory_id = ?`,
         )
         .run(
           input.contentType,
@@ -2953,11 +3060,11 @@ export class SqliteStateStore implements StateStore {
           input.authorRunId ?? null,
           nowIso,
           existing.id,
-          input.workspaceId,
+          input.factoryId,
         );
 
       this.db
-        .insert(schema.projectDocumentRevisions)
+        .insert(schema.libraryDocumentRevisions)
         .values({
           id: revId,
           documentId: existing.id,
@@ -2973,116 +3080,116 @@ export class SqliteStateStore implements StateStore {
 
       const savedDoc = this.db
         .select()
-        .from(schema.projectDocuments)
-        .where(eq(schema.projectDocuments.id, existing.id))
+        .from(schema.libraryDocuments)
+        .where(eq(schema.libraryDocuments.id, existing.id))
         .get();
       const savedRev = this.db
         .select()
-        .from(schema.projectDocumentRevisions)
-        .where(eq(schema.projectDocumentRevisions.id, revId))
+        .from(schema.libraryDocumentRevisions)
+        .where(eq(schema.libraryDocumentRevisions.id, revId))
         .get();
       return {
-        document: mapProjectDocumentRow(savedDoc!),
-        revision: mapProjectDocumentRevisionRow(savedRev!),
+        document: mapLibraryDocumentRow(savedDoc!),
+        revision: mapLibraryDocumentRevisionRow(savedRev!),
         created: false,
       };
     });
     return tx.immediate();
   }
 
-  async getProjectDocument(
-    workspaceId: string,
+  async getLibraryDocument(
+    factoryId: string,
     documentId: string,
-  ): Promise<ProjectDocumentRecord | null> {
+  ): Promise<LibraryDocumentRecord | null> {
     const row = this.sqlite
       .query<Record<string, unknown>, [string, string]>(
-        `SELECT * FROM project_documents WHERE workspace_id = ? AND id = ? LIMIT 1`,
+        `SELECT * FROM library_documents WHERE factory_id = ? AND id = ? LIMIT 1`,
       )
-      .get(workspaceId, documentId);
-    return row ? mapRawProjectDocumentRow(row) : null;
+      .get(factoryId, documentId);
+    return row ? mapRawLibraryDocumentRow(row) : null;
   }
 
-  async getProjectDocumentByPath(
-    workspaceId: string,
+  async getLibraryDocumentByPath(
+    factoryId: string,
     path: string,
-  ): Promise<ProjectDocumentRecord | null> {
+  ): Promise<LibraryDocumentRecord | null> {
     const row = this.sqlite
       .query<Record<string, unknown>, [string, string]>(
-        `SELECT * FROM project_documents WHERE workspace_id = ? AND path = ? LIMIT 1`,
+        `SELECT * FROM library_documents WHERE factory_id = ? AND path = ? LIMIT 1`,
       )
-      .get(workspaceId, path);
-    return row ? mapRawProjectDocumentRow(row) : null;
+      .get(factoryId, path);
+    return row ? mapRawLibraryDocumentRow(row) : null;
   }
 
-  async listProjectDocuments(
-    workspaceId: string,
-    filter: ProjectDocumentListFilter = {},
-  ): Promise<ProjectDocumentRecord[]> {
+  async listLibraryDocuments(
+    factoryId: string,
+    filter: LibraryDocumentListFilter = {},
+  ): Promise<LibraryDocumentRecord[]> {
     const limit = clampLimit(filter.limit, 100, 200);
     if (filter.prefix && filter.prefix.length > 0) {
       const pattern = `${escapeLikePattern(filter.prefix)}%`;
       const rows = this.sqlite
         .query<Record<string, unknown>, [string, string, number]>(
-          `SELECT * FROM project_documents
-           WHERE workspace_id = ? AND path LIKE ? ESCAPE '\\'
+          `SELECT * FROM library_documents
+           WHERE factory_id = ? AND path LIKE ? ESCAPE '\\'
            ORDER BY path ASC
            LIMIT ?`,
         )
-        .all(workspaceId, pattern, limit);
-      return rows.map(mapRawProjectDocumentRow);
+        .all(factoryId, pattern, limit);
+      return rows.map(mapRawLibraryDocumentRow);
     }
 
     const rows = this.sqlite
       .query<Record<string, unknown>, [string, number]>(
-        `SELECT * FROM project_documents
-         WHERE workspace_id = ?
+        `SELECT * FROM library_documents
+         WHERE factory_id = ?
          ORDER BY path ASC
          LIMIT ?`,
       )
-      .all(workspaceId, limit);
-    return rows.map(mapRawProjectDocumentRow);
+      .all(factoryId, limit);
+    return rows.map(mapRawLibraryDocumentRow);
   }
 
-  async getProjectDocumentUsage(
-    workspaceId: string,
+  async getLibraryDocumentUsage(
+    factoryId: string,
   ): Promise<{ fileCount: number; totalBytes: number }> {
     const row = this.sqlite
       .query<{ file_count: number; total_bytes: number }, [string]>(
         `SELECT COUNT(*) AS file_count, COALESCE(SUM(size_bytes), 0) AS total_bytes
-         FROM project_documents
-         WHERE workspace_id = ?`,
+         FROM library_documents
+         WHERE factory_id = ?`,
       )
-      .get(workspaceId);
+      .get(factoryId);
     return {
       fileCount: Number(row?.file_count ?? 0),
       totalBytes: Number(row?.total_bytes ?? 0),
     };
   }
 
-  async deleteProjectDocument(
-    workspaceId: string,
+  async deleteLibraryDocument(
+    factoryId: string,
     target: { id?: string; path?: string },
     options: { expectedVersion?: number; expectedEtag?: string } = {},
-  ): Promise<ProjectDocumentRecord | null> {
+  ): Promise<LibraryDocumentRecord | null> {
     if (!target.id && !target.path) return null;
-    const tx = this.sqlite.transaction((): ProjectDocumentRecord | null => {
+    const tx = this.sqlite.transaction((): LibraryDocumentRecord | null => {
       const row = target.id
         ? this.sqlite
             .query<Record<string, unknown>, [string, string]>(
-              `SELECT * FROM project_documents WHERE workspace_id = ? AND id = ? LIMIT 1`,
+              `SELECT * FROM library_documents WHERE factory_id = ? AND id = ? LIMIT 1`,
             )
-            .get(workspaceId, target.id)
+            .get(factoryId, target.id)
         : this.sqlite
             .query<Record<string, unknown>, [string, string]>(
-              `SELECT * FROM project_documents WHERE workspace_id = ? AND path = ? LIMIT 1`,
+              `SELECT * FROM library_documents WHERE factory_id = ? AND path = ? LIMIT 1`,
             )
-            .get(workspaceId, target.path!);
+            .get(factoryId, target.path!);
       if (!row) return null;
 
-      const doc = mapRawProjectDocumentRow(row);
+      const doc = mapRawLibraryDocumentRow(row);
       if (options.expectedVersion !== undefined && doc.version !== options.expectedVersion) {
         throw new VersionConflictError({
-          code: "PROJECT_DOCUMENT_VERSION_CONFLICT",
+          code: "LIBRARY_DOCUMENT_VERSION_CONFLICT",
           entityId: doc.id,
           expectedVersion: options.expectedVersion,
           currentVersion: doc.version,
@@ -3092,7 +3199,7 @@ export class SqliteStateStore implements StateStore {
       }
       if (options.expectedEtag !== undefined && doc.etag !== options.expectedEtag) {
         throw new VersionConflictError({
-          code: "PROJECT_DOCUMENT_VERSION_CONFLICT",
+          code: "LIBRARY_DOCUMENT_VERSION_CONFLICT",
           entityId: doc.id,
           expectedEtag: options.expectedEtag,
           currentVersion: doc.version,
@@ -3102,68 +3209,68 @@ export class SqliteStateStore implements StateStore {
       }
 
       this.sqlite
-        .query(`DELETE FROM project_documents WHERE id = ? AND workspace_id = ?`)
-        .run(doc.id, workspaceId);
+        .query(`DELETE FROM library_documents WHERE id = ? AND factory_id = ?`)
+        .run(doc.id, factoryId);
       return doc;
     });
     return tx.immediate();
   }
 
-  async listProjectDocumentRevisions(
-    workspaceId: string,
+  async listLibraryDocumentRevisions(
+    factoryId: string,
     documentId: string,
     options: { limit?: number } = {},
-  ): Promise<ProjectDocumentRevisionRecord[]> {
+  ): Promise<LibraryDocumentRevisionRecord[]> {
     const limit = clampLimit(options.limit, 50, 200);
     const rows = this.sqlite
       .query<Record<string, unknown>, [string, string, number]>(
         `SELECT r.*
-         FROM project_document_revisions r
-         JOIN project_documents d ON d.id = r.document_id
-         WHERE d.workspace_id = ? AND r.document_id = ?
+         FROM library_document_revisions r
+         JOIN library_documents d ON d.id = r.document_id
+         WHERE d.factory_id = ? AND r.document_id = ?
          ORDER BY r.version DESC
          LIMIT ?`,
       )
-      .all(workspaceId, documentId, limit);
-    return rows.map(mapRawProjectDocumentRevisionRow);
+      .all(factoryId, documentId, limit);
+    return rows.map(mapRawLibraryDocumentRevisionRow);
   }
 
-  async getProjectDocumentRevision(
-    workspaceId: string,
+  async getLibraryDocumentRevision(
+    factoryId: string,
     documentId: string,
     version: number,
-  ): Promise<ProjectDocumentRevisionRecord | null> {
+  ): Promise<LibraryDocumentRevisionRecord | null> {
     const row = this.sqlite
       .query<Record<string, unknown>, [string, string, number]>(
         `SELECT r.*
-         FROM project_document_revisions r
-         JOIN project_documents d ON d.id = r.document_id
-         WHERE d.workspace_id = ? AND r.document_id = ? AND r.version = ?
+         FROM library_document_revisions r
+         JOIN library_documents d ON d.id = r.document_id
+         WHERE d.factory_id = ? AND r.document_id = ? AND r.version = ?
          LIMIT 1`,
       )
-      .get(workspaceId, documentId, version);
-    return row ? mapRawProjectDocumentRevisionRow(row) : null;
+      .get(factoryId, documentId, version);
+    return row ? mapRawLibraryDocumentRevisionRow(row) : null;
   }
 
-  async rollbackProjectDocument(
-    input: ProjectDocumentRollbackInput,
+  async rollbackLibraryDocument(
+    input: LibraryDocumentRollbackInput,
   ): Promise<{
-    document: ProjectDocumentRecord;
-    revision: ProjectDocumentRevisionRecord;
+    document: LibraryDocumentRecord;
+    revision: LibraryDocumentRevisionRecord;
   } | null> {
     const nowIso = normalizeIso(input.nowIso ?? new Date().toISOString());
     const tx = this.sqlite.transaction(() => {
       const currentRow = this.sqlite
         .query<Record<string, unknown>, [string, string]>(
-          `SELECT * FROM project_documents WHERE workspace_id = ? AND id = ? LIMIT 1`,
+          `SELECT * FROM library_documents WHERE factory_id = ? AND id = ? LIMIT 1`,
         )
-        .get(input.workspaceId, input.documentId);
+        .get(input.factoryId, input.documentId);
       if (!currentRow) return null;
 
-      const current = mapRawProjectDocumentRow(currentRow);
+      const current = mapRawLibraryDocumentRow(currentRow);
       if (input.expectedVersion !== undefined && current.version !== input.expectedVersion) {
         throw new VersionConflictError({
-          code: "PROJECT_DOCUMENT_VERSION_CONFLICT",
+          code: "LIBRARY_DOCUMENT_VERSION_CONFLICT",
           entityId: current.id,
           expectedVersion: input.expectedVersion,
           currentVersion: current.version,
@@ -3173,7 +3280,7 @@ export class SqliteStateStore implements StateStore {
       }
       if (input.expectedEtag !== undefined && current.etag !== input.expectedEtag) {
         throw new VersionConflictError({
-          code: "PROJECT_DOCUMENT_VERSION_CONFLICT",
+          code: "LIBRARY_DOCUMENT_VERSION_CONFLICT",
           entityId: current.id,
           expectedEtag: input.expectedEtag,
           currentVersion: current.version,
@@ -3184,12 +3291,12 @@ export class SqliteStateStore implements StateStore {
 
       const targetRow = this.sqlite
         .query<Record<string, unknown>, [string, number]>(
-          `SELECT * FROM project_document_revisions WHERE document_id = ? AND version = ? LIMIT 1`,
+          `SELECT * FROM library_document_revisions WHERE document_id = ? AND version = ? LIMIT 1`,
         )
         .get(current.id, input.targetVersion);
       if (!targetRow) return null;
 
-      const targetRev = mapRawProjectDocumentRevisionRow(targetRow);
+      const targetRev = mapRawLibraryDocumentRevisionRow(targetRow);
       const nextVersion = current.version + 1;
       const restoredEtag = input.etag ?? targetRev.blobKey.split("/").pop() ?? targetRev.blobKey;
       const revId = `pdrev-${randomUUID().slice(0, 8)}`;
@@ -3197,10 +3304,10 @@ export class SqliteStateStore implements StateStore {
 
       this.sqlite
         .query(
-          `UPDATE project_documents
+          `UPDATE library_documents
            SET blob_key = ?, size_bytes = ?, version = ?, etag = ?,
                author_kind = ?, author_run_id = ?, updated_at = ?
-           WHERE id = ? AND workspace_id = ?`,
+           WHERE id = ? AND factory_id = ?`,
         )
         .run(
           targetRev.blobKey,
@@ -3211,11 +3318,11 @@ export class SqliteStateStore implements StateStore {
           input.authorRunId ?? null,
           nowIso,
           current.id,
-          input.workspaceId,
+          input.factoryId,
         );
 
       this.db
-        .insert(schema.projectDocumentRevisions)
+        .insert(schema.libraryDocumentRevisions)
         .values({
           id: revId,
           documentId: current.id,
@@ -3231,17 +3338,17 @@ export class SqliteStateStore implements StateStore {
 
       const savedDoc = this.db
         .select()
-        .from(schema.projectDocuments)
-        .where(eq(schema.projectDocuments.id, current.id))
+        .from(schema.libraryDocuments)
+        .where(eq(schema.libraryDocuments.id, current.id))
         .get();
       const savedRev = this.db
         .select()
-        .from(schema.projectDocumentRevisions)
-        .where(eq(schema.projectDocumentRevisions.id, revId))
+        .from(schema.libraryDocumentRevisions)
+        .where(eq(schema.libraryDocumentRevisions.id, revId))
         .get();
       return {
-        document: mapProjectDocumentRow(savedDoc!),
-        revision: mapProjectDocumentRevisionRow(savedRev!),
+        document: mapLibraryDocumentRow(savedDoc!),
+        revision: mapLibraryDocumentRevisionRow(savedRev!),
       };
     });
     return tx.immediate();

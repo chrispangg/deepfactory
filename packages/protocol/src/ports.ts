@@ -42,7 +42,7 @@ export interface ResolvedRuntimeTarget {
 export interface SandboxHandle {
   sandboxId: string;
   providerId: string;
-  taskId?: string;
+  blueprintRunId?: string;
   runId: string;
   workspaceDir: string;
   /**
@@ -79,7 +79,7 @@ export interface SandboxLimits {
 }
 
 export interface SandboxAllocateRequest {
-  taskId?: string;
+  blueprintRunId?: string;
   runId: string;
   target: ResolvedRuntimeTarget;
   /**
@@ -316,7 +316,7 @@ export interface SecretProvider {
 // 5. StateStore (Explicit DB Blueprint FSM: SQLite locally -> Postgres in cloud)
 // ---------------------------------------------------------------------------
 
-export type TaskStatus =
+export type BlueprintRunStatus =
   | "queued"
   | "running"
   | "waiting_on_gate"
@@ -328,7 +328,7 @@ export interface ScopeFrame {
   scopePath: string[];
   currentStage: string;
   scopeWorker: string;
-  /** The task session that owns this scope's conversation. */
+  /** The Blueprint Run session that owns this scope's conversation. */
   sessionId?: string;
   /**
    * The task's latest run when it reached `currentStage`, or null if it had none. A later run
@@ -367,7 +367,7 @@ export interface ParallelBranch {
   nextStage?: string;
 }
 
-/** What a whole task may use, with all its child runs. Without a value, that isn't limited. */
+/** What a whole Blueprint Run may use, with all its child runs. Without a value, that isn't limited. */
 export interface TaskBudget {
   /** Input and output tokens. */
   maxTaskTokens?: number;
@@ -423,17 +423,17 @@ export function getRepoKey({ codeForge, owner, name }: RepoIdentity): string {
   return `${codeForge}/${owner}/${name}`.toLowerCase();
 }
 
-export interface TaskRecord {
+export interface BlueprintRunRecord {
   id: string;
   snapshotId: string;
-  /** Optional Factory Manager workspace this Blueprint task belongs to. */
-  workspaceId?: string;
+  /** Optional Factory this Blueprint Run belongs to. */
+  factoryId?: string;
   /** Missing when the task uses the server's own factory. */
-  factorySource?: FactorySource;
+  definitionSource?: FactorySource;
   triggerSource: string;
   triggerPayload?: Record<string, unknown>;
   prompt: string;
-  status: TaskStatus;
+  status: BlueprintRunStatus;
   scopeStack: ScopeFrame[];
   /** Why the task failed, when none of its runs can say. */
   errorMessage?: string;
@@ -441,7 +441,7 @@ export interface TaskRecord {
   budget?: TaskBudget;
   /** When someone last retried it. Stages from before that don't count towards the stage limit. */
   retriedAt?: string;
-  /** Goes up by one with every step that `StateStore.commitTaskStep` saves, and with a stop or retry. */
+  /** Goes up by one with every step that `StateStore.commitBlueprintRunStep` saves, and with a stop or retry. */
   version: number;
   createdAt: string;
   updatedAt: string;
@@ -489,9 +489,9 @@ export interface RunGitOutcome {
 }
 
 /** One worker's agent conversation for a task (a "session" in Warp's model). */
-export interface TaskSessionRecord {
+export interface BlueprintRunSessionRecord {
   id: string;
-  taskId: string;
+  blueprintRunId: string;
   /** The worker that owns this conversation. The root session's worker is the factory foreman. */
   workerName: string;
   /** True for the root session: the foreman's conversation and the work-item thread. */
@@ -547,9 +547,9 @@ export interface InlineSubagentRecord {
 export interface RunRecord {
   id: string;
   /** Present for Factory Blueprint runs; omitted for standalone Cloud Agent Runs. */
-  taskId?: string;
+  blueprintRunId?: string;
   /** Optional Factory Manager workspace this run belongs to. */
-  workspaceId?: string;
+  factoryId?: string;
   parentRunId?: string;
   /** The task session (worker conversation) this run belongs to. */
   sessionId?: string;
@@ -558,14 +558,14 @@ export interface RunRecord {
   title?: string;
   triggerSource?: string;
   externalRef?: string;
-  factoryName?: string;
+  definitionName?: string;
   /**
    * The saved factory this run started with. Blueprint stages don't have it, because they use the
    * one of their task. Runs from earlier versions get it when they next start.
    */
   factorySnapshotId?: string;
   /** Missing when the run uses the server's own factory. */
-  factorySource?: FactorySource;
+  definitionSource?: FactorySource;
   workerName: string;
   harnessType: string;
   /** The model asked for. Missing when the agent was left to use its own default. */
@@ -616,26 +616,26 @@ export interface RunListFilter {
   status?: RunStatus | RunStatus[];
   harnessType?: string;
   standaloneOnly?: boolean;
-  workspaceId?: string;
+  factoryId?: string;
   parentRunId?: string;
   externalRef?: string;
   limit?: number;
 }
 
-export type WorkspaceStatus = "active" | "paused" | "archived";
-export type WorkspaceFactoryChoice = "auto" | "repo" | "server";
+export type FactoryStatus = "active" | "paused" | "archived";
+export type FactoryDefinitionMode = "auto" | "repo" | "server";
 
-export interface WorkspaceRecord {
+export interface FactoryRecord {
   id: string;
   name: string;
   goal?: string;
   instructions?: string;
-  factoryChoice: WorkspaceFactoryChoice;
-  factoryName?: string;
-  factorySource?: FactorySource;
-  /** 0..N attached repositories (`[]` for docs/research workspaces). */
+  definitionMode: FactoryDefinitionMode;
+  definitionName?: string;
+  definitionSource?: FactorySource;
+  /** 0..N attached repositories (`[]` for docs/research factories). */
   repos: RunRepoSpec[];
-  status: WorkspaceStatus;
+  status: FactoryStatus;
   version: number;
   leaseOwner?: string;
   leaseExpiresAt?: string;
@@ -647,20 +647,20 @@ export interface WorkspaceRecord {
   updatedAt: string;
 }
 
-export interface WorkspaceListFilter {
-  status?: WorkspaceStatus | WorkspaceStatus[];
+export interface FactoryListFilter {
+  status?: FactoryStatus | FactoryStatus[];
   limit?: number;
 }
 
-export interface WorkspaceUpdatePatch {
+export interface FactoryUpdatePatch {
   name?: string;
   goal?: string | null;
   instructions?: string | null;
-  factoryChoice?: WorkspaceFactoryChoice;
-  factoryName?: string | null;
-  factorySource?: FactorySource | null;
+  definitionMode?: FactoryDefinitionMode;
+  definitionName?: string | null;
+  definitionSource?: FactorySource | null;
   repos?: RunRepoSpec[];
-  status?: WorkspaceStatus;
+  status?: FactoryStatus;
   sessionSummary?: string | null;
   lastWakeAt?: string | null;
   wakeCountWindow?: number;
@@ -668,13 +668,13 @@ export interface WorkspaceUpdatePatch {
   updatedAt?: string;
 }
 
-export type WorkspaceMessageRole = "user" | "assistant" | "system";
+export type FactoryMessageRole = "user" | "assistant" | "system";
 
-export interface WorkspaceMessageRecord {
+export interface FactoryMessageRecord {
   id: string;
-  workspaceId: string;
+  factoryId: string;
   seq: number;
-  role: WorkspaceMessageRole;
+  role: FactoryMessageRole;
   content: string;
   toolCalls?: unknown[];
   triggerEventIds?: string[];
@@ -693,7 +693,7 @@ export type CoordinatorEventKind =
 
 export interface CoordinatorEventRecord {
   id: string;
-  workspaceId: string;
+  factoryId: string;
   kind: CoordinatorEventKind;
   dedupeKey?: string;
   payload: Record<string, unknown>;
@@ -706,11 +706,11 @@ export interface CoordinatorEventRecord {
 }
 
 export interface CoordinatorEventBatch {
-  workspace: WorkspaceRecord;
+  factory: FactoryRecord;
   events: CoordinatorEventRecord[];
 }
 
-export type ProjectTaskStatus =
+export type TaskStatus =
   | "queued"
   | "in_progress"
   | "needs_you"
@@ -718,9 +718,9 @@ export type ProjectTaskStatus =
   | "done"
   | "cancelled";
 
-export type ProjectTaskPriority = "low" | "medium" | "high" | "urgent";
+export type TaskPriority = "low" | "medium" | "high" | "urgent";
 
-export interface ProjectTaskPrRef {
+export interface TaskPrRef {
   url: string;
   number?: number;
   repo?: string;
@@ -728,104 +728,104 @@ export interface ProjectTaskPrRef {
   state?: "open" | "draft" | "merged" | "closed";
 }
 
-export interface ProjectTaskRecord {
+export interface TaskRecord {
   id: string;
-  workspaceId: string;
-  /** Monotonic per-workspace key, e.g. `DF-1`, `DF-2`. */
+  factoryId: string;
+  /** Monotonic per-factory key, e.g. `DF-1`, `DF-2`. */
   taskKey: string;
   parentTaskId?: string;
   title: string;
   description?: string;
-  status: ProjectTaskStatus;
-  priority: ProjectTaskPriority;
+  status: TaskStatus;
+  priority: TaskPriority;
   tags: string[];
   notes?: string;
   linkedRunIds: string[];
-  linkedTaskIds: string[];
-  prRefs: ProjectTaskPrRef[];
+  linkedBlueprintRunIds: string[];
+  prRefs: TaskPrRef[];
   version: number;
   createdAt: string;
   updatedAt: string;
 }
 
-export interface ProjectTaskCreateInput {
+export interface TaskCreateInput {
   id?: string;
-  workspaceId: string;
+  factoryId: string;
   parentTaskId?: string;
   title: string;
   description?: string;
-  status?: ProjectTaskStatus;
-  priority?: ProjectTaskPriority;
+  status?: TaskStatus;
+  priority?: TaskPriority;
   tags?: string[];
   notes?: string;
   linkedRunIds?: string[];
-  linkedTaskIds?: string[];
-  prRefs?: ProjectTaskPrRef[];
+  linkedBlueprintRunIds?: string[];
+  prRefs?: TaskPrRef[];
   createdAt: string;
   updatedAt?: string;
 }
 
-export interface ProjectTaskUpdatePatch {
+export interface TaskUpdatePatch {
   parentTaskId?: string | null;
   title?: string;
   description?: string | null;
-  status?: ProjectTaskStatus;
-  priority?: ProjectTaskPriority;
+  status?: TaskStatus;
+  priority?: TaskPriority;
   tags?: string[];
   notes?: string | null;
   linkedRunIds?: string[];
-  linkedTaskIds?: string[];
-  prRefs?: ProjectTaskPrRef[];
+  linkedBlueprintRunIds?: string[];
+  prRefs?: TaskPrRef[];
   updatedAt?: string;
 }
 
-export interface ProjectTaskListFilter {
-  status?: ProjectTaskStatus | ProjectTaskStatus[];
+export interface TaskListFilter {
+  status?: TaskStatus | TaskStatus[];
   parentTaskId?: string | null;
   tag?: string;
   limit?: number;
 }
 
-export type ProjectDocumentAuthorKind = "human" | "manager" | "foreman" | "worker";
+export type LibraryDocumentAuthorKind = "human" | "manager" | "foreman" | "worker";
 
-export interface ProjectDocumentRecord {
+export interface LibraryDocumentRecord {
   id: string;
-  workspaceId: string;
+  factoryId: string;
   /** Normalized workspace-relative taxonomy path (e.g. `MEMORY.md`, `docs/arch.md`). */
   path: string;
   contentType: string;
-  /** Content-addressed ArtifactStore key: `workspaces/<workspaceId>/blobs/<sha256>`. */
+  /** Content-addressed ArtifactStore key: `factories/<factoryId>/blobs/<sha256>`. */
   blobKey: string;
   sizeBytes: number;
   version: number;
   etag: string;
-  authorKind: ProjectDocumentAuthorKind;
+  authorKind: LibraryDocumentAuthorKind;
   authorRunId?: string;
   createdAt: string;
   updatedAt: string;
 }
 
-export interface ProjectDocumentRevisionRecord {
+export interface LibraryDocumentRevisionRecord {
   id: string;
   documentId: string;
   version: number;
   blobKey: string;
   sizeBytes: number;
-  authorKind: ProjectDocumentAuthorKind;
+  authorKind: LibraryDocumentAuthorKind;
   authorRunId?: string;
   summary?: string;
   createdAt: string;
 }
 
-export interface ProjectDocumentUpsertInput {
+export interface LibraryDocumentUpsertInput {
   id?: string;
-  workspaceId: string;
+  factoryId: string;
   path: string;
   contentType: string;
   blobKey: string;
   sizeBytes: number;
   etag: string;
-  authorKind: ProjectDocumentAuthorKind;
+  authorKind: LibraryDocumentAuthorKind;
   authorRunId?: string;
   summary?: string;
   /** Optional optimistic version check (`0` asserts create-only). */
@@ -835,16 +835,16 @@ export interface ProjectDocumentUpsertInput {
   nowIso?: string;
 }
 
-export interface ProjectDocumentListFilter {
+export interface LibraryDocumentListFilter {
   prefix?: string;
   limit?: number;
 }
 
-export interface ProjectDocumentRollbackInput {
-  workspaceId: string;
+export interface LibraryDocumentRollbackInput {
+  factoryId: string;
   documentId: string;
   targetVersion: number;
-  authorKind: ProjectDocumentAuthorKind;
+  authorKind: LibraryDocumentAuthorKind;
   authorRunId?: string;
   summary?: string;
   etag?: string;
@@ -854,8 +854,8 @@ export interface ProjectDocumentRollbackInput {
 }
 
 export type VersionConflictCode =
-  | "PROJECT_TASK_VERSION_CONFLICT"
-  | "PROJECT_DOCUMENT_VERSION_CONFLICT";
+  | "TASK_VERSION_CONFLICT"
+  | "LIBRARY_DOCUMENT_VERSION_CONFLICT";
 
 /** Raised by StateStore mutations when optimistic `expectedVersion` or `expectedEtag` fails. */
 export class VersionConflictError extends Error {
@@ -888,7 +888,7 @@ export class VersionConflictError extends Error {
 
 export interface GateRecord {
   id: string;
-  taskId: string;
+  blueprintRunId: string;
   runId: string;
   stageName: string;
   gateName: string;
@@ -908,7 +908,7 @@ export interface GateRecord {
 
 export interface EventRecord {
   id: string;
-  taskId?: string;
+  blueprintRunId?: string;
   runId?: string;
   stageName?: string;
   seq: number;
@@ -918,7 +918,7 @@ export interface EventRecord {
 
 export interface ScoreRecord {
   id: string;
-  taskId?: string;
+  blueprintRunId?: string;
   runId?: string;
   stageName?: string;
   scorerName: string;
@@ -932,7 +932,7 @@ export interface ScoreRecord {
 
 /** A scorer whose model gave no answer that can be used. There's no score then, good or bad. */
 export interface MissingScoreRecord {
-  taskId?: string;
+  blueprintRunId?: string;
   /** Left out when the scorer looks at the whole task. */
   runId?: string;
   stageName?: string;
@@ -984,9 +984,9 @@ export interface UserQuestionRecord {
   /** The run that asked. */
   runId?: string;
   /** The Blueprint task that run belongs to, when it is one. */
-  taskId?: string;
+  blueprintRunId?: string;
   /** The workspace that run belongs to, when it is one. */
-  workspaceId?: string;
+  factoryId?: string;
   questions: UserQuestionItem[];
   status: "open" | "answered";
   answers?: UserQuestionAnswer[];
@@ -1042,13 +1042,13 @@ export interface WebhookDeliveryRecord {
 }
 
 /** One move of a task, saved as a whole or not at all. */
-export interface TaskStep {
-  taskId: string;
+export interface BlueprintRunStep {
+  blueprintRunId: string;
   /** Who holds the task's lease. */
   leaseOwner: string;
   /** The task's version when this step was decided. */
   version: number;
-  task: Partial<Pick<TaskRecord, "status" | "scopeStack" | "errorMessage">>;
+  task: Partial<Pick<BlueprintRunRecord, "status" | "scopeStack" | "errorMessage">>;
   /** The run that starts next, with its first message. */
   run?: { record: RunRecord; message: RunMessageRecord };
   /** The approval to ask for. Its run becomes `paused_on_gate`. */
@@ -1056,8 +1056,8 @@ export interface TaskStep {
 }
 
 /** Puts a failed or stopped task back to work. */
-export interface TaskRetry {
-  taskId: string;
+export interface BlueprintRunRetry {
+  blueprintRunId: string;
   /** The task's version when this was decided. */
   version: number;
   scopeStack: ScopeFrame[];
@@ -1077,48 +1077,48 @@ export interface StateStore {
   saveSnapshot(snapshot: FactorySnapshotRecord): Promise<void>;
   getSnapshot(id: string): Promise<FactorySnapshotRecord | null>;
 
-  createTask(task: Omit<TaskRecord, "version">): Promise<void>;
-  getTask(id: string): Promise<TaskRecord | null>;
-  listTasks(limit?: number): Promise<TaskRecord[]>;
-  updateTask(id: string, patch: Partial<Pick<TaskRecord, "status" | "scopeStack" | "errorMessage" | "updatedAt">>): Promise<void>;
+  createBlueprintRun(task: Omit<BlueprintRunRecord, "version">): Promise<void>;
+  getBlueprintRun(id: string): Promise<BlueprintRunRecord | null>;
+  listBlueprintRuns(limit?: number): Promise<BlueprintRunRecord[]>;
+  updateBlueprintRun(id: string, patch: Partial<Pick<BlueprintRunRecord, "status" | "scopeStack" | "errorMessage" | "updatedAt">>): Promise<void>;
   /**
    * Leases one unfinished task that nobody is working on: its lease has run out, or it has none, no
    * run of it has a live lease, and it hasn't changed for `leaseTtlMs`. Includes a task still
    * marked as waiting although its approval has been answered. Two callers never get the same task.
    */
-  claimNextRunnableTask(leaseOwner: string, leaseTtlMs: number): Promise<TaskRecord | null>;
+  claimNextRunnableBlueprintRun(leaseOwner: string, leaseTtlMs: number): Promise<BlueprintRunRecord | null>;
   /**
    * Takes the lease on an unfinished task, which makes it "running". Returns false, and changes
    * nothing, if someone holds it.
    */
-  leaseTask(id: string, leaseOwner: string, leaseTtlMs: number): Promise<boolean>;
+  leaseBlueprintRun(id: string, leaseOwner: string, leaseTtlMs: number): Promise<boolean>;
   /**
    * Returns false, and changes nothing, once the task has ended, waits, or isn't `leaseOwner`'s any
    * more. A `leaseTtlMs` of 0 lets anyone claim the task at once.
    */
-  renewTaskLease(id: string, leaseOwner: string, leaseTtlMs: number): Promise<boolean>;
+  renewBlueprintRunLease(id: string, leaseOwner: string, leaseTtlMs: number): Promise<boolean>;
   /**
    * Saves a step in one transaction. Returns false, and changes nothing, if the lease went to
    * someone else or the task isn't at `version` any more. A task with several approvals only starts
    * to wait if none of them has been answered by now. Otherwise it stays "running", with its lease.
    */
-  commitTaskStep(step: TaskStep): Promise<boolean>;
+  commitBlueprintRunStep(step: BlueprintRunStep): Promise<boolean>;
   /**
    * Stops an unfinished task in one transaction: the task ends as "cancelled", its open approvals
    * expire, and all its runs and their child runs are asked to stop, or end if they were queued.
    * Returns the runs this changed, or null if it changed nothing, because the task had ended or
    * its latest run has `gitOutcome.pushStarted` without `pushed`.
    */
-  stopTask(id: string, stoppedAt: string): Promise<RunRecord[] | null>;
+  stopBlueprintRun(id: string, stoppedAt: string): Promise<RunRecord[] | null>;
   /**
    * Saves a retry in one transaction, after which anyone can lease the task at once. Returns false,
    * and changes nothing, if the task isn't at `version`, has an unfinished run, or neither has ended
    * nor waits for an approval.
    */
-  retryTask(retry: TaskRetry): Promise<boolean>;
+  retryBlueprintRun(retry: BlueprintRunRetry): Promise<boolean>;
 
-  createSession(session: TaskSessionRecord): Promise<void>;
-  getSession(id: string): Promise<TaskSessionRecord | null>;
+  createSession(session: BlueprintRunSessionRecord): Promise<void>;
+  getSession(id: string): Promise<BlueprintRunSessionRecord | null>;
   /**
    * Updates the resumable state of a session. Returns the updated record, or null if it doesn't
    * exist.
@@ -1127,21 +1127,21 @@ export interface StateStore {
     id: string,
     patch: Partial<
       Pick<
-        TaskSessionRecord,
+        BlueprintRunSessionRecord,
         "harnessSessionId" | "latestSnapshotKey" | "latestRunId" | "primaryRunId" | "updatedAt"
       >
     >,
-  ): Promise<TaskSessionRecord | null>;
+  ): Promise<BlueprintRunSessionRecord | null>;
   /** The task's sessions, oldest first. */
-  listSessionsForTask(taskId: string): Promise<TaskSessionRecord[]>;
+  listSessionsForBlueprintRun(blueprintRunId: string): Promise<BlueprintRunSessionRecord[]>;
 
   createRun(run: RunRecord): Promise<void>;
   getRun(id: string): Promise<RunRecord | null>;
   listRuns(filter?: RunListFilter): Promise<RunRecord[]>;
   updateRun(id: string, patch: Partial<RunRecord>): Promise<void>;
-  listRunsForTask(taskId: string): Promise<RunRecord[]>;
+  listRunsForBlueprintRun(blueprintRunId: string): Promise<RunRecord[]>;
   /** The task's runs, their child runs, and so on down, in no particular order. */
-  listRunTree(taskId: string): Promise<RunRecord[]>;
+  listRunTree(blueprintRunId: string): Promise<RunRecord[]>;
   /**
    * Leases the oldest queued run that is free to start. A Blueprint task starts its own stages, so
    * a run of one is only free once the task has ended, when it holds a reply. A child run isn't
@@ -1185,7 +1185,7 @@ export interface StateStore {
   createGate(gate: GateRecord): Promise<void>;
   getGate(id: string): Promise<GateRecord | null>;
   listOpenGates(): Promise<GateRecord[]>;
-  listGatesForTask(taskId: string): Promise<GateRecord[]>;
+  listGatesForBlueprintRun(blueprintRunId: string): Promise<GateRecord[]>;
   /** Answers an open approval and lets its task go on. Returns false if it isn't open any more. */
   answerGate(
     id: string,
@@ -1196,8 +1196,8 @@ export interface StateStore {
   getUserQuestion(id: string): Promise<UserQuestionRecord | null>;
   listUserQuestions(filter?: {
     runId?: string;
-    taskId?: string;
-    workspaceId?: string;
+    blueprintRunId?: string;
+    factoryId?: string;
     status?: UserQuestionRecord["status"];
   }): Promise<UserQuestionRecord[]>;
   /** Answers an open user question. Returns false if it isn't open any more. */
@@ -1221,15 +1221,15 @@ export interface StateStore {
   ): Promise<{ tokens: number; costUsd: number }>;
 
   appendEvent(event: Omit<EventRecord, "id" | "seq">): Promise<EventRecord>;
-  listEvents(filter: { taskId?: string; runId?: string; stageName?: string; afterSeq?: number }): Promise<EventRecord[]>;
+  listEvents(filter: { blueprintRunId?: string; runId?: string; stageName?: string; afterSeq?: number }): Promise<EventRecord[]>;
 
   /** Also forgets that the scorer had no score for the same run, or for the task if there's no run. */
   saveScore(score: ScoreRecord): Promise<void>;
-  listScoresForTask(taskId: string): Promise<ScoreRecord[]>;
+  listScoresForBlueprintRun(blueprintRunId: string): Promise<ScoreRecord[]>;
   listScoresForRun(runId: string): Promise<ScoreRecord[]>;
   /** Replaces what an earlier try of the scorer left for the same run or task. */
   saveMissingScore(missing: MissingScoreRecord): Promise<void>;
-  listMissingScores(filter: { taskId: string } | { runId: string }): Promise<MissingScoreRecord[]>;
+  listMissingScores(filter: { blueprintRunId: string } | { runId: string }): Promise<MissingScoreRecord[]>;
 
   postMailboxMessage(msg: Omit<RunMailboxMessage, "id">): Promise<RunMailboxMessage>;
   listMailboxMessages(runId: string): Promise<RunMailboxMessage[]>;
@@ -1256,32 +1256,32 @@ export interface StateStore {
   /** Lists recent recorded webhook deliveries (most recent first). */
   listWebhookDeliveries?(limit?: number): Promise<WebhookDeliveryRecord[]>;
 
-  createWorkspace(
-    workspace: Omit<WorkspaceRecord, "version" | "wakeCountWindow"> & { wakeCountWindow?: number },
-  ): Promise<WorkspaceRecord>;
-  getWorkspace(id: string): Promise<WorkspaceRecord | null>;
-  listWorkspaces(filter?: WorkspaceListFilter): Promise<WorkspaceRecord[]>;
+  createFactory(
+    factory: Omit<FactoryRecord, "version" | "wakeCountWindow"> & { wakeCountWindow?: number },
+  ): Promise<FactoryRecord>;
+  getFactory(id: string): Promise<FactoryRecord | null>;
+  listFactories(filter?: FactoryListFilter): Promise<FactoryRecord[]>;
   /**
-   * Updates a workspace and increments `version`. When `expectedVersion` is provided, returns
-   * `null` without modifying the row if the workspace does not exist or its version does not match.
+   * Updates a factory and increments `version`. When `expectedVersion` is provided, returns
+   * `null` without modifying the row if the factory does not exist or its version does not match.
    */
-  updateWorkspace(
+  updateFactory(
     id: string,
-    patch: WorkspaceUpdatePatch,
+    patch: FactoryUpdatePatch,
     expectedVersion?: number,
-  ): Promise<WorkspaceRecord | null>;
+  ): Promise<FactoryRecord | null>;
 
-  appendWorkspaceMessage(
-    msg: Omit<WorkspaceMessageRecord, "id" | "seq"> & { id?: string },
-  ): Promise<WorkspaceMessageRecord>;
-  listWorkspaceMessages(
-    workspaceId: string,
+  appendFactoryMessage(
+    msg: Omit<FactoryMessageRecord, "id" | "seq"> & { id?: string },
+  ): Promise<FactoryMessageRecord>;
+  listFactoryMessages(
+    factoryId: string,
     options?: { limit?: number; afterSeq?: number },
-  ): Promise<WorkspaceMessageRecord[]>;
+  ): Promise<FactoryMessageRecord[]>;
 
   /**
    * Enqueues a coordinator wake event. When `dedupeKey` is non-empty and an event with the same
-   * `(workspaceId, dedupeKey)` already exists, returns `null` without inserting a duplicate.
+   * `(factoryId, dedupeKey)` already exists, returns `null` without inserting a duplicate.
    */
   enqueueCoordinatorEvent(
     event: Omit<
@@ -1293,7 +1293,7 @@ export interface StateStore {
     },
   ): Promise<CoordinatorEventRecord | null>;
   listCoordinatorEvents(
-    workspaceId: string,
+    factoryId: string,
     options?: { status?: CoordinatorEventStatus | CoordinatorEventStatus[]; limit?: number },
   ): Promise<CoordinatorEventRecord[]>;
   /**
@@ -1311,88 +1311,88 @@ export interface StateStore {
       | { status: "done"; processedAt?: string }
       | { status: "failed"; errorMessage: string; retryAt?: string; processedAt?: string },
   ): Promise<void>;
-  renewWorkspaceLease(workspaceId: string, leaseOwner: string, leaseTtlMs: number): Promise<boolean>;
-  releaseWorkspaceLease(workspaceId: string, leaseOwner: string): Promise<boolean>;
+  renewFactoryLease(factoryId: string, leaseOwner: string, leaseTtlMs: number): Promise<boolean>;
+  releaseFactoryLease(factoryId: string, leaseOwner: string): Promise<boolean>;
 
-  attachRunToWorkspace(runId: string, workspaceId: string | null): Promise<RunRecord | null>;
-  attachTaskToWorkspace(taskId: string, workspaceId: string | null): Promise<TaskRecord | null>;
-  listTasksForWorkspace(workspaceId: string, limit?: number): Promise<TaskRecord[]>;
+  attachRunToFactory(runId: string, factoryId: string | null): Promise<RunRecord | null>;
+  attachBlueprintRunToFactory(blueprintRunId: string, factoryId: string | null): Promise<BlueprintRunRecord | null>;
+  listBlueprintRunsForFactory(factoryId: string, limit?: number): Promise<BlueprintRunRecord[]>;
 
-  createProjectTask(input: ProjectTaskCreateInput): Promise<ProjectTaskRecord>;
-  /** Looks up a project task by `id` or `taskKey` (e.g. `DF-1`) within the workspace. */
-  getProjectTask(workspaceId: string, taskIdOrKey: string): Promise<ProjectTaskRecord | null>;
-  listProjectTasks(
-    workspaceId: string,
-    filter?: ProjectTaskListFilter,
-  ): Promise<ProjectTaskRecord[]>;
+  createTask(input: TaskCreateInput): Promise<TaskRecord>;
+  /** Looks up a task by `id` or `taskKey` (e.g. `DF-1`) within the factory. */
+  getTask(factoryId: string, taskIdOrKey: string): Promise<TaskRecord | null>;
+  listTasks(
+    factoryId: string,
+    filter?: TaskListFilter,
+  ): Promise<TaskRecord[]>;
   /**
    * Updates a project task and increments `version`. Returns `null` when the task does not exist.
    * Throws `VersionConflictError` when `expectedVersion` does not match the current row.
    */
-  updateProjectTask(
-    workspaceId: string,
+  updateTask(
+    factoryId: string,
     taskIdOrKey: string,
-    patch: ProjectTaskUpdatePatch,
+    patch: TaskUpdatePatch,
     expectedVersion?: number,
-  ): Promise<ProjectTaskRecord | null>;
+  ): Promise<TaskRecord | null>;
   /**
    * Deletes a project task. Returns `false` when the task does not exist.
    * Throws `VersionConflictError` when `expectedVersion` does not match the current row.
    */
-  deleteProjectTask(
-    workspaceId: string,
+  deleteTask(
+    factoryId: string,
     taskIdOrKey: string,
     expectedVersion?: number,
   ): Promise<boolean>;
 
   /**
-   * Creates or updates a workspace Library document and appends a revision row atomically.
+   * Creates or updates a Factory Library document and appends a revision row atomically.
    * Throws `VersionConflictError` when `expectedVersion` or `expectedEtag` fails to match.
    */
-  upsertProjectDocument(
-    input: ProjectDocumentUpsertInput,
+  upsertLibraryDocument(
+    input: LibraryDocumentUpsertInput,
   ): Promise<{
-    document: ProjectDocumentRecord;
-    revision: ProjectDocumentRevisionRecord;
+    document: LibraryDocumentRecord;
+    revision: LibraryDocumentRevisionRecord;
     created: boolean;
   }>;
-  getProjectDocument(workspaceId: string, documentId: string): Promise<ProjectDocumentRecord | null>;
-  getProjectDocumentByPath(workspaceId: string, path: string): Promise<ProjectDocumentRecord | null>;
-  listProjectDocuments(
-    workspaceId: string,
-    filter?: ProjectDocumentListFilter,
-  ): Promise<ProjectDocumentRecord[]>;
-  /** Returns aggregate file count and total byte size of active Library documents in a workspace. */
-  getProjectDocumentUsage?(workspaceId: string): Promise<{ fileCount: number; totalBytes: number }>;
+  getLibraryDocument(factoryId: string, documentId: string): Promise<LibraryDocumentRecord | null>;
+  getLibraryDocumentByPath(factoryId: string, path: string): Promise<LibraryDocumentRecord | null>;
+  listLibraryDocuments(
+    factoryId: string,
+    filter?: LibraryDocumentListFilter,
+  ): Promise<LibraryDocumentRecord[]>;
+  /** Returns aggregate file count and total byte size of active Library documents in a factory. */
+  getLibraryDocumentUsage?(factoryId: string): Promise<{ fileCount: number; totalBytes: number }>;
   /**
-   * Deletes a workspace Library document (and cascades its revisions). Returns `null` if not found.
+   * Deletes a Factory Library document (and cascades its revisions). Returns `null` if not found.
    * Throws `VersionConflictError` when `expectedVersion` or `expectedEtag` fails to match.
    */
-  deleteProjectDocument(
-    workspaceId: string,
+  deleteLibraryDocument(
+    factoryId: string,
     target: { id?: string; path?: string },
     options?: { expectedVersion?: number; expectedEtag?: string },
-  ): Promise<ProjectDocumentRecord | null>;
-  listProjectDocumentRevisions(
-    workspaceId: string,
+  ): Promise<LibraryDocumentRecord | null>;
+  listLibraryDocumentRevisions(
+    factoryId: string,
     documentId: string,
     options?: { limit?: number },
-  ): Promise<ProjectDocumentRevisionRecord[]>;
-  getProjectDocumentRevision(
-    workspaceId: string,
+  ): Promise<LibraryDocumentRevisionRecord[]>;
+  getLibraryDocumentRevision(
+    factoryId: string,
     documentId: string,
     version: number,
-  ): Promise<ProjectDocumentRevisionRecord | null>;
+  ): Promise<LibraryDocumentRevisionRecord | null>;
   /**
    * Rolls back a document to a prior revision by appending a new monotonic revision pointing to
    * that revision's blob (preserving full revision history). Returns `null` if the document or
    * target revision does not exist. Throws `VersionConflictError` on stale `expectedVersion`/`expectedEtag`.
    */
-  rollbackProjectDocument(
-    input: ProjectDocumentRollbackInput,
+  rollbackLibraryDocument(
+    input: LibraryDocumentRollbackInput,
   ): Promise<{
-    document: ProjectDocumentRecord;
-    revision: ProjectDocumentRevisionRecord;
+    document: LibraryDocumentRecord;
+    revision: LibraryDocumentRevisionRecord;
   } | null>;
 }
 
@@ -1400,17 +1400,17 @@ export interface StateStore {
 // 6. GateNotifier & TriggerIngress
 // ---------------------------------------------------------------------------
 
-export interface TaskSummary {
+export interface BlueprintRunSummary {
   id: string;
   factoryName: string;
   prompt: string;
-  status: TaskStatus;
+  status: BlueprintRunStatus;
 }
 
 export interface GateNotifier {
   readonly id: string;
-  notifyGateOpened(gate: GateRecord, task: TaskSummary): Promise<void>;
-  notifyGateResolved?(gate: GateRecord, task: TaskSummary): Promise<void>;
+  notifyGateOpened(gate: GateRecord, task: BlueprintRunSummary): Promise<void>;
+  notifyGateResolved?(gate: GateRecord, task: BlueprintRunSummary): Promise<void>;
 }
 
 export interface IncomingHttpRequest {

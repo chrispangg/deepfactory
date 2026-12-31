@@ -20,14 +20,14 @@ describe.each(DATABASES)("stages that run at the same time (%s)", (database) => 
       const stages = ["backend", "frontend", "guide"];
       for (const stage of stages) host.hold(stage);
       const server = await host.serve({ concurrency });
-      const taskId = await server.start();
+      const blueprintRunId = await server.start();
       const working = () => host.started().filter((stage) => stages.includes(stage));
       await waitFor("the stages to start", () => working().length === concurrency);
       await Bun.sleep(300);
       expect(working()).toHaveLength(concurrency);
       for (const stage of stages) host.release(stage);
 
-      await expectPushed(host, server, taskId, {
+      await expectPushed(host, server, blueprintRunId, {
         "work.txt": ["plan", "ship"],
         "backend.txt": ["backend"],
         "frontend.txt": ["frontend"],
@@ -36,7 +36,7 @@ describe.each(DATABASES)("stages that run at the same time (%s)", (database) => 
       expect(host.started().sort()).toEqual(["backend", "frontend", "guide", "plan", "ship"]);
       for (const stage of stages) expect(host.promptFor("ship")).toContain(`${stage} finished`);
 
-      const runs = await server.listRuns(taskId);
+      const runs = await server.listRuns(blueprintRunId);
       expect(runs.map((run) => run.status)).toEqual(Array(6).fill("succeeded"));
       expect(runs.at(-2)).toMatchObject({
         outputs: { summary: "Merged the work of 'backend', 'frontend' and 'guide'." },
@@ -48,8 +48,8 @@ describe.each(DATABASES)("stages that run at the same time (%s)", (database) => 
 
   hostTest("work without a repository", THREE, async (host) => {
     const server = await host.serve();
-    const taskId = await server.start({ hasRepo: false });
-    expect((await server.waitForEnd(taskId)).status).toBe("completed");
+    const blueprintRunId = await server.start({ hasRepo: false });
+    expect((await server.waitForEnd(blueprintRunId)).status).toBe("completed");
     expect(host.started().sort()).toEqual(["backend", "frontend", "guide", "plan", "ship"]);
     expect(host.promptFor("ship")).toContain("frontend finished");
   });
@@ -59,24 +59,24 @@ describe.each(DATABASES)("stages that run at the same time (%s)", (database) => 
     host.hold("frontend");
     // With one slot, the page can only be built if the waiting stage gave its slot back.
     const server = await host.serve({ concurrency: 1 });
-    const taskId = await server.start();
-    const [api] = await server.waitForGates(taskId, ["api"]);
+    const blueprintRunId = await server.start();
+    const [api] = await server.waitForGates(blueprintRunId, ["api"]);
     await host.waitForStage("frontend");
-    expect((await server.getTask(taskId)).task.status).toBe("running");
+    expect((await server.getBlueprintRun(blueprintRunId)).task.status).toBe("running");
     host.release("frontend");
 
-    const [, page] = await server.waitForGates(taskId, ["api", "page"]);
+    const [, page] = await server.waitForGates(blueprintRunId, ["api", "page"]);
     const waiting = await waitFor("the task to wait", async () => {
-      const item = await server.getTask(taskId);
+      const item = await server.getBlueprintRun(blueprintRunId);
       return item.task.status === "waiting_on_gate" && item;
     });
     expect(waiting.openGate!.id).toBe(api!.id);
 
     await server.answer(page!, "approved");
-    await server.waitForGates(taskId, ["api"]);
+    await server.waitForGates(blueprintRunId, ["api"]);
     expect(host.started()).toEqual(["backend", "frontend"]);
     await server.answer(api!, "approved");
-    await expectPushed(host, server, taskId, {
+    await expectPushed(host, server, blueprintRunId, {
       "work.txt": ["ship"],
       "backend.txt": ["backend"],
       "frontend.txt": ["frontend"],
@@ -87,17 +87,17 @@ describe.each(DATABASES)("stages that run at the same time (%s)", (database) => 
     useOwnFiles(host, "backend", "frontend");
     host.hold("frontend");
     const server = await host.serve();
-    const taskId = await server.start();
-    const [api] = await server.waitForGates(taskId, ["api"]);
+    const blueprintRunId = await server.start();
+    const [api] = await server.waitForGates(blueprintRunId, ["api"]);
     await server.answer(api!, "revise", "Use fewer queries.");
     await host.waitForStage("backend", 2);
     expect(host.promptFor("backend")).toContain("Use fewer queries.");
     host.release("frontend");
 
-    for (const answered of await server.waitForGates(taskId, ["api", "page"])) {
+    for (const answered of await server.waitForGates(blueprintRunId, ["api", "page"])) {
       await server.answer(answered, "approved");
     }
-    await expectPushed(host, server, taskId, {
+    await expectPushed(host, server, blueprintRunId, {
       "backend.txt": ["backend", "backend"],
       "frontend.txt": ["frontend"],
     });
@@ -109,7 +109,7 @@ describe.each(DATABASES)("stages that run at the same time (%s)", (database) => 
     host.hold("frontend");
     const server = await host.serve();
     const stream = await fetch(`${server.url}/api/events/stream`);
-    const taskId = await server.start();
+    const blueprintRunId = await server.start();
     const reader = stream.body!.getReader();
     const decoder = new TextDecoder();
     let seen = "";
@@ -119,7 +119,7 @@ describe.each(DATABASES)("stages that run at the same time (%s)", (database) => 
       seen += decoder.decode(value);
     }
     await reader.cancel();
-    expect((await server.getTask(taskId)).task.status).toBe("running");
+    expect((await server.getBlueprintRun(blueprintRunId)).task.status).toBe("running");
   });
 
   hostTest("can be inspected and answered from the CLI", TWO_APPROVALS, async (host) => {
@@ -146,17 +146,17 @@ describe.each(DATABASES)("stages that run at the same time (%s)", (database) => 
       useOwnFiles(host, "backend", "frontend", "guide");
       host.hold("backend");
       const server = await host.serve({ concurrency: 1 });
-      const taskId = await server.start();
+      const blueprintRunId = await server.start();
       await host.waitForStage("backend");
       host.commitToMain("README.md", "hello again\n");
       host.commitToMain("new.txt", "new\n");
       host.release("backend");
       if (first.length === 0) {
-        for (const answered of await server.waitForGates(taskId, ["api", "page"])) {
+        for (const answered of await server.waitForGates(blueprintRunId, ["api", "page"])) {
           await server.answer(answered, "approved");
         }
       }
-      await expectPushed(host, server, taskId, {
+      await expectPushed(host, server, blueprintRunId, {
         "work.txt": [...first, "ship"],
         "backend.txt": ["backend"],
         "frontend.txt": ["frontend"],
@@ -164,7 +164,7 @@ describe.each(DATABASES)("stages that run at the same time (%s)", (database) => 
         "new.txt": ["new"],
       });
       expect(host.started()).not.toContain("merge");
-      const { gitOutcome } = (await server.listRuns(taskId)).at(-1)!;
+      const { gitOutcome } = (await server.listRuns(blueprintRunId)).at(-1)!;
       expect(gitOutcome!.filesChanged).toBe(blueprint === THREE ? 4 : 3);
     });
   }
@@ -173,8 +173,8 @@ describe.each(DATABASES)("stages that run at the same time (%s)", (database) => 
     useOwnFiles(host, "guide");
     host.say("backend", 1, "Added the API");
     const server = await host.serve();
-    const taskId = await server.start();
-    await expectPushed(host, server, taskId, {
+    const blueprintRunId = await server.start();
+    await expectPushed(host, server, blueprintRunId, {
       "work.txt": ["plan", "backend", "frontend", "merge", "ship"],
       "guide.txt": ["guide"],
     });
@@ -184,7 +184,7 @@ describe.each(DATABASES)("stages that run at the same time (%s)", (database) => 
     expect(prompt).toContain("Found while merging 'frontend'.");
     expect(host.promptFor("ship")).toContain("merge finished");
     expect(host.forge.opened[0]!.description).not.toContain("Unresolved conflicts");
-    const merge = (await server.listRuns(taskId)).at(-2)!;
+    const merge = (await server.listRuns(blueprintRunId)).at(-2)!;
     expect(merge.workerName).toBe("foreman");
   });
 
@@ -192,12 +192,12 @@ describe.each(DATABASES)("stages that run at the same time (%s)", (database) => 
     useOwnFiles(host, "guide");
     host.leaveConflicts();
     const server = await host.serve();
-    const taskId = await server.start();
-    expect((await server.waitForEnd(taskId)).status).toBe("completed");
+    const blueprintRunId = await server.start();
+    expect((await server.waitForEnd(blueprintRunId)).status).toBe("completed");
     const { description } = host.forge.opened[0]!;
     expect(description).toContain("### Unresolved conflicts\n\nA merge left conflicts that aren't resolved.");
     expect(description).toContain("Files with conflict markers: work.txt.");
-    const merge = (await server.listRuns(taskId)).at(-2)!;
+    const merge = (await server.listRuns(blueprintRunId)).at(-2)!;
     const events = await host.withStore((store) => store.listEvents({ runId: merge.id }));
     const warning = events
       .map(({ event }) => event)
@@ -212,19 +212,19 @@ describe.each(DATABASES)("stages that run at the same time (%s)", (database) => 
     host.fail("frontend");
     host.hold("guide");
     const server = await host.serve();
-    const taskId = await server.start();
+    const blueprintRunId = await server.start();
     await host.waitForStage("guide");
     await waitFor("the failure", async () =>
-      (await server.listRuns(taskId)).some((run) => run.stageName === "frontend" && run.status === "failed"),
+      (await server.listRuns(blueprintRunId)).some((run) => run.stageName === "frontend" && run.status === "failed"),
     );
-    expect((await server.getTask(taskId)).task.status).toBe("running");
+    expect((await server.getBlueprintRun(blueprintRunId)).task.status).toBe("running");
     host.release("guide");
-    expect((await server.waitForEnd(taskId)).status).toBe("failed");
+    expect((await server.waitForEnd(blueprintRunId)).status).toBe("failed");
     expect(host.started()).not.toContain("ship");
 
     host.allow("frontend");
-    await server.retryTask(taskId);
-    await expectPushed(host, server, taskId, {
+    await server.retryBlueprintRun(blueprintRunId);
+    await expectPushed(host, server, blueprintRunId, {
       "work.txt": ["plan", "ship"],
       "backend.txt": ["backend"],
       "frontend.txt": ["frontend"],
@@ -237,52 +237,52 @@ describe.each(DATABASES)("stages that run at the same time (%s)", (database) => 
     useOwnFiles(host, "backend", "frontend");
     host.fail("backend");
     const server = await host.serve();
-    const taskId = await server.start();
-    const page = await server.waitForGate(taskId);
+    const blueprintRunId = await server.start();
+    const page = await server.waitForGate(blueprintRunId);
     expect(page.gateName).toBe("page");
 
     host.allow("backend");
-    await server.retryTask(taskId);
-    const gates = await server.waitForGates(taskId, ["api", "page"]);
+    await server.retryBlueprintRun(blueprintRunId);
+    const gates = await server.waitForGates(blueprintRunId, ["api", "page"]);
     expect(gates[1]!.id).toBe(page.id);
     for (const answered of gates) await server.answer(answered, "approved");
-    await expectPushed(host, server, taskId, { "backend.txt": ["backend"], "frontend.txt": ["frontend"] });
+    await expectPushed(host, server, blueprintRunId, { "backend.txt": ["backend"], "frontend.txt": ["frontend"] });
   });
 
   hostTest("fail once the approval is answered if another failed", TWO_APPROVALS, async (host) => {
     host.fail("backend");
     const server = await host.serve();
-    const taskId = await server.start();
-    await server.answer(await server.waitForGate(taskId), "approved");
-    expect((await server.waitForEnd(taskId)).status).toBe("failed");
+    const blueprintRunId = await server.start();
+    await server.answer(await server.waitForGate(blueprintRunId), "approved");
+    expect((await server.waitForEnd(blueprintRunId)).status).toBe("failed");
     expect(host.started().sort()).toEqual(["backend", "frontend"]);
   });
 
   hostTest("stop together, and a retry opens every approval again", TWO_APPROVALS, async (host) => {
     useOwnFiles(host, "backend", "frontend");
     const server = await host.serve();
-    const taskId = await server.start();
-    const before = await server.waitForGates(taskId, ["api", "page"]);
-    await server.waitForGate(taskId);
-    await server.stopTask(taskId);
-    expect((await server.getTask(taskId)).openGates).toEqual([]);
+    const blueprintRunId = await server.start();
+    const before = await server.waitForGates(blueprintRunId, ["api", "page"]);
+    await server.waitForGate(blueprintRunId);
+    await server.stopBlueprintRun(blueprintRunId);
+    expect((await server.getBlueprintRun(blueprintRunId)).openGates).toEqual([]);
 
-    await server.retryTask(taskId);
-    const after = await server.waitForGates(taskId, ["api", "page"]);
+    await server.retryBlueprintRun(blueprintRunId);
+    const after = await server.waitForGates(blueprintRunId, ["api", "page"]);
     expect(after.map(({ id }) => id)).toEqual(before.map(({ id }) => id));
     for (const answered of after) await server.answer(answered, "approved");
-    await expectPushed(host, server, taskId, { "backend.txt": ["backend"], "frontend.txt": ["frontend"] });
+    await expectPushed(host, server, blueprintRunId, { "backend.txt": ["backend"], "frontend.txt": ["frontend"] });
   });
 
   hostTest("stop together while they work", THREE, async (host) => {
     for (const stage of ["backend", "frontend", "guide"]) host.hold(stage);
     const server = await host.serve();
-    const taskId = await server.start();
+    const blueprintRunId = await server.start();
     for (const stage of ["backend", "frontend", "guide"]) await host.waitForStage(stage);
-    await server.stopTask(taskId);
-    expect((await server.waitForEnd(taskId)).status).toBe("cancelled");
+    await server.stopBlueprintRun(blueprintRunId);
+    expect((await server.waitForEnd(blueprintRunId)).status).toBe("cancelled");
     await waitFor("every run to end", async () =>
-      (await server.listRuns(taskId)).slice(1).every((run) => run.status === "cancelled"),
+      (await server.listRuns(blueprintRunId)).slice(1).every((run) => run.status === "cancelled"),
     );
     await waitFor("the sandboxes to go", () => host.sandboxes().length === 0);
   });
@@ -291,9 +291,9 @@ describe.each(DATABASES)("stages that run at the same time (%s)", (database) => 
     host.writeTo("code", "code.txt");
     host.writeTo("check", "code.txt");
     const server = await host.serve();
-    const taskId = await server.start();
-    await expectPushed(host, server, taskId, { "code.txt": ["code", "check"], "work.txt": ["guide"] });
-    const merge = (await server.listRuns(taskId)).at(-1)!;
+    const blueprintRunId = await server.start();
+    await expectPushed(host, server, blueprintRunId, { "code.txt": ["code", "check"], "work.txt": ["guide"] });
+    const merge = (await server.listRuns(blueprintRunId)).at(-1)!;
     expect(merge.gitOutcome?.prUrl).toBe("http://forge.test/mr/1");
     const { description } = host.forge.opened[0]!;
     for (const text of ["#### build", "check finished", "#### guide", "guide finished"]) {
@@ -306,12 +306,12 @@ describe.each(DATABASES)("stages that run at the same time (%s)", (database) => 
     host.writeTo("check", "code.txt");
     host.fail("check");
     const server = await host.serve();
-    const taskId = await server.start();
-    expect((await server.waitForEnd(taskId)).status).toBe("failed");
+    const blueprintRunId = await server.start();
+    expect((await server.waitForEnd(blueprintRunId)).status).toBe("failed");
     host.allow("check");
-    await server.retryTask(taskId);
-    await expectPushed(host, server, taskId, { "code.txt": ["code", "check"], "work.txt": ["guide"] });
-    const stages = (await server.listRuns(taskId)).map((run) => run.stageName ?? "merge");
+    await server.retryBlueprintRun(blueprintRunId);
+    await expectPushed(host, server, blueprintRunId, { "code.txt": ["code", "check"], "work.txt": ["guide"] });
+    const stages = (await server.listRuns(blueprintRunId)).map((run) => run.stageName ?? "merge");
     expect(stages.sort()).toEqual(["check", "check", "code", "guide", "merge"]);
   });
 });

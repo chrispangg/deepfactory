@@ -14,10 +14,10 @@ import {
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import type {
-  CreateWorkspaceRequest,
+  CreateFactoryRequest,
   FactoryInfo,
   RunRepoSpec,
-  WorkspaceFactoryChoice,
+  FactoryDefinitionMode,
 } from "@/types/api";
 
 const FIELD_LABEL_CLASS = "block font-mono text-xs text-muted-foreground uppercase tracking-wider";
@@ -84,11 +84,11 @@ export function NewWorkspaceDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   factory: FactoryInfo | undefined;
-  onCreate: (payload: CreateWorkspaceRequest) => Promise<boolean>;
+  onCreate: (payload: CreateFactoryRequest) => Promise<boolean>;
 }) {
   const [name, setName] = useState("");
   const [goalAndInstructions, setGoalAndInstructions] = useState("");
-  const [factoryChoice, setFactoryChoice] = useState<WorkspaceFactoryChoice>("auto");
+  const [definitionMode, setFactoryChoice] = useState<FactoryDefinitionMode>("auto");
   const [repos, setRepos] = useState<RunRepoSpec[]>([]);
   const [pickerValue, setPickerValue] = useState<string>(PICKER_NONE);
   const [showCustomInput, setShowCustomInput] = useState(false);
@@ -190,7 +190,7 @@ export function NewWorkspaceDialog({
         ...(goal ? { goal } : {}),
         ...(instructions ? { instructions } : {}),
         repos: nextRepos,
-        factoryChoice,
+        definitionMode,
       });
       if (ok) {
         reset();
@@ -391,7 +391,7 @@ export function NewWorkspaceDialog({
                 className="size-3 transition-transform group-open/adv:rotate-90"
                 aria-hidden
               />
-              Factory source: <span className="text-foreground">{factoryChoice}</span>
+              Factory source: <span className="text-foreground">{definitionMode}</span>
             </summary>
             <div className="border-t border-border p-2.5">
               <label htmlFor={factoryChoiceId} className="sr-only">
@@ -399,8 +399,8 @@ export function NewWorkspaceDialog({
               </label>
               <select
                 id={factoryChoiceId}
-                value={factoryChoice}
-                onChange={(e) => setFactoryChoice(e.target.value as WorkspaceFactoryChoice)}
+                value={definitionMode}
+                onChange={(e) => setFactoryChoice(e.target.value as FactoryDefinitionMode)}
                 disabled={submitting}
                 className={SELECT_CLASS}
               >

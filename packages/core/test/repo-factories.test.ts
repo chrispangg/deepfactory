@@ -151,7 +151,7 @@ describe("choosing a factory", () => {
     expect(chosen).toMatchObject({
       repo: { ...repoOf(own), baseBranch: "main" },
       factory: { name: "shop" },
-      factorySource: { ...repoOf(own), branch: "main", commit: git(own.dir, ["rev-parse", "HEAD"]) },
+      definitionSource: { ...repoOf(own), branch: "main", commit: git(own.dir, ["rev-parse", "HEAD"]) },
     });
 
     const plain = repoOf(createRepo({}));
@@ -188,7 +188,7 @@ describe("choosing a factory", () => {
     expect(chosen).toMatchObject({
       repo: { baseBranch: "try-it" },
       factory: { name: "shop" },
-      factorySource: { branch: "main" },
+      definitionSource: { branch: "main" },
     });
     for (const choice of [undefined, "repo", "server"] as const) {
       await expect(
@@ -202,8 +202,8 @@ describe("choosing a factory", () => {
     const trusted = createRepo(BASE);
     const other = createRepo({ ...BASE, "factory.yaml": FACTORY.replace("name: shop", "name: other") });
     const cloneUrl = createForge().getCloneUrl("acme", other.name);
-    const { repo, factorySource } = await repoFactories.choose({ ...repoOf(trusted), cloneUrl }, "repo", factory);
-    expect(factorySource?.name).toBe(other.name);
+    const { repo, definitionSource } = await repoFactories.choose({ ...repoOf(trusted), cloneUrl }, "repo", factory);
+    expect(definitionSource?.name).toBe(other.name);
     expect(repo).toEqual({ ...repoOf(other), baseBranch: "main" });
 
     const elsewhere = { ...repoOf(trusted), cloneUrl: "https://example.com/acme/shop.git" };
@@ -259,7 +259,7 @@ describe("choosing a factory", () => {
     const refused = await send("/api/tasks", { prompt: "Hi", repo: spec, factory: "repo" });
     expect(refused).toMatchObject({ status: 400, body: { error: "Not on this server." } });
     const { task } = await runTask({ repo: { ...spec, baseBranch: "main" } });
-    expect(task).not.toHaveProperty("factorySource");
+    expect(task).not.toHaveProperty("definitionSource");
   });
 
   test("needs the sign-in that the server really uses, but only to start something", async () => {
@@ -280,14 +280,14 @@ describe("choosing a factory", () => {
       kind: "off",
       reason: expect.stringContaining("when people sign in"),
     });
-    expect(await open.run({ repo: { ...spec, baseBranch: "main" } })).not.toHaveProperty("factorySource");
+    expect(await open.run({ repo: { ...spec, baseBranch: "main" } })).not.toHaveProperty("definitionSource");
 
     // Another process on the same database may not know about sign-in, and has to finish the run.
     const chosen = await open.repoFactories.choose(spec, "repo", open.factory);
     const { run } = await open.engine.enqueueRun({ prompt: "Hi", ...chosen });
     expect(await open.engine.executeRun(run.id)).toMatchObject({
       status: "succeeded",
-      factorySource: chosen.factorySource,
+      definitionSource: chosen.definitionSource,
     });
   });
 });
@@ -298,8 +298,8 @@ describe("a repo that was renamed", () => {
     const { name } = createRepo(BASE);
     server.forges.github.getRepoName = async (_, asked) => ({ owner: "acme", name: asked === "old-shop" ? name : asked });
     const old = { codeForge: "github", owner: "acme", name: "old-shop" };
-    const { id: runId, factorySource } = await server.run({ repo: old });
-    expect(factorySource).toMatchObject({ owner: "acme", name });
+    const { id: runId, definitionSource } = await server.run({ repo: old });
+    expect(definitionSource).toMatchObject({ owner: "acme", name });
     const { task } = await server.runTask({ repo: old });
     await server.run({ repo: repoOf(createRepo(BASE)) });
 
@@ -339,11 +339,11 @@ describe("running a repo's factory", () => {
     const server = createServer();
     const repo = createRepo(withBlueprint);
     const { task } = await server.runTask({ repo: repoOf(repo) });
-    expect(task).toMatchObject({ status: "completed", factorySource: { ...repoOf(repo), branch: "main" } });
-    const runs = await server.store.listRunsForTask(task.id);
+    expect(task).toMatchObject({ status: "completed", definitionSource: { ...repoOf(repo), branch: "main" } });
+    const runs = await server.store.listRunsForBlueprintRun(task.id);
     expect(runs.map((run) => run.stageName).sort()).toEqual(["build", "plan"]);
-    for (const run of runs) expect(run.factorySource).toEqual(task.factorySource!);
-    expect((await server.store.getSnapshot(task.snapshotId))?.gitSha).toBe(task.factorySource!.commit);
+    for (const run of runs) expect(run.definitionSource).toEqual(task.definitionSource!);
+    expect((await server.store.getSnapshot(task.snapshotId))?.gitSha).toBe(task.definitionSource!.commit);
 
     const list = await server.send("/api/tasks");
     const graphs = list.body.blueprints as Record<string, { nodes: Array<{ id: string; prompt?: string }> }>;
@@ -434,28 +434,28 @@ describe("running a repo's factory", () => {
     const { task } = await server.runTask({ repo: repoOf(repo) });
     commit(repo.dir, { "workers/lead/worker.md": LEAD.replace("Lead", "Now lead") });
     const run = await server.run({ repo: repoOf(repo), factory: "repo" });
-    expect(run).toMatchObject({ status: "succeeded", workerName: "lead", factorySource: { name: repo.name } });
-    expect(run.factorySource!.commit).not.toBe(task.factorySource!.commit);
+    expect(run).toMatchObject({ status: "succeeded", workerName: "lead", definitionSource: { name: repo.name } });
+    expect(run.definitionSource!.commit).not.toBe(task.definitionSource!.commit);
 
     const taskFactory = (await server.send(`/api/tasks/${task.id}/factory`)).body as {
       sourceKind: string;
-      factorySource: { commit: string };
+      definitionSource: { commit: string };
       filesAvailable: boolean;
       files: Array<{ path: string; content: string }>;
     };
     expect(taskFactory.sourceKind).toBe("repo");
-    expect(taskFactory.factorySource.commit).toBe(task.factorySource!.commit);
+    expect(taskFactory.definitionSource.commit).toBe(task.definitionSource!.commit);
     expect(taskFactory.filesAvailable).toBe(true);
     expect(taskFactory.files.find((f) => f.path === "workers/lead/worker.md")?.content).toContain("Lead");
     expect(taskFactory.files.find((f) => f.path === "workers/lead/worker.md")?.content).not.toContain("Now lead");
 
     const runFactory = (await server.send(`/api/v1/runs/${run.id}/factory`)).body as {
       sourceKind: string;
-      factorySource: { commit: string };
+      definitionSource: { commit: string };
       files: Array<{ path: string; content: string }>;
     };
     expect(runFactory.sourceKind).toBe("repo");
-    expect(runFactory.factorySource.commit).toBe(run.factorySource!.commit);
+    expect(runFactory.definitionSource.commit).toBe(run.definitionSource!.commit);
     expect(runFactory.files.find((f) => f.path === "workers/lead/worker.md")?.content).toContain("Now lead");
   });
 
@@ -464,7 +464,7 @@ describe("running a repo's factory", () => {
     await server.run({ repo: repoOf(createRepo(BASE)) });
     const run = await server.run({ worker: "implementer" });
     expect(run.outputs?.summary).toContain(`length ${SERVER_SECRET.length}`);
-    expect(run).not.toHaveProperty("factorySource");
+    expect(run).not.toHaveProperty("definitionSource");
     expect((await server.send("/api/tasks")).body.blueprints).toEqual({});
   });
 });
@@ -489,7 +489,7 @@ describe("a hostile factory", () => {
     }
     const { run: child } = await spawn({ worker: "lead" });
     expect(child).toMatchObject({
-      factorySource: parent.factorySource,
+      definitionSource: parent.definitionSource,
       factorySnapshotId: parent.factorySnapshotId,
     });
   });

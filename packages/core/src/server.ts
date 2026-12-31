@@ -10,11 +10,11 @@ import type {
   GateRecord,
   IncomingHttpRequest,
   NormalizedEvent,
-  ProjectDocumentAuthorKind,
-  ProjectTaskPriority,
-  ProjectTaskPrRef,
-  ProjectTaskStatus,
-  ProjectTaskUpdatePatch,
+  LibraryDocumentAuthorKind,
+  TaskPriority,
+  TaskPrRef,
+  TaskStatus,
+  TaskUpdatePatch,
   RepoIdentity,
   RunMailboxKind,
   RunRecord,
@@ -25,13 +25,13 @@ import type {
   SecretProvider,
   StateStore,
   TaskBudget,
-  TaskRecord,
+  BlueprintRunRecord,
   UserQuestionAnswer,
   UserQuestionRecord,
-  WorkspaceFactoryChoice,
-  WorkspaceRecord,
-  WorkspaceStatus,
-  WorkspaceUpdatePatch,
+  FactoryDefinitionMode,
+  FactoryRecord,
+  FactoryStatus,
+  FactoryUpdatePatch,
 } from "@deepagentsdk/factory-protocol";
 import { getRepoKey, VersionConflictError } from "@deepagentsdk/factory-protocol";
 import type { BlueprintEdge, CompiledFactory, ResolvedBlueprint } from "@deepagentsdk/factory-spec";
@@ -86,8 +86,8 @@ import { parseUserQuestionAnswers, UserQuestionValidationError } from "./user-qu
 import { TaskConflictError, type BlueprintOrchestrator, type RunTaskOutcome } from "./orchestrator.ts";
 import { getMergeName } from "./parallel-stages.ts";
 import {
-  buildProjectDocumentUpdatedPayload,
-  buildProjectTaskUpdatedPayload,
+  buildLibraryDocumentUpdatedPayload,
+  buildTaskUpdatedPayload,
 } from "./project-task-sync.ts";
 import {
   buildRepoFactoryLimits,
@@ -117,18 +117,18 @@ import {
   findRootSession,
   reconcileTaskSessions,
   summarizeTaskSessions,
-  type TaskSessionSummary,
+  type BlueprintRunSessionSummary,
 } from "./task-sessions.ts";
 import { verifyAndNormalizeGitHubWebhook, verifyCustomWebhook } from "./webhook-ingress.ts";
 import {
-  normalizeWorkspaceLibraryPrefix,
+  normalizeFactoryLibraryPrefix,
   parseIfMatchHeader,
-  WorkspaceLibrary,
-  WorkspaceLibraryError,
-  type WorkspaceStoreQuotas,
+  FactoryLibrary,
+  FactoryLibraryError,
+  type FactoryStoreQuotas,
 } from "./workspace-library.ts";
 import {
-  buildWorkspaceFactoryFiles,
+  buildFactoryFiles,
   resolvePromoteTargetRepo,
 } from "./workspace-promote.ts";
 
@@ -145,9 +145,9 @@ const BASE_API_FEATURES = [
 ] as const;
 
 const CODE_HOSTS = ["github", "gitlab", "azure-devops", "origin", "bitbucket"] as const;
-const WORKSPACE_STATUSES = new Set<WorkspaceStatus>(["active", "paused", "archived"]);
-const WORKSPACE_FACTORY_CHOICES = new Set<WorkspaceFactoryChoice>(["auto", "repo", "server"]);
-const PROJECT_TASK_STATUSES = new Set<ProjectTaskStatus>([
+const WORKSPACE_STATUSES = new Set<FactoryStatus>(["active", "paused", "archived"]);
+const WORKSPACE_FACTORY_CHOICES = new Set<FactoryDefinitionMode>(["auto", "repo", "server"]);
+const PROJECT_TASK_STATUSES = new Set<TaskStatus>([
   "queued",
   "in_progress",
   "needs_you",
@@ -155,9 +155,9 @@ const PROJECT_TASK_STATUSES = new Set<ProjectTaskStatus>([
   "done",
   "cancelled",
 ]);
-const PROJECT_TASK_PRIORITIES = new Set<ProjectTaskPriority>(["low", "medium", "high", "urgent"]);
+const PROJECT_TASK_PRIORITIES = new Set<TaskPriority>(["low", "medium", "high", "urgent"]);
 const PROJECT_TASK_PR_STATES = new Set(["open", "draft", "merged", "closed"]);
-const PROJECT_DOCUMENT_AUTHOR_KINDS = new Set<ProjectDocumentAuthorKind>([
+const PROJECT_DOCUMENT_AUTHOR_KINDS = new Set<LibraryDocumentAuthorKind>([
   "human",
   "manager",
   "foreman", // legacy rows written before the Factory Manager rename
@@ -214,34 +214,123 @@ export interface BlueprintGraphPayload {
   edges: BlueprintGraphEdge[];
 }
 
+export type LiveStreamEventType =
+  | "connected"
+  | "blueprint_run_updated"
+  | "task_updated"
+  | "run_updated"
+  | "message_updated"
+  | "event"
+  | "gate_opened"
+  | "gate_answered"
+  | "question_opened"
+  | "question_answered"
+  | "scores_updated"
+  | "factory_updated"
+  | "factory_message_updated"
+  | "library_document_updated";
+
 export interface LiveStreamMessage {
-  type:
-    | "connected"
-    | "task_updated"
-    | "run_updated"
-    | "message_updated"
-    | "event"
-    | "gate_opened"
-    | "gate_answered"
-    | "question_opened"
-    | "question_answered"
-    | "scores_updated"
-    | "workspace_updated"
-    | "workspace_message_updated"
-    | "project_task_updated"
-    | "project_document_updated";
-  taskId?: string;
+  type: LiveStreamEventType;
+  blueprintRunId?: string;
   runId?: string;
-  workspaceId?: string;
+  factoryId?: string;
   seq?: number;
   payload: unknown;
   ts: string;
 }
 
-export interface WorkspaceSummaryItem {
-  workspace: WorkspaceRecord;
+export type LiveStreamSchema = 1 | 2;
+
+const LEGACY_STREAM_EVENT_TYPES: Partial<Record<LiveStreamEventType, string>> = {
+  blueprint_run_updated: "task_updated",
+  task_updated: "project_task_updated",
+  factory_updated: "workspace_updated",
+  factory_message_updated: "workspace_message_updated",
+  library_document_updated: "project_document_updated",
+};
+
+const LEGACY_RECORD_KEYS: Record<string, string> = {
+  blueprintRunId: "taskId",
+  factoryId: "workspaceId",
+  definitionSource: "factorySource",
+  definitionName: "factoryName",
+  definitionMode: "factoryChoice",
+  linkedBlueprintRunIds: "linkedTaskIds",
+  blueprintRun: "task",
+  blueprintRuns: "tasks",
+  factories: "workspaces",
+  factory: "workspace",
+};
+
+/** Schema 1 SSE payloads keep the legacy record field names (taskId/workspaceId/factorySource). */
+function toLegacyStreamValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(toLegacyStreamValue);
+  if (!value || typeof value !== "object") return value;
+  const out: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    const renamed = LEGACY_RECORD_KEYS[key] ?? key;
+    out[renamed] = toLegacyStreamValue(entry);
+  }
+  return out;
+}
+
+function serializeStreamMessage(
+  msg: LiveStreamMessage,
+  schema: LiveStreamSchema,
+): Record<string, unknown> {
+  if (schema === 2) return msg as unknown as Record<string, unknown>;
+  const { factoryId, blueprintRunId, ...rest } = msg;
+  const legacyType = LEGACY_STREAM_EVENT_TYPES[msg.type] ?? msg.type;
+  return {
+    ...rest,
+    type: legacyType,
+    ...(blueprintRunId !== undefined ? { taskId: blueprintRunId } : {}),
+    ...(factoryId !== undefined ? { workspaceId: factoryId } : {}),
+    payload: toLegacyStreamValue(rest.payload),
+  };
+}
+
+function parseStreamSchema(raw: string | null): LiveStreamSchema {
+  return raw === "2" ? 2 : 1;
+}
+
+/** Adds legacy aliases next to canonical fields on legacy 'api/tasks' responses. */
+function withLegacyAliases(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(withLegacyAliases);
+  if (!value || typeof value !== "object") return value;
+  const out: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    out[key] = withLegacyAliases(entry);
+  }
+  if (typeof out.blueprintRunId === "string" && out.taskId === undefined) out.taskId = out.blueprintRunId;
+  if (typeof out.factoryId === "string" && out.workspaceId === undefined) out.workspaceId = out.factoryId;
+  if (out.definitionSource !== undefined && out.factorySource === undefined) out.factorySource = out.definitionSource;
+  if (out.definitionName !== undefined && out.factoryName === undefined) out.factoryName = out.definitionName;
+  if (out.definitionMode !== undefined && out.factoryChoice === undefined) out.factoryChoice = out.definitionMode;
+  if (Array.isArray(out.linkedBlueprintRunIds) && out.linkedTaskIds === undefined) {
+    out.linkedTaskIds = out.linkedBlueprintRunIds;
+  }
+  return out;
+}
+
+/** Maps canonical factory API payloads into the legacy 'api/v1/workspaces' envelope. */
+function toLegacyWorkspaceBody(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(toLegacyWorkspaceBody);
+  if (!value || typeof value !== "object") return value;
+  const out: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    const renamed =
+      key === "activeBlueprintRunsCount" ? "activeTasksCount" : (LEGACY_RECORD_KEYS[key] ?? key);
+    out[renamed] = toLegacyWorkspaceBody(entry);
+  }
+  return out;
+}
+
+export interface FactorySummaryItem {
+  factory: FactoryRecord;
   activeRunsCount: number;
-  activeTasksCount: number;
+  activeBlueprintRunsCount: number;
   openGatesCount: number;
 }
 
@@ -421,7 +510,7 @@ export function buildBlueprintGraph(factory: CompiledFactory): BlueprintGraphPay
 export interface RunFactoryPayload {
   snapshotId: string;
   sourceKind: "repo" | "server";
-  factorySource?: FactorySource;
+  definitionSource?: FactorySource;
   gitSha?: string;
   factory: {
     name: string;
@@ -510,16 +599,16 @@ function summarizeFactoryInfo(factory: CompiledFactory): RunFactoryPayload["fact
 
 function buildRunFactoryPayload(
   snapshot: FactorySnapshotRecord,
-  factorySource: FactorySource | undefined,
+  definitionSource: FactorySource | undefined,
   currentFactory: CompiledFactory,
   edit?: RunFactoryPayload["edit"],
 ): RunFactoryPayload {
-  const gitSha = factorySource?.commit ?? snapshot.gitSha;
+  const gitSha = definitionSource?.commit ?? snapshot.gitSha;
   let files = snapshot.files;
   let filesAvailable = Array.isArray(files) && files.length > 0;
   // Legacy server-factory snapshots saved before source-file capture can still read disk when
   // the server's live compiled factory is unchanged. Never guess if it changed or came from a repo.
-  if (!filesAvailable && !factorySource && currentFactory.rootDir) {
+  if (!filesAvailable && !definitionSource && currentFactory.rootDir) {
     if (JSON.stringify(snapshot.compiledIr) === JSON.stringify(currentFactory)) {
       const liveFiles = collectFactorySourceFiles(currentFactory.rootDir, currentFactory);
       if (liveFiles.length > 0) {
@@ -530,8 +619,8 @@ function buildRunFactoryPayload(
   }
   return {
     snapshotId: snapshot.id,
-    sourceKind: factorySource ? "repo" : "server",
-    ...(factorySource ? { factorySource } : {}),
+    sourceKind: definitionSource ? "repo" : "server",
+    ...(definitionSource ? { definitionSource } : {}),
     ...(gitSha ? { gitSha } : {}),
     factory: summarizeFactoryInfo(snapshot.compiledIr),
     blueprintGraph: buildBlueprintGraph(snapshot.compiledIr),
@@ -547,18 +636,18 @@ function buildRunFactoryPayload(
  */
 async function buildTaskSessions(
   stateStore: StateStore,
-  task: TaskRecord,
+  task: BlueprintRunRecord,
   snapshot: FactorySnapshotRecord | null,
   runs: RunRecord[],
   gates: GateRecord[],
 ): Promise<{
-  sessions: TaskSessionSummary[];
+  sessions: BlueprintRunSessionSummary[];
   foremanRunId?: string;
   sessionByRunId: Record<string, string>;
 }> {
-  const stored = await stateStore.listSessionsForTask(task.id);
+  const stored = await stateStore.listSessionsForBlueprintRun(task.id);
   const options = {
-    taskId: task.id,
+    blueprintRunId: task.id,
     ...(snapshot ? { rootWorker: snapshot.compiledIr.foreman } : {}),
   };
   const { sessions, sessionByRunId } =
@@ -612,9 +701,11 @@ export interface ControlPlaneDeps {
   /** Optional UTC daily spend cap (USD) per workspace across coordinator turns and workspace runs. */
   maxDailySpendUsd?: number;
   /** Optional Workspace Store ("Library") storage quotas. */
-  workspaceStoreQuotas?: WorkspaceStoreQuotas;
-  /** Optional shared WorkspaceLibrary instance (defaults to runEngine.getWorkspaceLibrary() or stateStore + artifactStore). */
-  workspaceLibrary?: WorkspaceLibrary;
+  workspaceStoreQuotas?: FactoryStoreQuotas;
+  /** Optional shared FactoryLibrary instance (defaults to runEngine.getFactoryLibrary() or stateStore + artifactStore). */
+  factoryLibrary?: FactoryLibrary;
+  /** Deprecated alias for `factoryLibrary`. */
+  workspaceLibrary?: FactoryLibrary;
   /** Optional extra SecretRedactor applied to persisted/streamed workspace text. */
   secretRedactor?: SecretRedactor;
   /** Shared HMAC secret for /api/v1/mcp/multi-agent run-scoped bearer tokens. */
@@ -687,6 +778,23 @@ function jsonResponse(
 }
 
 /** A request that couldn't start something. Says which problems a repo's factory has, if it was that. */
+const BLUEPRINT_RUN_API_DEPRECATION = {
+  Deprecation: "true",
+  Link: '</api/v1/runs>; rel="successor-version"',
+};
+
+/** Legacy /api/tasks Blueprint-run responses: keep the old shape and add canonical aliases. */
+function legacyBlueprintRunResponse(
+  data: unknown,
+  status = 200,
+  extraHeaders?: Record<string, string>,
+): Response {
+  return jsonResponse(withLegacyAliases(data), status, {
+    ...BLUEPRINT_RUN_API_DEPRECATION,
+    ...extraHeaders,
+  });
+}
+
 function refusalResponse(error: unknown): Response {
   return jsonResponse(
     {
@@ -789,8 +897,8 @@ function serveStaticFile(staticDir: string, pathname: string): Response | null {
   return buildFileResponse(fallback);
 }
 
-export interface TaskListItem {
-  task: TaskRecord;
+export interface BlueprintRunListItem {
+  task: BlueprintRunRecord;
   runsCount: number;
   activeStage?: string;
   /** One entry for each Blueprint stage the task has run. */
@@ -806,14 +914,14 @@ export interface TaskListItem {
 }
 
 function publishOutcome(eventBus: ControlPlaneEventBus, outcome: RunTaskOutcome): void {
-  const taskId = outcome.task.id;
-  const workspaceMeta = outcome.task.workspaceId ? { workspaceId: outcome.task.workspaceId } : {};
-  eventBus.publish({ type: "task_updated", taskId, ...workspaceMeta, payload: outcome.task });
+  const blueprintRunId = outcome.task.id;
+  const workspaceMeta = outcome.task.factoryId ? { factoryId: outcome.task.factoryId } : {};
+  eventBus.publish({ type: "blueprint_run_updated", blueprintRunId, ...workspaceMeta, payload: outcome.task });
   for (const gate of outcome.openGates) {
-    eventBus.publish({ type: "gate_opened", taskId, ...workspaceMeta, payload: gate });
+    eventBus.publish({ type: "gate_opened", blueprintRunId, ...workspaceMeta, payload: gate });
   }
   if (outcome.scores.length + outcome.missingScores.length > 0) {
-    eventBus.publish({ type: "scores_updated", taskId, payload: outcome.scores });
+    eventBus.publish({ type: "scores_updated", blueprintRunId, payload: outcome.scores });
   }
 }
 
@@ -902,11 +1010,11 @@ function validateStringArrayField(
 
 function validateProjectTaskPrRefs(
   raw: unknown,
-): { ok: true; prRefs: ProjectTaskPrRef[] } | { ok: false; error: string } {
+): { ok: true; prRefs: TaskPrRef[] } | { ok: false; error: string } {
   if (!Array.isArray(raw)) {
     return { ok: false, error: "Field 'prRefs' must be an array of pull request references." };
   }
-  const prRefs: ProjectTaskPrRef[] = [];
+  const prRefs: TaskPrRef[] = [];
   for (let i = 0; i < raw.length; i++) {
     const entry = raw[i];
     if (typeof entry === "string") {
@@ -951,7 +1059,7 @@ function validateProjectTaskPrRefs(
       ...(typeof obj.repo === "string" ? { repo: obj.repo } : {}),
       ...(typeof obj.title === "string" ? { title: obj.title } : {}),
       ...(typeof obj.state === "string"
-        ? { state: obj.state as ProjectTaskPrRef["state"] }
+        ? { state: obj.state as TaskPrRef["state"] }
         : {}),
     });
   }
@@ -1464,11 +1572,12 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
   const providerHarnessIds = [
     ...new Set([...HARNESS_OPTIONS.map((harness) => harness.id), ...(deps.runtimeInfo?.harnesses ?? [])]),
   ];
-  const workspaceLibrary =
+  const factoryLibrary =
+    deps.factoryLibrary ??
     deps.workspaceLibrary ??
-    deps.runEngine?.getWorkspaceLibrary() ??
+    deps.runEngine?.getFactoryLibrary() ??
     (deps.artifactStore
-      ? new WorkspaceLibrary({
+      ? new FactoryLibrary({
           stateStore: deps.stateStore,
           artifactStore: deps.artifactStore,
           quotas: deps.workspaceStoreQuotas,
@@ -1513,11 +1622,11 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
   };
 
   const buildEditMeta = (
-    factorySource: FactorySource | undefined,
+    definitionSource: FactorySource | undefined,
     filesAvailable: boolean,
     principal: AuthenticatedPrincipal | null,
   ): NonNullable<RunFactoryPayload["edit"]> => {
-    if (!factorySource) {
+    if (!definitionSource) {
       return { canEdit: false, reason: "This run uses the server's factory." };
     }
     if (!filesAvailable) {
@@ -1532,13 +1641,13 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
     if (repoFactories.offReason) {
       return { canEdit: false, reason: repoFactories.offReason };
     }
-    if (!repoFactories.getForge(factorySource.codeForge)) {
+    if (!repoFactories.getForge(definitionSource.codeForge)) {
       return {
         canEdit: false,
-        reason: `Code host "${factorySource.codeForge}" isn't configured on this server.`,
+        reason: `Code host "${definitionSource.codeForge}" isn't configured on this server.`,
       };
     }
-    const state = repoFactoryEditor.getEditState(factorySource);
+    const state = repoFactoryEditor.getEditState(definitionSource);
     return {
       canEdit: true,
       editRevision: state.editRevision,
@@ -1547,13 +1656,13 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
   };
 
   const handleRunFactoryAction = async (
-    target: { snapshot: FactorySnapshotRecord; factorySource?: FactorySource },
+    target: { snapshot: FactorySnapshotRecord; definitionSource?: FactorySource },
     action: "validate" | "pr",
     req: Request,
     principal: AuthenticatedPrincipal | null,
   ): Promise<Response> => {
-    const { snapshot, factorySource } = target;
-    if (!factorySource) {
+    const { snapshot, definitionSource } = target;
+    if (!definitionSource) {
       return jsonResponse(
         {
           ok: false,
@@ -1632,7 +1741,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       );
     }
 
-    const currentRepo = await repoFactories.findCurrentName(factorySource);
+    const currentRepo = await repoFactories.findCurrentName(definitionSource);
     const forge = repoFactories.getForge(currentRepo.codeForge);
     if (!forge) {
       return jsonResponse(
@@ -1659,7 +1768,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
     const rawBaseCommit =
       typeof body.baseCommit === "string" && body.baseCommit.trim()
         ? body.baseCommit.trim()
-        : factorySource.commit;
+        : definitionSource.commit;
     if (!/^[0-9a-f]{40}$/.test(rawBaseCommit)) {
       return jsonResponse(
         { ok: false, code: "invalid_path", error: "Field 'baseCommit' must be a 40-character git commit SHA." },
@@ -1671,8 +1780,8 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       forge,
       repo: currentRepo,
       limits,
-      defaultBranchHint: factorySource.branch,
-      pinnedCommit: factorySource.commit,
+      defaultBranchHint: definitionSource.branch,
+      pinnedCommit: definitionSource.commit,
       baseCommit: rawBaseCommit,
       baseFiles,
       edits,
@@ -1754,17 +1863,17 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
 
   const broadcastOutcome = (outcome: RunTaskOutcome) => publishOutcome(eventBus, outcome);
 
-  const executeTaskAndBroadcast = async (taskId: string) => {
-    const outcome = await deps.orchestrator.runUntilBlocked(taskId);
+  const executeTaskAndBroadcast = async (blueprintRunId: string) => {
+    const outcome = await deps.orchestrator.runUntilBlocked(blueprintRunId);
     broadcastOutcome(outcome);
     return outcome;
   };
 
-  const executeTaskInBackground = (taskId: string) => {
-    void executeTaskAndBroadcast(taskId).catch((err) => {
+  const executeTaskInBackground = (blueprintRunId: string) => {
+    void executeTaskAndBroadcast(blueprintRunId).catch((err) => {
       eventBus.publish({
         type: "event",
-        taskId,
+        blueprintRunId,
         payload: {
           kind: "error",
           code: "ORCHESTRATOR_ERROR",
@@ -1810,7 +1919,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         stateStore: deps.stateStore,
         runEngine: deps.runEngine,
         orchestrator: deps.orchestrator,
-        workspaceLibrary: workspaceLibrary ?? undefined,
+        factoryLibrary: factoryLibrary ?? undefined,
         getFactory: () => currentFactory,
         secretRedactor: deps.secretRedactor,
         maxActiveChildrenPerWorkspace: deps.maxActiveChildrenPerWorkspace,
@@ -1818,24 +1927,24 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         onTaskStarted: executeTaskInBackground,
         onProjectTaskUpdated: (task, action) => {
           eventBus.publish({
-            type: "project_task_updated",
-            workspaceId: task.workspaceId,
-            payload: buildProjectTaskUpdatedPayload(task, action),
+            type: "task_updated",
+            factoryId: task.factoryId,
+            payload: buildTaskUpdatedPayload(task, action),
           });
         },
         onProjectDocumentUpdated: (doc, action) => {
           eventBus.publish({
-            type: "project_document_updated",
-            workspaceId: doc.workspaceId,
-            payload: buildProjectDocumentUpdatedPayload(doc, action),
+            type: "library_document_updated",
+            factoryId: doc.factoryId,
+            payload: buildLibraryDocumentUpdatedPayload(doc, action),
           });
         },
         onUserQuestionOpened: (question) => {
           eventBus.publish({
             type: "question_opened",
-            ...(question.taskId ? { taskId: question.taskId } : {}),
+            ...(question.blueprintRunId ? { blueprintRunId: question.blueprintRunId } : {}),
             ...(question.runId ? { runId: question.runId } : {}),
-            ...(question.workspaceId ? { workspaceId: question.workspaceId } : {}),
+            ...(question.factoryId ? { factoryId: question.factoryId } : {}),
             payload: question,
           });
         },
@@ -1924,7 +2033,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         dispatched: dispatched.map((d) => ({
           automation: d.automationName,
           ...(d.mode ? { mode: d.mode } : {}),
-          ...(d.task ? { taskId: d.task.id, status: d.task.status } : {}),
+          ...(d.task ? { blueprintRunId: d.task.id, status: d.task.status } : {}),
           ...(d.run ? { runId: d.run.id, status: d.run.status } : {}),
         })),
       });
@@ -2014,7 +2123,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         dispatched: dispatched.map((d) => ({
           automation: d.automationName,
           ...(d.mode ? { mode: d.mode } : {}),
-          ...(d.task ? { taskId: d.task.id, status: d.task.status } : {}),
+          ...(d.task ? { blueprintRunId: d.task.id, status: d.task.status } : {}),
           ...(d.run ? { runId: d.run.id, status: d.run.status } : {}),
         })),
       });
@@ -2040,7 +2149,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
     // === API Routes ===
     if (pathname === "/api/health" && req.method === "GET") {
       try {
-        await deps.stateStore.listTasks(1);
+        await deps.stateStore.listBlueprintRuns(1);
       } catch (err) {
         return jsonResponse(
           {
@@ -2240,9 +2349,12 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
     }
 
     if (pathname === "/api/events/stream" && req.method === "GET") {
-      const taskFilter = url.searchParams.get("taskId");
+      const streamSchema = parseStreamSchema(url.searchParams.get("schema"));
+      const blueprintRunFilter =
+        url.searchParams.get("blueprintRunId") ?? url.searchParams.get("taskId");
       const runFilter = url.searchParams.get("runId");
-      const workspaceFilter = url.searchParams.get("workspaceId");
+      const factoryFilter =
+        url.searchParams.get("factoryId") ?? url.searchParams.get("workspaceId");
       const encoder = new TextEncoder();
       let unsubscribe: (() => void) | undefined;
       let heartbeat: ReturnType<typeof setInterval> | undefined;
@@ -2250,13 +2362,14 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       const stream = new ReadableStream<Uint8Array>({
         start(controller) {
           const send = (msg: LiveStreamMessage) => {
-            if (taskFilter && msg.taskId && msg.taskId !== taskFilter) return;
+            if (blueprintRunFilter && msg.blueprintRunId && msg.blueprintRunId !== blueprintRunFilter) return;
             if (runFilter && msg.runId && msg.runId !== runFilter) return;
-            if (workspaceFilter && msg.type !== "connected" && msg.workspaceId !== workspaceFilter) {
+            if (factoryFilter && msg.type !== "connected" && msg.factoryId !== factoryFilter) {
               return;
             }
+            const serialized = serializeStreamMessage(msg, streamSchema);
             const idLine = msg.seq !== undefined ? `id: ${msg.seq}\n` : "";
-            const payload = `${idLine}event: ${msg.type}\ndata: ${JSON.stringify(msg)}\n\n`;
+            const payload = `${idLine}event: ${String(serialized.type)}\ndata: ${JSON.stringify(serialized)}\n\n`;
             controller.enqueue(encoder.encode(payload));
           };
 
@@ -2318,17 +2431,17 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
     if (pathname === "/api/tasks" && req.method === "GET") {
       const limitParam = Number(url.searchParams.get("limit") ?? 50);
       const limit = Number.isFinite(limitParam) ? limitParam : 50;
-      const getRepo = (task: TaskRecord) => task.triggerPayload?._repo as RunRepoSpec | undefined;
+      const getRepo = (task: BlueprintRunRecord) => task.triggerPayload?._repo as RunRepoSpec | undefined;
       const tasks = repoParam
-        ? (await keepWithRepo(repoParam, await deps.stateStore.listTasks(REPO_FILTER_DEPTH), getRepo)).slice(0, limit)
-        : await deps.stateStore.listTasks(limit);
-      const items: TaskListItem[] = await Promise.all(
+        ? (await keepWithRepo(repoParam, await deps.stateStore.listBlueprintRuns(REPO_FILTER_DEPTH), getRepo)).slice(0, limit)
+        : await deps.stateStore.listBlueprintRuns(limit);
+      const items: BlueprintRunListItem[] = await Promise.all(
         tasks.map(async (task) => {
           const [runs, gates, scores, missingScores] = await Promise.all([
-            deps.stateStore.listRunsForTask(task.id),
-            deps.stateStore.listGatesForTask(task.id),
-            deps.stateStore.listScoresForTask(task.id),
-            deps.stateStore.listMissingScores({ taskId: task.id }),
+            deps.stateStore.listRunsForBlueprintRun(task.id),
+            deps.stateStore.listGatesForBlueprintRun(task.id),
+            deps.stateStore.listScoresForBlueprintRun(task.id),
+            deps.stateStore.listMissingScores({ blueprintRunId: task.id }),
           ]);
           const topFrame = task.scopeStack[task.scopeStack.length - 1];
           const openGates = gates.filter((g) => g.status === "open");
@@ -2347,12 +2460,12 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       );
       // Tasks that use the server's own factory are drawn with the Blueprint from /api/factory.
       const blueprints: Record<string, BlueprintGraphPayload> = {};
-      for (const { factorySource, snapshotId } of tasks) {
-        if (!factorySource || Object.hasOwn(blueprints, snapshotId)) continue;
+      for (const { definitionSource, snapshotId } of tasks) {
+        if (!definitionSource || Object.hasOwn(blueprints, snapshotId)) continue;
         const graph = await getSavedGraph(snapshotId);
         if (graph) blueprints[snapshotId] = graph;
       }
-      return jsonResponse({ tasks: items, blueprints });
+      return legacyBlueprintRunResponse({ tasks: items, blueprints });
     }
 
     if (pathname === "/api/tasks" && req.method === "POST") {
@@ -2383,39 +2496,43 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           triggerSource: body.triggerSource ?? "web",
           ...(body.startStage ? { startStage: body.startStage } : {}),
           ...(chosen.repo ? { repo: chosen.repo } : {}),
-          ...(chosen.factorySource ? { factorySource: chosen.factorySource } : {}),
+          ...(chosen.definitionSource ? { definitionSource: chosen.definitionSource } : {}),
           ...(chosen.factoryFiles ? { factoryFiles: chosen.factoryFiles } : {}),
           ...(budget ? { budget } : {}),
         });
-        eventBus.publish({ type: "task_updated", taskId: task.id, payload: task });
+        eventBus.publish({ type: "blueprint_run_updated", blueprintRunId: task.id, payload: task });
 
         const sync = url.searchParams.get("sync") !== "false";
         if (sync) {
           const outcome = await executeTaskAndBroadcast(task.id);
-          return jsonResponse(outcome, 201);
+          return legacyBlueprintRunResponse(outcome, 201);
         }
 
         executeTaskInBackground(task.id);
-        return jsonResponse({ task }, 201);
+        return legacyBlueprintRunResponse({ task }, 201);
       } catch (err) {
-        return refusalResponse(err);
+        const response = refusalResponse(err);
+        const headers = new Headers(response.headers);
+        headers.set("Deprecation", "true");
+        headers.set("Link", '</api/v1/runs>; rel="successor-version"');
+        return new Response(response.body, { status: response.status, headers });
       }
     }
 
     const taskDetailMatch = pathname.match(/^\/api\/tasks\/([^/]+)$/);
     if (taskDetailMatch && req.method === "GET") {
-      const taskId = decodeURIComponent(taskDetailMatch[1]!);
-      const task = await deps.stateStore.getTask(taskId);
-      if (!task) return jsonResponse({ error: `Task '${taskId}' not found.` }, 404);
+      const blueprintRunId = decodeURIComponent(taskDetailMatch[1]!);
+      const task = await deps.stateStore.getBlueprintRun(blueprintRunId);
+      if (!task) return jsonResponse({ error: `Task '${blueprintRunId}' not found.` }, 404);
 
       const [runs, gates, events, scores, missingScores, usage, questions] = await Promise.all([
-        deps.stateStore.listRunsForTask(taskId),
-        deps.stateStore.listGatesForTask(taskId),
-        deps.stateStore.listEvents({ taskId }),
-        deps.stateStore.listScoresForTask(taskId),
-        deps.stateStore.listMissingScores({ taskId }),
+        deps.stateStore.listRunsForBlueprintRun(blueprintRunId),
+        deps.stateStore.listGatesForBlueprintRun(blueprintRunId),
+        deps.stateStore.listEvents({ blueprintRunId }),
+        deps.stateStore.listScoresForBlueprintRun(blueprintRunId),
+        deps.stateStore.listMissingScores({ blueprintRunId }),
         deps.orchestrator.getTaskUsage(task),
-        deps.stateStore.listUserQuestions({ taskId }),
+        deps.stateStore.listUserQuestions({ blueprintRunId }),
       ]);
       const snapshot = await deps.stateStore.getSnapshot(task.snapshotId);
       const sessionInfo = await buildTaskSessions(deps.stateStore, task, snapshot, runs, gates);
@@ -2423,7 +2540,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       const runsWithSessions = runs.map((run) =>
         run.sessionId ? run : sessionInfo.sessionByRunId[run.id] ? { ...run, sessionId: sessionInfo.sessionByRunId[run.id] } : run,
       );
-      return jsonResponse({
+      return legacyBlueprintRunResponse({
         task,
         runs: runsWithSessions,
         stages: summarizeTaskStages(runs, task.scopeStack),
@@ -2441,16 +2558,16 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
 
     const taskSessionsMatch = pathname.match(/^\/api(?:\/v1)?\/tasks\/([^/]+)\/sessions$/);
     if (taskSessionsMatch && req.method === "GET") {
-      const taskId = decodeURIComponent(taskSessionsMatch[1]!);
-      const task = await deps.stateStore.getTask(taskId);
-      if (!task) return jsonResponse({ error: `Task '${taskId}' not found.` }, 404);
+      const blueprintRunId = decodeURIComponent(taskSessionsMatch[1]!);
+      const task = await deps.stateStore.getBlueprintRun(blueprintRunId);
+      if (!task) return jsonResponse({ error: `Task '${blueprintRunId}' not found.` }, 404);
       const [runs, gates] = await Promise.all([
-        deps.stateStore.listRunsForTask(taskId),
-        deps.stateStore.listGatesForTask(taskId),
+        deps.stateStore.listRunsForBlueprintRun(blueprintRunId),
+        deps.stateStore.listGatesForBlueprintRun(blueprintRunId),
       ]);
       const snapshot = await deps.stateStore.getSnapshot(task.snapshotId);
       const sessionInfo = await buildTaskSessions(deps.stateStore, task, snapshot, runs, gates);
-      return jsonResponse({
+      return legacyBlueprintRunResponse({
         sessions: sessionInfo.sessions,
         ...(sessionInfo.foremanRunId ? { foremanRunId: sessionInfo.foremanRunId } : {}),
       });
@@ -2463,17 +2580,17 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       let session = stored;
       let runs: RunRecord[] = [];
       if (session) {
-        runs = (await deps.stateStore.listRunsForTask(session.taskId)).filter(
+        runs = (await deps.stateStore.listRunsForBlueprintRun(session.blueprintRunId)).filter(
           (run) => run.sessionId === session!.id,
         );
       } else if (sessionId.startsWith("sess-derived-")) {
         // A session rebuilt for a task saved before sessions existed.
-        const tasks = await deps.stateStore.listTasks(500);
+        const tasks = await deps.stateStore.listBlueprintRuns(500);
         for (const task of tasks) {
-          const taskRuns = await deps.stateStore.listRunsForTask(task.id);
+          const taskRuns = await deps.stateStore.listRunsForBlueprintRun(task.id);
           const snapshot = await deps.stateStore.getSnapshot(task.snapshotId);
           const derived = deriveTaskSessions(taskRuns, {
-            taskId: task.id,
+            blueprintRunId: task.id,
             ...(snapshot ? { rootWorker: snapshot.compiledIr.foreman } : {}),
           });
           const found = derived.sessions.find((candidate) => candidate.id === sessionId);
@@ -2485,55 +2602,59 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         }
       }
       if (!session) return jsonResponse({ error: `Session '${sessionId}' not found.` }, 404);
-      const gates = (await deps.stateStore.listGatesForTask(session.taskId)).filter((gate) =>
+      const gates = (await deps.stateStore.listGatesForBlueprintRun(session.blueprintRunId)).filter((gate) =>
         runs.some((run) => run.id === gate.runId),
       );
-      const questions = (await deps.stateStore.listUserQuestions({ taskId: session.taskId })).filter(
+      const questions = (await deps.stateStore.listUserQuestions({ blueprintRunId: session.blueprintRunId })).filter(
         (question) => question.runId !== undefined && runs.some((run) => run.id === question.runId),
       );
-      const events = (await deps.stateStore.listEvents({ taskId: session.taskId })).filter((event) =>
+      const events = (await deps.stateStore.listEvents({ blueprintRunId: session.blueprintRunId })).filter((event) =>
         event.runId ? runs.some((run) => run.id === event.runId) : false,
       );
-      return jsonResponse({ session, runs, gates, questions, events });
+      return legacyBlueprintRunResponse({ session, runs, gates, questions, events });
     }
 
     const taskFactoryMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/factory$/);
     if (taskFactoryMatch && req.method === "GET") {
-      const taskId = decodeURIComponent(taskFactoryMatch[1]!);
-      const task = await deps.stateStore.getTask(taskId);
-      if (!task) return jsonResponse({ error: `Task '${taskId}' not found.` }, 404);
+      const blueprintRunId = decodeURIComponent(taskFactoryMatch[1]!);
+      const task = await deps.stateStore.getBlueprintRun(blueprintRunId);
+      if (!task) return jsonResponse({ error: `Task '${blueprintRunId}' not found.` }, 404);
       const snapshot = await deps.stateStore.getSnapshot(task.snapshotId);
       if (!snapshot) {
         return jsonResponse({ error: `Factory snapshot '${task.snapshotId}' not found.` }, 404);
       }
       const filesAvailable = Array.isArray(snapshot.files) && snapshot.files.length > 0;
-      const edit = buildEditMeta(task.factorySource, filesAvailable, principal);
-      return jsonResponse(buildRunFactoryPayload(snapshot, task.factorySource, currentFactory, edit));
+      const edit = buildEditMeta(task.definitionSource, filesAvailable, principal);
+      return legacyBlueprintRunResponse(buildRunFactoryPayload(snapshot, task.definitionSource, currentFactory, edit));
     }
 
     const taskFactoryActionMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/factory\/(validate|pr)$/);
     if (taskFactoryActionMatch && req.method === "POST") {
-      const taskId = decodeURIComponent(taskFactoryActionMatch[1]!);
+      const blueprintRunId = decodeURIComponent(taskFactoryActionMatch[1]!);
       const action = taskFactoryActionMatch[2] as "validate" | "pr";
-      const task = await deps.stateStore.getTask(taskId);
-      if (!task) return jsonResponse({ error: `Task '${taskId}' not found.` }, 404);
+      const task = await deps.stateStore.getBlueprintRun(blueprintRunId);
+      if (!task) return jsonResponse({ error: `Task '${blueprintRunId}' not found.` }, 404);
       const snapshot = await deps.stateStore.getSnapshot(task.snapshotId);
       if (!snapshot) {
         return jsonResponse({ error: `Factory snapshot '${task.snapshotId}' not found.` }, 404);
       }
-      return handleRunFactoryAction(
-        { snapshot, factorySource: task.factorySource },
+      const response = await handleRunFactoryAction(
+        { snapshot, definitionSource: task.definitionSource },
         action,
         req,
         principal,
       );
+      const headers = new Headers(response.headers);
+      headers.set("Deprecation", "true");
+      headers.set("Link", '</api/v1/runs>; rel="successor-version"');
+      return new Response(response.body, { status: response.status, headers });
     }
 
     const taskActionMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/(cancel|retry)$/);
     if (taskActionMatch && req.method === "POST") {
-      const taskId = decodeURIComponent(taskActionMatch[1]!);
-      if (!(await deps.stateStore.getTask(taskId))) {
-        return jsonResponse({ error: `Task '${taskId}' not found.` }, 404);
+      const blueprintRunId = decodeURIComponent(taskActionMatch[1]!);
+      if (!(await deps.stateStore.getBlueprintRun(blueprintRunId))) {
+        return jsonResponse({ error: `Task '${blueprintRunId}' not found.` }, 404);
       }
       let budget: TaskBudget | undefined;
       try {
@@ -2546,32 +2667,32 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
 
       try {
         if (taskActionMatch[2] === "cancel") {
-          const task = await deps.orchestrator.stopTask(taskId);
-          eventBus.publish({ type: "task_updated", taskId, payload: task });
-          return jsonResponse({ task }, 202);
+          const task = await deps.orchestrator.stopBlueprintRun(blueprintRunId);
+          eventBus.publish({ type: "blueprint_run_updated", blueprintRunId, payload: task });
+          return legacyBlueprintRunResponse({ task }, 202);
         }
-        const task = await deps.orchestrator.retryTask(taskId, { budget });
-        eventBus.publish({ type: "task_updated", taskId, payload: task });
+        const task = await deps.orchestrator.retryBlueprintRun(blueprintRunId, { budget });
+        eventBus.publish({ type: "blueprint_run_updated", blueprintRunId, payload: task });
         if (url.searchParams.get("sync") === "true") {
-          return jsonResponse(await executeTaskAndBroadcast(taskId));
+          return legacyBlueprintRunResponse(await executeTaskAndBroadcast(blueprintRunId));
         }
-        executeTaskInBackground(taskId);
-        return jsonResponse({ task }, 202);
+        executeTaskInBackground(blueprintRunId);
+        return legacyBlueprintRunResponse({ task }, 202);
       } catch (err) {
         if (!(err instanceof TaskConflictError)) throw err;
-        return jsonResponse({ error: err.message, code: err.code }, 409);
+        return legacyBlueprintRunResponse({ error: err.message, code: err.code }, 409);
       }
     }
 
     if (pathname === "/api/gates" && req.method === "GET") {
       const includeAll = url.searchParams.get("all") === "true";
-      const tasks = await deps.stateStore.listTasks(100);
+      const tasks = await deps.stateStore.listBlueprintRuns(100);
       const taskMap = new Map(tasks.map((t) => [t.id, t]));
 
       let gates: GateRecord[];
       if (includeAll) {
         const nested = await Promise.all(
-          tasks.map((t) => deps.stateStore.listGatesForTask(t.id)),
+          tasks.map((t) => deps.stateStore.listGatesForBlueprintRun(t.id)),
         );
         gates = nested.flat().sort((a, b) => b.createdAt.localeCompare(a.createdAt));
       } else {
@@ -2580,8 +2701,8 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
 
       const enriched = await Promise.all(
         gates.map(async (gate) => {
-          const task = taskMap.get(gate.taskId) ?? (await deps.stateStore.getTask(gate.taskId));
-          const runs = await deps.stateStore.listRunsForTask(gate.taskId);
+          const task = taskMap.get(gate.blueprintRunId) ?? (await deps.stateStore.getBlueprintRun(gate.blueprintRunId));
+          const runs = await deps.stateStore.listRunsForBlueprintRun(gate.blueprintRunId);
           const run: RunRecord | undefined = runs.find((r) => r.id === gate.runId);
           return {
             gate,
@@ -2620,19 +2741,19 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           answeredBy: getAuthor(body.answeredBy) ?? "web-reviewer",
         });
 
-        const parentTask = await deps.stateStore.getTask(answeredGate.taskId);
+        const parentTask = await deps.stateStore.getBlueprintRun(answeredGate.blueprintRunId);
         eventBus.publish({
           type: "gate_answered",
-          taskId: answeredGate.taskId,
-          ...(parentTask?.workspaceId ? { workspaceId: parentTask.workspaceId } : {}),
+          blueprintRunId: answeredGate.blueprintRunId,
+          ...(parentTask?.factoryId ? { factoryId: parentTask.factoryId } : {}),
           payload: answeredGate,
         });
 
         if (url.searchParams.get("sync") === "false") {
-          executeTaskInBackground(answeredGate.taskId);
+          executeTaskInBackground(answeredGate.blueprintRunId);
           return jsonResponse({ gate: answeredGate }, 202);
         }
-        const outcome = await executeTaskAndBroadcast(answeredGate.taskId);
+        const outcome = await executeTaskAndBroadcast(answeredGate.blueprintRunId);
         return jsonResponse({
           gate: answeredGate,
           ...outcome,
@@ -2652,12 +2773,14 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       const statusParam = url.searchParams.get("status");
       const status = statusParam === "answered" || statusParam === "open" ? statusParam : "open";
       const runId = url.searchParams.get("runId") ?? undefined;
-      const taskId = url.searchParams.get("taskId") ?? undefined;
-      const workspaceId = url.searchParams.get("workspaceId") ?? undefined;
+      const blueprintRunId =
+        url.searchParams.get("blueprintRunId") ?? url.searchParams.get("taskId") ?? undefined;
+      const factoryId =
+        url.searchParams.get("factoryId") ?? url.searchParams.get("workspaceId") ?? undefined;
       const questions = await deps.stateStore.listUserQuestions({
         ...(runId ? { runId } : {}),
-        ...(taskId ? { taskId } : {}),
-        ...(workspaceId ? { workspaceId } : {}),
+        ...(blueprintRunId ? { blueprintRunId } : {}),
+        ...(factoryId ? { factoryId } : {}),
         ...(statusParam === "all" ? {} : { status }),
       });
       return jsonResponse({ questions });
@@ -2709,9 +2832,9 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       const updated: UserQuestionRecord = (await deps.stateStore.getUserQuestion(questionId))!;
       eventBus.publish({
         type: "question_answered",
-        ...(updated.taskId ? { taskId: updated.taskId } : {}),
+        ...(updated.blueprintRunId ? { blueprintRunId: updated.blueprintRunId } : {}),
         ...(updated.runId ? { runId: updated.runId } : {}),
-        ...(updated.workspaceId ? { workspaceId: updated.workspaceId } : {}),
+        ...(updated.factoryId ? { factoryId: updated.factoryId } : {}),
         payload: updated,
       });
       return jsonResponse({ question: updated });
@@ -2744,19 +2867,20 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
     }
 
     if (pathname === "/api/scores" && req.method === "GET") {
-      const taskIdParam = url.searchParams.get("taskId");
+      const taskIdParam =
+        url.searchParams.get("blueprintRunId") ?? url.searchParams.get("taskId");
       const tasks = taskIdParam
-        ? ([await deps.stateStore.getTask(taskIdParam)].filter(Boolean) as TaskRecord[])
-        : await deps.stateStore.listTasks(100);
+        ? ([await deps.stateStore.getBlueprintRun(taskIdParam)].filter(Boolean) as BlueprintRunRecord[])
+        : await deps.stateStore.listBlueprintRuns(100);
 
       const rows: Array<{ score: ScoreRecord; taskPrompt: string }> = [];
       const missingRows: Array<{ missing: MissingScoreRecord; taskPrompt: string }> = [];
       for (const task of tasks) {
-        const scores = await deps.stateStore.listScoresForTask(task.id);
+        const scores = await deps.stateStore.listScoresForBlueprintRun(task.id);
         for (const score of scores) {
           rows.push({ score, taskPrompt: task.prompt });
         }
-        for (const missing of await deps.stateStore.listMissingScores({ taskId: task.id })) {
+        for (const missing of await deps.stateStore.listMissingScores({ blueprintRunId: task.id })) {
           missingRows.push({ missing, taskPrompt: task.prompt });
         }
       }
@@ -2780,89 +2904,142 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       });
     }
 
-    // === Factory Manager Workspaces API (/api/v1/workspaces) ===
-    if (pathname === "/api/v1/workspaces" || pathname.startsWith("/api/v1/workspaces/")) {
+    // === Factory API (/api/v1/factories; legacy /api/v1/workspaces aliases) ===
+    const legacyWorkspaceRoute =
+      pathname === "/api/v1/workspaces" || pathname.startsWith("/api/v1/workspaces/");
+    const factoryApiPath = legacyWorkspaceRoute
+      ? pathname.replace(/^\/api\/v1\/workspaces/, "/api/v1/factories")
+      : pathname;
+    if (
+      pathname === "/api/v1/factories" ||
+      pathname.startsWith("/api/v1/factories/") ||
+      legacyWorkspaceRoute
+    ) {
+      const entityLabel = legacyWorkspaceRoute ? "Workspace" : "Factory";
+      const taskEntityLabel = legacyWorkspaceRoute ? "Project task" : "Task";
+      const factoryConflictCode = legacyWorkspaceRoute
+        ? "WORKSPACE_VERSION_CONFLICT"
+        : "FACTORY_VERSION_CONFLICT";
+      const conflictCodeFor = (code: string): string => {
+        if (!legacyWorkspaceRoute) return code;
+        if (code === "TASK_VERSION_CONFLICT") return "PROJECT_TASK_VERSION_CONFLICT";
+        if (code === "LIBRARY_DOCUMENT_VERSION_CONFLICT") return "PROJECT_DOCUMENT_VERSION_CONFLICT";
+        if (code === "FACTORY_VERSION_CONFLICT") return "WORKSPACE_VERSION_CONFLICT";
+        return code;
+      };
+      const sendFactory = (
+        body: unknown,
+        status = 200,
+        headers?: Record<string, string>,
+      ) =>
+        jsonResponse(
+          legacyWorkspaceRoute ? toLegacyWorkspaceBody(body) : body,
+          status,
+          legacyWorkspaceRoute
+            ? {
+                Deprecation: "true",
+                Link: `<${factoryApiPath}>; rel="successor-version"`,
+                ...headers,
+              }
+            : headers,
+        );
       if (!coordinatorEnabled) {
-        return jsonResponse({ error: "Factory Manager is disabled on this server." }, 404);
+        return sendFactory({ error: "Factory Manager is disabled on this server." }, 404);
       }
 
-      if (pathname === "/api/v1/workspaces" && req.method === "GET") {
+      if (factoryApiPath === "/api/v1/factories" && req.method === "GET") {
         const statusRaw = url.searchParams.get("status");
-        let statuses: WorkspaceStatus[] | undefined;
+        let statuses: FactoryStatus[] | undefined;
         if (statusRaw !== null && statusRaw.trim() !== "") {
           const parsed = statusRaw
             .split(",")
             .map((s) => s.trim())
             .filter(Boolean);
           for (const s of parsed) {
-            if (!WORKSPACE_STATUSES.has(s as WorkspaceStatus)) {
-              return jsonResponse(
-                { error: `Invalid workspace status '${s}'. Expected one of: active, paused, archived.` },
+            if (!WORKSPACE_STATUSES.has(s as FactoryStatus)) {
+              return sendFactory(
+                { error: `Invalid ${entityLabel.toLowerCase()} status '${s}'. Expected one of: active, paused, archived.` },
                 400,
               );
             }
           }
-          statuses = parsed as WorkspaceStatus[];
+          statuses = parsed as FactoryStatus[];
         }
         const limit = clampQueryLimit(url.searchParams.get("limit"), 50, 200);
         const [workspaces, allOpenGates] = await Promise.all([
-          deps.stateStore.listWorkspaces({ ...(statuses ? { status: statuses } : {}), limit }),
+          deps.stateStore.listFactories({ ...(statuses ? { status: statuses } : {}), limit }),
           deps.stateStore.listOpenGates(),
         ]);
 
-        const items: WorkspaceSummaryItem[] = await Promise.all(
+        const items: FactorySummaryItem[] = await Promise.all(
           workspaces.map(async (workspace) => {
             const [runs, tasks] = await Promise.all([
-              deps.stateStore.listRuns({ workspaceId: workspace.id, limit: 200 }),
-              deps.stateStore.listTasksForWorkspace(workspace.id, 200),
+              deps.stateStore.listRuns({ factoryId: workspace.id, limit: 200 }),
+              deps.stateStore.listBlueprintRunsForFactory(workspace.id, 200),
             ]);
             const taskIds = new Set(tasks.map((t) => t.id));
             const runIds = new Set(runs.map((r) => r.id));
             const activeRunsCount = runs.filter((r) => ACTIVE_RUN_STATUSES.has(r.status)).length;
             const activeTasksCount = tasks.filter((t) => ACTIVE_TASK_STATUSES.has(t.status)).length;
             const openGatesCount = allOpenGates.filter(
-              (g) => taskIds.has(g.taskId) || runIds.has(g.runId),
+              (g) => taskIds.has(g.blueprintRunId) || runIds.has(g.runId),
             ).length;
-            return { workspace, activeRunsCount, activeTasksCount, openGatesCount };
+            return {
+              factory: workspace,
+              activeRunsCount,
+              activeBlueprintRunsCount: activeTasksCount,
+              openGatesCount,
+            };
           }),
         );
-        return jsonResponse({ workspaces: items });
+        return sendFactory({ factories: items });
       }
 
-      if (pathname === "/api/v1/workspaces" && req.method === "POST") {
+      if (factoryApiPath === "/api/v1/factories" && req.method === "POST") {
         let body: {
           name?: unknown;
           goal?: unknown;
           instructions?: unknown;
           repos?: unknown;
+          definitionMode?: unknown;
+          definitionName?: unknown;
           factoryChoice?: unknown;
           factoryName?: unknown;
         };
         try {
           body = (await req.json()) as typeof body;
         } catch {
-          return jsonResponse({ error: "Invalid JSON body." }, 400);
+          return sendFactory({ error: "Invalid JSON body." }, 400);
         }
 
         if (typeof body.name !== "string" || !body.name.trim()) {
-          return jsonResponse({ error: "Field 'name' is required." }, 400);
+          return sendFactory({ error: "Field 'name' is required." }, 400);
         }
         if (body.goal !== undefined && typeof body.goal !== "string") {
-          return jsonResponse({ error: "Field 'goal' must be a string." }, 400);
+          return sendFactory({ error: "Field 'goal' must be a string." }, 400);
         }
         if (body.instructions !== undefined && typeof body.instructions !== "string") {
-          return jsonResponse({ error: "Field 'instructions' must be a string." }, 400);
+          return sendFactory({ error: "Field 'instructions' must be a string." }, 400);
         }
-        if (body.factoryName !== undefined && typeof body.factoryName !== "string") {
-          return jsonResponse({ error: "Field 'factoryName' must be a string." }, 400);
+        const rawDefinitionName = body.definitionName ?? body.factoryName;
+        if (rawDefinitionName !== undefined && typeof rawDefinitionName !== "string") {
+          return sendFactory(
+            {
+              error: `Field '${legacyWorkspaceRoute ? "factoryName" : "definitionName"}' must be a string.`,
+            },
+            400,
+          );
         }
-        const factoryChoice = (body.factoryChoice ?? "auto") as WorkspaceFactoryChoice;
+        const rawDefinitionMode = body.definitionMode ?? body.factoryChoice;
+        const definitionMode = (rawDefinitionMode ?? "auto") as FactoryDefinitionMode;
         if (
-          typeof factoryChoice !== "string" ||
-          !WORKSPACE_FACTORY_CHOICES.has(factoryChoice as WorkspaceFactoryChoice)
+          typeof definitionMode !== "string" ||
+          !WORKSPACE_FACTORY_CHOICES.has(definitionMode as FactoryDefinitionMode)
         ) {
-          return jsonResponse(
-            { error: "Field 'factoryChoice' must be one of: auto, repo, server." },
+          return sendFactory(
+            {
+              error: `Field '${legacyWorkspaceRoute ? "factoryChoice" : "definitionMode"}' must be one of: auto, repo, server.`,
+            },
             400,
           );
         }
@@ -2870,7 +3047,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         let repos: RunRepoSpec[] = [];
         if (body.repos !== undefined) {
           const validated = validateWorkspaceRepos(body.repos);
-          if (!validated.ok) return jsonResponse({ error: validated.error }, 400);
+          if (!validated.ok) return sendFactory({ error: validated.error }, 400);
           repos = validated.repos;
         }
 
@@ -2884,15 +3061,15 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             ? await redactWorkspaceText(body.instructions.trim())
             : undefined;
 
-        const workspace = await deps.stateStore.createWorkspace({
+        const workspace = await deps.stateStore.createFactory({
           id: `ws-${randomUUID().slice(0, 8)}`,
           name: body.name.trim(),
           ...(goal !== undefined ? { goal } : {}),
           ...(instructions !== undefined ? { instructions } : {}),
-          factoryChoice,
-          factoryName:
-            typeof body.factoryName === "string" && body.factoryName.trim()
-              ? body.factoryName.trim()
+          definitionMode,
+          definitionName:
+            typeof rawDefinitionName === "string" && rawDefinitionName.trim()
+              ? rawDefinitionName.trim()
               : currentFactory.name,
           repos,
           status: "active",
@@ -2901,23 +3078,23 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         });
 
         eventBus.publish({
-          type: "workspace_updated",
-          workspaceId: workspace.id,
+          type: "factory_updated",
+          factoryId: workspace.id,
           payload: workspace,
         });
-        return jsonResponse({ workspace }, 201);
+        return sendFactory({ factory: workspace }, 201);
       }
 
-      const workspaceMessagesMatch = pathname.match(/^\/api\/v1\/workspaces\/([^/]+)\/messages$/);
+      const workspaceMessagesMatch = factoryApiPath.match(/^\/api\/v1\/factories\/([^/]+)\/messages$/);
       if (workspaceMessagesMatch && req.method === "POST") {
-        const workspaceId = decodeURIComponent(workspaceMessagesMatch[1]!);
-        const workspace = await deps.stateStore.getWorkspace(workspaceId);
+        const factoryId = decodeURIComponent(workspaceMessagesMatch[1]!);
+        const workspace = await deps.stateStore.getFactory(factoryId);
         if (!workspace) {
-          return jsonResponse({ error: `Workspace '${workspaceId}' not found.` }, 404);
+          return sendFactory({ error: `${entityLabel} '${factoryId}' not found.` }, 404);
         }
         if (workspace.status === "archived") {
-          return jsonResponse(
-            { error: "Cannot post messages to an archived workspace." },
+          return sendFactory(
+            { error: "Cannot post messages to an archived ${entityLabel.toLowerCase()}." },
             409,
           );
         }
@@ -2926,28 +3103,28 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         try {
           body = (await req.json()) as typeof body;
         } catch {
-          return jsonResponse({ error: "Invalid JSON body." }, 400);
+          return sendFactory({ error: "Invalid JSON body." }, 400);
         }
         if (typeof body.content !== "string" || !body.content.trim()) {
-          return jsonResponse({ error: "Field 'content' is required." }, 400);
+          return sendFactory({ error: "Field 'content' is required." }, 400);
         }
         if (body.author !== undefined && typeof body.author !== "string") {
-          return jsonResponse({ error: "Field 'author' must be a string." }, 400);
+          return sendFactory({ error: "Field 'author' must be a string." }, 400);
         }
 
         const now = new Date().toISOString();
         const redactedContent = await redactWorkspaceText(body.content.trim());
         const author = getAuthor(typeof body.author === "string" ? body.author : undefined);
 
-        const message = await deps.stateStore.appendWorkspaceMessage({
-          workspaceId,
+        const message = await deps.stateStore.appendFactoryMessage({
+          factoryId,
           role: "user",
           content: redactedContent,
           createdAt: now,
         });
 
         const event = await deps.stateStore.enqueueCoordinatorEvent({
-          workspaceId,
+          factoryId,
           kind: "user_message",
           dedupeKey: `user_message:${message.id}`,
           payload: {
@@ -2961,8 +3138,8 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         });
 
         eventBus.publish({
-          type: "workspace_message_updated",
-          workspaceId,
+          type: "factory_message_updated",
+          factoryId,
           seq: message.seq,
           payload: message,
         });
@@ -2970,80 +3147,93 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         // User messages wake the coordinator immediately (0ms debounce delay).
         deps.coordinatorLoop?.wake(0);
 
-        return jsonResponse({ message, event }, 202);
+        return sendFactory({ message, event }, 202);
       }
 
-      const workspaceAttachMatch = pathname.match(/^\/api\/v1\/workspaces\/([^/]+)\/attach$/);
+      const workspaceAttachMatch = factoryApiPath.match(/^\/api\/v1\/factories\/([^/]+)\/attach$/);
       if (workspaceAttachMatch && req.method === "POST") {
-        const workspaceId = decodeURIComponent(workspaceAttachMatch[1]!);
-        const workspace = await deps.stateStore.getWorkspace(workspaceId);
+        const factoryId = decodeURIComponent(workspaceAttachMatch[1]!);
+        const workspace = await deps.stateStore.getFactory(factoryId);
         if (!workspace) {
-          return jsonResponse({ error: `Workspace '${workspaceId}' not found.` }, 404);
+          return sendFactory({ error: `${entityLabel} '${factoryId}' not found.` }, 404);
         }
 
-        let body: { runId?: unknown; taskId?: unknown };
+        let body: { runId?: unknown; blueprintRunId?: unknown; taskId?: unknown };
         try {
           body = (await req.json()) as typeof body;
         } catch {
-          return jsonResponse({ error: "Invalid JSON body." }, 400);
+          return sendFactory({ error: "Invalid JSON body." }, 400);
         }
 
         const runId = typeof body.runId === "string" ? body.runId.trim() : "";
-        const taskId = typeof body.taskId === "string" ? body.taskId.trim() : "";
-        if (!runId && !taskId) {
-          return jsonResponse({ error: "At least one of 'runId' or 'taskId' is required." }, 400);
+        const blueprintRunId =
+          typeof body.blueprintRunId === "string"
+            ? body.blueprintRunId.trim()
+            : typeof body.taskId === "string"
+              ? body.taskId.trim()
+              : "";
+        if (!runId && !blueprintRunId) {
+          return sendFactory(
+            {
+              error: `At least one of 'runId' or '${legacyWorkspaceRoute ? "taskId" : "blueprintRunId"}' is required.`,
+            },
+            400,
+          );
         }
 
         let attachedRun: RunRecord | undefined;
-        let attachedTask: TaskRecord | undefined;
+        let attachedTask: BlueprintRunRecord | undefined;
 
         if (runId) {
-          const updatedRun = await deps.stateStore.attachRunToWorkspace(runId, workspaceId);
+          const updatedRun = await deps.stateStore.attachRunToFactory(runId, factoryId);
           if (!updatedRun) {
-            return jsonResponse({ error: `Run '${runId}' not found.` }, 404);
+            return sendFactory({ error: `Run '${runId}' not found.` }, 404);
           }
           attachedRun = updatedRun;
           eventBus.publish({
             type: "run_updated",
             runId: updatedRun.id,
-            workspaceId,
+            factoryId,
             payload: updatedRun,
           });
         }
 
-        if (taskId) {
-          const updatedTask = await deps.stateStore.attachTaskToWorkspace(taskId, workspaceId);
+        if (blueprintRunId) {
+          const updatedTask = await deps.stateStore.attachBlueprintRunToFactory(blueprintRunId, factoryId);
           if (!updatedTask) {
-            return jsonResponse({ error: `Task '${taskId}' not found.` }, 404);
+            return sendFactory(
+              { error: `${taskEntityLabel} '${blueprintRunId}' not found.` },
+              404,
+            );
           }
           attachedTask = updatedTask;
           eventBus.publish({
-            type: "task_updated",
-            taskId: updatedTask.id,
-            workspaceId,
+            type: "blueprint_run_updated",
+            blueprintRunId: updatedTask.id,
+            factoryId,
             payload: updatedTask,
           });
         }
 
         eventBus.publish({
-          type: "workspace_updated",
-          workspaceId,
+          type: "factory_updated",
+          factoryId,
           payload: workspace,
         });
 
-        return jsonResponse({
-          workspace,
+        return sendFactory({
+          factory: workspace,
           ...(attachedRun ? { run: attachedRun } : {}),
-          ...(attachedTask ? { task: attachedTask } : {}),
+          ...(attachedTask ? { blueprintRun: attachedTask } : {}),
         });
       }
 
-      const workspaceStreamMatch = pathname.match(/^\/api\/v1\/workspaces\/([^/]+)\/stream$/);
+      const workspaceStreamMatch = factoryApiPath.match(/^\/api\/v1\/factories\/([^/]+)\/stream$/);
       if (workspaceStreamMatch && req.method === "GET") {
-        const workspaceId = decodeURIComponent(workspaceStreamMatch[1]!);
-        const workspace = await deps.stateStore.getWorkspace(workspaceId);
+        const factoryId = decodeURIComponent(workspaceStreamMatch[1]!);
+        const workspace = await deps.stateStore.getFactory(factoryId);
         if (!workspace) {
-          return jsonResponse({ error: `Workspace '${workspaceId}' not found.` }, 404);
+          return sendFactory({ error: `${entityLabel} '${factoryId}' not found.` }, 404);
         }
 
         const headerLastId = req.headers.get("last-event-id");
@@ -3053,11 +3243,12 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           afterSeqParsed !== undefined && Number.isFinite(afterSeqParsed)
             ? afterSeqParsed
             : undefined;
-        const backlog = await deps.stateStore.listWorkspaceMessages(workspaceId, {
+        const backlog = await deps.stateStore.listFactoryMessages(factoryId, {
           ...(afterSeq !== undefined ? { afterSeq } : {}),
           limit: 200,
         });
 
+        const streamSchema = parseStreamSchema(url.searchParams.get("schema"));
         const encoder = new TextEncoder();
         let unsubscribe: (() => void) | undefined;
         let heartbeat: ReturnType<typeof setInterval> | undefined;
@@ -3065,23 +3256,24 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         const stream = new ReadableStream<Uint8Array>({
           start(controller) {
             const send = (msg: LiveStreamMessage) => {
-              if (msg.workspaceId && msg.workspaceId !== workspaceId) return;
+              if (msg.factoryId && msg.factoryId !== factoryId) return;
+              const serialized = serializeStreamMessage(msg, streamSchema);
               const idLine = msg.seq !== undefined ? `id: ${msg.seq}\n` : "";
-              const payload = `${idLine}event: ${msg.type}\ndata: ${JSON.stringify(msg)}\n\n`;
+              const payload = `${idLine}event: ${String(serialized.type)}\ndata: ${JSON.stringify(serialized)}\n\n`;
               controller.enqueue(encoder.encode(payload));
             };
 
             send({
               type: "connected",
-              workspaceId,
-              payload: { workspaceId, status: workspace.status },
+              factoryId,
+              payload: { factoryId, status: workspace.status },
               ts: new Date().toISOString(),
             });
 
             for (const msg of backlog) {
               send({
-                type: "workspace_message_updated",
-                workspaceId,
+                type: "factory_message_updated",
+                factoryId,
                 seq: msg.seq,
                 payload: msg,
                 ts: msg.createdAt,
@@ -3089,7 +3281,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             }
 
             unsubscribe = eventBus.subscribe((msg) => {
-              if (msg.workspaceId !== workspaceId) return;
+              if (msg.factoryId !== factoryId) return;
               send(msg);
             });
             heartbeat = setInterval(() => {
@@ -3112,16 +3304,22 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             "content-type": "text/event-stream; charset=utf-8",
             "cache-control": "no-cache, no-transform",
             connection: "keep-alive",
+            ...(legacyWorkspaceRoute
+              ? {
+                  Deprecation: "true",
+                  Link: `<${factoryApiPath}>; rel="successor-version"`,
+                }
+              : {}),
           },
         });
       }
 
-      const workspaceSingleMatch = pathname.match(/^\/api\/v1\/workspaces\/([^/]+)$/);
+      const workspaceSingleMatch = factoryApiPath.match(/^\/api\/v1\/factories\/([^/]+)$/);
       if (workspaceSingleMatch && req.method === "GET") {
-        const workspaceId = decodeURIComponent(workspaceSingleMatch[1]!);
-        const workspace = await deps.stateStore.getWorkspace(workspaceId);
+        const factoryId = decodeURIComponent(workspaceSingleMatch[1]!);
+        const workspace = await deps.stateStore.getFactory(factoryId);
         if (!workspace) {
-          return jsonResponse({ error: `Workspace '${workspaceId}' not found.` }, 404);
+          return sendFactory({ error: `${entityLabel} '${factoryId}' not found.` }, 404);
         }
 
         const messagesLimit = clampQueryLimit(
@@ -3137,34 +3335,34 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             : undefined;
 
         const [messages, runs, tasks, allOpenGates, allOpenQuestions] = await Promise.all([
-          deps.stateStore.listWorkspaceMessages(workspaceId, {
+          deps.stateStore.listFactoryMessages(factoryId, {
             limit: messagesLimit,
             ...(afterSeq !== undefined ? { afterSeq } : {}),
           }),
-          deps.stateStore.listRuns({ workspaceId, limit: 100 }),
-          deps.stateStore.listTasksForWorkspace(workspaceId, 100),
+          deps.stateStore.listRuns({ factoryId, limit: 100 }),
+          deps.stateStore.listBlueprintRunsForFactory(factoryId, 100),
           deps.stateStore.listOpenGates(),
           deps.stateStore.listUserQuestions({ status: "open" }),
         ]);
 
         const taskIds = new Set(tasks.map((t) => t.id));
         const runIds = new Set(runs.map((r) => r.id));
-        const gates = allOpenGates.filter((g) => taskIds.has(g.taskId) || runIds.has(g.runId));
+        const gates = allOpenGates.filter((g) => taskIds.has(g.blueprintRunId) || runIds.has(g.runId));
         const questions = allOpenQuestions.filter(
           (q) =>
-            (q.workspaceId !== undefined && q.workspaceId === workspaceId) ||
-            (q.taskId !== undefined && taskIds.has(q.taskId)) ||
+            (q.factoryId !== undefined && q.factoryId === factoryId) ||
+            (q.blueprintRunId !== undefined && taskIds.has(q.blueprintRunId)) ||
             (q.runId !== undefined && runIds.has(q.runId)),
         );
 
-        return jsonResponse({ workspace, messages, runs, tasks, gates, questions });
+        return sendFactory({ factory: workspace, messages, runs, blueprintRuns: tasks, gates, questions });
       }
 
       if (workspaceSingleMatch && req.method === "PATCH") {
-        const workspaceId = decodeURIComponent(workspaceSingleMatch[1]!);
-        const existing = await deps.stateStore.getWorkspace(workspaceId);
+        const factoryId = decodeURIComponent(workspaceSingleMatch[1]!);
+        const existing = await deps.stateStore.getFactory(factoryId);
         if (!existing) {
-          return jsonResponse({ error: `Workspace '${workspaceId}' not found.` }, 404);
+          return sendFactory({ error: `${entityLabel} '${factoryId}' not found.` }, 404);
         }
 
         let body: {
@@ -3172,33 +3370,36 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           goal?: unknown;
           instructions?: unknown;
           repos?: unknown;
+          definitionMode?: unknown;
+          definitionName?: unknown;
           factoryChoice?: unknown;
+          factoryName?: unknown;
           status?: unknown;
           expectedVersion?: unknown;
         };
         try {
           body = (await req.json()) as typeof body;
         } catch {
-          return jsonResponse({ error: "Invalid JSON body." }, 400);
+          return sendFactory({ error: "Invalid JSON body." }, 400);
         }
 
-        const patch: WorkspaceUpdatePatch = {};
+        const patch: FactoryUpdatePatch = {};
         if (body.name !== undefined) {
           if (typeof body.name !== "string" || !body.name.trim()) {
-            return jsonResponse({ error: "Field 'name' must be a non-empty string." }, 400);
+            return sendFactory({ error: "Field 'name' must be a non-empty string." }, 400);
           }
           patch.name = body.name.trim();
         }
         if (body.goal !== undefined) {
           if (body.goal !== null && typeof body.goal !== "string") {
-            return jsonResponse({ error: "Field 'goal' must be a string or null." }, 400);
+            return sendFactory({ error: "Field 'goal' must be a string or null." }, 400);
           }
           patch.goal =
             typeof body.goal === "string" ? await redactWorkspaceText(body.goal) : null;
         }
         if (body.instructions !== undefined) {
           if (body.instructions !== null && typeof body.instructions !== "string") {
-            return jsonResponse({ error: "Field 'instructions' must be a string or null." }, 400);
+            return sendFactory({ error: "Field 'instructions' must be a string or null." }, 400);
           }
           patch.instructions =
             typeof body.instructions === "string"
@@ -3207,32 +3408,50 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         }
         if (body.repos !== undefined) {
           const validated = validateWorkspaceRepos(body.repos);
-          if (!validated.ok) return jsonResponse({ error: validated.error }, 400);
+          if (!validated.ok) return sendFactory({ error: validated.error }, 400);
           patch.repos = validated.repos;
         }
-        if (body.factoryChoice !== undefined) {
+        const rawDefinitionMode = body.definitionMode ?? body.factoryChoice;
+        if (rawDefinitionMode !== undefined) {
           if (
-            typeof body.factoryChoice !== "string" ||
-            !WORKSPACE_FACTORY_CHOICES.has(body.factoryChoice as WorkspaceFactoryChoice)
+            typeof rawDefinitionMode !== "string" ||
+            !WORKSPACE_FACTORY_CHOICES.has(rawDefinitionMode as FactoryDefinitionMode)
           ) {
-            return jsonResponse(
-              { error: "Field 'factoryChoice' must be one of: auto, repo, server." },
+            return sendFactory(
+              {
+                error: `Field '${legacyWorkspaceRoute ? "factoryChoice" : "definitionMode"}' must be one of: auto, repo, server.`,
+              },
               400,
             );
           }
-          patch.factoryChoice = body.factoryChoice as WorkspaceFactoryChoice;
+          patch.definitionMode = rawDefinitionMode as FactoryDefinitionMode;
+        }
+        const rawDefinitionName = body.definitionName ?? body.factoryName;
+        if (rawDefinitionName !== undefined) {
+          if (rawDefinitionName !== null && typeof rawDefinitionName !== "string") {
+            return sendFactory(
+              {
+                error: `Field '${legacyWorkspaceRoute ? "factoryName" : "definitionName"}' must be a string or null.`,
+              },
+              400,
+            );
+          }
+          patch.definitionName =
+            typeof rawDefinitionName === "string" && rawDefinitionName.trim()
+              ? rawDefinitionName.trim()
+              : null;
         }
         if (body.status !== undefined) {
           if (
             typeof body.status !== "string" ||
-            !WORKSPACE_STATUSES.has(body.status as WorkspaceStatus)
+            !WORKSPACE_STATUSES.has(body.status as FactoryStatus)
           ) {
-            return jsonResponse(
+            return sendFactory(
               { error: "Field 'status' must be one of: active, paused, archived." },
               400,
             );
           }
-          patch.status = body.status as WorkspaceStatus;
+          patch.status = body.status as FactoryStatus;
         }
 
         let expectedVersion: number | undefined;
@@ -3242,7 +3461,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             !Number.isInteger(body.expectedVersion) ||
             body.expectedVersion < 0
           ) {
-            return jsonResponse(
+            return sendFactory(
               { error: "Field 'expectedVersion' must be a non-negative integer." },
               400,
             );
@@ -3250,40 +3469,40 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           expectedVersion = body.expectedVersion;
         }
 
-        const updated = await deps.stateStore.updateWorkspace(workspaceId, patch, expectedVersion);
+        const updated = await deps.stateStore.updateFactory(factoryId, patch, expectedVersion);
         if (!updated) {
-          const current = await deps.stateStore.getWorkspace(workspaceId);
+          const current = await deps.stateStore.getFactory(factoryId);
           if (!current) {
-            return jsonResponse({ error: `Workspace '${workspaceId}' not found.` }, 404);
+            return sendFactory({ error: `${entityLabel} '${factoryId}' not found.` }, 404);
           }
-          return jsonResponse(
+          return sendFactory(
             {
-              error: `Workspace '${workspaceId}' version conflict: expected ${expectedVersion}, current is ${current.version}.`,
-              code: "WORKSPACE_VERSION_CONFLICT",
+              error: `${entityLabel} '${factoryId}' version conflict: expected ${expectedVersion}, current is ${current.version}.`,
+              code: factoryConflictCode,
               currentVersion: current.version,
-              workspace: current,
+              factory: current,
             },
             409,
           );
         }
 
         eventBus.publish({
-          type: "workspace_updated",
-          workspaceId: updated.id,
+          type: "factory_updated",
+          factoryId: updated.id,
           payload: updated,
         });
-        return jsonResponse({ workspace: updated });
+        return sendFactory({ factory: updated });
       }
 
-      // === Promote Workspace to factory/ PR (/api/v1/workspaces/:id/promote-factory-pr) ===
-      const workspacePromoteMatch = pathname.match(
-        /^\/api\/v1\/workspaces\/([^/]+)\/promote-factory-pr$/,
+      // === Promote Workspace to factory/ PR (/api/v1/factories/:id/promote-factory-pr) ===
+      const workspacePromoteMatch = factoryApiPath.match(
+        /^\/api\/v1\/factories\/([^/]+)\/promote-factory-pr$/,
       );
       if (workspacePromoteMatch && req.method === "POST") {
-        const workspaceId = decodeURIComponent(workspacePromoteMatch[1]!);
-        const workspace = await deps.stateStore.getWorkspace(workspaceId);
+        const factoryId = decodeURIComponent(workspacePromoteMatch[1]!);
+        const workspace = await deps.stateStore.getFactory(factoryId);
         if (!workspace) {
-          return jsonResponse({ error: `Workspace '${workspaceId}' not found.` }, 404);
+          return sendFactory({ error: `${entityLabel} '${factoryId}' not found.` }, 404);
         }
 
         let body: {
@@ -3298,33 +3517,33 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           try {
             body = JSON.parse(rawBody) as typeof body;
           } catch {
-            return jsonResponse({ error: "Invalid JSON body." }, 400);
+            return sendFactory({ error: "Invalid JSON body." }, 400);
           }
         }
 
         if (body.dryRun !== undefined && typeof body.dryRun !== "boolean") {
-          return jsonResponse({ error: "Field 'dryRun' must be a boolean." }, 400);
+          return sendFactory({ error: "Field 'dryRun' must be a boolean." }, 400);
         }
         if (body.title !== undefined && typeof body.title !== "string") {
-          return jsonResponse({ error: "Field 'title' must be a string." }, 400);
+          return sendFactory({ error: "Field 'title' must be a string." }, 400);
         }
         if (body.body !== undefined && typeof body.body !== "string") {
-          return jsonResponse({ error: "Field 'body' must be a string." }, 400);
+          return sendFactory({ error: "Field 'body' must be a string." }, 400);
         }
         if (body.allowConcurrentPr !== undefined && typeof body.allowConcurrentPr !== "boolean") {
-          return jsonResponse({ error: "Field 'allowConcurrentPr' must be a boolean." }, 400);
+          return sendFactory({ error: "Field 'allowConcurrentPr' must be a boolean." }, 400);
         }
 
         let requestedRepo: RunRepoSpec | undefined;
         if (body.repo !== undefined) {
           const validated = validateWorkspaceRepos([body.repo]);
-          if (!validated.ok) return jsonResponse({ error: validated.error }, 400);
+          if (!validated.ok) return sendFactory({ error: validated.error }, 400);
           requestedRepo = validated.repos[0];
         }
 
         const resolvedTarget = resolvePromoteTargetRepo(workspace, requestedRepo);
         if (!resolvedTarget.ok) {
-          return jsonResponse(
+          return sendFactory(
             { ok: false, code: "missing_repo", error: resolvedTarget.error },
             400,
           );
@@ -3335,10 +3554,10 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
 
         let memoryMd: string | undefined;
         let preferencesMd: string | undefined;
-        if (workspaceLibrary) {
+        if (factoryLibrary) {
           const [memDoc, prefDoc] = await Promise.all([
-            workspaceLibrary.readDocument(workspaceId, { path: "MEMORY.md" }).catch(() => null),
-            workspaceLibrary.readDocument(workspaceId, { path: "preferences.md" }).catch(() => null),
+            factoryLibrary.readDocument(factoryId, { path: "MEMORY.md" }).catch(() => null),
+            factoryLibrary.readDocument(factoryId, { path: "preferences.md" }).catch(() => null),
           ]);
           memoryMd = memDoc?.text;
           preferencesMd = prefDoc?.text;
@@ -3377,7 +3596,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
 
         if (dryRun) {
           const limits = getLimitsForRepo(targetRepo);
-          const generated = buildWorkspaceFactoryFiles({
+          const generated = buildFactoryFiles({
             workspace,
             repo: targetRepo,
             serverFactory: currentFactory,
@@ -3401,7 +3620,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
                 ? `Code host "${targetRepo.codeForge}" isn't configured on this server.`
                 : undefined;
 
-          return jsonResponse({
+          return sendFactory({
             ok: true,
             dryRun: true,
             mode: generated.mode,
@@ -3417,7 +3636,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         }
 
         const fallbackLimits = getLimitsForRepo(targetRepo);
-        const fallbackGenerated = buildWorkspaceFactoryFiles({
+        const fallbackGenerated = buildFactoryFiles({
           workspace,
           repo: targetRepo,
           serverFactory: currentFactory,
@@ -3434,7 +3653,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         });
 
         if (!repoFactories || repoFactories.offReason) {
-          return jsonResponse(
+          return sendFactory(
             {
               ok: false,
               code: "not_repo_factory",
@@ -3454,7 +3673,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         const currentRepo = await repoFactories.findCurrentName(targetRepo);
         const activeForge = repoFactories.getForge(currentRepo.codeForge);
         if (!activeForge) {
-          return jsonResponse(
+          return sendFactory(
             {
               ok: false,
               code: "forge_not_configured",
@@ -3476,7 +3695,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           const message =
             reading.problems.join(" ") || `Couldn't read ${currentRepo.owner}/${currentRepo.name}.`;
           const isAuth = /token|auth|permission|401|403/i.test(message);
-          return jsonResponse(
+          return sendFactory(
             {
               ok: false,
               code: isAuth ? "permission_denied" : "remote_error",
@@ -3491,7 +3710,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           );
         }
         if (reading.kind === "no-branch") {
-          return jsonResponse(
+          return sendFactory(
             {
               ok: false,
               code: "remote_error",
@@ -3510,7 +3729,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
 
         const baseFiles = reading.kind === "ok" ? reading.files : [];
         const limits = repoFactories.getLimits(reading.repo, currentFactory);
-        const generated = buildWorkspaceFactoryFiles({
+        const generated = buildFactoryFiles({
           workspace,
           repo: reading.repo,
           serverFactory: currentFactory,
@@ -3537,7 +3756,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         });
 
         if (!prResult.ok) {
-          return jsonResponse(
+          return sendFactory(
             {
               ...prResult,
               repo: reading.repo,
@@ -3547,7 +3766,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           );
         }
 
-        return jsonResponse(
+        return sendFactory(
           {
             ...prResult,
             dryRun: false,
@@ -3559,25 +3778,25 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         );
       }
 
-      // === Project Task Board (/api/v1/workspaces/:id/tasks) ===
-      const workspaceTasksMatch = pathname.match(/^\/api\/v1\/workspaces\/([^/]+)\/tasks$/);
+      // === Project Task Board (/api/v1/factories/:id/tasks) ===
+      const workspaceTasksMatch = factoryApiPath.match(/^\/api\/v1\/factories\/([^/]+)\/tasks$/);
       if (workspaceTasksMatch && req.method === "GET") {
-        const workspaceId = decodeURIComponent(workspaceTasksMatch[1]!);
-        const workspace = await deps.stateStore.getWorkspace(workspaceId);
+        const factoryId = decodeURIComponent(workspaceTasksMatch[1]!);
+        const workspace = await deps.stateStore.getFactory(factoryId);
         if (!workspace) {
-          return jsonResponse({ error: `Workspace '${workspaceId}' not found.` }, 404);
+          return sendFactory({ error: `${entityLabel} '${factoryId}' not found.` }, 404);
         }
 
         const statusRaw = url.searchParams.get("status");
-        let statuses: ProjectTaskStatus[] | undefined;
+        let statuses: TaskStatus[] | undefined;
         if (statusRaw !== null && statusRaw.trim() !== "") {
           const parsed = statusRaw
             .split(",")
             .map((s) => s.trim())
             .filter(Boolean);
           for (const s of parsed) {
-            if (!PROJECT_TASK_STATUSES.has(s as ProjectTaskStatus)) {
-              return jsonResponse(
+            if (!PROJECT_TASK_STATUSES.has(s as TaskStatus)) {
+              return sendFactory(
                 {
                   error: `Invalid task status '${s}'. Expected one of: queued, in_progress, needs_you, in_review, done, cancelled.`,
                 },
@@ -3585,7 +3804,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
               );
             }
           }
-          statuses = parsed as ProjectTaskStatus[];
+          statuses = parsed as TaskStatus[];
         }
 
         const parentRaw = url.searchParams.get("parentTaskId");
@@ -3594,20 +3813,20 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         const tag = url.searchParams.get("tag")?.trim() || undefined;
         const limit = clampQueryLimit(url.searchParams.get("limit"), 50, 200);
 
-        const tasks = await deps.stateStore.listProjectTasks(workspaceId, {
+        const tasks = await deps.stateStore.listTasks(factoryId, {
           ...(statuses ? { status: statuses } : {}),
           ...(parentTaskId !== undefined ? { parentTaskId } : {}),
           ...(tag ? { tag } : {}),
           limit,
         });
-        return jsonResponse({ tasks });
+        return sendFactory({ tasks });
       }
 
       if (workspaceTasksMatch && req.method === "POST") {
-        const workspaceId = decodeURIComponent(workspaceTasksMatch[1]!);
-        const workspace = await deps.stateStore.getWorkspace(workspaceId);
+        const factoryId = decodeURIComponent(workspaceTasksMatch[1]!);
+        const workspace = await deps.stateStore.getFactory(factoryId);
         if (!workspace) {
-          return jsonResponse({ error: `Workspace '${workspaceId}' not found.` }, 404);
+          return sendFactory({ error: `${entityLabel} '${factoryId}' not found.` }, 404);
         }
 
         let body: {
@@ -3619,28 +3838,29 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           tags?: unknown;
           notes?: unknown;
           linkedRunIds?: unknown;
+          linkedBlueprintRunIds?: unknown;
           linkedTaskIds?: unknown;
           prRefs?: unknown;
         };
         try {
           body = (await req.json()) as typeof body;
         } catch {
-          return jsonResponse({ error: "Invalid JSON body." }, 400);
+          return sendFactory({ error: "Invalid JSON body." }, 400);
         }
 
         if (typeof body.title !== "string" || !body.title.trim()) {
-          return jsonResponse({ error: "Field 'title' is required." }, 400);
+          return sendFactory({ error: "Field 'title' is required." }, 400);
         }
         if (body.description !== undefined && typeof body.description !== "string") {
-          return jsonResponse({ error: "Field 'description' must be a string." }, 400);
+          return sendFactory({ error: "Field 'description' must be a string." }, 400);
         }
         if (body.notes !== undefined && typeof body.notes !== "string") {
-          return jsonResponse({ error: "Field 'notes' must be a string." }, 400);
+          return sendFactory({ error: "Field 'notes' must be a string." }, 400);
         }
 
-        const status = (body.status ?? "queued") as ProjectTaskStatus;
+        const status = (body.status ?? "queued") as TaskStatus;
         if (typeof status !== "string" || !PROJECT_TASK_STATUSES.has(status)) {
-          return jsonResponse(
+          return sendFactory(
             {
               error:
                 "Field 'status' must be one of: queued, in_progress, needs_you, in_review, done, cancelled.",
@@ -3649,9 +3869,9 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           );
         }
 
-        const priority = (body.priority ?? "medium") as ProjectTaskPriority;
+        const priority = (body.priority ?? "medium") as TaskPriority;
         if (typeof priority !== "string" || !PROJECT_TASK_PRIORITIES.has(priority)) {
-          return jsonResponse(
+          return sendFactory(
             { error: "Field 'priority' must be one of: low, medium, high, urgent." },
             400,
           );
@@ -3660,15 +3880,15 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         let parentTaskId: string | undefined;
         if (body.parentTaskId !== undefined && body.parentTaskId !== null) {
           if (typeof body.parentTaskId !== "string" || !body.parentTaskId.trim()) {
-            return jsonResponse({ error: "Field 'parentTaskId' must be a non-empty string." }, 400);
+            return sendFactory({ error: "Field 'parentTaskId' must be a non-empty string." }, 400);
           }
-          const parent = await deps.stateStore.getProjectTask(
-            workspaceId,
+          const parent = await deps.stateStore.getTask(
+            factoryId,
             body.parentTaskId.trim(),
           );
           if (!parent) {
-            return jsonResponse(
-              { error: `Parent task '${body.parentTaskId}' not found in workspace '${workspaceId}'.` },
+            return sendFactory(
+              { error: `Parent task '${body.parentTaskId}' not found in ${legacyWorkspaceRoute ? "workspace" : "factory"} '${factoryId}'.` },
               400,
             );
           }
@@ -3678,25 +3898,27 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         let tags: string[] = [];
         if (body.tags !== undefined) {
           const v = validateStringArrayField(body.tags, "tags");
-          if (!v.ok) return jsonResponse({ error: v.error }, 400);
+          if (!v.ok) return sendFactory({ error: v.error }, 400);
           tags = v.values;
         }
         let linkedRunIds: string[] = [];
         if (body.linkedRunIds !== undefined) {
           const v = validateStringArrayField(body.linkedRunIds, "linkedRunIds");
-          if (!v.ok) return jsonResponse({ error: v.error }, 400);
+          if (!v.ok) return sendFactory({ error: v.error }, 400);
           linkedRunIds = v.values;
         }
-        let linkedTaskIds: string[] = [];
-        if (body.linkedTaskIds !== undefined) {
-          const v = validateStringArrayField(body.linkedTaskIds, "linkedTaskIds");
-          if (!v.ok) return jsonResponse({ error: v.error }, 400);
-          linkedTaskIds = v.values;
+        let linkedBlueprintRunIds: string[] = [];
+        const rawLinkedBlueprintRunIds = body.linkedBlueprintRunIds ?? body.linkedTaskIds;
+        if (rawLinkedBlueprintRunIds !== undefined) {
+          const fieldName = legacyWorkspaceRoute ? "linkedTaskIds" : "linkedBlueprintRunIds";
+          const v = validateStringArrayField(rawLinkedBlueprintRunIds, fieldName);
+          if (!v.ok) return sendFactory({ error: v.error }, 400);
+          linkedBlueprintRunIds = v.values;
         }
-        let prRefs: ProjectTaskPrRef[] = [];
+        let prRefs: TaskPrRef[] = [];
         if (body.prRefs !== undefined) {
           const v = validateProjectTaskPrRefs(body.prRefs);
-          if (!v.ok) return jsonResponse({ error: v.error }, 400);
+          if (!v.ok) return sendFactory({ error: v.error }, 400);
           prRefs = v.prRefs;
         }
 
@@ -3709,8 +3931,8 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         const notes =
           typeof body.notes === "string" ? await redactWorkspaceText(body.notes) : undefined;
 
-        const task = await deps.stateStore.createProjectTask({
-          workspaceId,
+        const task = await deps.stateStore.createTask({
+          factoryId,
           ...(parentTaskId ? { parentTaskId } : {}),
           title,
           ...(description !== undefined ? { description } : {}),
@@ -3719,15 +3941,15 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           tags,
           ...(notes !== undefined ? { notes } : {}),
           linkedRunIds,
-          linkedTaskIds,
+          linkedBlueprintRunIds,
           prRefs,
           createdAt: now,
           updatedAt: now,
         });
 
         eventBus.publish({
-          type: "project_task_updated",
-          workspaceId,
+          type: "task_updated",
+          factoryId,
           payload: {
             action: "created",
             id: task.id,
@@ -3739,36 +3961,36 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             updatedAt: task.updatedAt,
           },
         });
-        return jsonResponse({ task }, 201);
+        return sendFactory({ task }, 201);
       }
 
-      const workspaceTaskSingleMatch = pathname.match(
-        /^\/api\/v1\/workspaces\/([^/]+)\/tasks\/([^/]+)$/,
+      const workspaceTaskSingleMatch = factoryApiPath.match(
+        /^\/api\/v1\/factories\/([^/]+)\/tasks\/([^/]+)$/,
       );
       if (workspaceTaskSingleMatch && req.method === "GET") {
-        const workspaceId = decodeURIComponent(workspaceTaskSingleMatch[1]!);
-        const taskId = decodeURIComponent(workspaceTaskSingleMatch[2]!);
-        const workspace = await deps.stateStore.getWorkspace(workspaceId);
+        const factoryId = decodeURIComponent(workspaceTaskSingleMatch[1]!);
+        const blueprintRunId = decodeURIComponent(workspaceTaskSingleMatch[2]!);
+        const workspace = await deps.stateStore.getFactory(factoryId);
         if (!workspace) {
-          return jsonResponse({ error: `Workspace '${workspaceId}' not found.` }, 404);
+          return sendFactory({ error: `${entityLabel} '${factoryId}' not found.` }, 404);
         }
-        const task = await deps.stateStore.getProjectTask(workspaceId, taskId);
+        const task = await deps.stateStore.getTask(factoryId, blueprintRunId);
         if (!task) {
-          return jsonResponse({ error: `Project task '${taskId}' not found.` }, 404);
+          return sendFactory({ error: `${taskEntityLabel} '${blueprintRunId}' not found.` }, 404);
         }
-        return jsonResponse({ task });
+        return sendFactory({ task });
       }
 
       if (workspaceTaskSingleMatch && req.method === "PATCH") {
-        const workspaceId = decodeURIComponent(workspaceTaskSingleMatch[1]!);
-        const taskId = decodeURIComponent(workspaceTaskSingleMatch[2]!);
-        const workspace = await deps.stateStore.getWorkspace(workspaceId);
+        const factoryId = decodeURIComponent(workspaceTaskSingleMatch[1]!);
+        const blueprintRunId = decodeURIComponent(workspaceTaskSingleMatch[2]!);
+        const workspace = await deps.stateStore.getFactory(factoryId);
         if (!workspace) {
-          return jsonResponse({ error: `Workspace '${workspaceId}' not found.` }, 404);
+          return sendFactory({ error: `${entityLabel} '${factoryId}' not found.` }, 404);
         }
-        const existing = await deps.stateStore.getProjectTask(workspaceId, taskId);
+        const existing = await deps.stateStore.getTask(factoryId, blueprintRunId);
         if (!existing) {
-          return jsonResponse({ error: `Project task '${taskId}' not found.` }, 404);
+          return sendFactory({ error: `${taskEntityLabel} '${blueprintRunId}' not found.` }, 404);
         }
 
         let body: {
@@ -3780,6 +4002,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           tags?: unknown;
           notes?: unknown;
           linkedRunIds?: unknown;
+          linkedBlueprintRunIds?: unknown;
           linkedTaskIds?: unknown;
           prRefs?: unknown;
           expectedVersion?: unknown;
@@ -3787,19 +4010,19 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         try {
           body = (await req.json()) as typeof body;
         } catch {
-          return jsonResponse({ error: "Invalid JSON body." }, 400);
+          return sendFactory({ error: "Invalid JSON body." }, 400);
         }
 
-        const patch: ProjectTaskUpdatePatch = {};
+        const patch: TaskUpdatePatch = {};
         if (body.title !== undefined) {
           if (typeof body.title !== "string" || !body.title.trim()) {
-            return jsonResponse({ error: "Field 'title' must be a non-empty string." }, 400);
+            return sendFactory({ error: "Field 'title' must be a non-empty string." }, 400);
           }
           patch.title = await redactWorkspaceText(body.title.trim());
         }
         if (body.description !== undefined) {
           if (body.description !== null && typeof body.description !== "string") {
-            return jsonResponse({ error: "Field 'description' must be a string or null." }, 400);
+            return sendFactory({ error: "Field 'description' must be a string or null." }, 400);
           }
           patch.description =
             typeof body.description === "string"
@@ -3808,14 +4031,14 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         }
         if (body.notes !== undefined) {
           if (body.notes !== null && typeof body.notes !== "string") {
-            return jsonResponse({ error: "Field 'notes' must be a string or null." }, 400);
+            return sendFactory({ error: "Field 'notes' must be a string or null." }, 400);
           }
           patch.notes =
             typeof body.notes === "string" ? await redactWorkspaceText(body.notes) : null;
         }
         if (body.status !== undefined) {
-          if (typeof body.status !== "string" || !PROJECT_TASK_STATUSES.has(body.status as ProjectTaskStatus)) {
-            return jsonResponse(
+          if (typeof body.status !== "string" || !PROJECT_TASK_STATUSES.has(body.status as TaskStatus)) {
+            return sendFactory(
               {
                 error:
                   "Field 'status' must be one of: queued, in_progress, needs_you, in_review, done, cancelled.",
@@ -3823,87 +4046,89 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
               400,
             );
           }
-          patch.status = body.status as ProjectTaskStatus;
+          patch.status = body.status as TaskStatus;
         }
         if (body.priority !== undefined) {
           if (
             typeof body.priority !== "string" ||
-            !PROJECT_TASK_PRIORITIES.has(body.priority as ProjectTaskPriority)
+            !PROJECT_TASK_PRIORITIES.has(body.priority as TaskPriority)
           ) {
-            return jsonResponse(
+            return sendFactory(
               { error: "Field 'priority' must be one of: low, medium, high, urgent." },
               400,
             );
           }
-          patch.priority = body.priority as ProjectTaskPriority;
+          patch.priority = body.priority as TaskPriority;
         }
         if (body.parentTaskId !== undefined) {
           if (body.parentTaskId === null) {
             patch.parentTaskId = null;
           } else {
             if (typeof body.parentTaskId !== "string" || !body.parentTaskId.trim()) {
-              return jsonResponse(
+              return sendFactory(
                 { error: "Field 'parentTaskId' must be a non-empty string or null." },
                 400,
               );
             }
-            const parent = await deps.stateStore.getProjectTask(
-              workspaceId,
+            const parent = await deps.stateStore.getTask(
+              factoryId,
               body.parentTaskId.trim(),
             );
             if (!parent) {
-              return jsonResponse(
+              return sendFactory(
                 {
-                  error: `Parent task '${body.parentTaskId}' not found in workspace '${workspaceId}'.`,
+                  error: `Parent task '${body.parentTaskId}' not found in ${legacyWorkspaceRoute ? "workspace" : "factory"} '${factoryId}'.`,
                 },
                 400,
               );
             }
             if (parent.id === existing.id) {
-              return jsonResponse({ error: "A project task cannot be its own parent." }, 400);
+              return sendFactory({ error: `A ${legacyWorkspaceRoute ? "project task" : "task"} cannot be its own parent.` }, 400);
             }
             patch.parentTaskId = parent.id;
           }
         }
         if (body.tags !== undefined) {
           const v = validateStringArrayField(body.tags, "tags");
-          if (!v.ok) return jsonResponse({ error: v.error }, 400);
+          if (!v.ok) return sendFactory({ error: v.error }, 400);
           patch.tags = v.values;
         }
         if (body.linkedRunIds !== undefined) {
           const v = validateStringArrayField(body.linkedRunIds, "linkedRunIds");
-          if (!v.ok) return jsonResponse({ error: v.error }, 400);
+          if (!v.ok) return sendFactory({ error: v.error }, 400);
           patch.linkedRunIds = v.values;
         }
-        if (body.linkedTaskIds !== undefined) {
-          const v = validateStringArrayField(body.linkedTaskIds, "linkedTaskIds");
-          if (!v.ok) return jsonResponse({ error: v.error }, 400);
-          patch.linkedTaskIds = v.values;
+        const rawLinkedBlueprintRunIds = body.linkedBlueprintRunIds ?? body.linkedTaskIds;
+        if (rawLinkedBlueprintRunIds !== undefined) {
+          const fieldName = legacyWorkspaceRoute ? "linkedTaskIds" : "linkedBlueprintRunIds";
+          const v = validateStringArrayField(rawLinkedBlueprintRunIds, fieldName);
+          if (!v.ok) return sendFactory({ error: v.error }, 400);
+          patch.linkedBlueprintRunIds = v.values;
         }
         if (body.prRefs !== undefined) {
           const v = validateProjectTaskPrRefs(body.prRefs);
-          if (!v.ok) return jsonResponse({ error: v.error }, 400);
+          if (!v.ok) return sendFactory({ error: v.error }, 400);
           patch.prRefs = v.prRefs;
         }
 
         const expectedVersionCheck = parseExpectedVersionField(body.expectedVersion);
         if (!expectedVersionCheck.ok) {
-          return jsonResponse({ error: expectedVersionCheck.error }, 400);
+          return sendFactory({ error: expectedVersionCheck.error }, 400);
         }
 
         try {
-          const updated = await deps.stateStore.updateProjectTask(
-            workspaceId,
+          const updated = await deps.stateStore.updateTask(
+            factoryId,
             existing.id,
             patch,
             expectedVersionCheck.value,
           );
           if (!updated) {
-            return jsonResponse({ error: `Project task '${taskId}' not found.` }, 404);
+            return sendFactory({ error: `${taskEntityLabel} '${blueprintRunId}' not found.` }, 404);
           }
           eventBus.publish({
-            type: "project_task_updated",
-            workspaceId,
+            type: "task_updated",
+            factoryId,
             payload: {
               action: "updated",
               id: updated.id,
@@ -3915,14 +4140,14 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
               updatedAt: updated.updatedAt,
             },
           });
-          return jsonResponse({ task: updated });
+          return sendFactory({ task: updated });
         } catch (err) {
           if (err instanceof VersionConflictError) {
-            const current = await deps.stateStore.getProjectTask(workspaceId, existing.id);
-            return jsonResponse(
+            const current = await deps.stateStore.getTask(factoryId, existing.id);
+            return sendFactory(
               {
                 error: err.message,
-                code: err.code,
+                code: conflictCodeFor(err.code),
                 currentVersion: err.currentVersion,
                 ...(current ? { task: current } : {}),
               },
@@ -3934,20 +4159,20 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       }
 
       if (workspaceTaskSingleMatch && req.method === "DELETE") {
-        const workspaceId = decodeURIComponent(workspaceTaskSingleMatch[1]!);
-        const taskId = decodeURIComponent(workspaceTaskSingleMatch[2]!);
-        const workspace = await deps.stateStore.getWorkspace(workspaceId);
+        const factoryId = decodeURIComponent(workspaceTaskSingleMatch[1]!);
+        const blueprintRunId = decodeURIComponent(workspaceTaskSingleMatch[2]!);
+        const workspace = await deps.stateStore.getFactory(factoryId);
         if (!workspace) {
-          return jsonResponse({ error: `Workspace '${workspaceId}' not found.` }, 404);
+          return sendFactory({ error: `${entityLabel} '${factoryId}' not found.` }, 404);
         }
-        const existing = await deps.stateStore.getProjectTask(workspaceId, taskId);
+        const existing = await deps.stateStore.getTask(factoryId, blueprintRunId);
         if (!existing) {
-          return jsonResponse({ error: `Project task '${taskId}' not found.` }, 404);
+          return sendFactory({ error: `${taskEntityLabel} '${blueprintRunId}' not found.` }, 404);
         }
 
         let expectedVersion: number | undefined;
         const queryCheck = parseExpectedVersionQuery(url.searchParams.get("expectedVersion"));
-        if (!queryCheck.ok) return jsonResponse({ error: queryCheck.error }, 400);
+        if (!queryCheck.ok) return sendFactory({ error: queryCheck.error }, 400);
         expectedVersion = queryCheck.value;
 
         if (expectedVersion === undefined && req.headers.get("content-type")?.includes("application/json")) {
@@ -3957,26 +4182,26 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             try {
               body = JSON.parse(text) as typeof body;
             } catch {
-              return jsonResponse({ error: "Invalid JSON body." }, 400);
+              return sendFactory({ error: "Invalid JSON body." }, 400);
             }
             const bodyCheck = parseExpectedVersionField(body.expectedVersion);
-            if (!bodyCheck.ok) return jsonResponse({ error: bodyCheck.error }, 400);
+            if (!bodyCheck.ok) return sendFactory({ error: bodyCheck.error }, 400);
             expectedVersion = bodyCheck.value;
           }
         }
 
         try {
-          const deleted = await deps.stateStore.deleteProjectTask(
-            workspaceId,
+          const deleted = await deps.stateStore.deleteTask(
+            factoryId,
             existing.id,
             expectedVersion,
           );
           if (!deleted) {
-            return jsonResponse({ error: `Project task '${taskId}' not found.` }, 404);
+            return sendFactory({ error: `${taskEntityLabel} '${blueprintRunId}' not found.` }, 404);
           }
           eventBus.publish({
-            type: "project_task_updated",
-            workspaceId,
+            type: "task_updated",
+            factoryId,
             payload: {
               action: "deleted",
               id: existing.id,
@@ -3984,14 +4209,14 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
               version: existing.version,
             },
           });
-          return jsonResponse({ deleted: true, id: existing.id, taskKey: existing.taskKey });
+          return sendFactory({ deleted: true, id: existing.id, taskKey: existing.taskKey });
         } catch (err) {
           if (err instanceof VersionConflictError) {
-            const current = await deps.stateStore.getProjectTask(workspaceId, existing.id);
-            return jsonResponse(
+            const current = await deps.stateStore.getTask(factoryId, existing.id);
+            return sendFactory(
               {
                 error: err.message,
-                code: err.code,
+                code: conflictCodeFor(err.code),
                 currentVersion: err.currentVersion,
                 ...(current ? { task: current } : {}),
               },
@@ -4002,18 +4227,18 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         }
       }
 
-      // === Workspace Library Documents (/api/v1/workspaces/:id/documents) ===
-      const workspaceDocContentMatch = pathname.match(
-        /^\/api\/v1\/workspaces\/([^/]+)\/documents\/content$/,
+      // === Workspace Library Documents (/api/v1/factories/:id/documents) ===
+      const workspaceDocContentMatch = factoryApiPath.match(
+        /^\/api\/v1\/factories\/([^/]+)\/documents\/content$/,
       );
       if (workspaceDocContentMatch && req.method === "GET") {
-        const workspaceId = decodeURIComponent(workspaceDocContentMatch[1]!);
-        const workspace = await deps.stateStore.getWorkspace(workspaceId);
+        const factoryId = decodeURIComponent(workspaceDocContentMatch[1]!);
+        const workspace = await deps.stateStore.getFactory(factoryId);
         if (!workspace) {
-          return jsonResponse({ error: `Workspace '${workspaceId}' not found.` }, 404);
+          return sendFactory({ error: `${entityLabel} '${factoryId}' not found.` }, 404);
         }
-        if (!workspaceLibrary) {
-          return jsonResponse({ error: "ArtifactStore is not configured on this server." }, 501);
+        if (!factoryLibrary) {
+          return sendFactory({ error: "ArtifactStore is not configured on this server." }, 501);
         }
 
         const pathParam = url.searchParams.get("path");
@@ -4023,7 +4248,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         if (versionRaw !== null && versionRaw.trim() !== "") {
           const parsed = Number(versionRaw);
           if (!Number.isInteger(parsed) || parsed <= 0) {
-            return jsonResponse(
+            return sendFactory(
               { error: "Query parameter 'version' must be a positive integer." },
               400,
             );
@@ -4032,13 +4257,13 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         }
 
         try {
-          const result = await workspaceLibrary.readDocument(workspaceId, {
+          const result = await factoryLibrary.readDocument(factoryId, {
             ...(pathParam !== null ? { path: pathParam } : {}),
             ...(idParam !== null ? { id: idParam } : {}),
             ...(version !== undefined ? { version } : {}),
           });
           if (!result) {
-            return jsonResponse({ error: "Library document not found." }, 404);
+            return sendFactory({ error: "Library document not found." }, 404);
           }
 
           const effectiveEtag =
@@ -4053,11 +4278,17 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
                 "x-document-version": String(result.revision?.version ?? result.document.version),
                 "x-content-type-options": "nosniff",
                 "cache-control": "no-store",
+                ...(legacyWorkspaceRoute
+                  ? {
+                      Deprecation: "true",
+                      Link: `<${factoryApiPath}>; rel="successor-version"`,
+                    }
+                  : {}),
               },
             });
           }
 
-          return jsonResponse(
+          return sendFactory(
             {
               document: result.document,
               ...(result.revision ? { revision: result.revision } : {}),
@@ -4070,11 +4301,11 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             { etag: etagHeader },
           );
         } catch (err) {
-          if (err instanceof WorkspaceLibraryError) {
-            return jsonResponse(
+          if (err instanceof FactoryLibraryError) {
+            return sendFactory(
               {
                 error: err.message,
-                code: err.code,
+                code: conflictCodeFor(err.code),
                 ...(err.details ? { details: err.details } : {}),
               },
               err.status,
@@ -4084,39 +4315,39 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         }
       }
 
-      const workspaceDocRevisionsMatch = pathname.match(
-        /^\/api\/v1\/workspaces\/([^/]+)\/documents\/([^/]+)\/revisions$/,
+      const workspaceDocRevisionsMatch = factoryApiPath.match(
+        /^\/api\/v1\/factories\/([^/]+)\/documents\/([^/]+)\/revisions$/,
       );
       if (workspaceDocRevisionsMatch && req.method === "GET") {
-        const workspaceId = decodeURIComponent(workspaceDocRevisionsMatch[1]!);
+        const factoryId = decodeURIComponent(workspaceDocRevisionsMatch[1]!);
         const docId = decodeURIComponent(workspaceDocRevisionsMatch[2]!);
-        const workspace = await deps.stateStore.getWorkspace(workspaceId);
+        const workspace = await deps.stateStore.getFactory(factoryId);
         if (!workspace) {
-          return jsonResponse({ error: `Workspace '${workspaceId}' not found.` }, 404);
+          return sendFactory({ error: `${entityLabel} '${factoryId}' not found.` }, 404);
         }
-        const document = await deps.stateStore.getProjectDocument(workspaceId, docId);
+        const document = await deps.stateStore.getLibraryDocument(factoryId, docId);
         if (!document) {
-          return jsonResponse({ error: `Library document '${docId}' not found.` }, 404);
+          return sendFactory({ error: `Library document '${docId}' not found.` }, 404);
         }
         const limit = clampQueryLimit(url.searchParams.get("limit"), 50, 200);
-        const revisions = await deps.stateStore.listProjectDocumentRevisions(workspaceId, docId, {
+        const revisions = await deps.stateStore.listLibraryDocumentRevisions(factoryId, docId, {
           limit,
         });
-        return jsonResponse({ document, revisions });
+        return sendFactory({ document, revisions });
       }
 
-      const workspaceDocRollbackMatch = pathname.match(
-        /^\/api\/v1\/workspaces\/([^/]+)\/documents\/([^/]+)\/rollback$/,
+      const workspaceDocRollbackMatch = factoryApiPath.match(
+        /^\/api\/v1\/factories\/([^/]+)\/documents\/([^/]+)\/rollback$/,
       );
       if (workspaceDocRollbackMatch && req.method === "POST") {
-        const workspaceId = decodeURIComponent(workspaceDocRollbackMatch[1]!);
+        const factoryId = decodeURIComponent(workspaceDocRollbackMatch[1]!);
         const docId = decodeURIComponent(workspaceDocRollbackMatch[2]!);
-        const workspace = await deps.stateStore.getWorkspace(workspaceId);
+        const workspace = await deps.stateStore.getFactory(factoryId);
         if (!workspace) {
-          return jsonResponse({ error: `Workspace '${workspaceId}' not found.` }, 404);
+          return sendFactory({ error: `${entityLabel} '${factoryId}' not found.` }, 404);
         }
-        if (!workspaceLibrary) {
-          return jsonResponse({ error: "ArtifactStore is not configured on this server." }, 501);
+        if (!factoryLibrary) {
+          return sendFactory({ error: "ArtifactStore is not configured on this server." }, 501);
         }
 
         let body: {
@@ -4130,7 +4361,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         try {
           body = (await req.json()) as typeof body;
         } catch {
-          return jsonResponse({ error: "Invalid JSON body." }, 400);
+          return sendFactory({ error: "Invalid JSON body." }, 400);
         }
 
         if (
@@ -4138,21 +4369,21 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           !Number.isInteger(body.targetVersion) ||
           body.targetVersion <= 0
         ) {
-          return jsonResponse(
+          return sendFactory(
             { error: "Field 'targetVersion' must be a positive integer." },
             400,
           );
         }
         if (body.summary !== undefined && typeof body.summary !== "string") {
-          return jsonResponse({ error: "Field 'summary' must be a string." }, 400);
+          return sendFactory({ error: "Field 'summary' must be a string." }, 400);
         }
         if (body.authorRunId !== undefined && typeof body.authorRunId !== "string") {
-          return jsonResponse({ error: "Field 'authorRunId' must be a string." }, 400);
+          return sendFactory({ error: "Field 'authorRunId' must be a string." }, 400);
         }
 
-        const authorKind = (body.authorKind ?? "human") as ProjectDocumentAuthorKind;
+        const authorKind = (body.authorKind ?? "human") as LibraryDocumentAuthorKind;
         if (typeof authorKind !== "string" || !PROJECT_DOCUMENT_AUTHOR_KINDS.has(authorKind)) {
-          return jsonResponse(
+          return sendFactory(
             { error: "Field 'authorKind' must be one of: human, manager, foreman (legacy), worker." },
             400,
           );
@@ -4160,11 +4391,11 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
 
         const expectedVersionCheck = parseExpectedVersionField(body.expectedVersion);
         if (!expectedVersionCheck.ok) {
-          return jsonResponse({ error: expectedVersionCheck.error }, 400);
+          return sendFactory({ error: expectedVersionCheck.error }, 400);
         }
 
         if (body.expectedEtag !== undefined && typeof body.expectedEtag !== "string") {
-          return jsonResponse({ error: "Field 'expectedEtag' must be a string." }, 400);
+          return sendFactory({ error: "Field 'expectedEtag' must be a string." }, 400);
         }
         const ifMatch = parseIfMatchHeader(req.headers.get("if-match"));
         const bodyEtag =
@@ -4172,7 +4403,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             ? parseIfMatchHeader(body.expectedEtag)
             : undefined;
         if (ifMatch && bodyEtag && ifMatch !== bodyEtag) {
-          return jsonResponse(
+          return sendFactory(
             { error: "Conflicting 'If-Match' header and 'expectedEtag' body values." },
             400,
           );
@@ -4181,8 +4412,8 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
 
         try {
           const redactors = await getWorkspaceRedactors();
-          const result = await workspaceLibrary.rollbackDocument({
-            workspaceId,
+          const result = await factoryLibrary.rollbackDocument({
+            factoryId,
             documentId: docId,
             targetVersion: body.targetVersion,
             authorKind,
@@ -4197,7 +4428,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             redactor: redactors,
           });
           if (!result) {
-            return jsonResponse(
+            return sendFactory(
               {
                 error: `Library document '${docId}' or revision ${body.targetVersion} not found.`,
               },
@@ -4206,8 +4437,8 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           }
 
           eventBus.publish({
-            type: "project_document_updated",
-            workspaceId,
+            type: "library_document_updated",
+            factoryId,
             payload: {
               action: "rolled_back",
               id: result.document.id,
@@ -4222,18 +4453,18 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             },
           });
 
-          return jsonResponse(
+          return sendFactory(
             { document: result.document, revision: result.revision },
             200,
             { etag: `"${result.document.etag}"` },
           );
         } catch (err) {
           if (err instanceof VersionConflictError) {
-            const current = await deps.stateStore.getProjectDocument(workspaceId, docId);
-            return jsonResponse(
+            const current = await deps.stateStore.getLibraryDocument(factoryId, docId);
+            return sendFactory(
               {
                 error: err.message,
-                code: err.code,
+                code: conflictCodeFor(err.code),
                 currentVersion: err.currentVersion,
                 currentEtag: err.currentEtag,
                 ...(current ? { document: current } : {}),
@@ -4241,11 +4472,11 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
               409,
             );
           }
-          if (err instanceof WorkspaceLibraryError) {
-            return jsonResponse(
+          if (err instanceof FactoryLibraryError) {
+            return sendFactory(
               {
                 error: err.message,
-                code: err.code,
+                code: conflictCodeFor(err.code),
                 ...(err.details ? { details: err.details } : {}),
               },
               err.status,
@@ -4255,29 +4486,29 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         }
       }
 
-      const workspaceDocsMatch = pathname.match(/^\/api\/v1\/workspaces\/([^/]+)\/documents$/);
+      const workspaceDocsMatch = factoryApiPath.match(/^\/api\/v1\/factories\/([^/]+)\/documents$/);
       if (workspaceDocsMatch && req.method === "GET") {
-        const workspaceId = decodeURIComponent(workspaceDocsMatch[1]!);
-        const workspace = await deps.stateStore.getWorkspace(workspaceId);
+        const factoryId = decodeURIComponent(workspaceDocsMatch[1]!);
+        const workspace = await deps.stateStore.getFactory(factoryId);
         if (!workspace) {
-          return jsonResponse({ error: `Workspace '${workspaceId}' not found.` }, 404);
+          return sendFactory({ error: `${entityLabel} '${factoryId}' not found.` }, 404);
         }
 
         const prefixRaw = url.searchParams.get("prefix") ?? undefined;
         const limit = clampQueryLimit(url.searchParams.get("limit"), 100, 200);
         try {
-          const prefix = normalizeWorkspaceLibraryPrefix(prefixRaw);
-          const documents = await deps.stateStore.listProjectDocuments(workspaceId, {
+          const prefix = normalizeFactoryLibraryPrefix(prefixRaw);
+          const documents = await deps.stateStore.listLibraryDocuments(factoryId, {
             ...(prefix !== undefined ? { prefix } : {}),
             limit,
           });
-          return jsonResponse({ documents });
+          return sendFactory({ documents });
         } catch (err) {
-          if (err instanceof WorkspaceLibraryError) {
-            return jsonResponse(
+          if (err instanceof FactoryLibraryError) {
+            return sendFactory(
               {
                 error: err.message,
-                code: err.code,
+                code: conflictCodeFor(err.code),
                 ...(err.details ? { details: err.details } : {}),
               },
               err.status,
@@ -4288,13 +4519,13 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       }
 
       if (workspaceDocsMatch && req.method === "PUT") {
-        const workspaceId = decodeURIComponent(workspaceDocsMatch[1]!);
-        const workspace = await deps.stateStore.getWorkspace(workspaceId);
+        const factoryId = decodeURIComponent(workspaceDocsMatch[1]!);
+        const workspace = await deps.stateStore.getFactory(factoryId);
         if (!workspace) {
-          return jsonResponse({ error: `Workspace '${workspaceId}' not found.` }, 404);
+          return sendFactory({ error: `${entityLabel} '${factoryId}' not found.` }, 404);
         }
-        if (!workspaceLibrary) {
-          return jsonResponse({ error: "ArtifactStore is not configured on this server." }, 501);
+        if (!factoryLibrary) {
+          return sendFactory({ error: "ArtifactStore is not configured on this server." }, 501);
         }
 
         let body: {
@@ -4311,35 +4542,35 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         try {
           body = (await req.json()) as typeof body;
         } catch {
-          return jsonResponse({ error: "Invalid JSON body." }, 400);
+          return sendFactory({ error: "Invalid JSON body." }, 400);
         }
 
         if (typeof body.path !== "string" || !body.path) {
-          return jsonResponse({ error: "Field 'path' is required." }, 400);
+          return sendFactory({ error: "Field 'path' is required." }, 400);
         }
         if (typeof body.content !== "string") {
-          return jsonResponse({ error: "Field 'content' must be a string." }, 400);
+          return sendFactory({ error: "Field 'content' must be a string." }, 400);
         }
         const encoding = body.encoding ?? "utf-8";
         if (encoding !== "utf-8" && encoding !== "base64") {
-          return jsonResponse(
+          return sendFactory(
             { error: "Field 'encoding' must be either 'utf-8' or 'base64'." },
             400,
           );
         }
         if (body.contentType !== undefined && typeof body.contentType !== "string") {
-          return jsonResponse({ error: "Field 'contentType' must be a string." }, 400);
+          return sendFactory({ error: "Field 'contentType' must be a string." }, 400);
         }
         if (body.summary !== undefined && typeof body.summary !== "string") {
-          return jsonResponse({ error: "Field 'summary' must be a string." }, 400);
+          return sendFactory({ error: "Field 'summary' must be a string." }, 400);
         }
         if (body.authorRunId !== undefined && typeof body.authorRunId !== "string") {
-          return jsonResponse({ error: "Field 'authorRunId' must be a string." }, 400);
+          return sendFactory({ error: "Field 'authorRunId' must be a string." }, 400);
         }
 
-        const authorKind = (body.authorKind ?? "human") as ProjectDocumentAuthorKind;
+        const authorKind = (body.authorKind ?? "human") as LibraryDocumentAuthorKind;
         if (typeof authorKind !== "string" || !PROJECT_DOCUMENT_AUTHOR_KINDS.has(authorKind)) {
-          return jsonResponse(
+          return sendFactory(
             { error: "Field 'authorKind' must be one of: human, manager, foreman (legacy), worker." },
             400,
           );
@@ -4347,11 +4578,11 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
 
         const expectedVersionCheck = parseExpectedVersionField(body.expectedVersion);
         if (!expectedVersionCheck.ok) {
-          return jsonResponse({ error: expectedVersionCheck.error }, 400);
+          return sendFactory({ error: expectedVersionCheck.error }, 400);
         }
 
         if (body.expectedEtag !== undefined && typeof body.expectedEtag !== "string") {
-          return jsonResponse({ error: "Field 'expectedEtag' must be a string." }, 400);
+          return sendFactory({ error: "Field 'expectedEtag' must be a string." }, 400);
         }
         const ifMatch = parseIfMatchHeader(req.headers.get("if-match"));
         const bodyEtag =
@@ -4359,7 +4590,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             ? parseIfMatchHeader(body.expectedEtag)
             : undefined;
         if (ifMatch && bodyEtag && ifMatch !== bodyEtag) {
-          return jsonResponse(
+          return sendFactory(
             { error: "Conflicting 'If-Match' header and 'expectedEtag' body values." },
             400,
           );
@@ -4371,8 +4602,8 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
 
         try {
           const redactors = await getWorkspaceRedactors();
-          const result = await workspaceLibrary.writeDocument({
-            workspaceId,
+          const result = await factoryLibrary.writeDocument({
+            factoryId,
             path: body.path,
             content: payloadContent,
             ...(typeof body.contentType === "string" ? { contentType: body.contentType } : {}),
@@ -4389,8 +4620,8 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           });
 
           eventBus.publish({
-            type: "project_document_updated",
-            workspaceId,
+            type: "library_document_updated",
+            factoryId,
             payload: {
               action: result.created ? "created" : "updated",
               id: result.document.id,
@@ -4404,7 +4635,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             },
           });
 
-          return jsonResponse(
+          return sendFactory(
             {
               document: result.document,
               revision: result.revision,
@@ -4415,11 +4646,11 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           );
         } catch (err) {
           if (err instanceof VersionConflictError) {
-            const current = await deps.stateStore.getProjectDocumentByPath(workspaceId, body.path);
-            return jsonResponse(
+            const current = await deps.stateStore.getLibraryDocumentByPath(factoryId, body.path);
+            return sendFactory(
               {
                 error: err.message,
-                code: err.code,
+                code: conflictCodeFor(err.code),
                 currentVersion: err.currentVersion,
                 currentEtag: err.currentEtag,
                 ...(current ? { document: current } : {}),
@@ -4427,11 +4658,11 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
               409,
             );
           }
-          if (err instanceof WorkspaceLibraryError) {
-            return jsonResponse(
+          if (err instanceof FactoryLibraryError) {
+            return sendFactory(
               {
                 error: err.message,
-                code: err.code,
+                code: conflictCodeFor(err.code),
                 ...(err.details ? { details: err.details } : {}),
               },
               err.status,
@@ -4442,19 +4673,19 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       }
 
       if (workspaceDocsMatch && req.method === "DELETE") {
-        const workspaceId = decodeURIComponent(workspaceDocsMatch[1]!);
-        const workspace = await deps.stateStore.getWorkspace(workspaceId);
+        const factoryId = decodeURIComponent(workspaceDocsMatch[1]!);
+        const workspace = await deps.stateStore.getFactory(factoryId);
         if (!workspace) {
-          return jsonResponse({ error: `Workspace '${workspaceId}' not found.` }, 404);
+          return sendFactory({ error: `${entityLabel} '${factoryId}' not found.` }, 404);
         }
-        if (!workspaceLibrary) {
-          return jsonResponse({ error: "ArtifactStore is not configured on this server." }, 501);
+        if (!factoryLibrary) {
+          return sendFactory({ error: "ArtifactStore is not configured on this server." }, 501);
         }
 
         let targetPath = url.searchParams.get("path") ?? undefined;
         let targetId = url.searchParams.get("id") ?? undefined;
         const queryVersionCheck = parseExpectedVersionQuery(url.searchParams.get("expectedVersion"));
-        if (!queryVersionCheck.ok) return jsonResponse({ error: queryVersionCheck.error }, 400);
+        if (!queryVersionCheck.ok) return sendFactory({ error: queryVersionCheck.error }, 400);
         let expectedVersion = queryVersionCheck.value;
         let bodyEtag: string | undefined;
 
@@ -4470,28 +4701,28 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             try {
               body = JSON.parse(text) as typeof body;
             } catch {
-              return jsonResponse({ error: "Invalid JSON body." }, 400);
+              return sendFactory({ error: "Invalid JSON body." }, 400);
             }
             if (body.path !== undefined) {
               if (typeof body.path !== "string") {
-                return jsonResponse({ error: "Field 'path' must be a string." }, 400);
+                return sendFactory({ error: "Field 'path' must be a string." }, 400);
               }
               targetPath ??= body.path;
             }
             if (body.id !== undefined) {
               if (typeof body.id !== "string") {
-                return jsonResponse({ error: "Field 'id' must be a string." }, 400);
+                return sendFactory({ error: "Field 'id' must be a string." }, 400);
               }
               targetId ??= body.id;
             }
             if (expectedVersion === undefined) {
               const bodyVersionCheck = parseExpectedVersionField(body.expectedVersion);
-              if (!bodyVersionCheck.ok) return jsonResponse({ error: bodyVersionCheck.error }, 400);
+              if (!bodyVersionCheck.ok) return sendFactory({ error: bodyVersionCheck.error }, 400);
               expectedVersion = bodyVersionCheck.value;
             }
             if (body.expectedEtag !== undefined) {
               if (typeof body.expectedEtag !== "string") {
-                return jsonResponse({ error: "Field 'expectedEtag' must be a string." }, 400);
+                return sendFactory({ error: "Field 'expectedEtag' must be a string." }, 400);
               }
               bodyEtag = parseIfMatchHeader(body.expectedEtag);
             }
@@ -4500,7 +4731,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
 
         const ifMatch = parseIfMatchHeader(req.headers.get("if-match"));
         if (ifMatch && bodyEtag && ifMatch !== bodyEtag) {
-          return jsonResponse(
+          return sendFactory(
             { error: "Conflicting 'If-Match' header and 'expectedEtag' body values." },
             400,
           );
@@ -4508,8 +4739,8 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         const expectedEtag = ifMatch ?? bodyEtag;
 
         try {
-          const deleted = await workspaceLibrary.deleteDocument(
-            workspaceId,
+          const deleted = await factoryLibrary.deleteDocument(
+            factoryId,
             {
               ...(targetId !== undefined ? { id: targetId } : {}),
               ...(targetPath !== undefined ? { path: targetPath } : {}),
@@ -4520,12 +4751,12 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             },
           );
           if (!deleted) {
-            return jsonResponse({ error: "Library document not found." }, 404);
+            return sendFactory({ error: "Library document not found." }, 404);
           }
 
           eventBus.publish({
-            type: "project_document_updated",
-            workspaceId,
+            type: "library_document_updated",
+            factoryId,
             payload: {
               action: "deleted",
               id: deleted.id,
@@ -4534,18 +4765,18 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
               etag: deleted.etag,
             },
           });
-          return jsonResponse({ deleted: true, document: deleted });
+          return sendFactory({ deleted: true, document: deleted });
         } catch (err) {
           if (err instanceof VersionConflictError) {
             const current = targetId
-              ? await deps.stateStore.getProjectDocument(workspaceId, targetId)
+              ? await deps.stateStore.getLibraryDocument(factoryId, targetId)
               : targetPath
-                ? await deps.stateStore.getProjectDocumentByPath(workspaceId, targetPath)
+                ? await deps.stateStore.getLibraryDocumentByPath(factoryId, targetPath)
                 : null;
-            return jsonResponse(
+            return sendFactory(
               {
                 error: err.message,
-                code: err.code,
+                code: conflictCodeFor(err.code),
                 currentVersion: err.currentVersion,
                 currentEtag: err.currentEtag,
                 ...(current ? { document: current } : {}),
@@ -4553,11 +4784,11 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
               409,
             );
           }
-          if (err instanceof WorkspaceLibraryError) {
-            return jsonResponse(
+          if (err instanceof FactoryLibraryError) {
+            return sendFactory(
               {
                 error: err.message,
-                code: err.code,
+                code: conflictCodeFor(err.code),
                 ...(err.details ? { details: err.details } : {}),
               },
               err.status,
@@ -4645,7 +4876,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             repo: chosen.repo,
             factory: chosen.factory,
             factoryFiles: chosen.factoryFiles,
-            factorySource: chosen.factorySource,
+            definitionSource: chosen.definitionSource,
             triggerSource: body.triggerSource ?? "api",
             externalRef: body.externalRef,
             parentRunId: body.parentRunId,
@@ -4708,16 +4939,16 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       const runId = decodeURIComponent(runFactoryMatch[1]!);
       const run = await deps.stateStore.getRun(runId);
       if (!run) return jsonResponse({ error: `Run '${runId}' not found.` }, 404);
-      const task = run.taskId ? await deps.stateStore.getTask(run.taskId) : null;
+      const task = run.blueprintRunId ? await deps.stateStore.getBlueprintRun(run.blueprintRunId) : null;
       const snapshotId = run.factorySnapshotId ?? task?.snapshotId;
-      const factorySource = run.factorySource ?? task?.factorySource;
+      const definitionSource = run.definitionSource ?? task?.definitionSource;
       const snapshot = snapshotId ? await deps.stateStore.getSnapshot(snapshotId) : null;
       if (snapshot) {
         const filesAvailable = Array.isArray(snapshot.files) && snapshot.files.length > 0;
-        const edit = buildEditMeta(factorySource, filesAvailable, principal);
-        return jsonResponse(buildRunFactoryPayload(snapshot, factorySource, currentFactory, edit));
+        const edit = buildEditMeta(definitionSource, filesAvailable, principal);
+        return jsonResponse(buildRunFactoryPayload(snapshot, definitionSource, currentFactory, edit));
       }
-      if (!factorySource && !snapshotId) {
+      if (!definitionSource && !snapshotId) {
         const files = currentFactory.rootDir
           ? collectFactorySourceFiles(currentFactory.rootDir, currentFactory)
           : [];
@@ -4740,12 +4971,12 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       const action = runFactoryActionMatch[2] as "validate" | "pr";
       const run = await deps.stateStore.getRun(runId);
       if (!run) return jsonResponse({ error: `Run '${runId}' not found.` }, 404);
-      const task = run.taskId ? await deps.stateStore.getTask(run.taskId) : null;
+      const task = run.blueprintRunId ? await deps.stateStore.getBlueprintRun(run.blueprintRunId) : null;
       const snapshotId = run.factorySnapshotId ?? task?.snapshotId;
-      const factorySource = run.factorySource ?? task?.factorySource;
+      const definitionSource = run.definitionSource ?? task?.definitionSource;
       const snapshot = snapshotId ? await deps.stateStore.getSnapshot(snapshotId) : null;
       if (!snapshot) {
-        if (!factorySource) {
+        if (!definitionSource) {
           return jsonResponse(
             {
               ok: false,
@@ -4758,7 +4989,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         return jsonResponse({ error: `Factory snapshot '${snapshotId}' not found.` }, 404);
       }
       return handleRunFactoryAction(
-        { snapshot, factorySource },
+        { snapshot, definitionSource },
         action,
         req,
         principal,
@@ -5443,23 +5674,23 @@ export function startControlPlaneServer(options: StartServerOptions) {
   if (options.enableWorker !== false) taskRecovery.start();
 
   const publishProjectTaskUpdated = (
-    task: Parameters<typeof buildProjectTaskUpdatedPayload>[0],
-    action: Parameters<typeof buildProjectTaskUpdatedPayload>[1],
+    task: Parameters<typeof buildTaskUpdatedPayload>[0],
+    action: Parameters<typeof buildTaskUpdatedPayload>[1],
   ) => {
     eventBus.publish({
-      type: "project_task_updated",
-      workspaceId: task.workspaceId,
-      payload: buildProjectTaskUpdatedPayload(task, action),
+      type: "task_updated",
+      factoryId: task.factoryId,
+      payload: buildTaskUpdatedPayload(task, action),
     });
   };
   const publishProjectDocumentUpdated = (
-    doc: Parameters<typeof buildProjectDocumentUpdatedPayload>[0],
-    action: Parameters<typeof buildProjectDocumentUpdatedPayload>[1],
+    doc: Parameters<typeof buildLibraryDocumentUpdatedPayload>[0],
+    action: Parameters<typeof buildLibraryDocumentUpdatedPayload>[1],
   ) => {
     eventBus.publish({
-      type: "project_document_updated",
-      workspaceId: doc.workspaceId,
-      payload: buildProjectDocumentUpdatedPayload(doc, action),
+      type: "library_document_updated",
+      factoryId: doc.factoryId,
+      payload: buildLibraryDocumentUpdatedPayload(doc, action),
     });
   };
   options.runEngine?.setProjectTaskUpdatedCallback(publishProjectTaskUpdated);

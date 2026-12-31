@@ -8,7 +8,7 @@ import type { ScoresResponse } from "@/types/api";
 
 interface ScoreExplorerProps {
   data: ScoresResponse | null;
-  onInspectTask: (taskId: string, stageName?: string) => void;
+  onInspectTask: (blueprintRunId: string, stageName?: string) => void;
 }
 
 export function ScoreExplorer({ data, onInspectTask }: ScoreExplorerProps) {
@@ -97,7 +97,7 @@ export function ScoreExplorer({ data, onInspectTask }: ScoreExplorerProps) {
       ) : (
         <div className="space-y-3">
           {missingRows.map(({ missing, taskPrompt }) => (
-            <Card key={`${missing.runId ?? missing.taskId}/${missing.scorerName}`}>
+            <Card key={`${missing.runId ?? missing.blueprintRunId}/${missing.scorerName}`}>
               <CardContent className="flex flex-col gap-3 p-4 sm:flex-row sm:items-start sm:justify-between">
                 <div className="min-w-0 flex-1 space-y-1.5">
                   <div className="flex flex-wrap items-center gap-2">
@@ -116,17 +116,17 @@ export function ScoreExplorer({ data, onInspectTask }: ScoreExplorerProps) {
                     {missing.reason}
                   </p>
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] text-muted-foreground">
-                    <span>task={missing.taskId}</span>
+                    <span>task={missing.blueprintRunId}</span>
                     {missing.model && <span>judge={missing.model}</span>}
                     <span className="break-words">{taskPrompt}</span>
                   </div>
                 </div>
-                {missing.taskId && (
+                {missing.blueprintRunId && (
                   <Button
                     size="sm"
                     variant="outline"
                     className="w-full shrink-0 text-xs sm:w-auto"
-                    onClick={() => onInspectTask(missing.taskId!, missing.stageName)}
+                    onClick={() => onInspectTask(missing.blueprintRunId!, missing.stageName)}
                   >
                     Inspect Task
                     <ExternalLink className="ml-1.5 h-3.5 w-3.5" />
@@ -165,8 +165,8 @@ export function ScoreExplorer({ data, onInspectTask }: ScoreExplorerProps) {
                     {score.rationale}
                   </p>
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] text-muted-foreground">
-                    {score.taskId ? (
-                      <span>task={score.taskId}</span>
+                    {score.blueprintRunId ? (
+                      <span>task={score.blueprintRunId}</span>
                     ) : score.runId ? (
                       <span>run={score.runId}</span>
                     ) : null}
@@ -174,12 +174,12 @@ export function ScoreExplorer({ data, onInspectTask }: ScoreExplorerProps) {
                     <span className="break-words">{taskPrompt}</span>
                   </div>
                 </div>
-                {score.taskId && (
+                {score.blueprintRunId && (
                   <Button
                     size="sm"
                     variant="outline"
                     className="w-full shrink-0 text-xs sm:w-auto"
-                    onClick={() => onInspectTask(score.taskId!, score.stageName)}
+                    onClick={() => onInspectTask(score.blueprintRunId!, score.stageName)}
                   >
                     Inspect Task
                     <ExternalLink className="ml-1.5 h-3.5 w-3.5" />

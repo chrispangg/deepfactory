@@ -44,9 +44,9 @@ export function useChatActions({
       send: (runId: string, content: string) =>
         change(() => api.sendRunFollowUp(runId, { content, author: "web-user" })),
       stop: (runId: string) => change(() => api.cancelRun(runId)),
-      stopTask: (taskId: string) => change(() => api.cancelTask(taskId)),
-      retryTask: (taskId: string, budget?: TaskBudget) =>
-        change(() => api.retryTask(taskId, budget)),
+      stopBlueprintRun: (blueprintRunId: string) => change(() => api.cancelTask(blueprintRunId)),
+      retryBlueprintRun: (blueprintRunId: string, budget?: TaskBudget) =>
+        change(() => api.retryBlueprintRun(blueprintRunId, budget)),
       interrupt: (runId: string) => change(() => api.interruptRun(runId)),
       score: (runId: string) => change(() => api.scoreRun(runId)),
       startSubAgent: (runId: string, prompt: string) =>

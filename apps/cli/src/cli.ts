@@ -13,8 +13,8 @@ import {
   CloudAgentRunEngine,
   ControlPlaneEventBus,
   CoordinatorLoop,
-  buildProjectDocumentUpdatedPayload,
-  buildProjectTaskUpdatedPayload,
+  buildLibraryDocumentUpdatedPayload,
+  buildTaskUpdatedPayload,
   createCoordinatorTurnRunner,
   loadRuntimeProfile,
   ModelConnector,
@@ -43,7 +43,7 @@ import type {
   SandboxProvider,
   ScoreRecord,
   TaskBudget,
-  TaskRecord,
+  BlueprintRunRecord,
 } from "@deepagentsdk/factory-protocol";
 import {
   compileFactory,
@@ -1539,7 +1539,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
         }
       }
 
-      const taskId = `task-${Date.now()}`;
+      const blueprintRunId = `task-${Date.now()}`;
       const runId = `run-${Date.now()}`;
       const printEvent = (event: NormalizedEvent) =>
         io.stdout(flags.json ? `${JSON.stringify(event)}\n` : `${formatNormalizedEvent(event)}\n`);
@@ -1549,7 +1549,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
         ? new ModelGateway().open(async ({ usage }) => printEvent({ kind: "usage", usage }))
         : undefined;
       const handle = await sandbox.allocate({
-        taskId,
+        blueprintRunId,
         runId,
         target,
         // The agent gets the secrets with its command. Anything in the sandbox could read them here.
@@ -1706,8 +1706,8 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
 
   // === task cancel | task retry ===
   if (command === "task") {
-    const [subcommand, taskId] = positional;
-    if ((subcommand !== "cancel" && subcommand !== "retry") || !taskId) {
+    const [subcommand, blueprintRunId] = positional;
+    if ((subcommand !== "cancel" && subcommand !== "retry") || !blueprintRunId) {
       io.stderr(
         `Usage: ${COMMAND} task <cancel|retry> <task-id> [--max-task-tokens <n>] [--max-task-cost-usd <n>] [--no-resume] [--server <url>] [--token <key>] [--dir <dir>] [--json]\n`,
       );
@@ -1719,14 +1719,14 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
     try {
       const budget = parseBudgetFlags(flags);
       if (serverUrl) {
-        const res = await requestServer(`${serverUrl}/api/tasks/${encodeURIComponent(taskId)}/${subcommand}`, {
+        const res = await requestServer(`${serverUrl}/api/tasks/${encodeURIComponent(blueprintRunId)}/${subcommand}`, {
           method: "POST",
           headers: serverHeaders(true),
           body: JSON.stringify(subcommand === "retry" && budget ? { budget } : {}),
         });
-        const data = (await res.json()) as { task?: TaskRecord; error?: string };
+        const data = (await res.json()) as { task?: BlueprintRunRecord; error?: string };
         if (!data.task) throw new Error(data.error ?? `HTTP ${res.status}`);
-        io.stdout(flags.json ? `${JSON.stringify(data, null, 2)}\n` : `Task ${taskId} status=${data.task.status}\n`);
+        io.stdout(flags.json ? `${JSON.stringify(data, null, 2)}\n` : `Task ${blueprintRunId} status=${data.task.status}\n`);
         return 0;
       }
 
@@ -1741,12 +1741,12 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
       });
       const task =
         subcommand === "cancel"
-          ? await orchestrator.stopTask(taskId)
-          : await orchestrator.retryTask(taskId, { budget });
+          ? await orchestrator.stopBlueprintRun(blueprintRunId)
+          : await orchestrator.retryBlueprintRun(blueprintRunId, { budget });
       const outcome: RunTaskOutcome =
         subcommand === "cancel" || flags["no-resume"]
           ? { task, openGates: [], scores: [], missingScores: [] }
-          : await orchestrator.runUntilBlocked(taskId);
+          : await orchestrator.runUntilBlocked(blueprintRunId);
       io.stdout(flags.json ? `${JSON.stringify(outcome, null, 2)}\n` : formatOutcome(outcome));
       return outcome.task.status === "failed" ? 1 : 0;
     } catch (err) {
@@ -1784,7 +1784,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
         } else {
           for (const g of gates) {
             io.stdout(
-              `${g.id} | task=${g.taskId} | stage=${g.stageName} | gate=${g.gateName} | ${g.prompt}\n`,
+              `${g.id} | task=${g.blueprintRunId} | stage=${g.stageName} | gate=${g.gateName} | ${g.prompt}\n`,
             );
           }
         }
@@ -1832,8 +1832,8 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
         });
 
         const outcome = flags["no-resume"]
-          ? { task: (await rt.stateStore.getTask(answeredGate.taskId))!, openGates: [], scores: [], missingScores: [] }
-          : await orchestrator.runUntilBlocked(answeredGate.taskId);
+          ? { task: (await rt.stateStore.getBlueprintRun(answeredGate.blueprintRunId))!, openGates: [], scores: [], missingScores: [] }
+          : await orchestrator.runUntilBlocked(answeredGate.blueprintRunId);
 
         if (flags.json) {
           io.stdout(
@@ -1913,12 +1913,12 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
     }
     try {
       if (typeof flags.task === "string") {
-        const task = await rt.stateStore.getTask(flags.task);
+        const task = await rt.stateStore.getBlueprintRun(flags.task);
         if (!task) {
           io.stderr(`Task '${flags.task}' not found.\n`);
           return 1;
         }
-        const runs = await rt.stateStore.listRunsForTask(task.id);
+        const runs = await rt.stateStore.listRunsForBlueprintRun(task.id);
         if (flags.json) {
           io.stdout(JSON.stringify({ task, runs }, null, 2) + "\n");
         } else {
@@ -1932,9 +1932,9 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
         return 0;
       }
 
-      const tasks = await rt.stateStore.listTasks(25);
+      const tasks = await rt.stateStore.listBlueprintRuns(25);
       const summary = await Promise.all(
-        tasks.map(async (t) => ({ task: t, runs: await rt.stateStore.listRunsForTask(t.id) })),
+        tasks.map(async (t) => ({ task: t, runs: await rt.stateStore.listRunsForBlueprintRun(t.id) })),
       );
       if (flags.json) {
         io.stdout(JSON.stringify(summary, null, 2) + "\n");
@@ -2183,17 +2183,17 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
       onRunEvent: (runId, event, meta) => {
         eventBus.publish({
           type: "event",
-          ...(meta.taskId ? { taskId: meta.taskId } : {}),
+          ...(meta.blueprintRunId ? { blueprintRunId: meta.blueprintRunId } : {}),
           runId,
           seq: meta.seq,
-          payload: meta.taskId ? { event, runId, stageName: meta.stageName } : event,
+          payload: meta.blueprintRunId ? { event, runId, stageName: meta.stageName } : event,
         });
       },
       onRunUpdated: (run) => {
         eventBus.publish({
           type: "run_updated",
           runId: run.id,
-          ...(run.workspaceId ? { workspaceId: run.workspaceId } : {}),
+          ...(run.factoryId ? { factoryId: run.factoryId } : {}),
           payload: run,
         });
       },
@@ -2220,13 +2220,13 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
       notifiers: rt.notifiers,
       leaseTtlMs: rt.workerConfig.leaseTtlMs,
       coordinatorDebounceMs: rt.profile.coordinator?.debounceMs,
-      onEvent: (taskId, event, meta) => {
-        eventBus.publish({ type: "event", taskId, runId: meta.runId, payload: { event, ...meta } });
+      onEvent: (blueprintRunId, event, meta) => {
+        eventBus.publish({ type: "event", blueprintRunId, runId: meta.runId, payload: { event, ...meta } });
         if (event.kind !== "gate_opened") return;
         // Other parallel stages may keep the task busy for a long time before it waits.
         void rt.stateStore
           .getGate(event.gateId)
-          .then((gate) => gate && eventBus.publish({ type: "gate_opened", taskId, payload: gate }))
+          .then((gate) => gate && eventBus.publish({ type: "gate_opened", blueprintRunId, payload: gate }))
           .catch(() => {});
       },
     });
@@ -2270,52 +2270,52 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
           maxDailySpendUsd: rt.profile.coordinator?.maxDailySpendUsd,
           onMessageUpdated: (message) => {
             eventBus.publish({
-              type: "workspace_message_updated",
-              workspaceId: message.workspaceId,
+              type: "factory_message_updated",
+              factoryId: message.factoryId,
               seq: message.seq,
               payload: message,
             });
           },
           onProjectTaskUpdated: (task, action) => {
             eventBus.publish({
-              type: "project_task_updated",
-              workspaceId: task.workspaceId,
-              payload: buildProjectTaskUpdatedPayload(task, action),
+              type: "task_updated",
+              factoryId: task.factoryId,
+              payload: buildTaskUpdatedPayload(task, action),
             });
           },
           onProjectDocumentUpdated: (doc, action) => {
             eventBus.publish({
-              type: "project_document_updated",
-              workspaceId: doc.workspaceId,
-              payload: buildProjectDocumentUpdatedPayload(doc, action),
+              type: "library_document_updated",
+              factoryId: doc.factoryId,
+              payload: buildLibraryDocumentUpdatedPayload(doc, action),
             });
           },
           onUserQuestionOpened: (question) => {
             eventBus.publish({
               type: "question_opened",
-              ...(question.taskId ? { taskId: question.taskId } : {}),
+              ...(question.blueprintRunId ? { blueprintRunId: question.blueprintRunId } : {}),
               ...(question.runId ? { runId: question.runId } : {}),
-              ...(question.workspaceId ? { workspaceId: question.workspaceId } : {}),
+              ...(question.factoryId ? { factoryId: question.factoryId } : {}),
               payload: question,
             });
           },
-          onTaskStarted: (taskId) => {
+          onTaskStarted: (blueprintRunId) => {
             void orchestrator
-              .runUntilBlocked(taskId)
+              .runUntilBlocked(blueprintRunId)
               .then((outcome) => {
-                const wsMeta = outcome.task.workspaceId
-                  ? { workspaceId: outcome.task.workspaceId }
+                const wsMeta = outcome.task.factoryId
+                  ? { factoryId: outcome.task.factoryId }
                   : {};
                 eventBus.publish({
-                  type: "task_updated",
-                  taskId: outcome.task.id,
+                  type: "blueprint_run_updated",
+                  blueprintRunId: outcome.task.id,
                   ...wsMeta,
                   payload: outcome.task,
                 });
                 for (const gate of outcome.openGates) {
                   eventBus.publish({
                     type: "gate_opened",
-                    taskId: outcome.task.id,
+                    blueprintRunId: outcome.task.id,
                     ...wsMeta,
                     payload: gate,
                   });
@@ -2323,7 +2323,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
                 if (outcome.scores.length + outcome.missingScores.length > 0) {
                   eventBus.publish({
                     type: "scores_updated",
-                    taskId: outcome.task.id,
+                    blueprintRunId: outcome.task.id,
                     payload: outcome.scores,
                   });
                 }
@@ -2343,12 +2343,12 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
           pollIntervalMs: rt.workerConfig.pollIntervalMs,
           onTurnCompleted: ({ workspace }) => {
             void rt.stateStore
-              .getWorkspace(workspace.id)
+              .getFactory(workspace.id)
               .then((latest) => {
                 if (latest) {
                   eventBus.publish({
-                    type: "workspace_updated",
-                    workspaceId: latest.id,
+                    type: "factory_updated",
+                    factoryId: latest.id,
                     payload: latest,
                   });
                 }
@@ -2448,13 +2448,13 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
       const taskIds =
         typeof flags.task === "string"
           ? [flags.task]
-          : (await rt.stateStore.listTasks(25)).map((t) => t.id);
+          : (await rt.stateStore.listBlueprintRuns(25)).map((t) => t.id);
 
       const allScores = [];
       const missingLines = [];
       for (const tid of taskIds) {
-        allScores.push(...(await rt.stateStore.listScoresForTask(tid)));
-        for (const s of await rt.stateStore.listMissingScores({ taskId: tid })) {
+        allScores.push(...(await rt.stateStore.listScoresForBlueprintRun(tid)));
+        for (const s of await rt.stateStore.listMissingScores({ blueprintRunId: tid })) {
           missingLines.push(
             `[NO SCORE] task=${tid} | scorer=${s.scorerName} | stage=${s.stageName ?? "task"} — ${s.reason}\n`,
           );
@@ -2470,7 +2470,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
       } else {
         for (const s of allScores) {
           io.stdout(
-            `[${s.passed ? "PASS" : "FAIL"}] task=${s.taskId} | scorer=${s.scorerName} | stage=${s.stageName ?? "task"} | label=${s.label} (${s.score}) — ${s.rationale}\n`,
+            `[${s.passed ? "PASS" : "FAIL"}] task=${s.blueprintRunId} | scorer=${s.scorerName} | stage=${s.stageName ?? "task"} | label=${s.label} (${s.score}) — ${s.rationale}\n`,
           );
         }
         io.stdout(missingLines.join(""));

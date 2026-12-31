@@ -13,8 +13,8 @@ import type {
   EnrichedGate,
   FactoryResponse,
   RunRecord,
-  TaskDetailResponse,
-  TaskListItem,
+  BlueprintRunDetailResponse,
+  BlueprintRunListItem,
 } from "../apps/web/src/types/api";
 import { type Frame, pack, type Recording, type Tape } from "./recording";
 
@@ -107,12 +107,12 @@ export async function record({ agent = SCRIPTED, pace = 700 } = {}): Promise<Rec
 
   async function look(taskId: string): Promise<Frame> {
     const [{ tasks }, detail, { gates }, { runs }] = await Promise.all([
-      call<{ tasks: TaskListItem[] }>("/api/tasks"),
-      call<TaskDetailResponse>(`/api/tasks/${taskId}`),
+      call<{ tasks: BlueprintRunListItem[] }>("/api/tasks"),
+      call<BlueprintRunDetailResponse>(`/api/tasks/${taskId}`),
       call<{ gates: EnrichedGate[] }>("/api/gates"),
       call<{ runs: RunRecord[] }>("/api/v1/runs"),
     ]);
-    const own = runs.filter((run) => run.taskId === taskId);
+    const own = runs.filter((run) => run.blueprintRunId === taskId);
     const ofEachRun = async <T>(part: string) =>
       Object.fromEntries(
         await Promise.all(own.map(async ({ id }) => [id, await call<T>(`/api/v1/runs/${id}${part}`)] as const)),
@@ -121,7 +121,7 @@ export async function record({ agent = SCRIPTED, pace = 700 } = {}): Promise<Rec
       at: Date.now(),
       item: tasks.find(({ task }) => task.id === taskId)!,
       detail,
-      gates: gates.filter(({ gate }) => gate.taskId === taskId),
+      gates: gates.filter(({ gate }) => gate.blueprintRunId === taskId),
       runs: own,
       steps: await ofEachRun(""),
       diffs: await ofEachRun("/diff"),
@@ -144,7 +144,7 @@ export async function record({ agent = SCRIPTED, pace = 700 } = {}): Promise<Rec
   async function run(name: string, prompt: string, answers: Answer[] = []): Promise<Tape> {
     const { factory } = await call<FactoryResponse>("/api/factory");
     const { owner, name: repo } = factory.repositories[0]!;
-    const { task } = await call<Pick<TaskListItem, "task">>("/api/tasks?sync=false", {
+    const { task } = await call<Pick<BlueprintRunListItem, "task">>("/api/tasks?sync=false", {
       prompt,
       repo: { cloneUrl: shop, owner, name: repo, baseBranch: "main", codeForge: "github", autoCreatePr: false },
       triggerSource: "web",

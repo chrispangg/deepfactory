@@ -1,4 +1,4 @@
-import type { GateRecord, RunRecord, TaskRecord } from "@deepagentsdk/factory-web/api";
+import type { GateRecord, RunRecord, BlueprintRunRecord } from "@deepagentsdk/factory-web/api";
 import { buildChat, type Chat, UNNAMED_REVIEWER } from "@deepagentsdk/factory-web/chat/build-chat";
 import { loadChat } from "@deepagentsdk/factory-web/chat/chat-source";
 import { describeHowToAnswer, getOpenGates } from "./approvals.ts";
@@ -105,7 +105,7 @@ export async function reply(context: Context, content: string, id?: string): Pro
   const { api, server } = context;
   const stage = getStage(context);
   const chat = await findChat(context, 'reply "<message>"', id);
-  const { taskId, canStopTask } = chat;
+  const { blueprintRunId, canStopTask } = chat;
   const open = getOpenGates(chat);
   // It could be meant as an answer, unless they named a stage that's still working.
   if (open.length > 0 && stage === undefined) {
@@ -122,7 +122,7 @@ export async function reply(context: Context, content: string, id?: string): Pro
         : `No agent is working on '${cleanText(stage)}' in ${chat.id}.${names ? ` These are: ${names}.` : ""}`,
     );
   }
-  if (taskId && !activeRun) {
+  if (blueprintRunId && !activeRun) {
     throw new CliError(
       canStopTask
         ? `No agent is working on ${chat.id} right now. Try again in a moment.`
@@ -145,14 +145,14 @@ export async function reply(context: Context, content: string, id?: string): Pro
 
 export async function stop(context: Context, id?: string): Promise<number> {
   const chat = await findChat(context, "stop", id);
-  const { activeRun, taskId, canStopTask, request } = chat;
+  const { activeRun, blueprintRunId, canStopTask, request } = chat;
   if (request.isOpeningPr) throw new CliError(`${chat.id} is opening its pull request, so it can't be stopped any more.`);
   if (request.state === "stopping") return report(context, chat, "stopping", "Already stopping.");
   if (request.state === "stopped") return report(context, chat, "stopped", "Already stopped.");
   if (!canStopTask && !activeRun) throw new CliError(`${chat.id} has already ended.`);
 
-  const path = taskId && canStopTask ? `/api/tasks/${encodeURIComponent(taskId)}/cancel` : `/api/v1/runs/${encodeURIComponent(activeRun!.id)}/cancel`;
-  const { task, run } = await post<{ task?: TaskRecord; run?: RunRecord }>(
+  const path = blueprintRunId && canStopTask ? `/api/tasks/${encodeURIComponent(blueprintRunId)}/cancel` : `/api/v1/runs/${encodeURIComponent(activeRun!.id)}/cancel`;
+  const { task, run } = await post<{ task?: BlueprintRunRecord; run?: RunRecord }>(
     context,
     path,
     {},

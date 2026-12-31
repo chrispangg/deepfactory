@@ -237,13 +237,13 @@ export function DetailsPanel({
           </Row>
           <Row label="Repository">{repoLabel(run)}</Row>
           <Row label="Factory">
-            {(run.factorySource || run.factoryName || onOpenFactory) && (
+            {(run.definitionSource || run.definitionName || onOpenFactory) && (
               <>
                 <span className="block">
-                  {run.factorySource
-                    ? `${run.factorySource.owner}/${run.factorySource.name}, ${run.factorySource.branch} at ${run.factorySource.commit.slice(0, 7)}`
-                    : run.factoryName
-                      ? `Server factory (${run.factoryName})`
+                  {run.definitionSource
+                    ? `${run.definitionSource.owner}/${run.definitionSource.name}, ${run.definitionSource.branch} at ${run.definitionSource.commit.slice(0, 7)}`
+                    : run.definitionName
+                      ? `Server factory (${run.definitionName})`
                       : "Server factory"}
                 </span>
                 {onOpenFactory && (
@@ -286,18 +286,18 @@ export function DetailsPanel({
             )}
           </Row>
           <Row label="Blueprint">
-            {run.taskId &&
+            {run.blueprintRunId &&
               (onOpenFactory ? (
                 <button
                   type="button"
                   onClick={onOpenFactory}
                   className={`text-left font-mono text-xs ${LINK_CLASS}`}
                 >
-                  {stepName(run) ?? run.taskId}
+                  {stepName(run) ?? run.blueprintRunId}
                 </button>
               ) : (
-                <Link href={chatRoute(run.taskId)} className={`font-mono text-xs ${LINK_CLASS}`}>
-                  {stepName(run) ?? run.taskId}
+                <Link href={chatRoute(run.blueprintRunId)} className={`font-mono text-xs ${LINK_CLASS}`}>
+                  {stepName(run) ?? run.blueprintRunId}
                 </Link>
               ))}
           </Row>

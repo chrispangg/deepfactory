@@ -34,7 +34,7 @@ import { SAMPLE_MODE_WRITE_NOTICE } from "@/lib/sample-data";
 import { stageLabel } from "@/lib/stages";
 import { useFollowOutput } from "@/lib/use-follow-output";
 import { cn } from "@/lib/utils";
-import type { GateRecord, TaskListItem } from "@/types/api";
+import type { GateRecord, BlueprintRunListItem } from "@/types/api";
 
 const SIDEBAR_KEY = "deepfactory:chat-sidebar";
 
@@ -153,8 +153,8 @@ function InlineWorkerInspector({
   const liveLabel =
     isActive && !chat.turns.some((t) => t.live) ? "Working" : null;
   const onStop =
-    chat.taskId && chat.canStopTask
-      ? () => void actions.stopTask(chat.taskId!)
+    chat.blueprintRunId && chat.canStopTask
+      ? () => void actions.stopBlueprintRun(chat.blueprintRunId!)
       : messageable[0]
         ? () => void actions.stop(messageable[0]!.id)
         : undefined;
@@ -259,7 +259,7 @@ function InlineWorkerInspector({
                 chatId={`inspector:${targetId}`}
                 inputRef={inputRef}
                 placeholder={
-                  chat.taskId &&
+                  chat.blueprintRunId &&
                   !isActive &&
                   waitingGates.length === 0 &&
                   openQuestions.length === 0
@@ -267,7 +267,7 @@ function InlineWorkerInspector({
                     : "Send a direct follow-up to this worker..."
                 }
                 disabled={Boolean(
-                  chat.taskId && !isActive && waitingGates.length === 0 && openQuestions.length === 0,
+                  chat.blueprintRunId && !isActive && waitingGates.length === 0 && openQuestions.length === 0,
                 )}
                 approval={
                   waitingGates.length > 0 || openQuestions.length > 0 ? (
@@ -313,7 +313,7 @@ function InlineWorkerInspector({
                     }
                     return answerGate(waitingGates[0]!, { answer: "revise", note: text });
                   }
-                  const targetRunId = messageable[0]?.id ?? (!chat.taskId ? chat.id : undefined);
+                  const targetRunId = messageable[0]?.id ?? (!chat.blueprintRunId ? chat.id : undefined);
                   if (!targetRunId) return false;
                   return actions.send(targetRunId, text);
                 }}
@@ -328,11 +328,11 @@ function InlineWorkerInspector({
 }
 
 function FactoryManagerWorkspaceLoader({
-  workspaceId,
+  factoryId,
   headerStart,
   onNewWorkspace,
 }: {
-  workspaceId: string;
+  factoryId: string;
   headerStart: ReactNode;
   onNewWorkspace: () => void;
 }) {
@@ -365,19 +365,19 @@ function FactoryManagerWorkspaceLoader({
     isCoordinatorWorking,
     reload,
     sendMessage,
-    updateWorkspace,
+    updateFactory,
     stopRun,
-    stopTask,
-    createProjectTask,
-    updateProjectTask,
-    deleteProjectTask,
+    stopBlueprintRun,
+    createTask,
+    updateTask,
+    deleteTask,
     readDocumentContent,
     listDocumentRevisions,
     upsertDocument,
     deleteDocument,
     rollbackDocument,
     promoteFactoryPr,
-  } = useFactoryManagerWorkspace(workspaceId, isSampleMode, onWorkspaceMutated);
+  } = useFactoryManagerWorkspace(factoryId, isSampleMode, onWorkspaceMutated);
 
   const { answering, answerGate } = useAnswerGate({
     onChanged: async () => {
@@ -398,11 +398,11 @@ function FactoryManagerWorkspaceLoader({
   const workspaceRequests = useMemo(() => {
     if (!detail) return [];
     const globalTaskMap = new Map(allTasks.map((item) => [item.task.id, item]));
-    const taskItems: TaskListItem[] = detail.tasks.map((task) => {
+    const taskItems: BlueprintRunListItem[] = detail.blueprintRuns.map((task) => {
       const existing = globalTaskMap.get(task.id);
       if (existing) return existing;
-      const taskGates = detail.gates.filter((g) => g.taskId === task.id);
-      const taskRuns = detail.runs.filter((r) => r.taskId === task.id);
+      const taskGates = detail.gates.filter((g) => g.blueprintRunId === task.id);
+      const taskRuns = detail.runs.filter((r) => r.blueprintRunId === task.id);
       return {
         task,
         runsCount: taskRuns.length,
@@ -412,7 +412,7 @@ function FactoryManagerWorkspaceLoader({
       };
     });
     const enrichedGates = detail.gates.map((gate) => {
-      const task = detail.tasks.find((t) => t.id === gate.taskId);
+      const task = detail.blueprintRuns.find((t) => t.id === gate.blueprintRunId);
       return {
         gate,
         taskPrompt: task?.prompt ?? gate.stageName,
@@ -433,7 +433,7 @@ function FactoryManagerWorkspaceLoader({
     if (isSampleMode || loadError?.notFound) {
       return (
         <ShellMessage headerStart={headerStart}>
-          <p>There&apos;s no workspace with the ID {workspaceId}.</p>
+          <p>There&apos;s no workspace with the ID {factoryId}.</p>
           <Button asChild variant="outline">
             <Link href={HOME_ROUTE}>All runs</Link>
           </Button>
@@ -490,7 +490,7 @@ function FactoryManagerWorkspaceLoader({
           showSampleNotice();
           return false;
         }
-        return updateWorkspace(patch);
+        return updateFactory(patch);
       }}
       onStopRun={async (runId) => {
         if (isSampleMode) {
@@ -499,12 +499,12 @@ function FactoryManagerWorkspaceLoader({
         }
         return stopRun(runId);
       }}
-      onStopTask={async (taskId) => {
+      onStopTask={async (blueprintRunId) => {
         if (isSampleMode) {
           showSampleNotice();
           return false;
         }
-        return stopTask(taskId);
+        return stopBlueprintRun(blueprintRunId);
       }}
       onAnswerGate={async (gate: GateRecord, answer) => {
         if (isSampleMode) {
@@ -527,21 +527,21 @@ function FactoryManagerWorkspaceLoader({
           showSampleNotice();
           return { ok: false, error: SAMPLE_MODE_WRITE_NOTICE };
         }
-        return createProjectTask(body);
+        return createTask(body);
       }}
-      onUpdateProjectTask={async (taskId, patch) => {
+      onUpdateProjectTask={async (blueprintRunId, patch) => {
         if (isSampleMode) {
           showSampleNotice();
           return { ok: false, error: SAMPLE_MODE_WRITE_NOTICE };
         }
-        return updateProjectTask(taskId, patch);
+        return updateTask(blueprintRunId, patch);
       }}
-      onDeleteProjectTask={async (taskId, expectedVersion) => {
+      onDeleteProjectTask={async (blueprintRunId, expectedVersion) => {
         if (isSampleMode) {
           showSampleNotice();
           return { ok: false, error: SAMPLE_MODE_WRITE_NOTICE };
         }
-        return deleteProjectTask(taskId, expectedVersion);
+        return deleteTask(blueprintRunId, expectedVersion);
       }}
       onReadDocumentContent={readDocumentContent}
       onListDocumentRevisions={listDocumentRevisions}
@@ -627,7 +627,7 @@ export function FactoryManagerPageClient() {
   );
 
   const activeWorkspaces = useMemo(
-    () => workspaces.filter((item) => item.workspace.status !== "archived"),
+    () => workspaces.filter((item) => item.factory.status !== "archived"),
     [workspaces],
   );
 
@@ -640,7 +640,7 @@ export function FactoryManagerPageClient() {
     }
     if (loading || !coordinatorEnabled || newWorkspaceOpen || createdNavigationRef.current) return;
     if (activeWorkspaces.length > 0) {
-      router.replace(managerRoute(activeWorkspaces[0]!.workspace.id));
+      router.replace(managerRoute(activeWorkspaces[0]!.factory.id));
     }
   }, [id, loading, coordinatorEnabled, newWorkspaceOpen, activeWorkspaces, router]);
 
@@ -694,7 +694,7 @@ export function FactoryManagerPageClient() {
       ) : id ? (
         <FactoryManagerWorkspaceLoader
           key={id}
-          workspaceId={id}
+          factoryId={id}
           headerStart={headerStart}
           onNewWorkspace={() => setNewWorkspaceOpen(true)}
         />

@@ -186,6 +186,8 @@ To use a browser you already have, set `PLAYWRIGHT_CHROMIUM_PATH` to its executa
 
 ### Browser Demo
 
+The offline browser demo replays recorded API responses and emits canonical SSE `blueprint_run_updated` events (schema 2) so the Control Plane's `/api/events/stream?schema=2` listeners update recorded runs.
+
 `demo/` makes a public demo of the web app that needs no server, agent or key. It plays back a recording of real API answers in the visitor's browser, and keeps what they do in their own tab. Normal builds and Docker images don't contain it.
 
 ```bash

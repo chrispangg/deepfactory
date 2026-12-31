@@ -27,6 +27,7 @@ describe("resolveLegacyRoute", () => {
     ["/runs", "run=r1", "/chat?id=r1"],
     ["/runs", "runId=r1", "/chat?id=r1"],
     ["/blueprints", "task=t1&stage=spec", "/chat?id=t1"],
+    ["/blueprints", "blueprintRunId=t1", "/chat?id=t1"],
     ["/blueprints", "taskId=t1", "/chat?id=t1"],
     ["/settings/admin/blueprint", "task=t1&stage=build", "/chat?id=t1"],
     ["/", "tab=blueprint&task=t1", "/chat?id=t1"],

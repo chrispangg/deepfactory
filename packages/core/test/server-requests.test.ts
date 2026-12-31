@@ -6,7 +6,7 @@ import { MockHarnessAdapter } from "@deepagentsdk/factory-adapter-harness-mock";
 import { LocalSandboxProvider } from "@deepagentsdk/factory-adapter-sandbox-docker";
 import { EnvSecretProvider } from "@deepagentsdk/factory-adapter-secrets-env";
 import { LocalFsArtifactStore, SqliteStateStore } from "@deepagentsdk/factory-adapter-store-drizzle";
-import { getRepoKey, type FactorySource, type RunRecord, type TaskRecord } from "@deepagentsdk/factory-protocol";
+import { getRepoKey, type FactorySource, type RunRecord, type BlueprintRunRecord } from "@deepagentsdk/factory-protocol";
 import type { CompiledFactory, ResolvedBlueprintStage, ResolvedScorer } from "@deepagentsdk/factory-spec";
 import {
   AnthropicMessagesClient,
@@ -85,41 +85,41 @@ function setUp(
   const scorerEngine = new ScorerEngine({ stateStore, judge });
   const evaluator = new LlmBlueprintEvaluator({ client });
 
-  const createTask = async (id: string, factorySource?: FactorySource): Promise<TaskRecord> => {
+  const createBlueprintRun = async (id: string, definitionSource?: FactorySource): Promise<BlueprintRunRecord> => {
     const now = new Date().toISOString();
     await stateStore.saveSnapshot({ id: `${id}-snapshot`, factoryName: "test", compiledIr: {} as CompiledFactory, createdAt: now });
-    await stateStore.createTask({
+    await stateStore.createBlueprintRun({
       id,
       snapshotId: `${id}-snapshot`,
       triggerSource: "test",
       prompt: "Work",
       status: "completed",
       scopeStack: [],
-      factorySource,
+      definitionSource,
       createdAt: now,
       updatedAt: now,
     });
-    return (await stateStore.getTask(id))!;
+    return (await stateStore.getBlueprintRun(id))!;
   };
-  const score = (task: TaskRecord, ...scorers: ResolvedScorer[]) =>
+  const score = (task: BlueprintRunRecord, ...scorers: ResolvedScorer[]) =>
     scorerEngine.scoreCompletedTask(
       { scorers: Object.fromEntries(scorers.map((scorer) => [scorer.name, scorer])) } as unknown as CompiledFactory,
       task.id,
     );
-  const getUsage = async (task: TaskRecord) => (await usageLimits.getTaskUsage(task)).usage;
+  const getUsage = async (task: BlueprintRunRecord) => (await usageLimits.getTaskUsage(task)).usage;
   const spend = (usd: number) => stateStore.addRepoSpending(getRepoKey(SHOP), getSpendingDay(), usd);
-  return { dir, stateStore, provider, client, judge, scorerEngine, evaluator, usageLimits, createTask, score, getUsage, spend };
+  return { dir, stateStore, provider, client, judge, scorerEngine, evaluator, usageLimits, createBlueprintRun, score, getUsage, spend };
 }
 
 describe.each(["anthropic", "openai"] as const)("a score from %s", (api) => {
   test("counts for the task and the day of a repo's own factory, and for no other", async () => {
-    const { createTask, score, getUsage, spend } = setUp({}, { api });
-    const task = await createTask("repo", SHOP);
+    const { createBlueprintRun, score, getUsage, spend } = setUp({}, { api });
+    const task = await createBlueprintRun("repo", SHOP);
     expect((await score(task, createScorer())).scores).toMatchObject([{ label: "good" }]);
     expect(await getUsage(task)).toEqual({ tokens: REPLY.tokens, costUsd: expect.closeTo(REPLY.costUsd, 10) });
     expect(await spend(0)).toBeCloseTo(REPLY.costUsd, 10);
 
-    const own = await createTask("server");
+    const own = await createBlueprintRun("server");
     expect((await score(own, createScorer({ model: "unknown" }))).scores).toHaveLength(1);
     expect(await getUsage(own)).toEqual({ tokens: 0, costUsd: 0 });
     expect(await spend(0)).toBeCloseTo(REPLY.costUsd, 10);
@@ -127,8 +127,8 @@ describe.each(["anthropic", "openai"] as const)("a score from %s", (api) => {
 });
 
 test("a request that times out counts as the most it could have used", async () => {
-  const { provider, createTask, score, getUsage, spend } = setUp();
-  const task = await createTask("task", SHOP);
+  const { provider, createBlueprintRun, score, getUsage, spend } = setUp();
+  const task = await createBlueprintRun("task", SHOP);
   const createSignal = AbortSignal.timeout;
   using _ = spyOn(AbortSignal, "timeout").mockImplementation(() => createSignal.call(AbortSignal, 50));
   provider.respond = () => new Promise<Response>(() => {});
@@ -146,8 +146,8 @@ test("a request that times out counts as the most it could have used", async () 
 });
 
 test("an answer that's cut off counts what it used", async () => {
-  const { provider, createTask, score, getUsage, spend } = setUp();
-  const task = await createTask("task", SHOP);
+  const { provider, createBlueprintRun, score, getUsage, spend } = setUp();
+  const task = await createBlueprintRun("task", SHOP);
   provider.respond = () =>
     Response.json({
       model: MODEL,
@@ -162,8 +162,8 @@ test("an answer that's cut off counts what it used", async () => {
 });
 
 test("a request that the provider refuses doesn't count", async () => {
-  const { provider, createTask, score, getUsage, spend } = setUp();
-  const task = await createTask("task", SHOP);
+  const { provider, createBlueprintRun, score, getUsage, spend } = setUp();
+  const task = await createBlueprintRun("task", SHOP);
   provider.respond = () => new Response("", { status: 401 });
   expect((await score(task, createScorer())).missingScores).toHaveLength(1);
   expect(provider.requests).toBe(1);
@@ -173,10 +173,10 @@ test("a request that the provider refuses doesn't count", async () => {
 
 describe("nothing is asked", () => {
   test("at the day's limit, and people see why there's no score", async () => {
-    const { provider, createTask, score, spend } = setUp();
+    const { provider, createBlueprintRun, score, spend } = setUp();
     await spend(50);
     const { scores, missingScores } = await score(
-      await createTask("task", SHOP),
+      await createBlueprintRun("task", SHOP),
       createScorer(),
       createScorer({ name: "Simple", model: undefined }),
     );
@@ -189,16 +189,16 @@ describe("nothing is asked", () => {
   });
 
   test("when nobody knows the price", async () => {
-    const { provider, createTask, score } = setUp();
-    const { missingScores } = await score(await createTask("task", SHOP), createScorer({ model: "unknown" }));
+    const { provider, createBlueprintRun, score } = setUp();
+    const { missingScores } = await score(await createBlueprintRun("task", SHOP), createScorer({ model: "unknown" }));
     expect(missingScores[0]!.reason).toStartWith("The model wasn't asked. DeepFactory doesn't know what 'unknown' costs");
     expect(provider.requests).toBe(0);
   });
 
   test("by a client that can't count", async () => {
-    const { provider, client, createTask } = setUp();
+    const { provider, client, createBlueprintRun } = setUp();
     const uncounted = new AnthropicMessagesClient({ apiKey: KEY, baseUrl: "http://127.0.0.1:1" });
-    const task = await createTask("task", SHOP);
+    const task = await createBlueprintRun("task", SHOP);
     const request = { system: "", user: "", requestedFor: { task } };
     await expect(uncounted.complete(request)).rejects.toThrow("can't count");
     await client.complete(request);
@@ -206,8 +206,8 @@ describe("nothing is asked", () => {
   });
 
   test("for a choice at a limit or without a price, which goes by its words", async () => {
-    const { provider, client, evaluator, createTask, spend } = setUp({}, { answer: '{"open":false,"nextStage":"docs"}' });
-    const task = await createTask("task", SHOP);
+    const { provider, client, evaluator, createBlueprintRun, spend } = setUp({}, { answer: '{"open":false,"nextStage":"docs"}' });
+    const task = await createBlueprintRun("task", SHOP);
     const stage = { name: "plan", gates: [{ name: "review", when: "Security matters" }] } as unknown as ResolvedBlueprintStage;
     const text = { task, taskPrompt: "Fix the security hole", stageOutputsSummary: "" };
     const edges = [{ stage: "docs", when: "Only documentation" }, { stage: "code", when: "A security problem" }];
@@ -225,8 +225,8 @@ describe("nothing is asked", () => {
 });
 
 test("a repo with many scorers stops at its task's limit", async () => {
-  const { provider, createTask, score, getUsage } = setUp({ maxTaskCostUsd: 2.5 });
-  const task = await createTask("task", SHOP);
+  const { provider, createBlueprintRun, score, getUsage } = setUp({ maxTaskCostUsd: 2.5 });
+  const task = await createBlueprintRun("task", SHOP);
   const scorers = Array.from({ length: 40 }, (_, i) => createScorer({ name: `Scorer ${i}` }));
   const { scores, missingScores } = await score(task, ...scorers);
   expect(scores).toHaveLength(provider.requests);
@@ -237,8 +237,8 @@ test("a repo with many scorers stops at its task's limit", async () => {
 });
 
 test("very long instructions aren't sent if they could pass a limit, and set nothing aside", async () => {
-  const { provider, createTask, score, getUsage, spend } = setUp({ maxDayCostUsd: 5 });
-  const task = await createTask("task", SHOP);
+  const { provider, createBlueprintRun, score, getUsage, spend } = setUp({ maxDayCostUsd: 5 });
+  const task = await createBlueprintRun("task", SHOP);
   const long = createScorer({ name: "Long", rubric: "Look closely. ".repeat(20_000) });
   const { scores, missingScores } = await score(task, long, createScorer());
   expect(missingScores).toMatchObject([
@@ -254,8 +254,8 @@ test.each([
   ["one task", 1],
   ["several tasks", 20],
 ])("requests of %s at once can't pass a limit together", async (_, taskCount) => {
-  const { provider, judge, createTask, spend } = setUp(taskCount === 1 ? { maxTaskCostUsd: 2 } : { maxDayCostUsd: 2 });
-  const tasks = await Promise.all(Array.from({ length: taskCount }, (_, i) => createTask(`task-${i}`, SHOP)));
+  const { provider, judge, createBlueprintRun, spend } = setUp(taskCount === 1 ? { maxTaskCostUsd: 2 } : { maxDayCostUsd: 2 });
+  const tasks = await Promise.all(Array.from({ length: taskCount }, (_, i) => createBlueprintRun(`task-${i}`, SHOP)));
   const results = await Promise.all(
     Array.from({ length: 20 }, (_, i) =>
       judge.grade({
@@ -285,7 +285,7 @@ test("a child run's score counts for the request that started it all", async () 
       runnerName: "default",
       harnessType: "mock",
       status: "succeeded",
-      factorySource: SHOP,
+      definitionSource: SHOP,
       createdAt: now,
       updatedAt: now,
       ...extra,
@@ -322,7 +322,7 @@ test("the choice of a task's first stage counts for that task", async () => {
       stageIndex: { code: leaf, docs: leaf },
     },
   } as unknown as CompiledFactory;
-  const task = await orchestrator.startTask(factory, { prompt: "Work", factorySource: SHOP });
+  const task = await orchestrator.startTask(factory, { prompt: "Work", definitionSource: SHOP });
   expect(task.scopeStack[0]!.currentStage).toBe("docs");
   expect((await getUsage(task)).tokens).toBe(REPLY.tokens);
 });

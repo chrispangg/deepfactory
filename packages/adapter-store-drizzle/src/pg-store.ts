@@ -13,19 +13,19 @@ import type {
   FactorySourceFile,
   GateRecord,
   NormalizedEvent,
-  ProjectDocumentAuthorKind,
-  ProjectDocumentListFilter,
-  ProjectDocumentRecord,
-  ProjectDocumentRevisionRecord,
-  ProjectDocumentRollbackInput,
-  ProjectDocumentUpsertInput,
-  ProjectTaskCreateInput,
-  ProjectTaskListFilter,
-  ProjectTaskPriority,
-  ProjectTaskPrRef,
-  ProjectTaskRecord,
-  ProjectTaskStatus,
-  ProjectTaskUpdatePatch,
+  LibraryDocumentAuthorKind,
+  LibraryDocumentListFilter,
+  LibraryDocumentRecord,
+  LibraryDocumentRevisionRecord,
+  LibraryDocumentRollbackInput,
+  LibraryDocumentUpsertInput,
+  TaskCreateInput,
+  TaskListFilter,
+  TaskPriority,
+  TaskPrRef,
+  TaskRecord,
+  TaskStatus,
+  TaskUpdatePatch,
   RunGitOutcome,
   RunListFilter,
   RunMailboxKind,
@@ -39,22 +39,22 @@ import type {
   ScoreRecord,
   StateStore,
   TaskBudget,
-  TaskRecord,
-  TaskRetry,
-  TaskSessionRecord,
-  TaskStatus,
-  TaskStep,
+  BlueprintRunRecord,
+  BlueprintRunRetry,
+  BlueprintRunSessionRecord,
+  BlueprintRunStatus,
+  BlueprintRunStep,
   UsageMetrics,
   UserQuestionAnswer,
   UserQuestionRecord,
   WebhookDeliveryRecord,
-  WorkspaceFactoryChoice,
-  WorkspaceListFilter,
-  WorkspaceMessageRecord,
-  WorkspaceMessageRole,
-  WorkspaceRecord,
-  WorkspaceStatus,
-  WorkspaceUpdatePatch,
+  FactoryDefinitionMode,
+  FactoryListFilter,
+  FactoryMessageRecord,
+  FactoryMessageRole,
+  FactoryRecord,
+  FactoryStatus,
+  FactoryUpdatePatch,
 } from "@deepagentsdk/factory-protocol";
 import { getRepoKey, VersionConflictError } from "@deepagentsdk/factory-protocol";
 import type { CompiledFactory } from "@deepagentsdk/factory-spec";
@@ -90,22 +90,22 @@ function parseJson<T>(value: unknown): T {
   return value as T;
 }
 
-function mapTaskRow(row: Record<string, unknown>): TaskRecord {
+function mapBlueprintRunRow(row: Record<string, unknown>): BlueprintRunRecord {
   return {
     id: String(row.id),
     snapshotId: String(row.snapshot_id),
-    ...(row.workspace_id ? { workspaceId: String(row.workspace_id) } : {}),
+    ...(row.factory_id ? { factoryId: String(row.factory_id) } : {}),
     triggerSource: String(row.trigger_source),
     ...(row.trigger_payload != null
       ? { triggerPayload: parseJson<Record<string, unknown>>(row.trigger_payload) }
       : {}),
     prompt: String(row.prompt),
-    status: String(row.status) as TaskStatus,
+    status: String(row.status) as BlueprintRunStatus,
     scopeStack: parseJson<ScopeFrame[]>(row.scope_stack),
     ...(row.error_message ? { errorMessage: String(row.error_message) } : {}),
     ...(row.budget != null ? { budget: parseJson<TaskBudget>(row.budget) } : {}),
-    ...(row.factory_source != null
-      ? { factorySource: parseJson<FactorySource>(row.factory_source) }
+    ...(row.definition_source != null
+      ? { definitionSource: parseJson<FactorySource>(row.definition_source) }
       : {}),
     ...(row.retried_at != null ? { retriedAt: asIso(row.retried_at) } : {}),
     version: Number(row.version ?? 0),
@@ -117,8 +117,8 @@ function mapTaskRow(row: Record<string, unknown>): TaskRecord {
 function mapRunRow(row: Record<string, unknown>): RunRecord {
   return {
     id: String(row.id),
-    ...(row.task_id ? { taskId: String(row.task_id) } : {}),
-    ...(row.workspace_id ? { workspaceId: String(row.workspace_id) } : {}),
+    ...(row.blueprint_run_id ? { blueprintRunId: String(row.blueprint_run_id) } : {}),
+    ...(row.factory_id ? { factoryId: String(row.factory_id) } : {}),
     ...(row.parent_run_id ? { parentRunId: String(row.parent_run_id) } : {}),
     ...(row.session_id ? { sessionId: String(row.session_id) } : {}),
     scopePath: row.scope_path != null ? parseJson<string[]>(row.scope_path) : [],
@@ -126,10 +126,10 @@ function mapRunRow(row: Record<string, unknown>): RunRecord {
     ...(row.title ? { title: String(row.title) } : {}),
     ...(row.trigger_source ? { triggerSource: String(row.trigger_source) } : {}),
     ...(row.external_ref ? { externalRef: String(row.external_ref) } : {}),
-    ...(row.factory_name ? { factoryName: String(row.factory_name) } : {}),
+    ...(row.definition_name ? { definitionName: String(row.definition_name) } : {}),
     ...(row.factory_snapshot_id ? { factorySnapshotId: String(row.factory_snapshot_id) } : {}),
-    ...(row.factory_source != null
-      ? { factorySource: parseJson<FactorySource>(row.factory_source) }
+    ...(row.definition_source != null
+      ? { definitionSource: parseJson<FactorySource>(row.definition_source) }
       : {}),
     workerName: String(row.worker_name),
     harnessType: String(row.harness_type),
@@ -159,10 +159,10 @@ function mapRunRow(row: Record<string, unknown>): RunRecord {
   };
 }
 
-function mapTaskSessionRow(row: Record<string, unknown>): TaskSessionRecord {
+function mapTaskSessionRow(row: Record<string, unknown>): BlueprintRunSessionRecord {
   return {
     id: String(row.id),
-    taskId: String(row.task_id),
+    blueprintRunId: String(row.blueprint_run_id),
     workerName: String(row.worker_name),
     ...(row.is_root ? { isRoot: true } : {}),
     ...(row.parent_session_id ? { parentSessionId: String(row.parent_session_id) } : {}),
@@ -195,7 +195,7 @@ function mapRunMessageRow(row: Record<string, unknown>): RunMessageRecord {
 function mapGateRow(row: Record<string, unknown>): GateRecord {
   return {
     id: String(row.id),
-    taskId: String(row.task_id),
+    blueprintRunId: String(row.blueprint_run_id),
     runId: String(row.run_id),
     stageName: String(row.stage_name),
     gateName: String(row.gate_name),
@@ -216,8 +216,8 @@ function mapUserQuestionRow(row: Record<string, unknown>): UserQuestionRecord {
   return {
     id: String(row.id),
     ...(row.run_id != null ? { runId: String(row.run_id) } : {}),
-    ...(row.task_id != null ? { taskId: String(row.task_id) } : {}),
-    ...(row.workspace_id != null ? { workspaceId: String(row.workspace_id) } : {}),
+    ...(row.blueprint_run_id != null ? { blueprintRunId: String(row.blueprint_run_id) } : {}),
+    ...(row.factory_id != null ? { factoryId: String(row.factory_id) } : {}),
     questions: parseJson<UserQuestionRecord["questions"]>(row.questions_json),
     status: String(row.status) as UserQuestionRecord["status"],
     ...(row.answers_json != null
@@ -234,19 +234,19 @@ function clampLimit(limit: number | undefined, defaultLimit: number, maxLimit = 
   return Math.max(1, Math.min(Math.floor(limit), maxLimit));
 }
 
-function mapWorkspaceRow(row: Record<string, unknown>): WorkspaceRecord {
+function mapFactoryRow(row: Record<string, unknown>): FactoryRecord {
   return {
     id: String(row.id),
     name: String(row.name),
     ...(row.goal != null ? { goal: String(row.goal) } : {}),
     ...(row.instructions != null ? { instructions: String(row.instructions) } : {}),
-    factoryChoice: String(row.factory_choice ?? "auto") as WorkspaceFactoryChoice,
-    ...(row.factory_name != null ? { factoryName: String(row.factory_name) } : {}),
-    ...(row.factory_source_json != null
-      ? { factorySource: parseJson<FactorySource>(row.factory_source_json) }
+    definitionMode: String(row.definition_mode ?? "auto") as FactoryDefinitionMode,
+    ...(row.definition_name != null ? { definitionName: String(row.definition_name) } : {}),
+    ...(row.definition_source_json != null
+      ? { definitionSource: parseJson<FactorySource>(row.definition_source_json) }
       : {}),
     repos: row.repos_json != null ? parseJson<RunRepoSpec[]>(row.repos_json) : [],
-    status: String(row.status ?? "active") as WorkspaceStatus,
+    status: String(row.status ?? "active") as FactoryStatus,
     version: Number(row.version ?? 0),
     ...(row.lease_owner != null ? { leaseOwner: String(row.lease_owner) } : {}),
     ...(row.lease_expires_at != null ? { leaseExpiresAt: asIso(row.lease_expires_at) } : {}),
@@ -261,12 +261,12 @@ function mapWorkspaceRow(row: Record<string, unknown>): WorkspaceRecord {
   };
 }
 
-function mapWorkspaceMessageRow(row: Record<string, unknown>): WorkspaceMessageRecord {
+function mapFactoryMessageRow(row: Record<string, unknown>): FactoryMessageRecord {
   return {
     id: String(row.id),
-    workspaceId: String(row.workspace_id),
+    factoryId: String(row.factory_id),
     seq: Number(row.seq),
-    role: String(row.role) as WorkspaceMessageRole,
+    role: String(row.role) as FactoryMessageRole,
     content: String(row.content),
     ...(row.tool_calls_json != null ? { toolCalls: parseJson<unknown[]>(row.tool_calls_json) } : {}),
     ...(row.trigger_event_ids_json != null
@@ -280,7 +280,7 @@ function mapWorkspaceMessageRow(row: Record<string, unknown>): WorkspaceMessageR
 function mapCoordinatorEventRow(row: Record<string, unknown>): CoordinatorEventRecord {
   return {
     id: String(row.id),
-    workspaceId: String(row.workspace_id),
+    factoryId: String(row.factory_id),
     kind: String(row.kind) as CoordinatorEventKind,
     ...(row.dedupe_key != null ? { dedupeKey: String(row.dedupe_key) } : {}),
     payload: parseJson<Record<string, unknown>>(row.payload_json),
@@ -297,55 +297,55 @@ function escapeLikePattern(prefix: string): string {
   return prefix.replace(/[\\%_]/g, (ch) => `\\${ch}`);
 }
 
-function mapProjectTaskRow(row: Record<string, unknown>): ProjectTaskRecord {
+function mapTaskRow(row: Record<string, unknown>): TaskRecord {
   return {
     id: String(row.id),
-    workspaceId: String(row.workspace_id),
+    factoryId: String(row.factory_id),
     taskKey: String(row.task_key),
     ...(row.parent_task_id != null ? { parentTaskId: String(row.parent_task_id) } : {}),
     title: String(row.title),
     ...(row.description != null ? { description: String(row.description) } : {}),
-    status: String(row.status ?? "queued") as ProjectTaskStatus,
-    priority: String(row.priority ?? "medium") as ProjectTaskPriority,
+    status: String(row.status ?? "queued") as TaskStatus,
+    priority: String(row.priority ?? "medium") as TaskPriority,
     tags: row.tags_json != null ? parseJson<string[]>(row.tags_json) : [],
     ...(row.notes != null ? { notes: String(row.notes) } : {}),
     linkedRunIds: row.linked_run_ids_json != null ? parseJson<string[]>(row.linked_run_ids_json) : [],
-    linkedTaskIds:
-      row.linked_task_ids_json != null ? parseJson<string[]>(row.linked_task_ids_json) : [],
-    prRefs: row.pr_refs_json != null ? parseJson<ProjectTaskPrRef[]>(row.pr_refs_json) : [],
+    linkedBlueprintRunIds:
+      row.linked_blueprint_run_ids_json != null ? parseJson<string[]>(row.linked_blueprint_run_ids_json) : [],
+    prRefs: row.pr_refs_json != null ? parseJson<TaskPrRef[]>(row.pr_refs_json) : [],
     version: Number(row.version ?? 0),
     createdAt: asIso(row.created_at),
     updatedAt: asIso(row.updated_at),
   };
 }
 
-function mapProjectDocumentRow(row: Record<string, unknown>): ProjectDocumentRecord {
+function mapLibraryDocumentRow(row: Record<string, unknown>): LibraryDocumentRecord {
   return {
     id: String(row.id),
-    workspaceId: String(row.workspace_id),
+    factoryId: String(row.factory_id),
     path: String(row.path),
     contentType: String(row.content_type),
     blobKey: String(row.blob_key),
     sizeBytes: Number(row.size_bytes),
     version: Number(row.version ?? 1),
     etag: String(row.etag),
-    authorKind: String(row.author_kind) as ProjectDocumentAuthorKind,
+    authorKind: String(row.author_kind) as LibraryDocumentAuthorKind,
     ...(row.author_run_id != null ? { authorRunId: String(row.author_run_id) } : {}),
     createdAt: asIso(row.created_at),
     updatedAt: asIso(row.updated_at),
   };
 }
 
-function mapProjectDocumentRevisionRow(
+function mapLibraryDocumentRevisionRow(
   row: Record<string, unknown>,
-): ProjectDocumentRevisionRecord {
+): LibraryDocumentRevisionRecord {
   return {
     id: String(row.id),
     documentId: String(row.document_id),
     version: Number(row.version),
     blobKey: String(row.blob_key),
     sizeBytes: Number(row.size_bytes),
-    authorKind: String(row.author_kind) as ProjectDocumentAuthorKind,
+    authorKind: String(row.author_kind) as LibraryDocumentAuthorKind,
     ...(row.author_run_id != null ? { authorRunId: String(row.author_run_id) } : {}),
     ...(row.summary != null ? { summary: String(row.summary) } : {}),
     createdAt: asIso(row.created_at),
@@ -353,9 +353,9 @@ function mapProjectDocumentRevisionRow(
 }
 
 /** Whether no unfinished Blueprint task takes care of the run. */
-const RUN_IS_FREE = `(task_id IS NULL OR EXISTS (
-  SELECT 1 FROM tasks
-  WHERE tasks.id = runs.task_id AND tasks.status IN ('completed', 'failed', 'cancelled')
+const RUN_IS_FREE = `(blueprint_run_id IS NULL OR EXISTS (
+  SELECT 1 FROM blueprint_runs
+  WHERE blueprint_runs.id = runs.blueprint_run_id AND blueprint_runs.status IN ('completed', 'failed', 'cancelled')
 ))`;
 
 /** `halfLease` is the parameter that holds the time half a lease from now. */
@@ -368,14 +368,14 @@ const parentMayBeCutOff = (halfLease: string) => `EXISTS (
 
 /** `$1` is the task's id. */
 const RUN_TREE = `WITH RECURSIVE tree(id) AS (
-  SELECT id FROM runs WHERE task_id = $1
+  SELECT id FROM runs WHERE blueprint_run_id = $1
   UNION
   SELECT runs.id FROM runs JOIN tree ON runs.parent_run_id = tree.id
 )`;
 
 /** Runs of a task that someone has answered an approval of, and that wait for no other. */
 const ANSWERED_RUNS = `SELECT id FROM runs
-  WHERE task_id = $1 AND status = 'paused_on_gate' AND NOT EXISTS (
+  WHERE blueprint_run_id = $1 AND status = 'paused_on_gate' AND NOT EXISTS (
     SELECT 1 FROM gates WHERE gates.run_id = runs.id AND gates.status = 'open'
   )`;
 
@@ -424,15 +424,15 @@ export class PgStateStore implements StateStore {
     };
   }
 
-  async createTask(task: Omit<TaskRecord, "version">): Promise<void> {
+  async createBlueprintRun(task: Omit<BlueprintRunRecord, "version">): Promise<void> {
     await this.pg.query(
-      `INSERT INTO tasks
-       (id, snapshot_id, workspace_id, trigger_source, trigger_payload, prompt, status, scope_stack, error_message, budget, created_at, updated_at, factory_source)
+      `INSERT INTO blueprint_runs
+       (id, snapshot_id, factory_id, trigger_source, trigger_payload, prompt, status, scope_stack, error_message, budget, created_at, updated_at, definition_source)
        VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8::jsonb, $9, $10::jsonb, $11::timestamptz, $12::timestamptz, $13::jsonb)`,
       [
         task.id,
         task.snapshotId,
-        task.workspaceId ?? null,
+        task.factoryId ?? null,
         task.triggerSource,
         task.triggerPayload ? JSON.stringify(task.triggerPayload) : null,
         task.prompt,
@@ -442,27 +442,27 @@ export class PgStateStore implements StateStore {
         task.budget ? JSON.stringify(task.budget) : null,
         task.createdAt,
         task.updatedAt,
-        task.factorySource ? JSON.stringify(task.factorySource) : null,
+        task.definitionSource ? JSON.stringify(task.definitionSource) : null,
       ],
     );
   }
 
-  async getTask(id: string): Promise<TaskRecord | null> {
-    const res = await this.pg.query(`SELECT * FROM tasks WHERE id = $1 LIMIT 1`, [id]);
-    return res.rows[0] ? mapTaskRow(res.rows[0]) : null;
+  async getBlueprintRun(id: string): Promise<BlueprintRunRecord | null> {
+    const res = await this.pg.query(`SELECT * FROM blueprint_runs WHERE id = $1 LIMIT 1`, [id]);
+    return res.rows[0] ? mapBlueprintRunRow(res.rows[0]) : null;
   }
 
-  async listTasks(limit = 50): Promise<TaskRecord[]> {
+  async listBlueprintRuns(limit = 50): Promise<BlueprintRunRecord[]> {
     const res = await this.pg.query(
-      `SELECT * FROM tasks ORDER BY updated_at DESC LIMIT $1`,
+      `SELECT * FROM blueprint_runs ORDER BY updated_at DESC LIMIT $1`,
       [limit],
     );
-    return res.rows.map(mapTaskRow);
+    return res.rows.map(mapBlueprintRunRow);
   }
 
-  async updateTask(
+  async updateBlueprintRun(
     id: string,
-    patch: Partial<Pick<TaskRecord, "status" | "scopeStack" | "errorMessage" | "updatedAt">>,
+    patch: Partial<Pick<BlueprintRunRecord, "status" | "scopeStack" | "errorMessage" | "updatedAt">>,
   ): Promise<void> {
     const sets: string[] = [];
     const params: unknown[] = [];
@@ -485,25 +485,25 @@ export class PgStateStore implements StateStore {
     params.push(patch.updatedAt ?? new Date().toISOString());
     params.push(id);
 
-    await this.pg.query(`UPDATE tasks SET ${sets.join(", ")} WHERE id = $${idx}`, params);
+    await this.pg.query(`UPDATE blueprint_runs SET ${sets.join(", ")} WHERE id = $${idx}`, params);
   }
 
-  async claimNextRunnableTask(leaseOwner: string, leaseTtlMs: number): Promise<TaskRecord | null> {
+  async claimNextRunnableBlueprintRun(leaseOwner: string, leaseTtlMs: number): Promise<BlueprintRunRecord | null> {
     const now = new Date();
     const nowIso = now.toISOString();
     const expiresIso = new Date(now.getTime() + leaseTtlMs).toISOString();
     const idleSinceIso = new Date(now.getTime() - leaseTtlMs).toISOString();
 
     const res = await this.pg.query(
-      `UPDATE tasks
+      `UPDATE blueprint_runs
        SET lease_owner = $1, lease_expires_at = $2::timestamptz, status = 'running', updated_at = $3::timestamptz
        WHERE id = (
-         SELECT id FROM tasks
+         SELECT id FROM blueprint_runs
          WHERE (
              status IN ('queued', 'running')
              OR (status = 'waiting_on_gate' AND NOT EXISTS (
                SELECT 1 FROM gates
-               WHERE gates.task_id = tasks.id
+               WHERE gates.blueprint_run_id = blueprint_runs.id
                  AND (gates.status = 'open' OR gates.answered_at > $4::timestamptz)
              ))
            )
@@ -511,7 +511,7 @@ export class PgStateStore implements StateStore {
              lease_expires_at <= $3::timestamptz
              OR (lease_expires_at IS NULL AND updated_at <= $4::timestamptz AND NOT EXISTS (
                SELECT 1 FROM runs
-               WHERE runs.task_id = tasks.id AND runs.lease_expires_at > $3::timestamptz
+               WHERE runs.blueprint_run_id = blueprint_runs.id AND runs.lease_expires_at > $3::timestamptz
              ))
            )
          ORDER BY updated_at ASC
@@ -521,13 +521,13 @@ export class PgStateStore implements StateStore {
        RETURNING *`,
       [leaseOwner, expiresIso, nowIso, idleSinceIso],
     );
-    return res.rows[0] ? mapTaskRow(res.rows[0]) : null;
+    return res.rows[0] ? mapBlueprintRunRow(res.rows[0]) : null;
   }
 
-  async leaseTask(id: string, leaseOwner: string, leaseTtlMs: number): Promise<boolean> {
+  async leaseBlueprintRun(id: string, leaseOwner: string, leaseTtlMs: number): Promise<boolean> {
     const now = new Date();
     const res = await this.pg.query(
-      `UPDATE tasks
+      `UPDATE blueprint_runs
        SET lease_owner = $1, lease_expires_at = $2::timestamptz, status = 'running', updated_at = $4::timestamptz
        WHERE id = $3 AND status IN ('queued', 'running')
          AND (lease_expires_at IS NULL OR lease_expires_at <= $4::timestamptz)
@@ -537,9 +537,9 @@ export class PgStateStore implements StateStore {
     return res.rows.length > 0;
   }
 
-  async renewTaskLease(id: string, leaseOwner: string, leaseTtlMs: number): Promise<boolean> {
+  async renewBlueprintRunLease(id: string, leaseOwner: string, leaseTtlMs: number): Promise<boolean> {
     const res = await this.pg.query(
-      `UPDATE tasks SET lease_expires_at = $1::timestamptz
+      `UPDATE blueprint_runs SET lease_expires_at = $1::timestamptz
        WHERE id = $2 AND lease_owner = $3 AND status = 'running'
        RETURNING id`,
       [new Date(Date.now() + leaseTtlMs).toISOString(), id, leaseOwner],
@@ -547,13 +547,13 @@ export class PgStateStore implements StateStore {
     return res.rows.length > 0;
   }
 
-  async commitTaskStep({ taskId, leaseOwner, version, task, run, gate }: TaskStep): Promise<boolean> {
+  async commitBlueprintRunStep({ blueprintRunId, leaseOwner, version, task, run, gate }: BlueprintRunStep): Promise<boolean> {
     return this.pg.transaction(async (pg) => {
       const moved = await pg.query(
-        `UPDATE tasks SET version = version + 1
+        `UPDATE blueprint_runs SET version = version + 1
          WHERE id = $1 AND version = $2 AND lease_owner = $3
          RETURNING id`,
-        [taskId, version, leaseOwner],
+        [blueprintRunId, version, leaseOwner],
       );
       if (moved.rows.length === 0) return false;
       const store = new PgStateStore(pg);
@@ -565,16 +565,16 @@ export class PgStateStore implements StateStore {
         await store.updateRun(gate.runId, { status: "paused_on_gate" });
         await store.createGate(gate);
       }
-      const answered = task.status === "waiting_on_gate" && (await pg.query(ANSWERED_RUNS, [taskId]));
-      await store.updateTask(taskId, answered && answered.rows.length > 0 ? { ...task, status: undefined } : task);
+      const answered = task.status === "waiting_on_gate" && (await pg.query(ANSWERED_RUNS, [blueprintRunId]));
+      await store.updateBlueprintRun(blueprintRunId, answered && answered.rows.length > 0 ? { ...task, status: undefined } : task);
       return true;
     });
   }
 
-  async stopTask(id: string, stoppedAt: string): Promise<RunRecord[] | null> {
+  async stopBlueprintRun(id: string, stoppedAt: string): Promise<RunRecord[] | null> {
     return this.pg.transaction(async (pg) => {
       const task = await pg.query(
-        `SELECT id FROM tasks
+        `SELECT id FROM blueprint_runs
          WHERE id = $1 AND status IN ('queued', 'running', 'waiting_on_gate')
          FOR UPDATE`,
         [id],
@@ -582,23 +582,23 @@ export class PgStateStore implements StateStore {
       if (task.rows.length === 0) return null;
       // Locked as well, so that a push either shows up here or finds out that it must not start.
       const latestRun = await pg.query(
-        `SELECT * FROM runs WHERE task_id = $1 ORDER BY started_at DESC LIMIT 1 FOR UPDATE`,
+        `SELECT * FROM runs WHERE blueprint_run_id = $1 ORDER BY started_at DESC LIMIT 1 FOR UPDATE`,
         [id],
       );
       const outcome = latestRun.rows[0] && mapRunRow(latestRun.rows[0]).gitOutcome;
       if (outcome?.pushStarted && !outcome.pushed) return null;
 
       await pg.query(
-        `UPDATE tasks
+        `UPDATE blueprint_runs
          SET status = 'cancelled', version = version + 1, lease_owner = NULL, lease_expires_at = NULL, updated_at = $2::timestamptz
          WHERE id = $1`,
         [id, stoppedAt],
       );
-      await pg.query(`UPDATE gates SET status = 'expired' WHERE task_id = $1 AND status = 'open'`, [id]);
+      await pg.query(`UPDATE gates SET status = 'expired' WHERE blueprint_run_id = $1 AND status = 'open'`, [id]);
       // Its agent had finished, and only the approval was missing.
       await pg.query(
         `UPDATE runs SET status = 'succeeded', finished_at = $2::timestamptz, updated_at = $2::timestamptz
-         WHERE task_id = $1 AND status = 'paused_on_gate'`,
+         WHERE blueprint_run_id = $1 AND status = 'paused_on_gate'`,
         [id, stoppedAt],
       );
       const stopped = await pg.query(
@@ -624,15 +624,15 @@ export class PgStateStore implements StateStore {
     });
   }
 
-  async retryTask({ taskId, version, scopeStack, budget, retriedAt, reopen = [], waits, push }: TaskRetry): Promise<boolean> {
+  async retryBlueprintRun({ blueprintRunId, version, scopeStack, budget, retriedAt, reopen = [], waits, push }: BlueprintRunRetry): Promise<boolean> {
     return this.pg.transaction(async (pg) => {
       const moved = await pg.query(
-        `UPDATE tasks
+        `UPDATE blueprint_runs
          SET status = $1, scope_stack = $2::jsonb, budget = $3::jsonb, retried_at = $4::timestamptz, error_message = NULL,
              version = version + 1, lease_owner = NULL, lease_expires_at = $5::timestamptz, updated_at = $4::timestamptz
          WHERE id = $6 AND version = $7 AND status IN ('failed', 'cancelled', 'waiting_on_gate') AND NOT EXISTS (
            SELECT 1 FROM runs
-           WHERE runs.task_id = tasks.id AND runs.status IN ('queued', 'running', 'cancelling')
+           WHERE runs.blueprint_run_id = blueprint_runs.id AND runs.status IN ('queued', 'running', 'cancelling')
          )
          RETURNING id`,
         [
@@ -641,7 +641,7 @@ export class PgStateStore implements StateStore {
           budget ? JSON.stringify(budget) : null,
           retriedAt,
           waits ? null : retriedAt,
-          taskId,
+          blueprintRunId,
           version,
         ],
       );
@@ -659,14 +659,14 @@ export class PgStateStore implements StateStore {
     });
   }
 
-  async createSession(session: TaskSessionRecord): Promise<void> {
+  async createSession(session: BlueprintRunSessionRecord): Promise<void> {
     await this.pg.query(
-      `INSERT INTO task_sessions
-       (id, task_id, worker_name, is_root, parent_session_id, scope_path, primary_run_id, harness_session_id, latest_snapshot_key, latest_run_id, created_at, updated_at)
+      `INSERT INTO blueprint_run_sessions
+       (id, blueprint_run_id, worker_name, is_root, parent_session_id, scope_path, primary_run_id, harness_session_id, latest_snapshot_key, latest_run_id, created_at, updated_at)
        VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10, $11::timestamptz, $12::timestamptz)`,
       [
         session.id,
-        session.taskId,
+        session.blueprintRunId,
         session.workerName,
         session.isRoot ? true : false,
         session.parentSessionId ?? null,
@@ -681,17 +681,17 @@ export class PgStateStore implements StateStore {
     );
   }
 
-  async getSession(id: string): Promise<TaskSessionRecord | null> {
-    const res = await this.pg.query(`SELECT * FROM task_sessions WHERE id = $1 LIMIT 1`, [id]);
+  async getSession(id: string): Promise<BlueprintRunSessionRecord | null> {
+    const res = await this.pg.query(`SELECT * FROM blueprint_run_sessions WHERE id = $1 LIMIT 1`, [id]);
     return res.rows[0] ? mapTaskSessionRow(res.rows[0]) : null;
   }
 
   async updateSession(
     id: string,
     patch: Partial<
-      Pick<TaskSessionRecord, "harnessSessionId" | "latestSnapshotKey" | "latestRunId" | "primaryRunId" | "updatedAt">
+      Pick<BlueprintRunSessionRecord, "harnessSessionId" | "latestSnapshotKey" | "latestRunId" | "primaryRunId" | "updatedAt">
     >,
-  ): Promise<TaskSessionRecord | null> {
+  ): Promise<BlueprintRunSessionRecord | null> {
     const sets: string[] = [];
     const params: unknown[] = [];
     let idx = 1;
@@ -714,14 +714,14 @@ export class PgStateStore implements StateStore {
     sets.push(`updated_at = $${idx++}::timestamptz`);
     params.push(patch.updatedAt ?? new Date().toISOString());
     params.push(id);
-    await this.pg.query(`UPDATE task_sessions SET ${sets.join(", ")} WHERE id = $${idx}`, params);
+    await this.pg.query(`UPDATE blueprint_run_sessions SET ${sets.join(", ")} WHERE id = $${idx}`, params);
     return this.getSession(id);
   }
 
-  async listSessionsForTask(taskId: string): Promise<TaskSessionRecord[]> {
+  async listSessionsForBlueprintRun(blueprintRunId: string): Promise<BlueprintRunSessionRecord[]> {
     const res = await this.pg.query(
-      `SELECT * FROM task_sessions WHERE task_id = $1 ORDER BY created_at ASC, id ASC`,
-      [taskId],
+      `SELECT * FROM blueprint_run_sessions WHERE blueprint_run_id = $1 ORDER BY created_at ASC, id ASC`,
+      [blueprintRunId],
     );
     return res.rows.map(mapTaskSessionRow);
   }
@@ -730,19 +730,19 @@ export class PgStateStore implements StateStore {
     const now = new Date().toISOString();
     await this.pg.query(
       `INSERT INTO runs
-       (id, task_id, workspace_id, parent_run_id, scope_path, stage_name, title, trigger_source, external_ref, factory_name, worker_name, harness_type, model, reasoning_level, runner_name, harness_session_id, sandbox_target, repo_spec, workspace_snapshot_key, git_outcome, status, inputs, outputs, usage, lease_owner, lease_expires_at, cancel_requested_at, error_code, error_message, created_at, started_at, finished_at, updated_at, factory_snapshot_id, reported_model, factory_source, session_id)
+       (id, blueprint_run_id, factory_id, parent_run_id, scope_path, stage_name, title, trigger_source, external_ref, definition_name, worker_name, harness_type, model, reasoning_level, runner_name, harness_session_id, sandbox_target, repo_spec, workspace_snapshot_key, git_outcome, status, inputs, outputs, usage, lease_owner, lease_expires_at, cancel_requested_at, error_code, error_message, created_at, started_at, finished_at, updated_at, factory_snapshot_id, reported_model, definition_source, session_id)
        VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18::jsonb, $19, $20::jsonb, $21, $22::jsonb, $23::jsonb, $24::jsonb, $25, $26::timestamptz, $27::timestamptz, $28, $29, $30::timestamptz, $31::timestamptz, $32::timestamptz, $33::timestamptz, $34, $35, $36::jsonb, $37)`,
       [
         run.id,
-        run.taskId ?? null,
-        run.workspaceId ?? null,
+        run.blueprintRunId ?? null,
+        run.factoryId ?? null,
         run.parentRunId ?? null,
         JSON.stringify(run.scopePath ?? []),
         run.stageName ?? null,
         run.title ?? null,
-        run.triggerSource ?? (run.taskId ? "blueprint" : "api"),
+        run.triggerSource ?? (run.blueprintRunId ? "blueprint" : "api"),
         run.externalRef ?? null,
-        run.factoryName ?? null,
+        run.definitionName ?? null,
         run.workerName,
         run.harnessType,
         run.model ?? null,
@@ -768,7 +768,7 @@ export class PgStateStore implements StateStore {
         run.updatedAt ?? run.startedAt ?? now,
         run.factorySnapshotId ?? null,
         run.reportedModel ?? null,
-        run.factorySource ? JSON.stringify(run.factorySource) : null,
+        run.definitionSource ? JSON.stringify(run.definitionSource) : null,
         run.sessionId ?? null,
       ],
     );
@@ -801,11 +801,11 @@ export class PgStateStore implements StateStore {
       params.push(filter.harnessType);
     }
     if (filter.standaloneOnly) {
-      conds.push(`task_id IS NULL`);
+      conds.push(`blueprint_run_id IS NULL`);
     }
-    if (filter.workspaceId) {
-      conds.push(`workspace_id = $${idx++}`);
-      params.push(filter.workspaceId);
+    if (filter.factoryId) {
+      conds.push(`factory_id = $${idx++}`);
+      params.push(filter.factoryId);
     }
     if (filter.parentRunId) {
       conds.push(`parent_run_id = $${idx++}`);
@@ -834,9 +834,9 @@ export class PgStateStore implements StateStore {
       sets.push(`title = $${idx++}`);
       params.push(patch.title);
     }
-    if (patch.workspaceId !== undefined) {
-      sets.push(`workspace_id = $${idx++}`);
-      params.push(patch.workspaceId);
+    if (patch.factoryId !== undefined) {
+      sets.push(`factory_id = $${idx++}`);
+      params.push(patch.factoryId);
     }
     if (patch.parentRunId !== undefined) {
       sets.push(`parent_run_id = $${idx++}`);
@@ -932,18 +932,18 @@ export class PgStateStore implements StateStore {
     await this.pg.query(`UPDATE runs SET ${sets.join(", ")} WHERE id = $${idx}`, params);
   }
 
-  async listRunTree(taskId: string): Promise<RunRecord[]> {
+  async listRunTree(blueprintRunId: string): Promise<RunRecord[]> {
     const res = await this.pg.query(
       `${RUN_TREE} SELECT * FROM runs WHERE id IN (SELECT id FROM tree)`,
-      [taskId],
+      [blueprintRunId],
     );
     return res.rows.map(mapRunRow);
   }
 
-  async listRunsForTask(taskId: string): Promise<RunRecord[]> {
+  async listRunsForBlueprintRun(blueprintRunId: string): Promise<RunRecord[]> {
     const res = await this.pg.query(
-      `SELECT * FROM runs WHERE task_id = $1 ORDER BY started_at ASC`,
-      [taskId],
+      `SELECT * FROM runs WHERE blueprint_run_id = $1 ORDER BY started_at ASC`,
+      [blueprintRunId],
     );
     return res.rows.map(mapRunRow);
   }
@@ -961,7 +961,7 @@ export class PgStateStore implements StateStore {
     const queued =
       exceptRepos.length > 0
         ? await this.pg.query<{ source: string }>(
-            "SELECT DISTINCT factory_source::text AS source FROM runs WHERE status = 'queued' AND factory_source IS NOT NULL",
+            "SELECT DISTINCT definition_source::text AS source FROM runs WHERE status = 'queued' AND definition_source IS NOT NULL",
           )
         : { rows: [] };
     const except = queued.rows
@@ -982,7 +982,7 @@ export class PgStateStore implements StateStore {
            AND cancel_requested_at IS NULL
            AND (lease_expires_at IS NULL OR lease_expires_at <= $3::timestamptz)
            AND NOT ${parentMayBeCutOff("$4")}
-           AND (factory_source IS NULL OR factory_source::text <> ALL($5::text[]))
+           AND (definition_source IS NULL OR definition_source::text <> ALL($5::text[]))
            ${parentRunIds ? `AND parent_run_id IN (${parentRunIds.map((_, i) => `$${i + 6}`).join(", ")})` : ""}
          ORDER BY updated_at ASC
          LIMIT 1
@@ -1175,11 +1175,11 @@ export class PgStateStore implements StateStore {
   async createGate(gate: GateRecord): Promise<void> {
     await this.pg.query(
       `INSERT INTO gates
-       (id, task_id, run_id, stage_name, gate_name, prompt, expected_outputs, status, response_answer, response_note, answered_by, checkpoint_key, created_at, answered_at, kind)
+       (id, blueprint_run_id, run_id, stage_name, gate_name, prompt, expected_outputs, status, response_answer, response_note, answered_by, checkpoint_key, created_at, answered_at, kind)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::timestamptz, $14::timestamptz, $15)`,
       [
         gate.id,
-        gate.taskId,
+        gate.blueprintRunId,
         gate.runId,
         gate.stageName,
         gate.gateName,
@@ -1209,10 +1209,10 @@ export class PgStateStore implements StateStore {
     return res.rows.map(mapGateRow);
   }
 
-  async listGatesForTask(taskId: string): Promise<GateRecord[]> {
+  async listGatesForBlueprintRun(blueprintRunId: string): Promise<GateRecord[]> {
     const res = await this.pg.query(
-      `SELECT * FROM gates WHERE task_id = $1 ORDER BY created_at ASC`,
-      [taskId],
+      `SELECT * FROM gates WHERE blueprint_run_id = $1 ORDER BY created_at ASC`,
+      [blueprintRunId],
     );
     return res.rows.map(mapGateRow);
   }
@@ -1229,14 +1229,14 @@ export class PgStateStore implements StateStore {
     return this.pg.transaction(async (pg) => {
       // Locked first, as everywhere else that changes both.
       await pg.query(
-        `SELECT id FROM tasks WHERE id = (SELECT task_id FROM gates WHERE id = $1) FOR UPDATE`,
+        `SELECT id FROM blueprint_runs WHERE id = (SELECT blueprint_run_id FROM gates WHERE id = $1) FOR UPDATE`,
         [id],
       );
       const gate = await pg.query(
         `UPDATE gates
          SET status = 'answered', response_answer = $1, response_note = $2, answered_by = $3, answered_at = $4::timestamptz
          WHERE id = $5 AND status = 'open'
-         RETURNING task_id`,
+         RETURNING blueprint_run_id`,
         [
           answer.responseAnswer,
           answer.responseNote ?? null,
@@ -1247,9 +1247,9 @@ export class PgStateStore implements StateStore {
       );
       if (gate.rows.length === 0) return false;
       await pg.query(
-        `UPDATE tasks SET status = 'running', updated_at = $1::timestamptz
+        `UPDATE blueprint_runs SET status = 'running', updated_at = $1::timestamptz
          WHERE id = $2 AND status = 'waiting_on_gate'`,
-        [answer.answeredAt, gate.rows[0]!.task_id],
+        [answer.answeredAt, gate.rows[0]!.blueprint_run_id],
       );
       return true;
     });
@@ -1258,13 +1258,13 @@ export class PgStateStore implements StateStore {
   async createUserQuestion(question: UserQuestionRecord): Promise<void> {
     await this.pg.query(
       `INSERT INTO user_questions
-       (id, run_id, task_id, workspace_id, questions_json, status, answers_json, answered_by, created_at, answered_at)
+       (id, run_id, blueprint_run_id, factory_id, questions_json, status, answers_json, answered_by, created_at, answered_at)
        VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7::jsonb, $8, $9::timestamptz, $10::timestamptz)`,
       [
         question.id,
         question.runId ?? null,
-        question.taskId ?? null,
-        question.workspaceId ?? null,
+        question.blueprintRunId ?? null,
+        question.factoryId ?? null,
         JSON.stringify(question.questions),
         question.status,
         question.answers ? JSON.stringify(question.answers) : null,
@@ -1282,8 +1282,8 @@ export class PgStateStore implements StateStore {
 
   async listUserQuestions(filter: {
     runId?: string;
-    taskId?: string;
-    workspaceId?: string;
+    blueprintRunId?: string;
+    factoryId?: string;
     status?: UserQuestionRecord["status"];
   } = {}): Promise<UserQuestionRecord[]> {
     const conds: string[] = [];
@@ -1293,13 +1293,13 @@ export class PgStateStore implements StateStore {
       conds.push(`run_id = $${idx++}`);
       params.push(filter.runId);
     }
-    if (filter.taskId !== undefined) {
-      conds.push(`task_id = $${idx++}`);
-      params.push(filter.taskId);
+    if (filter.blueprintRunId !== undefined) {
+      conds.push(`blueprint_run_id = $${idx++}`);
+      params.push(filter.blueprintRunId);
     }
-    if (filter.workspaceId !== undefined) {
-      conds.push(`workspace_id = $${idx++}`);
-      params.push(filter.workspaceId);
+    if (filter.factoryId !== undefined) {
+      conds.push(`factory_id = $${idx++}`);
+      params.push(filter.factoryId);
     }
     if (filter.status !== undefined) {
       conds.push(`status = $${idx++}`);
@@ -1334,17 +1334,17 @@ export class PgStateStore implements StateStore {
 
   async appendEvent(event: Omit<EventRecord, "id" | "seq">): Promise<EventRecord> {
     const id = randomUUID();
-    const seqExpr = event.taskId
-      ? `COALESCE((SELECT MAX(seq) FROM events WHERE task_id = $2), 0) + 1`
+    const seqExpr = event.blueprintRunId
+      ? `COALESCE((SELECT MAX(seq) FROM events WHERE blueprint_run_id = $2), 0) + 1`
       : `COALESCE((SELECT MAX(seq) FROM events WHERE run_id = $3), 0) + 1`;
 
     const res = await this.pg.query<{ seq: number }>(
-      `INSERT INTO events (id, task_id, run_id, stage_name, seq, kind, payload, ts)
+      `INSERT INTO events (id, blueprint_run_id, run_id, stage_name, seq, kind, payload, ts)
        VALUES ($1, $2, $3, $4, ${seqExpr}, $5, $6::jsonb, $7::timestamptz)
        RETURNING seq`,
       [
         id,
-        event.taskId ?? null,
+        event.blueprintRunId ?? null,
         event.runId ?? null,
         event.stageName ?? null,
         event.event.kind,
@@ -1359,7 +1359,7 @@ export class PgStateStore implements StateStore {
       await this.pg.query(`SELECT pg_notify($1, $2)`, [
         this.notifyChannel,
         JSON.stringify({
-          ...(event.taskId ? { taskId: event.taskId } : {}),
+          ...(event.blueprintRunId ? { blueprintRunId: event.blueprintRunId } : {}),
           ...(event.runId ? { runId: event.runId } : {}),
           seq,
           kind: event.event.kind,
@@ -1370,7 +1370,7 @@ export class PgStateStore implements StateStore {
   }
 
   async listEvents(filter: {
-    taskId?: string;
+    blueprintRunId?: string;
     runId?: string;
     stageName?: string;
     afterSeq?: number;
@@ -1379,9 +1379,9 @@ export class PgStateStore implements StateStore {
     const params: unknown[] = [];
     let idx = 1;
 
-    if (filter.taskId) {
-      conds.push(`task_id = $${idx++}`);
-      params.push(filter.taskId);
+    if (filter.blueprintRunId) {
+      conds.push(`blueprint_run_id = $${idx++}`);
+      params.push(filter.blueprintRunId);
     }
     if (filter.runId) {
       conds.push(`run_id = $${idx++}`);
@@ -1404,7 +1404,7 @@ export class PgStateStore implements StateStore {
 
     return res.rows.map((row) => ({
       id: String(row.id),
-      ...(row.task_id ? { taskId: String(row.task_id) } : {}),
+      ...(row.blueprint_run_id ? { blueprintRunId: String(row.blueprint_run_id) } : {}),
       ...(row.run_id ? { runId: String(row.run_id) } : {}),
       ...(row.stage_name ? { stageName: String(row.stage_name) } : {}),
       seq: Number(row.seq),
@@ -1416,11 +1416,11 @@ export class PgStateStore implements StateStore {
   async saveScore(score: ScoreRecord): Promise<void> {
     await this.pg.query(
       `WITH answered AS (DELETE FROM missing_scores WHERE target_id = COALESCE($3, $2) AND scorer_name = $5)
-       INSERT INTO scores (id, task_id, run_id, stage_name, scorer_name, label, score, passed, rationale, model_used, created_at)
+       INSERT INTO scores (id, blueprint_run_id, run_id, stage_name, scorer_name, label, score, passed, rationale, model_used, created_at)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::timestamptz)`,
       [
         score.id,
-        score.taskId ?? null,
+        score.blueprintRunId ?? null,
         score.runId ?? null,
         score.stageName ?? null,
         score.scorerName,
@@ -1436,15 +1436,15 @@ export class PgStateStore implements StateStore {
 
   async saveMissingScore(missing: MissingScoreRecord): Promise<void> {
     await this.pg.query(
-      `INSERT INTO missing_scores (target_id, scorer_name, task_id, run_id, stage_name, model, reason, created_at)
+      `INSERT INTO missing_scores (target_id, scorer_name, blueprint_run_id, run_id, stage_name, model, reason, created_at)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8::timestamptz)
        ON CONFLICT (target_id, scorer_name) DO UPDATE SET
-         task_id = excluded.task_id, stage_name = excluded.stage_name, model = excluded.model,
+         blueprint_run_id = excluded.blueprint_run_id, stage_name = excluded.stage_name, model = excluded.model,
          reason = excluded.reason, created_at = excluded.created_at`,
       [
-        missing.runId ?? missing.taskId ?? "",
+        missing.runId ?? missing.blueprintRunId ?? "",
         missing.scorerName,
-        missing.taskId ?? null,
+        missing.blueprintRunId ?? null,
         missing.runId ?? null,
         missing.stageName ?? null,
         missing.model ?? null,
@@ -1454,11 +1454,11 @@ export class PgStateStore implements StateStore {
     );
   }
 
-  async listMissingScores(filter: { taskId: string } | { runId: string }): Promise<MissingScoreRecord[]> {
-    const [column, id] = "taskId" in filter ? ["task_id", filter.taskId] : ["run_id", filter.runId];
+  async listMissingScores(filter: { blueprintRunId: string } | { runId: string }): Promise<MissingScoreRecord[]> {
+    const [column, id] = "blueprintRunId" in filter ? ["blueprint_run_id", filter.blueprintRunId] : ["run_id", filter.runId];
     const res = await this.pg.query(`SELECT * FROM missing_scores WHERE ${column} = $1 ORDER BY created_at ASC`, [id]);
     return res.rows.map((row) => ({
-      ...(row.task_id ? { taskId: String(row.task_id) } : {}),
+      ...(row.blueprint_run_id ? { blueprintRunId: String(row.blueprint_run_id) } : {}),
       ...(row.run_id ? { runId: String(row.run_id) } : {}),
       ...(row.stage_name ? { stageName: String(row.stage_name) } : {}),
       scorerName: String(row.scorer_name),
@@ -1468,14 +1468,14 @@ export class PgStateStore implements StateStore {
     }));
   }
 
-  async listScoresForTask(taskId: string): Promise<ScoreRecord[]> {
+  async listScoresForBlueprintRun(blueprintRunId: string): Promise<ScoreRecord[]> {
     const res = await this.pg.query(
-      `SELECT * FROM scores WHERE task_id = $1 ORDER BY created_at ASC`,
-      [taskId],
+      `SELECT * FROM scores WHERE blueprint_run_id = $1 ORDER BY created_at ASC`,
+      [blueprintRunId],
     );
     return res.rows.map((row) => ({
       id: String(row.id),
-      ...(row.task_id ? { taskId: String(row.task_id) } : {}),
+      ...(row.blueprint_run_id ? { blueprintRunId: String(row.blueprint_run_id) } : {}),
       ...(row.run_id ? { runId: String(row.run_id) } : {}),
       ...(row.stage_name ? { stageName: String(row.stage_name) } : {}),
       scorerName: String(row.scorer_name),
@@ -1495,7 +1495,7 @@ export class PgStateStore implements StateStore {
     );
     return res.rows.map((row) => ({
       id: String(row.id),
-      ...(row.task_id ? { taskId: String(row.task_id) } : {}),
+      ...(row.blueprint_run_id ? { blueprintRunId: String(row.blueprint_run_id) } : {}),
       ...(row.run_id ? { runId: String(row.run_id) } : {}),
       ...(row.stage_name ? { stageName: String(row.stage_name) } : {}),
       scorerName: String(row.scorer_name),
@@ -1716,12 +1716,12 @@ export class PgStateStore implements StateStore {
     }));
   }
 
-  async createWorkspace(
-    workspace: Omit<WorkspaceRecord, "version" | "wakeCountWindow"> & { wakeCountWindow?: number },
-  ): Promise<WorkspaceRecord> {
+  async createFactory(
+    workspace: Omit<FactoryRecord, "version" | "wakeCountWindow"> & { wakeCountWindow?: number },
+  ): Promise<FactoryRecord> {
     const res = await this.pg.query(
-      `INSERT INTO workspaces
-       (id, name, goal, instructions, factory_choice, factory_name, factory_source_json, repos_json, status, version, lease_owner, lease_expires_at, last_wake_at, wake_count_window, wake_window_started_at, session_summary, created_at, updated_at)
+      `INSERT INTO factories
+       (id, name, goal, instructions, definition_mode, definition_name, definition_source_json, repos_json, status, version, lease_owner, lease_expires_at, last_wake_at, wake_count_window, wake_window_started_at, session_summary, created_at, updated_at)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 0, $10, $11::timestamptz, $12::timestamptz, $13, $14::timestamptz, $15, $16::timestamptz, $17::timestamptz)
        RETURNING *`,
       [
@@ -1729,9 +1729,9 @@ export class PgStateStore implements StateStore {
         workspace.name,
         workspace.goal ?? null,
         workspace.instructions ?? null,
-        workspace.factoryChoice ?? "auto",
-        workspace.factoryName ?? null,
-        workspace.factorySource ? JSON.stringify(workspace.factorySource) : null,
+        workspace.definitionMode ?? "auto",
+        workspace.definitionName ?? null,
+        workspace.definitionSource ? JSON.stringify(workspace.definitionSource) : null,
         JSON.stringify(workspace.repos ?? []),
         workspace.status ?? "active",
         workspace.leaseOwner ?? null,
@@ -1744,10 +1744,10 @@ export class PgStateStore implements StateStore {
         workspace.updatedAt,
       ],
     );
-    if (res.rows[0]) return mapWorkspaceRow(res.rows[0]);
+    if (res.rows[0]) return mapFactoryRow(res.rows[0]);
     return {
       ...workspace,
-      factoryChoice: workspace.factoryChoice ?? "auto",
+      definitionMode: workspace.definitionMode ?? "auto",
       repos: workspace.repos ?? [],
       status: workspace.status ?? "active",
       version: 0,
@@ -1755,12 +1755,12 @@ export class PgStateStore implements StateStore {
     };
   }
 
-  async getWorkspace(id: string): Promise<WorkspaceRecord | null> {
-    const res = await this.pg.query(`SELECT * FROM workspaces WHERE id = $1 LIMIT 1`, [id]);
-    return res.rows[0] ? mapWorkspaceRow(res.rows[0]) : null;
+  async getFactory(id: string): Promise<FactoryRecord | null> {
+    const res = await this.pg.query(`SELECT * FROM factories WHERE id = $1 LIMIT 1`, [id]);
+    return res.rows[0] ? mapFactoryRow(res.rows[0]) : null;
   }
 
-  async listWorkspaces(filter: WorkspaceListFilter = {}): Promise<WorkspaceRecord[]> {
+  async listFactories(filter: FactoryListFilter = {}): Promise<FactoryRecord[]> {
     const conds: string[] = [];
     const params: unknown[] = [];
     let idx = 1;
@@ -1781,17 +1781,17 @@ export class PgStateStore implements StateStore {
     const whereClause = conds.length > 0 ? `WHERE ${conds.join(" AND ")}` : "";
     params.push(clampLimit(filter.limit, 50, 200));
     const res = await this.pg.query(
-      `SELECT * FROM workspaces ${whereClause} ORDER BY updated_at DESC, created_at DESC LIMIT $${idx}`,
+      `SELECT * FROM factories ${whereClause} ORDER BY updated_at DESC, created_at DESC LIMIT $${idx}`,
       params,
     );
-    return res.rows.map(mapWorkspaceRow);
+    return res.rows.map(mapFactoryRow);
   }
 
-  async updateWorkspace(
+  async updateFactory(
     id: string,
-    patch: WorkspaceUpdatePatch,
+    patch: FactoryUpdatePatch,
     expectedVersion?: number,
-  ): Promise<WorkspaceRecord | null> {
+  ): Promise<FactoryRecord | null> {
     const sets: string[] = ["version = version + 1"];
     const params: unknown[] = [];
     let idx = 1;
@@ -1808,17 +1808,17 @@ export class PgStateStore implements StateStore {
       sets.push(`instructions = $${idx++}`);
       params.push(patch.instructions);
     }
-    if (patch.factoryChoice !== undefined) {
-      sets.push(`factory_choice = $${idx++}`);
-      params.push(patch.factoryChoice);
+    if (patch.definitionMode !== undefined) {
+      sets.push(`definition_mode = $${idx++}`);
+      params.push(patch.definitionMode);
     }
-    if (patch.factoryName !== undefined) {
-      sets.push(`factory_name = $${idx++}`);
-      params.push(patch.factoryName);
+    if (patch.definitionName !== undefined) {
+      sets.push(`definition_name = $${idx++}`);
+      params.push(patch.definitionName);
     }
-    if (patch.factorySource !== undefined) {
-      sets.push(`factory_source_json = $${idx++}`);
-      params.push(patch.factorySource ? JSON.stringify(patch.factorySource) : null);
+    if (patch.definitionSource !== undefined) {
+      sets.push(`definition_source_json = $${idx++}`);
+      params.push(patch.definitionSource ? JSON.stringify(patch.definitionSource) : null);
     }
     if (patch.repos !== undefined) {
       sets.push(`repos_json = $${idx++}`);
@@ -1860,30 +1860,30 @@ export class PgStateStore implements StateStore {
     }
 
     const res = await this.pg.query(
-      `UPDATE workspaces SET ${sets.join(", ")} ${where} RETURNING *`,
+      `UPDATE factories SET ${sets.join(", ")} ${where} RETURNING *`,
       params,
     );
-    return res.rows[0] ? mapWorkspaceRow(res.rows[0]) : null;
+    return res.rows[0] ? mapFactoryRow(res.rows[0]) : null;
   }
 
-  async appendWorkspaceMessage(
-    msg: Omit<WorkspaceMessageRecord, "id" | "seq"> & { id?: string },
-  ): Promise<WorkspaceMessageRecord> {
+  async appendFactoryMessage(
+    msg: Omit<FactoryMessageRecord, "id" | "seq"> & { id?: string },
+  ): Promise<FactoryMessageRecord> {
     const id = msg.id ?? `wmsg-${randomUUID().slice(0, 8)}`;
     return this.pg.transaction(async (pg) => {
-      await pg.query(`SELECT id FROM workspaces WHERE id = $1 FOR UPDATE`, [msg.workspaceId]);
+      await pg.query(`SELECT id FROM factories WHERE id = $1 FOR UPDATE`, [msg.factoryId]);
       const res = await pg.query(
-        `INSERT INTO workspace_messages
-         (id, workspace_id, seq, role, content, tool_calls_json, trigger_event_ids_json, usage_json, created_at)
+        `INSERT INTO factory_messages
+         (id, factory_id, seq, role, content, tool_calls_json, trigger_event_ids_json, usage_json, created_at)
          VALUES (
            $1, $2,
-           COALESCE((SELECT MAX(seq) FROM workspace_messages WHERE workspace_id = $2), 0) + 1,
+           COALESCE((SELECT MAX(seq) FROM factory_messages WHERE factory_id = $2), 0) + 1,
            $3, $4, $5, $6, $7, $8::timestamptz
          )
          RETURNING *`,
         [
           id,
-          msg.workspaceId,
+          msg.factoryId,
           msg.role,
           msg.content,
           msg.toolCalls ? JSON.stringify(msg.toolCalls) : null,
@@ -1892,10 +1892,10 @@ export class PgStateStore implements StateStore {
           msg.createdAt,
         ],
       );
-      if (res.rows[0]) return mapWorkspaceMessageRow(res.rows[0]);
+      if (res.rows[0]) return mapFactoryMessageRow(res.rows[0]);
       return {
         id,
-        workspaceId: msg.workspaceId,
+        factoryId: msg.factoryId,
         seq: 1,
         role: msg.role,
         content: msg.content,
@@ -1907,30 +1907,30 @@ export class PgStateStore implements StateStore {
     });
   }
 
-  async listWorkspaceMessages(
-    workspaceId: string,
+  async listFactoryMessages(
+    factoryId: string,
     options: { limit?: number; afterSeq?: number } = {},
-  ): Promise<WorkspaceMessageRecord[]> {
+  ): Promise<FactoryMessageRecord[]> {
     const limit = clampLimit(options.limit, 100, 200);
     if (options.afterSeq !== undefined) {
       const res = await this.pg.query(
-        `SELECT * FROM workspace_messages
-         WHERE workspace_id = $1 AND seq > $2
+        `SELECT * FROM factory_messages
+         WHERE factory_id = $1 AND seq > $2
          ORDER BY seq ASC
          LIMIT $3`,
-        [workspaceId, options.afterSeq, limit],
+        [factoryId, options.afterSeq, limit],
       );
-      return res.rows.map(mapWorkspaceMessageRow);
+      return res.rows.map(mapFactoryMessageRow);
     }
 
     const res = await this.pg.query(
-      `SELECT * FROM workspace_messages
-       WHERE workspace_id = $1
+      `SELECT * FROM factory_messages
+       WHERE factory_id = $1
        ORDER BY seq DESC
        LIMIT $2`,
-      [workspaceId, limit],
+      [factoryId, limit],
     );
-    return res.rows.map(mapWorkspaceMessageRow).reverse();
+    return res.rows.map(mapFactoryMessageRow).reverse();
   }
 
   async enqueueCoordinatorEvent(
@@ -1947,13 +1947,13 @@ export class PgStateStore implements StateStore {
     const dedupeKey = event.dedupeKey && event.dedupeKey.length > 0 ? event.dedupeKey : null;
     const res = await this.pg.query(
       `INSERT INTO coordinator_events
-       (id, workspace_id, kind, dedupe_key, payload_json, status, attempts, available_at, error_message, created_at, processed_at)
+       (id, factory_id, kind, dedupe_key, payload_json, status, attempts, available_at, error_message, created_at, processed_at)
        VALUES ($1, $2, $3, $4, $5, 'pending', 0, $6::timestamptz, $7, $8::timestamptz, NULL)
-       ON CONFLICT (workspace_id, dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING
+       ON CONFLICT (factory_id, dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING
        RETURNING *`,
       [
         id,
-        event.workspaceId,
+        event.factoryId,
         event.kind,
         dedupeKey,
         JSON.stringify(event.payload ?? {}),
@@ -1966,11 +1966,11 @@ export class PgStateStore implements StateStore {
   }
 
   async listCoordinatorEvents(
-    workspaceId: string,
+    factoryId: string,
     options: { status?: CoordinatorEventStatus | CoordinatorEventStatus[]; limit?: number } = {},
   ): Promise<CoordinatorEventRecord[]> {
-    const conds: string[] = ["workspace_id = $1"];
-    const params: unknown[] = [workspaceId];
+    const conds: string[] = ["factory_id = $1"];
+    const params: unknown[] = [factoryId];
     let idx = 2;
 
     if (options.status) {
@@ -2010,15 +2010,15 @@ export class PgStateStore implements StateStore {
 
     return this.pg.transaction(async (pg) => {
       const wsRes = await pg.query(
-        `UPDATE workspaces
+        `UPDATE factories
          SET lease_owner = $1, lease_expires_at = $2::timestamptz, updated_at = $3::timestamptz
          WHERE id = (
-           SELECT w.id FROM workspaces w
+           SELECT w.id FROM factories w
            WHERE w.status = 'active'
              AND (w.lease_expires_at IS NULL OR w.lease_expires_at <= $3::timestamptz)
              AND EXISTS (
                SELECT 1 FROM coordinator_events e
-               WHERE e.workspace_id = w.id
+               WHERE e.factory_id = w.id
                  AND (
                    (e.status = 'pending' AND e.available_at <= $3::timestamptz)
                    OR (e.status = 'processing' AND w.lease_expires_at IS NOT NULL AND w.lease_expires_at <= $3::timestamptz)
@@ -2034,14 +2034,14 @@ export class PgStateStore implements StateStore {
 
       const wsRow = wsRes.rows[0];
       if (!wsRow) return null;
-      const workspace = mapWorkspaceRow(wsRow);
+      const workspace = mapFactoryRow(wsRow);
 
       const evRes = await pg.query(
         `UPDATE coordinator_events
          SET status = 'processing', attempts = attempts + 1
          WHERE id IN (
            SELECT id FROM coordinator_events
-           WHERE workspace_id = $1
+           WHERE factory_id = $1
              AND ((status = 'pending' AND available_at <= $2::timestamptz) OR status = 'processing')
            ORDER BY available_at ASC, created_at ASC, id ASC
            LIMIT $3
@@ -2053,7 +2053,7 @@ export class PgStateStore implements StateStore {
 
       if (evRes.rows.length === 0) {
         await pg.query(
-          `UPDATE workspaces SET lease_owner = NULL, lease_expires_at = NULL WHERE id = $1 AND lease_owner = $2`,
+          `UPDATE factories SET lease_owner = NULL, lease_expires_at = NULL WHERE id = $1 AND lease_owner = $2`,
           [workspace.id, leaseOwner],
         );
         return null;
@@ -2065,7 +2065,7 @@ export class PgStateStore implements StateStore {
         return a.id.localeCompare(b.id);
       });
 
-      return { workspace, events };
+      return { factory: workspace, events };
     });
   }
 
@@ -2106,86 +2106,86 @@ export class PgStateStore implements StateStore {
     );
   }
 
-  async renewWorkspaceLease(
-    workspaceId: string,
+  async renewFactoryLease(
+    factoryId: string,
     leaseOwner: string,
     leaseTtlMs: number,
   ): Promise<boolean> {
     const now = Date.now();
     const res = await this.pg.query(
-      `UPDATE workspaces
+      `UPDATE factories
        SET lease_expires_at = $1::timestamptz, updated_at = $2::timestamptz
        WHERE id = $3 AND status = 'active' AND lease_owner = $4
        RETURNING id`,
-      [new Date(now + leaseTtlMs).toISOString(), new Date(now).toISOString(), workspaceId, leaseOwner],
+      [new Date(now + leaseTtlMs).toISOString(), new Date(now).toISOString(), factoryId, leaseOwner],
     );
     return res.rows.length > 0;
   }
 
-  async releaseWorkspaceLease(workspaceId: string, leaseOwner: string): Promise<boolean> {
+  async releaseFactoryLease(factoryId: string, leaseOwner: string): Promise<boolean> {
     const res = await this.pg.query(
-      `UPDATE workspaces
+      `UPDATE factories
        SET lease_owner = NULL, lease_expires_at = NULL, updated_at = $1::timestamptz
        WHERE id = $2 AND lease_owner = $3
        RETURNING id`,
-      [new Date().toISOString(), workspaceId, leaseOwner],
+      [new Date().toISOString(), factoryId, leaseOwner],
     );
     return res.rows.length > 0;
   }
 
-  async attachRunToWorkspace(runId: string, workspaceId: string | null): Promise<RunRecord | null> {
+  async attachRunToFactory(runId: string, factoryId: string | null): Promise<RunRecord | null> {
     const res = await this.pg.query(
-      `UPDATE runs SET workspace_id = $1, updated_at = $2::timestamptz WHERE id = $3 RETURNING *`,
-      [workspaceId, new Date().toISOString(), runId],
+      `UPDATE runs SET factory_id = $1, updated_at = $2::timestamptz WHERE id = $3 RETURNING *`,
+      [factoryId, new Date().toISOString(), runId],
     );
     return res.rows[0] ? mapRunRow(res.rows[0]) : null;
   }
 
-  async attachTaskToWorkspace(taskId: string, workspaceId: string | null): Promise<TaskRecord | null> {
+  async attachBlueprintRunToFactory(blueprintRunId: string, factoryId: string | null): Promise<BlueprintRunRecord | null> {
     const res = await this.pg.query(
-      `UPDATE tasks SET workspace_id = $1, updated_at = $2::timestamptz WHERE id = $3 RETURNING *`,
-      [workspaceId, new Date().toISOString(), taskId],
+      `UPDATE blueprint_runs SET factory_id = $1, updated_at = $2::timestamptz WHERE id = $3 RETURNING *`,
+      [factoryId, new Date().toISOString(), blueprintRunId],
     );
-    return res.rows[0] ? mapTaskRow(res.rows[0]) : null;
+    return res.rows[0] ? mapBlueprintRunRow(res.rows[0]) : null;
   }
 
-  async listTasksForWorkspace(workspaceId: string, limit = 50): Promise<TaskRecord[]> {
+  async listBlueprintRunsForFactory(factoryId: string, limit = 50): Promise<BlueprintRunRecord[]> {
     const res = await this.pg.query(
-      `SELECT * FROM tasks WHERE workspace_id = $1 ORDER BY updated_at DESC LIMIT $2`,
-      [workspaceId, clampLimit(limit, 50, 200)],
+      `SELECT * FROM blueprint_runs WHERE factory_id = $1 ORDER BY updated_at DESC LIMIT $2`,
+      [factoryId, clampLimit(limit, 50, 200)],
     );
-    return res.rows.map(mapTaskRow);
+    return res.rows.map(mapBlueprintRunRow);
   }
 
-  async createProjectTask(input: ProjectTaskCreateInput): Promise<ProjectTaskRecord> {
+  async createTask(input: TaskCreateInput): Promise<TaskRecord> {
     const id = input.id ?? `ptask-${randomUUID().slice(0, 8)}`;
     const createdAt = input.createdAt;
     const updatedAt = input.updatedAt ?? createdAt;
-    const status: ProjectTaskStatus = input.status ?? "queued";
-    const priority: ProjectTaskPriority = input.priority ?? "medium";
+    const status: TaskStatus = input.status ?? "queued";
+    const priority: TaskPriority = input.priority ?? "medium";
     const tags = input.tags ?? [];
     const linkedRunIds = input.linkedRunIds ?? [];
-    const linkedTaskIds = input.linkedTaskIds ?? [];
+    const linkedBlueprintRunIds = input.linkedBlueprintRunIds ?? [];
     const prRefs = input.prRefs ?? [];
 
     return this.pg.transaction(async (pg) => {
       const seqRes = await pg.query<{ next_task_seq: number }>(
-        `UPDATE workspaces SET next_task_seq = next_task_seq + 1 WHERE id = $1 RETURNING next_task_seq`,
-        [input.workspaceId],
+        `UPDATE factories SET next_task_seq = next_task_seq + 1 WHERE id = $1 RETURNING next_task_seq`,
+        [input.factoryId],
       );
       if (!seqRes.rows[0]) {
-        throw new Error(`Workspace '${input.workspaceId}' not found.`);
+        throw new Error(`Workspace '${input.factoryId}' not found.`);
       }
       const taskKey = `DF-${Number(seqRes.rows[0].next_task_seq) - 1}`;
 
       const res = await pg.query(
-        `INSERT INTO project_tasks
-         (id, workspace_id, task_key, parent_task_id, title, description, status, priority, tags_json, notes, linked_run_ids_json, linked_task_ids_json, pr_refs_json, version, created_at, updated_at)
+        `INSERT INTO tasks
+         (id, factory_id, task_key, parent_task_id, title, description, status, priority, tags_json, notes, linked_run_ids_json, linked_blueprint_run_ids_json, pr_refs_json, version, created_at, updated_at)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 0, $14::timestamptz, $15::timestamptz)
          RETURNING *`,
         [
           id,
-          input.workspaceId,
+          input.factoryId,
           taskKey,
           input.parentTaskId ?? null,
           input.title,
@@ -2195,16 +2195,16 @@ export class PgStateStore implements StateStore {
           JSON.stringify(tags),
           input.notes ?? null,
           JSON.stringify(linkedRunIds),
-          JSON.stringify(linkedTaskIds),
+          JSON.stringify(linkedBlueprintRunIds),
           JSON.stringify(prRefs),
           createdAt,
           updatedAt,
         ],
       );
-      if (res.rows[0]) return mapProjectTaskRow(res.rows[0]);
+      if (res.rows[0]) return mapTaskRow(res.rows[0]);
       return {
         id,
-        workspaceId: input.workspaceId,
+        factoryId: input.factoryId,
         taskKey,
         ...(input.parentTaskId ? { parentTaskId: input.parentTaskId } : {}),
         title: input.title,
@@ -2214,7 +2214,7 @@ export class PgStateStore implements StateStore {
         tags,
         ...(input.notes !== undefined ? { notes: input.notes } : {}),
         linkedRunIds,
-        linkedTaskIds,
+        linkedBlueprintRunIds,
         prRefs,
         version: 0,
         createdAt,
@@ -2223,23 +2223,23 @@ export class PgStateStore implements StateStore {
     });
   }
 
-  async getProjectTask(
-    workspaceId: string,
+  async getTask(
+    factoryId: string,
     taskIdOrKey: string,
-  ): Promise<ProjectTaskRecord | null> {
+  ): Promise<TaskRecord | null> {
     const res = await this.pg.query(
-      `SELECT * FROM project_tasks WHERE workspace_id = $1 AND (id = $2 OR task_key = $2) LIMIT 1`,
-      [workspaceId, taskIdOrKey],
+      `SELECT * FROM tasks WHERE factory_id = $1 AND (id = $2 OR task_key = $2) LIMIT 1`,
+      [factoryId, taskIdOrKey],
     );
-    return res.rows[0] ? mapProjectTaskRow(res.rows[0]) : null;
+    return res.rows[0] ? mapTaskRow(res.rows[0]) : null;
   }
 
-  async listProjectTasks(
-    workspaceId: string,
-    filter: ProjectTaskListFilter = {},
-  ): Promise<ProjectTaskRecord[]> {
-    const conds: string[] = ["workspace_id = $1"];
-    const params: unknown[] = [workspaceId];
+  async listTasks(
+    factoryId: string,
+    filter: TaskListFilter = {},
+  ): Promise<TaskRecord[]> {
+    const conds: string[] = ["factory_id = $1"];
+    const params: unknown[] = [factoryId];
     let idx = 2;
 
     if (filter.status !== undefined) {
@@ -2273,33 +2273,33 @@ export class PgStateStore implements StateStore {
 
     params.push(clampLimit(filter.limit, 50, 200));
     const res = await this.pg.query(
-      `SELECT * FROM project_tasks
+      `SELECT * FROM tasks
        WHERE ${conds.join(" AND ")}
        ORDER BY updated_at DESC, created_at DESC, id DESC
        LIMIT $${idx}`,
       params,
     );
-    return res.rows.map(mapProjectTaskRow);
+    return res.rows.map(mapTaskRow);
   }
 
-  async updateProjectTask(
-    workspaceId: string,
+  async updateTask(
+    factoryId: string,
     taskIdOrKey: string,
-    patch: ProjectTaskUpdatePatch,
+    patch: TaskUpdatePatch,
     expectedVersion?: number,
-  ): Promise<ProjectTaskRecord | null> {
+  ): Promise<TaskRecord | null> {
     const nowIso = patch.updatedAt ?? new Date().toISOString();
     return this.pg.transaction(async (pg) => {
       const currentRes = await pg.query(
-        `SELECT * FROM project_tasks WHERE workspace_id = $1 AND (id = $2 OR task_key = $2) LIMIT 1 FOR UPDATE`,
-        [workspaceId, taskIdOrKey],
+        `SELECT * FROM tasks WHERE factory_id = $1 AND (id = $2 OR task_key = $2) LIMIT 1 FOR UPDATE`,
+        [factoryId, taskIdOrKey],
       );
       if (!currentRes.rows[0]) return null;
 
-      const current = mapProjectTaskRow(currentRes.rows[0]);
+      const current = mapTaskRow(currentRes.rows[0]);
       if (expectedVersion !== undefined && current.version !== expectedVersion) {
         throw new VersionConflictError({
-          code: "PROJECT_TASK_VERSION_CONFLICT",
+          code: "TASK_VERSION_CONFLICT",
           entityId: current.id,
           expectedVersion,
           currentVersion: current.version,
@@ -2343,9 +2343,9 @@ export class PgStateStore implements StateStore {
         sets.push(`linked_run_ids_json = $${idx++}`);
         params.push(JSON.stringify(patch.linkedRunIds));
       }
-      if (patch.linkedTaskIds !== undefined) {
-        sets.push(`linked_task_ids_json = $${idx++}`);
-        params.push(JSON.stringify(patch.linkedTaskIds));
+      if (patch.linkedBlueprintRunIds !== undefined) {
+        sets.push(`linked_blueprint_run_ids_json = $${idx++}`);
+        params.push(JSON.stringify(patch.linkedBlueprintRunIds));
       }
       if (patch.prRefs !== undefined) {
         sets.push(`pr_refs_json = $${idx++}`);
@@ -2354,32 +2354,32 @@ export class PgStateStore implements StateStore {
 
       const idParam = `$${idx++}`;
       const wsParam = `$${idx++}`;
-      params.push(current.id, workspaceId);
+      params.push(current.id, factoryId);
 
       const res = await pg.query(
-        `UPDATE project_tasks SET ${sets.join(", ")} WHERE id = ${idParam} AND workspace_id = ${wsParam} RETURNING *`,
+        `UPDATE tasks SET ${sets.join(", ")} WHERE id = ${idParam} AND factory_id = ${wsParam} RETURNING *`,
         params,
       );
-      return res.rows[0] ? mapProjectTaskRow(res.rows[0]) : null;
+      return res.rows[0] ? mapTaskRow(res.rows[0]) : null;
     });
   }
 
-  async deleteProjectTask(
-    workspaceId: string,
+  async deleteTask(
+    factoryId: string,
     taskIdOrKey: string,
     expectedVersion?: number,
   ): Promise<boolean> {
     return this.pg.transaction(async (pg) => {
       const currentRes = await pg.query(
-        `SELECT * FROM project_tasks WHERE workspace_id = $1 AND (id = $2 OR task_key = $2) LIMIT 1 FOR UPDATE`,
-        [workspaceId, taskIdOrKey],
+        `SELECT * FROM tasks WHERE factory_id = $1 AND (id = $2 OR task_key = $2) LIMIT 1 FOR UPDATE`,
+        [factoryId, taskIdOrKey],
       );
       if (!currentRes.rows[0]) return false;
 
-      const current = mapProjectTaskRow(currentRes.rows[0]);
+      const current = mapTaskRow(currentRes.rows[0]);
       if (expectedVersion !== undefined && current.version !== expectedVersion) {
         throw new VersionConflictError({
-          code: "PROJECT_TASK_VERSION_CONFLICT",
+          code: "TASK_VERSION_CONFLICT",
           entityId: current.id,
           expectedVersion,
           currentVersion: current.version,
@@ -2388,39 +2388,39 @@ export class PgStateStore implements StateStore {
       }
 
       const res = await pg.query(
-        `DELETE FROM project_tasks WHERE id = $1 AND workspace_id = $2 RETURNING id`,
-        [current.id, workspaceId],
+        `DELETE FROM tasks WHERE id = $1 AND factory_id = $2 RETURNING id`,
+        [current.id, factoryId],
       );
       return res.rows.length > 0;
     });
   }
 
-  async upsertProjectDocument(
-    input: ProjectDocumentUpsertInput,
+  async upsertLibraryDocument(
+    input: LibraryDocumentUpsertInput,
   ): Promise<{
-    document: ProjectDocumentRecord;
-    revision: ProjectDocumentRevisionRecord;
+    document: LibraryDocumentRecord;
+    revision: LibraryDocumentRevisionRecord;
     created: boolean;
   }> {
     const nowIso = input.nowIso ?? new Date().toISOString();
     return this.pg.transaction(async (pg) => {
       // Lock the workspace row so concurrent creates of the same path serialize cleanly.
-      const wsRes = await pg.query(`SELECT id FROM workspaces WHERE id = $1 FOR UPDATE`, [
-        input.workspaceId,
+      const wsRes = await pg.query(`SELECT id FROM factories WHERE id = $1 FOR UPDATE`, [
+        input.factoryId,
       ]);
       if (!wsRes.rows[0]) {
-        throw new Error(`Workspace '${input.workspaceId}' not found.`);
+        throw new Error(`Workspace '${input.factoryId}' not found.`);
       }
 
       const existingRes = await pg.query(
-        `SELECT * FROM project_documents WHERE workspace_id = $1 AND path = $2 LIMIT 1 FOR UPDATE`,
-        [input.workspaceId, input.path],
+        `SELECT * FROM library_documents WHERE factory_id = $1 AND path = $2 LIMIT 1 FOR UPDATE`,
+        [input.factoryId, input.path],
       );
 
       if (!existingRes.rows[0]) {
         if (input.expectedVersion !== undefined && input.expectedVersion !== 0) {
           throw new VersionConflictError({
-            code: "PROJECT_DOCUMENT_VERSION_CONFLICT",
+            code: "LIBRARY_DOCUMENT_VERSION_CONFLICT",
             entityId: input.path,
             expectedVersion: input.expectedVersion,
             message: `Document '${input.path}' does not exist; expected version ${input.expectedVersion}.`,
@@ -2428,7 +2428,7 @@ export class PgStateStore implements StateStore {
         }
         if (input.expectedEtag !== undefined) {
           throw new VersionConflictError({
-            code: "PROJECT_DOCUMENT_VERSION_CONFLICT",
+            code: "LIBRARY_DOCUMENT_VERSION_CONFLICT",
             entityId: input.path,
             expectedEtag: input.expectedEtag,
             message: `Document '${input.path}' does not exist; expected ETag '${input.expectedEtag}'.`,
@@ -2439,13 +2439,13 @@ export class PgStateStore implements StateStore {
         const revId = `pdrev-${randomUUID().slice(0, 8)}`;
 
         const docRes = await pg.query(
-          `INSERT INTO project_documents
-           (id, workspace_id, path, content_type, blob_key, size_bytes, version, etag, author_kind, author_run_id, created_at, updated_at)
+          `INSERT INTO library_documents
+           (id, factory_id, path, content_type, blob_key, size_bytes, version, etag, author_kind, author_run_id, created_at, updated_at)
            VALUES ($1, $2, $3, $4, $5, $6, 1, $7, $8, $9, $10::timestamptz, $11::timestamptz)
            RETURNING *`,
           [
             docId,
-            input.workspaceId,
+            input.factoryId,
             input.path,
             input.contentType,
             input.blobKey,
@@ -2459,7 +2459,7 @@ export class PgStateStore implements StateStore {
         );
 
         const revRes = await pg.query(
-          `INSERT INTO project_document_revisions
+          `INSERT INTO library_document_revisions
            (id, document_id, version, blob_key, size_bytes, author_kind, author_run_id, summary, created_at)
            VALUES ($1, $2, 1, $3, $4, $5, $6, $7, $8::timestamptz)
            RETURNING *`,
@@ -2476,10 +2476,10 @@ export class PgStateStore implements StateStore {
         );
 
         const document = docRes.rows[0]
-          ? mapProjectDocumentRow(docRes.rows[0])
+          ? mapLibraryDocumentRow(docRes.rows[0])
           : {
               id: docId,
-              workspaceId: input.workspaceId,
+              factoryId: input.factoryId,
               path: input.path,
               contentType: input.contentType,
               blobKey: input.blobKey,
@@ -2492,7 +2492,7 @@ export class PgStateStore implements StateStore {
               updatedAt: nowIso,
             };
         const revision = revRes.rows[0]
-          ? mapProjectDocumentRevisionRow(revRes.rows[0])
+          ? mapLibraryDocumentRevisionRow(revRes.rows[0])
           : {
               id: revId,
               documentId: docId,
@@ -2507,10 +2507,10 @@ export class PgStateStore implements StateStore {
         return { document, revision, created: true };
       }
 
-      const existing = mapProjectDocumentRow(existingRes.rows[0]);
+      const existing = mapLibraryDocumentRow(existingRes.rows[0]);
       if (input.expectedVersion !== undefined && existing.version !== input.expectedVersion) {
         throw new VersionConflictError({
-          code: "PROJECT_DOCUMENT_VERSION_CONFLICT",
+          code: "LIBRARY_DOCUMENT_VERSION_CONFLICT",
           entityId: existing.id,
           expectedVersion: input.expectedVersion,
           currentVersion: existing.version,
@@ -2520,7 +2520,7 @@ export class PgStateStore implements StateStore {
       }
       if (input.expectedEtag !== undefined && existing.etag !== input.expectedEtag) {
         throw new VersionConflictError({
-          code: "PROJECT_DOCUMENT_VERSION_CONFLICT",
+          code: "LIBRARY_DOCUMENT_VERSION_CONFLICT",
           entityId: existing.id,
           expectedEtag: input.expectedEtag,
           currentVersion: existing.version,
@@ -2533,10 +2533,10 @@ export class PgStateStore implements StateStore {
       const revId = `pdrev-${randomUUID().slice(0, 8)}`;
 
       const docRes = await pg.query(
-        `UPDATE project_documents
+        `UPDATE library_documents
          SET content_type = $1, blob_key = $2, size_bytes = $3, version = $4, etag = $5,
              author_kind = $6, author_run_id = $7, updated_at = $8::timestamptz
-         WHERE id = $9 AND workspace_id = $10
+         WHERE id = $9 AND factory_id = $10
          RETURNING *`,
         [
           input.contentType,
@@ -2548,12 +2548,12 @@ export class PgStateStore implements StateStore {
           input.authorRunId ?? null,
           nowIso,
           existing.id,
-          input.workspaceId,
+          input.factoryId,
         ],
       );
 
       const revRes = await pg.query(
-        `INSERT INTO project_document_revisions
+        `INSERT INTO library_document_revisions
          (id, document_id, version, blob_key, size_bytes, author_kind, author_run_id, summary, created_at)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::timestamptz)
          RETURNING *`,
@@ -2571,7 +2571,7 @@ export class PgStateStore implements StateStore {
       );
 
       const document = docRes.rows[0]
-        ? mapProjectDocumentRow(docRes.rows[0])
+        ? mapLibraryDocumentRow(docRes.rows[0])
         : {
             ...existing,
             contentType: input.contentType,
@@ -2584,7 +2584,7 @@ export class PgStateStore implements StateStore {
             updatedAt: nowIso,
           };
       const revision = revRes.rows[0]
-        ? mapProjectDocumentRevisionRow(revRes.rows[0])
+        ? mapLibraryDocumentRevisionRow(revRes.rows[0])
         : {
             id: revId,
             documentId: existing.id,
@@ -2600,63 +2600,63 @@ export class PgStateStore implements StateStore {
     });
   }
 
-  async getProjectDocument(
-    workspaceId: string,
+  async getLibraryDocument(
+    factoryId: string,
     documentId: string,
-  ): Promise<ProjectDocumentRecord | null> {
+  ): Promise<LibraryDocumentRecord | null> {
     const res = await this.pg.query(
-      `SELECT * FROM project_documents WHERE workspace_id = $1 AND id = $2 LIMIT 1`,
-      [workspaceId, documentId],
+      `SELECT * FROM library_documents WHERE factory_id = $1 AND id = $2 LIMIT 1`,
+      [factoryId, documentId],
     );
-    return res.rows[0] ? mapProjectDocumentRow(res.rows[0]) : null;
+    return res.rows[0] ? mapLibraryDocumentRow(res.rows[0]) : null;
   }
 
-  async getProjectDocumentByPath(
-    workspaceId: string,
+  async getLibraryDocumentByPath(
+    factoryId: string,
     path: string,
-  ): Promise<ProjectDocumentRecord | null> {
+  ): Promise<LibraryDocumentRecord | null> {
     const res = await this.pg.query(
-      `SELECT * FROM project_documents WHERE workspace_id = $1 AND path = $2 LIMIT 1`,
-      [workspaceId, path],
+      `SELECT * FROM library_documents WHERE factory_id = $1 AND path = $2 LIMIT 1`,
+      [factoryId, path],
     );
-    return res.rows[0] ? mapProjectDocumentRow(res.rows[0]) : null;
+    return res.rows[0] ? mapLibraryDocumentRow(res.rows[0]) : null;
   }
 
-  async listProjectDocuments(
-    workspaceId: string,
-    filter: ProjectDocumentListFilter = {},
-  ): Promise<ProjectDocumentRecord[]> {
+  async listLibraryDocuments(
+    factoryId: string,
+    filter: LibraryDocumentListFilter = {},
+  ): Promise<LibraryDocumentRecord[]> {
     const limit = clampLimit(filter.limit, 100, 200);
     if (filter.prefix && filter.prefix.length > 0) {
       const pattern = `${escapeLikePattern(filter.prefix)}%`;
       const res = await this.pg.query(
-        `SELECT * FROM project_documents
-         WHERE workspace_id = $1 AND path LIKE $2 ESCAPE '\\'
+        `SELECT * FROM library_documents
+         WHERE factory_id = $1 AND path LIKE $2 ESCAPE '\\'
          ORDER BY path ASC
          LIMIT $3`,
-        [workspaceId, pattern, limit],
+        [factoryId, pattern, limit],
       );
-      return res.rows.map(mapProjectDocumentRow);
+      return res.rows.map(mapLibraryDocumentRow);
     }
 
     const res = await this.pg.query(
-      `SELECT * FROM project_documents
-       WHERE workspace_id = $1
+      `SELECT * FROM library_documents
+       WHERE factory_id = $1
        ORDER BY path ASC
        LIMIT $2`,
-      [workspaceId, limit],
+      [factoryId, limit],
     );
-    return res.rows.map(mapProjectDocumentRow);
+    return res.rows.map(mapLibraryDocumentRow);
   }
 
-  async getProjectDocumentUsage(
-    workspaceId: string,
+  async getLibraryDocumentUsage(
+    factoryId: string,
   ): Promise<{ fileCount: number; totalBytes: number }> {
     const res = await this.pg.query(
       `SELECT COUNT(*)::int AS file_count, COALESCE(SUM(size_bytes), 0)::bigint AS total_bytes
-       FROM project_documents
-       WHERE workspace_id = $1`,
-      [workspaceId],
+       FROM library_documents
+       WHERE factory_id = $1`,
+      [factoryId],
     );
     const row = res.rows[0] as { file_count?: number | string; total_bytes?: number | string } | undefined;
     return {
@@ -2665,28 +2665,28 @@ export class PgStateStore implements StateStore {
     };
   }
 
-  async deleteProjectDocument(
-    workspaceId: string,
+  async deleteLibraryDocument(
+    factoryId: string,
     target: { id?: string; path?: string },
     options: { expectedVersion?: number; expectedEtag?: string } = {},
-  ): Promise<ProjectDocumentRecord | null> {
+  ): Promise<LibraryDocumentRecord | null> {
     if (!target.id && !target.path) return null;
     return this.pg.transaction(async (pg) => {
       const res = target.id
         ? await pg.query(
-            `SELECT * FROM project_documents WHERE workspace_id = $1 AND id = $2 LIMIT 1 FOR UPDATE`,
-            [workspaceId, target.id],
+            `SELECT * FROM library_documents WHERE factory_id = $1 AND id = $2 LIMIT 1 FOR UPDATE`,
+            [factoryId, target.id],
           )
         : await pg.query(
-            `SELECT * FROM project_documents WHERE workspace_id = $1 AND path = $2 LIMIT 1 FOR UPDATE`,
-            [workspaceId, target.path!],
+            `SELECT * FROM library_documents WHERE factory_id = $1 AND path = $2 LIMIT 1 FOR UPDATE`,
+            [factoryId, target.path!],
           );
       if (!res.rows[0]) return null;
 
-      const doc = mapProjectDocumentRow(res.rows[0]);
+      const doc = mapLibraryDocumentRow(res.rows[0]);
       if (options.expectedVersion !== undefined && doc.version !== options.expectedVersion) {
         throw new VersionConflictError({
-          code: "PROJECT_DOCUMENT_VERSION_CONFLICT",
+          code: "LIBRARY_DOCUMENT_VERSION_CONFLICT",
           entityId: doc.id,
           expectedVersion: options.expectedVersion,
           currentVersion: doc.version,
@@ -2696,7 +2696,7 @@ export class PgStateStore implements StateStore {
       }
       if (options.expectedEtag !== undefined && doc.etag !== options.expectedEtag) {
         throw new VersionConflictError({
-          code: "PROJECT_DOCUMENT_VERSION_CONFLICT",
+          code: "LIBRARY_DOCUMENT_VERSION_CONFLICT",
           entityId: doc.id,
           expectedEtag: options.expectedEtag,
           currentVersion: doc.version,
@@ -2705,66 +2705,66 @@ export class PgStateStore implements StateStore {
         });
       }
 
-      await pg.query(`DELETE FROM project_documents WHERE id = $1 AND workspace_id = $2`, [
+      await pg.query(`DELETE FROM library_documents WHERE id = $1 AND factory_id = $2`, [
         doc.id,
-        workspaceId,
+        factoryId,
       ]);
       return doc;
     });
   }
 
-  async listProjectDocumentRevisions(
-    workspaceId: string,
+  async listLibraryDocumentRevisions(
+    factoryId: string,
     documentId: string,
     options: { limit?: number } = {},
-  ): Promise<ProjectDocumentRevisionRecord[]> {
+  ): Promise<LibraryDocumentRevisionRecord[]> {
     const limit = clampLimit(options.limit, 50, 200);
     const res = await this.pg.query(
       `SELECT r.*
-       FROM project_document_revisions r
-       JOIN project_documents d ON d.id = r.document_id
-       WHERE d.workspace_id = $1 AND r.document_id = $2
+       FROM library_document_revisions r
+       JOIN library_documents d ON d.id = r.document_id
+       WHERE d.factory_id = $1 AND r.document_id = $2
        ORDER BY r.version DESC
        LIMIT $3`,
-      [workspaceId, documentId, limit],
+      [factoryId, documentId, limit],
     );
-    return res.rows.map(mapProjectDocumentRevisionRow);
+    return res.rows.map(mapLibraryDocumentRevisionRow);
   }
 
-  async getProjectDocumentRevision(
-    workspaceId: string,
+  async getLibraryDocumentRevision(
+    factoryId: string,
     documentId: string,
     version: number,
-  ): Promise<ProjectDocumentRevisionRecord | null> {
+  ): Promise<LibraryDocumentRevisionRecord | null> {
     const res = await this.pg.query(
       `SELECT r.*
-       FROM project_document_revisions r
-       JOIN project_documents d ON d.id = r.document_id
-       WHERE d.workspace_id = $1 AND r.document_id = $2 AND r.version = $3
+       FROM library_document_revisions r
+       JOIN library_documents d ON d.id = r.document_id
+       WHERE d.factory_id = $1 AND r.document_id = $2 AND r.version = $3
        LIMIT 1`,
-      [workspaceId, documentId, version],
+      [factoryId, documentId, version],
     );
-    return res.rows[0] ? mapProjectDocumentRevisionRow(res.rows[0]) : null;
+    return res.rows[0] ? mapLibraryDocumentRevisionRow(res.rows[0]) : null;
   }
 
-  async rollbackProjectDocument(
-    input: ProjectDocumentRollbackInput,
+  async rollbackLibraryDocument(
+    input: LibraryDocumentRollbackInput,
   ): Promise<{
-    document: ProjectDocumentRecord;
-    revision: ProjectDocumentRevisionRecord;
+    document: LibraryDocumentRecord;
+    revision: LibraryDocumentRevisionRecord;
   } | null> {
     const nowIso = input.nowIso ?? new Date().toISOString();
     return this.pg.transaction(async (pg) => {
       const currentRes = await pg.query(
-        `SELECT * FROM project_documents WHERE workspace_id = $1 AND id = $2 LIMIT 1 FOR UPDATE`,
-        [input.workspaceId, input.documentId],
+        `SELECT * FROM library_documents WHERE factory_id = $1 AND id = $2 LIMIT 1 FOR UPDATE`,
+        [input.factoryId, input.documentId],
       );
       if (!currentRes.rows[0]) return null;
 
-      const current = mapProjectDocumentRow(currentRes.rows[0]);
+      const current = mapLibraryDocumentRow(currentRes.rows[0]);
       if (input.expectedVersion !== undefined && current.version !== input.expectedVersion) {
         throw new VersionConflictError({
-          code: "PROJECT_DOCUMENT_VERSION_CONFLICT",
+          code: "LIBRARY_DOCUMENT_VERSION_CONFLICT",
           entityId: current.id,
           expectedVersion: input.expectedVersion,
           currentVersion: current.version,
@@ -2774,7 +2774,7 @@ export class PgStateStore implements StateStore {
       }
       if (input.expectedEtag !== undefined && current.etag !== input.expectedEtag) {
         throw new VersionConflictError({
-          code: "PROJECT_DOCUMENT_VERSION_CONFLICT",
+          code: "LIBRARY_DOCUMENT_VERSION_CONFLICT",
           entityId: current.id,
           expectedEtag: input.expectedEtag,
           currentVersion: current.version,
@@ -2784,22 +2784,22 @@ export class PgStateStore implements StateStore {
       }
 
       const targetRes = await pg.query(
-        `SELECT * FROM project_document_revisions WHERE document_id = $1 AND version = $2 LIMIT 1`,
+        `SELECT * FROM library_document_revisions WHERE document_id = $1 AND version = $2 LIMIT 1`,
         [current.id, input.targetVersion],
       );
       if (!targetRes.rows[0]) return null;
 
-      const targetRev = mapProjectDocumentRevisionRow(targetRes.rows[0]);
+      const targetRev = mapLibraryDocumentRevisionRow(targetRes.rows[0]);
       const nextVersion = current.version + 1;
       const restoredEtag = input.etag ?? targetRev.blobKey.split("/").pop() ?? targetRev.blobKey;
       const revId = `pdrev-${randomUUID().slice(0, 8)}`;
       const summary = input.summary ?? `Rolled back to version ${input.targetVersion}`;
 
       const docRes = await pg.query(
-        `UPDATE project_documents
+        `UPDATE library_documents
          SET blob_key = $1, size_bytes = $2, version = $3, etag = $4,
              author_kind = $5, author_run_id = $6, updated_at = $7::timestamptz
-         WHERE id = $8 AND workspace_id = $9
+         WHERE id = $8 AND factory_id = $9
          RETURNING *`,
         [
           targetRev.blobKey,
@@ -2810,12 +2810,12 @@ export class PgStateStore implements StateStore {
           input.authorRunId ?? null,
           nowIso,
           current.id,
-          input.workspaceId,
+          input.factoryId,
         ],
       );
 
       const revRes = await pg.query(
-        `INSERT INTO project_document_revisions
+        `INSERT INTO library_document_revisions
          (id, document_id, version, blob_key, size_bytes, author_kind, author_run_id, summary, created_at)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::timestamptz)
          RETURNING *`,
@@ -2833,7 +2833,7 @@ export class PgStateStore implements StateStore {
       );
 
       const document = docRes.rows[0]
-        ? mapProjectDocumentRow(docRes.rows[0])
+        ? mapLibraryDocumentRow(docRes.rows[0])
         : {
             ...current,
             blobKey: targetRev.blobKey,
@@ -2845,7 +2845,7 @@ export class PgStateStore implements StateStore {
             updatedAt: nowIso,
           };
       const revision = revRes.rows[0]
-        ? mapProjectDocumentRevisionRow(revRes.rows[0])
+        ? mapLibraryDocumentRevisionRow(revRes.rows[0])
         : {
             id: revId,
             documentId: current.id,

@@ -2,19 +2,19 @@ import type {
   FactorySourceFile,
   RepoIdentity,
   RunRepoSpec,
-  WorkspaceRecord,
+  FactoryRecord,
 } from "@deepagentsdk/factory-protocol";
 import type { CompiledFactory } from "@deepagentsdk/factory-spec";
 import type { SecretRedactor } from "./auth-guardrails.ts";
 
-export interface GeneratedWorkspaceFactoryFile {
+export interface GeneratedFactoryFile {
   path: string;
   language: "yaml" | "markdown";
   content: string;
 }
 
-export interface BuildWorkspaceFactoryFilesInput {
-  workspace: WorkspaceRecord;
+export interface BuildFactoryFilesInput {
+  workspace: FactoryRecord;
   repo: RepoIdentity;
   serverFactory: CompiledFactory;
   allowedAgents: readonly string[];
@@ -24,8 +24,8 @@ export interface BuildWorkspaceFactoryFilesInput {
   redactors?: readonly SecretRedactor[];
 }
 
-export interface BuildWorkspaceFactoryFilesResult {
-  files: GeneratedWorkspaceFactoryFile[];
+export interface BuildFactoryFilesResult {
+  files: GeneratedFactoryFile[];
   edits: Record<string, string>;
   prTitle: string;
   prBody: string;
@@ -130,7 +130,7 @@ function buildFactoryForemanMd(input: {
     sections.push("", "## Team Preferences", "", input.preferencesMd);
   }
   if (input.memoryMd) {
-    sections.push("", "## Workspace Memory", "", input.memoryMd);
+    sections.push("", "## Factory Library Memory", "", input.memoryMd);
   }
 
   sections.push(
@@ -184,9 +184,9 @@ function buildReviewerWorkerMd(input: { workspaceName: string; repoLabel: string
  * When `existingFiles` already contains a repo factory, preserves existing manifests/blueprints and
  * updates the Factory Foreman worker instructions instead of overwriting unrelated files.
  */
-export function buildWorkspaceFactoryFiles(
-  input: BuildWorkspaceFactoryFilesInput,
-): BuildWorkspaceFactoryFilesResult {
+export function buildFactoryFiles(
+  input: BuildFactoryFilesInput,
+): BuildFactoryFilesResult {
   const { workspace, repo, serverFactory, allowedAgents, existingFiles, redactors } = input;
   const repoLabel = `${repo.owner}/${repo.name}`;
   const cleanName = redactAll(workspace.name.trim(), redactors);
@@ -221,7 +221,7 @@ export function buildWorkspaceFactoryFiles(
       memoryMd: cleanMemory,
     });
 
-    const files: GeneratedWorkspaceFactoryFile[] = [
+    const files: GeneratedFactoryFile[] = [
       { path: existingForemanPath, language: "markdown", content: foremanContent },
     ];
     const edits: Record<string, string> = { [existingForemanPath]: foremanContent };
@@ -230,9 +230,9 @@ export function buildWorkspaceFactoryFiles(
       mode: "update",
       files,
       edits,
-      prTitle: `Promote workspace "${cleanName}" instructions to factory/`,
+      prTitle: `Promote factory "${cleanName}" instructions to factory/`,
       prBody: [
-        `Promotes standing instructions and workspace context from DeepFactory workspace **${cleanName}** (\`${workspace.id}\`) into \`factory/${existingForemanPath}\`.`,
+        `Promotes standing instructions and factory context from DeepFactory factory **${cleanName}** (\`${workspace.id}\`) into \`factory/${existingForemanPath}\`.`,
         "",
         "### Proposed files",
         `- \`factory/${existingForemanPath}\``,
@@ -245,7 +245,7 @@ export function buildWorkspaceFactoryFiles(
   const slug = sanitizeFactorySlug(cleanName);
   const description = cleanGoal
     ? cleanGoal.replace(/\s+/g, " ").slice(0, 200)
-    : `Open Factory Spec v0.2.0 factory promoted from DeepFactory workspace ${cleanName}.`;
+    : `Open Factory Spec v0.2.0 factory promoted from DeepFactory factory ${cleanName}.`;
   const harness = pickDefaultHarness(serverFactory, allowedAgents);
 
   const yamlLines = [
@@ -311,7 +311,7 @@ export function buildWorkspaceFactoryFiles(
     repoLabel,
   });
 
-  const files: GeneratedWorkspaceFactoryFile[] = [
+  const files: GeneratedFactoryFile[] = [
     { path: "factory.yaml", language: "yaml", content: factoryYaml },
     { path: "workers/foreman/worker.md", language: "markdown", content: foremanMd },
     { path: "workers/builder/worker.md", language: "markdown", content: builderMd },
@@ -327,9 +327,9 @@ export function buildWorkspaceFactoryFiles(
     mode: "create",
     files,
     edits,
-    prTitle: `Add factory/ configuration promoted from workspace "${cleanName}"`,
+    prTitle: `Add factory/ configuration promoted from factory "${cleanName}"`,
     prBody: [
-      `Promotes DeepFactory workspace **${cleanName}** (\`${workspace.id}\`) into a versioned Open Factory Spec \`v0.2.0\` \`factory/\` folder for \`${repoLabel}\`.`,
+      `Promotes DeepFactory factory **${cleanName}** (\`${workspace.id}\`) into a versioned Open Factory Spec \`v0.2.0\` \`factory/\` folder for \`${repoLabel}\`.`,
       "",
       "### Proposed files",
       ...files.map((f) => `- \`factory/${f.path}\``),
@@ -340,14 +340,14 @@ export function buildWorkspaceFactoryFiles(
 }
 
 export function resolvePromoteTargetRepo(
-  workspace: WorkspaceRecord,
+  workspace: FactoryRecord,
   requested?: RunRepoSpec,
 ): { ok: true; repo: RepoIdentity; baseBranch?: string } | { ok: false; error: string } {
   const candidate = requested ?? workspace.repos[0];
   if (!candidate) {
     return {
       ok: false,
-      error: "Attach a repository to this workspace (or pass 'repo') before promoting to factory/.",
+      error: "Attach a repository to this factory (or pass 'repo') before promoting to factory/.",
     };
   }
   const owner = candidate.owner?.trim();

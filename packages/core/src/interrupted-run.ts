@@ -136,7 +136,7 @@ export function planCutOffRun(input: {
   if (run.triggerSource?.startsWith("benchmark:")) {
     return fail("The server stopped during this benchmark, so nobody is waiting for the result. Start the benchmark again.");
   }
-  if (run.taskId && next?.id === messages[0]?.id) {
+  if (run.blueprintRunId && next?.id === messages[0]?.id) {
     return fail("The server stopped while this step was running, and its task has ended.");
   }
   const attemptStart = next?.startedAt;

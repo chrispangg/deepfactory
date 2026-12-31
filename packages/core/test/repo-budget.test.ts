@@ -94,42 +94,42 @@ function setUp(budgets: CloudAgentRunEngineOptions["budgets"] = {}, extraSecrets
     budgets,
   };
   const engine = new CloudAgentRunEngine(adapters);
-  const start = async (prompt: string, factorySource?: FactorySource, extra: { taskId?: string; parentRunId?: string } = {}) => {
-    const { run } = await engine.enqueueRun({ prompt, worker: "coder", factorySource, ...extra }, { deferWake: true });
+  const start = async (prompt: string, definitionSource?: FactorySource, extra: { blueprintRunId?: string; parentRunId?: string } = {}) => {
+    const { run } = await engine.enqueueRun({ prompt, worker: "coder", definitionSource, ...extra }, { deferWake: true });
     return engine.executeRun(run.id);
   };
-  const createTask = async (id: string, factorySource: FactorySource, budget?: TaskBudget) => {
+  const createBlueprintRun = async (id: string, definitionSource: FactorySource, budget?: TaskBudget) => {
     const now = new Date().toISOString();
     await stateStore.saveSnapshot({ id: `${id}-snapshot`, factoryName: "test", compiledIr: factory, createdAt: now });
-    await stateStore.createTask({
+    await stateStore.createBlueprintRun({
       id,
       snapshotId: `${id}-snapshot`,
       triggerSource: "test",
       prompt: "Work",
       status: "running",
       scopeStack: [],
-      factorySource,
+      definitionSource,
       budget,
       createdAt: now,
       updatedAt: now,
     });
   };
   const spend = (source: FactorySource, usd: number) => stateStore.addRepoSpending(getRepoKey(source), getSpendingDay(), usd);
-  return { dir, engine, adapters, provider, stateStore, start, createTask, spend };
+  return { dir, engine, adapters, provider, stateStore, start, createBlueprintRun, spend };
 }
 
 describe("a task of a repo's factory", () => {
   test("is stopped at its limit while the agent works, and starts nothing more", async () => {
-    const { engine, provider, start, createTask } = setUp({ repos: { maxTaskTokens: 2 * REPLY_TOKENS } });
-    await createTask("task", SHOP);
-    const run = await start("ask one; ask two; ask three", SHOP, { taskId: "task" });
+    const { engine, provider, start, createBlueprintRun } = setUp({ repos: { maxTaskTokens: 2 * REPLY_TOKENS } });
+    await createBlueprintRun("task", SHOP);
+    const run = await start("ask one; ask two; ask three", SHOP, { blueprintRunId: "task" });
     expect(run).toMatchObject({ status: "failed", errorCode: "TASK_LIMIT_REACHED" });
     expect(run.errorMessage).toContain("reached its limit of 2,100 tokens");
     expect(provider.requests).toHaveLength(2);
 
     await engine.submitFollowUp(run.id, { content: "ask four" }, { deferWake: true });
     expect(await engine.executeRun(run.id)).toMatchObject({ status: "failed", errorCode: "TASK_LIMIT_REACHED" });
-    expect((await start("ask five", SHOP, { taskId: "task" })).status).toBe("failed");
+    expect((await start("ask five", SHOP, { blueprintRunId: "task" })).status).toBe("failed");
     expect(provider.requests).toHaveLength(2);
   });
 
@@ -181,7 +181,7 @@ describe("a task of a repo's factory", () => {
     const started = await orchestrator.startTask(factory, {
       // Every agent runs this line, whatever else it's asked.
       prompt: "Work\nask one",
-      factorySource: SHOP,
+      definitionSource: SHOP,
       repo: { codeForge: SHOP.codeForge, owner: SHOP.owner, name: SHOP.name },
     });
     const { task } = await orchestrator.runUntilBlocked(started.id);
@@ -191,27 +191,27 @@ describe("a task of a repo's factory", () => {
     const { usage } = await engine.usageLimits.getTaskUsage(task);
     expect(usage.tokens).toBe(replies * REPLY_TOKENS);
     expect(await spend(SHOP, 0)).toBeCloseTo(usage.costUsd, 10);
-    const runs = await stateStore.listRunsForTask(task.id);
+    const runs = await stateStore.listRunsForBlueprintRun(task.id);
     expect(runs.filter(({ errorCode }) => errorCode === "TASK_LIMIT_REACHED").length > 0).toBe(status === "failed");
   });
 
   test("can get a lower limit from its request, but no higher one", async () => {
-    const { engine, stateStore, createTask } = setUp({ repos: { maxTaskTokens: 5_000 } });
+    const { engine, stateStore, createBlueprintRun } = setUp({ repos: { maxTaskTokens: 5_000 } });
     const limits = [];
     for (const maxTaskTokens of [undefined, 0, 9_000, 3_000]) {
       const id = `task-${maxTaskTokens}`;
-      await createTask(id, SHOP, { maxTaskTokens });
-      limits.push((await engine.usageLimits.getTaskUsage((await stateStore.getTask(id))!)).limit);
+      await createBlueprintRun(id, SHOP, { maxTaskTokens });
+      limits.push((await engine.usageLimits.getTaskUsage((await stateStore.getBlueprintRun(id))!)).limit);
     }
     expect(limits).toEqual([5_000, 5_000, 5_000, 3_000].map((maxTaskTokens) => ({ maxTaskTokens, maxTaskCostUsd: 20 })));
   });
 
   test("doesn't tell people to raise a limit they can't raise", async () => {
-    const { adapters, stateStore, createTask, spend } = setUp();
-    await createTask("task", SHOP);
-    await stateStore.updateTask("task", { status: "failed" });
+    const { adapters, stateStore, createBlueprintRun, spend } = setUp();
+    await createBlueprintRun("task", SHOP);
+    await stateStore.updateBlueprintRun("task", { status: "failed" });
     await spend(SHOP, 50);
-    const retry = new BlueprintOrchestrator(adapters).retryTask("task", { budget: { maxTaskCostUsd: 1_000 } });
+    const retry = new BlueprintOrchestrator(adapters).retryBlueprintRun("task", { budget: { maxTaskCostUsd: 1_000 } });
     await expect(retry).rejects.toThrow(/^The factory of Acme\/Shop reached its limit of \$50\.00 a day.* starts again\.$/);
   });
 });

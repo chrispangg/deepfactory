@@ -67,7 +67,7 @@ export interface ChosenFactory {
   /** Missing for the server's own factory. */
   factory?: CompiledFactory;
   factoryFiles?: FactorySourceFile[];
-  factorySource?: FactorySource;
+  definitionSource?: FactorySource;
 }
 
 const NAME_KEPT_MS = 10 * 60_000;
@@ -257,7 +257,7 @@ export class RepoFactories {
       repo: { ...rest, ...found.repo, baseBranch },
       factory: found.factory,
       factoryFiles: found.files,
-      factorySource: { ...found.repo, branch: found.branch, commit: found.commit },
+      definitionSource: { ...found.repo, branch: found.branch, commit: found.commit },
     };
   }
 }

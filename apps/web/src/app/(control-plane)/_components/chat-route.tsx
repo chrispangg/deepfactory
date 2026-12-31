@@ -140,12 +140,12 @@ function ChatLoader({
   const detail = source.kind === "task" ? source.detail : undefined;
   const graph = detail?.blueprintGraph ?? factoryData?.blueprintGraph;
   const currentWorkspaceId =
-    source.kind === "task" ? source.detail.task.workspaceId : source.detail.run.workspaceId;
+    source.kind === "task" ? source.detail.task.factoryId : source.detail.run.factoryId;
   const currentWorkspace = currentWorkspaceId
     ? {
         id: currentWorkspaceId,
         name:
-          workspaces.find((w) => w.workspace.id === currentWorkspaceId)?.workspace.name ??
+          workspaces.find((w) => w.factory.id === currentWorkspaceId)?.factory.name ??
           currentWorkspaceId,
       }
     : undefined;
@@ -226,13 +226,13 @@ function ChatLoader({
           }
           const target =
             source.kind === "task"
-              ? { taskId: source.detail.task.id }
+              ? { blueprintRunId: source.detail.task.id }
               : { runId: source.detail.run.id };
           const ok = await handleAttachToWorkspace(targetWorkspaceId, target);
           if (ok) {
             await reload({ fresh: true });
             const wsName =
-              workspaces.find((w) => w.workspace.id === targetWorkspaceId)?.workspace.name ??
+              workspaces.find((w) => w.factory.id === targetWorkspaceId)?.factory.name ??
               targetWorkspaceId;
             setBanner(`Moved to workspace '${wsName}'.`);
           }

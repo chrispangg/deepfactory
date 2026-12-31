@@ -1,4 +1,4 @@
-import type { RunRecord, TaskListItem } from "@deepagentsdk/factory-web/api";
+import type { RunRecord, BlueprintRunListItem } from "@deepagentsdk/factory-web/api";
 import { buildRequests, formatAge, groupRequests, type RequestItem, RUN_LIST_LIMIT } from "@deepagentsdk/factory-web/requests";
 import type { CliIo } from "./cli.ts";
 import { CliError } from "./cli-error.ts";
@@ -22,7 +22,7 @@ async function loadRequests(api: ServerApi, address?: string): Promise<{ active:
   if (address) await api.requireFeatures("repo-filter");
   const query = new URLSearchParams({ limit: String(RUN_LIST_LIMIT), ...(address ? { repo: address } : {}) });
   const [{ tasks }, { runs }] = await Promise.all([
-    api.request<{ tasks: TaskListItem[] }>(`/api/tasks?${query}`),
+    api.request<{ tasks: BlueprintRunListItem[] }>(`/api/tasks?${query}`),
     api.request<{ runs: RunRecord[] }>(`/api/v1/runs?${query}`),
   ]);
   const requests = buildRequests({ runs, tasks, openGates: [], loadedAt: Date.now() });

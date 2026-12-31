@@ -5,7 +5,7 @@ description: Durable database-backed multi-stage DAGs with nested scopes, condit
 
 A **Blueprint** coordinates specialized workers across a directed graph of stages (`triage` → `spec` → `implement` → `handoff`). The factory's Factory Foreman worker coordinates each work item's stages as an agent: it reads each stage's outputs, chooses the next stage, opens approvals, and can ask you a question in the task's conversation. With a mock agent, or `blueprint.foreman: rules`, the evaluator decides instead. Each worker has its own session in the task.
 
-DeepFactory persists every task as an explicit database finite-state machine in `StateStore` so tasks survive restarts and wait indefinitely on humans with zero idle sandboxes.
+DeepFactory persists every **Blueprint Run** (an execution of a Blueprint; `BlueprintRunRecord`, legacy "task") as an explicit database finite-state machine in `StateStore` so tasks survive restarts and wait indefinitely on humans with zero idle sandboxes.
 
 ## Durable DB FSM
 
@@ -124,7 +124,7 @@ If a stage's run is still stopping, wait until it has ended. You can retry a tas
 
 ## A Limit for the Whole Task
 
-`maxTaskTokens` and `maxTaskCostUsd` limit what one task may use. They count every stage, failed attempts, and all child runs with their own children:
+`maxTaskTokens` and `maxTaskCostUsd` (names retained for compatibility) limit what one Blueprint Run may use. They count every stage, failed attempts, and all child runs with their own children:
 
 ```yaml title="runtime.yaml"
 budgets:
@@ -140,7 +140,7 @@ The task then fails and says so, unless only approvals and the pull request are 
 deepfactory task retry <task-id> --max-task-tokens 4000000 --server https://foundry.example.com --token <key>
 ```
 
-Set a limit for one task with the same flags on `deepfactory run`, or with `budget` in `POST /api/tasks`. It goes before the one in `runtime.yaml`, and `0` means no limit.
+Set a limit for one Blueprint Run with the same flags on `deepfactory run`, or with `budget` in `POST /api/tasks` (legacy Blueprint Run route; canonical routes return `blueprintRunId`). It goes before the one in `runtime.yaml`, and `0` means no limit.
 
 The server counts tokens and cost from the providers' replies. A run shows a warning if [the agent calls its model itself](/docs/foundry-config/workers-and-harnesses#when-the-agent-calls-its-model-itself), so that its own report is what counts, or if [a model's price isn't known](/docs/foundry-config/studio-and-analytics#run-budget-guardrails), so that a limit in dollars doesn't count it.
 

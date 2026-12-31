@@ -1,4 +1,4 @@
-import type { GateNotifier, GateRecord, TaskSummary } from "@deepagentsdk/factory-protocol";
+import type { GateNotifier, GateRecord, BlueprintRunSummary } from "@deepagentsdk/factory-protocol";
 import type { FetchLike } from "./managed-identity.ts";
 
 export interface TeamsGateNotifierOptions {
@@ -11,7 +11,7 @@ export interface TeamsGateNotifierOptions {
 
 export function buildTeamsGateOpenedCard(
   gate: GateRecord,
-  task: TaskSummary,
+  task: BlueprintRunSummary,
   controlPlaneUrl?: string,
 ): Record<string, unknown> {
   const actions: Array<Record<string, unknown>> = [];
@@ -80,7 +80,7 @@ export class TeamsGateNotifier implements GateNotifier {
     this.fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init));
   }
 
-  async notifyGateOpened(gate: GateRecord, task: TaskSummary): Promise<void> {
+  async notifyGateOpened(gate: GateRecord, task: BlueprintRunSummary): Promise<void> {
     const payload = buildTeamsGateOpenedCard(gate, task, this.options.controlPlaneUrl);
     const res = await this.fetchImpl(this.options.webhookUrl, {
       method: "POST",
@@ -92,7 +92,7 @@ export class TeamsGateNotifier implements GateNotifier {
     }
   }
 
-  async notifyGateResolved(gate: GateRecord, task: TaskSummary): Promise<void> {
+  async notifyGateResolved(gate: GateRecord, task: BlueprintRunSummary): Promise<void> {
     const payload = {
       type: "message",
       attachments: [

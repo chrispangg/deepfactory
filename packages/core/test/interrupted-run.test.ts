@@ -7,7 +7,7 @@ const STARTED_AT = "2026-12-24T00:00:00.000Z";
 function createRun(patch: Partial<RunRecord> = {}): RunRecord {
   return {
     id: "run-1",
-    taskId: "task-1",
+    blueprintRunId: "task-1",
     scopePath: ["build"],
     stageName: "code",
     workerName: "builder",
@@ -113,7 +113,7 @@ describe("planCutOffRun", () => {
   const LATER = "2026-12-24T00:01:00.000Z";
   const repoSpec = { cloneUrl: "https://example.com/app.git", autoCreatePr: true };
   const noChanges = { filesChanged: 0, insertions: 0, deletions: 0 };
-  const createCutOff = (patch: Partial<RunRecord> = {}) => createRun({ taskId: undefined, ...patch });
+  const createCutOff = (patch: Partial<RunRecord> = {}) => createRun({ blueprintRunId: undefined, ...patch });
   const working = { ...createMessage("running"), startedAt: STARTED_AT };
   const planFor = (
     run: Partial<RunRecord> = {},
@@ -178,9 +178,9 @@ describe("planCutOffRun", () => {
 
   test("doesn't start again when nobody would collect the result", () => {
     expect(planFor({ triggerSource: "benchmark:suite:config" })).toMatchObject({ status: "failed" });
-    expect(planFor({ taskId: "task-1" })).toMatchObject({ status: "failed" });
+    expect(planFor({ blueprintRunId: "task-1" })).toMatchObject({ status: "failed" });
     const reply = { ...working, id: "msg-2" };
-    expect(planFor({ taskId: "task-1" }, [createMessage("completed"), reply])).toMatchObject({
+    expect(planFor({ blueprintRunId: "task-1" }, [createMessage("completed"), reply])).toMatchObject({
       action: "continue",
     });
   });

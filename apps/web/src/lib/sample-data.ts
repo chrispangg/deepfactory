@@ -8,10 +8,10 @@ import type {
   HealthResponse,
   InlineSubagentRecord,
   OnboardingStatus,
-  ProjectDocumentContentResponse,
-  ProjectDocumentRecord,
-  ProjectDocumentRevisionRecord,
-  ProjectTaskRecord,
+  LibraryDocumentContentResponse,
+  LibraryDocumentRecord,
+  LibraryDocumentRevisionRecord,
+  TaskRecord,
   ProviderModelsResponse,
   ProvidersListResponse,
   RepoSecretsListResponse,
@@ -26,13 +26,13 @@ import type {
   ScoreRecord,
   ScoresResponse,
   SpendAnalyticsResponse,
-  TaskDetailResponse,
-  TaskListItem,
-  TaskSessionSummary,
+  BlueprintRunDetailResponse,
+  BlueprintRunListItem,
+  BlueprintRunSessionSummary,
   WebhookDeliveriesResponse,
-  WorkspaceDetailResponse,
-  WorkspaceMessageRecord,
-  WorkspaceSummaryItem,
+  FactoryDetailResponse,
+  FactoryMessageRecord,
+  FactorySummaryItem,
 } from "@/types/api";
 
 export const SAMPLE_MODE_WRITE_NOTICE =
@@ -268,7 +268,7 @@ export const SAMPLE_FACTORY: FactoryResponse = {
 
 const GATE_OPEN_SCHEMA: GateRecord = {
   id: "gate_01j9schema_signoff",
-  taskId: "task_01j9spec_checkout",
+  blueprintRunId: "task_01j9spec_checkout",
   runId: "run_01j9spec_002",
   stageName: "spec",
   gateName: "schema_signoff",
@@ -282,7 +282,7 @@ const GATE_OPEN_SCHEMA: GateRecord = {
 
 const GATE_ANSWERED_OAUTH: GateRecord = {
   id: "gate_01j9oauth_signoff",
-  taskId: "task_01j9done_oauth",
+  blueprintRunId: "task_01j9done_oauth",
   runId: "run_01j9oauth_spec",
   stageName: "spec",
   gateName: "schema_signoff",
@@ -300,7 +300,7 @@ const GATE_ANSWERED_OAUTH: GateRecord = {
 
 const GATE_ANSWERED_EGRESS: GateRecord = {
   id: "gate_01j9egress_review",
-  taskId: "task_01j9run_egress",
+  blueprintRunId: "task_01j9run_egress",
   runId: "run_01j9egress_spec",
   stageName: "spec",
   gateName: "schema_signoff",
@@ -330,7 +330,7 @@ const ALL_SAMPLE_SCORES: Array<{ score: ScoreRecord; taskPrompt: string }> = [
   {
     score: {
       id: "scr_01j9oauth_quality",
-      taskId: "task_01j9done_oauth",
+      blueprintRunId: "task_01j9done_oauth",
       runId: "run_01j9cloud_001",
       stageName: "implement",
       scorerName: "Implementation Code Quality",
@@ -347,7 +347,7 @@ const ALL_SAMPLE_SCORES: Array<{ score: ScoreRecord; taskPrompt: string }> = [
   {
     score: {
       id: "scr_01j9oauth_sec",
-      taskId: "task_01j9done_oauth",
+      blueprintRunId: "task_01j9done_oauth",
       runId: "run_01j9cloud_001",
       stageName: "implement",
       scorerName: "Security Guardrail Audit",
@@ -364,7 +364,7 @@ const ALL_SAMPLE_SCORES: Array<{ score: ScoreRecord; taskPrompt: string }> = [
   {
     score: {
       id: "scr_01j9spec_complete",
-      taskId: "task_01j9spec_checkout",
+      blueprintRunId: "task_01j9spec_checkout",
       runId: "run_01j9spec_002",
       stageName: "spec",
       scorerName: "Spec Completeness",
@@ -427,12 +427,12 @@ export const SAMPLE_SCORES: ScoresResponse = {
 export const SAMPLE_CLOUD_RUNS: RunRecord[] = [
   {
     id: "run_01j9cloud_002",
-    taskId: "task_01j9run_egress",
+    blueprintRunId: "task_01j9run_egress",
     scopePath: [],
     stageName: "implement",
     title: "Enforce EgressProxy domain allowlist telemetry in Docker sandbox",
     triggerSource: "blueprint",
-    factoryName: "acme-engineering",
+    definitionName: "acme-engineering",
     workerName: "implementer",
     harnessType: "claude-code",
     harnessSessionId: "sess_cc_8f21a9",
@@ -472,13 +472,13 @@ export const SAMPLE_CLOUD_RUNS: RunRecord[] = [
   },
   {
     id: "run_01j9spec_002",
-    taskId: "task_01j9spec_checkout",
+    blueprintRunId: "task_01j9spec_checkout",
     scopePath: [],
     stageName: "spec",
     title: "Design idempotency keys & webhook retry ledger migration",
     triggerSource: "github-webhook",
     externalRef: "acme-eng/payments-api#412",
-    factoryName: "acme-engineering",
+    definitionName: "acme-engineering",
     workerName: "task-worker",
     harnessType: "claude-code",
     harnessSessionId: "sess_cc_3c90e1",
@@ -520,7 +520,7 @@ export const SAMPLE_CLOUD_RUNS: RunRecord[] = [
     scopePath: [],
     title: "Write EgressProxy CONNECT denial & IPv6 regression tests",
     triggerSource: "mcp-child",
-    factoryName: "acme-engineering",
+    definitionName: "acme-engineering",
     workerName: "implementer",
     harnessType: "codex",
     harnessSessionId: "sess_cdx_7b119d",
@@ -559,13 +559,13 @@ export const SAMPLE_CLOUD_RUNS: RunRecord[] = [
   },
   {
     id: "run_01j9cloud_001",
-    taskId: "task_01j9done_oauth",
+    blueprintRunId: "task_01j9done_oauth",
     scopePath: [],
     stageName: "implement",
     title: "Migrate storefront OAuth callback to PKCE with encrypted cookie state",
     triggerSource: "web",
     externalRef: "acme-eng/storefront#189",
-    factoryName: "acme-engineering",
+    definitionName: "acme-engineering",
     workerName: "implementer",
     harnessType: "codex",
     harnessSessionId: "sess_cdx_5a40f2",
@@ -611,7 +611,7 @@ export const SAMPLE_CLOUD_RUNS: RunRecord[] = [
     scopePath: [],
     title: "Generate OpenAPI 3.1 client types from payments-api schema",
     triggerSource: "slack",
-    factoryName: "acme-engineering",
+    definitionName: "acme-engineering",
     workerName: "task-worker",
     harnessType: "gemini-cli",
     model: "gemini-2.5-pro",
@@ -635,7 +635,7 @@ export const SAMPLE_CLOUD_RUNS: RunRecord[] = [
     scopePath: [],
     title: "Harden Stripe invoice.payment_failed webhook deduplication",
     triggerSource: "cron",
-    factoryName: "acme-engineering",
+    definitionName: "acme-engineering",
     workerName: "implementer",
     harnessType: "opencode",
     harnessSessionId: "sess_oc_9102d8",
@@ -679,7 +679,7 @@ export const SAMPLE_CLOUD_RUNS: RunRecord[] = [
     scopePath: [],
     title: "Bump the storefront base image to Node 22",
     triggerSource: "web",
-    factoryName: "acme-engineering",
+    definitionName: "acme-engineering",
     workerName: "implementer",
     harnessType: "codex",
     harnessSessionId: "sess_cdx_1c77e0",
@@ -888,7 +888,7 @@ type SampleEvent = EventRecord["event"];
 
 /** Numbers a run's events, given as [time, event] pairs. */
 function sampleEvents(
-  run: Pick<EventRecord, "runId" | "taskId" | "stageName">,
+  run: Pick<EventRecord, "runId" | "blueprintRunId" | "stageName">,
   entries: Array<[ts: string, ...events: SampleEvent[]]>,
 ): EventRecord[] {
   return entries
@@ -936,7 +936,7 @@ const RUN_EVENTS_BY_ID: Record<string, EventRecord[]> = {
     ],
   ]),
   run_01j9egress_triage: sampleEvents(
-    { runId: "run_01j9egress_triage", taskId: "task_01j9run_egress", stageName: "triage" },
+    { runId: "run_01j9egress_triage", blueprintRunId: "task_01j9run_egress", stageName: "triage" },
     [
       [
         "2026-12-22T20:01:10.000Z",
@@ -957,7 +957,7 @@ const RUN_EVENTS_BY_ID: Record<string, EventRecord[]> = {
     ],
   ),
   run_01j9egress_spec: sampleEvents(
-    { runId: "run_01j9egress_spec", taskId: "task_01j9run_egress", stageName: "spec" },
+    { runId: "run_01j9egress_spec", blueprintRunId: "task_01j9run_egress", stageName: "spec" },
     [
       [
         "2026-12-22T20:04:40.000Z",
@@ -993,7 +993,7 @@ const RUN_EVENTS_BY_ID: Record<string, EventRecord[]> = {
     ],
   ),
   run_01j9cloud_002: sampleEvents(
-    { runId: "run_01j9cloud_002", taskId: "task_01j9run_egress", stageName: "implement" },
+    { runId: "run_01j9cloud_002", blueprintRunId: "task_01j9run_egress", stageName: "implement" },
     [
       [
         "2026-12-22T21:12:09.000Z",
@@ -1124,7 +1124,7 @@ const RUN_EVENTS_BY_ID: Record<string, EventRecord[]> = {
     ],
   ),
   run_01j9spec_001: sampleEvents(
-    { runId: "run_01j9spec_001", taskId: "task_01j9spec_checkout", stageName: "triage" },
+    { runId: "run_01j9spec_001", blueprintRunId: "task_01j9spec_checkout", stageName: "triage" },
     [
       [
         "2026-12-22T21:31:00.000Z",
@@ -1150,7 +1150,7 @@ const RUN_EVENTS_BY_ID: Record<string, EventRecord[]> = {
     ],
   ),
   run_01j9spec_002: sampleEvents(
-    { runId: "run_01j9spec_002", taskId: "task_01j9spec_checkout", stageName: "spec" },
+    { runId: "run_01j9spec_002", blueprintRunId: "task_01j9spec_checkout", stageName: "spec" },
     [
       [
         "2026-12-22T21:35:06.000Z",
@@ -1233,7 +1233,7 @@ const RUN_EVENTS_BY_ID: Record<string, EventRecord[]> = {
     ],
   ]),
   run_01j9oauth_spec: sampleEvents(
-    { runId: "run_01j9oauth_spec", taskId: "task_01j9done_oauth", stageName: "spec" },
+    { runId: "run_01j9oauth_spec", blueprintRunId: "task_01j9done_oauth", stageName: "spec" },
     [
       [
         "2026-12-22T17:02:00.000Z",
@@ -1265,7 +1265,7 @@ const RUN_EVENTS_BY_ID: Record<string, EventRecord[]> = {
     ],
   ),
   run_01j9cloud_001: sampleEvents(
-    { runId: "run_01j9cloud_001", taskId: "task_01j9done_oauth", stageName: "implement" },
+    { runId: "run_01j9cloud_001", blueprintRunId: "task_01j9done_oauth", stageName: "implement" },
     [
       [
         "2026-12-22T17:20:06.000Z",
@@ -1302,7 +1302,7 @@ const RUN_EVENTS_BY_ID: Record<string, EventRecord[]> = {
     ],
   ),
   run_01j9oauth_handoff: sampleEvents(
-    { runId: "run_01j9oauth_handoff", taskId: "task_01j9done_oauth", stageName: "handoff" },
+    { runId: "run_01j9oauth_handoff", blueprintRunId: "task_01j9done_oauth", stageName: "handoff" },
     [
       [
         "2026-12-22T18:05:45.000Z",
@@ -1820,7 +1820,7 @@ CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS idx_webhook_retry_provider_delive
   },
 };
 
-export const SAMPLE_TASKS: TaskListItem[] = [
+export const SAMPLE_TASKS: BlueprintRunListItem[] = [
   {
     task: {
       id: "task_01j9spec_checkout",
@@ -1841,7 +1841,7 @@ export const SAMPLE_TASKS: TaskListItem[] = [
     ],
     agents: [{ harnessType: "claude-code", model: "claude-sonnet-4-6" }],
     openGate: GATE_OPEN_SCHEMA,
-    scores: ALL_SAMPLE_SCORES.filter((s) => s.score.taskId === "task_01j9spec_checkout").map(
+    scores: ALL_SAMPLE_SCORES.filter((s) => s.score.blueprintRunId === "task_01j9spec_checkout").map(
       (s) => s.score,
     ),
   },
@@ -1890,20 +1890,20 @@ export const SAMPLE_TASKS: TaskListItem[] = [
       { harnessType: "claude-code", model: "claude-sonnet-4-6" },
       { harnessType: "codex", model: "gpt-5-codex" },
     ],
-    scores: ALL_SAMPLE_SCORES.filter((s) => s.score.taskId === "task_01j9done_oauth").map(
+    scores: ALL_SAMPLE_SCORES.filter((s) => s.score.blueprintRunId === "task_01j9done_oauth").map(
       (s) => s.score,
     ),
   },
 ];
 
-const TASK_DETAILS_BY_ID: Record<string, TaskDetailResponse> = {
+const TASK_DETAILS_BY_ID: Record<string, BlueprintRunDetailResponse> = {
   task_01j9spec_checkout: {
     task: SAMPLE_TASKS[0]!.task,
     stages: SAMPLE_TASKS[0]!.stages,
     runs: [
       {
         id: "run_01j9spec_001",
-        taskId: "task_01j9spec_checkout",
+        blueprintRunId: "task_01j9spec_checkout",
         scopePath: [],
         stageName: "triage",
         title: "Triage checkout idempotency scope",
@@ -1926,7 +1926,7 @@ const TASK_DETAILS_BY_ID: Record<string, TaskDetailResponse> = {
     runs: [
       {
         id: "run_01j9egress_triage",
-        taskId: "task_01j9run_egress",
+        blueprintRunId: "task_01j9run_egress",
         scopePath: [],
         stageName: "triage",
         workerName: "task-worker",
@@ -1938,7 +1938,7 @@ const TASK_DETAILS_BY_ID: Record<string, TaskDetailResponse> = {
       },
       {
         id: "run_01j9egress_spec",
-        taskId: "task_01j9run_egress",
+        blueprintRunId: "task_01j9run_egress",
         scopePath: [],
         stageName: "spec",
         workerName: "task-worker",
@@ -1960,7 +1960,7 @@ const TASK_DETAILS_BY_ID: Record<string, TaskDetailResponse> = {
     runs: [
       {
         id: "run_01j9oauth_triage",
-        taskId: "task_01j9done_oauth",
+        blueprintRunId: "task_01j9done_oauth",
         scopePath: [],
         stageName: "triage",
         workerName: "task-worker",
@@ -1972,7 +1972,7 @@ const TASK_DETAILS_BY_ID: Record<string, TaskDetailResponse> = {
       },
       {
         id: "run_01j9oauth_spec",
-        taskId: "task_01j9done_oauth",
+        blueprintRunId: "task_01j9done_oauth",
         scopePath: [],
         stageName: "spec",
         workerName: "task-worker",
@@ -1985,7 +1985,7 @@ const TASK_DETAILS_BY_ID: Record<string, TaskDetailResponse> = {
       SAMPLE_CLOUD_RUNS.find((r) => r.id === "run_01j9cloud_001")!,
       {
         id: "run_01j9oauth_handoff",
-        taskId: "task_01j9done_oauth",
+        blueprintRunId: "task_01j9done_oauth",
         scopePath: [],
         stageName: "handoff",
         workerName: "foreman",
@@ -2524,12 +2524,12 @@ export const SAMPLE_FACTORY_FILES: FactoryFilesResponse = {
 };
 
 /** Adds the worker sessions shown under a sample task, worked out from its runs. */
-function withSampleSessions(detail: TaskDetailResponse): TaskDetailResponse {
+function withSampleSessions(detail: BlueprintRunDetailResponse): BlueprintRunDetailResponse {
   const runs = detail.runs;
   if (runs.length === 0) return detail;
   const rootWorker = "foreman";
   const rootId = `sess-sample-${detail.task.id}-root`;
-  const root: TaskSessionSummary = {
+  const root: BlueprintRunSessionSummary = {
     id: rootId,
     workerName: rootWorker,
     isRoot: true,
@@ -2541,7 +2541,7 @@ function withSampleSessions(detail: TaskDetailResponse): TaskDetailResponse {
     startedAt: detail.task.createdAt,
     updatedAt: detail.task.createdAt,
   };
-  const byWorker = new Map<string, TaskSessionSummary>([
+  const byWorker = new Map<string, BlueprintRunSessionSummary>([
     [rootWorker, root],
   ]);
   const sessionByRun = new Map<string, string>();
@@ -2615,8 +2615,8 @@ function withSampleSessions(detail: TaskDetailResponse): TaskDetailResponse {
   };
 }
 
-export function getSampleTaskDetail(taskId: string): TaskDetailResponse | null {
-  const detail = TASK_DETAILS_BY_ID[taskId];
+export function getSampleTaskDetail(blueprintRunId: string): BlueprintRunDetailResponse | null {
+  const detail = TASK_DETAILS_BY_ID[blueprintRunId];
   return detail ? withSampleSessions(detail) : null;
 }
 
@@ -2950,16 +2950,16 @@ export const SAMPLE_ONBOARDING: OnboardingStatus = {
   configuredProviders: 4,
 };
 
-export const SAMPLE_WORKSPACES: WorkspaceSummaryItem[] = [
+export const SAMPLE_WORKSPACES: FactorySummaryItem[] = [
   {
-    workspace: {
+    factory: {
       id: "ws-sample-storefront",
       name: "storefront",
       goal: "Coordinate checkout migration, EgressProxy hardening, and OAuth cleanup.",
       instructions:
         "Prefer small focused PRs with unit tests. Route schema migrations through the Blueprint for signoff.",
-      factoryChoice: "auto",
-      factoryName: "acme-engineering",
+      definitionMode: "auto",
+      definitionName: "acme-engineering",
       repos: [
         { codeForge: "github", owner: "acme-eng", name: "storefront", baseBranch: "main" },
         { codeForge: "github", owner: "acme-eng", name: "payments-api", baseBranch: "main" },
@@ -2973,16 +2973,16 @@ export const SAMPLE_WORKSPACES: WorkspaceSummaryItem[] = [
       updatedAt: "2026-12-23T09:15:00.000Z",
     },
     activeRunsCount: 1,
-    activeTasksCount: 2,
+    activeBlueprintRunsCount: 2,
     openGatesCount: 1,
   },
   {
-    workspace: {
+    factory: {
       id: "ws-sample-notes",
       name: "architecture-notes",
       goal: "Zero-repo research & planning workspace for Q1 platform RFCs.",
-      factoryChoice: "server",
-      factoryName: "acme-engineering",
+      definitionMode: "server",
+      definitionName: "acme-engineering",
       repos: [],
       status: "active",
       version: 1,
@@ -2991,16 +2991,16 @@ export const SAMPLE_WORKSPACES: WorkspaceSummaryItem[] = [
       updatedAt: "2026-12-22T12:30:00.000Z",
     },
     activeRunsCount: 0,
-    activeTasksCount: 0,
+    activeBlueprintRunsCount: 0,
     openGatesCount: 0,
   },
 ];
 
-const SAMPLE_WORKSPACE_MESSAGES: Record<string, WorkspaceMessageRecord[]> = {
+const SAMPLE_WORKSPACE_MESSAGES: Record<string, FactoryMessageRecord[]> = {
   "ws-sample-storefront": [
     {
       id: "wmsg_sample_01",
-      workspaceId: "ws-sample-storefront",
+      factoryId: "ws-sample-storefront",
       seq: 1,
       role: "user",
       content:
@@ -3009,7 +3009,7 @@ const SAMPLE_WORKSPACE_MESSAGES: Record<string, WorkspaceMessageRecord[]> = {
     },
     {
       id: "wmsg_sample_02",
-      workspaceId: "ws-sample-storefront",
+      factoryId: "ws-sample-storefront",
       seq: 2,
       role: "assistant",
       content:
@@ -3039,7 +3039,7 @@ const SAMPLE_WORKSPACE_MESSAGES: Record<string, WorkspaceMessageRecord[]> = {
     },
     {
       id: "wmsg_sample_03",
-      workspaceId: "ws-sample-storefront",
+      factoryId: "ws-sample-storefront",
       seq: 3,
       role: "assistant",
       content:
@@ -3051,7 +3051,7 @@ const SAMPLE_WORKSPACE_MESSAGES: Record<string, WorkspaceMessageRecord[]> = {
   "ws-sample-notes": [
     {
       id: "wmsg_sample_notes_01",
-      workspaceId: "ws-sample-notes",
+      factoryId: "ws-sample-notes",
       seq: 1,
       role: "assistant",
       content:
@@ -3061,42 +3061,42 @@ const SAMPLE_WORKSPACE_MESSAGES: Record<string, WorkspaceMessageRecord[]> = {
   ],
 };
 
-export function getSampleWorkspaceDetail(workspaceId: string): WorkspaceDetailResponse | null {
-  const summary = SAMPLE_WORKSPACES.find((item) => item.workspace.id === workspaceId);
+export function getSampleWorkspaceDetail(factoryId: string): FactoryDetailResponse | null {
+  const summary = SAMPLE_WORKSPACES.find((item) => item.factory.id === factoryId);
   if (!summary) return null;
-  if (workspaceId === "ws-sample-storefront") {
+  if (factoryId === "ws-sample-storefront") {
     const linkedTasks = SAMPLE_TASKS.filter((item) =>
       ["task_01j9spec_checkout", "task_01j9run_egress"].includes(item.task.id),
-    ).map((item) => ({ ...item.task, workspaceId }));
+    ).map((item) => ({ ...item.task, factoryId }));
     const linkedRuns = SAMPLE_CLOUD_RUNS.filter((run) =>
       ["run_01j9cloud_000", "run_01j9cloud_002"].includes(run.id),
-    ).map((run) => ({ ...run, workspaceId }));
+    ).map((run) => ({ ...run, factoryId }));
     const taskIds = new Set(linkedTasks.map((t) => t.id));
-    const linkedGates = SAMPLE_OPEN_GATES.filter((g) => taskIds.has(g.gate.taskId)).map(
+    const linkedGates = SAMPLE_OPEN_GATES.filter((g) => taskIds.has(g.gate.blueprintRunId)).map(
       (g) => g.gate,
     );
     return {
-      workspace: summary.workspace,
-      messages: SAMPLE_WORKSPACE_MESSAGES[workspaceId] ?? [],
+      factory: summary.factory,
+      messages: SAMPLE_WORKSPACE_MESSAGES[factoryId] ?? [],
       runs: linkedRuns,
-      tasks: linkedTasks,
+      blueprintRuns: linkedTasks,
       gates: linkedGates,
     };
   }
   return {
-    workspace: summary.workspace,
-    messages: SAMPLE_WORKSPACE_MESSAGES[workspaceId] ?? [],
+    factory: summary.factory,
+    messages: SAMPLE_WORKSPACE_MESSAGES[factoryId] ?? [],
     runs: [],
-    tasks: [],
+    blueprintRuns: [],
     gates: [],
   };
 }
 
-const SAMPLE_PROJECT_TASKS: Record<string, ProjectTaskRecord[]> = {
+const SAMPLE_PROJECT_TASKS: Record<string, TaskRecord[]> = {
   "ws-sample-storefront": [
     {
       id: "ptask_sample_1",
-      workspaceId: "ws-sample-storefront",
+      factoryId: "ws-sample-storefront",
       taskKey: "DF-1",
       title: "Add idempotency keys & webhook retry ledger migration",
       description: "Ensure retried checkouts never charge twice and duplicate webhooks return 200.",
@@ -3105,7 +3105,7 @@ const SAMPLE_PROJECT_TASKS: Record<string, ProjectTaskRecord[]> = {
       tags: ["payments", "migration"],
       notes: "Waiting on schema_signoff gate for 0014_idempotency_ledger.sql.",
       linkedRunIds: ["run_01j9spec_002"],
-      linkedTaskIds: ["task_01j9spec_checkout"],
+      linkedBlueprintRunIds: ["task_01j9spec_checkout"],
       prRefs: [],
       version: 2,
       createdAt: "2026-12-22T21:30:00.000Z",
@@ -3113,7 +3113,7 @@ const SAMPLE_PROJECT_TASKS: Record<string, ProjectTaskRecord[]> = {
     },
     {
       id: "ptask_sample_2",
-      workspaceId: "ws-sample-storefront",
+      factoryId: "ws-sample-storefront",
       taskKey: "DF-2",
       title: "Enforce EgressProxy domain allowlist telemetry",
       description: "Emit redacted egress_blocked audit events for HTTP and CONNECT tunnels.",
@@ -3122,7 +3122,7 @@ const SAMPLE_PROJECT_TASKS: Record<string, ProjectTaskRecord[]> = {
       tags: ["security", "sandbox"],
       notes: "Implement stage running unit tests; child sub-agent added 9 IPv6/CONNECT tests.",
       linkedRunIds: ["run_01j9cloud_002"],
-      linkedTaskIds: ["task_01j9run_egress"],
+      linkedBlueprintRunIds: ["task_01j9run_egress"],
       prRefs: [],
       version: 3,
       createdAt: "2026-12-22T20:00:00.000Z",
@@ -3130,7 +3130,7 @@ const SAMPLE_PROJECT_TASKS: Record<string, ProjectTaskRecord[]> = {
     },
     {
       id: "ptask_sample_3",
-      workspaceId: "ws-sample-storefront",
+      factoryId: "ws-sample-storefront",
       taskKey: "DF-3",
       title: "Bump storefront base image to Node 22",
       status: "in_review",
@@ -3138,7 +3138,7 @@ const SAMPLE_PROJECT_TASKS: Record<string, ProjectTaskRecord[]> = {
       tags: ["infra"],
       notes: "PR #191 opened with passing Docker build.",
       linkedRunIds: ["run_01j9cloud_000"],
-      linkedTaskIds: [],
+      linkedBlueprintRunIds: [],
       prRefs: [
         {
           url: "https://github.com/acme-eng/storefront/pull/191",
@@ -3153,14 +3153,14 @@ const SAMPLE_PROJECT_TASKS: Record<string, ProjectTaskRecord[]> = {
     },
     {
       id: "ptask_sample_4",
-      workspaceId: "ws-sample-storefront",
+      factoryId: "ws-sample-storefront",
       taskKey: "DF-4",
       title: "Audit checkout error copy for currency mismatch edge cases",
       status: "queued",
       priority: "low",
       tags: ["ux", "checkout"],
       linkedRunIds: [],
-      linkedTaskIds: [],
+      linkedBlueprintRunIds: [],
       prRefs: [],
       version: 1,
       createdAt: "2026-12-23T08:40:00.000Z",
@@ -3169,14 +3169,14 @@ const SAMPLE_PROJECT_TASKS: Record<string, ProjectTaskRecord[]> = {
   ],
 };
 
-const SAMPLE_PROJECT_DOCUMENTS: Record<string, ProjectDocumentRecord[]> = {
+const SAMPLE_PROJECT_DOCUMENTS: Record<string, LibraryDocumentRecord[]> = {
   "ws-sample-storefront": [
     {
       id: "pdoc_sample_mem",
-      workspaceId: "ws-sample-storefront",
+      factoryId: "ws-sample-storefront",
       path: "MEMORY.md",
       contentType: "text/markdown; charset=utf-8",
-      blobKey: "workspaces/ws-sample-storefront/blobs/sample-mem-v2",
+      blobKey: "factories/ws-sample-storefront/blobs/sample-mem-v2",
       sizeBytes: 312,
       version: 2,
       etag: "sample-mem-v2",
@@ -3186,10 +3186,10 @@ const SAMPLE_PROJECT_DOCUMENTS: Record<string, ProjectDocumentRecord[]> = {
     },
     {
       id: "pdoc_sample_pref",
-      workspaceId: "ws-sample-storefront",
+      factoryId: "ws-sample-storefront",
       path: "preferences.md",
       contentType: "text/markdown; charset=utf-8",
-      blobKey: "workspaces/ws-sample-storefront/blobs/sample-pref-v1",
+      blobKey: "factories/ws-sample-storefront/blobs/sample-pref-v1",
       sizeBytes: 184,
       version: 1,
       etag: "sample-pref-v1",
@@ -3199,10 +3199,10 @@ const SAMPLE_PROJECT_DOCUMENTS: Record<string, ProjectDocumentRecord[]> = {
     },
     {
       id: "pdoc_sample_plan",
-      workspaceId: "ws-sample-storefront",
+      factoryId: "ws-sample-storefront",
       path: "plans/checkout-idempotency.md",
       contentType: "text/markdown; charset=utf-8",
-      blobKey: "workspaces/ws-sample-storefront/blobs/sample-plan-v1",
+      blobKey: "factories/ws-sample-storefront/blobs/sample-plan-v1",
       sizeBytes: 428,
       version: 1,
       etag: "sample-plan-v1",
@@ -3212,10 +3212,10 @@ const SAMPLE_PROJECT_DOCUMENTS: Record<string, ProjectDocumentRecord[]> = {
     },
     {
       id: "pdoc_sample_internal",
-      workspaceId: "ws-sample-storefront",
+      factoryId: "ws-sample-storefront",
       path: "internal/egress-audit-run_01j9cloud_002.md",
       contentType: "text/markdown; charset=utf-8",
-      blobKey: "workspaces/ws-sample-storefront/blobs/sample-internal-v1",
+      blobKey: "factories/ws-sample-storefront/blobs/sample-internal-v1",
       sizeBytes: 290,
       version: 1,
       etag: "sample-internal-v1",
@@ -3243,13 +3243,13 @@ const SAMPLE_PROJECT_DOCUMENT_TEXT: Record<string, Record<number, string>> = {
   },
 };
 
-const SAMPLE_PROJECT_DOCUMENT_REVISIONS: Record<string, ProjectDocumentRevisionRecord[]> = {
+const SAMPLE_PROJECT_DOCUMENT_REVISIONS: Record<string, LibraryDocumentRevisionRecord[]> = {
   pdoc_sample_mem: [
     {
       id: "prev_sample_mem_2",
       documentId: "pdoc_sample_mem",
       version: 2,
-      blobKey: "workspaces/ws-sample-storefront/blobs/sample-mem-v2",
+      blobKey: "factories/ws-sample-storefront/blobs/sample-mem-v2",
       sizeBytes: 312,
       authorKind: "manager",
       summary: "Recorded migration 0014 gate and EgressProxy test status",
@@ -3259,7 +3259,7 @@ const SAMPLE_PROJECT_DOCUMENT_REVISIONS: Record<string, ProjectDocumentRevisionR
       id: "prev_sample_mem_1",
       documentId: "pdoc_sample_mem",
       version: 1,
-      blobKey: "workspaces/ws-sample-storefront/blobs/sample-mem-v1",
+      blobKey: "factories/ws-sample-storefront/blobs/sample-mem-v1",
       sizeBytes: 102,
       authorKind: "human",
       summary: "Initial workspace memory",
@@ -3268,19 +3268,19 @@ const SAMPLE_PROJECT_DOCUMENT_REVISIONS: Record<string, ProjectDocumentRevisionR
   ],
 };
 
-export function getSampleProjectTasks(workspaceId: string): ProjectTaskRecord[] {
-  return SAMPLE_PROJECT_TASKS[workspaceId] ?? [];
+export function getSampleProjectTasks(factoryId: string): TaskRecord[] {
+  return SAMPLE_PROJECT_TASKS[factoryId] ?? [];
 }
 
-export function getSampleProjectDocuments(workspaceId: string): ProjectDocumentRecord[] {
-  return SAMPLE_PROJECT_DOCUMENTS[workspaceId] ?? [];
+export function getSampleProjectDocuments(factoryId: string): LibraryDocumentRecord[] {
+  return SAMPLE_PROJECT_DOCUMENTS[factoryId] ?? [];
 }
 
 export function getSampleProjectDocumentContent(
-  workspaceId: string,
+  factoryId: string,
   target: { id?: string; path?: string; version?: number },
-): ProjectDocumentContentResponse | null {
-  const docs = SAMPLE_PROJECT_DOCUMENTS[workspaceId] ?? [];
+): LibraryDocumentContentResponse | null {
+  const docs = SAMPLE_PROJECT_DOCUMENTS[factoryId] ?? [];
   const doc = docs.find((d) =>
     target.id ? d.id === target.id : target.path ? d.path === target.path : false,
   );
@@ -3295,10 +3295,10 @@ export function getSampleProjectDocumentContent(
 }
 
 export function getSampleProjectDocumentRevisions(
-  workspaceId: string,
+  factoryId: string,
   documentId: string,
-): ProjectDocumentRevisionRecord[] {
-  const docs = SAMPLE_PROJECT_DOCUMENTS[workspaceId] ?? [];
+): LibraryDocumentRevisionRecord[] {
+  const docs = SAMPLE_PROJECT_DOCUMENTS[factoryId] ?? [];
   const doc = docs.find((d) => d.id === documentId);
   if (!doc) return [];
   return (

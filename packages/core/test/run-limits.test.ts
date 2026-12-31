@@ -66,7 +66,7 @@ const REPO_FACTORY = {
   scorers: {},
 } as unknown as CompiledFactory;
 /** What a run of the server's own factory (`undefined`) or a repo's needs. */
-const from = (factorySource?: FactorySource) => (factorySource ? { factorySource, factory: REPO_FACTORY } : {});
+const from = (definitionSource?: FactorySource) => (definitionSource ? { definitionSource, factory: REPO_FACTORY } : {});
 
 /** Runs its prompt as a shell script. */
 const SHELL: HarnessAdapter = {
@@ -129,8 +129,8 @@ function setUp(options: { limits?: Partial<SandboxLimits>; concurrency?: number 
   git("init", "-q", "-b", "main");
   git("commit", "-q", "--allow-empty", "-m", "first");
   const repo: RunRepoSpec = { codeForge: "github", owner: "acme", name: "shop" };
-  const enqueue = async (prompt: string, factorySource?: FactorySource, parentRunId?: string) =>
-    (await engine.enqueueRun({ prompt, ...from(factorySource), parentRunId })).run.id;
+  const enqueue = async (prompt: string, definitionSource?: FactorySource, parentRunId?: string) =>
+    (await engine.enqueueRun({ prompt, ...from(definitionSource), parentRunId })).run.id;
   return { engine, stateStore, sandbox, enqueue, repo, adapters };
 }
 
@@ -189,10 +189,10 @@ describe("a run", () => {
     if (!compiled.ok) throw new Error("The sample factory doesn't compile");
     const { engine, sandbox, stateStore, adapters } = setUp();
     const orchestrator = new BlueprintOrchestrator({ ...adapters, runEngine: engine });
-    const task = await orchestrator.startTask(compiled.factory, { prompt: "true", factorySource: SOURCE });
+    const task = await orchestrator.startTask(compiled.factory, { prompt: "true", definitionSource: SOURCE });
     await orchestrator.runUntilBlocked(task.id);
     expect(sandbox.requests[0]).toMatchObject({ isServerFactory: false });
-    expect((await stateStore.listRuns({}))[0]).toMatchObject({ factorySource: SOURCE });
+    expect((await stateStore.listRuns({}))[0]).toMatchObject({ definitionSource: SOURCE });
   });
 
   test("of a Blueprint stage keeps its place in line, however slow the database is", async () => {
@@ -218,13 +218,13 @@ describe("a run", () => {
 
   // Each answer takes half as long as the one before it, so stages that don't wait for each other swap.
   test.each([
-    ["the approvals", "listGatesForTask", undefined],
-    ["the runs", "listRunsForTask", undefined],
-    ["the runs", "listRunsForTask", SOURCE],
+    ["the approvals", "listGatesForBlueprintRun", undefined],
+    ["the runs", "listRunsForBlueprintRun", undefined],
+    ["the runs", "listRunsForBlueprintRun", SOURCE],
     ["what the task used", "listRunTree", undefined],
     ["what the repo spent", "addRepoSpending", SOURCE],
     ["a stage's first events", "appendEvent", undefined],
-  ] as const)("of stages at the same time starts in order while the database is slow with %s (%#)", async (_, method, factorySource) => {
+  ] as const)("of stages at the same time starts in order while the database is slow with %s (%#)", async (_, method, definitionSource) => {
     const names = ["api", "page", "guide"];
     const factory = buildParallelFactory(names.map((name) => buildStage(name)));
     const { engine, stateStore, adapters } = setUp({ concurrency: 1 });
@@ -235,9 +235,9 @@ describe("a run", () => {
       return answer(...args);
     };
     const orchestrator = new BlueprintOrchestrator({ ...adapters, runEngine: engine });
-    const { id } = await orchestrator.startTask(factory, { prompt: "true", factorySource });
+    const { id } = await orchestrator.startTask(factory, { prompt: "true", definitionSource });
     expect((await orchestrator.runUntilBlocked(id)).task).toMatchObject({ status: "completed" });
-    const runs = (await stateStore.listRunsForTask(id)).filter(({ stageName }) => stageName);
+    const runs = (await stateStore.listRunsForBlueprintRun(id)).filter(({ stageName }) => stageName);
     runs.sort((a, b) => a.startedAt.localeCompare(b.startedAt));
     expect(runs.map(({ stageName }) => stageName)).toEqual(names);
   });
@@ -265,47 +265,47 @@ describe("a run", () => {
     const factory = buildParallelFactory([group, buildStage("page")]);
     const { id } = await orchestrator.startTask(factory, { prompt: "The database changes" });
     await orchestrator.runUntilBlocked(id);
-    const names = (await stateStore.listRunsForTask(id)).flatMap(({ stageName }) => stageName ?? []);
+    const names = (await stateStore.listRunsForBlueprintRun(id)).flatMap(({ stageName }) => stageName ?? []);
     expect(names).toEqual(expected);
   });
 
   test("keeps its limits in the sandbox that opens a task's pull request", async () => {
     const { engine, sandbox, repo } = setUp({ limits: { diskGb: 5 } });
-    for (const factorySource of [undefined, SOURCE]) {
-      const { id } = (await engine.enqueueRun({ prompt: "echo done > work.txt", repo, ...from(factorySource) })).run;
+    for (const definitionSource of [undefined, SOURCE]) {
+      const { id } = (await engine.enqueueRun({ prompt: "echo done > work.txt", repo, ...from(definitionSource) })).run;
       await engine.executeRun(id);
       sandbox.requests.length = 0;
       const stopHere = async () => {
         throw new Error("Not pushed.");
       };
-      const options = { repo, taskId: "task", summary: "Done.", onBeforePush: stopHere, onPushStarted: stopHere };
+      const options = { repo, blueprintRunId: "task", summary: "Done.", onBeforePush: stopHere, onPushStarted: stopHere };
       await expect(engine.openPullRequest(id, options)).rejects.toThrow("Not pushed.");
       expect(sandbox.requests).toMatchObject([
-        { isServerFactory: !factorySource, limits: { vcpus: 2, memoryGb: 4, diskGb: 5, hours: 2 } },
+        { isServerFactory: !definitionSource, limits: { vcpus: 2, memoryGb: 4, diskGb: 5, hours: 2 } },
       ]);
     }
   });
 
   describe("of a stage that worked at the same time as another", () => {
-    async function setUpMerge(factorySource?: FactorySource) {
+    async function setUpMerge(definitionSource?: FactorySource) {
       const { engine, sandbox, stateStore, repo } = setUp({ limits: { diskGb: 5 } });
       const branches: Array<{ stage: string; run: RunRecord }> = [];
       for (const stage of ["api", "page"]) {
-        const { id } = (await engine.enqueueRun({ prompt: `echo done > ${stage}.txt`, repo, ...from(factorySource) })).run;
+        const { id } = (await engine.enqueueRun({ prompt: `echo done > ${stage}.txt`, repo, ...from(definitionSource) })).run;
         await engine.executeRun(id);
         branches.push({ stage, run: (await stateStore.getRun(id))! });
       }
       sandbox.requests.length = 0;
       const factory = { name: "test", workers: {}, runners: {}, scorers: {} } as unknown as CompiledFactory;
-      return { sandbox, merge: () => engine.mergeStages({ factory, repo, taskId: "task", branches }) };
+      return { sandbox, merge: () => engine.mergeStages({ factory, repo, blueprintRunId: "task", branches }) };
     }
 
     test("keeps its limits in the sandbox that merges their work", async () => {
-      for (const factorySource of [undefined, SOURCE]) {
-        const { sandbox, merge } = await setUpMerge(factorySource);
+      for (const definitionSource of [undefined, SOURCE]) {
+        const { sandbox, merge } = await setUpMerge(definitionSource);
         expect(await merge()).toMatchObject({ conflicts: [], gitOutcome: { filesChanged: 2 } });
         expect(sandbox.requests).toMatchObject([
-          { isServerFactory: !factorySource, limits: { vcpus: 2, memoryGb: 4, diskGb: 5, hours: 2 } },
+          { isServerFactory: !definitionSource, limits: { vcpus: 2, memoryGb: 4, diskGb: 5, hours: 2 } },
         ]);
       }
     });

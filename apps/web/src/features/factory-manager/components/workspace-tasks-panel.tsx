@@ -30,22 +30,22 @@ import { chatRoute } from "@/lib/control-plane-routes";
 import type { RequestItem } from "@/lib/requests";
 import { cn } from "@/lib/utils";
 import type {
-  CreateProjectTaskRequest,
+  CreateTaskRequest,
   GateRecord,
-  ProjectTaskPriority,
-  ProjectTaskPrRef,
-  ProjectTaskRecord,
-  ProjectTaskStatus,
-  RunRecord,
+  TaskPriority,
+  TaskPrRef,
   TaskRecord,
-  UpdateProjectTaskRequest,
+  TaskStatus,
+  RunRecord,
+  BlueprintRunRecord,
+  UpdateTaskRequest,
 } from "@/types/api";
 import type { TaskMutationResult } from "../hooks/use-factory-manager-workspace";
 
 export type TaskBoardViewMode = "list" | "kanban";
 
 const STATUS_META: Record<
-  ProjectTaskStatus,
+  TaskStatus,
   { label: string; badgeClass: string; signal?: boolean }
 > = {
   queued: {
@@ -75,7 +75,7 @@ const STATUS_META: Record<
   },
 };
 
-const PRIORITY_META: Record<ProjectTaskPriority, { label: string; className: string }> = {
+const PRIORITY_META: Record<TaskPriority, { label: string; className: string }> = {
   urgent: {
     label: "Urgent",
     className: "border-signal/60 bg-signal-surface text-signal-text font-semibold",
@@ -94,7 +94,7 @@ const PRIORITY_META: Record<ProjectTaskPriority, { label: string; className: str
   },
 };
 
-const STATUS_SORT_ORDER: Record<ProjectTaskStatus, number> = {
+const STATUS_SORT_ORDER: Record<TaskStatus, number> = {
   needs_you: 0,
   in_progress: 1,
   in_review: 2,
@@ -103,7 +103,7 @@ const STATUS_SORT_ORDER: Record<ProjectTaskStatus, number> = {
   cancelled: 5,
 };
 
-const PRIORITY_SORT_ORDER: Record<ProjectTaskPriority, number> = {
+const PRIORITY_SORT_ORDER: Record<TaskPriority, number> = {
   urgent: 0,
   high: 1,
   medium: 2,
@@ -113,7 +113,7 @@ const PRIORITY_SORT_ORDER: Record<ProjectTaskPriority, number> = {
 const KANBAN_COLUMNS: Array<{
   id: string;
   title: string;
-  statuses: ProjectTaskStatus[];
+  statuses: TaskStatus[];
   signal?: boolean;
 }> = [
   { id: "queued", title: "Queued", statuses: ["queued"] },
@@ -139,22 +139,22 @@ interface LinkedWorkInfo {
   activeStopTarget: { kind: "task" | "run"; id: string } | null;
   openGate: GateRecord | null;
   stageRequest: RequestItem | null;
-  prRefs: ProjectTaskPrRef[];
+  prRefs: TaskPrRef[];
 }
 
 function resolveLinkedWork(
-  task: ProjectTaskRecord,
+  task: TaskRecord,
   workspaceRequests: RequestItem[],
   runs: RunRecord[],
-  blueprintTasks: TaskRecord[],
+  blueprintTasks: BlueprintRunRecord[],
   gates: GateRecord[],
 ): LinkedWorkInfo {
   const linkedRunSet = new Set(task.linkedRunIds);
-  const linkedTaskSet = new Set(task.linkedTaskIds);
+  const linkedTaskSet = new Set(task.linkedBlueprintRunIds);
 
   const matchingRequests = workspaceRequests.filter(
     (req) =>
-      (req.taskId && linkedTaskSet.has(req.taskId)) ||
+      (req.blueprintRunId && linkedTaskSet.has(req.blueprintRunId)) ||
       linkedRunSet.has(req.id) ||
       req.runIds.some((id) => linkedRunSet.has(id)),
   );
@@ -164,11 +164,11 @@ function resolveLinkedWork(
 
   const openGate =
     gates.find(
-      (g) => linkedTaskSet.has(g.taskId) || linkedRunSet.has(g.runId),
+      (g) => linkedTaskSet.has(g.blueprintRunId) || linkedRunSet.has(g.runId),
     ) ?? null;
 
   let activeStopTarget: LinkedWorkInfo["activeStopTarget"] = null;
-  for (const bpId of task.linkedTaskIds) {
+  for (const bpId of task.linkedBlueprintRunIds) {
     const bp = blueprintTasks.find((t) => t.id === bpId);
     if (bp && (bp.status === "queued" || bp.status === "running" || bp.status === "waiting_on_gate")) {
       activeStopTarget = { kind: "task", id: bp.id };
@@ -186,14 +186,14 @@ function resolveLinkedWork(
   }
 
   const inspectId =
-    openGate?.taskId ??
-    task.linkedTaskIds[0] ??
+    openGate?.blueprintRunId ??
+    task.linkedBlueprintRunIds[0] ??
     task.linkedRunIds[0] ??
     matchingRequests[0]?.id ??
     null;
 
   const seenPrUrls = new Set<string>();
-  const prRefs: ProjectTaskPrRef[] = [];
+  const prRefs: TaskPrRef[] = [];
   for (const ref of task.prRefs) {
     if (!seenPrUrls.has(ref.url)) {
       seenPrUrls.add(ref.url);
@@ -229,14 +229,14 @@ function TaskForm({
   onCancel,
   onDelete,
 }: {
-  initial?: ProjectTaskRecord;
+  initial?: TaskRecord;
   submitLabel: string;
   busy: boolean;
   onSubmit: (values: {
     title: string;
     description: string;
-    status: ProjectTaskStatus;
-    priority: ProjectTaskPriority;
+    status: TaskStatus;
+    priority: TaskPriority;
     tags: string[];
     notes: string;
   }) => Promise<void>;
@@ -245,8 +245,8 @@ function TaskForm({
 }) {
   const [title, setTitle] = useState(initial?.title ?? "");
   const [description, setDescription] = useState(initial?.description ?? "");
-  const [status, setStatus] = useState<ProjectTaskStatus>(initial?.status ?? "queued");
-  const [priority, setPriority] = useState<ProjectTaskPriority>(initial?.priority ?? "medium");
+  const [status, setStatus] = useState<TaskStatus>(initial?.status ?? "queued");
+  const [priority, setPriority] = useState<TaskPriority>(initial?.priority ?? "medium");
   const [tagsRaw, setTagsRaw] = useState(initial?.tags.join(", ") ?? "");
   const [notes, setNotes] = useState(initial?.notes ?? "");
 
@@ -313,11 +313,11 @@ function TaskForm({
           <select
             id={statusId}
             value={status}
-            onChange={(e) => setStatus(e.target.value as ProjectTaskStatus)}
+            onChange={(e) => setStatus(e.target.value as TaskStatus)}
             disabled={busy}
             className={cn(SELECT_CLASS, "h-8 w-full")}
           >
-            {(Object.keys(STATUS_META) as ProjectTaskStatus[]).map((key) => (
+            {(Object.keys(STATUS_META) as TaskStatus[]).map((key) => (
               <option key={key} value={key}>
                 {STATUS_META[key].label}
               </option>
@@ -332,11 +332,11 @@ function TaskForm({
           <select
             id={priorityId}
             value={priority}
-            onChange={(e) => setPriority(e.target.value as ProjectTaskPriority)}
+            onChange={(e) => setPriority(e.target.value as TaskPriority)}
             disabled={busy}
             className={cn(SELECT_CLASS, "h-8 w-full")}
           >
-            {(Object.keys(PRIORITY_META) as ProjectTaskPriority[]).map((key) => (
+            {(Object.keys(PRIORITY_META) as TaskPriority[]).map((key) => (
               <option key={key} value={key}>
                 {PRIORITY_META[key].label}
               </option>
@@ -428,19 +428,19 @@ function TaskCard({
   onStopRun,
   onStopTask,
 }: {
-  task: ProjectTaskRecord;
+  task: TaskRecord;
   linked: LinkedWorkInfo;
   inspectedId: string | null;
   canWrite: boolean;
   showStatusPill: boolean;
   busy: boolean;
-  onStatusChange: (status: ProjectTaskStatus) => void;
+  onStatusChange: (status: TaskStatus) => void;
   onEdit: () => void;
   onOpen: () => void;
   onInspect: (id: string) => void;
   onApproveGate: (gate: GateRecord) => void;
   onStopRun: (runId: string) => void;
-  onStopTask: (taskId: string) => void;
+  onStopTask: (blueprintRunId: string) => void;
 }) {
   const statusInfo = STATUS_META[task.status];
   const priorityInfo = PRIORITY_META[task.priority];
@@ -529,7 +529,7 @@ function TaskCard({
       {/* Linked run & PR chips */}
       {(linked.prRefs.length > 0 ||
         task.linkedRunIds.length > 0 ||
-        task.linkedTaskIds.length > 0) && (
+        task.linkedBlueprintRunIds.length > 0) && (
         <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
           {linked.prRefs.map((pr) => (
             <a
@@ -606,10 +606,10 @@ function TaskCard({
             aria-label={`Status for ${task.taskKey}`}
             value={task.status}
             disabled={busy}
-            onChange={(e) => onStatusChange(e.target.value as ProjectTaskStatus)}
+            onChange={(e) => onStatusChange(e.target.value as TaskStatus)}
             className={cn(SELECT_CLASS, "ml-auto")}
           >
-            {(Object.keys(STATUS_META) as ProjectTaskStatus[]).map((key) => (
+            {(Object.keys(STATUS_META) as TaskStatus[]).map((key) => (
               <option key={key} value={key}>
                 {STATUS_META[key].label}
               </option>
@@ -630,7 +630,7 @@ function TaskRow({
   onOpen,
   onEdit,
 }: {
-  task: ProjectTaskRecord;
+  task: TaskRecord;
   linked: LinkedWorkInfo;
   canWrite: boolean;
   showStatusPill: boolean;
@@ -725,17 +725,17 @@ function TaskDetailDialog({
   onStopRun,
   onStopTask,
 }: {
-  task: ProjectTaskRecord;
+  task: TaskRecord;
   linked: LinkedWorkInfo;
   canWrite: boolean;
   busy: boolean;
   onClose: () => void;
   onEdit: () => void;
   onInspect: (id: string) => void;
-  onStatusChange: (status: ProjectTaskStatus) => void;
+  onStatusChange: (status: TaskStatus) => void;
   onApproveGate: (gate: GateRecord) => void;
   onStopRun: (runId: string) => void;
-  onStopTask: (taskId: string) => void;
+  onStopTask: (blueprintRunId: string) => void;
 }) {
   const statusInfo = STATUS_META[task.status];
   const priorityInfo = PRIORITY_META[task.priority];
@@ -838,7 +838,7 @@ function TaskDetailDialog({
 
           {(linked.prRefs.length > 0 ||
             task.linkedRunIds.length > 0 ||
-            task.linkedTaskIds.length > 0) && (
+            task.linkedBlueprintRunIds.length > 0) && (
             <div className="space-y-1">
               <h3 className="font-mono text-[10px] tracking-wider text-muted-foreground uppercase">
                 Linked work
@@ -865,12 +865,12 @@ function TaskDetailDialog({
                     {runId}
                   </span>
                 ))}
-                {task.linkedTaskIds.map((taskId) => (
+                {task.linkedBlueprintRunIds.map((blueprintRunId) => (
                   <span
-                    key={taskId}
+                    key={blueprintRunId}
                     className="rounded-md border border-border bg-secondary px-1.5 py-0.5 text-muted-foreground"
                   >
-                    {taskId}
+                    {blueprintRunId}
                   </span>
                 ))}
               </div>
@@ -951,10 +951,10 @@ function TaskDetailDialog({
               aria-label={`Status for ${task.taskKey}`}
               value={task.status}
               disabled={busy}
-              onChange={(e) => onStatusChange(e.target.value as ProjectTaskStatus)}
+              onChange={(e) => onStatusChange(e.target.value as TaskStatus)}
               className={cn(SELECT_CLASS, "ml-auto")}
             >
-              {(Object.keys(STATUS_META) as ProjectTaskStatus[]).map((key) => (
+              {(Object.keys(STATUS_META) as TaskStatus[]).map((key) => (
                 <option key={key} value={key}>
                   {STATUS_META[key].label}
                 </option>
@@ -985,22 +985,22 @@ export function WorkspaceTasksPanel({
   onStopRun,
   onStopTask,
 }: {
-  tasks: ProjectTaskRecord[];
+  tasks: TaskRecord[];
   workspaceRequests: RequestItem[];
   runs: RunRecord[];
-  blueprintTasks: TaskRecord[];
+  blueprintTasks: BlueprintRunRecord[];
   gates: GateRecord[];
   inspectedId: string | null;
   canWrite: boolean;
   viewMode: TaskBoardViewMode;
   onViewModeChange: (mode: TaskBoardViewMode) => void;
-  onCreateTask: (body: CreateProjectTaskRequest) => Promise<TaskMutationResult>;
-  onUpdateTask: (taskIdOrKey: string, patch: UpdateProjectTaskRequest) => Promise<TaskMutationResult>;
+  onCreateTask: (body: CreateTaskRequest) => Promise<TaskMutationResult>;
+  onUpdateTask: (taskIdOrKey: string, patch: UpdateTaskRequest) => Promise<TaskMutationResult>;
   onDeleteTask: (taskIdOrKey: string, expectedVersion?: number) => Promise<TaskMutationResult>;
   onInspect: (id: string) => void;
   onApproveGate: (gate: GateRecord) => Promise<boolean>;
   onStopRun: (runId: string) => Promise<boolean>;
-  onStopTask: (taskId: string) => Promise<boolean>;
+  onStopTask: (blueprintRunId: string) => Promise<boolean>;
 }) {
   const [showCancelled, setShowCancelled] = useState(false);
   const [creating, setCreating] = useState(false);
@@ -1041,8 +1041,8 @@ export function WorkspaceTasksPanel({
   const handleCreate = async (values: {
     title: string;
     description: string;
-    status: ProjectTaskStatus;
-    priority: ProjectTaskPriority;
+    status: TaskStatus;
+    priority: TaskPriority;
     tags: string[];
     notes: string;
   }) => {
@@ -1065,8 +1065,8 @@ export function WorkspaceTasksPanel({
   };
 
   const handleUpdate = async (
-    task: ProjectTaskRecord,
-    patch: UpdateProjectTaskRequest,
+    task: TaskRecord,
+    patch: UpdateTaskRequest,
     closeEditor = false,
   ) => {
     setBusyTaskId(task.id);
@@ -1091,7 +1091,7 @@ export function WorkspaceTasksPanel({
     }
   };
 
-  const handleDelete = async (task: ProjectTaskRecord) => {
+  const handleDelete = async (task: TaskRecord) => {
     setBusyTaskId(task.id);
     setBoardNotice(null);
     const res = await onDeleteTask(task.id, task.version);
@@ -1114,7 +1114,7 @@ export function WorkspaceTasksPanel({
     : null;
   const openTask = openTaskId ? tasks.find((t) => t.id === openTaskId) ?? null : null;
 
-  const renderTaskRow = (task: ProjectTaskRecord, showStatusPill: boolean) => {
+  const renderTaskRow = (task: TaskRecord, showStatusPill: boolean) => {
     const linked = linkedByTaskId.get(task.id)!;
     return (
       <TaskRow
@@ -1349,7 +1349,7 @@ export function WorkspaceTasksPanel({
                 onInspect={onInspect}
                 onApproveGate={(gate) => void onApproveGate(gate)}
                 onStopRun={(runId) => void onStopRun(runId)}
-                onStopTask={(taskId) => void onStopTask(taskId)}
+                onStopTask={(blueprintRunId) => void onStopTask(blueprintRunId)}
               />
             ))}
           </div>
@@ -1372,7 +1372,7 @@ export function WorkspaceTasksPanel({
           onStatusChange={(nextStatus) => void handleUpdate(openTask, { status: nextStatus })}
           onApproveGate={(gate) => void onApproveGate(gate)}
           onStopRun={(runId) => void onStopRun(runId)}
-          onStopTask={(taskId) => void onStopTask(taskId)}
+          onStopTask={(blueprintRunId) => void onStopTask(blueprintRunId)}
         />
       )}
     </div>

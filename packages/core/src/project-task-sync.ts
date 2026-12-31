@@ -1,26 +1,26 @@
 import type {
   GateRecord,
-  ProjectDocumentRecord,
-  ProjectTaskPrRef,
-  ProjectTaskRecord,
-  ProjectTaskStatus,
+  LibraryDocumentRecord,
+  TaskPrRef,
+  TaskRecord,
+  TaskStatus,
   RunRecord,
   RunRepoSpec,
   StateStore,
-  TaskRecord,
+  BlueprintRunRecord,
 } from "@deepagentsdk/factory-protocol";
 
-export type ProjectTaskUpdateAction = "created" | "updated" | "deleted";
-export type ProjectDocumentUpdateAction = "created" | "updated" | "rolled_back" | "deleted";
+export type TaskUpdateAction = "created" | "updated" | "deleted";
+export type LibraryDocumentUpdateAction = "created" | "updated" | "rolled_back" | "deleted";
 
-export type ProjectTaskUpdatedCallback = (
-  task: ProjectTaskRecord,
-  action: ProjectTaskUpdateAction,
+export type TaskUpdatedCallback = (
+  task: TaskRecord,
+  action: TaskUpdateAction,
 ) => void;
 
-export type ProjectDocumentUpdatedCallback = (
-  document: ProjectDocumentRecord,
-  action: ProjectDocumentUpdateAction,
+export type LibraryDocumentUpdatedCallback = (
+  document: LibraryDocumentRecord,
+  action: LibraryDocumentUpdateAction,
 ) => void;
 
 const ACTIVE_RUN_STATUSES = new Set<RunRecord["status"]>([
@@ -28,16 +28,16 @@ const ACTIVE_RUN_STATUSES = new Set<RunRecord["status"]>([
   "running",
   "paused_on_gate",
 ]);
-const ACTIVE_TASK_STATUSES = new Set<TaskRecord["status"]>([
+const ACTIVE_TASK_STATUSES = new Set<BlueprintRunRecord["status"]>([
   "queued",
   "running",
   "waiting_on_gate",
 ]);
 
 /** Compact SSE payload matching PR 2.1 (`MAX_PG_NOTIFY_BYTES = 7_500`). */
-export function buildProjectTaskUpdatedPayload(
-  task: ProjectTaskRecord,
-  action: ProjectTaskUpdateAction,
+export function buildTaskUpdatedPayload(
+  task: TaskRecord,
+  action: TaskUpdateAction,
 ): Record<string, unknown> {
   return {
     action,
@@ -52,9 +52,9 @@ export function buildProjectTaskUpdatedPayload(
 }
 
 /** Compact SSE payload matching PR 2.1 (`MAX_PG_NOTIFY_BYTES = 7_500`). */
-export function buildProjectDocumentUpdatedPayload(
-  document: ProjectDocumentRecord,
-  action: ProjectDocumentUpdateAction,
+export function buildLibraryDocumentUpdatedPayload(
+  document: LibraryDocumentRecord,
+  action: LibraryDocumentUpdateAction,
 ): Record<string, unknown> {
   return {
     action,
@@ -69,7 +69,7 @@ export function buildProjectDocumentUpdatedPayload(
   };
 }
 
-function isHumanTerminalTaskStatus(status: ProjectTaskStatus): boolean {
+function isHumanTerminalTaskStatus(status: TaskStatus): boolean {
   return status === "done" || status === "cancelled";
 }
 
@@ -78,7 +78,7 @@ function formatRepoLabel(repo: RunRepoSpec | undefined): string | undefined {
   return undefined;
 }
 
-function extractPrRefFromRun(run: RunRecord): ProjectTaskPrRef | null {
+function extractPrRefFromRun(run: RunRecord): TaskPrRef | null {
   const url = run.gitOutcome?.prUrl?.trim();
   if (!url) return null;
   const repo = formatRepoLabel(run.repoSpec);
@@ -92,9 +92,9 @@ function extractPrRefFromRun(run: RunRecord): ProjectTaskPrRef | null {
 }
 
 function mergePrRefs(
-  existing: ProjectTaskPrRef[],
-  incoming: ProjectTaskPrRef[],
-): { merged: ProjectTaskPrRef[]; changed: boolean } {
+  existing: TaskPrRef[],
+  incoming: TaskPrRef[],
+): { merged: TaskPrRef[]; changed: boolean } {
   if (incoming.length === 0) return { merged: existing, changed: false };
   const next = existing.map((ref) => ({ ...ref }));
   let changed = false;
@@ -106,7 +106,7 @@ function mergePrRefs(
       changed = true;
     } else {
       const cur = next[idx]!;
-      const updated: ProjectTaskPrRef = {
+      const updated: TaskPrRef = {
         ...cur,
         ...(ref.number !== undefined ? { number: ref.number } : {}),
         ...(ref.repo !== undefined ? { repo: ref.repo } : {}),
@@ -130,8 +130,8 @@ function appendUniqueId(existing: string[], id: string): { next: string[]; chang
 
 async function hasOtherActiveLinkedWork(
   stateStore: StateStore,
-  projectTask: ProjectTaskRecord,
-  exclude: { runId?: string; taskId?: string },
+  projectTask: TaskRecord,
+  exclude: { runId?: string; blueprintRunId?: string },
 ): Promise<boolean> {
   for (const linkedRunId of projectTask.linkedRunIds) {
     if (linkedRunId === exclude.runId) continue;
@@ -140,9 +140,9 @@ async function hasOtherActiveLinkedWork(
       return true;
     }
   }
-  for (const linkedTaskId of projectTask.linkedTaskIds) {
-    if (linkedTaskId === exclude.taskId) continue;
-    const otherTask = await stateStore.getTask(linkedTaskId);
+  for (const linkedTaskId of projectTask.linkedBlueprintRunIds) {
+    if (linkedTaskId === exclude.blueprintRunId) continue;
+    const otherTask = await stateStore.getBlueprintRun(linkedTaskId);
     if (otherTask && ACTIVE_TASK_STATUSES.has(otherTask.status)) {
       return true;
     }
@@ -151,27 +151,27 @@ async function hasOtherActiveLinkedWork(
 }
 
 /**
- * Links a newly spawned standalone worker run onto a `project_tasks` row, appending `runId`
+ * Links a newly spawned standalone worker run onto a `tasks` row, appending `runId`
  * to `linkedRunIds` and moving `queued` -> `in_progress` (without clobbering terminal states).
  */
-export async function linkRunToProjectTask(
+export async function linkRunToTask(
   stateStore: StateStore,
-  workspaceId: string,
+  factoryId: string,
   taskIdOrKey: string,
   runId: string,
-  onProjectTaskUpdated?: ProjectTaskUpdatedCallback,
-): Promise<ProjectTaskRecord | null> {
-  const existing = await stateStore.getProjectTask(workspaceId, taskIdOrKey);
+  onProjectTaskUpdated?: TaskUpdatedCallback,
+): Promise<TaskRecord | null> {
+  const existing = await stateStore.getTask(factoryId, taskIdOrKey);
   if (!existing) return null;
 
   const { next: linkedRunIds, changed: linksChanged } = appendUniqueId(existing.linkedRunIds, runId);
-  const nextStatus: ProjectTaskStatus =
+  const nextStatus: TaskStatus =
     existing.status === "queued" ? "in_progress" : existing.status;
   const statusChanged = nextStatus !== existing.status;
 
   if (!linksChanged && !statusChanged) return existing;
 
-  const updated = await stateStore.updateProjectTask(workspaceId, existing.id, {
+  const updated = await stateStore.updateTask(factoryId, existing.id, {
     ...(linksChanged ? { linkedRunIds } : {}),
     ...(statusChanged ? { status: nextStatus } : {}),
     updatedAt: new Date().toISOString(),
@@ -183,31 +183,31 @@ export async function linkRunToProjectTask(
 }
 
 /**
- * Links a newly started Blueprint task onto a `project_tasks` row, appending `taskId`
- * to `linkedTaskIds` and moving `queued` -> `in_progress` (without clobbering terminal states).
+ * Links a newly started Blueprint task onto a `tasks` row, appending `blueprintRunId`
+ * to `linkedBlueprintRunIds` and moving `queued` -> `in_progress` (without clobbering terminal states).
  */
-export async function linkBlueprintTaskToProjectTask(
+export async function linkBlueprintRunToTask(
   stateStore: StateStore,
-  workspaceId: string,
+  factoryId: string,
   projectTaskIdOrKey: string,
   blueprintTaskId: string,
-  onProjectTaskUpdated?: ProjectTaskUpdatedCallback,
-): Promise<ProjectTaskRecord | null> {
-  const existing = await stateStore.getProjectTask(workspaceId, projectTaskIdOrKey);
+  onProjectTaskUpdated?: TaskUpdatedCallback,
+): Promise<TaskRecord | null> {
+  const existing = await stateStore.getTask(factoryId, projectTaskIdOrKey);
   if (!existing) return null;
 
-  const { next: linkedTaskIds, changed: linksChanged } = appendUniqueId(
-    existing.linkedTaskIds,
+  const { next: linkedBlueprintRunIds, changed: linksChanged } = appendUniqueId(
+    existing.linkedBlueprintRunIds,
     blueprintTaskId,
   );
-  const nextStatus: ProjectTaskStatus =
+  const nextStatus: TaskStatus =
     existing.status === "queued" ? "in_progress" : existing.status;
   const statusChanged = nextStatus !== existing.status;
 
   if (!linksChanged && !statusChanged) return existing;
 
-  const updated = await stateStore.updateProjectTask(workspaceId, existing.id, {
-    ...(linksChanged ? { linkedTaskIds } : {}),
+  const updated = await stateStore.updateTask(factoryId, existing.id, {
+    ...(linksChanged ? { linkedBlueprintRunIds } : {}),
     ...(statusChanged ? { status: nextStatus } : {}),
     updatedAt: new Date().toISOString(),
   });
@@ -218,16 +218,16 @@ export async function linkBlueprintTaskToProjectTask(
 }
 
 /**
- * Syncs a standalone workspace worker run's PR URL and completion/failure state onto every linked
- * `project_tasks` row, never clobbering human-marked `"done"` or `"cancelled"` tasks.
+ * Syncs a standalone factory worker run's PR URL and completion/failure state onto every linked
+ * `tasks` row, never clobbering human-marked `"done"` or `"cancelled"` tasks.
  */
-export async function syncRunOutcomeToProjectTasks(
+export async function syncRunOutcomeToTasks(
   stateStore: StateStore,
   run: RunRecord,
-  onProjectTaskUpdated?: ProjectTaskUpdatedCallback,
-): Promise<ProjectTaskRecord[]> {
-  if (!run.workspaceId || run.taskId) return [];
-  const tasks = await stateStore.listProjectTasks(run.workspaceId, { limit: 200 });
+  onProjectTaskUpdated?: TaskUpdatedCallback,
+): Promise<TaskRecord[]> {
+  if (!run.factoryId || run.blueprintRunId) return [];
+  const tasks = await stateStore.listTasks(run.factoryId, { limit: 200 });
   const explicitProjectTaskId =
     typeof run.inputs?.projectTaskId === "string" ? run.inputs.projectTaskId : undefined;
   const matched = tasks.filter(
@@ -236,13 +236,13 @@ export async function syncRunOutcomeToProjectTasks(
   if (matched.length === 0) return [];
 
   const prRef = extractPrRefFromRun(run);
-  const updatedList: ProjectTaskRecord[] = [];
+  const updatedList: TaskRecord[] = [];
 
   for (const pt of matched) {
     const { next: linkedRunIds, changed: linksChanged } = appendUniqueId(pt.linkedRunIds, run.id);
     const { merged: prRefs, changed: prsChanged } = mergePrRefs(pt.prRefs, prRef ? [prRef] : []);
 
-    let nextStatus: ProjectTaskStatus = pt.status;
+    let nextStatus: TaskStatus = pt.status;
     if (!isHumanTerminalTaskStatus(pt.status)) {
       if (run.status === "succeeded") {
         if (prRef || prRefs.length > 0) {
@@ -260,7 +260,7 @@ export async function syncRunOutcomeToProjectTasks(
     const statusChanged = nextStatus !== pt.status;
     if (!linksChanged && !prsChanged && !statusChanged) continue;
 
-    const updated = await stateStore.updateProjectTask(run.workspaceId, pt.id, {
+    const updated = await stateStore.updateTask(run.factoryId, pt.id, {
       ...(linksChanged ? { linkedRunIds } : {}),
       ...(prsChanged ? { prRefs } : {}),
       ...(statusChanged ? { status: nextStatus } : {}),
@@ -276,37 +276,37 @@ export async function syncRunOutcomeToProjectTasks(
 }
 
 /**
- * Moves linked `project_tasks` to `"needs_you"` when a workspace Blueprint task opens a human gate,
+ * Moves linked `tasks` to `"needs_you"` when a factory Blueprint Run opens a human gate,
  * without clobbering `"done"` or `"cancelled"` tasks.
  */
-export async function syncBlueprintGateOpenedToProjectTasks(
+export async function syncBlueprintRunGateOpenedToTasks(
   stateStore: StateStore,
-  task: TaskRecord,
+  task: BlueprintRunRecord,
   _gate: GateRecord,
-  onProjectTaskUpdated?: ProjectTaskUpdatedCallback,
-): Promise<ProjectTaskRecord[]> {
-  if (!task.workspaceId) return [];
-  const projectTasks = await stateStore.listProjectTasks(task.workspaceId, { limit: 200 });
+  onProjectTaskUpdated?: TaskUpdatedCallback,
+): Promise<TaskRecord[]> {
+  if (!task.factoryId) return [];
+  const projectTasks = await stateStore.listTasks(task.factoryId, { limit: 200 });
   const explicitId =
     typeof task.triggerPayload?._projectTaskId === "string"
       ? task.triggerPayload._projectTaskId
       : undefined;
   const matched = projectTasks.filter(
-    (pt) => pt.linkedTaskIds.includes(task.id) || (explicitId !== undefined && pt.id === explicitId),
+    (pt) => pt.linkedBlueprintRunIds.includes(task.id) || (explicitId !== undefined && pt.id === explicitId),
   );
   if (matched.length === 0) return [];
 
-  const updatedList: ProjectTaskRecord[] = [];
+  const updatedList: TaskRecord[] = [];
   for (const pt of matched) {
-    const { next: linkedTaskIds, changed: linksChanged } = appendUniqueId(pt.linkedTaskIds, task.id);
-    const nextStatus: ProjectTaskStatus = isHumanTerminalTaskStatus(pt.status)
+    const { next: linkedBlueprintRunIds, changed: linksChanged } = appendUniqueId(pt.linkedBlueprintRunIds, task.id);
+    const nextStatus: TaskStatus = isHumanTerminalTaskStatus(pt.status)
       ? pt.status
       : "needs_you";
     const statusChanged = nextStatus !== pt.status;
     if (!linksChanged && !statusChanged) continue;
 
-    const updated = await stateStore.updateProjectTask(task.workspaceId, pt.id, {
-      ...(linksChanged ? { linkedTaskIds } : {}),
+    const updated = await stateStore.updateTask(task.factoryId, pt.id, {
+      ...(linksChanged ? { linkedBlueprintRunIds } : {}),
       ...(statusChanged ? { status: nextStatus } : {}),
       updatedAt: new Date().toISOString(),
     });
@@ -319,19 +319,19 @@ export async function syncBlueprintGateOpenedToProjectTasks(
 }
 
 /**
- * Moves linked `project_tasks` from `"needs_you"` back to `"in_progress"` once all open gates on
+ * Moves linked `tasks` from `"needs_you"` back to `"in_progress"` once all open gates on
  * the Blueprint task have been answered.
  */
-export async function syncBlueprintGateAnsweredToProjectTasks(
+export async function syncBlueprintRunGateAnsweredToTasks(
   stateStore: StateStore,
-  task: TaskRecord,
-  onProjectTaskUpdated?: ProjectTaskUpdatedCallback,
-): Promise<ProjectTaskRecord[]> {
-  if (!task.workspaceId) return [];
-  const remainingGates = await stateStore.listGatesForTask(task.id);
+  task: BlueprintRunRecord,
+  onProjectTaskUpdated?: TaskUpdatedCallback,
+): Promise<TaskRecord[]> {
+  if (!task.factoryId) return [];
+  const remainingGates = await stateStore.listGatesForBlueprintRun(task.id);
   if (remainingGates.some((g) => g.status === "open")) return [];
 
-  const projectTasks = await stateStore.listProjectTasks(task.workspaceId, { limit: 200 });
+  const projectTasks = await stateStore.listTasks(task.factoryId, { limit: 200 });
   const explicitId =
     typeof task.triggerPayload?._projectTaskId === "string"
       ? task.triggerPayload._projectTaskId
@@ -339,13 +339,13 @@ export async function syncBlueprintGateAnsweredToProjectTasks(
   const matched = projectTasks.filter(
     (pt) =>
       pt.status === "needs_you" &&
-      (pt.linkedTaskIds.includes(task.id) || (explicitId !== undefined && pt.id === explicitId)),
+      (pt.linkedBlueprintRunIds.includes(task.id) || (explicitId !== undefined && pt.id === explicitId)),
   );
   if (matched.length === 0) return [];
 
-  const updatedList: ProjectTaskRecord[] = [];
+  const updatedList: TaskRecord[] = [];
   for (const pt of matched) {
-    const updated = await stateStore.updateProjectTask(task.workspaceId, pt.id, {
+    const updated = await stateStore.updateTask(task.factoryId, pt.id, {
       status: "in_progress",
       updatedAt: new Date().toISOString(),
     });
@@ -358,48 +358,48 @@ export async function syncBlueprintGateAnsweredToProjectTasks(
 }
 
 /**
- * Syncs a workspace Blueprint task's PR URLs and terminal status (`completed` / `failed` / `cancelled`)
- * onto linked `project_tasks` without clobbering human `"done"` or `"cancelled"` tasks.
+ * Syncs a factory Blueprint Run's PR URLs and terminal status (`completed` / `failed` / `cancelled`)
+ * onto linked `tasks` without clobbering human `"done"` or `"cancelled"` tasks.
  */
-export async function syncBlueprintTaskFinishedToProjectTasks(
+export async function syncBlueprintRunFinishedToTasks(
   stateStore: StateStore,
-  task: TaskRecord,
+  task: BlueprintRunRecord,
   status: "completed" | "failed" | "cancelled",
   runs: RunRecord[],
-  onProjectTaskUpdated?: ProjectTaskUpdatedCallback,
-): Promise<ProjectTaskRecord[]> {
-  if (!task.workspaceId) return [];
-  const projectTasks = await stateStore.listProjectTasks(task.workspaceId, { limit: 200 });
+  onProjectTaskUpdated?: TaskUpdatedCallback,
+): Promise<TaskRecord[]> {
+  if (!task.factoryId) return [];
+  const projectTasks = await stateStore.listTasks(task.factoryId, { limit: 200 });
   const explicitId =
     typeof task.triggerPayload?._projectTaskId === "string"
       ? task.triggerPayload._projectTaskId
       : undefined;
   const matched = projectTasks.filter(
-    (pt) => pt.linkedTaskIds.includes(task.id) || (explicitId !== undefined && pt.id === explicitId),
+    (pt) => pt.linkedBlueprintRunIds.includes(task.id) || (explicitId !== undefined && pt.id === explicitId),
   );
   if (matched.length === 0) return [];
 
-  const incomingPrRefs: ProjectTaskPrRef[] = [];
+  const incomingPrRefs: TaskPrRef[] = [];
   for (const run of runs) {
     const ref = extractPrRefFromRun(run);
     if (ref) incomingPrRefs.push(ref);
   }
 
-  const updatedList: ProjectTaskRecord[] = [];
+  const updatedList: TaskRecord[] = [];
   for (const pt of matched) {
-    const { next: linkedTaskIds, changed: linksChanged } = appendUniqueId(pt.linkedTaskIds, task.id);
+    const { next: linkedBlueprintRunIds, changed: linksChanged } = appendUniqueId(pt.linkedBlueprintRunIds, task.id);
     const { merged: prRefs, changed: prsChanged } = mergePrRefs(pt.prRefs, incomingPrRefs);
 
-    let nextStatus: ProjectTaskStatus = pt.status;
+    let nextStatus: TaskStatus = pt.status;
     if (!isHumanTerminalTaskStatus(pt.status)) {
       if (status === "completed") {
         if (incomingPrRefs.length > 0 || prRefs.length > 0) {
           nextStatus = "in_review";
-        } else if (!(await hasOtherActiveLinkedWork(stateStore, pt, { taskId: task.id }))) {
+        } else if (!(await hasOtherActiveLinkedWork(stateStore, pt, { blueprintRunId: task.id }))) {
           nextStatus = "done";
         }
       } else if (status === "failed") {
-        if (!(await hasOtherActiveLinkedWork(stateStore, pt, { taskId: task.id }))) {
+        if (!(await hasOtherActiveLinkedWork(stateStore, pt, { blueprintRunId: task.id }))) {
           nextStatus = "needs_you";
         }
       }
@@ -408,8 +408,8 @@ export async function syncBlueprintTaskFinishedToProjectTasks(
     const statusChanged = nextStatus !== pt.status;
     if (!linksChanged && !prsChanged && !statusChanged) continue;
 
-    const updated = await stateStore.updateProjectTask(task.workspaceId, pt.id, {
-      ...(linksChanged ? { linkedTaskIds } : {}),
+    const updated = await stateStore.updateTask(task.factoryId, pt.id, {
+      ...(linksChanged ? { linkedBlueprintRunIds } : {}),
       ...(prsChanged ? { prRefs } : {}),
       ...(statusChanged ? { status: nextStatus } : {}),
       updatedAt: new Date().toISOString(),

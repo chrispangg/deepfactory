@@ -104,7 +104,7 @@ export function createServerApi(server: ChosenServer): ServerApi {
       }
     },
     getChatUrl: (id) => `${serverUrl}/chat?id=${encodeURIComponent(id)}`,
-    getTaskDetail: (taskId) => request(`/api/tasks/${encodeURIComponent(taskId)}`),
+    getTaskDetail: (blueprintRunId) => request(`/api/tasks/${encodeURIComponent(blueprintRunId)}`),
     getRunDetail: (runId) => request(`/api/v1/runs/${encodeURIComponent(runId)}`),
     getRunEvents: (runId) => request(`/api/v1/runs/${encodeURIComponent(runId)}/events`),
   };

@@ -193,7 +193,7 @@ blueprint:
     }
     expect(asked).toEqual(["inner-ok", "outer-ok", "inner-ok", "outer-ok"]);
     expect(outcome.task.status).toBe("completed");
-    const stages = (await store.listRunsForTask(task.id)).map((run) => run.stageName);
+    const stages = (await store.listRunsForBlueprintRun(task.id)).map((run) => run.stageName);
     expect(stages).toEqual(["code", "code", "ship"]);
     store.close();
   });

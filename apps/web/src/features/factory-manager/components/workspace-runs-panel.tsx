@@ -162,8 +162,8 @@ function RunCard({
           </button>
           <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[11px] text-muted-foreground">
             <span className="inline-flex items-center gap-1">
-              {item.taskId && <Workflow className="size-3" aria-hidden />}
-              {item.taskId ? "Blueprint" : "Worker"}
+              {item.blueprintRunId && <Workflow className="size-3" aria-hidden />}
+              {item.blueprintRunId ? "Blueprint" : "Worker"}
             </span>
             <span>{item.id}</span>
             <span className={cn("uppercase", isWaiting ? "text-signal-text font-medium" : undefined)}>

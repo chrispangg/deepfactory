@@ -2,7 +2,7 @@ import type {
   NormalizedTriggerEvent,
   RunRecord,
   RunRepoSpec,
-  TaskRecord,
+  BlueprintRunRecord,
 } from "@deepagentsdk/factory-protocol";
 import type { CompiledFactory, ResolvedAutomation } from "@deepagentsdk/factory-spec";
 import type { CloudAgentRunEngine } from "./cloud-agent-runner.ts";
@@ -112,7 +112,7 @@ export function formatTriggerPrompt(
 export interface DispatchedAutomationResult {
   automationName: string;
   mode?: "task" | "run";
-  task?: TaskRecord;
+  task?: BlueprintRunRecord;
   outcome?: RunTaskOutcome;
   run?: RunRecord;
 }

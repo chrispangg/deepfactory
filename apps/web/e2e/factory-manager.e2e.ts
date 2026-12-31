@@ -176,7 +176,7 @@ test("supports docked multi-gate approvals and moving an existing run to a works
     };
     expect(openGate).toBeTruthy();
     const attachRes = await request.post(`/api/v1/workspaces/${workspace.id}/attach`, {
-      data: { taskId: task.id },
+      data: { blueprintRunId: task.id },
     });
     expect(attachRes.status()).toBe(200);
   }

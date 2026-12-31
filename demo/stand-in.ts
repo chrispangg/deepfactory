@@ -332,7 +332,7 @@ class RecordedEvents extends EventTarget {
         const frame = getFrame(playback);
         if (seen.get(playback.name) === frame) continue;
         seen.set(playback.name, frame);
-        this.#send("task_updated", { taskId: frame.item.task.id, payload: frame.item.task });
+        this.#send("blueprint_run_updated", { blueprintRunId: frame.item.task.id, payload: frame.item.task });
       }
     }, 250);
   }

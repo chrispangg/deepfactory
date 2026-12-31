@@ -3,7 +3,7 @@ title: Cloud Agent Runs
 description: The foundational execution primitive for standalone agents, Blueprint stages, multi-turn follow-ups, and PR delivery.
 ---
 
-A **Cloud Agent Run** is DeepFactory's unified execution primitive. Both standalone runs (launched from the home page, `deepfactory agent run`, REST, Slack, Teams, or GitHub PR comments) and Blueprint stage runs execute on the same `CloudAgentRunEngine`.
+A **Cloud Agent Run** is DeepFactory's unified execution primitive. A **Blueprint Run** is an execution of a Blueprint (`kind: "blueprint"`); an **Agent Run** is a single agent execution (`kind: "agent"`). Runs and Blueprint Runs expose `blueprintRunId`, `factoryId`, `definitionSource`, and `definitionName`; sandbox working-tree terms (`workspaceDir`, `workspaceSnapshotKey`, `WorkspaceSnapshotBundle`) intentionally keep the "workspace" name. Legacy `/api/tasks` responses keep `taskId` alongside `blueprintRunId`. Both standalone runs (launched from the home page, `deepfactory agent run`, REST, Slack, Teams, or GitHub PR comments) and Blueprint stage runs execute on the same `CloudAgentRunEngine`.
 
 ## Lifecycle
 
@@ -79,7 +79,7 @@ A Blueprint's stages, their replies and their child runs use the version their t
 
 New runs and tasks use [the factory in their repo](/docs/foundry-config/repo-factories), read from its latest commit, or else the server's current one. An admin update via [`PUT /api/v1/factory/files`](/docs/foundry-config/studio-and-analytics#when-a-change-takes-effect) replaces it at once. Files changed in another way are read when the server starts.
 
-`factorySource` on a run or task names the repo, branch and commit its factory came from. It isn't there if that's the server's.
+`definitionSource` on a run or Blueprint Run names the repo, branch and commit its factory definition came from. It isn't there if that's the server's. Legacy `/api/tasks` responses also include `factorySource`.
 
 `factorySnapshotId` on a run, or `snapshotId` on its task, names the saved version. It isn't there for a run from before versions were saved. Such a run gets the current factory with its next reply or attempt, and keeps that one.
 

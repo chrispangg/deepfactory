@@ -75,27 +75,27 @@ function pickDefaultStage(
 
 function PinnedBadge({
   sourceKind,
-  factorySource,
+  definitionSource,
   factoryName,
   gitSha,
 }: {
   sourceKind: "repo" | "server";
-  factorySource?: FactorySource;
+  definitionSource?: FactorySource;
   factoryName?: string;
   gitSha?: string;
 }) {
-  if (sourceKind === "repo" && factorySource) {
+  if (sourceKind === "repo" && definitionSource) {
     return (
       <span
         className="inline-flex min-w-0 items-center gap-1.5 rounded-md border border-border bg-card px-2 py-1 font-mono text-xs text-foreground"
-        title={`${factorySource.owner}/${factorySource.name} · ${factorySource.branch} at ${factorySource.commit}`}
+        title={`${definitionSource.owner}/${definitionSource.name} · ${definitionSource.branch} at ${definitionSource.commit}`}
       >
         <GitBranch className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
         <span className="truncate">
-          {factorySource.owner}/{factorySource.name}
+          {definitionSource.owner}/{definitionSource.name}
         </span>
         <span className="shrink-0 text-muted-foreground">
-          {factorySource.branch} @ {factorySource.commit.slice(0, 7)}
+          {definitionSource.branch} @ {definitionSource.commit.slice(0, 7)}
         </span>
       </span>
     );
@@ -144,11 +144,11 @@ export function RunFactoryPanel({
 }: RunFactoryPanelProps) {
   const graph = runFactory.data?.blueprintGraph ?? fallbackGraph;
   const factory = runFactory.data?.factory ?? null;
-  const factorySource = runFactory.data?.factorySource ?? fallbackFactorySource;
+  const definitionSource = runFactory.data?.definitionSource ?? fallbackFactorySource;
   const sourceKind: "repo" | "server" =
-    runFactory.data?.sourceKind ?? (factorySource ? "repo" : "server");
+    runFactory.data?.sourceKind ?? (definitionSource ? "repo" : "server");
   const factoryName = factory?.name ?? fallbackFactoryName ?? "factory";
-  const gitSha = runFactory.data?.gitSha ?? factorySource?.commit;
+  const gitSha = runFactory.data?.gitSha ?? definitionSource?.commit;
 
   const outlineSteps = useMemo(
     () => taskSteps ?? (graph ? getBlueprintSteps(graph) : []),
@@ -250,7 +250,7 @@ export function RunFactoryPanel({
         <div className="flex w-full min-w-0 items-center justify-between gap-2 px-1 sm:ml-auto sm:w-auto sm:px-0">
           <PinnedBadge
             sourceKind={sourceKind}
-            factorySource={factorySource}
+            definitionSource={definitionSource}
             factoryName={factoryName}
             gitSha={gitSha}
           />
@@ -361,7 +361,7 @@ export function RunFactoryPanel({
             filesAvailable={runFactory.data?.filesAvailable ?? false}
             sourceKind={sourceKind}
             factoryName={factoryName}
-            factorySource={factorySource}
+            definitionSource={definitionSource}
             gitSha={gitSha}
             selectedPath={filePath}
             onSelectPath={onFilePathChange}
@@ -369,7 +369,7 @@ export function RunFactoryPanel({
             targetId={targetId}
             canEdit={
               sourceKind === "repo" &&
-              Boolean(factorySource) &&
+              Boolean(definitionSource) &&
               Boolean(runFactory.data?.filesAvailable) &&
               canWrite &&
               !isSampleMode &&

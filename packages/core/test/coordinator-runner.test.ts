@@ -11,8 +11,8 @@ import type {
   HarnessCommandRequest,
   HarnessCommandSpec,
   HarnessStageContext,
-  WorkspaceMessageRecord,
-  WorkspaceRecord,
+  FactoryMessageRecord,
+  FactoryRecord,
 } from "@deepagentsdk/factory-protocol";
 import { compileFactory } from "@deepagentsdk/factory-spec";
 import {
@@ -113,19 +113,19 @@ function createEnv(opts?: {
   };
 }
 
-async function createWorkspace(
+async function createFactory(
   stateStore: SqliteStateStore,
-  overrides: Partial<WorkspaceRecord> & { id: string },
-): Promise<WorkspaceRecord> {
+  overrides: Partial<FactoryRecord> & { id: string },
+): Promise<FactoryRecord> {
   const now = new Date().toISOString();
-  return stateStore.createWorkspace({
+  return stateStore.createFactory({
     id: overrides.id,
     name: overrides.name ?? `Workspace ${overrides.id}`,
     goal: overrides.goal,
     instructions: overrides.instructions,
-    factoryChoice: overrides.factoryChoice ?? "auto",
-    factoryName: overrides.factoryName,
-    factorySource: overrides.factorySource,
+    definitionMode: overrides.definitionMode ?? "auto",
+    definitionName: overrides.definitionName,
+    definitionSource: overrides.definitionSource,
     repos: overrides.repos ?? [{ codeForge: "github", owner: "acme-eng", name: "storefront", baseBranch: "main" }],
     status: overrides.status ?? "active",
     sessionSummary: overrides.sessionSummary,
@@ -150,19 +150,19 @@ async function waitUntil(
 describe("Coordinator Turn Runner (PR 1.3)", () => {
   test("OpenAI-compatible multi-round tool calling against mock HTTP server (OpenRouter/DeepSeek format)", async () => {
     const env = createEnv();
-    const ws = await createWorkspace(env.stateStore, {
+    const ws = await createFactory(env.stateStore, {
       id: "ws-openai-loop",
       goal: "Ship retry backoff",
     });
 
-    const userMsg = await env.stateStore.appendWorkspaceMessage({
-      workspaceId: ws.id,
+    const userMsg = await env.stateStore.appendFactoryMessage({
+      factoryId: ws.id,
       role: "user",
       content: "Spawn an implementer to add retry backoff and check current workspace runs.",
       createdAt: new Date().toISOString(),
     });
     const ev = (await env.stateStore.enqueueCoordinatorEvent({
-      workspaceId: ws.id,
+      factoryId: ws.id,
       kind: "user_message",
       payload: { messageId: userMsg.id, content: userMsg.content },
       createdAt: new Date().toISOString(),
@@ -246,7 +246,7 @@ describe("Coordinator Turn Runner (PR 1.3)", () => {
       defaultModel: "deepseek/deepseek-v4.1-flash",
     });
 
-    const broadcasted: WorkspaceMessageRecord[] = [];
+    const broadcasted: FactoryMessageRecord[] = [];
     const runner = new DirectCoordinatorTurnRunner({
       stateStore: env.stateStore,
       runEngine: env.runEngine,
@@ -289,7 +289,7 @@ describe("Coordinator Turn Runner (PR 1.3)", () => {
     expect(broadcasted[0]!.id).toBe(result.assistantMessage!.id);
 
     // Verify real workspace run was created by the tool call
-    const runs = await env.stateStore.listRuns({ workspaceId: ws.id });
+    const runs = await env.stateStore.listRuns({ factoryId: ws.id });
     expect(runs).toHaveLength(1);
     expect(runs[0]!.workerName).toBe("implementer");
     expect(runs[0]!.title).toBe("Retry backoff");
@@ -327,16 +327,16 @@ describe("Coordinator Turn Runner (PR 1.3)", () => {
 
   test("Anthropic Messages API multi-round tool calling groups consecutive tool_result blocks and recovers from tool errors", async () => {
     const env = createEnv();
-    const ws = await createWorkspace(env.stateStore, { id: "ws-anthropic-loop" });
+    const ws = await createFactory(env.stateStore, { id: "ws-anthropic-loop" });
 
-    const userMsg = await env.stateStore.appendWorkspaceMessage({
-      workspaceId: ws.id,
+    const userMsg = await env.stateStore.appendFactoryMessage({
+      factoryId: ws.id,
       role: "user",
       content: "Start a run and stop nonexistent run-missing.",
       createdAt: new Date().toISOString(),
     });
     const ev = (await env.stateStore.enqueueCoordinatorEvent({
-      workspaceId: ws.id,
+      factoryId: ws.id,
       kind: "user_message",
       payload: { messageId: userMsg.id, content: userMsg.content },
       createdAt: new Date().toISOString(),
@@ -456,10 +456,10 @@ describe("Coordinator Turn Runner (PR 1.3)", () => {
   test("Deterministic offline mock runner E2E: user message -> spawn_worker_run -> child finishes -> coalesced wake summary + SSE", async () => {
     const env = createEnv({ debounceMs: 80 });
     const eventBus = new ControlPlaneEventBus();
-    const sseMessages: Array<{ type: string; workspaceId?: string; payload: unknown }> = [];
+    const sseMessages: Array<{ type: string; factoryId?: string; payload: unknown }> = [];
     const unsubscribe = eventBus.subscribe((msg) => {
-      if (msg.type === "workspace_message_updated") {
-        sseMessages.push({ type: msg.type, workspaceId: msg.workspaceId, payload: msg.payload });
+      if (msg.type === "factory_message_updated") {
+        sseMessages.push({ type: msg.type, factoryId: msg.factoryId, payload: msg.payload });
       }
     });
     cleanups.push(unsubscribe);
@@ -473,8 +473,8 @@ describe("Coordinator Turn Runner (PR 1.3)", () => {
       forceHarnessType: "mock",
       onMessageUpdated: (message) => {
         eventBus.publish({
-          type: "workspace_message_updated",
-          workspaceId: message.workspaceId,
+          type: "factory_message_updated",
+          factoryId: message.factoryId,
           seq: message.seq,
           payload: message,
         });
@@ -520,7 +520,7 @@ describe("Coordinator Turn Runner (PR 1.3)", () => {
       }),
     });
     expect(createRes.status).toBe(201);
-    const { workspace } = (await createRes.json()) as { workspace: WorkspaceRecord };
+    const { workspace } = (await createRes.json()) as { workspace: FactoryRecord };
 
     // 2. Post user message -> triggers immediate Foreman turn -> spawns mock worker -> worker finishes -> coalesced wake reply
     const msgRes = await fetch(`${baseUrl}/api/v1/workspaces/${workspace.id}/messages`, {
@@ -534,32 +534,32 @@ describe("Coordinator Turn Runner (PR 1.3)", () => {
 
     // Wait for: seq 1 (user), seq 2 (assistant spawned worker), seq 3 (assistant background wake summary)
     await waitUntil(async () => {
-      const msgs = await env.stateStore.listWorkspaceMessages(workspace.id, { limit: 20 });
+      const msgs = await env.stateStore.listFactoryMessages(workspace.id, { limit: 20 });
       return msgs.length >= 3;
     }, 6_000);
 
-    const messages = await env.stateStore.listWorkspaceMessages(workspace.id, { limit: 20 });
+    const messages = await env.stateStore.listFactoryMessages(workspace.id, { limit: 20 });
     expect(messages.map((m) => m.role)).toEqual(["user", "assistant", "assistant"]);
     expect(messages[1]!.content).toContain("Started worker run");
     expect(messages[1]!.toolCalls).toHaveLength(1);
     expect(messages[2]!.content).toContain("child_run_finished");
     expect(messages[2]!.content).toContain("succeeded");
 
-    const runs = await env.stateStore.listRuns({ workspaceId: workspace.id });
+    const runs = await env.stateStore.listRuns({ factoryId: workspace.id });
     expect(runs).toHaveLength(1);
     expect(runs[0]!.status).toBe("succeeded");
     expect(runs[0]!.workerName).toBe("implementer");
 
     // All 3 messages (1 user + 2 assistant) were published over SSE
-    const wsSse = sseMessages.filter((e) => e.workspaceId === workspace.id);
+    const wsSse = sseMessages.filter((e) => e.factoryId === workspace.id);
     expect(wsSse.length).toBeGreaterThanOrEqual(3);
   });
 
   test("enforces maxToolRounds cap and produces a closing summary without infinite looping", async () => {
     const env = createEnv();
-    const ws = await createWorkspace(env.stateStore, { id: "ws-max-rounds" });
+    const ws = await createFactory(env.stateStore, { id: "ws-max-rounds" });
     const ev = (await env.stateStore.enqueueCoordinatorEvent({
-      workspaceId: ws.id,
+      factoryId: ws.id,
       kind: "user_message",
       payload: { content: "Keep checking status forever" },
       createdAt: new Date().toISOString(),
@@ -611,26 +611,26 @@ describe("Coordinator Turn Runner (PR 1.3)", () => {
 
   test("performs bounded rolling session_summary compaction with watermark and avoids re-compacting", async () => {
     const env = createEnv();
-    const ws = await createWorkspace(env.stateStore, { id: "ws-rollover" });
+    const ws = await createFactory(env.stateStore, { id: "ws-rollover" });
 
     // Seed 11 alternating messages (seq 1..11) plus a latest user message (seq 12)
     for (let i = 1; i <= 11; i++) {
-      await env.stateStore.appendWorkspaceMessage({
-        workspaceId: ws.id,
+      await env.stateStore.appendFactoryMessage({
+        factoryId: ws.id,
         role: i % 2 === 1 ? "user" : "assistant",
         content: `Turn message #${i}: details about milestone ${i} and worker run-${i}.`,
         createdAt: new Date(Date.now() + i * 1000).toISOString(),
       });
     }
-    const latestUser = await env.stateStore.appendWorkspaceMessage({
-      workspaceId: ws.id,
+    const latestUser = await env.stateStore.appendFactoryMessage({
+      factoryId: ws.id,
       role: "user",
       content: "Latest ask after 11 prior messages.",
       createdAt: new Date(Date.now() + 12_000).toISOString(),
     });
 
     await env.stateStore.enqueueCoordinatorEvent({
-      workspaceId: ws.id,
+      factoryId: ws.id,
       kind: "user_message",
       payload: { messageId: latestUser.id, content: latestUser.content },
       createdAt: new Date().toISOString(),
@@ -684,7 +684,7 @@ describe("Coordinator Turn Runner (PR 1.3)", () => {
     await loop.waitForIdle();
 
     expect(summarizeCalls).toBe(1);
-    const afterTurn1 = (await env.stateStore.getWorkspace(ws.id))!;
+    const afterTurn1 = (await env.stateStore.getFactory(ws.id))!;
     expect(afterTurn1.sessionSummary).toBeDefined();
     expect(afterTurn1.sessionSummary!.length).toBeLessThanOrEqual(400);
     expect(parseCompactedThroughSeq(afterTurn1.sessionSummary)).toBe(8);
@@ -692,14 +692,14 @@ describe("Coordinator Turn Runner (PR 1.3)", () => {
     expect(mainTurnMessageCounts[0]).toBe(4);
 
     // Turn 2: add 1 new user message (uncompacted is now seq 9..14 = 6 <= maxHistoryMessages 8)
-    const msg14 = await env.stateStore.appendWorkspaceMessage({
-      workspaceId: ws.id,
+    const msg14 = await env.stateStore.appendFactoryMessage({
+      factoryId: ws.id,
       role: "user",
       content: "Follow-up after rollover",
       createdAt: new Date().toISOString(),
     });
     await env.stateStore.enqueueCoordinatorEvent({
-      workspaceId: ws.id,
+      factoryId: ws.id,
       kind: "user_message",
       payload: { messageId: msg14.id, content: msg14.content },
       createdAt: new Date().toISOString(),
@@ -727,16 +727,16 @@ describe("Coordinator Turn Runner (PR 1.3)", () => {
       branch: "main",
       commit: "abc1234",
     };
-    const ws = await createWorkspace(env.stateStore, {
+    const ws = await createFactory(env.stateStore, {
       id: "ws-repo-budget",
-      factorySource: repoSource,
+      definitionSource: repoSource,
     });
 
     // Exhaust the repo's daily budget
     await env.stateStore.addRepoSpending("github/acme-eng/storefront", getSpendingDay(), 1.25);
 
     const ev1 = (await env.stateStore.enqueueCoordinatorEvent({
-      workspaceId: ws.id,
+      factoryId: ws.id,
       kind: "user_message",
       payload: { content: "Do more work" },
       createdAt: new Date().toISOString(),
@@ -753,7 +753,7 @@ describe("Coordinator Turn Runner (PR 1.3)", () => {
       },
     });
 
-    const broadcasted: WorkspaceMessageRecord[] = [];
+    const broadcasted: FactoryMessageRecord[] = [];
     const runner = new DirectCoordinatorTurnRunner({
       stateStore: env.stateStore,
       runEngine: env.runEngine,
@@ -777,9 +777,9 @@ describe("Coordinator Turn Runner (PR 1.3)", () => {
     expect(broadcasted).toHaveLength(1);
 
     // Also test unknown model price refusal on a fresh repo-factory workspace with budget available
-    const wsUnknown = await createWorkspace(env.stateStore, {
+    const wsUnknown = await createFactory(env.stateStore, {
       id: "ws-unknown-price",
-      factorySource: {
+      definitionSource: {
         codeForge: "github",
         owner: "acme-eng",
         name: "fresh-repo",
@@ -788,7 +788,7 @@ describe("Coordinator Turn Runner (PR 1.3)", () => {
       },
     });
     const ev2 = (await env.stateStore.enqueueCoordinatorEvent({
-      workspaceId: wsUnknown.id,
+      factoryId: wsUnknown.id,
       kind: "user_message",
       payload: { content: "Use mystery model" },
       createdAt: new Date().toISOString(),
@@ -826,9 +826,9 @@ describe("Coordinator Turn Runner (PR 1.3)", () => {
 
   test("enforces per-turn RunBudgetConfig mid-turn between tool rounds", async () => {
     const env = createEnv();
-    const ws = await createWorkspace(env.stateStore, { id: "ws-turn-budget" });
+    const ws = await createFactory(env.stateStore, { id: "ws-turn-budget" });
     const ev = (await env.stateStore.enqueueCoordinatorEvent({
-      workspaceId: ws.id,
+      factoryId: ws.id,
       kind: "user_message",
       payload: { content: "Check status" },
       createdAt: new Date().toISOString(),
@@ -873,19 +873,19 @@ describe("Coordinator Turn Runner (PR 1.3)", () => {
   test("redacts secrets across persisted assistant messages, toolCalls, and rolled-over session_summary", async () => {
     const secretVal = "super_secret_token_xyz_987654";
     const env = createEnv({ secrets: { NPM_READ_TOKEN: secretVal } });
-    const ws = await createWorkspace(env.stateStore, { id: "ws-redaction" });
+    const ws = await createFactory(env.stateStore, { id: "ws-redaction" });
 
     // Seed enough messages to trigger compaction too
     for (let i = 1; i <= 6; i++) {
-      await env.stateStore.appendWorkspaceMessage({
-        workspaceId: ws.id,
+      await env.stateStore.appendFactoryMessage({
+        factoryId: ws.id,
         role: i % 2 === 1 ? "user" : "assistant",
         content: `Earlier note ${i} referencing ${secretVal}`,
         createdAt: new Date(Date.now() + i * 1000).toISOString(),
       });
     }
     const ev = (await env.stateStore.enqueueCoordinatorEvent({
-      workspaceId: ws.id,
+      factoryId: ws.id,
       kind: "user_message",
       payload: { content: "Check runs" },
       createdAt: new Date().toISOString(),
@@ -957,9 +957,9 @@ describe("Coordinator Turn Runner (PR 1.3)", () => {
 
   test("handles transient LLM HTTP 503 via CoordinatorLoop retry backoff without leaking API keys", async () => {
     const env = createEnv();
-    const ws = await createWorkspace(env.stateStore, { id: "ws-transient-retry" });
+    const ws = await createFactory(env.stateStore, { id: "ws-transient-retry" });
     await env.stateStore.enqueueCoordinatorEvent({
-      workspaceId: ws.id,
+      factoryId: ws.id,
       kind: "user_message",
       payload: { content: "Say hello" },
       createdAt: new Date().toISOString(),
@@ -1011,7 +1011,7 @@ describe("Coordinator Turn Runner (PR 1.3)", () => {
     loop.start();
 
     await waitUntil(async () => {
-      const msgs = await env.stateStore.listWorkspaceMessages(ws.id, { limit: 10 });
+      const msgs = await env.stateStore.listFactoryMessages(ws.id, { limit: 10 });
       return msgs.some((m) => m.role === "assistant" && m.content.includes("Recovered cleanly"));
     }, 4_000);
 
@@ -1023,7 +1023,7 @@ describe("Coordinator Turn Runner (PR 1.3)", () => {
 
   test("enforces coordinator.maxActiveChildrenPerWorkspace cap on spawn_worker_run", async () => {
     const env = createEnv();
-    const ws = await createWorkspace(env.stateStore, { id: "ws-child-cap", repos: [] });
+    const ws = await createFactory(env.stateStore, { id: "ws-child-cap", repos: [] });
 
     const ctx = {
       workspace: ws,
@@ -1059,7 +1059,7 @@ describe("Coordinator Turn Runner (PR 1.3)", () => {
 
   test("optional sandbox fallback (executionMode: 'sandbox') runs a no-repo CLI harness authenticated with coordinator HMAC MCP token", async () => {
     const env = createEnv();
-    const ws = await createWorkspace(env.stateStore, {
+    const ws = await createFactory(env.stateStore, {
       id: "ws-sandbox-fallback",
       goal: "Verify sandbox MCP delegation",
       repos: [],
@@ -1145,7 +1145,7 @@ describe("Coordinator Turn Runner (PR 1.3)", () => {
       },
     };
 
-    const broadcasted: WorkspaceMessageRecord[] = [];
+    const broadcasted: FactoryMessageRecord[] = [];
     const sandboxTurnRunner = createCoordinatorTurnRunner({
       executionMode: "sandbox",
       stateStore: env.stateStore,
@@ -1173,7 +1173,7 @@ describe("Coordinator Turn Runner (PR 1.3)", () => {
     cleanups.push(() => server.stop(true));
 
     const ev = (await env.stateStore.enqueueCoordinatorEvent({
-      workspaceId: ws.id,
+      factoryId: ws.id,
       kind: "user_message",
       payload: { content: "Delegate work from sandbox mode" },
       createdAt: new Date().toISOString(),
@@ -1190,7 +1190,7 @@ describe("Coordinator Turn Runner (PR 1.3)", () => {
     expect(capturedMcpUrl).toContain("/api/v1/mcp/multi-agent");
     const claims = verifyRunScopedToken(capturedBearer, tokenSecret);
     expect(claims?.role).toBe("coordinator");
-    expect(claims?.workspaceId).toBe(ws.id);
+    expect(claims?.factoryId).toBe(ws.id);
 
     // Assistant reply was persisted, broadcast, and had the MCP bearer token redacted!
     expect(result).toBeDefined();
@@ -1204,7 +1204,7 @@ describe("Coordinator Turn Runner (PR 1.3)", () => {
     expect(broadcasted).toHaveLength(1);
 
     // Confirm the worker run was genuinely spawned in the workspace via MCP
-    const runs = await env.stateStore.listRuns({ workspaceId: ws.id });
+    const runs = await env.stateStore.listRuns({ factoryId: ws.id });
     expect(runs).toHaveLength(1);
     expect(runs[0]!.workerName).toBe("implementer");
   });

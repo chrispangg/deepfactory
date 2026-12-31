@@ -25,7 +25,7 @@ import type {
   RunRecord,
   StateStore,
   TaskBudget,
-  TaskRecord,
+  BlueprintRunRecord,
 } from "@deepagentsdk/factory-protocol";
 import { SQL } from "bun";
 import { Database } from "bun:sqlite";
@@ -592,14 +592,14 @@ export async function createHost(options: HostOptions) {
         if (!res.ok) throw new Error(`${path}: ${JSON.stringify(payload)}`);
         return payload as never;
       };
-      const getTask = async (id: string) => {
+      const getBlueprintRun = async (id: string) => {
         const { tasks } = (await request("/api/tasks")) as {
-          tasks: Array<{ task: TaskRecord; openGate?: GateRecord; openGates: GateRecord[]; agents: TaskAgent[] }>;
+          tasks: Array<{ task: BlueprintRunRecord; openGate?: GateRecord; openGates: GateRecord[]; agents: TaskAgent[] }>;
         };
         return tasks.find((t) => t.task.id === id)!;
       };
       return {
-        getTask,
+        getBlueprintRun,
         url,
         cancel: (runId: string) => request(`/api/v1/runs/${runId}/cancel`, {}),
         crashed: () => proc.exited,
@@ -646,7 +646,7 @@ export async function createHost(options: HostOptions) {
             ...(startStage ? { startStage } : {}),
             ...(budget ? { budget } : {}),
             ...(hasRepo ? { repo } : {}),
-          })) as { task: TaskRecord };
+          })) as { task: BlueprintRunRecord };
           return task.id;
         },
         /** Saves a file in Factory Studio. */
@@ -657,9 +657,9 @@ export async function createHost(options: HostOptions) {
           });
           if (!res.ok) throw new Error(await res.text());
         },
-        stopTask: (taskId: string) => request(`/api/tasks/${taskId}/cancel`, {}),
-        retryTask: (taskId: string, budget?: TaskBudget) =>
-          request(`/api/tasks/${taskId}/retry`, budget ? { budget } : {}),
+        stopBlueprintRun: (blueprintRunId: string) => request(`/api/tasks/${blueprintRunId}/cancel`, {}),
+        retryBlueprintRun: (blueprintRunId: string, budget?: TaskBudget) =>
+          request(`/api/tasks/${blueprintRunId}/retry`, budget ? { budget } : {}),
         /** Starts a run outside a Blueprint. `name` takes the place of a stage's name for the agent. */
         async startRun(
           name: string,
@@ -700,13 +700,13 @@ export async function createHost(options: HostOptions) {
         },
         waitForGate: (id: string) =>
           waitFor("the approval", async () => {
-            const { task, openGate } = await getTask(id);
+            const { task, openGate } = await getBlueprintRun(id);
             return task.status === "waiting_on_gate" && openGate;
           }),
         /** Waits until the approvals with these names are the ones that are open. */
         waitForGates: (id: string, names: string[]) =>
           waitFor(`the approvals ${names.join(", ")}`, async () => {
-            const { openGates } = await getTask(id);
+            const { openGates } = await getBlueprintRun(id);
             const found = names.map((name) => openGates.find((gate) => gate.gateName === name)!);
             return openGates.length === names.length && found.every(Boolean) && found;
           }),
@@ -727,7 +727,7 @@ export async function createHost(options: HostOptions) {
           waitFor(
             "the task to end",
             async () => {
-              const { task } = await getTask(id);
+              const { task } = await getBlueprintRun(id);
               return ["completed", "failed", "cancelled"].includes(task.status) && task;
             },
             timeoutMs,
@@ -735,7 +735,7 @@ export async function createHost(options: HostOptions) {
         listRuns: async (id: string) => {
           const { runs } = (await request("/api/v1/runs")) as { runs: RunRecord[] };
           return runs
-            .filter((r) => r.taskId === id)
+            .filter((r) => r.blueprintRunId === id)
             .sort((a, b) => a.startedAt.localeCompare(b.startedAt));
         },
       };
@@ -751,7 +751,7 @@ export async function createHost(options: HostOptions) {
     /** The runs whose sandbox is still there. */
     sandboxes: () =>
       readdirSync(env.TMPDIR).flatMap((name) => /^specfoundry-local-(.+)-\w+$/.exec(name)?.[1] ?? []),
-    hasBranch: (taskId: string) => git(remote, "branch", "--list", `deepfactory/${taskId}`) !== "",
+    hasBranch: (blueprintRunId: string) => git(remote, "branch", "--list", `deepfactory/${blueprintRunId}`) !== "",
     /** Someone else's commit on the base branch. */
     commitToMain(file: string, content: string): void {
       writeFileSync(join(checkout, file), content);
@@ -760,16 +760,16 @@ export async function createHost(options: HostOptions) {
       git(checkout, "push", "--quiet", remote, "HEAD:main");
     },
     /** Pushes the work of these stages, as an earlier version did when a group's last stage finished. */
-    pushEarly(taskId: string, stages: string[]): void {
-      git(checkout, "checkout", "--quiet", "-b", `deepfactory/${taskId}`);
+    pushEarly(blueprintRunId: string, stages: string[]): void {
+      git(checkout, "checkout", "--quiet", "-b", `deepfactory/${blueprintRunId}`);
       writeFileSync(join(checkout, "work.txt"), stages.map((stage) => `${stage}\n`).join(""));
       git(checkout, "add", ".");
       git(checkout, "commit", "--quiet", "-m", "Early");
       git(checkout, "push", "--quiet", remote, "HEAD");
     },
     /** Merges what `pushEarly` pushed, and deletes its branch. */
-    mergeEarly(taskId: string): void {
-      git(checkout, "push", "--quiet", remote, "HEAD:main", `:deepfactory/${taskId}`);
+    mergeEarly(blueprintRunId: string): void {
+      git(checkout, "push", "--quiet", remote, "HEAD:main", `:deepfactory/${blueprintRunId}`);
     },
     readArtifact: (key: string) => new LocalFsArtifactStore(join(dir, "artifacts")).get(key),
   };

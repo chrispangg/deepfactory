@@ -27,7 +27,7 @@ import {
 import { useLeaseCheck } from "@/lib/use-lease-check";
 import type {
   BlueprintGraphPayload,
-  CreateWorkspaceRequest,
+  CreateFactoryRequest,
   EnrichedGate,
   FactoryResponse,
   HealthResponse,
@@ -35,9 +35,9 @@ import type {
   ProviderDefaults,
   RunRecord,
   RunRepoSpec,
-  TaskListItem,
-  WorkspaceRecord,
-  WorkspaceSummaryItem,
+  BlueprintRunListItem,
+  FactoryRecord,
+  FactorySummaryItem,
 } from "@/types/api";
 
 export interface CreateCloudRunPayload {
@@ -88,7 +88,7 @@ interface ControlPlaneContextValue {
   refreshOnboarding: () => Promise<void>;
   stateStoreBadge: string;
   stateStoreName: string;
-  tasks: TaskListItem[];
+  tasks: BlueprintRunListItem[];
   /** Blueprints that came from a repo, by the version their tasks saved. */
   taskBlueprints: Record<string, BlueprintGraphPayload>;
   cloudRuns: RunRecord[];
@@ -97,7 +97,7 @@ interface ControlPlaneContextValue {
   /** Every open approval, including ones on tasks too old to be in `tasks`. */
   gates: EnrichedGate[];
   /** Factory Manager workspaces (empty when coordinator is disabled). */
-  workspaces: WorkspaceSummaryItem[];
+  workspaces: FactorySummaryItem[];
   coordinatorEnabled: boolean;
   /** Changes after every snapshot load; Admin pages refetch their own data when it does. */
   snapshotRevision: number;
@@ -114,14 +114,14 @@ interface ControlPlaneContextValue {
   refreshWorkspaces: () => Promise<void>;
   handleCreateCloudRun: (payload: CreateCloudRunPayload) => Promise<void>;
   handleStartBlueprint: (payload: StartBlueprintPayload) => Promise<void>;
-  handleCreateWorkspace: (payload: CreateWorkspaceRequest) => Promise<WorkspaceRecord | null>;
+  handleCreateWorkspace: (payload: CreateFactoryRequest) => Promise<FactoryRecord | null>;
   handleAttachToWorkspace: (
-    workspaceId: string,
-    target: { runId?: string; taskId?: string },
+    factoryId: string,
+    target: { runId?: string; blueprintRunId?: string },
   ) => Promise<boolean>;
   handleRunBenchmarkSuite: (suiteSlug: string) => Promise<void>;
   openRunDetail: (runId: string) => void;
-  inspectTask: (taskId: string) => void;
+  inspectTask: (blueprintRunId: string) => void;
 }
 
 const ControlPlaneContext = createContext<ControlPlaneContextValue | null>(null);
@@ -131,12 +131,12 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
   const [isSampleMode, setIsSampleMode] = useState(false);
   const [healthData, setHealthData] = useState<HealthResponse | null>(null);
   const [factoryData, setFactoryData] = useState<FactoryResponse | null>(null);
-  const [tasks, setTasks] = useState<TaskListItem[]>([]);
+  const [tasks, setTasks] = useState<BlueprintRunListItem[]>([]);
   const [taskBlueprints, setTaskBlueprints] = useState<Record<string, BlueprintGraphPayload>>({});
   const [cloudRuns, setCloudRuns] = useState<RunRecord[]>([]);
   const [runsLoadedAt, setRunsLoadedAt] = useState<number>();
   const [gates, setGates] = useState<EnrichedGate[]>([]);
-  const [workspaces, setWorkspaces] = useState<WorkspaceSummaryItem[]>([]);
+  const [workspaces, setWorkspaces] = useState<FactorySummaryItem[]>([]);
   const [coordinatorEnabled, setCoordinatorEnabled] = useState(true);
   const [snapshotRevision, setSnapshotRevision] = useState(0);
   const [runningBenchmarkSlug, setRunningBenchmarkSlug] = useState<string | null>(null);
@@ -153,7 +153,7 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
 
   const isSampleModeRef = useRef(false);
   const hasLiveDataRef = useRef(false);
-  const tasksRef = useRef<TaskListItem[]>([]);
+  const tasksRef = useRef<BlueprintRunListItem[]>([]);
 
   isSampleModeRef.current = isSampleMode;
   tasksRef.current = tasks;
@@ -199,7 +199,7 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
   const refreshWorkspaces = useCallback(async () => {
     if (isSampleModeRef.current) return;
     try {
-      const { workspaces: items } = await api.listWorkspaces({ limit: 50 });
+      const { factories: items } = await api.listFactories({ limit: 50 });
       setWorkspaces(items);
       setCoordinatorEnabled(true);
     } catch (err) {
@@ -220,15 +220,15 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
       const [hRes, fRes, tRes, gRes, rRes, wRes] = await Promise.all([
         api.getHealth().catch(() => null),
         api.getFactory(),
-        api.listTasks(),
+        api.listBlueprintRuns(),
         api.listOpenGates(),
         api.listRuns({ limit: RUN_LIST_LIMIT }).catch(() => ({ runs: [] as RunRecord[] })),
         api
-          .listWorkspaces({ limit: 50 })
-          .then((res) => ({ enabled: true as const, workspaces: res.workspaces }))
+          .listFactories({ limit: 50 })
+          .then((res) => ({ enabled: true as const, workspaces: res.factories }))
           .catch((err) => ({
             enabled: !(err instanceof ApiError && err.status === 404),
-            workspaces: [] as WorkspaceSummaryItem[],
+            workspaces: [] as FactorySummaryItem[],
           })),
       ]);
       if (hRes && !("mode" in hRes)) setHealthData(hRes);
@@ -332,7 +332,7 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
   // Single stable SSE connection shared across all Control Plane routes (live backend only)
   useEffect(() => {
     if (!authChecked || requiresLogin || isSampleMode) return;
-    const es = new EventSource("/api/events/stream");
+    const es = new EventSource("/api/events/stream?schema=2");
     const refresh = () => {
       void loadSnapshot();
     };
@@ -342,20 +342,20 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
       if (missedEvents) refresh();
       missedEvents = false;
     });
-    es.addEventListener("task_updated", refresh);
+    es.addEventListener("blueprint_run_updated", refresh);
     es.addEventListener("run_updated", (event) => {
       const { payload } = JSON.parse((event as MessageEvent<string>).data) as { payload: RunRecord };
       // The server doesn't announce that a task moved to its next stage, only the stage's new run.
       // It announces the last run again when it starts to open the pull request.
       const isStage = payload.stageName || payload.inputs?.mergedRunIds;
       const isNewStep =
-        payload.taskId &&
+        payload.blueprintRunId &&
         !tasksRef.current.some(
           ({ task, stages }) =>
-            task.id === payload.taskId &&
+            task.id === payload.blueprintRunId &&
             (!isStage || stages?.some(({ runId }) => runId === payload.id)),
         );
-      const isStepDone = payload.taskId && payload.status === "succeeded";
+      const isStepDone = payload.blueprintRunId && payload.status === "succeeded";
       if (isNewStep || isStepDone) refresh();
       else void refreshCloudRuns();
     });
@@ -365,10 +365,10 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
     es.addEventListener("question_opened", refresh);
     es.addEventListener("question_answered", refresh);
     es.addEventListener("scores_updated", refresh);
-    es.addEventListener("workspace_updated", () => void refreshWorkspaces());
-    es.addEventListener("workspace_message_updated", () => void refreshWorkspaces());
-    es.addEventListener("project_task_updated", () => void refreshWorkspaces());
-    es.addEventListener("project_document_updated", () => void refreshWorkspaces());
+    es.addEventListener("factory_updated", () => void refreshWorkspaces());
+    es.addEventListener("factory_message_updated", () => void refreshWorkspaces());
+    es.addEventListener("task_updated", () => void refreshWorkspaces());
+    es.addEventListener("library_document_updated", () => void refreshWorkspaces());
     es.onerror = () => {
       setSseConnected(false);
       missedEvents = true;
@@ -440,28 +440,28 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
   );
 
   const handleCreateWorkspace = useCallback(
-    async (payload: CreateWorkspaceRequest): Promise<WorkspaceRecord | null> => {
+    async (payload: CreateFactoryRequest): Promise<FactoryRecord | null> => {
       if (isSampleModeRef.current) {
         setBanner(SAMPLE_MODE_WRITE_NOTICE);
         return null;
       }
-      const { workspace } = await api.createWorkspace(payload);
+      const { factory } = await api.createFactory(payload);
       await refreshWorkspaces();
-      return workspace;
+      return factory;
     },
     [refreshWorkspaces],
   );
 
   const handleAttachToWorkspace = useCallback(
     async (
-      workspaceId: string,
-      target: { runId?: string; taskId?: string },
+      factoryId: string,
+      target: { runId?: string; blueprintRunId?: string },
     ): Promise<boolean> => {
       if (isSampleModeRef.current) {
         setBanner(SAMPLE_MODE_WRITE_NOTICE);
         return false;
       }
-      await api.attachToWorkspace(workspaceId, target);
+      await api.attachToFactory(factoryId, target);
       await loadSnapshot();
       return true;
     },
@@ -499,8 +499,8 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
   );
 
   const inspectTask = useCallback(
-    (taskId: string) => {
-      router.push(chatRoute(taskId));
+    (blueprintRunId: string) => {
+      router.push(chatRoute(blueprintRunId));
     },
     [router],
   );

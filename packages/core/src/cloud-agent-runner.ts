@@ -23,7 +23,7 @@ import type {
   SecretScope,
   StateStore,
   TaskBudget,
-  TaskRecord,
+  BlueprintRunRecord,
   UsageMetrics,
 } from "@deepagentsdk/factory-protocol";
 import { DEFAULT_SANDBOX_IMAGE, getRepoKey, resolveInSandbox, withBothSettingNames } from "@deepagentsdk/factory-protocol";
@@ -107,21 +107,21 @@ import {
   MULTI_AGENT_MCP_SERVER_NAME,
 } from "./multi-agent-mcp.ts";
 import {
-  syncRunOutcomeToProjectTasks,
-  type ProjectDocumentUpdatedCallback,
-  type ProjectTaskUpdatedCallback,
+  syncRunOutcomeToTasks,
+  type LibraryDocumentUpdatedCallback,
+  type TaskUpdatedCallback,
 } from "./project-task-sync.ts";
 import { TASK_LIMIT_REACHED } from "./task-limit.ts";
 import { describeUnknownPrice, UsageLimits } from "./usage-limits.ts";
 import {
   normalizeAllowedWritePaths,
-  WorkspaceLibrary,
-  type WorkspaceStoreQuotas,
+  FactoryLibrary,
+  type FactoryStoreQuotas,
 } from "./workspace-library.ts";
 import {
-  buildWorkspaceWorkerContextSection,
-  harvestWorkspaceMediaFromSandbox,
-  materializeWorkspaceStoreInSandbox,
+  buildFactoryWorkerContextSection,
+  harvestFactoryMediaFromSandbox,
+  materializeFactoryStoreInSandbox,
 } from "./workspace-store-sandbox.ts";
 import {
   captureWorkspaceSnapshot,
@@ -180,14 +180,14 @@ export interface CreateCloudRunRequest {
   externalRef?: string;
   parentRunId?: string;
   /** Optional Factory Manager workspace ID owning this independent worker run. */
-  workspaceId?: string;
+  factoryId?: string;
   /** Optional Project Task Board ID linked to this run for automatic status/PR syncing. */
   projectTaskId?: string;
-  /** Optional explicit normalized Workspace Library paths this worker run is permitted to write. */
+  /** Optional explicit normalized Factory Library paths this worker run is permitted to write. */
   allowedWritePaths?: string[];
   author?: string;
   /** Optional Blueprint task ownership fields (set by BlueprintOrchestrator). */
-  taskId?: string;
+  blueprintRunId?: string;
   stageName?: string;
   scopePath?: string[];
   resumeSessionId?: string;
@@ -206,7 +206,7 @@ export interface CreateCloudRunRequest {
   /** The factory to use. Defaults to the one of `parentRunId`, or else the server's current one. */
   factory?: CompiledFactory;
   /** The repo `factory` came from, unless it's the server's own. A child run takes its parent's. */
-  factorySource?: FactorySource;
+  definitionSource?: FactorySource;
   /** Source files captured for `factory` when starting from a repo factory. */
   factoryFiles?: FactorySourceFile[];
   /** Optional per-run token / USD cost budget override. */
@@ -291,16 +291,18 @@ export interface CloudAgentRunEngineOptions {
   onRunEvent?: (
     runId: string,
     event: NormalizedEvent,
-    meta: { taskId?: string; stageName?: string; seq?: number },
+    meta: { blueprintRunId?: string; stageName?: string; seq?: number },
   ) => void;
   onRunUpdated?: (run: RunRecord) => void;
   onMessageUpdated?: (message: RunMessageRecord) => void;
-  /** Optional shared WorkspaceLibrary instance (defaults to stateStore + artifactStore). */
-  workspaceLibrary?: WorkspaceLibrary;
-  /** Optional Workspace Store ("Library") storage quotas when creating the default WorkspaceLibrary. */
-  workspaceStoreQuotas?: WorkspaceStoreQuotas;
-  onProjectTaskUpdated?: ProjectTaskUpdatedCallback;
-  onProjectDocumentUpdated?: ProjectDocumentUpdatedCallback;
+  /** Optional shared FactoryLibrary instance (defaults to stateStore + artifactStore). */
+  factoryLibrary?: FactoryLibrary;
+  /** Deprecated alias for `factoryLibrary`. */
+  workspaceLibrary?: FactoryLibrary;
+  /** Optional Workspace Store ("Library") storage quotas when creating the default FactoryLibrary. */
+  workspaceStoreQuotas?: FactoryStoreQuotas;
+  onProjectTaskUpdated?: TaskUpdatedCallback;
+  onProjectDocumentUpdated?: LibraryDocumentUpdatedCallback;
 }
 
 function mergeUsage(prev: UsageMetrics | undefined, next: UsageMetrics | undefined): UsageMetrics | undefined {
@@ -331,7 +333,7 @@ function getPullRequestTitle({ id, title, stageName, inputs }: RunRecord): strin
 
 /** Says in the chat that a merge left conflicts, and what someone can do about them. */
 function describeLeftoverForChat(leftover: string, run: RunRecord): string {
-  const advice = run.taskId
+  const advice = run.blueprintRunId
     ? "Unless a later stage resolves them, they stay in the task's work and its pull request. If you start a new run to resolve them, name these files."
     : "They're part of this run's changes, and of its pull request if it opens one. Reply to have the agent resolve them.";
   return `${leftover} ${advice}`;
@@ -423,13 +425,13 @@ function extractRunBudget(inputs: Record<string, unknown> | undefined): RunBudge
 }
 
 /** A Blueprint stage or merge run is a child of its task's foreman run, not a sub-agent child run. */
-function isBlueprintStageRun(run: Pick<RunRecord, "taskId" | "stageName" | "inputs">): boolean {
-  if (!run.taskId) return false;
+function isBlueprintStageRun(run: Pick<RunRecord, "blueprintRunId" | "stageName" | "inputs">): boolean {
+  if (!run.blueprintRunId) return false;
   return run.stageName !== undefined || Array.isArray(run.inputs?.mergedRunIds);
 }
 
 /** Whether a run is a sub-agent child run (spawn_child_run), not a Blueprint stage run. */
-function isSubAgentChildRun(run: Pick<RunRecord, "taskId" | "stageName" | "inputs" | "parentRunId">): boolean {
+function isSubAgentChildRun(run: Pick<RunRecord, "blueprintRunId" | "stageName" | "inputs" | "parentRunId">): boolean {
   return Boolean(run.parentRunId) && !isBlueprintStageRun(run);
 }
 
@@ -536,7 +538,7 @@ interface InlineSubagentHost {
   modelToken?: string;
   worker?: ResolvedWorker;
   factory?: CompiledFactory;
-  factorySource?: FactorySource;
+  definitionSource?: FactorySource;
   secretScope: SecretScope;
   repoMeta?: HydrateRepoResult;
   containerIsolation: boolean;
@@ -589,7 +591,7 @@ export class CloudAgentRunEngine {
   private factory?: CompiledFactory;
   private readonly stateStore: StateStore;
   private readonly artifactStore: ArtifactStore;
-  private readonly workspaceLibrary: WorkspaceLibrary;
+  private readonly factoryLibrary: FactoryLibrary;
   private readonly sandboxProvider: SandboxProvider;
   private readonly secretProvider: SecretProvider;
   private readonly repoFactories?: RepoFactories;
@@ -610,8 +612,8 @@ export class CloudAgentRunEngine {
   private readonly onRunEvent?: CloudAgentRunEngineOptions["onRunEvent"];
   private readonly onRunUpdated?: CloudAgentRunEngineOptions["onRunUpdated"];
   private readonly onMessageUpdated?: CloudAgentRunEngineOptions["onMessageUpdated"];
-  private onProjectTaskUpdated?: ProjectTaskUpdatedCallback;
-  private onProjectDocumentUpdated?: ProjectDocumentUpdatedCallback;
+  private onProjectTaskUpdated?: TaskUpdatedCallback;
+  private onProjectDocumentUpdated?: LibraryDocumentUpdatedCallback;
   private readonly modelGateway: ModelGateway;
   private readonly modelConnector = new ModelConnector();
   /** The server's public base URL, when remote sandboxes can reach it (e.g. through a tunnel). */
@@ -634,15 +636,16 @@ export class CloudAgentRunEngine {
   private readonly runsInLine = new Map<string, AbortController>();
   readonly slots: RunSlots;
   private wakeCallback?: () => void;
-  private coordinatorWakeCallback?: (workspaceId: string, delayMs: number) => void;
+  private coordinatorWakeCallback?: (factoryId: string, delayMs: number) => void;
 
   constructor(options: CloudAgentRunEngineOptions) {
     this.factory = options.factory;
     this.stateStore = options.stateStore;
     this.artifactStore = options.artifactStore;
-    this.workspaceLibrary =
+    this.factoryLibrary =
+      options.factoryLibrary ??
       options.workspaceLibrary ??
-      new WorkspaceLibrary({
+      new FactoryLibrary({
         stateStore: options.stateStore,
         artifactStore: options.artifactStore,
         quotas: options.workspaceStoreQuotas,
@@ -679,15 +682,15 @@ export class CloudAgentRunEngine {
     return this.modelGateway.handle(req);
   }
 
-  getWorkspaceLibrary(): WorkspaceLibrary {
-    return this.workspaceLibrary;
+  getFactoryLibrary(): FactoryLibrary {
+    return this.factoryLibrary;
   }
 
-  setProjectTaskUpdatedCallback(fn: ProjectTaskUpdatedCallback | undefined): void {
+  setProjectTaskUpdatedCallback(fn: TaskUpdatedCallback | undefined): void {
     this.onProjectTaskUpdated = fn;
   }
 
-  setProjectDocumentUpdatedCallback(fn: ProjectDocumentUpdatedCallback | undefined): void {
+  setProjectDocumentUpdatedCallback(fn: LibraryDocumentUpdatedCallback | undefined): void {
     this.onProjectDocumentUpdated = fn;
   }
 
@@ -712,7 +715,7 @@ export class CloudAgentRunEngine {
     this.wakeCallback = fn;
   }
 
-  setCoordinatorWakeCallback(fn: ((workspaceId: string, delayMs: number) => void) | undefined): void {
+  setCoordinatorWakeCallback(fn: ((factoryId: string, delayMs: number) => void) | undefined): void {
     this.coordinatorWakeCallback = fn;
   }
 
@@ -737,10 +740,10 @@ export class CloudAgentRunEngine {
     }
 
     const parent = req.parentRunId ? await this.stateStore.getRun(req.parentRunId) : null;
-    const factorySource = req.factorySource ?? parent?.factorySource;
+    const definitionSource = req.definitionSource ?? parent?.definitionSource;
     const parentVersion = parent && !req.factory ? await this.findFactoryVersion(parent) : undefined;
     const effectiveFactory = req.factory ?? parentVersion?.compiledIr ?? this.factory;
-    if (factorySource) assertFitsSource(factorySource, effectiveFactory, req);
+    if (definitionSource) assertFitsSource(definitionSource, effectiveFactory, req);
     const worker = findWorker(effectiveFactory, req.worker?.trim());
 
     const { harnessType, model, reasoningLevel } = resolveRunAgent(
@@ -761,11 +764,11 @@ export class CloudAgentRunEngine {
     const now = new Date().toISOString();
 
     let factorySnapshotId = parentVersion?.id;
-    if (!factorySnapshotId && effectiveFactory && !req.taskId) {
+    if (!factorySnapshotId && effectiveFactory && !req.blueprintRunId) {
       factorySnapshotId = await saveFactoryVersion(
         this.stateStore,
         effectiveFactory,
-        factorySource?.commit,
+        definitionSource?.commit,
         req.factoryFiles,
       );
     }
@@ -789,18 +792,18 @@ export class CloudAgentRunEngine {
 
     const run: RunRecord = {
       id: runId,
-      ...(req.taskId ? { taskId: req.taskId } : {}),
-      ...(req.workspaceId ? { workspaceId: req.workspaceId } : {}),
+      ...(req.blueprintRunId ? { blueprintRunId: req.blueprintRunId } : {}),
+      ...(req.factoryId ? { factoryId: req.factoryId } : {}),
       ...(req.parentRunId ? { parentRunId: req.parentRunId } : {}),
       ...(req.sessionId ? { sessionId: req.sessionId } : {}),
       scopePath: req.scopePath ?? [],
       ...(req.stageName ? { stageName: req.stageName } : {}),
       title: req.title?.trim() || deriveTitle(prompt),
-      triggerSource: req.triggerSource ?? (req.taskId ? "blueprint" : "api"),
+      triggerSource: req.triggerSource ?? (req.blueprintRunId ? "blueprint" : "api"),
       ...(req.externalRef ? { externalRef: req.externalRef } : {}),
       ...(effectiveFactory ? { factoryName: effectiveFactory.name } : {}),
       ...(factorySnapshotId ? { factorySnapshotId } : {}),
-      ...(factorySource ? { factorySource } : {}),
+      ...(definitionSource ? { definitionSource } : {}),
       workerName: req.worker?.trim() || worker?.name || "adhoc",
       harnessType,
       ...(model ? { model } : {}),
@@ -854,9 +857,9 @@ export class CloudAgentRunEngine {
       await this.stateStore.createRun(run);
       return this.stateStore.appendRunMessage(firstMessage);
     };
-    const message = await (parent?.factorySource ? this.saveChildInTurn(parent, save) : save());
+    const message = await (parent?.definitionSource ? this.saveChildInTurn(parent, save) : save());
 
-    const emitMeta = { taskId: run.taskId, stageName: run.stageName };
+    const emitMeta = { blueprintRunId: run.blueprintRunId, stageName: run.stageName };
     await this.emit(
       runId,
       {
@@ -982,7 +985,7 @@ export class CloudAgentRunEngine {
     await this.emit(
       run.id,
       { kind: "run_status", status: run.status, reason: "Cancellation requested by user." },
-      { taskId: run.taskId, stageName: run.stageName },
+      { blueprintRunId: run.blueprintRunId, stageName: run.stageName },
     );
     this.onRunUpdated?.(run);
   }
@@ -1057,7 +1060,7 @@ export class CloudAgentRunEngine {
       if (fresh?.leaseOwner === owner) await this.finishRun(run.id, "cancelled");
       return;
     }
-    const emitMeta = { taskId: run.taskId, stageName: run.stageName };
+    const emitMeta = { blueprintRunId: run.blueprintRunId, stageName: run.stageName };
     if (plan.restarts) {
       const notice = { code: SERVER_STOPPED, message: plan.reason, fatal: false };
       await this.emit(run.id, { kind: "error", ...notice }, emitMeta);
@@ -1138,7 +1141,7 @@ export class CloudAgentRunEngine {
       finishedAt,
     });
     const run = (await this.stateStore.getRun(runId))!;
-    const emitMeta = { taskId: run.taskId, stageName: run.stageName };
+    const emitMeta = { blueprintRunId: run.blueprintRunId, stageName: run.stageName };
     if (error) await this.emit(runId, { kind: "error", ...error, fatal: true }, emitMeta);
     await this.emit(
       runId,
@@ -1151,12 +1154,12 @@ export class CloudAgentRunEngine {
     return run;
   }
 
-  /** Enqueues a deduplicated background coordinator wake event and syncs linked project_tasks when a workspace-linked worker run finishes. */
+  /** Enqueues a deduplicated background coordinator wake event and syncs linked board tasks when a factory-linked worker run finishes. */
   private async notifyWorkspaceRunFinished(run: RunRecord): Promise<void> {
-    if (!run.workspaceId || run.taskId || run.parentRunId) return;
+    if (!run.factoryId || run.blueprintRunId || run.parentRunId) return;
     if (run.status !== "succeeded" && run.status !== "failed" && run.status !== "cancelled") return;
     try {
-      await syncRunOutcomeToProjectTasks(this.stateStore, run, this.onProjectTaskUpdated);
+      await syncRunOutcomeToTasks(this.stateStore, run, this.onProjectTaskUpdated);
     } catch {
       // Never fail run completion if project task sync fails.
     }
@@ -1170,7 +1173,7 @@ export class CloudAgentRunEngine {
     const errorMessage = run.errorMessage ? redactor.redactString(run.errorMessage).slice(0, 500) : undefined;
     try {
       const event = await this.stateStore.enqueueCoordinatorEvent({
-        workspaceId: run.workspaceId,
+        factoryId: run.factoryId,
         kind: "child_run_finished",
         dedupeKey,
         payload: {
@@ -1188,7 +1191,7 @@ export class CloudAgentRunEngine {
         createdAt: new Date(nowMs).toISOString(),
       });
       if (event) {
-        this.coordinatorWakeCallback?.(run.workspaceId, this.coordinatorDebounceMs);
+        this.coordinatorWakeCallback?.(run.factoryId, this.coordinatorDebounceMs);
       }
     } catch {
       // Never fail run completion if workspace no longer exists or event enqueue fails.
@@ -1227,7 +1230,7 @@ export class CloudAgentRunEngine {
     options: {
       factory?: CompiledFactory;
       repo: RunRepoSpec;
-      taskId: string;
+      blueprintRunId: string;
       /** What the pull request's description says about the work. */
       summary: string;
       /** Throw from this to leave everything as it is. */
@@ -1256,7 +1259,7 @@ export class CloudAgentRunEngine {
         sandbox: this.sandboxProvider,
         runId,
         title: getPullRequestTitle(run),
-        intro: `Automated changes from DeepFactory task \`${options.taskId}\`.`,
+        intro: `Automated changes from DeepFactory task \`${options.blueprintRunId}\`.`,
         summary: options.summary,
         notes: describePullRequestProblems({ leftover, missingFiles }),
         repoSpec,
@@ -1284,7 +1287,7 @@ export class CloudAgentRunEngine {
   async mergeStages(options: {
     factory: CompiledFactory;
     repo: RunRepoSpec;
-    taskId: string;
+    blueprintRunId: string;
     /** The files they all started from. */
     startSnapshotKey?: string;
     /** Each stage with its last run. */
@@ -1340,7 +1343,7 @@ export class CloudAgentRunEngine {
     options: {
       factory?: CompiledFactory;
       repo: RunRepoSpec;
-      taskId: string;
+      blueprintRunId: string;
       /** Its worker decides which runner the sandbox gets. No agent may be working on it. */
       run: RunRecord;
       snapshotKey?: string;
@@ -1355,7 +1358,7 @@ export class CloudAgentRunEngine {
       checkLimits: () => void;
     }) => Promise<T>,
   ): Promise<T> {
-    const { repo, run, taskId, snapshotKey } = options;
+    const { repo, run, blueprintRunId, snapshotKey } = options;
     const factory = options.factory ?? this.factory;
     const codeForge = this.codeForges[repo.codeForge ?? "github"];
     const secretScope = {
@@ -1372,10 +1375,10 @@ export class CloudAgentRunEngine {
     const limited = await LimitedSandbox.allocate(
       sandbox,
       {
-        taskId,
+        blueprintRunId,
         runId: run.id,
         target,
-        isServerFactory: !run.factorySource,
+        isServerFactory: !run.definitionSource,
         env: {},
         networkPolicy: findNetworkPolicy(factory, run.workerName),
       },
@@ -1515,11 +1518,11 @@ export class CloudAgentRunEngine {
 
   /** Keeps a factory from a repo from filling the server with runs. */
   private async assertMayStartChild(parent: RunRecord): Promise<void> {
-    if (!parent.factorySource) return;
+    if (!parent.definitionSource) return;
     if (isSubAgentChildRun(parent)) {
       throw new Error("A child run can't start child runs of its own when its factory comes from a repo.");
     }
-    const task = parent.taskId ? await this.stateStore.getTask(parent.taskId) : null;
+    const task = parent.blueprintRunId ? await this.stateStore.getBlueprintRun(parent.blueprintRunId) : null;
     const runs = task
       ? await this.stateStore.listRunTree(task.id)
       : await this.stateStore.listRuns({ parentRunId: parent.id, limit: 1000 });
@@ -1796,8 +1799,8 @@ export class CloudAgentRunEngine {
           ? host.reasoningLevel
           : inheritedModel.reasoningLevel) ||
       undefined;
-    if (host.factorySource) {
-      assertFitsSource(host.factorySource, host.factory, {
+    if (host.definitionSource) {
+      assertFitsSource(host.definitionSource, host.factory, {
         prompt,
         ...(requestedWorker ? { worker: requestedWorker } : {}),
         harness: harnessType,
@@ -1839,8 +1842,8 @@ export class CloudAgentRunEngine {
             secretNames.add(targetWorker.execution.harness.auth.secretName);
           }
           if (secretNames.size > 0) {
-            const resolved = host.factorySource
-              ? this.repoFactories!.secrets.resolve(host.factorySource, [...secretNames])
+            const resolved = host.definitionSource
+              ? this.repoFactories!.secrets.resolve(host.definitionSource, [...secretNames])
               : await this.secretProvider.resolve([...secretNames], {
                   factoryName: host.secretScope.factoryName,
                   workerName: targetWorker.name,
@@ -1870,7 +1873,7 @@ export class CloudAgentRunEngine {
         subMcpServers[name] = entry;
       }
       const targetHooks = targetWorker?.hooks ?? [];
-      if (host.factorySource && targetHooks.length > 0) {
+      if (host.definitionSource && targetHooks.length > 0) {
         throw new HookStagingError(
           "UNSUPPORTED_HOOK_FORMAT",
           "Hooks aren't allowed in a repository's own factory.",
@@ -2399,7 +2402,7 @@ export class CloudAgentRunEngine {
     this.runsInLine.set(runId, inLine);
     try {
       // Join the line before any database read so a slow store can't reorder queued stages.
-      const repo = run.factorySource && getRepoKey(run.factorySource);
+      const repo = run.definitionSource && getRepoKey(run.definitionSource);
       const slotPromise = this.slots.take(inLine.signal, repo);
       const settled = (current: RunRecord | null) =>
         Boolean(
@@ -2440,7 +2443,7 @@ export class CloudAgentRunEngine {
   /** The factory a run started with, or null for a run from before that was saved. */
   private async findFactoryVersion(run: RunRecord): Promise<FactorySnapshotRecord | null> {
     const task =
-      !run.factorySnapshotId && run.taskId ? await this.stateStore.getTask(run.taskId) : null;
+      !run.factorySnapshotId && run.blueprintRunId ? await this.stateStore.getBlueprintRun(run.blueprintRunId) : null;
     const id = run.factorySnapshotId ?? task?.snapshotId;
     return id ? this.stateStore.getSnapshot(id) : null;
   }
@@ -2472,18 +2475,18 @@ export class CloudAgentRunEngine {
   ): Promise<RunRecord> {
     if (!opts?.hasSlot) {
       const run = await this.stateStore.getRun(runId);
-      if (run?.factorySource) {
+      if (run?.definitionSource) {
         return this.withSlot(run, () => this.executeRun(runId, leaseOwner, { ...opts, hasSlot: true }));
       }
     }
     if (!(await this.holdRun(runId, leaseOwner))) return (await this.stateStore.getRun(runId))!;
     const initialRun = (await this.stateStore.getRun(runId))!;
 
-    const emitMeta = { taskId: initialRun.taskId, stageName: initialRun.stageName };
+    const emitMeta = { blueprintRunId: initialRun.blueprintRunId, stageName: initialRun.stageName };
     const effectiveFactory = opts?.factoryOverride ?? (await this.keepFactoryVersion(initialRun));
     const worker = effectiveFactory?.workers[initialRun.workerName];
-    const { factorySource } = initialRun;
-    if (factorySource) {
+    const { definitionSource } = initialRun;
+    if (definitionSource) {
       // The settings can have changed since the run was created.
       const message = !this.repoFactories
         ? "This server can't run factories from repos."
@@ -2507,10 +2510,10 @@ export class CloudAgentRunEngine {
     let harness: HarnessAdapter = registeredHarness;
 
     const isSubAgent = isSubAgentChildRun(initialRun);
-    if (isSubAgent || initialRun.factorySource) {
+    if (isSubAgent || initialRun.definitionSource) {
       const [first] = await this.stateStore.listRunMessages(runId);
       const isReply = first !== undefined && first.status !== "queued";
-      const mayGoOn = isReply && !initialRun.factorySource;
+      const mayGoOn = isReply && !initialRun.definitionSource;
       const reachedLimit = mayGoOn ? undefined : await this.usageLimits.findReachedLimit(initialRun);
       if (reachedLimit) {
         const message = `${reachedLimit} This ${isSubAgent ? "child run" : "run"} didn't start.`;
@@ -2639,7 +2642,7 @@ export class CloudAgentRunEngine {
     const warnAboutPrice = async (model: string) => {
       if (unpricedModels.has(model)) return;
       unpricedModels.add(model);
-      const task = initialRun.taskId ? await this.stateStore.getTask(initialRun.taskId) : null;
+      const task = initialRun.blueprintRunId ? await this.stateStore.getBlueprintRun(initialRun.blueprintRunId) : null;
       const { maxTaskCostUsd } = this.usageLimits.resolveTaskLimit(task ?? undefined);
       if (!effectiveBudget?.maxRunCostUsd && !maxTaskCostUsd) return;
       const message = `DeepFactory doesn't know what '${model}' costs, so limits in dollars don't count it. Add it to 'modelPrices' in runtime.yaml.`;
@@ -2718,8 +2721,8 @@ export class CloudAgentRunEngine {
           secretNames.add(worker.execution.harness.auth.secretName);
         }
         if (secretNames.size > 0) {
-          resolvedSecrets = factorySource
-            ? this.repoFactories!.secrets.resolve(factorySource, [...secretNames])
+          resolvedSecrets = definitionSource
+            ? this.repoFactories!.secrets.resolve(definitionSource, [...secretNames])
             : await this.secretProvider.resolve([...secretNames], secretScope);
         }
       }
@@ -2728,8 +2731,8 @@ export class CloudAgentRunEngine {
         ...resolvedSecrets,
       };
 
-      const parentTask = initialRun.taskId ? await this.stateStore.getTask(initialRun.taskId) : null;
-      const effectiveWorkspaceId = initialRun.workspaceId ?? parentTask?.workspaceId;
+      const parentTask = initialRun.blueprintRunId ? await this.stateStore.getBlueprintRun(initialRun.blueprintRunId) : null;
+      const effectiveWorkspaceId = initialRun.factoryId ?? parentTask?.factoryId;
       const rawAllowedWritePaths = Array.isArray(initialRun.inputs?.allowedWritePaths)
         ? initialRun.inputs.allowedWritePaths.filter((p): p is string => typeof p === "string")
         : [];
@@ -2754,7 +2757,7 @@ export class CloudAgentRunEngine {
               undefined,
               effectiveWorkspaceId
                 ? {
-                    workspaceId: effectiveWorkspaceId,
+                    factoryId: effectiveWorkspaceId,
                     role: "worker",
                     ...(allowedWritePaths.length > 0 ? { allowedWritePaths } : {}),
                   }
@@ -2762,18 +2765,18 @@ export class CloudAgentRunEngine {
             )
           : undefined;
       if (harness.findModelRoutes) {
-        const { factorySource } = initialRun;
+        const { definitionSource } = initialRun;
         const countCall = async ({ model, usage }: ModelCall) => {
-          if (factorySource && usage.costUsd) {
-            await this.stateStore.addRepoSpending(getRepoKey(factorySource), getSpendingDay(), usage.costUsd);
+          if (definitionSource && usage.costUsd) {
+            await this.stateStore.addRepoSpending(getRepoKey(definitionSource), getSpendingDay(), usage.costUsd);
           }
           if (takenOver) return;
           await countUsage(usage);
           await this.stateStore.updateRun(runId, { usage: cumulativeUsage });
-          if (factorySource && !isFinished) await checkRepoSpending(model, usage.costUsd);
+          if (definitionSource && !isFinished) await checkRepoSpending(model, usage.costUsd);
           else if (usage.costUsd === undefined) await warnAboutPrice(model);
         };
-        modelSession = this.modelGateway.open(countCall, { isStrict: factorySource !== undefined });
+        modelSession = this.modelGateway.open(countCall, { isStrict: definitionSource !== undefined });
       }
       redactor = new SecretRedactor({
         ...authEnv,
@@ -2887,10 +2890,10 @@ export class CloudAgentRunEngine {
           sandbox = await LimitedSandbox.allocate(
             this.sandboxProvider,
             {
-              taskId: initialRun.taskId,
+              blueprintRunId: initialRun.blueprintRunId,
               runId,
               target,
-              isServerFactory: !initialRun.factorySource,
+              isServerFactory: !initialRun.definitionSource,
               // Secrets go to the agent's own process, because the sandbox's environment can be read by
               // anything in it for as long as it exists.
               env: withBothSettingNames({ DEEPFACTORY_RUN_ID: runId }),
@@ -2924,7 +2927,7 @@ export class CloudAgentRunEngine {
             });
           }
 
-          if (initialRun.factorySource && !modelAccess.endpoints && !harness.callsNoModel) {
+          if (initialRun.definitionSource && !modelAccess.endpoints && !harness.callsNoModel) {
             const reason = modelAccess.reason ?? `the server doesn't support '${harness.type}'`;
             throw new Error(
               `A repo's own factory only runs with agents whose model the server calls, so that it can limit what they spend. This agent would call its model itself, because ${reason}.`,
@@ -3015,25 +3018,25 @@ export class CloudAgentRunEngine {
             };
             stagedSystemPrompt = `${stagedSystemPrompt.trim()}${buildMultiAgentSystemPromptHint(runId, {
               isChild: isSubAgent && readStartSnapshotKeys(initialRun).length > 0,
-              ...(initialRun.factorySource ? { maxChildRuns: isSubAgent ? 0 : MAX_CHILD_RUNS } : {}),
+              ...(initialRun.definitionSource ? { maxChildRuns: isSubAgent ? 0 : MAX_CHILD_RUNS } : {}),
             })}`;
           }
 
-          // Portable zero-bind-mount Workspace Library materialization & auto-context injection
+          // Portable zero-bind-mount Factory Library materialization & auto-context injection
           let workspaceContext: string | undefined;
           if (effectiveWorkspaceId) {
-            const workspaceRecord = await this.stateStore.getWorkspace(effectiveWorkspaceId);
+            const workspaceRecord = await this.stateStore.getFactory(effectiveWorkspaceId);
             if (workspaceRecord) {
-              const materialized = await materializeWorkspaceStoreInSandbox({
+              const materialized = await materializeFactoryStoreInSandbox({
                 sandbox: this.sandboxProvider,
                 handle,
-                workspaceLibrary: this.workspaceLibrary,
-                workspaceId: effectiveWorkspaceId,
+                factoryLibrary: this.factoryLibrary,
+                factoryId: effectiveWorkspaceId,
                 runId,
                 redactor,
                 signal: runAbort.signal,
               });
-              workspaceContext = buildWorkspaceWorkerContextSection({
+              workspaceContext = buildFactoryWorkerContextSection({
                 workspace: workspaceRecord,
                 runId,
                 storeDir: materialized.storeDir,
@@ -3049,7 +3052,7 @@ export class CloudAgentRunEngine {
           }
 
           const workerHooks = worker?.hooks ?? [];
-          if (factorySource && workerHooks.length > 0) {
+          if (definitionSource && workerHooks.length > 0) {
             throw new HookStagingError(
               "UNSUPPORTED_HOOK_FORMAT",
               "Hooks aren't allowed in a repository's own factory.",
@@ -3135,7 +3138,7 @@ export class CloudAgentRunEngine {
             ...(modelSession ? { modelToken: modelSession.token } : {}),
             ...(worker ? { worker } : {}),
             ...(effectiveFactory ? { factory: effectiveFactory } : {}),
-            ...(factorySource ? { factorySource } : {}),
+            ...(definitionSource ? { definitionSource } : {}),
             secretScope,
             ...(repoMeta ? { repoMeta } : {}),
             containerIsolation: this.sandboxProvider.capabilities.containerIsolation === true,
@@ -3440,11 +3443,11 @@ export class CloudAgentRunEngine {
         // Capture workspace snapshot after every turn for seamless continuation & diff inspection
         leftover = findLeftoverConflicts(await saveTurn(handle, turn));
         if (effectiveWorkspaceId && !takenOver) {
-          await harvestWorkspaceMediaFromSandbox({
+          await harvestFactoryMediaFromSandbox({
             sandbox: this.sandboxProvider,
             handle,
-            workspaceLibrary: this.workspaceLibrary,
-            workspaceId: effectiveWorkspaceId,
+            factoryLibrary: this.factoryLibrary,
+            factoryId: effectiveWorkspaceId,
             runId,
             redactor,
             onDocumentUpdated: this.onProjectDocumentUpdated,
@@ -3791,19 +3794,19 @@ export class CloudAgentRunEngine {
   private async emit(
     runId: string,
     event: NormalizedEvent,
-    meta?: { taskId?: string; stageName?: string },
+    meta?: { blueprintRunId?: string; stageName?: string },
   ): Promise<void> {
     const redactor = this.activeRedactors.get(runId);
     const safeEvent = redactor ? redactor.redactEvent(event) : event;
     const rec = await this.stateStore.appendEvent({
-      ...(meta?.taskId ? { taskId: meta.taskId } : {}),
+      ...(meta?.blueprintRunId ? { blueprintRunId: meta.blueprintRunId } : {}),
       runId,
       ...(meta?.stageName ? { stageName: meta.stageName } : {}),
       event: safeEvent,
       ts: new Date().toISOString(),
     });
     this.onRunEvent?.(runId, safeEvent, {
-      ...(meta?.taskId ? { taskId: meta.taskId } : {}),
+      ...(meta?.blueprintRunId ? { blueprintRunId: meta.blueprintRunId } : {}),
       ...(meta?.stageName ? { stageName: meta.stageName } : {}),
       seq: rec.seq,
     });

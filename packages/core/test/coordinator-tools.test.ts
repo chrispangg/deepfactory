@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { createHmac } from "node:crypto";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -6,7 +7,7 @@ import { MockHarnessAdapter } from "@deepagentsdk/factory-adapter-harness-mock";
 import { LocalSandboxProvider } from "@deepagentsdk/factory-adapter-sandbox-docker";
 import { EnvSecretProvider } from "@deepagentsdk/factory-adapter-secrets-env";
 import { LocalFsArtifactStore, SqliteStateStore } from "@deepagentsdk/factory-adapter-store-drizzle";
-import type { WorkspaceRecord } from "@deepagentsdk/factory-protocol";
+import type { FactoryRecord } from "@deepagentsdk/factory-protocol";
 import { compileFactory, type CompiledFactory } from "@deepagentsdk/factory-spec";
 import {
   assertCoordinatorCanSpawnWorker,
@@ -142,15 +143,15 @@ function setupHarness(opts?: { factory?: CompiledFactory; debounceMs?: number })
   return { dir, factory, stateStore, artifactStore, runEngine, orchestrator };
 }
 
-async function createWorkspace(
+async function createFactory(
   stateStore: SqliteStateStore,
-  overrides: Partial<WorkspaceRecord> & { id: string; name?: string },
-): Promise<WorkspaceRecord> {
+  overrides: Partial<FactoryRecord> & { id: string; name?: string },
+): Promise<FactoryRecord> {
   const now = new Date().toISOString();
-  return stateStore.createWorkspace({
+  return stateStore.createFactory({
     id: overrides.id,
     name: overrides.name ?? `Workspace ${overrides.id}`,
-    factoryChoice: overrides.factoryChoice ?? "auto",
+    definitionMode: overrides.definitionMode ?? "auto",
     repos: overrides.repos ?? [],
     status: overrides.status ?? "active",
     createdAt: now,
@@ -166,7 +167,7 @@ describe("Coordinator tools (coordinator-tools.ts)", () => {
     expect(COORDINATOR_TOOLS.some((t) => t.name.includes("gate"))).toBe(false);
 
     const { factory, stateStore, runEngine, orchestrator } = setupHarness();
-    const ws = await createWorkspace(stateStore, { id: "ws-no-gate" });
+    const ws = await createFactory(stateStore, { id: "ws-no-gate" });
 
     await expect(
       executeCoordinatorTool(
@@ -179,7 +180,7 @@ describe("Coordinator tools (coordinator-tools.ts)", () => {
 
   test("get_factory_health summarizes factory definition, workers, queues, and open gates", async () => {
     const { factory, stateStore, runEngine, orchestrator } = setupHarness();
-    const ws = await createWorkspace(stateStore, { id: "ws-health", name: "Health workspace" });
+    const ws = await createFactory(stateStore, { id: "ws-health", name: "Health workspace" });
     const health = (await executeCoordinatorTool(
       { workspace: ws, stateStore, runEngine, orchestrator, factory },
       "get_factory_health",
@@ -238,20 +239,20 @@ describe("Coordinator tools (coordinator-tools.ts)", () => {
     const { factory, stateStore, runEngine, orchestrator } = setupHarness();
 
     // 1) Zero-repo workspace -> spawns independent run without repoSpec
-    const wsZero = await createWorkspace(stateStore, { id: "ws-zero", repos: [] });
+    const wsZero = await createFactory(stateStore, { id: "ws-zero", repos: [] });
     const resZero = (await executeCoordinatorTool(
       { workspace: wsZero, stateStore, runEngine, orchestrator, factory },
       "spawn_worker_run",
       { prompt: "Write a design summary", worker: "implementer", title: "Design doc" },
-    )) as { run: { id: string; workspaceId: string; workerName: string; status: string } };
+    )) as { run: { id: string; factoryId: string; workerName: string; status: string } };
     const storedZero = await stateStore.getRun(resZero.run.id);
-    expect(storedZero?.workspaceId).toBe("ws-zero");
+    expect(storedZero?.factoryId).toBe("ws-zero");
     expect(storedZero?.parentRunId).toBeUndefined();
     expect(storedZero?.repoSpec).toBeUndefined();
     expect(storedZero?.workerName).toBe("implementer");
 
     // 2) Single-repo workspace -> defaults repo & autoCreatePr: true, prDraft: true
-    const wsOne = await createWorkspace(stateStore, {
+    const wsOne = await createFactory(stateStore, {
       id: "ws-one",
       repos: [{ codeForge: "github", owner: "acme", name: "app", baseBranch: "main" }],
     });
@@ -261,7 +262,7 @@ describe("Coordinator tools (coordinator-tools.ts)", () => {
       { prompt: "Implement caching layer", worker: "implementer", baseBranch: "release/v2" },
     )) as { run: { id: string } };
     const storedOne = await stateStore.getRun(resOne.run.id);
-    expect(storedOne?.workspaceId).toBe("ws-one");
+    expect(storedOne?.factoryId).toBe("ws-one");
     expect(storedOne?.parentRunId).toBeUndefined();
     expect(storedOne?.repoSpec?.owner).toBe("acme");
     expect(storedOne?.repoSpec?.name).toBe("app");
@@ -280,7 +281,7 @@ describe("Coordinator tools (coordinator-tools.ts)", () => {
     expect(storedNoPr?.repoSpec?.prDraft).toBe(false);
 
     // 3) Multi-repo workspace -> omitting repo fails with helpful message; specifying 'owner/name' selects it
-    const wsMulti = await createWorkspace(stateStore, {
+    const wsMulti = await createFactory(stateStore, {
       id: "ws-multi",
       repos: [
         { codeForge: "github", owner: "acme", name: "api", baseBranch: "main" },
@@ -309,8 +310,8 @@ describe("Coordinator tools (coordinator-tools.ts)", () => {
 
   test("enforces strict cross-workspace isolation on message, stop, and status tools", async () => {
     const { factory, stateStore, runEngine, orchestrator } = setupHarness();
-    const wsA = await createWorkspace(stateStore, { id: "ws-a" });
-    const wsB = await createWorkspace(stateStore, { id: "ws-b" });
+    const wsA = await createFactory(stateStore, { id: "ws-a" });
+    const wsB = await createFactory(stateStore, { id: "ws-b" });
 
     // Spawn a run and a Blueprint task in ws-a
     const spawned = (await executeCoordinatorTool(
@@ -348,7 +349,7 @@ describe("Coordinator tools (coordinator-tools.ts)", () => {
     ).rejects.toThrow("Access denied");
 
     await expect(
-      executeCoordinatorTool(ctxB, "stop_blueprint_task", { taskId: taskRes.task.id }),
+      executeCoordinatorTool(ctxB, "stop_blueprint_task", { blueprintRunId: taskRes.task.id }),
     ).rejects.toThrow("Access denied");
 
     await expect(
@@ -356,7 +357,7 @@ describe("Coordinator tools (coordinator-tools.ts)", () => {
     ).rejects.toThrow("Access denied");
 
     await expect(
-      executeCoordinatorTool(ctxB, "get_worker_status", { taskId: taskRes.task.id }),
+      executeCoordinatorTool(ctxB, "get_worker_status", { blueprintRunId: taskRes.task.id }),
     ).rejects.toThrow("Access denied");
 
     // ws-b's list_workspace_runs must NOT leak ws-a's runs or tasks
@@ -378,7 +379,7 @@ describe("Coordinator tools (coordinator-tools.ts)", () => {
 
     const statusA = (await executeCoordinatorTool(ctxA, "get_worker_status", {
       runId: spawned.run.id,
-      taskId: taskRes.task.id,
+      blueprintRunId: taskRes.task.id,
     })) as { run: { id: string }; task: { id: string } };
     expect(statusA.run.id).toBe(spawned.run.id);
     expect(statusA.task.id).toBe(taskRes.task.id);
@@ -389,7 +390,7 @@ describe("Coordinator tools (coordinator-tools.ts)", () => {
     expect(stoppedRun.run.status).toBe("cancelled");
 
     const stoppedTask = (await executeCoordinatorTool(ctxA, "stop_blueprint_task", {
-      taskId: taskRes.task.id,
+      blueprintRunId: taskRes.task.id,
     })) as { task: { status: string } };
     expect(stoppedTask.task.status).toBe("cancelled");
   });
@@ -398,7 +399,7 @@ describe("Coordinator tools (coordinator-tools.ts)", () => {
     const bpLessDir = createTempDir("deepfactory-bpless-tool-");
     const bpLessFactory = buildBlueprintlessFactory(bpLessDir);
     const { stateStore, runEngine, orchestrator } = setupHarness({ factory: bpLessFactory });
-    const ws = await createWorkspace(stateStore, { id: "ws-nobp" });
+    const ws = await createFactory(stateStore, { id: "ws-nobp" });
 
     await expect(
       executeCoordinatorTool(
@@ -411,14 +412,14 @@ describe("Coordinator tools (coordinator-tools.ts)", () => {
 
   test("redacts secrets from list_workspace_runs and get_worker_status outputs", async () => {
     const { factory, stateStore, runEngine, orchestrator } = setupHarness();
-    const ws = await createWorkspace(stateStore, { id: "ws-redact" });
+    const ws = await createFactory(stateStore, { id: "ws-redact" });
     const secretVal = "sk-ant-supersecret-token-9876543210";
     const redactor = new SecretRedactor({ API_KEY: secretVal });
 
     const { run } = await runEngine.enqueueRun({
       prompt: `Investigate using ${secretVal}`,
       title: `Secret run ${secretVal}`,
-      workspaceId: ws.id,
+      factoryId: ws.id,
       worker: "implementer",
     });
     await stateStore.updateRun(run.id, {
@@ -439,37 +440,59 @@ describe("Coordinator tools (coordinator-tools.ts)", () => {
     expect(list.runs[0]!.errorMessage).not.toContain(secretVal);
   });
 
-  test("MultiAgentMcpServer enforces HMAC role & workspaceId claims between coordinator and worker tokens", async () => {
+  test("MultiAgentMcpServer enforces HMAC role & factoryId claims between coordinator and worker tokens", async () => {
     const { factory, stateStore, runEngine, orchestrator } = setupHarness();
     const tokenSecret = "test-hmac-secret-coordinator-pr12";
-    const wsA = await createWorkspace(stateStore, { id: "ws-mcp-a" });
-    const wsB = await createWorkspace(stateStore, { id: "ws-mcp-b" });
+    const wsA = await createFactory(stateStore, { id: "ws-mcp-a" });
+    const wsB = await createFactory(stateStore, { id: "ws-mcp-b" });
 
     // Create a running ordinary worker run
     const { run: workerRun } = await runEngine.enqueueRun(
-      { prompt: "Normal worker", worker: "implementer", workspaceId: wsA.id },
+      { prompt: "Normal worker", worker: "implementer", factoryId: wsA.id },
       { claimImmediately: { leaseOwner: "worker-test" } },
     );
 
     // Token validation unit checks
     expect(() =>
       createRunScopedToken("coord-1", tokenSecret, 3600, { role: "coordinator" }),
-    ).toThrow("workspaceId");
+    ).toThrow("factoryId");
 
     const coordToken = createRunScopedToken("coord-turn-1", tokenSecret, 3600, {
-      workspaceId: wsA.id,
+      factoryId: wsA.id,
       role: "coordinator",
     });
     const parsedCoord = verifyRunScopedToken(coordToken, tokenSecret);
-    expect(parsedCoord?.workspaceId).toBe(wsA.id);
+    expect(parsedCoord?.factoryId).toBe(wsA.id);
     expect(parsedCoord?.role).toBe("coordinator");
 
     const workerToken = createRunScopedToken(workerRun.id, tokenSecret, 3600, {
-      workspaceId: wsA.id,
+      factoryId: wsA.id,
       role: "worker",
     });
     const parsedWorker = verifyRunScopedToken(workerToken, tokenSecret);
     expect(parsedWorker?.role).toBe("worker");
+
+    // Newly minted token claims use factoryId (not the legacy workspaceId name).
+    const rawCoordClaims = JSON.parse(
+      Buffer.from(coordToken.slice("sf_run_".length).split(".")[0]!, "base64url").toString("utf8"),
+    ) as Record<string, unknown>;
+    expect(rawCoordClaims.factoryId).toBe(wsA.id);
+    expect(rawCoordClaims.workspaceId).toBeUndefined();
+
+    // Tokens minted before the rename still verify using their legacy workspaceId claim.
+    const legacyClaims = {
+      runId: "coord-turn-1",
+      iat: Date.now(),
+      exp: Math.floor(Date.now() / 1000) + 3600,
+      workspaceId: wsA.id,
+      role: "coordinator",
+    };
+    const legacyEncoded = Buffer.from(JSON.stringify(legacyClaims), "utf8").toString("base64url");
+    const legacySig = createHmac("sha256", tokenSecret).update(legacyEncoded).digest("base64url");
+    const legacyToken = `sf_run_${legacyEncoded}.${legacySig}`;
+    const parsedLegacy = verifyRunScopedToken(legacyToken, tokenSecret);
+    expect(parsedLegacy?.factoryId).toBe(wsA.id);
+    expect(parsedLegacy?.role).toBe("coordinator");
 
     const mcp = new MultiAgentMcpServer({
       stateStore,
@@ -512,6 +535,14 @@ describe("Coordinator tools (coordinator-tools.ts)", () => {
     expect(workerDenied.body.result.content[0].text).toContain("Unknown MCP tool");
 
     // 2) Coordinator token sees COORDINATOR_TOOLS (and never answer_gate)
+    const legacyCoordTools = await callMcp(legacyToken, "tools/list");
+    expect(legacyCoordTools.status).toBe(200);
+    expect(
+      (legacyCoordTools.body.result.tools as Array<{ name: string }>).some(
+        (tool) => tool.name === "spawn_worker_run",
+      ),
+    ).toBe(true);
+
     const coordTools = await callMcp(coordToken, "tools/list");
     expect(coordTools.status).toBe(200);
     const coordToolNames = (coordTools.body.result.tools as Array<{ name: string }>).map(
@@ -528,13 +559,13 @@ describe("Coordinator tools (coordinator-tools.ts)", () => {
     });
     expect(spawned.body.result.isError).toBe(false);
     const parsedSpawn = JSON.parse(spawned.body.result.content[0].text) as {
-      run: { id: string; workspaceId: string };
+      run: { id: string; factoryId: string };
     };
-    expect(parsedSpawn.run.workspaceId).toBe(wsA.id);
+    expect(parsedSpawn.run.factoryId).toBe(wsA.id);
 
     // Coordinator token for wsB cannot stop wsA's run
     const coordTokenB = createRunScopedToken("coord-turn-b", tokenSecret, 3600, {
-      workspaceId: wsB.id,
+      factoryId: wsB.id,
       role: "coordinator",
     });
     const crossStop = await callMcp(coordTokenB, "tools/call", {

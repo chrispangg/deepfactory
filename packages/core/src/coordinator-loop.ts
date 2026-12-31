@@ -3,8 +3,8 @@ import type {
   CoordinatorEventRecord,
   StateStore,
   UsageMetrics,
-  WorkspaceMessageRecord,
-  WorkspaceRecord,
+  FactoryMessageRecord,
+  FactoryRecord,
 } from "@deepagentsdk/factory-protocol";
 import { SecretRedactor } from "./auth-guardrails.ts";
 import { findReachedWorkspaceDailySpendLimit } from "./coordinator-tools.ts";
@@ -18,7 +18,7 @@ export const DEFAULT_COORDINATOR_MAX_ATTEMPTS = 3;
 export const DEFAULT_COORDINATOR_RETRY_BASE_DELAY_MS = 5_000;
 
 export interface CoordinatorTurnInput {
-  workspace: WorkspaceRecord;
+  workspace: FactoryRecord;
   events: CoordinatorEventRecord[];
   /** Aborted when CoordinatorLoop is stopping or the workspace lease is lost mid-turn. */
   signal: AbortSignal;
@@ -27,7 +27,7 @@ export interface CoordinatorTurnInput {
 }
 
 export interface CoordinatorTurnResult {
-  assistantMessage?: WorkspaceMessageRecord;
+  assistantMessage?: FactoryMessageRecord;
   sessionSummary?: string;
   usage?: UsageMetrics;
 }
@@ -66,23 +66,23 @@ export interface CoordinatorLoopOptions {
   /** Injectable wall-clock function (ms since epoch) for deterministic tests. */
   now?: () => number;
   onTurnCompleted?: (info: {
-    workspace: WorkspaceRecord;
+    workspace: FactoryRecord;
     events: CoordinatorEventRecord[];
     result?: CoordinatorTurnResult;
   }) => void;
   onTurnFailed?: (info: {
-    workspace: WorkspaceRecord;
+    workspace: FactoryRecord;
     events: CoordinatorEventRecord[];
     error: string;
     exhausted: boolean;
   }) => void;
   onRateLimited?: (info: {
-    workspace: WorkspaceRecord;
+    workspace: FactoryRecord;
     events: CoordinatorEventRecord[];
     retryAt: string;
   }) => void;
   onBudgetExceeded?: (info: {
-    workspace: WorkspaceRecord;
+    workspace: FactoryRecord;
     events: CoordinatorEventRecord[];
     reason: string;
     retryAt: string;
@@ -266,7 +266,7 @@ export class CoordinatorLoop {
 
     if (!batch) return false;
 
-    const turnPromise = this.executeBatch(batch.workspace, batch.events)
+    const turnPromise = this.executeBatch(batch.factory, batch.events)
       .catch(() => {
         // Handled and recorded inside executeBatch.
       })
@@ -297,7 +297,7 @@ export class CoordinatorLoop {
   }
 
   private async executeBatch(
-    workspace: WorkspaceRecord,
+    workspace: FactoryRecord,
     events: CoordinatorEventRecord[],
   ): Promise<void> {
     const eventIds = events.map((e) => e.id);
@@ -307,7 +307,7 @@ export class CoordinatorLoop {
     const heartbeatIntervalMs = Math.max(50, Math.floor(this.leaseTtlMs / 3));
     const heartbeat = setInterval(() => {
       void this.stateStore
-        .renewWorkspaceLease(workspace.id, this.workerId, this.leaseTtlMs)
+        .renewFactoryLease(workspace.id, this.workerId, this.leaseTtlMs)
         .then((renewed) => {
           if (!renewed) abortCtrl.abort();
         })
@@ -360,7 +360,7 @@ export class CoordinatorLoop {
 
       const nextWindowStartedAt = inWindow ? workspace.wakeWindowStartedAt! : nowIso;
       const updatedWorkspace =
-        (await this.stateStore.updateWorkspace(workspace.id, {
+        (await this.stateStore.updateFactory(workspace.id, {
           lastWakeAt: nowIso,
           wakeCountWindow: currentWakeCount + 1,
           wakeWindowStartedAt: nextWindowStartedAt,
@@ -381,7 +381,7 @@ export class CoordinatorLoop {
 
       const doneAt = new Date(this.now()).toISOString();
       if (result && result.sessionSummary !== undefined) {
-        await this.stateStore.updateWorkspace(workspace.id, {
+        await this.stateStore.updateFactory(workspace.id, {
           sessionSummary: this.redactor.redactString(result.sessionSummary),
           updatedAt: doneAt,
         });
@@ -451,7 +451,7 @@ export class CoordinatorLoop {
     } finally {
       clearInterval(heartbeat);
       this.activeAborts.delete(abortCtrl);
-      await this.stateStore.releaseWorkspaceLease(workspace.id, this.workerId).catch(() => {});
+      await this.stateStore.releaseFactoryLease(workspace.id, this.workerId).catch(() => {});
     }
   }
 }

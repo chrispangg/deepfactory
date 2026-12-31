@@ -41,10 +41,10 @@ test.each(["anthropic", "openai"])("the limits and prices of runtime.yaml apply 
   const rt = await bootstrapRuntime({ factoryDir: dir, runtimePath, env });
   cleanups.push(() => rt.close());
 
-  const factorySource = { codeForge: "github" as const, owner: "acme", name: "shop", branch: "main", commit: "abc" };
+  const definitionSource = { codeForge: "github" as const, owner: "acme", name: "shop", branch: "main", commit: "abc" };
   const grade = () =>
     rt.scorerEngine.gradeTranscript({
-      requestedFor: { task: { id: "task", factorySource } },
+      requestedFor: { task: { id: "task", definitionSource } },
       scorer: { name: "Quality", rubric: "Is it good?", labels: [{ value: "good", score: 1 }], model: "judge" } as ResolvedScorer,
       taskPrompt: "Work",
       transcript: "",

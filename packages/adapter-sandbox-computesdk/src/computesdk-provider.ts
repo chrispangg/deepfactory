@@ -408,7 +408,7 @@ export class ComputeSdkSandboxProvider implements SandboxProvider {
     return {
       sandboxId: instance.instanceId,
       providerId: this.id,
-      ...(req.taskId ? { taskId: req.taskId } : {}),
+      ...(req.blueprintRunId ? { blueprintRunId: req.blueprintRunId } : {}),
       runId: req.runId,
       workspaceDir: this.workspaceDir,
       ...(warnings.length > 0 ? { warnings } : {}),

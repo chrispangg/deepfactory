@@ -127,9 +127,9 @@ describe.each(DATABASES)("a run whose server stopped (%s)", (database) => {
 
   hostTest("during a reply to a finished Blueprint stage starts that reply again", async (host) => {
     const first = await host.serve();
-    const taskId = await first.start({ opensPr: false });
-    expect((await first.waitForEnd(taskId)).status).toBe("completed");
-    const [stage] = await first.listRuns(taskId);
+    const blueprintRunId = await first.start({ opensPr: false });
+    expect((await first.waitForEnd(blueprintRunId)).status).toBe("completed");
+    const [stage] = await first.listRuns(blueprintRunId);
     host.hold("reply");
     await first.replyLater(stage!.id, "Blueprint Stage: reply");
     await host.waitForStage("reply");
@@ -139,6 +139,6 @@ describe.each(DATABASES)("a run whose server stopped (%s)", (database) => {
     const second = await host.serve();
     expect((await waitForEnd(second, stage!.id)).status).toBe("succeeded");
     expect(host.started()).toEqual(["code", "reply", "reply"]);
-    expect(await second.listRuns(taskId)).toHaveLength(1);
+    expect(await second.listRuns(blueprintRunId)).toHaveLength(1);
   });
 });

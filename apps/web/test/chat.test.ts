@@ -13,7 +13,7 @@ import {
 } from "../src/features/chat/utils/describe-steps";
 import { SAMPLE_CLOUD_RUNS, SAMPLE_FACTORY, SAMPLE_TASKS } from "../src/lib/sample-data";
 import { MERGE, PARALLEL_GRAPH, scopeOf } from "./parallel-fixtures";
-import type { EventRecord, GateRecord, RunMessageRecord, RunRecord, TaskBudget, TaskRecord } from "../src/types/api";
+import type { EventRecord, GateRecord, RunMessageRecord, RunRecord, TaskBudget, BlueprintRunRecord } from "../src/types/api";
 
 const at = (second: number) => new Date(Date.UTC(2026, 11, 22, 10, 0, second)).toISOString();
 
@@ -70,12 +70,12 @@ const standalone = (
 });
 
 function blueprint(
-  status: TaskRecord["status"],
+  status: BlueprintRunRecord["status"],
   steps: Array<{ run: RunRecord; messages?: RunMessageRecord[] }>,
   events: EventRecord[] = [],
   gates: GateRecord[] = [],
 ): ChatSource {
-  const task: TaskRecord = {
+  const task: BlueprintRunRecord = {
     id: "t1",
     snapshotId: "s1",
     triggerSource: "web",
@@ -96,7 +96,7 @@ function blueprint(
 
 const gate: GateRecord = {
   id: "g1",
-  taskId: "t1",
+  blueprintRunId: "t1",
   runId: "r2",
   stageName: "spec",
   gateName: "signoff",
@@ -265,9 +265,9 @@ describe("a Blueprint task", () => {
     const source = blueprint(
       "running",
       [
-        { run: run("r1", { taskId: "t1" }), messages: [message("r1", 1, 1)] },
+        { run: run("r1", { blueprintRunId: "t1" }), messages: [message("r1", 1, 1)] },
         {
-          run: run("r2", { taskId: "t1", status: "running" }),
+          run: run("r2", { blueprintRunId: "t1", status: "running" }),
           messages: [message("r2", 1, 4), message("r2", 2, 6)],
         },
       ],
@@ -287,7 +287,7 @@ describe("a Blueprint task", () => {
       event("r2", 1, 30, { kind: "gate_answered", gateId: "g1", answer, note, answeredBy });
     const source = blueprint(
       "waiting_on_gate",
-      [{ run: run("r2", { taskId: "t1", status: "paused_on_gate" }) }],
+      [{ run: run("r2", { blueprintRunId: "t1", status: "paused_on_gate" }) }],
       [answered("revise", "Smaller"), { ...answered("approved", undefined, "maya"), ts: at(40) }],
       [gate],
     );
@@ -304,7 +304,7 @@ describe("a Blueprint task", () => {
 
   test("marks where each stage starts and follows the work through the Blueprint", () => {
     const stage = (id: string, stageName: string, patch: Partial<RunRecord> = {}) => ({
-      run: run(id, { taskId: "t1", stageName, ...patch }),
+      run: run(id, { blueprintRunId: "t1", stageName, ...patch }),
     });
     const source = blueprint(
       "running",
@@ -345,7 +345,7 @@ describe("a Blueprint task", () => {
 
   test("names a stage's groups, and doesn't count a second try as another visit", () => {
     const stage = (id: string, status: RunRecord["status"]) => ({
-      run: run(id, { taskId: "t1", stageName: "unit-tests", scopePath: ["verify"], status }),
+      run: run(id, { blueprintRunId: "t1", stageName: "unit-tests", scopePath: ["verify"], status }),
     });
     const source = blueprint(
       "running",
@@ -365,7 +365,7 @@ describe("a Blueprint task", () => {
         blueprint(
           "completed",
           agents.map((agent, index) => ({
-            run: run(`r${index}`, { taskId: "t1", stageName: `s${index}`, startedAt: at(index), ...agent }),
+            run: run(`r${index}`, { blueprintRunId: "t1", stageName: `s${index}`, startedAt: at(index), ...agent }),
             messages: [message(`r${index}`, 1, index)],
           })),
           agents.map((_, index) => event(`r${index}`, 1, index, say("Done"))),
@@ -387,13 +387,13 @@ describe("a Blueprint task", () => {
   });
 
   test("a stopped step reads as stopped, though the server saves the task as failed", () => {
-    const source = blueprint("failed", [{ run: run("r1", { taskId: "t1", status: "cancelled" }) }]);
+    const source = blueprint("failed", [{ run: run("r1", { blueprintRunId: "t1", status: "cancelled" }) }]);
     expect(buildChat(source).request.state).toBe("stopped");
   });
 
   test("can be stopped as a whole until its pull request is being opened", () => {
-    const canStop = (status: TaskRecord["status"], scopeStack: TaskRecord["scopeStack"]) => {
-      const source = blueprint(status, [{ run: run("r1", { taskId: "t1" }) }]);
+    const canStop = (status: BlueprintRunRecord["status"], scopeStack: BlueprintRunRecord["scopeStack"]) => {
+      const source = blueprint(status, [{ run: run("r1", { blueprintRunId: "t1" }) }]);
       if (source.kind === "task") source.detail.task.scopeStack = scopeStack;
       return buildChat(source).canStopTask;
     };
@@ -420,7 +420,7 @@ describe("a Blueprint task", () => {
 
 test("stages that give the same warning show it once per message", () => {
   const warn = { kind: "error", message: "Smaller sandbox", fatal: false };
-  const stage = (id: string, stageName: string) => run(id, { taskId: "t1", stageName });
+  const stage = (id: string, stageName: string) => run(id, { blueprintRunId: "t1", stageName });
   const source = blueprint(
     "completed",
     [
@@ -561,9 +561,9 @@ describe("continuing a finished Blueprint", () => {
   });
 
   test("uses the repo's own factory again if the task did", () => {
-    const factorySource = { codeForge: "github", owner: "acme", name: "shop", branch: "main", commit: "c1" };
+    const definitionSource = { codeForge: "github", owner: "acme", name: "shop", branch: "main", commit: "c1" };
     const chat = buildChat(
-      blueprint("completed", [{ run: run("r1", { repoSpec, factorySource }) }]),
+      blueprint("completed", [{ run: run("r1", { repoSpec, definitionSource }) }]),
     );
     expect(buildContinuePayload(chat, "Go on").factory).toBe("repo");
   });
@@ -573,7 +573,7 @@ describe("raising a task's limit", () => {
   const raise = (
     usage: { tokens: number; costUsd: number },
     limit: TaskBudget,
-    scopeStack: TaskRecord["scopeStack"] = [{ scopePath: [], currentStage: "code", scopeWorker: "builder" }],
+    scopeStack: BlueprintRunRecord["scopeStack"] = [{ scopePath: [], currentStage: "code", scopeWorker: "builder" }],
   ) => {
     const source = blueprint("failed", []);
     if (source.kind !== "task") throw new Error("Expected a task");
@@ -664,7 +664,7 @@ test("every sample run and task opens as a chat", () => {
 
 describe("stages that run at the same time", () => {
   const stage = (id: string, stageName: string, second: number, patch: Partial<RunRecord> = {}) => ({
-    run: run(id, { taskId: "t1", stageName, scopePath: scopeOf(stageName), startedAt: at(second), ...patch }),
+    run: run(id, { blueprintRunId: "t1", stageName, scopePath: scopeOf(stageName), startedAt: at(second), ...patch }),
   });
   /** A branch whose latest run is at work hasn't finished, unless it's in `finished`. */
   const splitAt = (source: ChatSource, mergeRunId?: string, finished: string[] = []) => {
@@ -797,7 +797,7 @@ describe("stages that run at the same time", () => {
   test("are merged under a heading of its own, with one set of changes from then on", () => {
     const merge = {
       run: run("r5", {
-        taskId: "t1",
+        blueprintRunId: "t1",
         scopePath: ["build"],
         startedAt: at(20),
         status: "running",

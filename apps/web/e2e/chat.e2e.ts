@@ -409,7 +409,7 @@ test.describe("live", () => {
       reconnect = resolve;
     });
     let connections = 0;
-    await page.route("**/api/events/stream?taskId=*", async (route) => {
+    await page.route("**/api/events/stream?blueprintRunId=*", async (route) => {
       connections += 1;
       if (connections === 1) {
         await route.fulfill({

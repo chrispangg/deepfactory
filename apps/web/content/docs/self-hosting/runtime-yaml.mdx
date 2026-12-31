@@ -193,11 +193,11 @@ See [Stage Limit](/docs/foundry-config/blueprints#stage-limit) for what counts a
 
 ### `coordinator`
 
-Configure the Factory Manager workspace API, turn execution mode, wake loop, spend caps, and Workspace Library storage quotas:
+Configure the Factory Manager API (`/api/v1/factories`, with legacy `/api/v1/workspaces` aliases), turn execution mode, wake loop, spend caps, and Factory Library storage quotas:
 
 ```yaml title="runtime.yaml"
 coordinator:
-  enabled: true # default; set to false to disable /api/v1/workspaces
+  enabled: true # default; set to false to disable /api/v1/factories
   executionMode: direct # "direct" (default server-side LLM tool-calling loop) | "sandbox" (no-repo CLI harness over MCP)
   maxConcurrentTurns: 4 # dedicated coordinator lane concurrency (isolated from worker.concurrency)
   maxWakesPerHour: 30 # per-workspace hourly wake rate limit before circuit-breaker deferral
@@ -205,8 +205,8 @@ coordinator:
   maxActiveChildrenPerWorkspace: 10 # default cap on active child runs and Blueprint tasks per workspace
   maxDailySpendUsd: 25 # optional UTC daily spend cap per workspace (turns + child runs + Blueprint stages)
   store:
-    maxFiles: 500 # default max documents per workspace Library (HTTP 422 on overflow)
-    maxTotalMb: 100 # default max total Library bytes per workspace in MB (HTTP 413 on overflow)
+    maxFiles: 500 # default max documents per factory Library (HTTP 422 on overflow)
+    maxTotalMb: 100 # default max total Library bytes per factory in MB (HTTP 413 on overflow)
     maxFileBytes: 10485760 # default max single document size in bytes (10 MB; HTTP 413 on overflow)
 ```
 
@@ -334,7 +334,7 @@ budgets:
 | Key | What it limits | At the limit |
 | --- | --- | --- |
 | `maxRunCostUsd`, `maxRunTokens` | Each run by itself | [The run is stopped](/docs/foundry-config/studio-and-analytics#run-budget-guardrails) |
-| `maxTaskCostUsd`, `maxTaskTokens` | A whole Blueprint task, with its child runs | [Nothing new starts, and running agents finish](/docs/concepts/blueprints-and-gates#a-limit-for-the-whole-task) |
+| `maxTaskCostUsd`, `maxTaskTokens` | A whole Blueprint Run, with its child runs | [Nothing new starts, and running agents finish](/docs/concepts/blueprints-and-gates#a-limit-for-the-whole-task) |
 
 Leave a key out for no limit. The server doesn't start if a task limit isn't a number.
 
@@ -352,7 +352,7 @@ budgets:
 
 | Key | What it limits |
 | --- | --- |
-| `maxTaskTokens`, `maxTaskCostUsd` | Each task with its child runs, scores and choices between stages. A lower limit above or in the request goes first, a higher one doesn't |
+| `maxTaskTokens`, `maxTaskCostUsd` | Each Blueprint Run with its child runs, scores and choices between stages. A lower limit above or in the request goes first, a higher one doesn't |
 | `maxDayCostUsd` | All tasks of one repo together, from midnight to midnight UTC |
 
 [Running agents are stopped](/docs/self-hosting/security-and-networking#what-its-runs-may-use) at these limits, with their work saved. `MAX_REPO_TASK_TOKENS`, `MAX_REPO_TASK_COST_USD` and `MAX_REPO_DAY_COST_USD` win over this file. The server doesn't start if one isn't a number above 0, or if a key is misspelt.

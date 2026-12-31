@@ -32,7 +32,7 @@ export async function assertSandboxProviderConformance(
   assert(target.targetRef.trim().length > 0, "resolveRunner must return a non-empty targetRef");
 
   const handle = await provider.allocate({
-    taskId: "conformance-task",
+    blueprintRunId: "conformance-task",
     runId: "conformance-run",
     target,
     env: { DEEPFACTORY_CONFORMANCE: "1" },

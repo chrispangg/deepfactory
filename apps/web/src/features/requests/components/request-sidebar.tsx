@@ -22,7 +22,7 @@ import { countCurrent, describeStep } from "@/lib/stages";
 import { useSettledRequests, useShowSettled } from "@/lib/use-settled-requests";
 import { useSwipeAction } from "@/lib/use-swipe-action";
 import { cn } from "@/lib/utils";
-import type { WorkspaceSummaryItem } from "@/types/api";
+import type { FactorySummaryItem } from "@/types/api";
 import { useOpenedRequests } from "../hooks/use-opened-requests";
 import { REQUEST_ICONS } from "./request-row";
 
@@ -217,7 +217,7 @@ export function RequestSidebar({
   requests: RequestItem[];
   /** The open chat's task or run ID. */
   currentId: string | null;
-  workspaces?: WorkspaceSummaryItem[];
+  workspaces?: FactorySummaryItem[];
   currentWorkspaceId?: string | null;
   showWorkspaces?: boolean;
   canCreateWorkspace?: boolean;
@@ -247,7 +247,7 @@ export function RequestSidebar({
   );
   const groups = useMemo(() => groupRequests(active, isOpened), [active, isOpened]);
   const visibleWorkspaces = useMemo(
-    () => (workspaces ?? []).filter((item) => item.workspace.status !== "archived"),
+    () => (workspaces ?? []).filter((item) => item.factory.status !== "archived"),
     [workspaces],
   );
 
@@ -300,9 +300,9 @@ export function RequestSidebar({
               count={visibleWorkspaces.length > 0 ? visibleWorkspaces.length : undefined}
               signal={visibleWorkspaces.some((item) => item.openGatesCount > 0)}
             >
-              {visibleWorkspaces.map(({ workspace, activeRunsCount, activeTasksCount, openGatesCount }) => {
+              {visibleWorkspaces.map(({ factory: workspace, activeRunsCount, activeBlueprintRunsCount, openGatesCount }) => {
                 const isCurrent = currentWorkspaceId === workspace.id;
-                const active = activeRunsCount + activeTasksCount;
+                const active = activeRunsCount + activeBlueprintRunsCount;
                 const subtitle =
                   workspace.status === "paused"
                     ? "Paused"

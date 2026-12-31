@@ -64,6 +64,6 @@ export function readAdminKey(stateStore: StateStore): Promise<string | null> {
 }
 
 async function isInUse(stateStore: StateStore): Promise<boolean> {
-  const [tasks, runs] = await Promise.all([stateStore.listTasks(1), stateStore.listRuns({ limit: 1 })]);
+  const [tasks, runs] = await Promise.all([stateStore.listBlueprintRuns(1), stateStore.listRuns({ limit: 1 })]);
   return tasks.length > 0 || runs.length > 0;
 }

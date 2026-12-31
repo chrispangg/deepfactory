@@ -12,7 +12,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
-import type { WorkspaceSummaryItem } from "@/types/api";
+import type { FactorySummaryItem } from "@/types/api";
 
 export function MoveToWorkspaceDialog({
   open,
@@ -25,17 +25,17 @@ export function MoveToWorkspaceDialog({
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  workspaces: WorkspaceSummaryItem[];
+  workspaces: FactorySummaryItem[];
   currentWorkspaceId?: string;
   itemLabel: string;
-  onMove: (workspaceId: string) => Promise<boolean>;
+  onMove: (factoryId: string) => Promise<boolean>;
   onNewWorkspace?: () => void;
 }) {
-  const activeWorkspaces = workspaces.filter((item) => item.workspace.status !== "archived");
+  const activeWorkspaces = workspaces.filter((item) => item.factory.status !== "archived");
   const [selectedId, setSelectedId] = useState<string>(
     () =>
-      activeWorkspaces.find((item) => item.workspace.id !== currentWorkspaceId)?.workspace.id ??
-      activeWorkspaces[0]?.workspace.id ??
+      activeWorkspaces.find((item) => item.factory.id !== currentWorkspaceId)?.factory.id ??
+      activeWorkspaces[0]?.factory.id ??
       "",
   );
   const [submitting, setSubmitting] = useState(false);
@@ -49,12 +49,12 @@ export function MoveToWorkspaceDialog({
     }
     setError(null);
     setSelectedId((prev) => {
-      if (prev && prev !== currentWorkspaceId && activeWorkspaces.some((item) => item.workspace.id === prev)) {
+      if (prev && prev !== currentWorkspaceId && activeWorkspaces.some((item) => item.factory.id === prev)) {
         return prev;
       }
       return (
-        activeWorkspaces.find((item) => item.workspace.id !== currentWorkspaceId)?.workspace.id ??
-        activeWorkspaces[0]?.workspace.id ??
+        activeWorkspaces.find((item) => item.factory.id !== currentWorkspaceId)?.factory.id ??
+        activeWorkspaces[0]?.factory.id ??
         ""
       );
     });
@@ -111,10 +111,10 @@ export function MoveToWorkspaceDialog({
                 Target workspace
               </legend>
               <div className="max-h-60 space-y-1.5 overflow-y-auto">
-                {activeWorkspaces.map(({ workspace, activeRunsCount, activeTasksCount }) => {
+                {activeWorkspaces.map(({ factory: workspace, activeRunsCount, activeBlueprintRunsCount }) => {
                   const isCurrent = workspace.id === currentWorkspaceId;
                   const isSelected = workspace.id === selectedId;
-                  const activeCount = activeRunsCount + activeTasksCount;
+                  const activeCount = activeRunsCount + activeBlueprintRunsCount;
                   return (
                     <label
                       key={workspace.id}

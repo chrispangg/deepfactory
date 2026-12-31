@@ -22,13 +22,13 @@ import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import type {
   FactoryInfo,
-  PromoteWorkspaceFactoryPrRequest,
-  PromoteWorkspaceFactoryPrResponse,
+  PromoteFactoryPrRequest,
+  PromoteFactoryPrResponse,
   RunRepoSpec,
-  UpdateWorkspaceRequest,
-  WorkspaceFactoryChoice,
-  WorkspaceRecord,
-  WorkspaceStatus,
+  UpdateFactoryRequest,
+  FactoryDefinitionMode,
+  FactoryRecord,
+  FactoryStatus,
 } from "@/types/api";
 
 const FIELD_LABEL_CLASS = "block font-mono text-xs text-muted-foreground";
@@ -47,22 +47,22 @@ export function WorkspaceSettingsPanel({
   onSave,
   onPromoteFactoryPr,
 }: {
-  workspace: WorkspaceRecord;
+  workspace: FactoryRecord;
   factory: FactoryInfo | undefined;
   canWrite: boolean;
-  onSave: (patch: UpdateWorkspaceRequest) => Promise<boolean>;
+  onSave: (patch: UpdateFactoryRequest) => Promise<boolean>;
   onPromoteFactoryPr: (
-    body: PromoteWorkspaceFactoryPrRequest,
-  ) => Promise<PromoteWorkspaceFactoryPrResponse | null>;
+    body: PromoteFactoryPrRequest,
+  ) => Promise<PromoteFactoryPrResponse | null>;
 }) {
   const [name, setName] = useState(workspace.name);
   const [goal, setGoal] = useState(workspace.goal ?? "");
   const [instructions, setInstructions] = useState(workspace.instructions ?? "");
   const [repos, setRepos] = useState<RunRepoSpec[]>(workspace.repos);
-  const [factoryChoice, setFactoryChoice] = useState<WorkspaceFactoryChoice>(
-    workspace.factoryChoice,
+  const [definitionMode, setFactoryChoice] = useState<FactoryDefinitionMode>(
+    workspace.definitionMode,
   );
-  const [status, setStatus] = useState<WorkspaceStatus>(workspace.status);
+  const [status, setStatus] = useState<FactoryStatus>(workspace.status);
   const [customRepo, setCustomRepo] = useState("");
   const [customBranch, setCustomBranch] = useState("");
   const [saving, setSaving] = useState(false);
@@ -71,11 +71,11 @@ export function WorkspaceSettingsPanel({
   // Promote to factory/ PR state
   const [promoteRepoIdx, setPromoteRepoIdx] = useState(0);
   const [promotePreview, setPromotePreview] = useState<Extract<
-    PromoteWorkspaceFactoryPrResponse,
+    PromoteFactoryPrResponse,
     { ok: true; dryRun: true }
   > | null>(null);
   const [promoteResult, setPromoteResult] =
-    useState<PromoteWorkspaceFactoryPrResponse | null>(null);
+    useState<PromoteFactoryPrResponse | null>(null);
   const [promotePrTitle, setPromotePrTitle] = useState("");
   const [promotingState, setPromotingState] = useState<"idle" | "previewing" | "submitting">("idle");
   const [expandedFile, setExpandedFile] = useState<string | null>(null);
@@ -95,7 +95,7 @@ export function WorkspaceSettingsPanel({
     setGoal(workspace.goal ?? "");
     setInstructions(workspace.instructions ?? "");
     setRepos(workspace.repos);
-    setFactoryChoice(workspace.factoryChoice);
+    setFactoryChoice(workspace.definitionMode);
     setStatus(workspace.status);
     setPromoteRepoIdx(0);
   }, [workspace]);
@@ -131,7 +131,7 @@ export function WorkspaceSettingsPanel({
       goal: goal.trim() ? goal.trim() : null,
       instructions: instructions.trim() ? instructions.trim() : null,
       repos,
-      factoryChoice,
+      definitionMode,
       status,
       expectedVersion: workspace.version,
     });
@@ -199,7 +199,7 @@ export function WorkspaceSettingsPanel({
           <select
             id={statusId}
             value={status}
-            onChange={(e) => setStatus(e.target.value as WorkspaceStatus)}
+            onChange={(e) => setStatus(e.target.value as FactoryStatus)}
             disabled={!canWrite || saving}
             className={SELECT_CLASS}
           >
@@ -347,8 +347,8 @@ export function WorkspaceSettingsPanel({
           </label>
           <select
             id={factoryChoiceId}
-            value={factoryChoice}
-            onChange={(e) => setFactoryChoice(e.target.value as WorkspaceFactoryChoice)}
+            value={definitionMode}
+            onChange={(e) => setFactoryChoice(e.target.value as FactoryDefinitionMode)}
             disabled={!canWrite || saving}
             className={SELECT_CLASS}
           >

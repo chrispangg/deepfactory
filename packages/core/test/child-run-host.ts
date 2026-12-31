@@ -241,11 +241,11 @@ export async function setUp(
     async start(
       work: Work | string,
       repo: { autoCreatePr?: boolean } = {},
-      factorySource?: FactorySource,
+      definitionSource?: FactorySource,
     ) {
       const { run } = await engine.enqueueRun({
-        factorySource,
-        factory: factorySource && compiled.factory,
+        definitionSource,
+        factory: definitionSource && compiled.factory,
         prompt: typeof work === "string" ? work : asPrompt(work),
         worker: "foreman",
         repo: {
@@ -262,9 +262,9 @@ export async function setUp(
     async run(
       work: Work | string,
       repo?: { autoCreatePr?: boolean },
-      factorySource?: FactorySource,
+      definitionSource?: FactorySource,
     ) {
-      return settle(await this.start(work, repo, factorySource));
+      return settle(await this.start(work, repo, definitionSource));
     },
   };
 }

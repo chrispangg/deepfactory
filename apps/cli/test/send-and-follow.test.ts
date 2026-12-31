@@ -21,7 +21,7 @@ function commit(file: string): string {
 }
 
 const readId = (text: string) => /task-[\w-]+/.exec(text)![0];
-const listTasks = async (server: Server) => {
+const listBlueprintRuns = async (server: Server) => {
   const { tasks } = (await (await fetch(`${server.url}/api/tasks`)).json()) as {
     tasks: Array<{ task: { id: string; prompt: string; metadata?: unknown } }>;
   };
@@ -97,7 +97,7 @@ describe("sending work", () => {
     const refused = await runInTerminal(["send", "Fix it", "--detach"], [["Push to origin? [Y/n]", "n\r"]]);
     expect(refused).toMatchObject({ code: 2, screen: expect.stringContaining("Nothing was sent.") });
     expect(git("ls-remote", "origin", "refs/heads/main")).not.toContain(head);
-    expect(await listTasks(server)).toEqual([]);
+    expect(await listBlueprintRuns(server)).toEqual([]);
 
     const sent = await runInTerminal(["send", "Fix it", "--detach"], [["Push to origin? [Y/n]", "\r"]]);
     expect(sent).toMatchObject({ code: 0, screen: expect.stringContaining(`main at ${head.slice(0, 7)}`) });
@@ -111,7 +111,7 @@ describe("sending work", () => {
     const problem = "1 changed file isn't committed, so the server won't see it.";
     expect(await run(["send", "Fix it", "--detach"])).toMatchObject({ code: 2, stderr: expect.stringContaining(problem) });
     expect(await runInTerminal(["send", "Fix it", "--detach"], [[problem, "\r"]])).toMatchObject({ code: 2 });
-    expect(await listTasks(server)).toEqual([]);
+    expect(await listBlueprintRuns(server)).toEqual([]);
     expect(await run(["send", "Fix it", "--detach", "--pushed-only"])).toMatchObject({
       code: 0,
       stderr: expect.stringContaining("Leaving out 1 uncommitted file."),
@@ -152,7 +152,7 @@ describe("sending work", () => {
     ] as Array<[string[], string]>) {
       expect(await run(args)).toMatchObject({ code: 2, stderr: expect.stringContaining(message) });
     }
-    expect(await listTasks(server)).toEqual([]);
+    expect(await listBlueprintRuns(server)).toEqual([]);
   }, 30_000);
 });
 

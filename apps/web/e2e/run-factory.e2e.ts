@@ -1,13 +1,13 @@
 import type {
   BlueprintGraphPayload,
   RunFactoryResponse,
-  TaskDetailResponse,
+  BlueprintRunDetailResponse,
 } from "../src/types/api";
 import { expect, expectNoSidewaysScroll, test } from "./fixtures";
 
 /** Builds a realistic 32-stage nested grouped Blueprint matching the large-blueprint design. */
 function build32StageFixture(): {
-  detail: TaskDetailResponse;
+  detail: BlueprintRunDetailResponse;
   runFactory: RunFactoryResponse;
 } {
   const leaf = (
@@ -165,7 +165,7 @@ function build32StageFixture(): {
     ],
   };
 
-  const factorySource = {
+  const definitionSource = {
     codeForge: "github",
     owner: "acme",
     name: "shop",
@@ -191,13 +191,13 @@ function build32StageFixture(): {
   ] as const;
 
   const baseTime = Date.parse("2026-12-25T05:00:00.000Z");
-  const runs: TaskDetailResponse["runs"] = completedStages.map(([name, scopePath], idx) => ({
+  const runs: BlueprintRunDetailResponse["runs"] = completedStages.map(([name, scopePath], idx) => ({
     id: `run_32_${name}`,
-    taskId: "task_32_large_shop",
+    blueprintRunId: "task_32_large_shop",
     scopePath: [...scopePath],
     stageName: name,
-    factoryName: "shop-factory",
-    factorySource,
+    definitionName: "shop-factory",
+    definitionSource,
     workerName: scopePath[0] === "plan" ? "planner" : "builder",
     harnessType: "claude-code",
     model: "claude-sonnet-4-6",
@@ -209,11 +209,11 @@ function build32StageFixture(): {
   runs.push(
     {
       id: "run_32_ui_1",
-      taskId: "task_32_large_shop",
+      blueprintRunId: "task_32_large_shop",
       scopePath: ["build", "frontend"],
       stageName: "ui",
-      factoryName: "shop-factory",
-      factorySource,
+      definitionName: "shop-factory",
+      definitionSource,
       workerName: "builder",
       harnessType: "claude-code",
       model: "claude-sonnet-4-6",
@@ -223,11 +223,11 @@ function build32StageFixture(): {
     },
     {
       id: "run_32_design_check",
-      taskId: "task_32_large_shop",
+      blueprintRunId: "task_32_large_shop",
       scopePath: ["build", "frontend"],
       stageName: "design_check",
-      factoryName: "shop-factory",
-      factorySource,
+      definitionName: "shop-factory",
+      definitionSource,
       workerName: "reviewer",
       harnessType: "claude-code",
       model: "claude-sonnet-4-6",
@@ -237,11 +237,11 @@ function build32StageFixture(): {
     },
     {
       id: "run_32_ui_2",
-      taskId: "task_32_large_shop",
+      blueprintRunId: "task_32_large_shop",
       scopePath: ["build", "frontend"],
       stageName: "ui",
-      factoryName: "shop-factory",
-      factorySource,
+      definitionName: "shop-factory",
+      definitionSource,
       workerName: "builder",
       harnessType: "codex",
       model: "gpt-5-codex",
@@ -251,7 +251,7 @@ function build32StageFixture(): {
     },
   );
 
-  const stages: NonNullable<TaskDetailResponse["stages"]> = [
+  const stages: NonNullable<BlueprintRunDetailResponse["stages"]> = [
     ...completedStages.map(([name, scopePath]) => ({
       name,
       scopePath: [...scopePath],
@@ -280,10 +280,10 @@ function build32StageFixture(): {
     },
   ];
 
-  const events: TaskDetailResponse["events"] = [
+  const events: BlueprintRunDetailResponse["events"] = [
     {
       seq: 1,
-      taskId: "task_32_large_shop",
+      blueprintRunId: "task_32_large_shop",
       runId: "run_32_ui_2",
       stageName: "ui",
       ts: new Date(baseTime + 18 * 60_000 + 5_000).toISOString(),
@@ -294,11 +294,11 @@ function build32StageFixture(): {
     },
   ];
 
-  const detail: TaskDetailResponse = {
+  const detail: BlueprintRunDetailResponse = {
     task: {
       id: "task_32_large_shop",
       snapshotId: "snap_32_c493509",
-      factorySource,
+      definitionSource,
       triggerSource: "web",
       prompt: "Add saved carts with phone drawer and checkout handoff",
       status: "running",
@@ -338,8 +338,8 @@ harness:
   const runFactory: RunFactoryResponse = {
     snapshotId: "snap_32_c493509",
     sourceKind: "repo",
-    factorySource,
-    gitSha: factorySource.commit,
+    definitionSource,
+    gitSha: definitionSource.commit,
     factory: {
       name: "shop-factory",
       schemaVersion: "0.2.0",
@@ -690,8 +690,8 @@ test("edit repo factory files, preview diff, reject invalid edits, and open a PR
         branch: "deepfactory/factory-edit-c493509-1234abcd",
         baseBranch: "main",
         baseCommit: "d9876543210fedcba9876543210fedcba9876543",
-        pinnedCommit: detail.task.factorySource!.commit,
-        rebasedFrom: detail.task.factorySource!.commit,
+        pinnedCommit: detail.task.definitionSource!.commit,
+        rebasedFrom: detail.task.definitionSource!.commit,
         changedFiles: ["factory.yaml"],
         notices: [],
         editRevision: "1",
@@ -774,7 +774,7 @@ test("edit repo factory files, preview diff, reject invalid edits, and open a PR
   );
   await expect(panel.getByText(/rebased cleanly onto latest/i)).toBeVisible();
   expect(submittedPrBody).toMatchObject({
-    baseCommit: detail.task.factorySource!.commit,
+    baseCommit: detail.task.definitionSource!.commit,
     expectedEditRevision: "0",
     edits: { "factory.yaml": validYaml },
   });
@@ -813,7 +813,7 @@ test("handles concurrent edit conflict, main merge conflict reload, and token pe
           ok: false,
           code: "concurrent_edit",
           error: "alice just opened PR #17 editing factory.yaml from this commit.",
-          latestCommit: detail.task.factorySource!.commit,
+          latestCommit: detail.task.definitionSource!.commit,
           branch: "main",
           editRevision: "1",
           existingPr: {
@@ -822,7 +822,7 @@ test("handles concurrent edit conflict, main merge conflict reload, and token pe
             state: "open",
             branch: "deepfactory/factory-edit-c493509-alice",
             baseBranch: "main",
-            baseCommit: detail.task.factorySource!.commit,
+            baseCommit: detail.task.definitionSource!.commit,
             changedFiles: ["factory.yaml"],
             author: "alice",
             createdAt: "2026-12-25T10:00:00.000Z",
@@ -874,8 +874,8 @@ test("handles concurrent edit conflict, main merge conflict reload, and token pe
         pr: { number: 18, url: "https://github.com/acme/shop/pull/18", state: "open" },
         branch: "deepfactory/factory-edit-c493509-separate",
         baseBranch: "main",
-        baseCommit: detail.task.factorySource!.commit,
-        pinnedCommit: detail.task.factorySource!.commit,
+        baseCommit: detail.task.definitionSource!.commit,
+        pinnedCommit: detail.task.definitionSource!.commit,
         changedFiles: ["factory.yaml"],
         notices: [],
         editRevision: "2",

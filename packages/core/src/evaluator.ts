@@ -1,10 +1,10 @@
-import type { TaskRecord } from "@deepagentsdk/factory-protocol";
+import type { BlueprintRunRecord } from "@deepagentsdk/factory-protocol";
 import type { BlueprintEdge, BlueprintGate, ResolvedBlueprintStage } from "@deepagentsdk/factory-spec";
 import { getEdgesAbout, isApproval } from "./gate-answers.ts";
 
 export interface GateEvalContext {
   /** Whose limits a model request counts against. */
-  task?: Pick<TaskRecord, "id" | "factorySource" | "budget">;
+  task?: Pick<BlueprintRunRecord, "id" | "definitionSource" | "budget">;
   taskPrompt: string;
   stage: ResolvedBlueprintStage;
   stageOutputsSummary: string;
@@ -12,7 +12,7 @@ export interface GateEvalContext {
 
 export interface TransitionEvalContext {
   /** Whose limits a model request counts against. */
-  task?: Pick<TaskRecord, "id" | "factorySource" | "budget">;
+  task?: Pick<BlueprintRunRecord, "id" | "definitionSource" | "budget">;
   taskPrompt: string;
   /** What the work is leaving. For a start, `name` is "start", or "<group>/start" for a group. */
   stage: Pick<ResolvedBlueprintStage, "name">;

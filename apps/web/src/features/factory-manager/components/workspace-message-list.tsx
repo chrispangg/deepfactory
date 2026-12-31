@@ -19,10 +19,10 @@ import { cn } from "@/lib/utils";
 import type {
   GateRecord,
   RunRecord,
-  TaskRecord,
-  WorkspaceMessageRecord,
-  WorkspaceRecord,
-  WorkspaceToolCallSummary,
+  BlueprintRunRecord,
+  FactoryMessageRecord,
+  FactoryRecord,
+  FactoryToolCallSummary,
 } from "@/types/api";
 import type { PendingWorkspaceMessage } from "../hooks/use-factory-manager-workspace";
 
@@ -53,7 +53,7 @@ function parseJsonRecord(raw: string | undefined): Record<string, unknown> | nul
   }
 }
 
-function parseToolTarget(toolCall: WorkspaceToolCallSummary): ParsedToolTarget {
+function parseToolTarget(toolCall: FactoryToolCallSummary): ParsedToolTarget {
   const result = parseJsonRecord(toolCall.resultSummary);
   const args = toolCall.arguments ?? {};
   const label = TOOL_LABELS[toolCall.name] ?? toolCall.name;
@@ -92,8 +92,8 @@ function parseToolTarget(toolCall: WorkspaceToolCallSummary): ParsedToolTarget {
       subtitle: typeof args.message === "string" ? args.message : undefined,
     };
   }
-  if (typeof args.taskId === "string") {
-    return { kind: "task", id: args.taskId, label };
+  if (typeof args.blueprintRunId === "string") {
+    return { kind: "task", id: args.blueprintRunId, label };
   }
 
   return { kind: "other", label };
@@ -113,9 +113,9 @@ function ActivityCard({
   inspectedId,
   onInspect,
 }: {
-  toolCall: WorkspaceToolCallSummary;
+  toolCall: FactoryToolCallSummary;
   runs: RunRecord[];
-  tasks: TaskRecord[];
+  tasks: BlueprintRunRecord[];
   gates: GateRecord[];
   inspectedId: string | null;
   onInspect: (id: string) => void;
@@ -126,7 +126,7 @@ function ActivityCard({
     target.kind === "task" && target.id ? tasks.find((t) => t.id === target.id) : undefined;
   const targetGates =
     target.id !== undefined
-      ? gates.filter((g) => g.taskId === target.id || g.runId === target.id)
+      ? gates.filter((g) => g.blueprintRunId === target.id || g.runId === target.id)
       : [];
   const isWaitingGate = targetGates.length > 0 || task?.status === "waiting_on_gate";
   const isInspectable = Boolean(target.id && (target.kind === "run" || target.kind === "task"));
@@ -269,9 +269,9 @@ function ToolActivityFold({
   inspectedId,
   onInspect,
 }: {
-  toolCalls: WorkspaceToolCallSummary[];
+  toolCalls: FactoryToolCallSummary[];
   runs: RunRecord[];
-  tasks: TaskRecord[];
+  tasks: BlueprintRunRecord[];
   gates: GateRecord[];
   inspectedId: string | null;
   onInspect: (id: string) => void;
@@ -330,11 +330,11 @@ export const WorkspaceMessageList = memo(function WorkspaceMessageList({
   onInspect,
   onQuickPrompt,
 }: {
-  workspace: WorkspaceRecord;
-  messages: WorkspaceMessageRecord[];
+  workspace: FactoryRecord;
+  messages: FactoryMessageRecord[];
   pendingMessages: PendingWorkspaceMessage[];
   runs: RunRecord[];
-  tasks: TaskRecord[];
+  tasks: BlueprintRunRecord[];
   gates: GateRecord[];
   inspectedId: string | null;
   isCoordinatorWorking: boolean;

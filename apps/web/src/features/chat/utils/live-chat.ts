@@ -21,7 +21,7 @@ export const STREAM_TYPES = [
   "event",
   "run_updated",
   "message_updated",
-  "task_updated",
+  "blueprint_run_updated",
   "gate_opened",
   "gate_answered",
   "question_opened",
@@ -30,7 +30,7 @@ export const STREAM_TYPES = [
 export type StreamType = (typeof STREAM_TYPES)[number];
 
 export interface StreamMessage {
-  taskId?: string;
+  blueprintRunId?: string;
   runId?: string;
   seq?: number;
   ts: string;
@@ -46,8 +46,8 @@ export type LiveChange =
 /** The path of the stream that has everything about a chat. */
 export function getStreamPath(source: ChatSource): string {
   return source.kind === "task"
-    ? `/api/events/stream?${new URLSearchParams({ taskId: source.detail.task.id }).toString()}`
-    : `/api/v1/runs/${encodeURIComponent(source.detail.run.id)}/stream`;
+    ? `/api/events/stream?${new URLSearchParams({ blueprintRunId: source.detail.task.id, schema: "2" }).toString()}`
+    : `/api/v1/runs/${encodeURIComponent(source.detail.run.id)}/stream?schema=2`;
 }
 
 /** Reads one message of the stream. The stream also carries other people's work. */
@@ -55,17 +55,17 @@ export function readStreamMessage(source: ChatSource, type: StreamType, message:
   // Anything sent between the last load and this connection, or while it was down, was missed.
   if (type === "connected") return { kind: "reload" };
 
-  const taskId = source.kind === "task" ? source.detail.task.id : undefined;
+  const blueprintRunId = source.kind === "task" ? source.detail.task.id : undefined;
   const runIds = new Set(runsOf(source).map((run) => run.id));
   const isOurs =
-    (taskId !== undefined && message.taskId === taskId) ||
+    (blueprintRunId !== undefined && message.blueprintRunId === blueprintRunId) ||
     (message.runId !== undefined && runIds.has(message.runId));
 
   if (type === "run_updated") {
     const run = message.payload as RunRecord;
     const isChild = run.parentRunId !== undefined && runIds.has(run.parentRunId);
     if (isChild) return { kind: "reload", hasNewSubAgents: true };
-    return isOurs || (taskId !== undefined && run.taskId === taskId) ? { kind: "reload" } : null;
+    return isOurs || (blueprintRunId !== undefined && run.blueprintRunId === blueprintRunId) ? { kind: "reload" } : null;
   }
   if (!isOurs) return null;
   if (type !== "event") return { kind: "reload" };
