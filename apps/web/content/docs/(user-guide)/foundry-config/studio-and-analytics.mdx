@@ -3,7 +3,7 @@ title: Admin, Server Factory & Spend Analytics
 description: Inspect the server's factory and health, manage provider keys and per-repository secrets as an admin, and monitor token/USD spend, budgets, and webhook deliveries.
 ---
 
-**Settings** (`/settings`) shows your account, your role, and details of the server you are connected to. Its **Admin** section holds the server's own factory, providers, repo secrets, and reports:
+**Settings** (`/settings`) shows your account, role, and server details. **Factories & access** (`/settings/factories`) manages organizations, teams, shared Factories, role badges, member roles, copyable one-time invite links and pending/expired/revoked invitations; **Account** summarizes your organization/team/Factory roles and links there. Factories & access also edits each organization's **default Factory definition** (multi-file Open Factory Spec editor with Validate, preview diagnostics/summary, Save & snapshot, Clear, and Load server files), the **Allow teams to override** toggle (default off), each team's **Factory definition override** (disabled with a concise explanation while the toggle is off), and shows the resolved effective Factory definition (`source` + reason) for organizations, teams and shared Factories. The **Admin** section holds the server's own factory, providers, repo secrets, and reports:
 
 | Page | Route | Purpose |
 | --- | --- | --- |
@@ -14,7 +14,7 @@ description: Inspect the server's factory and health, manage provider keys and p
 | Benchmarks | `/settings/admin/benchmarks` | Run and compare benchmark suites |
 | Analytics | `/settings/admin/analytics` | Track spend and inspect webhook deliveries; Run detail sessions also show per-worker token and cost totals |
 
-**Providers** and **Repo secrets** are shown only to `admin` accounts when sign-in is on, and their APIs (`/api/v1/providers`, `/api/v1/repo-secrets`) return `403 Forbidden` to `member` and `viewer` accounts. The **Users** page (`/settings/admin/users`) is admin-only and manages accounts, roles and invitation links. The other Admin pages are readable by every signed-in user, and [roles](/docs/self-hosting/security-and-networking#roles) decide who can run benchmarks or start work.
+**Providers** and **Repo secrets** are shown only to `admin` accounts when sign-in is on, and their APIs (`/api/v1/providers`, `/api/v1/repo-secrets`) return `403 Forbidden` to `member` and `viewer` accounts. The **Users** page (`/settings/admin/users`) is admin-only and manages accounts, roles and invitation links, plus a metadata list of scoped organization/team/Factory invitations (scope/target/role) linking to Factories & access. Admin user management never grants Factory content access. The other Admin pages are readable by every signed-in user, and [roles](/docs/self-hosting/security-and-networking#roles) decide who can run benchmarks or start work.
 
 The first-run setup wizard is at `/onboarding`. It opens instead of the dashboard for an `admin` when sign-in is on and no provider key is stored or set in the environment.
 
@@ -27,7 +27,7 @@ Old addresses continue to work:
 
 ## Server Factory (`/settings/admin/factory`)
 
-The **Server factory** page inspects the default factory loaded by the server — used for runs on repositories without their own `factory/` folder (or when a run explicitly selects the server factory). It has three tabs:
+The **Server factory** page inspects the instance/server default Factory definition — the final fallback for shared Factories (after repo → Factory explicit → team override → organization default) and always the definition for Personal Factories. It has three tabs:
 
 - **Overview** — Server health status, sign-in and repo-factory status, configured runtime providers (database, artifacts, secrets, sandboxes, agents), worker/runner/stage/scorer counts, and tables for workers, runners, default repositories, and scorers.
 - **Blueprint** (`?view=blueprint`) — Read-only visualization of the server's Blueprint graph (collapsible stage outline on phones) and stage details (instructions, inputs/outputs, approvals, worker, planned agent, and next transitions). [Stages that run at the same time](/docs/foundry-config/blueprints#stages-that-run-at-the-same-time) are drawn side by side and meet at **Merge**.

@@ -44,7 +44,7 @@ Choose the repo in the [prompt box](/docs/cloud-runs/launching-runs#web-control-
 | No factory | The run uses the server's |
 | A factory with errors, or one that asks for too much | The page lists each problem. Fix them and select **Check again**, or select **Use the server's factory for this run** |
 
-A run never switches to the server's factory without telling you.
+A run never switches to the server's factory without telling you. When a repo has no Factory definition (or the run selects the server), server fallback precedence is Factory explicit definition (`definitionMode`/`definitionName`) → team override (only when the organization enables `allowTeamDefinitionOverride`) → organization default → server default. Personal Factories always use the server default. See [Default Factory Definition & Team Overrides](/docs/foundry-config/organizations-and-teams#default-factory-definition-team-overrides).
 
 The factory always comes from the latest commit on the default branch, also when the run starts from another branch. So a branch can't change its own rules before they're merged.
 

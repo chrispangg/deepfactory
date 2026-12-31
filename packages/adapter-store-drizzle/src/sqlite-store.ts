@@ -62,12 +62,29 @@ import type {
   IdempotencyKeyRecord,
   PageCursor,
   FactoryDefinitionMode,
+  FactoryKind,
   FactoryListFilter,
+  FactoryMemberRecord,
   FactoryMessageRecord,
   FactoryMessageRole,
   FactoryRecord,
+  FactoryUserContextPatch,
+  FactoryUserContextRecord,
   FactoryStatus,
   FactoryUpdatePatch,
+  FactoryDefinitionConfig,
+  FactoryResolution,
+  OrganizationFactorySettingsRecord,
+  OrganizationMemberRecord,
+  OrganizationRecord,
+  OrganizationRole,
+  ScopedInvitationRecord,
+  ScopedInvitationTargetType,
+  TeamFactoryOverrideRecord,
+  TeamMemberRecord,
+  TeamRecord,
+  TeamRole,
+  TenancyStore,
 } from "@deepagentsdk/factory-protocol";
 import { getRepoKey, VersionConflictError } from "@deepagentsdk/factory-protocol";
 import type { CompiledFactory } from "@deepagentsdk/factory-spec";
@@ -86,6 +103,10 @@ CREATE TABLE IF NOT EXISTS factories (
   definition_mode TEXT NOT NULL DEFAULT 'auto',
   definition_name TEXT,
   definition_source_json TEXT,
+  organization_id TEXT,
+  team_id TEXT,
+  owner_user_id TEXT,
+  kind TEXT NOT NULL DEFAULT 'shared',
   repos_json TEXT NOT NULL DEFAULT '[]',
   status TEXT NOT NULL DEFAULT 'active',
   version INTEGER NOT NULL DEFAULT 0,
@@ -114,6 +135,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   notes TEXT,
   linked_run_ids_json TEXT NOT NULL DEFAULT '[]',
   pr_refs_json TEXT NOT NULL DEFAULT '[]',
+  factory_resolution_json TEXT,
   version INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
@@ -159,6 +181,7 @@ CREATE TABLE IF NOT EXISTS factory_messages (
   seq INTEGER NOT NULL,
   role TEXT NOT NULL,
   content TEXT NOT NULL,
+  user_id TEXT,
   tool_calls_json TEXT,
   trigger_event_ids_json TEXT,
   usage_json TEXT,
@@ -172,6 +195,7 @@ CREATE TABLE IF NOT EXISTS coordinator_events (
   factory_id TEXT NOT NULL REFERENCES factories(id) ON DELETE CASCADE,
   kind TEXT NOT NULL,
   dedupe_key TEXT,
+  user_id TEXT,
   payload_json TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'pending',
   attempts INTEGER NOT NULL DEFAULT 0,
@@ -182,6 +206,17 @@ CREATE TABLE IF NOT EXISTS coordinator_events (
 );
 CREATE INDEX IF NOT EXISTS idx_coord_events_factory_status_avail ON coordinator_events (factory_id, status, available_at);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_coord_events_dedupe ON coordinator_events (factory_id, dedupe_key) WHERE dedupe_key IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS factory_user_context (
+  factory_id TEXT NOT NULL REFERENCES factories(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL,
+  preferences_json TEXT NOT NULL DEFAULT '{}',
+  session_summary TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (factory_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_factory_user_context_factory_user ON factory_user_context (factory_id, user_id);
 
 CREATE TABLE IF NOT EXISTS factory_snapshots (
   id TEXT PRIMARY KEY,
@@ -205,6 +240,7 @@ CREATE TABLE IF NOT EXISTS blueprint_runs (
   version INTEGER NOT NULL DEFAULT 0,
   budget_json TEXT,
   definition_source_json TEXT,
+  factory_resolution_json TEXT,
   retried_at TEXT,
   lease_owner TEXT,
   lease_expires_at TEXT,
@@ -245,6 +281,7 @@ CREATE TABLE IF NOT EXISTS runs (
   definition_name TEXT,
   factory_snapshot_id TEXT,
   definition_source_json TEXT,
+  factory_resolution_json TEXT,
   worker_name TEXT NOT NULL,
   harness_type TEXT NOT NULL,
   model TEXT,
@@ -317,6 +354,7 @@ CREATE TABLE IF NOT EXISTS user_questions (
   run_id TEXT,
   blueprint_run_id TEXT,
   factory_id TEXT,
+  user_id TEXT,
   questions_json TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'open',
   answers_json TEXT,
@@ -528,6 +566,86 @@ CREATE TABLE IF NOT EXISTS personal_api_keys (
   expires_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_personal_api_keys_user ON personal_api_keys (user_id);
+
+CREATE TABLE IF NOT EXISTS organizations (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  slug TEXT,
+  created_by TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_organizations_slug_uniq ON organizations (slug) WHERE slug IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS organization_members (
+  organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'member',
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (organization_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_organization_members_user ON organization_members (user_id);
+
+CREATE TABLE IF NOT EXISTS teams (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_teams_organization ON teams (organization_id);
+
+CREATE TABLE IF NOT EXISTS team_members (
+  team_id TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'member',
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (team_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_team_members_user ON team_members (user_id);
+
+CREATE TABLE IF NOT EXISTS organization_factory_settings (
+  organization_id TEXT PRIMARY KEY REFERENCES organizations(id) ON DELETE CASCADE,
+  allow_team_definition_override INTEGER NOT NULL DEFAULT 0,
+  default_definition_json TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS team_factory_overrides (
+  team_id TEXT PRIMARY KEY REFERENCES teams(id) ON DELETE CASCADE,
+  organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+  definition_json TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_team_factory_overrides_org ON team_factory_overrides (organization_id);
+
+CREATE TABLE IF NOT EXISTS factory_members (
+  factory_id TEXT NOT NULL REFERENCES factories(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'viewer',
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (factory_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_factory_members_user ON factory_members (user_id);
+
+CREATE TABLE IF NOT EXISTS scoped_invitations (
+  id TEXT PRIMARY KEY,
+  token_hash TEXT NOT NULL UNIQUE,
+  email TEXT NOT NULL,
+  target_type TEXT NOT NULL,
+  target_id TEXT NOT NULL,
+  role TEXT NOT NULL,
+  invited_by TEXT,
+  expires_at TEXT,
+  accepted_at TEXT,
+  accepted_by TEXT,
+  revoked_at TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_scoped_invitations_target ON scoped_invitations (target_type, target_id);
+CREATE INDEX IF NOT EXISTS idx_scoped_invitations_email ON scoped_invitations (email);
 `;
 
 const EXTRA_FACTORY_COLUMNS: Array<[string, string]> = [
@@ -535,6 +653,10 @@ const EXTRA_FACTORY_COLUMNS: Array<[string, string]> = [
   ["definition_mode", "TEXT NOT NULL DEFAULT 'auto'"],
   ["definition_name", "TEXT"],
   ["definition_source_json", "TEXT"],
+  ["organization_id", "TEXT"],
+  ["team_id", "TEXT"],
+  ["owner_user_id", "TEXT"],
+  ["kind", "TEXT NOT NULL DEFAULT 'shared'"],
 ];
 
 const EXTRA_BLUEPRINT_RUN_COLUMNS: Array<[string, string]> = [
@@ -543,6 +665,7 @@ const EXTRA_BLUEPRINT_RUN_COLUMNS: Array<[string, string]> = [
   ["version", "INTEGER NOT NULL DEFAULT 0"],
   ["budget_json", "TEXT"],
   ["definition_source_json", "TEXT"],
+  ["factory_resolution_json", "TEXT"],
   ["retried_at", "TEXT"],
 ];
 
@@ -557,6 +680,7 @@ const EXTRA_RUN_COLUMNS: Array<[string, string]> = [
   ["definition_name", "TEXT"],
   ["factory_snapshot_id", "TEXT"],
   ["definition_source_json", "TEXT"],
+  ["factory_resolution_json", "TEXT"],
   ["model", "TEXT"],
   ["reported_model", "TEXT"],
   ["reasoning_level", "TEXT"],
@@ -630,6 +754,9 @@ function mapBlueprintRunRow(row: typeof schema.blueprintRuns.$inferSelect): Blue
     ...(row.definitionSourceJson
       ? { definitionSource: JSON.parse(row.definitionSourceJson) as FactorySource }
       : {}),
+    ...(row.factoryResolutionJson
+      ? { factoryResolution: JSON.parse(row.factoryResolutionJson) as FactoryResolution }
+      : {}),
     ...(row.retriedAt ? { retriedAt: row.retriedAt } : {}),
     version: row.version,
     createdAt: row.createdAt,
@@ -653,6 +780,9 @@ function mapRunRow(row: typeof schema.runs.$inferSelect): RunRecord {
     ...(row.factorySnapshotId ? { factorySnapshotId: row.factorySnapshotId } : {}),
     ...(row.definitionSourceJson
       ? { definitionSource: JSON.parse(row.definitionSourceJson) as FactorySource }
+      : {}),
+    ...(row.factoryResolutionJson
+      ? { factoryResolution: JSON.parse(row.factoryResolutionJson) as FactoryResolution }
       : {}),
     workerName: row.workerName,
     harnessType: row.harnessType,
@@ -742,6 +872,7 @@ function mapUserQuestionRow(row: Record<string, unknown>): UserQuestionRecord {
     ...(row.run_id != null ? { runId: String(row.run_id) } : {}),
     ...(row.blueprint_run_id != null ? { blueprintRunId: String(row.blueprint_run_id) } : {}),
     ...(row.factory_id != null ? { factoryId: String(row.factory_id) } : {}),
+    ...(row.user_id != null ? { userId: String(row.user_id) } : {}),
     questions: JSON.parse(String(row.questions_json)) as UserQuestionRecord["questions"],
     status: String(row.status) as UserQuestionRecord["status"],
     ...(rawAnswers != null
@@ -774,6 +905,10 @@ function mapFactoryRow(row: typeof schema.factories.$inferSelect): FactoryRecord
     ...(row.definitionSourceJson
       ? { definitionSource: JSON.parse(row.definitionSourceJson) as FactorySource }
       : {}),
+    ...(row.organizationId != null ? { organizationId: row.organizationId } : {}),
+    ...(row.teamId != null ? { teamId: row.teamId } : {}),
+    ...(row.ownerUserId != null ? { ownerUserId: row.ownerUserId } : {}),
+    kind: (row.kind === "personal" ? "personal" : "shared") as FactoryKind,
     repos: JSON.parse(row.reposJson || "[]") as RunRepoSpec[],
     status: row.status as FactoryStatus,
     version: row.version,
@@ -797,6 +932,7 @@ function mapFactoryMessageRow(
     seq: row.seq,
     role: row.role as FactoryMessageRole,
     content: row.content,
+    ...(row.userId != null ? { userId: row.userId } : {}),
     ...(row.toolCallsJson ? { toolCalls: JSON.parse(row.toolCallsJson) as unknown[] } : {}),
     ...(row.triggerEventIdsJson
       ? { triggerEventIds: JSON.parse(row.triggerEventIdsJson) as string[] }
@@ -814,6 +950,7 @@ function mapCoordinatorEventRow(
     factoryId: row.factoryId,
     kind: row.kind as CoordinatorEventKind,
     ...(row.dedupeKey != null ? { dedupeKey: row.dedupeKey } : {}),
+    ...(row.userId != null ? { userId: row.userId } : {}),
     payload: JSON.parse(row.payloadJson) as Record<string, unknown>,
     status: row.status as CoordinatorEventStatus,
     attempts: row.attempts,
@@ -821,6 +958,17 @@ function mapCoordinatorEventRow(
     ...(row.errorMessage != null ? { errorMessage: row.errorMessage } : {}),
     createdAt: row.createdAt,
     ...(row.processedAt != null ? { processedAt: row.processedAt } : {}),
+  };
+}
+
+function mapFactoryUserContextRow(row: Record<string, unknown>): FactoryUserContextRecord {
+  return {
+    factoryId: String(row.factory_id),
+    userId: String(row.user_id),
+    preferences: JSON.parse(String(row.preferences_json || "{}")) as Record<string, unknown>,
+    ...(row.session_summary != null ? { sessionSummary: String(row.session_summary) } : {}),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
   };
 }
 
@@ -852,6 +1000,9 @@ function mapTaskRow(row: typeof schema.tasks.$inferSelect): TaskRecord {
     ...(row.notes != null ? { notes: row.notes } : {}),
     linkedRunIds: JSON.parse(row.linkedRunIdsJson || "[]") as string[],
     prRefs: JSON.parse(row.prRefsJson || "[]") as TaskPrRef[],
+    ...(row.factoryResolutionJson
+      ? { factoryResolution: JSON.parse(row.factoryResolutionJson) as FactoryResolution }
+      : {}),
     version: row.version,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
@@ -872,6 +1023,9 @@ function mapRawTaskRow(row: Record<string, unknown>): TaskRecord {
     ...(row.notes != null ? { notes: String(row.notes) } : {}),
     linkedRunIds: JSON.parse(String(row.linked_run_ids_json || "[]")) as string[],
     prRefs: JSON.parse(String(row.pr_refs_json || "[]")) as TaskPrRef[],
+    ...(row.factory_resolution_json != null
+      ? { factoryResolution: JSON.parse(String(row.factory_resolution_json)) as FactoryResolution }
+      : {}),
     version: Number(row.version ?? 0),
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
@@ -1183,9 +1337,721 @@ function createSqliteAuthStore(
   };
 }
 
+
+function mapRawOrganizationRow(row: Record<string, unknown>): OrganizationRecord {
+  return {
+    id: String(row.id),
+    name: String(row.name),
+    ...(row.slug != null ? { slug: String(row.slug) } : {}),
+    ...(row.created_by != null ? { createdBy: String(row.created_by) } : {}),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
+function mapRawOrganizationMemberRow(row: Record<string, unknown>): OrganizationMemberRecord {
+  const role = row.role === "owner" || row.role === "admin" ? row.role : "member";
+  return {
+    organizationId: String(row.organization_id),
+    userId: String(row.user_id),
+    role,
+    createdAt: String(row.created_at),
+  };
+}
+
+function mapRawTeamRow(row: Record<string, unknown>): TeamRecord {
+  return {
+    id: String(row.id),
+    organizationId: String(row.organization_id),
+    name: String(row.name),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
+function mapRawTeamMemberRow(row: Record<string, unknown>): TeamMemberRecord {
+  return {
+    teamId: String(row.team_id),
+    userId: String(row.user_id),
+    role: row.role === "admin" ? "admin" : "member",
+    createdAt: String(row.created_at),
+  };
+}
+
+function mapRawFactoryMemberRow(row: Record<string, unknown>): FactoryMemberRecord {
+  const role =
+    row.role === "owner" || row.role === "manager" || row.role === "approver" || row.role === "viewer"
+      ? row.role
+      : "viewer";
+  return {
+    factoryId: String(row.factory_id),
+    userId: String(row.user_id),
+    role,
+    createdAt: String(row.created_at),
+  };
+}
+
+function mapRawScopedInvitationRow(row: Record<string, unknown>): ScopedInvitationRecord {
+  const targetType =
+    row.target_type === "organization" || row.target_type === "team" ? row.target_type : "factory";
+  return {
+    id: String(row.id),
+    tokenHash: String(row.token_hash),
+    email: String(row.email),
+    targetType: targetType as ScopedInvitationTargetType,
+    targetId: String(row.target_id),
+    role: String(row.role),
+    ...(row.invited_by != null ? { invitedBy: String(row.invited_by) } : {}),
+    ...(row.expires_at != null ? { expiresAt: String(row.expires_at) } : {}),
+    ...(row.accepted_at != null ? { acceptedAt: String(row.accepted_at) } : {}),
+    ...(row.accepted_by != null ? { acceptedBy: String(row.accepted_by) } : {}),
+    ...(row.revoked_at != null ? { revokedAt: String(row.revoked_at) } : {}),
+    createdAt: String(row.created_at),
+  };
+}
+
+function mapRawFactoryRecord(row: Record<string, unknown>): FactoryRecord {
+  return {
+    id: String(row.id),
+    name: String(row.name),
+    ...(row.goal != null ? { goal: String(row.goal) } : {}),
+    ...(row.instructions != null ? { instructions: String(row.instructions) } : {}),
+    definitionMode: String(row.definition_mode ?? "auto") as FactoryDefinitionMode,
+    ...(row.definition_name != null ? { definitionName: String(row.definition_name) } : {}),
+    ...(row.definition_source_json != null
+      ? { definitionSource: JSON.parse(String(row.definition_source_json)) as FactorySource }
+      : {}),
+    ...(row.organization_id != null ? { organizationId: String(row.organization_id) } : {}),
+    ...(row.team_id != null ? { teamId: String(row.team_id) } : {}),
+    ...(row.owner_user_id != null ? { ownerUserId: String(row.owner_user_id) } : {}),
+    kind: (row.kind === "personal" ? "personal" : "shared") as FactoryKind,
+    repos: JSON.parse(String(row.repos_json || "[]")) as RunRepoSpec[],
+    status: String(row.status ?? "active") as FactoryStatus,
+    version: Number(row.version ?? 0),
+    ...(row.lease_owner != null ? { leaseOwner: String(row.lease_owner) } : {}),
+    ...(row.lease_expires_at != null ? { leaseExpiresAt: String(row.lease_expires_at) } : {}),
+    ...(row.last_wake_at != null ? { lastWakeAt: String(row.last_wake_at) } : {}),
+    wakeCountWindow: Number(row.wake_count_window ?? 0),
+    ...(row.wake_window_started_at != null
+      ? { wakeWindowStartedAt: String(row.wake_window_started_at) }
+      : {}),
+    ...(row.session_summary != null ? { sessionSummary: String(row.session_summary) } : {}),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
+function createSqliteTenancyStore(sqlite: Database): TenancyStore {
+  const all = <T = Record<string, unknown>>(text: string, ...params: unknown[]): T[] =>
+    sqlite.query<T, any[]>(text).all(...(params as any[]));
+  const get = <T = Record<string, unknown>>(text: string, ...params: unknown[]): T | null =>
+    (sqlite.query<T, any[]>(text).get(...(params as any[])) as T | undefined) ?? null;
+  const run = (text: string, ...params: unknown[]) =>
+    sqlite.query(text).run(...(params as any[]));
+
+  const insertFactoryMember = (
+    factoryId: string,
+    userId: string,
+    role: string,
+    createdAt = new Date().toISOString(),
+    overwrite = false,
+  ) => {
+    if (overwrite) {
+      run(
+        `INSERT INTO factory_members (factory_id, user_id, role, created_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(factory_id, user_id) DO UPDATE SET role = excluded.role`,
+        factoryId,
+        userId,
+        role,
+        createdAt,
+      );
+    } else {
+      run(
+        `INSERT INTO factory_members (factory_id, user_id, role, created_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(factory_id, user_id) DO NOTHING`,
+        factoryId,
+        userId,
+        role,
+        createdAt,
+      );
+    }
+    return get<Record<string, unknown>>(
+      "SELECT * FROM factory_members WHERE factory_id = ? AND user_id = ?",
+      factoryId,
+      userId,
+    )!;
+  };
+
+  const store: TenancyStore = {
+    async ensurePersonalFactory(input) {
+      const existing = get("SELECT * FROM factories WHERE kind = 'personal' AND owner_user_id = ? LIMIT 1", input.userId);
+      if (existing) {
+        const now = new Date().toISOString();
+        insertFactoryMember(String(existing.id), input.userId, "owner", now);
+        const refreshed = get("SELECT * FROM factories WHERE id = ?", String(existing.id));
+        return mapRawFactoryRecord(refreshed!);
+      }
+      const now = new Date().toISOString();
+      const id = `pf-${randomUUID().slice(0, 8)}`;
+      const label = input.userName?.trim() || input.email?.trim() || "Personal";
+      run(
+        `INSERT INTO factories
+         (id, name, definition_mode, repos_json, status, version, wake_count_window, next_task_seq, organization_id, team_id, owner_user_id, kind, created_at, updated_at)
+         VALUES (?, ?, 'auto', '[]', 'active', 0, 0, 1, NULL, NULL, ?, 'personal', ?, ?)`,
+        id,
+        `${label}'s Personal Factory`,
+        input.userId,
+        now,
+        now,
+      );
+      insertFactoryMember(id, input.userId, "owner", now);
+      const saved = get("SELECT * FROM factories WHERE id = ?", id);
+      return mapRawFactoryRecord(saved!);
+    },
+
+    async ensureDefaultOrganization(input) {
+      const membership = get<Record<string, unknown>>(
+        `SELECT o.* FROM organizations o
+         JOIN organization_members m ON m.organization_id = o.id
+         WHERE m.user_id = ? AND m.role IN ('owner', 'admin')
+         ORDER BY o.created_at ASC, o.id ASC LIMIT 1`,
+        input.ownerUserId,
+      );
+      const now = new Date().toISOString();
+      const unownedCount = Number(
+        get<{ count: number }>(
+          "SELECT COUNT(*) AS count FROM factories WHERE organization_id IS NULL AND (kind IS NULL OR kind != 'personal')",
+        )?.count ?? 0,
+      );
+      const legacyMigration = unownedCount > 0;
+      const legacyUsers = legacyMigration
+        ? all<Record<string, unknown>>(
+            "SELECT id, role FROM auth_users ORDER BY created_at ASC, id ASC",
+          )
+        : [];
+      let org: OrganizationRecord;
+      if (membership) {
+        org = mapRawOrganizationRow(membership);
+      } else {
+        const orgId = legacyMigration ? "org-default" : `org-${randomUUID().slice(0, 8)}`;
+        const orgName = legacyMigration
+          ? "Default Organization"
+          : input.ownerName?.trim()
+            ? `${input.ownerName.trim()}'s Organization`
+            : "Default Organization";
+        run(
+          `INSERT INTO organizations (id, name, slug, created_by, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO NOTHING`,
+          orgId,
+          orgName,
+          legacyMigration ? "default" : null,
+          input.ownerUserId,
+          now,
+          now,
+        );
+        run(
+          `INSERT INTO organization_members (organization_id, user_id, role, created_at)
+           VALUES (?, ?, 'owner', ?)
+           ON CONFLICT(organization_id, user_id) DO UPDATE SET role = 'owner'`,
+          orgId,
+          input.ownerUserId,
+          now,
+        );
+        org = mapRawOrganizationRow(get("SELECT * FROM organizations WHERE id = ?", orgId)!);
+      }
+      let teamRow = get<Record<string, unknown>>(
+        "SELECT * FROM teams WHERE organization_id = ? ORDER BY created_at ASC, id ASC LIMIT 1",
+        org.id,
+      );
+      if (!teamRow) {
+        const teamId = legacyMigration ? "team-default" : `team-${randomUUID().slice(0, 8)}`;
+        run(
+          `INSERT INTO teams (id, organization_id, name, created_at, updated_at)
+           VALUES (?, ?, 'Default Team', ?, ?)
+           ON CONFLICT(id) DO NOTHING`,
+          teamId,
+          org.id,
+          now,
+          now,
+        );
+        teamRow = get("SELECT * FROM teams WHERE id = ?", teamId)!;
+      }
+      const team = mapRawTeamRow(teamRow);
+      run(
+        `INSERT INTO team_members (team_id, user_id, role, created_at)
+         VALUES (?, ?, 'admin', ?)
+         ON CONFLICT(team_id, user_id) DO NOTHING`,
+        team.id,
+        input.ownerUserId,
+        now,
+      );
+      if (legacyMigration) {
+        // Materialize legacy access as explicit membership on the default org/team instead of
+        // reintroducing a global read-all bypass. Existing roles map to the closest Factory role.
+        for (const user of legacyUsers) {
+          const userId = String(user.id);
+          const orgRole = user.role === "admin" ? "admin" : "member";
+          run(
+            `INSERT INTO organization_members (organization_id, user_id, role, created_at)
+             VALUES (?, ?, ?, ?)
+             ON CONFLICT(organization_id, user_id) DO NOTHING`,
+            org.id,
+            userId,
+            orgRole,
+            now,
+          );
+          run(
+            `INSERT INTO team_members (team_id, user_id, role, created_at)
+             VALUES (?, ?, ?, ?)
+             ON CONFLICT(team_id, user_id) DO NOTHING`,
+            team.id,
+            userId,
+            orgRole === "admin" ? "admin" : "member",
+            now,
+          );
+        }
+      }
+      // Assign any legacy shared factories without an organization to this default org/team.
+      const unowned = all<Record<string, unknown>>(
+        "SELECT * FROM factories WHERE organization_id IS NULL AND (kind IS NULL OR kind != 'personal')",
+      );
+      for (const factory of unowned) {
+        const owner = factory.owner_user_id ? String(factory.owner_user_id) : input.ownerUserId;
+        run(
+          "UPDATE factories SET organization_id = ?, team_id = ?, owner_user_id = COALESCE(owner_user_id, ?), kind = COALESCE(kind, 'shared'), updated_at = ? WHERE id = ?",
+          org.id,
+          team.id,
+          owner,
+          now,
+          String(factory.id),
+        );
+        insertFactoryMember(String(factory.id), owner, "owner", now);
+        run("UPDATE factory_messages SET user_id = ? WHERE factory_id = ? AND user_id IS NULL", owner, String(factory.id));
+        run("UPDATE coordinator_events SET user_id = ? WHERE factory_id = ? AND user_id IS NULL", owner, String(factory.id));
+        run("UPDATE user_questions SET user_id = ? WHERE factory_id = ? AND user_id IS NULL", owner, String(factory.id));
+        const legacySummary = factory.session_summary != null ? String(factory.session_summary) : null;
+        if (legacySummary) {
+          run(
+            `INSERT INTO factory_user_context (factory_id, user_id, preferences_json, session_summary, created_at, updated_at)
+             VALUES (?, ?, '{}', ?, ?, ?)
+             ON CONFLICT(factory_id, user_id) DO UPDATE SET
+               session_summary = COALESCE(factory_user_context.session_summary, excluded.session_summary),
+               updated_at = excluded.updated_at`,
+            String(factory.id),
+            owner,
+            legacySummary,
+            now,
+            now,
+          );
+          run("UPDATE factories SET session_summary = NULL WHERE id = ?", String(factory.id));
+        }
+        for (const user of legacyUsers) {
+          const userId = String(user.id);
+          if (userId === owner) continue;
+          const memberRole =
+            user.role === "viewer"
+              ? "viewer"
+              : user.role === "admin"
+                ? "owner"
+                : "manager";
+          insertFactoryMember(String(factory.id), userId, memberRole, now);
+        }
+      }
+      return { organization: org, team };
+    },
+
+    async listOrganizations() {
+      return all("SELECT * FROM organizations ORDER BY created_at ASC, id ASC").map(mapRawOrganizationRow);
+    },
+    async getOrganization(id) {
+      const row = get("SELECT * FROM organizations WHERE id = ?", id);
+      return row ? mapRawOrganizationRow(row) : null;
+    },
+    async createOrganization(input) {
+      const id = input.id ?? `org-${randomUUID().slice(0, 8)}`;
+      const now = input.createdAt ?? new Date().toISOString();
+      run(
+        `INSERT INTO organizations (id, name, slug, created_by, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        id,
+        input.name,
+        input.slug ?? null,
+        input.createdBy ?? null,
+        now,
+        now,
+      );
+      return mapRawOrganizationRow(get("SELECT * FROM organizations WHERE id = ?", id)!);
+    },
+    async updateOrganization(id, patch) {
+      const existing = get("SELECT * FROM organizations WHERE id = ?", id);
+      if (!existing) return null;
+      const now = patch.updatedAt ?? new Date().toISOString();
+      const sets: string[] = ["updated_at = ?"];
+      const params: unknown[] = [now];
+      if (patch.name !== undefined) {
+        sets.push("name = ?");
+        params.push(patch.name);
+      }
+      if (patch.slug !== undefined) {
+        sets.push("slug = ?");
+        params.push(patch.slug);
+      }
+      run(`UPDATE organizations SET ${sets.join(", ")} WHERE id = ?`, ...params, id);
+      return mapRawOrganizationRow(get("SELECT * FROM organizations WHERE id = ?", id)!);
+    },
+    async deleteOrganization(id) {
+      return run("DELETE FROM organizations WHERE id = ?", id).changes > 0;
+    },
+
+    async listOrganizationMembers(organizationId) {
+      return all(
+        "SELECT * FROM organization_members WHERE organization_id = ? ORDER BY created_at ASC, user_id ASC",
+        organizationId,
+      ).map(mapRawOrganizationMemberRow);
+    },
+    async getOrganizationMember(organizationId, userId) {
+      const row = get(
+        "SELECT * FROM organization_members WHERE organization_id = ? AND user_id = ?",
+        organizationId,
+        userId,
+      );
+      return row ? mapRawOrganizationMemberRow(row) : null;
+    },
+    async upsertOrganizationMember(organizationId, userId, role, createdAt) {
+      const now = createdAt ?? new Date().toISOString();
+      run(
+        `INSERT INTO organization_members (organization_id, user_id, role, created_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(organization_id, user_id) DO UPDATE SET role = excluded.role`,
+        organizationId,
+        userId,
+        role,
+        now,
+      );
+      return mapRawOrganizationMemberRow(
+        get(
+          "SELECT * FROM organization_members WHERE organization_id = ? AND user_id = ?",
+          organizationId,
+          userId,
+        )!,
+      );
+    },
+    async removeOrganizationMember(organizationId, userId) {
+      return (
+        run(
+          "DELETE FROM organization_members WHERE organization_id = ? AND user_id = ?",
+          organizationId,
+          userId,
+        ).changes > 0
+      );
+    },
+    async listOrganizationMembershipsForUser(userId) {
+      return all("SELECT * FROM organization_members WHERE user_id = ? ORDER BY created_at ASC", userId).map(
+        mapRawOrganizationMemberRow,
+      );
+    },
+
+    async getOrganizationFactorySettings(organizationId) {
+      const row = get("SELECT * FROM organization_factory_settings WHERE organization_id = ?", organizationId);
+      if (!row) {
+        const now = new Date().toISOString();
+        return {
+          organizationId,
+          allowTeamDefinitionOverride: false,
+          defaultFactoryDefinition: null,
+          allowTeamFactoryOverride: false,
+          defaultFactory: null,
+          createdAt: now,
+          updatedAt: now,
+        };
+      }
+      const allow = Boolean(Number(row.allow_team_definition_override ?? 0));
+      const definition =
+        row.default_definition_json != null
+          ? (JSON.parse(String(row.default_definition_json)) as FactoryDefinitionConfig)
+          : null;
+      return {
+        organizationId,
+        allowTeamDefinitionOverride: allow,
+        defaultFactoryDefinition: definition,
+        allowTeamFactoryOverride: allow,
+        defaultFactory: definition,
+        createdAt: String(row.created_at),
+        updatedAt: String(row.updated_at),
+      };
+    },
+    async saveOrganizationFactorySettings(organizationId, patch) {
+      const current = await this.getOrganizationFactorySettings(organizationId);
+      const now = patch.updatedAt ?? new Date().toISOString();
+      const allow =
+        patch.allowTeamDefinitionOverride ??
+        patch.allowTeamFactoryOverride ??
+        current.allowTeamDefinitionOverride;
+      const definition =
+        patch.defaultFactoryDefinition !== undefined
+          ? patch.defaultFactoryDefinition
+          : patch.defaultFactory !== undefined
+            ? patch.defaultFactory
+            : current.defaultFactoryDefinition;
+      run(
+        `INSERT INTO organization_factory_settings
+           (organization_id, allow_team_definition_override, default_definition_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(organization_id) DO UPDATE SET
+           allow_team_definition_override = excluded.allow_team_definition_override,
+           default_definition_json = excluded.default_definition_json,
+           updated_at = excluded.updated_at`,
+        organizationId,
+        allow ? 1 : 0,
+        definition ? JSON.stringify(definition) : null,
+        current.createdAt,
+        now,
+      );
+      return this.getOrganizationFactorySettings(organizationId);
+    },
+    async getTeamFactoryOverride(teamId) {
+      const row = get("SELECT * FROM team_factory_overrides WHERE team_id = ?", teamId);
+      if (!row) return null;
+      const definition =
+        row.definition_json != null
+          ? (JSON.parse(String(row.definition_json)) as FactoryDefinitionConfig)
+          : null;
+      return {
+        teamId,
+        organizationId: String(row.organization_id),
+        factoryDefinition: definition,
+        factory: definition,
+        createdAt: String(row.created_at),
+        updatedAt: String(row.updated_at),
+      };
+    },
+    async saveTeamFactoryOverride(teamId, organizationId, patch) {
+      const existing = await this.getTeamFactoryOverride(teamId);
+      const now = patch.updatedAt ?? new Date().toISOString();
+      const definition =
+        patch.factoryDefinition !== undefined
+          ? patch.factoryDefinition
+          : patch.factory !== undefined
+            ? patch.factory
+            : existing?.factoryDefinition ?? null;
+      run(
+        `INSERT INTO team_factory_overrides
+           (team_id, organization_id, definition_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(team_id) DO UPDATE SET
+           organization_id = excluded.organization_id,
+           definition_json = excluded.definition_json,
+           updated_at = excluded.updated_at`,
+        teamId,
+        organizationId,
+        definition ? JSON.stringify(definition) : null,
+        existing?.createdAt ?? now,
+        now,
+      );
+      return (await this.getTeamFactoryOverride(teamId))!;
+    },
+    async listTeams(organizationId) {
+      const rows = organizationId
+        ? all("SELECT * FROM teams WHERE organization_id = ? ORDER BY created_at ASC, id ASC", organizationId)
+        : all("SELECT * FROM teams ORDER BY created_at ASC, id ASC");
+      return rows.map(mapRawTeamRow);
+    },
+    async getTeam(id) {
+      const row = get("SELECT * FROM teams WHERE id = ?", id);
+      return row ? mapRawTeamRow(row) : null;
+    },
+    async createTeam(input) {
+      const id = input.id ?? `team-${randomUUID().slice(0, 8)}`;
+      const now = input.createdAt ?? new Date().toISOString();
+      run(
+        `INSERT INTO teams (id, organization_id, name, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?)`,
+        id,
+        input.organizationId,
+        input.name,
+        now,
+        now,
+      );
+      return mapRawTeamRow(get("SELECT * FROM teams WHERE id = ?", id)!);
+    },
+    async updateTeam(id, patch) {
+      const existing = get("SELECT * FROM teams WHERE id = ?", id);
+      if (!existing) return null;
+      const now = patch.updatedAt ?? new Date().toISOString();
+      const sets: string[] = ["updated_at = ?"];
+      const params: unknown[] = [now];
+      if (patch.name !== undefined) {
+        sets.push("name = ?");
+        params.push(patch.name);
+      }
+      run(`UPDATE teams SET ${sets.join(", ")} WHERE id = ?`, ...params, id);
+      return mapRawTeamRow(get("SELECT * FROM teams WHERE id = ?", id)!);
+    },
+    async deleteTeam(id) {
+      return run("DELETE FROM teams WHERE id = ?", id).changes > 0;
+    },
+
+    async listTeamMembers(teamId) {
+      return all(
+        "SELECT * FROM team_members WHERE team_id = ? ORDER BY created_at ASC, user_id ASC",
+        teamId,
+      ).map(mapRawTeamMemberRow);
+    },
+    async getTeamMember(teamId, userId) {
+      const row = get("SELECT * FROM team_members WHERE team_id = ? AND user_id = ?", teamId, userId);
+      return row ? mapRawTeamMemberRow(row) : null;
+    },
+    async upsertTeamMember(teamId, userId, role, createdAt) {
+      const now = createdAt ?? new Date().toISOString();
+      run(
+        `INSERT INTO team_members (team_id, user_id, role, created_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(team_id, user_id) DO UPDATE SET role = excluded.role`,
+        teamId,
+        userId,
+        role,
+        now,
+      );
+      return mapRawTeamMemberRow(
+        get("SELECT * FROM team_members WHERE team_id = ? AND user_id = ?", teamId, userId)!,
+      );
+    },
+    async removeTeamMember(teamId, userId) {
+      return run("DELETE FROM team_members WHERE team_id = ? AND user_id = ?", teamId, userId).changes > 0;
+    },
+    async listTeamMembershipsForUser(userId) {
+      return all("SELECT * FROM team_members WHERE user_id = ? ORDER BY created_at ASC", userId).map(
+        mapRawTeamMemberRow,
+      );
+    },
+
+    async listFactoryMembers(factoryId) {
+      return all(
+        "SELECT * FROM factory_members WHERE factory_id = ? ORDER BY created_at ASC, user_id ASC",
+        factoryId,
+      ).map(mapRawFactoryMemberRow);
+    },
+    async getFactoryMember(factoryId, userId) {
+      const row = get(
+        "SELECT * FROM factory_members WHERE factory_id = ? AND user_id = ?",
+        factoryId,
+        userId,
+      );
+      return row ? mapRawFactoryMemberRow(row) : null;
+    },
+    async upsertFactoryMember(factoryId, userId, role, createdAt) {
+      const now = createdAt ?? new Date().toISOString();
+      return mapRawFactoryMemberRow(insertFactoryMember(factoryId, userId, role, now, true));
+    },
+    async removeFactoryMember(factoryId, userId) {
+      return (
+        run("DELETE FROM factory_members WHERE factory_id = ? AND user_id = ?", factoryId, userId).changes >
+        0
+      );
+    },
+    async listFactoryMembershipsForUser(userId) {
+      const rows = all("SELECT * FROM factory_members WHERE user_id = ? ORDER BY created_at ASC", userId);
+      const mapped = rows.map(mapRawFactoryMemberRow);
+      const seen = new Set(mapped.map((row) => row.factoryId));
+      const owned = all(
+        "SELECT id, owner_user_id, created_at FROM factories WHERE owner_user_id = ?",
+        userId,
+      );
+      for (const factory of owned) {
+        const id = String(factory.id);
+        if (seen.has(id)) continue;
+        mapped.push({
+          factoryId: id,
+          userId,
+          role: "owner",
+          createdAt: String(factory.created_at),
+        });
+      }
+      return mapped;
+    },
+
+    async createScopedInvitation(input) {
+      const id = input.id ?? `sinv_${randomUUID().replaceAll("-", "")}`;
+      const createdAt = input.createdAt ?? new Date().toISOString();
+      run(
+        `INSERT INTO scoped_invitations
+         (id, token_hash, email, target_type, target_id, role, invited_by, expires_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        id,
+        input.tokenHash,
+        input.email.toLowerCase(),
+        input.targetType,
+        input.targetId,
+        input.role,
+        input.invitedBy ?? null,
+        input.expiresAt ?? null,
+        createdAt,
+      );
+      return mapRawScopedInvitationRow(
+        get("SELECT * FROM scoped_invitations WHERE id = ?", id)!,
+      );
+    },
+    async listScopedInvitations(filter = {}) {
+      const conds: string[] = [];
+      const params: unknown[] = [];
+      if (filter.targetType) {
+        conds.push("target_type = ?");
+        params.push(filter.targetType);
+      }
+      if (filter.targetId) {
+        conds.push("target_id = ?");
+        params.push(filter.targetId);
+      }
+      if (filter.email) {
+        conds.push("lower(email) = lower(?)");
+        params.push(filter.email);
+      }
+      const where = conds.length > 0 ? `WHERE ${conds.join(" AND ")}` : "";
+      return all(
+        `SELECT * FROM scoped_invitations ${where} ORDER BY created_at DESC, id DESC`,
+        ...params,
+      ).map(mapRawScopedInvitationRow);
+    },
+    async getScopedInvitation(id) {
+      const row = get("SELECT * FROM scoped_invitations WHERE id = ?", id);
+      return row ? mapRawScopedInvitationRow(row) : null;
+    },
+    async getScopedInvitationByTokenHash(tokenHash) {
+      const row = get("SELECT * FROM scoped_invitations WHERE token_hash = ?", tokenHash);
+      return row ? mapRawScopedInvitationRow(row) : null;
+    },
+    async acceptScopedInvitation(id, userId, acceptedAt) {
+      return (
+        run(
+          `UPDATE scoped_invitations SET accepted_at = ?, accepted_by = ?
+           WHERE id = ? AND accepted_at IS NULL AND revoked_at IS NULL`,
+          acceptedAt,
+          userId,
+          id,
+        ).changes > 0
+      );
+    },
+    async revokeScopedInvitation(id, revokedAt) {
+      return (
+        run(
+          `UPDATE scoped_invitations SET revoked_at = ?
+           WHERE id = ? AND accepted_at IS NULL AND revoked_at IS NULL`,
+          revokedAt,
+          id,
+        ).changes > 0
+      );
+    },
+  };
+  return store;
+}
+
 export class SqliteStateStore implements StateStore {
   readonly id = "sqlite";
   readonly auth: AuthStore;
+  readonly tenancy: TenancyStore;
   private readonly sqlite: Database;
   private readonly db: BunSQLiteDatabase<typeof schema>;
 
@@ -1200,6 +2066,84 @@ export class SqliteStateStore implements StateStore {
     this.migrateTaskLinkedRuns();
     this.db = drizzle(this.sqlite, { schema });
     this.auth = createSqliteAuthStore(this.sqlite, this.db);
+    this.tenancy = createSqliteTenancyStore(this.sqlite);
+    this.migrateTenancyDefaults();
+  }
+
+  private migrateTenancyDefaults(): void {
+    const ownedFactories = this.sqlite
+      .query<{ id: string; owner_user_id: string }, []>(
+        "SELECT id, owner_user_id FROM factories WHERE owner_user_id IS NOT NULL",
+      )
+      .all();
+    for (const factory of ownedFactories) {
+      this.assignPrivateDataSync(factory.id, factory.owner_user_id);
+    }
+    const users = this.sqlite
+      .query<{ id: string; name: string; email: string; role: string }, []>(
+        "SELECT id, name, email, role FROM auth_users ORDER BY created_at ASC, id ASC",
+      )
+      .all();
+    if (users.length === 0) return;
+    const owner = users.find((u) => u.role === "admin") ?? users[0]!;
+    const legacyCount = Number(
+      this.sqlite
+        .query<{ count: number }, []>(
+          "SELECT COUNT(*) AS count FROM factories WHERE organization_id IS NULL AND (kind IS NULL OR kind != 'personal')",
+        )
+        .get()?.count ?? 0,
+    );
+    if (legacyCount > 0) {
+      void this.tenancy
+        .ensureDefaultOrganization({
+          ownerUserId: owner.id,
+          ownerName: owner.name,
+        })
+        .catch(() => {});
+    }
+    for (const user of users) {
+      void this.tenancy
+        .ensurePersonalFactory({
+          userId: user.id,
+          userName: user.name,
+          email: user.email,
+        })
+        .catch(() => {});
+    }
+  }
+
+  private assignPrivateDataSync(factoryId: string, userId: string): void {
+    this.sqlite
+      .query("UPDATE factory_messages SET user_id = ? WHERE factory_id = ? AND user_id IS NULL")
+      .run(userId, factoryId);
+    this.sqlite
+      .query("UPDATE coordinator_events SET user_id = ? WHERE factory_id = ? AND user_id IS NULL")
+      .run(userId, factoryId);
+    const factory = this.sqlite
+      .query<{ session_summary: string | null }, [string]>(
+        "SELECT session_summary FROM factories WHERE id = ?",
+      )
+      .get(factoryId);
+    if (factory?.session_summary) {
+      const now = new Date().toISOString();
+      const existing = this.sqlite
+        .query<{ session_summary: string | null; created_at: string }, [string, string]>(
+          "SELECT session_summary, created_at FROM factory_user_context WHERE factory_id = ? AND user_id = ?",
+        )
+        .get(factoryId, userId);
+      const summary = existing?.session_summary ?? factory.session_summary;
+      this.sqlite
+        .query(
+          `INSERT INTO factory_user_context
+           (factory_id, user_id, preferences_json, session_summary, created_at, updated_at)
+           VALUES (?, ?, '{}', ?, ?, ?)
+           ON CONFLICT(factory_id, user_id) DO UPDATE SET
+             session_summary = excluded.session_summary,
+             updated_at = excluded.updated_at`,
+        )
+        .run(factoryId, userId, summary, existing?.created_at ?? now, now);
+      this.sqlite.query("UPDATE factories SET session_summary = NULL WHERE id = ?").run(factoryId);
+    }
   }
 
   private upgradeLegacySchema(): void {
@@ -1308,8 +2252,12 @@ export class SqliteStateStore implements StateStore {
       ["factory_snapshots", [["files_json", "TEXT"]]],
       ["runs", EXTRA_RUN_COLUMNS],
       ["blueprint_runs", EXTRA_BLUEPRINT_RUN_COLUMNS],
+      ["tasks", [["factory_resolution_json", "TEXT"]]],
       ["gates", [["kind", "TEXT"]]],
       ["benchmark_trials", EXTRA_BENCHMARK_TRIAL_COLUMNS],
+      ["factory_messages", [["user_id", "TEXT"]]],
+      ["coordinator_events", [["user_id", "TEXT"]]],
+      ["user_questions", [["user_id", "TEXT"]]],
     ];
     for (const [table, columns] of extraColumns) {
       const existing = new Set(
@@ -1327,6 +2275,7 @@ export class SqliteStateStore implements StateStore {
     this.sqlite.exec(`
       CREATE INDEX IF NOT EXISTS idx_runs_factory ON runs (factory_id, updated_at DESC);
       CREATE INDEX IF NOT EXISTS idx_blueprint_runs_factory ON blueprint_runs (factory_id, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_factory_messages_factory_user_seq ON factory_messages (factory_id, user_id, seq);
     `);
   }
 
@@ -1424,6 +2373,7 @@ export class SqliteStateStore implements StateStore {
         errorMessage: task.errorMessage ?? null,
         budgetJson: task.budget ? JSON.stringify(task.budget) : null,
         definitionSourceJson: task.definitionSource ? JSON.stringify(task.definitionSource) : null,
+        factoryResolutionJson: task.factoryResolution ? JSON.stringify(task.factoryResolution) : null,
         createdAt: task.createdAt,
         updatedAt: task.updatedAt,
       })
@@ -1734,6 +2684,7 @@ export class SqliteStateStore implements StateStore {
         definitionName: run.definitionName ?? null,
         factorySnapshotId: run.factorySnapshotId ?? null,
         definitionSourceJson: run.definitionSource ? JSON.stringify(run.definitionSource) : null,
+        factoryResolutionJson: run.factoryResolution ? JSON.stringify(run.factoryResolution) : null,
         workerName: run.workerName,
         harnessType: run.harnessType,
         model: run.model ?? null,
@@ -1813,6 +2764,9 @@ export class SqliteStateStore implements StateStore {
     if (patch.parentRunId !== undefined) values.parentRunId = patch.parentRunId;
     if (patch.sessionId !== undefined) values.sessionId = patch.sessionId;
     if (patch.factorySnapshotId !== undefined) values.factorySnapshotId = patch.factorySnapshotId;
+    if (patch.factoryResolution !== undefined) {
+      values.factoryResolutionJson = patch.factoryResolution ? JSON.stringify(patch.factoryResolution) : null;
+    }
     if (patch.model !== undefined) values.model = patch.model;
     if (patch.reportedModel !== undefined) values.reportedModel = patch.reportedModel;
     if (patch.reasoningLevel !== undefined) values.reasoningLevel = patch.reasoningLevel;
@@ -2172,14 +3126,15 @@ export class SqliteStateStore implements StateStore {
     this.sqlite
       .query(
         `INSERT INTO user_questions
-         (id, run_id, blueprint_run_id, factory_id, questions_json, status, answers_json, answered_by, created_at, answered_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (id, run_id, blueprint_run_id, factory_id, user_id, questions_json, status, answers_json, answered_by, created_at, answered_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         question.id,
         question.runId ?? null,
         question.blueprintRunId ?? null,
         question.factoryId ?? null,
+        question.userId ?? null,
         JSON.stringify(question.questions),
         question.status,
         question.answers ? JSON.stringify(question.answers) : null,
@@ -2202,6 +3157,7 @@ export class SqliteStateStore implements StateStore {
     runId?: string;
     blueprintRunId?: string;
     factoryId?: string;
+    userId?: string;
     status?: UserQuestionRecord["status"];
   } = {}): Promise<UserQuestionRecord[]> {
     const conds: string[] = [];
@@ -2217,6 +3173,10 @@ export class SqliteStateStore implements StateStore {
     if (filter.factoryId !== undefined) {
       conds.push("factory_id = ?");
       params.push(filter.factoryId);
+    }
+    if (filter.userId !== undefined) {
+      conds.push("user_id = ?");
+      params.push(filter.userId);
     }
     if (filter.status !== undefined) {
       conds.push("status = ?");
@@ -2702,6 +3662,10 @@ export class SqliteStateStore implements StateStore {
         definitionMode: workspace.definitionMode ?? "auto",
         definitionName: workspace.definitionName ?? null,
         definitionSourceJson: workspace.definitionSource ? JSON.stringify(workspace.definitionSource) : null,
+        organizationId: workspace.organizationId ?? null,
+        teamId: workspace.teamId ?? null,
+        ownerUserId: workspace.ownerUserId ?? null,
+        kind: workspace.kind ?? "shared",
         reposJson: JSON.stringify(workspace.repos ?? []),
         status: workspace.status ?? "active",
         version: 0,
@@ -2717,6 +3681,13 @@ export class SqliteStateStore implements StateStore {
         updatedAt,
       })
       .run();
+    if (workspace.ownerUserId) {
+      try {
+        await this.tenancy.upsertFactoryMember(workspace.id, workspace.ownerUserId, "owner", createdAt);
+      } catch {
+        // Factory membership is best-effort for callers that create rows before tenancy tables exist.
+      }
+    }
     const saved = this.db
       .select()
       .from(schema.factories)
@@ -2734,6 +3705,10 @@ export class SqliteStateStore implements StateStore {
     return row ? mapFactoryRow(row) : null;
   }
 
+  async deleteFactory(id: string): Promise<boolean> {
+    return this.sqlite.query("DELETE FROM factories WHERE id = ?").run(id).changes > 0;
+  }
+
   async listFactories(filter: FactoryListFilter = {}): Promise<FactoryRecord[]> {
     const conditions = [];
     if (filter.status) {
@@ -2744,6 +3719,20 @@ export class SqliteStateStore implements StateStore {
       }
     }
     if (filter.name !== undefined) conditions.push(eq(schema.factories.name, filter.name));
+    if (filter.organizationId !== undefined) {
+      conditions.push(eq(schema.factories.organizationId, filter.organizationId));
+    }
+    if (filter.teamId !== undefined) conditions.push(eq(schema.factories.teamId, filter.teamId));
+    if (filter.ownerUserId !== undefined) {
+      conditions.push(eq(schema.factories.ownerUserId, filter.ownerUserId));
+    }
+    if (filter.kind !== undefined) {
+      if (Array.isArray(filter.kind)) {
+        if (filter.kind.length > 0) conditions.push(inArray(schema.factories.kind, filter.kind));
+      } else {
+        conditions.push(eq(schema.factories.kind, filter.kind));
+      }
+    }
     if (filter.cursor) {
       const updatedAt = filter.cursor.updatedAt ?? "";
       conditions.push(
@@ -2799,6 +3788,22 @@ export class SqliteStateStore implements StateStore {
       if (patch.repos !== undefined) {
         sets.push("repos_json = ?");
         params.push(JSON.stringify(patch.repos));
+      }
+      if (patch.organizationId !== undefined) {
+        sets.push("organization_id = ?");
+        params.push(patch.organizationId);
+      }
+      if (patch.teamId !== undefined) {
+        sets.push("team_id = ?");
+        params.push(patch.teamId);
+      }
+      if (patch.ownerUserId !== undefined) {
+        sets.push("owner_user_id = ?");
+        params.push(patch.ownerUserId);
+      }
+      if (patch.kind !== undefined) {
+        sets.push("kind = ?");
+        params.push(patch.kind);
       }
       if (patch.status !== undefined) {
         sets.push("status = ?");
@@ -2858,6 +3863,7 @@ export class SqliteStateStore implements StateStore {
           seq,
           role: msg.role,
           content: msg.content,
+          userId: msg.userId ?? null,
           toolCallsJson: msg.toolCalls ? JSON.stringify(msg.toolCalls) : null,
           triggerEventIdsJson: msg.triggerEventIds ? JSON.stringify(msg.triggerEventIds) : null,
           usageJson: msg.usage ? JSON.stringify(msg.usage) : null,
@@ -2871,6 +3877,7 @@ export class SqliteStateStore implements StateStore {
         seq,
         role: msg.role,
         content: msg.content,
+        ...(msg.userId ? { userId: msg.userId } : {}),
         ...(msg.toolCalls ? { toolCalls: msg.toolCalls } : {}),
         ...(msg.triggerEventIds ? { triggerEventIds: msg.triggerEventIds } : {}),
         ...(msg.usage ? { usage: msg.usage } : {}),
@@ -2882,19 +3889,18 @@ export class SqliteStateStore implements StateStore {
 
   async listFactoryMessages(
     factoryId: string,
-    options: { limit?: number; afterSeq?: number } = {},
+    options: { limit?: number; afterSeq?: number; userId?: string } = {},
   ): Promise<FactoryMessageRecord[]> {
     const limit = clampLimit(options.limit, 100, 200);
+    const filters = [eq(schema.factoryMessages.factoryId, factoryId)];
+    if (options.userId !== undefined) {
+      filters.push(eq(schema.factoryMessages.userId, options.userId));
+    }
     if (options.afterSeq !== undefined) {
       const rows = this.db
         .select()
         .from(schema.factoryMessages)
-        .where(
-          and(
-            eq(schema.factoryMessages.factoryId, factoryId),
-            gt(schema.factoryMessages.seq, options.afterSeq),
-          ),
-        )
+        .where(and(...filters, gt(schema.factoryMessages.seq, options.afterSeq)))
         .orderBy(asc(schema.factoryMessages.seq))
         .limit(limit)
         .all();
@@ -2904,12 +3910,71 @@ export class SqliteStateStore implements StateStore {
     const rows = this.db
       .select()
       .from(schema.factoryMessages)
-      .where(eq(schema.factoryMessages.factoryId, factoryId))
+      .where(and(...filters))
       .orderBy(desc(schema.factoryMessages.seq))
       .limit(limit)
       .all();
     rows.reverse();
     return rows.map(mapFactoryMessageRow);
+  }
+
+  async getFactoryUserContext(
+    factoryId: string,
+    userId: string,
+  ): Promise<FactoryUserContextRecord | null> {
+    const row = this.sqlite
+      .query<Record<string, unknown>, [string, string]>(
+        "SELECT * FROM factory_user_context WHERE factory_id = ? AND user_id = ?",
+      )
+      .get(factoryId, userId);
+    return row ? mapFactoryUserContextRow(row) : null;
+  }
+
+  async saveFactoryUserContext(
+    factoryId: string,
+    userId: string,
+    patch: FactoryUserContextPatch,
+  ): Promise<FactoryUserContextRecord> {
+    const existing = await this.getFactoryUserContext(factoryId, userId);
+    const now = new Date().toISOString();
+    const preferences = {
+      ...(existing?.preferences ?? {}),
+      ...(patch.preferences ?? {}),
+    };
+    const sessionSummary =
+      patch.sessionSummary !== undefined
+        ? patch.sessionSummary
+        : (existing?.sessionSummary ?? null);
+    this.sqlite
+      .query(
+        `INSERT INTO factory_user_context
+         (factory_id, user_id, preferences_json, session_summary, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(factory_id, user_id) DO UPDATE SET
+           preferences_json = excluded.preferences_json,
+           session_summary = excluded.session_summary,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        factoryId,
+        userId,
+        JSON.stringify(preferences),
+        sessionSummary,
+        existing?.createdAt ?? now,
+        now,
+      );
+    return {
+      factoryId,
+      userId,
+      preferences,
+      ...(sessionSummary ? { sessionSummary } : {}),
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    };
+  }
+
+  async assignFactoryPrivateDataToUser(factoryId: string, userId: string): Promise<void> {
+    this.assignPrivateDataSync(factoryId, userId);
   }
 
   async enqueueCoordinatorEvent(
@@ -2930,8 +3995,8 @@ export class SqliteStateStore implements StateStore {
     const res = this.sqlite
       .query(
         `INSERT INTO coordinator_events
-           (id, factory_id, kind, dedupe_key, payload_json, status, attempts, available_at, error_message, created_at, processed_at)
-         VALUES (?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, NULL)
+           (id, factory_id, kind, dedupe_key, user_id, payload_json, status, attempts, available_at, error_message, created_at, processed_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, NULL)
          ON CONFLICT (factory_id, dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING`,
       )
       .run(
@@ -2939,6 +4004,7 @@ export class SqliteStateStore implements StateStore {
         event.factoryId,
         event.kind,
         dedupeKey,
+        event.userId ?? null,
         payloadJson,
         availableAt,
         event.errorMessage ?? null,
@@ -2952,6 +4018,7 @@ export class SqliteStateStore implements StateStore {
       factoryId: event.factoryId,
       kind: event.kind,
       ...(dedupeKey ? { dedupeKey } : {}),
+      ...(event.userId ? { userId: event.userId } : {}),
       payload: event.payload ?? {},
       status: "pending",
       attempts: 0,
@@ -3227,6 +4294,7 @@ export class SqliteStateStore implements StateStore {
           notes: input.notes ?? null,
           linkedRunIdsJson: JSON.stringify(linkedRunIds),
           prRefsJson: JSON.stringify(prRefs),
+          factoryResolutionJson: input.factoryResolution ? JSON.stringify(input.factoryResolution) : null,
           version: 0,
           createdAt,
           updatedAt,
@@ -3395,6 +4463,10 @@ export class SqliteStateStore implements StateStore {
       if (patch.prRefs !== undefined) {
         sets.push("pr_refs_json = ?");
         params.push(JSON.stringify(patch.prRefs));
+      }
+      if (patch.factoryResolution !== undefined) {
+        sets.push("factory_resolution_json = ?");
+        params.push(patch.factoryResolution ? JSON.stringify(patch.factoryResolution) : null);
       }
 
       params.push(current.id, factoryId);

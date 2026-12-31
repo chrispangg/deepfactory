@@ -212,6 +212,7 @@ export function RequestSidebar({
   isSampleMode,
   user,
   onCollapse,
+  topSlot,
   variant = "sidebar",
 }: {
   requests: RequestItem[];
@@ -225,6 +226,8 @@ export function RequestSidebar({
   isSampleMode: boolean;
   user: string | null;
   onCollapse: () => void;
+  /** Optional app-layer Factory switcher rendered under the brand header. */
+  topSlot?: ReactNode;
   /** `drawer` renders the same sidebar as a phone slide-over. */
   variant?: "sidebar" | "drawer";
 }) {
@@ -282,6 +285,7 @@ export function RequestSidebar({
           <PanelLeftClose />
         </Button>
       </div>
+      {topSlot}
       <nav aria-label="Runs" className="flex min-h-0 flex-1 flex-col">
         <div className="px-2 pt-2 pb-3 font-mono">
           <Link href={HOME_ROUTE} className={LINK_CLASS}>

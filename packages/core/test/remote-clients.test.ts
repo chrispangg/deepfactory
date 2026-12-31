@@ -18,7 +18,7 @@ import {
   hydrateWorkspaceRepo,
 } from "../src/index.ts";
 import { findRepo } from "../src/repo-spec.ts";
-import { seedTestAccounts } from "./auth-helpers.ts";
+import { seedSharedFactory, seedTestAccounts } from "./auth-helpers.ts";
 
 const SAMPLE_FACTORY = resolve(import.meta.dir, "../../../examples/sample-factory");
 const KEYS = { alice: "key-alice", bob: "key-bob", vera: "key-vera" };
@@ -61,12 +61,20 @@ function startServer({ hasSignIn = true, codeHost = "https://github.com", token 
   const { factory } = compiled;
   const stateStore = new SqliteStateStore(join(dir, "state.db"));
   cleanups.push(() => stateStore.close());
+  let sharedFactoryId: string | undefined;
   if (hasSignIn) {
-    seedTestAccounts(stateStore, [
+    const seeded = seedTestAccounts(stateStore, [
       { name: "alice", role: "member", key: KEYS.alice },
       { name: "bob", role: "member", key: KEYS.bob },
       { name: "vera", role: "viewer", key: KEYS.vera },
     ]);
+    sharedFactoryId = seedSharedFactory(stateStore, {
+      ownerUserId: seeded[0]!.userId,
+      members: [
+        { userId: seeded[1]!.userId, role: "owner" },
+        { userId: seeded[2]!.userId, role: "viewer" },
+      ],
+    });
   }
   const harness = new SlowMockHarness();
   const secretProvider = new EnvSecretProvider({ env: token ? { GITHUB_TOKEN: token } : {} });
@@ -89,10 +97,24 @@ function startServer({ hasSignIn = true, codeHost = "https://github.com", token 
     auth: { enabled: hasSignIn },
   });
   const call = async <T>(path: string, options: { as?: keyof typeof KEYS; body?: unknown } = {}) => {
+    let body = options.body;
+    if (
+      sharedFactoryId &&
+      body &&
+      typeof body === "object" &&
+      !Array.isArray(body) &&
+      !("factoryId" in (body as Record<string, unknown>)) &&
+      (path === "/api/tasks" ||
+        path.startsWith("/api/tasks?") ||
+        path === "/api/v1/runs" ||
+        path.startsWith("/api/v1/runs?"))
+    ) {
+      body = { ...(body as Record<string, unknown>), factoryId: sharedFactoryId };
+    }
     const response = await handler(
       new Request(`http://localhost${path}`, {
         headers: options.as ? { authorization: `Bearer ${KEYS[options.as]}` } : {},
-        ...(options.body ? { method: "POST", body: JSON.stringify(options.body) } : {}),
+        ...(body ? { method: "POST", body: JSON.stringify(body) } : {}),
       }),
     );
     return { status: response.status, data: (await response.json()) as T };
@@ -105,9 +127,20 @@ function startServer({ hasSignIn = true, codeHost = "https://github.com", token 
     return data.openGate;
   };
   const addTask = (repo?: RunRepoSpec) =>
-    orchestrator.startTask(factory, { prompt: "Do it", ...(repo ? { repo } : {}) });
+    orchestrator.startTask(factory, {
+      prompt: "Do it",
+      ...(sharedFactoryId ? { factoryId: sharedFactoryId } : {}),
+      ...(repo ? { repo } : {}),
+    });
   const addRun = (repo?: RunRepoSpec) =>
-    runEngine.enqueueRun({ prompt: "Do it", ...(repo ? { repo } : {}) }, { deferWake: true });
+    runEngine.enqueueRun(
+      {
+        prompt: "Do it",
+        ...(sharedFactoryId ? { factoryId: sharedFactoryId } : {}),
+        ...(repo ? { repo } : {}),
+      },
+      { deferWake: true },
+    );
   return { stateStore, harness, call, openApproval, addTask, addRun };
 }
 

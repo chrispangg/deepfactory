@@ -26,10 +26,11 @@ import { useChatActions } from "@/features/chat/hooks/use-chat-actions";
 import { FactoryManagerView, type WorkerInspectorTab } from "@/features/factory-manager/components/factory-manager-view";
 import { useFactoryManagerWorkspace } from "@/features/factory-manager/hooks/use-factory-manager-workspace";
 import { RequestSidebar } from "@/features/requests/components/request-sidebar";
+import { AppFactorySwitcher } from "./factory-switcher";
 import { useAnswerGate } from "@/features/requests/hooks/use-answer-gate";
 import { authCapabilities } from "@/lib/auth-roles";
 import { browserStorage } from "@/lib/browser-storage";
-import { managerRoute, HOME_ROUTE } from "@/lib/control-plane-routes";
+import { ACCESS_ROUTE, managerRoute, HOME_ROUTE } from "@/lib/control-plane-routes";
 import { buildRequests } from "@/lib/requests";
 import { SAMPLE_MODE_WRITE_NOTICE } from "@/lib/sample-data";
 import { stageLabel } from "@/lib/stages";
@@ -380,6 +381,8 @@ function FactoryManagerWorkspaceLoader({
     runsLoadedAt,
     loadSnapshot,
     refreshWorkspaces,
+    organizations,
+    teams,
     setBanner,
   } = useControlPlane();
 
@@ -413,6 +416,7 @@ function FactoryManagerWorkspaceLoader({
     deleteDocument,
     rollbackDocument,
     promoteFactoryPr,
+    updateManagerContext,
   } = useFactoryManagerWorkspace(factoryId, isSampleMode, onWorkspaceMutated);
 
   const { answering, answerGate } = useAnswerGate({
@@ -496,6 +500,20 @@ function FactoryManagerWorkspaceLoader({
     );
   }
 
+  const factoryRole =
+    detail.role ??
+    (authState?.role === "viewer" || authState?.role === "approver"
+      ? authState.role
+      : authState?.authEnabled
+        ? "owner"
+        : "owner");
+  const organizationName = organizations.find((org) => org.id === detail.factory.organizationId)?.name;
+  const teamName = teams.find((team) => team.id === detail.factory.teamId)?.name;
+  const accessHref =
+    detail.factory.kind === "personal"
+      ? undefined
+      : `${ACCESS_ROUTE}?${new URLSearchParams({ factory: detail.factory.id }).toString()}`;
+
   return (
     <FactoryManagerView
       detail={detail}
@@ -506,12 +524,21 @@ function FactoryManagerWorkspaceLoader({
       factory={factoryData?.factory}
       isSampleMode={isSampleMode}
       permissions={permissions}
+      factoryRole={factoryRole}
+      organizationName={organizationName}
+      teamName={teamName}
+      accessHref={accessHref}
+      onUpdateManagerContext={async (patch) => {
+        if (isSampleMode) return updateManagerContext(patch);
+        return updateManagerContext(patch);
+      }}
       streamConnected={streamConnected}
       pendingMessages={pendingMessages}
       isCoordinatorWorking={isCoordinatorWorking}
       answering={answering}
       answeringQuestions={answeringQuestions}
       headerStart={headerStart}
+      mobileHeaderStart={<AppFactorySwitcher variant="topbar" />}
       error={actionError}
       isStale={loadError !== null}
       onDismissError={() => setActionError(null)}
@@ -640,6 +667,10 @@ export function FactoryManagerPageClient() {
     taskBlueprints,
     gates,
     workspaces,
+    organizations,
+    teams,
+    activeFactoryId,
+    setActiveFactory,
     coordinatorEnabled,
     loading,
     handleCreateWorkspace,
@@ -669,18 +700,26 @@ export function FactoryManagerPageClient() {
     [workspaces],
   );
 
-  // Visiting `/manager` with no `?id=` opens the most recent active factory when one exists,
-  // unless the user is currently creating a new factory in the dialog.
+  useEffect(() => {
+    if (!id || !coordinatorEnabled) return;
+    setActiveFactory(id);
+  }, [coordinatorEnabled, id, setActiveFactory]);
+
+  // Visiting `/manager` with no `?id=` opens the persisted, personal or most recent Factory.
   useEffect(() => {
     if (id) {
       createdNavigationRef.current = false;
       return;
     }
     if (loading || !coordinatorEnabled || newFactoryOpen || createdNavigationRef.current) return;
-    if (activeWorkspaces.length > 0) {
-      router.replace(managerRoute(activeWorkspaces[0]!.factory.id));
+    const preferred =
+      activeWorkspaces.find((item) => item.factory.id === activeFactoryId) ??
+      activeWorkspaces.find((item) => item.factory.kind === "personal") ??
+      activeWorkspaces[0];
+    if (preferred) {
+      router.replace(managerRoute(preferred.factory.id));
     }
-  }, [id, loading, coordinatorEnabled, newFactoryOpen, activeWorkspaces, router]);
+  }, [id, loading, coordinatorEnabled, newFactoryOpen, activeWorkspaces, activeFactoryId, router]);
 
   const toggleSidebar = (isOpen: boolean) => {
     setIsSidebarOpen(isOpen);
@@ -710,6 +749,7 @@ export function FactoryManagerPageClient() {
           currentId={null}
           workspaces={workspaces}
           currentWorkspaceId={id}
+          topSlot={<AppFactorySwitcher variant="sidebar" />}
           showWorkspaces={coordinatorEnabled}
           canCreateWorkspace={capabilities.canCreateFactory && coordinatorEnabled}
           onNewWorkspace={() => setNewFactoryOpen(true)}
@@ -768,6 +808,13 @@ export function FactoryManagerPageClient() {
         open={newFactoryOpen}
         onOpenChange={setNewFactoryOpen}
         factory={factoryData?.factory}
+        organizations={organizations}
+        teams={teams}
+        defaultOrganizationId={
+          activeFactoryId
+            ? workspaces.find((item) => item.factory.id === activeFactoryId)?.factory.organizationId
+            : undefined
+        }
         onCreate={async (payload) => {
           createdNavigationRef.current = true;
           const created = await handleCreateWorkspace(payload);
@@ -775,6 +822,7 @@ export function FactoryManagerPageClient() {
             createdNavigationRef.current = false;
             return false;
           }
+          setActiveFactory(created.id);
           router.push(managerRoute(created.id));
           return true;
         }}

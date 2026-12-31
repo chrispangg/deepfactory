@@ -8,9 +8,12 @@ import {
   FolderGit2,
   GitPullRequestArrow,
   Loader2,
+  Lock,
   Plus,
+  Users,
   X,
 } from "lucide-react";
+import Link from "next/link";
 import { type FormEvent, useEffect, useId, useState } from "react";
 import {
   formatFactoryRepoLabel,
@@ -22,13 +25,16 @@ import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import type {
   FactoryInfo,
+  FactoryResolutionInfo,
   PromoteFactoryPrRequest,
   PromoteFactoryPrResponse,
   RunRepoSpec,
   UpdateFactoryRequest,
   FactoryDefinitionMode,
   FactoryRecord,
+  FactoryRole,
   FactoryStatus,
+  FactoryUserContextRecord,
 } from "@/types/api";
 
 const FIELD_LABEL_CLASS = "block font-mono text-xs text-muted-foreground";
@@ -43,13 +49,26 @@ function repoKey(repo: RunRepoSpec): string {
 export function WorkspaceSettingsPanel({
   workspace,
   factory,
+  effectiveFactory,
   canWrite,
+  factoryRole,
+  managerContext,
+  accessHref,
+  onUpdateManagerContext,
   onSave,
   onPromoteFactoryPr,
 }: {
   workspace: FactoryRecord;
   factory: FactoryInfo | undefined;
+  effectiveFactory?: FactoryResolutionInfo;
   canWrite: boolean;
+  factoryRole?: FactoryRole | null;
+  managerContext?: FactoryUserContextRecord;
+  accessHref?: string;
+  onUpdateManagerContext: (patch: {
+    preferences?: Record<string, unknown>;
+    sessionSummary?: string | null;
+  }) => Promise<boolean>;
   onSave: (patch: UpdateFactoryRequest) => Promise<boolean>;
   onPromoteFactoryPr: (
     body: PromoteFactoryPrRequest,
@@ -68,6 +87,20 @@ export function WorkspaceSettingsPanel({
   const [customBranch, setCustomBranch] = useState("");
   const [saving, setSaving] = useState(false);
   const [savedNote, setSavedNote] = useState(false);
+  const [privateInstructions, setPrivateInstructions] = useState(
+    typeof managerContext?.preferences.privateInstructions === "string"
+      ? managerContext.preferences.privateInstructions
+      : "",
+  );
+  const [includeSharedLibrary, setIncludeSharedLibrary] = useState(
+    managerContext?.preferences.includeSharedLibrary !== false,
+  );
+  const [sessionSummary, setSessionSummary] = useState(managerContext?.sessionSummary ?? "");
+  const [savingPrivate, setSavingPrivate] = useState(false);
+  const [savedPrivate, setSavedPrivate] = useState(false);
+  const privateInstructionsId = useId();
+  const includeSharedLibraryId = useId();
+  const sessionSummaryId = useId();
 
   // Promote to factory/ PR state
   const [promoteRepoIdx, setPromoteRepoIdx] = useState(0);
@@ -102,6 +135,39 @@ export function WorkspaceSettingsPanel({
     setStatus(workspace.status);
     setPromoteRepoIdx(0);
   }, [workspace]);
+
+  useEffect(() => {
+    setPrivateInstructions(
+      typeof managerContext?.preferences.privateInstructions === "string"
+        ? managerContext.preferences.privateInstructions
+        : "",
+    );
+    setIncludeSharedLibrary(managerContext?.preferences.includeSharedLibrary !== false);
+    setSessionSummary(managerContext?.sessionSummary ?? "");
+  }, [
+    managerContext?.updatedAt,
+    managerContext?.preferences.includeSharedLibrary,
+    managerContext?.preferences.privateInstructions,
+    managerContext?.sessionSummary,
+    workspace.id,
+  ]);
+
+  const handleSavePrivate = async () => {
+    setSavingPrivate(true);
+    setSavedPrivate(false);
+    const ok = await onUpdateManagerContext({
+      preferences: {
+        privateInstructions: privateInstructions.trim(),
+        includeSharedLibrary,
+      },
+      sessionSummary: sessionSummary.trim() ? sessionSummary : null,
+    });
+    setSavingPrivate(false);
+    if (ok) {
+      setSavedPrivate(true);
+      window.setTimeout(() => setSavedPrivate(false), 3_000);
+    }
+  };
 
   const knownRepos = factory?.repositories ?? [];
   const attachedKeys = new Set(repos.map(repoKey));
@@ -182,6 +248,98 @@ export function WorkspaceSettingsPanel({
 
   return (
     <div className="space-y-5 p-4">
+      <section
+        aria-label="Private Factory Manager context"
+        data-testid="private-manager-context-settings"
+        className="space-y-3 rounded-md border border-signal/35 bg-signal-surface/15 p-3"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="flex items-center gap-1.5 font-mono text-xs font-semibold text-foreground">
+            <Lock className="size-3.5 text-signal-text" aria-hidden />
+            Manager context
+            <span className="rounded-sm border border-signal/45 bg-card px-1 py-0.5 text-[9px] tracking-wider text-signal-text uppercase">
+              Private to you
+            </span>
+          </h3>
+          <div className="flex items-center gap-2">
+            {factoryRole && (
+              <span className="rounded-sm border border-border px-1.5 py-0.5 font-mono text-[10px] tracking-wider text-muted-foreground uppercase">
+                {factoryRole}
+              </span>
+            )}
+            {accessHref && workspace.kind !== "personal" && (
+              <Link
+                href={accessHref}
+                className="inline-flex items-center gap-1 font-mono text-[11px] text-signal-text underline-offset-4 hover:underline"
+              >
+                <Users className="size-3" aria-hidden />
+                Members
+              </Link>
+            )}
+          </div>
+        </div>
+        <div className="space-y-1.5">
+          <label htmlFor={privateInstructionsId} className={FIELD_LABEL_CLASS}>
+            Private instructions
+          </label>
+          <Textarea
+            id={privateInstructionsId}
+            rows={3}
+            placeholder="Rules for your Factory Manager only..."
+            value={privateInstructions}
+            onChange={(e) => setPrivateInstructions(e.target.value)}
+            disabled={savingPrivate}
+            className="font-sans text-xs"
+          />
+        </div>
+        <label
+          htmlFor={includeSharedLibraryId}
+          className="flex items-center gap-2 font-mono text-[11px] text-muted-foreground"
+        >
+          <input
+            id={includeSharedLibraryId}
+            type="checkbox"
+            checked={includeSharedLibrary}
+            onChange={(e) => setIncludeSharedLibrary(e.target.checked)}
+            disabled={savingPrivate}
+            className="size-3.5 accent-[var(--signal)]"
+          />
+          Include shared MEMORY.md
+        </label>
+        <div className="space-y-1.5">
+          <label htmlFor={sessionSummaryId} className={FIELD_LABEL_CLASS}>
+            Private session summary
+          </label>
+          <Textarea
+            id={sessionSummaryId}
+            rows={3}
+            placeholder="Rolling summary (only you can read it)..."
+            value={sessionSummary}
+            onChange={(e) => setSessionSummary(e.target.value)}
+            disabled={savingPrivate}
+            className="font-mono text-[11px]"
+          />
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={savingPrivate}
+            onClick={() => void handleSavePrivate()}
+            className="h-7 font-mono text-[11px]"
+          >
+            {savingPrivate && <Loader2 className="mr-1.5 size-3 animate-spin" aria-hidden />}
+            Save context
+          </Button>
+          {savedPrivate && (
+            <span role="status" className="font-mono text-[11px] text-status-ok">
+              Saved
+            </span>
+          )}
+        </div>
+      </section>
+
       <form onSubmit={handleSubmit} className="space-y-4">
         <div className="space-y-1.5">
           <label htmlFor={nameId} className={FIELD_LABEL_CLASS}>
@@ -371,9 +529,27 @@ export function WorkspaceSettingsPanel({
             value={definitionName}
             onChange={(e) => setDefinitionName(e.target.value)}
             disabled={!canWrite || saving}
-            placeholder="Server factory definition name (optional)"
+            placeholder="Server Factory definition name (optional)"
             className="font-mono text-xs"
           />
+          {effectiveFactory && (
+            <div
+              data-testid="factory-effective-factory-note"
+              className="mt-1 space-y-0.5 rounded-md border border-border bg-muted/20 px-2.5 py-2 text-[11px] text-muted-foreground"
+            >
+              <div className="flex flex-wrap items-center gap-1.5 font-mono">
+                <span className="size-1.5 rounded-full bg-signal" aria-hidden />
+                <span className="text-muted-foreground uppercase">Effective</span>
+                <span className="font-semibold text-foreground">{effectiveFactory.factoryName}</span>
+                <span className="rounded-sm border border-border px-1 text-[10px]">
+                  source: {effectiveFactory.source}
+                </span>
+              </div>
+              <p className="line-clamp-2 leading-snug" title={effectiveFactory.reason}>
+                {effectiveFactory.reason}
+              </p>
+            </div>
+          )}
         </div>
 
         {canWrite && (

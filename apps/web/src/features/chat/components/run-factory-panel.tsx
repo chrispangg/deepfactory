@@ -14,6 +14,7 @@ import type {
   BlueprintGraphNode,
   BlueprintGraphPayload,
   ControlPlaneRuntimeInfo,
+  FactoryResolutionInfo,
   FactorySource,
   RunRecord,
 } from "@/types/api";
@@ -78,17 +79,22 @@ function PinnedBadge({
   definitionSource,
   factoryName,
   gitSha,
+  resolution,
 }: {
   sourceKind: "repo" | "server";
   definitionSource?: FactorySource;
   factoryName?: string;
   gitSha?: string;
+  resolution?: FactoryResolutionInfo;
 }) {
   if (sourceKind === "repo" && definitionSource) {
     return (
       <span
         className="inline-flex min-w-0 items-center gap-1.5 rounded-md border border-border bg-card px-2 py-1 font-mono text-xs text-foreground"
-        title={`${definitionSource.owner}/${definitionSource.name} · ${definitionSource.branch} at ${definitionSource.commit}`}
+        title={
+          resolution?.reason ??
+          `${definitionSource.owner}/${definitionSource.name} · ${definitionSource.branch} at ${definitionSource.commit}`
+        }
       >
         <GitBranch className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
         <span className="truncate">
@@ -104,9 +110,10 @@ function PinnedBadge({
     <span
       className="inline-flex min-w-0 items-center gap-1.5 rounded-md border border-border bg-card px-2 py-1 font-mono text-xs text-foreground"
       title={
-        factoryName
+        resolution?.reason ??
+        (factoryName
           ? `Server factory: ${factoryName}${gitSha ? ` at ${gitSha}` : ""}`
-          : "Server factory"
+          : "Server factory")
       }
     >
       <Server className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
@@ -253,7 +260,18 @@ export function RunFactoryPanel({
             definitionSource={definitionSource}
             factoryName={factoryName}
             gitSha={gitSha}
+            resolution={runFactory.data?.resolution}
           />
+          {runFactory.data?.resolution && (
+            <span
+              data-testid="run-factory-resolution"
+              title={runFactory.data.resolution.reason}
+              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border bg-card px-1.5 py-1 font-mono text-[10px] text-muted-foreground"
+            >
+              <span className="size-1.5 rounded-full bg-signal" aria-hidden />
+              {runFactory.data.resolution.source} definition
+            </span>
+          )}
           {tab === "blueprint" && leafCount > 0 && (
             <span className="shrink-0 font-mono text-xs text-muted-foreground tabular-nums sm:hidden">
               {leafCount} {leafCount === 1 ? "stage" : "stages"}

@@ -12,6 +12,7 @@ import {
   useState,
 } from "react";
 import { ApiError, api, isApiUnavailableError, type AuthMeResponse } from "@/lib/api-client";
+import { getActiveFactoryContext, setActiveFactoryContext } from "@/lib/active-context";
 import { chatRoute } from "@/lib/control-plane-routes";
 import { RUN_LIST_LIMIT } from "@/lib/requests";
 import {
@@ -21,7 +22,9 @@ import {
   SAMPLE_MODE_WRITE_NOTICE,
   SAMPLE_ONBOARDING,
   SAMPLE_OPEN_GATES,
+  SAMPLE_ORGANIZATIONS,
   SAMPLE_TASKS,
+  SAMPLE_TEAMS,
   SAMPLE_WORKSPACES,
 } from "@/lib/sample-data";
 import { useLeaseCheck } from "@/lib/use-lease-check";
@@ -32,7 +35,9 @@ import type {
   FactoryResponse,
   HealthResponse,
   OnboardingStatus,
+  OrganizationRecord,
   ProviderDefaults,
+  TeamRecord,
   RunRecord,
   RunRepoSpec,
   BlueprintRunListItem,
@@ -96,8 +101,14 @@ interface ControlPlaneContextValue {
   runsLoadedAt: number | undefined;
   /** Every open approval, including ones on tasks too old to be in `tasks`. */
   gates: EnrichedGate[];
-  /** Factory Manager workspaces (empty when coordinator is disabled). */
+  /** Factory Manager Factories (empty when coordinator is disabled). */
   workspaces: FactorySummaryItem[];
+  /** Organizations and teams visible to the caller, for the Factory switcher/access page. */
+  organizations: OrganizationRecord[];
+  teams: TeamRecord[];
+  /** Persisted active Factory (defaults to the caller's Personal Factory when present). */
+  activeFactoryId: string | null;
+  setActiveFactory: (factoryId: string | null) => void;
   coordinatorEnabled: boolean;
   /** Changes after every snapshot load; Admin pages refetch their own data when it does. */
   snapshotRevision: number;
@@ -112,6 +123,7 @@ interface ControlPlaneContextValue {
   loadSnapshot: () => Promise<void>;
   refreshCloudRuns: () => Promise<void>;
   refreshWorkspaces: () => Promise<void>;
+  refreshAccessData: () => Promise<void>;
   handleCreateCloudRun: (payload: CreateCloudRunPayload) => Promise<void>;
   handleStartBlueprint: (payload: StartBlueprintPayload) => Promise<void>;
   handleCreateWorkspace: (payload: CreateFactoryRequest) => Promise<FactoryRecord | null>;
@@ -137,6 +149,11 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
   const [runsLoadedAt, setRunsLoadedAt] = useState<number>();
   const [gates, setGates] = useState<EnrichedGate[]>([]);
   const [workspaces, setWorkspaces] = useState<FactorySummaryItem[]>([]);
+  const [organizations, setOrganizations] = useState<OrganizationRecord[]>([]);
+  const [teams, setTeams] = useState<TeamRecord[]>([]);
+  const [activeFactoryId, setActiveFactoryId] = useState<string | null>(
+    () => getActiveFactoryContext().factoryId ?? null,
+  );
   const [coordinatorEnabled, setCoordinatorEnabled] = useState(true);
   const [snapshotRevision, setSnapshotRevision] = useState(0);
   const [runningBenchmarkSlug, setRunningBenchmarkSlug] = useState<string | null>(null);
@@ -165,6 +182,17 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
     setGates(SAMPLE_OPEN_GATES);
     setCloudRuns(SAMPLE_CLOUD_RUNS);
     setWorkspaces(SAMPLE_WORKSPACES);
+    setOrganizations(SAMPLE_ORGANIZATIONS);
+    setTeams(SAMPLE_TEAMS);
+    const stored = getActiveFactoryContext().factoryId;
+    const sampleActive =
+      SAMPLE_WORKSPACES.find((item) => item.factory.id === stored) ??
+      SAMPLE_WORKSPACES.find((item) => item.factory.kind === "personal") ??
+      SAMPLE_WORKSPACES[0];
+    if (sampleActive) {
+      setActiveFactoryContext({ factoryId: sampleActive.factory.id });
+      setActiveFactoryId(sampleActive.factory.id);
+    }
     setCoordinatorEnabled(true);
     setRunsLoadedAt(undefined);
     setSnapshotRevision((n) => n + 1);
@@ -199,9 +227,25 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
   const refreshWorkspaces = useCallback(async () => {
     if (isSampleModeRef.current) return;
     try {
-      const { factories: items } = await api.listFactories({ limit: 50 });
+      const { factories: items } = await api.listFactories({ limit: 100 });
       setWorkspaces(items);
       setCoordinatorEnabled(true);
+      const stored = getActiveFactoryContext().factoryId;
+      const visible = items.filter((item) => item.factory.status !== "archived");
+      const chosen =
+        visible.find((item) => item.factory.id === stored) ??
+        visible.find((item) => item.factory.kind === "personal") ??
+        visible[0];
+      if (chosen) {
+        setActiveFactoryContext({
+          factoryId: chosen.factory.id,
+          ...(chosen.factory.organizationId ? { organizationId: chosen.factory.organizationId } : {}),
+          ...(chosen.factory.teamId ? { teamId: chosen.factory.teamId } : {}),
+        });
+        setActiveFactoryId(chosen.factory.id);
+      } else {
+        setActiveFactoryId(null);
+      }
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) {
         setCoordinatorEnabled(false);
@@ -210,6 +254,38 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const refreshAccessData = useCallback(async () => {
+    if (isSampleModeRef.current) {
+      setOrganizations(SAMPLE_ORGANIZATIONS);
+      setTeams(SAMPLE_TEAMS);
+      return;
+    }
+    const [orgsRes, teamsRes] = await Promise.all([
+      api.listOrganizations().catch(() => null),
+      api.listTeams().catch(() => null),
+    ]);
+    if (orgsRes) setOrganizations(orgsRes.organizations);
+    if (teamsRes) setTeams(teamsRes.teams);
+    await refreshWorkspaces();
+  }, [refreshWorkspaces]);
+
+  const setActiveFactory = useCallback(
+    (factoryId: string | null) => {
+      setActiveFactoryId(factoryId);
+      if (!factoryId) {
+        setActiveFactoryContext({});
+        return;
+      }
+      const match = workspaces.find((item) => item.factory.id === factoryId)?.factory;
+      setActiveFactoryContext({
+        factoryId,
+        ...(match?.organizationId ? { organizationId: match.organizationId } : {}),
+        ...(match?.teamId ? { teamId: match.teamId } : {}),
+      });
+    },
+    [workspaces],
+  );
+
   const loadSnapshot = useCallback(async () => {
     if (isSampleModeRef.current) {
       applySampleSnapshot();
@@ -217,19 +293,21 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
     }
 
     try {
-      const [hRes, fRes, tRes, gRes, rRes, wRes] = await Promise.all([
+      const [hRes, fRes, tRes, gRes, rRes, wRes, orgRes, teamRes] = await Promise.all([
         api.getHealth().catch(() => null),
         api.getFactory(),
         api.listBlueprintRuns(),
         api.listOpenGates(),
         api.listRuns({ limit: RUN_LIST_LIMIT }).catch(() => ({ runs: [] as RunRecord[] })),
         api
-          .listFactories({ limit: 50 })
+          .listFactories({ limit: 100 })
           .then((res) => ({ enabled: true as const, workspaces: res.factories }))
           .catch((err) => ({
             enabled: !(err instanceof ApiError && err.status === 404),
             workspaces: [] as FactorySummaryItem[],
           })),
+        api.listOrganizations().catch(() => null),
+        api.listTeams().catch(() => null),
       ]);
       if (hRes && !("mode" in hRes)) setHealthData(hRes);
       setFactoryData(fRes);
@@ -238,6 +316,26 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
       setGates(gRes.gates);
       setCloudRuns(rRes.runs);
       setWorkspaces(wRes.workspaces);
+      if (orgRes) setOrganizations(orgRes.organizations);
+      if (teamRes) setTeams(teamRes.teams);
+      const stored = getActiveFactoryContext().factoryId;
+      const visibleFactories = wRes.workspaces.filter(
+        (item) => item.factory.status !== "archived",
+      );
+      const chosenFactory =
+        visibleFactories.find((item) => item.factory.id === stored) ??
+        visibleFactories.find((item) => item.factory.kind === "personal") ??
+        visibleFactories[0];
+      if (chosenFactory) {
+        setActiveFactoryContext({
+          factoryId: chosenFactory.factory.id,
+          ...(chosenFactory.factory.organizationId
+            ? { organizationId: chosenFactory.factory.organizationId }
+            : {}),
+          ...(chosenFactory.factory.teamId ? { teamId: chosenFactory.factory.teamId } : {}),
+        });
+        setActiveFactoryId(chosenFactory.factory.id);
+      }
       setCoordinatorEnabled(wRes.enabled);
       setRunsLoadedAt(Date.now());
       setSnapshotRevision((n) => n + 1);
@@ -448,10 +546,10 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
         return null;
       }
       const { factory } = await api.createFactory(payload);
-      await refreshWorkspaces();
+      await refreshAccessData();
       return factory;
     },
-    [refreshWorkspaces],
+    [refreshAccessData],
   );
 
   const handleAttachToWorkspace = useCallback(
@@ -539,6 +637,10 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
       runsLoadedAt,
       gates,
       workspaces,
+      organizations,
+      teams,
+      activeFactoryId,
+      setActiveFactory,
       coordinatorEnabled,
       snapshotRevision,
       runningBenchmarkSlug,
@@ -551,6 +653,7 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
       loadSnapshot,
       refreshCloudRuns,
       refreshWorkspaces,
+      refreshAccessData,
       handleCreateCloudRun,
       handleStartBlueprint,
       handleCreateWorkspace,
@@ -580,6 +683,10 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
       runsLoadedAt,
       gates,
       workspaces,
+      organizations,
+      teams,
+      activeFactoryId,
+      setActiveFactory,
       coordinatorEnabled,
       snapshotRevision,
       runningBenchmarkSlug,
@@ -591,6 +698,7 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
       loadSnapshot,
       refreshCloudRuns,
       refreshWorkspaces,
+      refreshAccessData,
       handleCreateCloudRun,
       handleStartBlueprint,
       handleCreateWorkspace,

@@ -2,6 +2,7 @@
 
 import {
   AlertCircle,
+  Building2,
   Check,
   Copy,
   Loader2,
@@ -12,6 +13,7 @@ import {
   UserMinus,
   UserPlus,
 } from "lucide-react";
+import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -28,6 +30,7 @@ import {
   type AdminInvitationRecord,
   type AdminUserRecord,
 } from "@/lib/api-client";
+import { ACCESS_ROUTE } from "@/lib/control-plane-routes";
 
 interface UsersViewProps {
   isSampleMode: boolean;
@@ -59,6 +62,7 @@ function statusBadge(status: AdminInvitationRecord["status"]) {
 export function UsersView({ isSampleMode, isAdmin, currentUserId, onNotice }: UsersViewProps) {
   const [users, setUsers] = useState<AdminUserRecord[]>([]);
   const [invitations, setInvitations] = useState<AdminInvitationRecord[]>([]);
+  const [scopedInvitations, setScopedInvitations] = useState<AdminInvitationRecord[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -75,12 +79,14 @@ export function UsersView({ isSampleMode, isAdmin, currentUserId, onNotice }: Us
     setLoading(true);
     setError(null);
     try {
-      const [usersRes, invitesRes] = await Promise.all([
+      const [usersRes, invitesRes, scopedRes] = await Promise.all([
         api.listUsers(),
         api.listInvitations(),
+        api.listScopedInvitations().catch(() => ({ invitations: [] })),
       ]);
       setUsers(usersRes.users);
       setInvitations(invitesRes.invitations);
+      setScopedInvitations(scopedRes.invitations);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not load users.");
     } finally {
@@ -223,26 +229,33 @@ export function UsersView({ isSampleMode, isAdmin, currentUserId, onNotice }: Us
         <section className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h1 className="font-display text-[32px] text-foreground">Users</h1>
-            <p className="mt-1 max-w-2xl text-sm leading-relaxed text-muted-foreground">
-              Invite teammates and manage instance roles. Admins manage accounts and server settings;
-              they still cannot bypass content permissions a user hasn&apos;t shared.
+            <p className="mt-1 font-mono text-[11px] text-muted-foreground">
+              Accounts · instance roles · Factories &amp; access
             </p>
           </div>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => void refresh()}
-            disabled={loading}
-            className="text-xs"
-          >
-            {loading ? (
-              <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
-            )}
-            Refresh
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button asChild variant="outline" size="sm" className="h-8 text-xs">
+              <Link href={ACCESS_ROUTE}>
+                <Building2 className="mr-1.5 h-3.5 w-3.5" />
+                Factories &amp; access
+              </Link>
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void refresh()}
+              disabled={loading}
+              className="h-8 text-xs"
+            >
+              {loading ? (
+                <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
+              )}
+              Refresh
+            </Button>
+          </div>
         </section>
 
         {error && (
@@ -517,6 +530,43 @@ export function UsersView({ isSampleMode, isAdmin, currentUserId, onNotice }: Us
                   <tr>
                     <td colSpan={5} className="px-3 py-5 text-muted-foreground">
                       {loading ? "Loading invitations…" : "No invitations yet."}
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section className="space-y-2">
+          <h2 className="font-mono text-xs font-semibold tracking-wider text-muted-foreground uppercase">
+            Scoped invitations ({scopedInvitations.length})
+          </h2>
+          <div className="overflow-x-auto rounded-md border border-border">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-border bg-muted/30 font-mono text-[10px] text-muted-foreground uppercase">
+                <tr>
+                  <th className="px-3 py-2 font-medium">Email</th>
+                  <th className="px-3 py-2 font-medium">Scope</th>
+                  <th className="px-3 py-2 font-medium">Role</th>
+                  <th className="px-3 py-2 font-medium">Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border">
+                {scopedInvitations.map((invite) => (
+                  <tr key={invite.id}>
+                    <td className="px-3 py-2 font-mono text-[11px]">{invite.email}</td>
+                    <td className="px-3 py-2 font-mono text-[11px] capitalize">
+                      {invite.targetType ?? invite.scope ?? "—"} · {invite.targetId ?? "—"}
+                    </td>
+                    <td className="px-3 py-2 font-mono text-[11px] capitalize">{invite.role}</td>
+                    <td className="px-3 py-2">{statusBadge(invite.status)}</td>
+                  </tr>
+                ))}
+                {scopedInvitations.length === 0 && (
+                  <tr>
+                    <td colSpan={4} className="px-3 py-4 text-muted-foreground">
+                      No scoped invitations.
                     </td>
                   </tr>
                 )}

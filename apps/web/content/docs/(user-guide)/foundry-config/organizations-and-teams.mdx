@@ -1,0 +1,93 @@
+---
+title: Organizations, Teams & Factory Membership
+description: Organize shared Factories under organizations and teams, manage Factory members with role-based ACLs, and keep each user's Personal Factory private.
+---
+
+DeepFactory separates **where a Factory lives** from **who can use it**. Ownership is modeled as **Instance → Organizations → Teams → Factories**, plus one private **Personal Factory** per user.
+
+## Hierarchy and Ownership
+
+- **Instance** — managed by instance `admin` accounts and static admin keys. Instance admins manage users/invitations, providers, harnesses, server Factory settings/routes and server administration, and may manage organization/team/Factory membership metadata. They do **not** get implicit read/access to Factory content unless they are an explicit Factory member (or owner of their own Personal Factory).
+- **Organization** — groups teams and shared Factories. Roles: `owner`, `admin`, `member`. Owners/admins manage organization settings, teams, members and invitations. At least one owner is required; the last owner cannot leave or be demoted, and an organization with Factories cannot be deleted until they are moved or deleted.
+- **Team** — groups organization members (the default invite pool for Factory membership). Roles: `admin`, `member`. Team admins manage team membership and invitations; at least one team admin is required, and a team with Factories cannot be deleted.
+- **Factory** — the grouping object with `0..N` repos, goal/instructions, Factory Library, Task Board (`DF-N`) and hosted Factory Manager chat. A shared Factory has `organizationId` (and optional `teamId`) plus an explicit `factory_members` list. Roles: `owner`, `manager`, `approver`, `viewer`.
+- **Personal Factory** — automatically created for every user on first sign-in (`kind: "personal"`). It is owner-only, belongs to no organization or team, cannot have additional members or invitations, and always resolves to the server default Factory definition. Its privacy is separate from shared Factories.
+
+Explicit Factory membership is the access boundary: being an organization or team member does not by itself grant access to a Factory's Tasks, Runs, Library, Gates, Questions, diffs or SSE streams. Instance admins get no content bypass.
+
+## Default Factory Definition & Team Overrides
+
+Each organization can store an optional **default Factory definition** (Open Factory Spec files validated with the `v0.2.0` compiler and pinned to a deterministic snapshot) plus an **`allowTeamDefinitionOverride`** toggle (default `false`). Organization members can read it; organization owners/admins (or an instance admin managing settings) can update it; non-members get `403`. Teams can store an optional **team Factory definition override**: team admins read/edit/clear it only while the organization toggle is on; otherwise writes return `403 TEAM_OVERRIDE_DISABLED` and any saved override is ignored.
+
+Factory definition resolution for a shared Factory's next Task/Run follows this precedence:
+
+1. **Repository** Factory definition (`factory/` in the selected repo)
+2. **Factory explicit** definition (`definitionMode`/`definitionName`/Factory config)
+3. **Team override** (only when organization `allowTeamDefinitionOverride` is `true`)
+4. **Organization default** Factory definition
+5. **Server/instance default**
+
+Personal Factories always resolve to the server default. The resolved source/reason is returned by `/api/v1/factories/:id/effective-factory`, organization/team `effective-factory` routes, and Factory payloads, and is pinned as `factoryResolution` on Tasks, Blueprint Runs and Agent Runs; child runs and Blueprint stages inherit their parent/Blueprint Run resolution.
+
+## Factory Roles and Capabilities
+
+| Capability | `owner` | `manager` | `approver` | `viewer` |
+| --- | --- | --- | --- | --- |
+| Read Factory, Tasks, Runs, Library, events/diffs/SSE | yes | yes | yes | yes |
+| Factory settings, attach, promote `factory/` PR, members, invitations | yes | no | no | no |
+| Task create/update/delete, run links, PR links | yes | yes | read only | read only |
+| Start/follow/cancel/retry Runs | yes | yes | read only | read only |
+| Factory Library read/write/delete/rollback | yes | yes | read only | read only |
+| Message hosted Factory Manager | yes | yes | no | no |
+| Answer human approval gates | yes | **no** (`GATE_APPROVAL_REQUIRES_HUMAN`) | yes | no |
+| Answer agent questions | yes | yes | no | no |
+
+Static factory-scoped keys (`DEEPFACTORY_FACTORY_KEYS` or `runtime.yaml` `auth.apiKeys[].factories`) are machine credentials mapped to the same matrix and limited to their listed Factory IDs. Personal API keys inherit the owning user's identity and memberships; admin endpoints still require an instance admin.
+
+## Invitations
+
+Invitations are invitational and one-time, with a copyable link targeting an **organization**, **team**, or **Factory**, a role, an email address, and an optional expiry:
+
+1. An organization owner/admin, team admin, or Factory owner creates an invitation through the REST API (`POST /api/v1/organizations/:id/invitations`, `/api/v1/teams/:id/invitations`, or `/api/v1/factories/:id/invitations`). The response contains the one-time token and `/invite/<token>` link; list responses never expose the token or its hash.
+2. The invitee opens `/invite/<token>` (or `GET /api/auth/invite?token=...`) and signs up with email/password or OAuth using the **matching invited email**, or an existing signed-in account calls `POST /api/v1/invitations/accept { token }`.
+3. On acceptance, the matching membership is created (organization role, team role, or Factory role). Invitations are single-use, revocable, and reject expired links and email mismatches.
+
+Personal Factories are owner-only and reject invitations (`409 PERSONAL_FACTORY`).
+
+## REST API Summary
+
+| Area | Endpoints |
+| --- | --- |
+| Organizations | `GET/POST /api/v1/organizations`, `GET/PATCH/DELETE /api/v1/organizations/:id` |
+| Organization members & invites | `GET /api/v1/organizations/:id/members`, `PATCH/DELETE /api/v1/organizations/:id/members/:userId`, `GET/POST /api/v1/organizations/:id/invitations`, `POST/DELETE /api/v1/organizations/:id/invitations/:invitationId/revoke` |
+| Teams | `GET/POST /api/v1/organizations/:id/teams`, `GET/PATCH/DELETE /api/v1/teams/:id` |
+| Team members & invites | `GET/POST /api/v1/teams/:id/members`, `PATCH/DELETE /api/v1/teams/:id/members/:userId`, `GET/POST /api/v1/teams/:id/invitations`, `POST/DELETE /api/v1/teams/:id/invitations/:invitationId/revoke` |
+| Factory members & invites | `GET/POST /api/v1/factories/:id/members`, `PATCH/DELETE /api/v1/factories/:id/members/:userId`, `GET/POST /api/v1/factories/:id/invitations`, `POST/DELETE /api/v1/factories/:id/invitations/:invitationId/revoke` |
+| Invitation lifecycle | `POST /api/v1/organizations/:id/invitations/:invitationId/regenerate` (also teams/Factories), `GET /api/v1/scoped-invitations` (instance admin metadata) |
+| Organization Factory definition | `GET/PUT/PATCH /api/v1/organizations/:id/factory` (alias `/factory-definition`), `GET /api/v1/organizations/:id/effective-factory` |
+| Team Factory definition | `GET/PUT/PATCH/DELETE /api/v1/teams/:id/factory` (alias `/factory-definition`), `GET /api/v1/teams/:id/effective-factory` |
+| Factory effective definition | `GET /api/v1/factories/:id/effective-factory` |
+| Private Manager context | `GET/PATCH /api/v1/factories/:id/context` (caller-only preferences + session summary) |
+| Acceptance & discovery | `GET /api/v1/invitations/pending`, `POST /api/v1/invitations/accept`, `GET /api/v1/me/factories` (alias `/api/v1/account/factories`), `DELETE /api/v1/factories/:id` (shared Factory only, owner/admin; Personal Factory returns `409 PERSONAL_FACTORY`) |
+
+See the [REST API reference](/docs/reference/rest-api#accounts-personal-api-keys-users-invitations) for request bodies, error codes, and pagination, and [Security & Networking](/docs/self-hosting/security-and-networking#roles) for the full role/capability matrix.
+
+## Control Plane Surfaces
+
+- **Factory switcher** — top bar on desktop and in the sidebar/phone drawer and `/manager` phone header. It groups **Personal Factory** and **Shared Factories** with organization/team context, persists the active selection in `localStorage` (`deepfactory:active-context`), defaults to the user's Personal Factory when available, and supports **New Factory** and **Factories & access**.
+- **Factories & access** (`/settings/factories`, legacy `/settings/workspaces` redirects) — creates organizations/teams/shared Factories, edits member roles (`owner`/`manager`/`approver`/`viewer`), adds existing users by email, creates copyable one-time invite links, and lists pending/expired/revoked invitations with regenerate and revoke actions. It also hosts the organization default Factory definition editor (load server files, validate diagnostics/preview, Save & snapshot, Clear), the **Allow teams to override** toggle (default off), the team override editor (disabled with a one-line explanation while the toggle is off), and the effective Factory definition display (source, reason, ignored-override badge). Personal Factories are owner-only and show no member/invite/delete controls; shared Factories can be deleted only by owners (or instance/org/team admins with metadata rights) and never by managers/viewers.
+- **Invite acceptance** — `/invite/<token>` (static-export query-safe) validates the one-time token, prefills the invited email in signup/OAuth, shows scope/role/target to signed-in users, blocks email mismatches, and reports used/expired/revoked links.
+- **Settings → Account** summarizes organizations, teams, Personal Factory and shared Factories with role badges and links to Factories & access. **Settings → Admin → Users** keeps account controls and lists scoped invitations (scope/target/role) without granting content access.
+- **Private Factory Manager context** — every member has a private per-`(Factory, user)` Manager conversation, preferences (`privateInstructions`, `includeSharedLibrary`), rolling `session_summary`, questions and SSE delivery. Other members and non-member admins cannot read or answer it. See [Factory Manager](/docs/cloud-runs/factory-manager#private-manager-context).
+
+## Legacy Migration
+
+Existing pre-tenancy Factories keep their IDs and all Tasks, Runs, Library documents, gates and questions. During migration:
+
+- A default organization (`org-default`, `Default Organization`) and default team (`team-default`, `Default Team`) are created when legacy shared Factories exist, owned by the first active instance admin.
+- Legacy shared Factories are assigned to that default organization/team with `ownerUserId` set and an explicit `owner` membership for the admin.
+- Legacy accounts are added to the default organization/team and receive explicit Factory memberships mapped from their legacy global role: `admin` → `owner`, `member`/`operator` → `manager`, and `viewer` → `viewer`. Read-only legacy viewers stay read-only, and access still comes from membership rows rather than a global read-all bypass.
+- Every existing account receives a private Personal Factory (`kind: "personal"`, owner-only, no organization/team).
+- Legacy `/api/v1/workspaces` aliases and `workspaceId` fields keep working alongside canonical `/api/v1/factories` and `factoryId`.
+
+New Factories and newly created accounts get no implicit content access: add explicit Factory membership or use a factory-scoped key for machine access. Global static admin/operator/viewer keys no longer read every Factory by default. See [Security & Networking](/docs/self-hosting/security-and-networking#roles).

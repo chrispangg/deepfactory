@@ -424,6 +424,78 @@ export function getRepoKey({ codeForge, owner, name }: RepoIdentity): string {
   return `${codeForge}/${owner}/${name}`.toLowerCase();
 }
 
+/** Where the Factory definition a Task, Run or Factory resolved to came from. */
+export type FactoryResolutionSource =
+  | "repo"
+  | "factory"
+  | "team"
+  | "organization"
+  | "instance";
+
+/**
+ * Why a Task, Run or Factory uses a particular Factory definition. Pinned alongside the saved
+ * Factory snapshot so later organization/team definition changes do not rewrite history.
+ */
+export interface FactoryResolution {
+  source: FactoryResolutionSource;
+  reason: string;
+  factoryName: string;
+  /** Saved snapshot id of the Factory definition version that was pinned. */
+  factorySnapshotId?: string;
+  organizationId?: string;
+  teamId?: string;
+  factoryId?: string;
+  definitionMode?: FactoryDefinitionMode;
+  definitionName?: string;
+  /** Set when a team override exists but the organization toggle is off. */
+  teamOverrideIgnored?: boolean;
+  repository?: {
+    codeForge?: string;
+    owner?: string;
+    name?: string;
+    branch?: string;
+    commit?: string;
+  };
+}
+
+/**
+ * A validated Open Factory Spec Factory definition stored for an organization default or a team
+ * override. Files are relative to the Factory definition root (`factory.yaml`, `workers/...`). The
+ * snapshot id is the deterministic `saveFactoryVersion` id saved whenever the definition changes.
+ */
+export interface FactoryDefinitionConfig {
+  factoryName: string;
+  files: Record<string, string>;
+  snapshotId: string;
+  updatedAt: string;
+  updatedByUserId?: string;
+}
+/** @deprecated Use FactoryDefinitionConfig. */
+export type FactoryConfigRecord = FactoryDefinitionConfig;
+
+export interface OrganizationFactorySettingsRecord {
+  organizationId: string;
+  /** Whether teams in this organization may define their own Factory definition override. */
+  allowTeamDefinitionOverride: boolean;
+  defaultFactoryDefinition: FactoryDefinitionConfig | null;
+  /** @deprecated Alias of allowTeamDefinitionOverride. */
+  allowTeamFactoryOverride: boolean;
+  /** @deprecated Alias of defaultFactoryDefinition. */
+  defaultFactory: FactoryDefinitionConfig | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TeamFactoryOverrideRecord {
+  teamId: string;
+  organizationId: string;
+  factoryDefinition: FactoryDefinitionConfig | null;
+  /** @deprecated Alias of factoryDefinition. */
+  factory: FactoryDefinitionConfig | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface BlueprintRunRecord {
   id: string;
   snapshotId: string;
@@ -431,6 +503,8 @@ export interface BlueprintRunRecord {
   factoryId?: string;
   /** Missing when the task uses the server's own factory. */
   definitionSource?: FactorySource;
+  /** Which repo/Factory/team/organization/instance Factory definition this Blueprint Run pinned. */
+  factoryResolution?: FactoryResolution;
   triggerSource: string;
   triggerPayload?: Record<string, unknown>;
   prompt: string;
@@ -575,6 +649,8 @@ export interface RunRecord {
   factorySnapshotId?: string;
   /** Missing when the run uses the server's own factory. */
   definitionSource?: FactorySource;
+  /** Which repo/Factory/team/organization/instance Factory definition this Run pinned. */
+  factoryResolution?: FactoryResolution;
   workerName: string;
   harnessType: string;
   /** The model asked for. Missing when the agent was left to use its own default. */
@@ -635,10 +711,22 @@ export interface RunListFilter {
 
 export type FactoryStatus = "active" | "paused" | "archived";
 export type FactoryDefinitionMode = "auto" | "repo" | "server";
+export type FactoryKind = "personal" | "shared";
+export type FactoryMemberRole = "owner" | "manager" | "approver" | "viewer";
+export type OrganizationRole = "owner" | "admin" | "member";
+export type TeamRole = "admin" | "member";
+export type ScopedInvitationTargetType = "organization" | "team" | "factory";
 
 export interface FactoryRecord {
   id: string;
   name: string;
+  /** Owning organization. Absent for personal factories. */
+  organizationId?: string;
+  /** Owning team within the organization. Absent for personal factories. */
+  teamId?: string;
+  /** User who owns this factory (always set for personal factories). */
+  ownerUserId?: string;
+  kind?: FactoryKind;
   goal?: string;
   instructions?: string;
   definitionMode: FactoryDefinitionMode;
@@ -662,6 +750,10 @@ export interface FactoryListFilter {
   status?: FactoryStatus | FactoryStatus[];
   /** Exact, case-sensitive factory name match. */
   name?: string;
+  organizationId?: string;
+  teamId?: string;
+  ownerUserId?: string;
+  kind?: FactoryKind | FactoryKind[];
   limit?: number;
   /** Keyset cursor from a previous page (`updated_at DESC, id DESC`). */
   cursor?: PageCursor;
@@ -676,11 +768,77 @@ export interface FactoryUpdatePatch {
   definitionSource?: FactorySource | null;
   repos?: RunRepoSpec[];
   status?: FactoryStatus;
+  organizationId?: string | null;
+  teamId?: string | null;
+  ownerUserId?: string | null;
+  kind?: FactoryKind;
   sessionSummary?: string | null;
   lastWakeAt?: string | null;
   wakeCountWindow?: number;
   wakeWindowStartedAt?: string | null;
   updatedAt?: string;
+}
+
+export interface OrganizationRecord {
+  id: string;
+  name: string;
+  slug?: string;
+  createdBy?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OrganizationMemberRecord {
+  organizationId: string;
+  userId: string;
+  role: OrganizationRole;
+  createdAt: string;
+  /** Enriched by API responses for member lists. */
+  name?: string;
+  email?: string;
+}
+
+export interface TeamRecord {
+  id: string;
+  organizationId: string;
+  name: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TeamMemberRecord {
+  teamId: string;
+  userId: string;
+  role: TeamRole;
+  createdAt: string;
+  /** Enriched by API responses for member lists. */
+  name?: string;
+  email?: string;
+}
+
+export interface FactoryMemberRecord {
+  factoryId: string;
+  userId: string;
+  role: FactoryMemberRole;
+  createdAt: string;
+  /** Enriched by API responses for member lists. */
+  name?: string;
+  email?: string;
+}
+
+export interface ScopedInvitationRecord {
+  id: string;
+  tokenHash: string;
+  email: string;
+  targetType: ScopedInvitationTargetType;
+  targetId: string;
+  role: string;
+  invitedBy?: string;
+  expiresAt?: string;
+  acceptedAt?: string;
+  acceptedBy?: string;
+  revokedAt?: string;
+  createdAt: string;
 }
 
 export type FactoryMessageRole = "user" | "assistant" | "system";
@@ -691,10 +849,28 @@ export interface FactoryMessageRecord {
   seq: number;
   role: FactoryMessageRole;
   content: string;
+  /** User whose private Factory Manager conversation this message belongs to. */
+  userId?: string;
   toolCalls?: unknown[];
   triggerEventIds?: string[];
   usage?: UsageMetrics;
   createdAt: string;
+}
+
+/** Per-(user, Factory) private Factory Manager context: preferences and rolling session summary. */
+export interface FactoryUserContextRecord {
+  factoryId: string;
+  userId: string;
+  /** e.g. `privateInstructions`, `includeSharedLibrary`; visible only to this user. */
+  preferences: Record<string, unknown>;
+  sessionSummary?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface FactoryUserContextPatch {
+  preferences?: Record<string, unknown>;
+  sessionSummary?: string | null;
 }
 
 export type CoordinatorEventStatus = "pending" | "processing" | "done" | "failed";
@@ -711,6 +887,8 @@ export interface CoordinatorEventRecord {
   factoryId: string;
   kind: CoordinatorEventKind;
   dedupeKey?: string;
+  /** User whose private Factory Manager context handles this event (owner for background events). */
+  userId?: string;
   payload: Record<string, unknown>;
   status: CoordinatorEventStatus;
   attempts: number;
@@ -758,6 +936,8 @@ export interface TaskRecord {
   /** Top-level Run IDs (Agent `run-*` and Blueprint Run `task-*`) linked to this Task. */
   linkedRunIds: string[];
   prRefs: TaskPrRef[];
+  /** Which Factory definition this Task resolved and pinned when it was created. */
+  factoryResolution?: FactoryResolution;
   version: number;
   createdAt: string;
   updatedAt: string;
@@ -779,6 +959,7 @@ export interface TaskCreateInput {
   /** @deprecated Legacy Task link alias merged into `linkedRunIds`. */
   linkedTaskIds?: string[];
   prRefs?: TaskPrRef[];
+  factoryResolution?: FactoryResolution;
   createdAt: string;
   updatedAt?: string;
 }
@@ -797,6 +978,7 @@ export interface TaskUpdatePatch {
   /** @deprecated Legacy Task link alias mapped into `linkedRunIds`. */
   linkedTaskIds?: string[];
   prRefs?: TaskPrRef[];
+  factoryResolution?: FactoryResolution | null;
   updatedAt?: string;
 }
 
@@ -1011,8 +1193,10 @@ export interface UserQuestionRecord {
   runId?: string;
   /** The Blueprint task that run belongs to, when it is one. */
   blueprintRunId?: string;
-  /** The workspace that run belongs to, when it is one. */
+  /** The Factory that run belongs to, when it is one. */
   factoryId?: string;
+  /** User whose private Factory Manager conversation asked the question, when not a shared task/run. */
+  userId?: string;
   questions: UserQuestionItem[];
   status: "open" | "answered";
   answers?: UserQuestionAnswer[];
@@ -1183,6 +1367,134 @@ export interface PersonalApiKeyInput {
  * Account, invitation and personal API key storage. Implemented by both SQLite and PostgreSQL
  * StateStores so authentication behaves the same on every deployment.
  */
+export interface TenancyStore {
+  /** Ensures a private personal Factory exists for the user and returns it. */
+  ensurePersonalFactory(input: {
+    userId: string;
+    userName?: string;
+    email?: string;
+  }): Promise<FactoryRecord>;
+  /** Ensures a default organization + team owned by `ownerUserId`. */
+  ensureDefaultOrganization(input: {
+    ownerUserId: string;
+    ownerName?: string;
+  }): Promise<{ organization: OrganizationRecord; team: TeamRecord }>;
+
+  listOrganizations(): Promise<OrganizationRecord[]>;
+  getOrganization(id: string): Promise<OrganizationRecord | null>;
+  createOrganization(input: {
+    id?: string;
+    name: string;
+    slug?: string;
+    createdBy?: string;
+    createdAt?: string;
+  }): Promise<OrganizationRecord>;
+  updateOrganization(
+    id: string,
+    patch: { name?: string; slug?: string | null; updatedAt?: string },
+  ): Promise<OrganizationRecord | null>;
+  deleteOrganization(id: string): Promise<boolean>;
+
+  listOrganizationMembers(organizationId: string): Promise<OrganizationMemberRecord[]>;
+  getOrganizationMember(
+    organizationId: string,
+    userId: string,
+  ): Promise<OrganizationMemberRecord | null>;
+  upsertOrganizationMember(
+    organizationId: string,
+    userId: string,
+    role: OrganizationRole,
+    createdAt?: string,
+  ): Promise<OrganizationMemberRecord>;
+  removeOrganizationMember(organizationId: string, userId: string): Promise<boolean>;
+  listOrganizationMembershipsForUser(userId: string): Promise<OrganizationMemberRecord[]>;
+
+  getOrganizationFactorySettings(
+    organizationId: string,
+  ): Promise<OrganizationFactorySettingsRecord>;
+  saveOrganizationFactorySettings(
+    organizationId: string,
+    patch: {
+      allowTeamDefinitionOverride?: boolean;
+      defaultFactoryDefinition?: FactoryDefinitionConfig | null;
+      /** @deprecated Alias of allowTeamDefinitionOverride. */
+      allowTeamFactoryOverride?: boolean;
+      /** @deprecated Alias of defaultFactoryDefinition. */
+      defaultFactory?: FactoryDefinitionConfig | null;
+      updatedAt?: string;
+    },
+  ): Promise<OrganizationFactorySettingsRecord>;
+
+  getTeamFactoryOverride(teamId: string): Promise<TeamFactoryOverrideRecord | null>;
+  saveTeamFactoryOverride(
+    teamId: string,
+    organizationId: string,
+    patch: {
+      factoryDefinition?: FactoryDefinitionConfig | null;
+      /** @deprecated Alias of factoryDefinition. */
+      factory?: FactoryDefinitionConfig | null;
+      updatedAt?: string;
+    },
+  ): Promise<TeamFactoryOverrideRecord>;
+
+  listTeams(organizationId?: string): Promise<TeamRecord[]>;
+  getTeam(id: string): Promise<TeamRecord | null>;
+  createTeam(input: {
+    id?: string;
+    organizationId: string;
+    name: string;
+    createdAt?: string;
+  }): Promise<TeamRecord>;
+  updateTeam(
+    id: string,
+    patch: { name?: string; updatedAt?: string },
+  ): Promise<TeamRecord | null>;
+  deleteTeam(id: string): Promise<boolean>;
+
+  listTeamMembers(teamId: string): Promise<TeamMemberRecord[]>;
+  getTeamMember(teamId: string, userId: string): Promise<TeamMemberRecord | null>;
+  upsertTeamMember(
+    teamId: string,
+    userId: string,
+    role: TeamRole,
+    createdAt?: string,
+  ): Promise<TeamMemberRecord>;
+  removeTeamMember(teamId: string, userId: string): Promise<boolean>;
+  listTeamMembershipsForUser(userId: string): Promise<TeamMemberRecord[]>;
+
+  listFactoryMembers(factoryId: string): Promise<FactoryMemberRecord[]>;
+  getFactoryMember(factoryId: string, userId: string): Promise<FactoryMemberRecord | null>;
+  upsertFactoryMember(
+    factoryId: string,
+    userId: string,
+    role: FactoryMemberRole,
+    createdAt?: string,
+  ): Promise<FactoryMemberRecord>;
+  removeFactoryMember(factoryId: string, userId: string): Promise<boolean>;
+  listFactoryMembershipsForUser(userId: string): Promise<FactoryMemberRecord[]>;
+
+  createScopedInvitation(input: {
+    id?: string;
+    tokenHash: string;
+    email: string;
+    targetType: ScopedInvitationTargetType;
+    targetId: string;
+    role: string;
+    invitedBy?: string;
+    expiresAt?: string;
+    createdAt?: string;
+  }): Promise<ScopedInvitationRecord>;
+  listScopedInvitations(filter?: {
+    targetType?: ScopedInvitationTargetType;
+    targetId?: string;
+    email?: string;
+  }): Promise<ScopedInvitationRecord[]>;
+  getScopedInvitation(id: string): Promise<ScopedInvitationRecord | null>;
+  getScopedInvitationByTokenHash(tokenHash: string): Promise<ScopedInvitationRecord | null>;
+  acceptScopedInvitation(id: string, userId: string, acceptedAt: string): Promise<boolean>;
+  revokeScopedInvitation(id: string, revokedAt: string): Promise<boolean>;
+}
+
 export interface AuthStore {
   getBetterAuthDatabase(): BetterAuthDatabaseHandle;
   countUsers(): Promise<number>;
@@ -1341,6 +1653,7 @@ export interface StateStore {
     runId?: string;
     blueprintRunId?: string;
     factoryId?: string;
+    userId?: string;
     status?: UserQuestionRecord["status"];
   }): Promise<UserQuestionRecord[]>;
   /** Answers an open user question. Returns false if it isn't open any more. */
@@ -1410,6 +1723,7 @@ export interface StateStore {
     factory: Omit<FactoryRecord, "version" | "wakeCountWindow"> & { wakeCountWindow?: number },
   ): Promise<FactoryRecord>;
   getFactory(id: string): Promise<FactoryRecord | null>;
+  deleteFactory?(id: string): Promise<boolean>;
   listFactories(filter?: FactoryListFilter): Promise<FactoryRecord[]>;
   /**
    * Updates a factory and increments `version`. When `expectedVersion` is provided, returns
@@ -1426,8 +1740,21 @@ export interface StateStore {
   ): Promise<FactoryMessageRecord>;
   listFactoryMessages(
     factoryId: string,
-    options?: { limit?: number; afterSeq?: number },
+    options?: { limit?: number; afterSeq?: number; userId?: string },
   ): Promise<FactoryMessageRecord[]>;
+
+  /** Per-(user, Factory) private Factory Manager context (preferences + rolling summary). */
+  getFactoryUserContext?(
+    factoryId: string,
+    userId: string,
+  ): Promise<FactoryUserContextRecord | null>;
+  saveFactoryUserContext?(
+    factoryId: string,
+    userId: string,
+    patch: FactoryUserContextPatch,
+  ): Promise<FactoryUserContextRecord>;
+  /** Moves legacy unscoped Factory messages/events/summary to the Factory owner's private context. */
+  assignFactoryPrivateDataToUser?(factoryId: string, userId: string): Promise<void>;
 
   /**
    * Enqueues a coordinator wake event. When `dedupeKey` is non-empty and an event with the same
@@ -1550,6 +1877,8 @@ export interface StateStore {
   } | null>;
   /** Accounts, invitations and personal API keys (present on SQLite and PostgreSQL stores). */
   auth?: AuthStore;
+  /** Organizations, teams, factory memberships and scoped invitations (present on SQLite and PostgreSQL stores). */
+  tenancy?: TenancyStore;
 }
 
 // ---------------------------------------------------------------------------

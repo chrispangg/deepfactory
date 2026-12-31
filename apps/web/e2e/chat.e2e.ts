@@ -8,7 +8,7 @@ import {
   test,
   useSampleData,
 } from "./fixtures";
-import { AUTH_URL, OPERATOR_KEY, SCRIPTED_URL, VIEWER_KEY } from "./servers";
+import { AUTH_URL, OPERATOR_KEY, SCRIPTED_URL, SHARED_FACTORY_ID, VIEWER_KEY } from "./servers";
 
 const messageBox = (page: Page) => page.getByRole("form", { name: "Message" }).getByRole("textbox");
 const messages = (page: Page) => page.getByRole("region", { name: "Messages" });
@@ -22,8 +22,16 @@ async function startRun(request: APIRequestContext, prompt: string): Promise<str
 }
 
 /** Starts a Blueprint. A schema change makes the sample factory stop for approval. */
-async function startTask(request: APIRequestContext, prompt: string, headers = {}) {
-  const response = await request.post("/api/tasks", { data: { prompt }, headers });
+async function startTask(
+  request: APIRequestContext,
+  prompt: string,
+  headers = {},
+  factoryId?: string,
+) {
+  const response = await request.post("/api/tasks", {
+    data: { prompt, ...(factoryId ? { factoryId } : {}) },
+    headers,
+  });
   return (await response.json()) as { task: { id: string }; openGate?: { id: string } };
 }
 
@@ -531,9 +539,12 @@ test.describe("with sign-in on", () => {
   test.use({ baseURL: AUTH_URL });
 
   test("viewers can read a chat but not act on it", async ({ page, request, consoleErrors, isMobile }) => {
-    const { task } = await startTask(request, "Add a database schema migration for seats", {
-      authorization: `Bearer ${OPERATOR_KEY}`,
-    });
+    const { task } = await startTask(
+      request,
+      "Add a database schema migration for seats",
+      { authorization: `Bearer ${OPERATOR_KEY}` },
+      SHARED_FACTORY_ID,
+    );
     await signIn(page, VIEWER_KEY);
     if (isMobile) await openHomeDrawer(page);
     await expect(page.getByRole("link", { name: "Settings" })).toBeVisible();

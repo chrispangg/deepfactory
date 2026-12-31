@@ -189,6 +189,7 @@ export interface RunFactoryResponse {
   snapshotId: string;
   sourceKind: "repo" | "server";
   definitionSource?: FactorySource;
+  resolution?: FactoryResolutionInfo;
   gitSha?: string;
   factory: FactoryInfo;
   blueprintGraph: BlueprintGraphPayload;
@@ -249,6 +250,45 @@ export type RepoFactoryCheck =
       notices: string[];
     };
 
+export type FactoryResolutionSource = "repo" | "factory" | "team" | "organization" | "instance";
+
+export interface FactoryResolutionInfo {
+  source: FactoryResolutionSource;
+  reason: string;
+  factoryName: string;
+  factorySnapshotId?: string;
+  organizationId?: string;
+  teamId?: string;
+  factoryId?: string;
+  definitionMode?: FactoryDefinitionMode;
+  definitionName?: string;
+  teamOverrideIgnored?: boolean;
+  repository?: {
+    codeForge?: string;
+    owner?: string;
+    name?: string;
+    branch?: string;
+    commit?: string;
+  };
+}
+
+export interface FactoryConfigInfo {
+  factoryName: string;
+  files: Record<string, string>;
+  snapshotId: string;
+  updatedAt: string;
+  updatedByUserId?: string;
+}
+
+export interface FactorySummaryInfo {
+  name: string;
+  description?: string;
+  schemaVersion: string;
+  workers: string[];
+  stages: string[];
+  scorers: string[];
+}
+
 export interface BlueprintRunRecord {
   id: string;
   kind?: "blueprint";
@@ -256,6 +296,7 @@ export interface BlueprintRunRecord {
   snapshotId: string;
   /** Missing when it uses the server's own factory. */
   definitionSource?: FactorySource;
+  factoryResolution?: FactoryResolutionInfo;
   triggerSource: string;
   prompt: string;
   status: "queued" | "running" | "waiting_on_gate" | "completed" | "failed" | "cancelled";
@@ -338,6 +379,7 @@ export interface RunRecord extends RunAgent {
   definitionName?: string;
   /** Missing when it uses the server's own factory. */
   definitionSource?: FactorySource;
+  factoryResolution?: FactoryResolutionInfo;
   workerName: string;
   harnessSessionId?: string;
   reasoningLevel?: string;
@@ -941,14 +983,183 @@ export interface OnboardingUpdateRequest {
   step?: "add-key" | "choose-default" | "done";
 }
 
-// Factory Manager Workspaces (/api/v1/workspaces)
+// Factory Manager (/api/v1/factories)
 export type FactoryStatus = "active" | "paused" | "archived";
 export type FactoryDefinitionMode = "auto" | "repo" | "server";
 export type FactoryMessageRole = "user" | "assistant" | "system";
+export type FactoryKind = "personal" | "shared";
+export type FactoryRole = "owner" | "manager" | "approver" | "viewer";
+export type OrganizationRole = "owner" | "admin" | "member";
+export type TeamRole = "admin" | "member";
+export type InvitationScope = "instance" | "organization" | "team" | "factory";
+
+export interface OrganizationRecord {
+  id: string;
+  name: string;
+  slug?: string;
+  createdBy?: string;
+  createdAt: string;
+  updatedAt: string;
+  role?: OrganizationRole | null;
+}
+
+export interface OrganizationMemberRecord {
+  id?: string;
+  organizationId: string;
+  userId: string;
+  role: OrganizationRole;
+  name?: string;
+  email?: string;
+  createdAt: string;
+}
+
+export interface TeamRecord {
+  id: string;
+  organizationId: string;
+  name: string;
+  createdAt: string;
+  updatedAt: string;
+  role?: TeamRole | OrganizationRole | null;
+  memberCount?: number;
+}
+
+export interface TeamMemberRecord {
+  id?: string;
+  teamId: string;
+  userId: string;
+  role: TeamRole;
+  organizationId?: string;
+  name?: string;
+  email?: string;
+  createdAt: string;
+}
+
+export interface FactoryMemberRecord {
+  id?: string;
+  updatedAt?: string;
+  factoryId: string;
+  userId: string;
+  role: FactoryRole;
+  name?: string;
+  email?: string;
+  createdAt: string;
+}
+
+export interface OrganizationFactoryMetadata {
+  id: string;
+  name: string;
+  organizationId?: string;
+  teamId?: string;
+  ownerUserId?: string;
+  kind: FactoryKind;
+  status: FactoryStatus;
+  version: number;
+  memberCount?: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OrganizationDetailResponse {
+  organization: OrganizationRecord;
+  members: OrganizationMemberRecord[];
+  teams: TeamRecord[];
+  factories?: OrganizationFactoryMetadata[];
+  settings?: Record<string, unknown>;
+  role: OrganizationRole | null;
+  factorySettings?: {
+    allowTeamDefinitionOverride: boolean;
+    allowTeamFactoryOverride?: boolean;
+    defaultFactoryDefinition: FactoryConfigInfo | null;
+    defaultFactory?: FactoryConfigInfo | null;
+  };
+  effectiveFactory?: FactoryResolutionInfo;
+}
+
+export interface OrganizationFactoryPayload {
+  organizationId: string;
+  allowTeamDefinitionOverride: boolean;
+  allowTeamFactoryOverride?: boolean;
+  defaultFactoryDefinition: FactoryConfigInfo | null;
+  defaultFactory?: FactoryConfigInfo | null;
+  effectiveFactory: FactoryResolutionInfo;
+  canManage: boolean;
+}
+
+export interface OrganizationFactoryMutationResponse extends OrganizationFactoryPayload {
+  ok: boolean;
+  saved: boolean;
+  diagnostics: SpecDiagnostic[];
+  summary?: FactorySummaryInfo;
+}
+
+export interface TeamFactoryPayload {
+  teamId: string;
+  teamName?: string;
+  organizationId: string;
+  allowTeamDefinitionOverride: boolean;
+  allowTeamFactoryOverride?: boolean;
+  factoryDefinitionOverride: FactoryConfigInfo | null;
+  factoryOverride?: FactoryConfigInfo | null;
+  overrideIgnored: boolean;
+  effectiveFactory: FactoryResolutionInfo;
+  canManage: boolean;
+  canClear: boolean;
+}
+
+export interface TeamFactoryMutationResponse extends TeamFactoryPayload {
+  ok: boolean;
+  saved: boolean;
+  diagnostics: SpecDiagnostic[];
+  summary?: FactorySummaryInfo;
+}
+
+export interface EffectiveFactoryResponse {
+  organizationId?: string;
+  teamId?: string;
+  factoryId?: string;
+  allowTeamDefinitionOverride?: boolean;
+  factoryDefinitionOverride?: FactoryConfigInfo | null;
+  overrideIgnored?: boolean;
+  effectiveFactory: FactoryResolutionInfo;
+}
+
+export interface TeamDetailResponse {
+  team: TeamRecord;
+  members: TeamMemberRecord[];
+  organizationId?: string;
+  allowTeamDefinitionOverride?: boolean;
+  allowTeamFactoryOverride?: boolean;
+  factoryDefinitionOverride?: FactoryConfigInfo | null;
+  factoryOverride?: FactoryConfigInfo | null;
+  overrideIgnored?: boolean;
+  effectiveFactory?: FactoryResolutionInfo;
+  canManage?: boolean;
+  canClear?: boolean;
+}
+
+export interface FactoryUserContextRecord {
+  factoryId: string;
+  userId: string;
+  preferences: Record<string, unknown>;
+  sessionSummary?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface FactoryInviteCandidate {
+  userId: string;
+  name: string;
+  email: string;
+  sourceRole?: string;
+}
 
 export interface FactoryRecord {
   id: string;
   name: string;
+  organizationId?: string;
+  teamId?: string;
+  ownerUserId?: string;
+  kind?: FactoryKind;
   goal?: string;
   instructions?: string;
   definitionMode: FactoryDefinitionMode;
@@ -973,6 +1184,7 @@ export interface FactorySummaryItem {
   activeRunsCount: number;
   activeBlueprintRunsCount: number;
   openGatesCount: number;
+  effectiveFactory?: FactoryResolutionInfo;
 }
 
 export interface FactoryToolCallSummary {
@@ -990,6 +1202,7 @@ export interface FactoryMessageRecord {
   seq: number;
   role: FactoryMessageRole;
   content: string;
+  userId?: string;
   toolCalls?: FactoryToolCallSummary[];
   triggerEventIds?: string[];
   usage?: {
@@ -1003,11 +1216,15 @@ export interface FactoryMessageRecord {
 
 export interface FactoryDetailResponse {
   factory: FactoryRecord;
+  effectiveFactory?: FactoryResolutionInfo;
+  role?: FactoryRole | null;
+  members?: FactoryMemberRecord[];
+  managerContext?: FactoryUserContextRecord;
   messages: FactoryMessageRecord[];
   runs: RunRecord[];
   blueprintRuns: BlueprintRunRecord[];
   gates: GateRecord[];
-  /** Open AskUserQuestion records from the workspace's runs and tasks. */
+  /** Open AskUserQuestion records from the Factory's runs and tasks. */
   questions?: UserQuestionRecord[];
 }
 
@@ -1018,6 +1235,8 @@ export interface CreateFactoryRequest {
   repos?: RunRepoSpec[];
   definitionMode?: FactoryDefinitionMode;
   definitionName?: string;
+  organizationId?: string;
+  teamId?: string;
 }
 
 export interface UpdateFactoryRequest {

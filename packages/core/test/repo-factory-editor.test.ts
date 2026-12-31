@@ -18,7 +18,7 @@ import {
   RepoSecretStore,
   type RunTaskOutcome,
 } from "../src/index.ts";
-import { seedTestAccounts } from "./auth-helpers.ts";
+import { seedSharedFactory, seedTestAccounts } from "./auth-helpers.ts";
 
 const SAMPLE_FACTORY = resolve(import.meta.dir, "../../../examples/sample-factory");
 const TOKEN = "FAKE-EDITOR-TOKEN-12345";
@@ -252,12 +252,20 @@ function createTestServer(gitFixture: HttpGitFixture, tokenEnv: Record<string, s
 
   const store = new SqliteStateStore(join(dir, "state.db"));
   cleanups.push(() => store.close());
-  seedTestAccounts(store, [
+  const seeded = seedTestAccounts(store, [
     { name: "omar", role: "member", key: OPERATOR_KEY },
     { name: "alice", role: "member", key: ALICE_KEY },
     { name: "bob", role: "member", key: BOB_KEY },
     { name: "vera", role: "viewer", key: VIEWER_KEY },
   ]);
+  const sharedFactoryId = seedSharedFactory(store, {
+    ownerUserId: seeded[0]!.userId,
+    members: [
+      { userId: seeded[1]!.userId, role: "owner" },
+      { userId: seeded[2]!.userId, role: "owner" },
+      { userId: seeded[3]!.userId, role: "viewer" },
+    ],
+  });
 
   const github = new GitHubCodeForgeAdapter({
     webBaseUrl: gitFixture.url,
@@ -307,14 +315,27 @@ function createTestServer(gitFixture: HttpGitFixture, tokenEnv: Record<string, s
     path: string,
     options: { method?: string; body?: unknown; key?: string } = {},
   ) => {
+    let body = options.body;
+    if (
+      body &&
+      typeof body === "object" &&
+      !Array.isArray(body) &&
+      !("factoryId" in (body as Record<string, unknown>)) &&
+      (path === "/api/tasks" ||
+        path.startsWith("/api/tasks?") ||
+        path === "/api/v1/runs" ||
+        path.startsWith("/api/v1/runs?"))
+    ) {
+      body = { ...(body as Record<string, unknown>), factoryId: sharedFactoryId };
+    }
     const res = await handler(
       new Request(`http://127.0.0.1${path}`, {
-        method: options.method ?? (options.body !== undefined ? "POST" : "GET"),
+        method: options.method ?? (body !== undefined ? "POST" : "GET"),
         headers: {
           authorization: `Bearer ${options.key ?? OPERATOR_KEY}`,
-          ...(options.body !== undefined ? { "content-type": "application/json" } : {}),
+          ...(body !== undefined ? { "content-type": "application/json" } : {}),
         },
-        ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
       }),
     );
     return { status: res.status, body: (await res.json()) as Record<string, unknown> };

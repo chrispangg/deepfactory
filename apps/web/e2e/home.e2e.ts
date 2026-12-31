@@ -11,7 +11,7 @@ import {
   test,
   useSampleData,
 } from "./fixtures";
-import { AUTH_URL, OPERATOR_KEY, VIEWER_KEY } from "./servers";
+import { AUTH_URL, OPERATOR_KEY, SHARED_FACTORY_ID, VIEWER_KEY } from "./servers";
 
 let title: string;
 
@@ -24,8 +24,16 @@ const section = (page: Page, name: string) => homeRegion(page, name);
 const promptBox = (page: Page) => page.getByRole("textbox", { name: "What needs doing?" });
 const searchFor = (text: string) => `/?${new URLSearchParams({ q: text }).toString()}`;
 
-async function createWaitingTask(request: APIRequestContext, headers = {}, prompt = title) {
-  const response = await request.post("/api/tasks", { data: { prompt }, headers });
+async function createWaitingTask(
+  request: APIRequestContext,
+  headers = {},
+  prompt = title,
+  factoryId?: string,
+) {
+  const response = await request.post("/api/tasks", {
+    data: { prompt, ...(factoryId ? { factoryId } : {}) },
+    headers,
+  });
   const { openGate } = (await response.json()) as { openGate?: { id: string } };
   expect(openGate, "the sample factory pauses schema changes for approval").toBeTruthy();
 }
@@ -302,7 +310,12 @@ test.describe("with sign-in on", () => {
   test.use({ baseURL: AUTH_URL });
 
   test("viewers can look but not start or approve", async ({ page, request, consoleErrors }) => {
-    await createWaitingTask(request, { authorization: `Bearer ${OPERATOR_KEY}` });
+    await createWaitingTask(
+      request,
+      { authorization: `Bearer ${OPERATOR_KEY}` },
+      title,
+      SHARED_FACTORY_ID,
+    );
     await signIn(page, VIEWER_KEY);
     await expect(row(page)).toBeVisible();
     await expect(page.getByRole("link", { name: `Open: ${title}` })).toBeVisible();

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type {
+  FactoryResolution,
   GateRecord,
   LibraryDocumentRecord,
   TaskPriority,
@@ -49,12 +50,15 @@ export interface CoordinatorToolContext {
   runEngine: CloudAgentRunEngine;
   orchestrator: BlueprintOrchestrator;
   factory?: CompiledFactory;
+  factoryResolution?: FactoryResolution;
   factoryLibrary?: FactoryLibrary;
   /** Deprecated alias for `factoryLibrary`. */
   workspaceLibrary?: FactoryLibrary;
   secretRedactor?: SecretRedactor;
   /** Optional coordinator run ID (set in sandboxed coordinator mode for revision provenance). */
   authorRunId?: string;
+  /** User whose private Factory Manager context initiated this turn; owns manager-asked questions. */
+  actorUserId?: string;
   /** Cap on simultaneously active child runs and Blueprint tasks in this factory (default 10). */
   maxActiveChildrenPerWorkspace?: number;
   /** Optional UTC daily spend cap (USD) per workspace across coordinator turns and workspace runs. */
@@ -1495,6 +1499,7 @@ export async function executeCoordinatorTool(
       triggerSource: "coordinator",
       author: "manager",
       ...(ctx.factory ? { factory: ctx.factory } : {}),
+      ...(ctx.factoryResolution ? { factoryResolution: ctx.factoryResolution } : {}),
       ...(ctx.workspace.definitionSource ? { definitionSource: ctx.workspace.definitionSource } : {}),
     });
 
@@ -1556,6 +1561,7 @@ export async function executeCoordinatorTool(
         ? { startStage: args.startStage.trim() }
         : {}),
       ...(repo ? { repo } : {}),
+      ...(ctx.factoryResolution ? { factoryResolution: ctx.factoryResolution } : {}),
       ...(ctx.workspace.definitionSource ? { definitionSource: ctx.workspace.definitionSource } : {}),
     });
 
@@ -1972,6 +1978,7 @@ export async function executeCoordinatorTool(
     const record: UserQuestionRecord = {
       id: `uq-${randomUUID()}`,
       factoryId: ctx.workspace.id,
+      ...(ctx.actorUserId ? { userId: ctx.actorUserId } : {}),
       questions,
       status: "open",
       createdAt: new Date().toISOString(),

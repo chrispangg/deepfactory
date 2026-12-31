@@ -2,6 +2,8 @@ export const HOME_ROUTE = "/";
 
 export const SETTINGS_ROUTE = "/settings";
 
+export const ACCESS_ROUTE = "/settings/factories";
+
 export const ADMIN_ROUTES = {
   factory: "/settings/admin/factory",
   users: "/settings/admin/users",
@@ -47,6 +49,7 @@ const STUDIO_TARGET: LegacyTarget = {
 };
 
 const LEGACY_PATHS: Record<string, LegacyTarget> = {
+  "/settings/workspaces": { path: ACCESS_ROUTE },
   "/foreman": { path: MANAGER_PATH },
   "/gates": { path: HOME_ROUTE },
   "/blueprints": BLUEPRINT_TARGET,

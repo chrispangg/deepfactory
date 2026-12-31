@@ -37,6 +37,8 @@ export interface RunScopedTokenClaims {
   role?: RunScopedTokenRole;
   /** Optional explicit Factory Library paths a factory worker is permitted to write. */
   allowedWritePaths?: string[];
+  /** Optional user whose private Factory Manager context owns coordinator questions. */
+  actorUserId?: string;
 }
 
 export interface RunScopedTokenPayload {
@@ -52,6 +54,8 @@ export interface RunScopedTokenPayload {
   role?: RunScopedTokenRole;
   /** Optional explicit normalized Factory Library paths permitted for worker writes. */
   allowedWritePaths?: string[];
+  /** Optional user whose private Factory Manager context owns coordinator questions. */
+  actorUserId?: string;
 }
 
 const TOKEN_PREFIX = "sf_run_";
@@ -101,6 +105,7 @@ export function createRunScopedToken(
     ...(factoryId ? { factoryId } : {}),
     ...(role ? { role } : {}),
     ...(allowedWritePaths && allowedWritePaths.length > 0 ? { allowedWritePaths } : {}),
+    ...(claims?.actorUserId?.trim() ? { actorUserId: claims.actorUserId.trim() } : {}),
   };
   const encoded = toBase64Url(JSON.stringify(payload));
   const sig = signPayload(encoded, secret);
@@ -137,6 +142,7 @@ export function verifyRunScopedToken(
       workspaceId: rawLegacyWorkspaceId,
       role,
       allowedWritePaths,
+      actorUserId: rawActorUserId,
     } = parsed;
     // Tokens from versions before `iat` could have been committed to a repository, so none are accepted.
     if (typeof runId !== "string" || typeof iat !== "number" || typeof exp !== "number") return null;
@@ -169,6 +175,7 @@ export function verifyRunScopedToken(
     if (role === "coordinator" && !factoryId) {
       return null;
     }
+    if (rawActorUserId !== undefined && typeof rawActorUserId !== "string") return null;
     let normalizedAllowedPaths: string[] | undefined;
     if (allowedWritePaths !== undefined) {
       if (!factoryId || !Array.isArray(allowedWritePaths)) return null;
@@ -183,6 +190,9 @@ export function verifyRunScopedToken(
       ...(role ? { role } : {}),
       ...(normalizedAllowedPaths && normalizedAllowedPaths.length > 0
         ? { allowedWritePaths: normalizedAllowedPaths }
+        : {}),
+      ...(typeof rawActorUserId === "string" && rawActorUserId.trim()
+        ? { actorUserId: rawActorUserId.trim() }
         : {}),
     };
   } catch {
@@ -911,6 +921,7 @@ export class MultiAgentMcpServer {
             verified.runId,
             toolName,
             args,
+            verified.actorUserId,
           );
         } else if (
           FOREMAN_TOOL_NAMES.has(toolName) &&
@@ -1089,6 +1100,7 @@ export class MultiAgentMcpServer {
     authorRunId: string,
     toolName: string,
     args: Record<string, unknown>,
+    actorUserId?: string,
   ): Promise<unknown> {
     if (!this.orchestrator) {
       throw new Error("BlueprintOrchestrator is not configured for coordinator MCP tools.");
@@ -1102,6 +1114,7 @@ export class MultiAgentMcpServer {
         factory: this.getFactory?.(),
         factoryLibrary: this.factoryLibrary ?? this.runEngine.getFactoryLibrary(),
         authorRunId,
+        ...(actorUserId ? { actorUserId } : {}),
         secretRedactor: this.secretRedactor,
         maxActiveChildrenPerWorkspace: this.maxActiveChildrenPerWorkspace,
         maxDailySpendUsd: this.maxDailySpendUsd,

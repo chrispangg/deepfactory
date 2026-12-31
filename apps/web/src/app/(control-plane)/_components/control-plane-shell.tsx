@@ -30,6 +30,7 @@ import {
 } from "@/lib/control-plane-routes";
 import { cn } from "@/lib/utils";
 import { DemoBar } from "./demo-bar";
+import { AppFactorySwitcher } from "./factory-switcher";
 
 function TopBarLink({
   href,
@@ -200,6 +201,11 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
           </Link>
 
           <div className="ml-auto flex items-center gap-0.5 sm:gap-1">
+            {coordinatorEnabled && !isOnboarding && !process.env.NEXT_PUBLIC_DEMO_REQUEST && (
+              <div className="hidden sm:block">
+                <AppFactorySwitcher variant="topbar" />
+              </div>
+            )}
             {isHome && (
               <button
                 type="button"

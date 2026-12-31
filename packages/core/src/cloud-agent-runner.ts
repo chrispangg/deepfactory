@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type {
   ArtifactStore,
   CodeForgeAdapter,
+  FactoryResolution,
   FactorySnapshotRecord,
   FactorySource,
   FactorySourceFile,
@@ -52,6 +53,7 @@ import {
 } from "./child-handoff.ts";
 import { DEFAULT_COORDINATOR_DEBOUNCE_MS } from "./coordinator-loop.ts";
 import { saveFactoryVersion } from "./factory-version.ts";
+import { pinFactoryResolution } from "./org-factory.ts";
 import { resolveEnvironmentAuth, resolveRunAgent, resolveWorkerModel } from "./harness-launch.ts";
 import { providerAuthEnv, type ProviderCredentialStore } from "./provider-credentials.ts";
 import { buildHookStagedFiles, HookStagingError } from "./hooks-staging.ts";
@@ -211,6 +213,8 @@ export interface CreateCloudRunRequest {
   definitionSource?: FactorySource;
   /** Source files captured for `factory` when starting from a repo factory. */
   factoryFiles?: FactorySourceFile[];
+  /** Which Factory definition was chosen and why; pinned with the snapshot. */
+  factoryResolution?: FactoryResolution;
   /** Optional per-run token / USD cost budget override. */
   budget?: RunBudgetConfig;
 }
@@ -825,6 +829,12 @@ export class CloudAgentRunEngine {
         req.factoryFiles,
       );
     }
+    const blueprintTask =
+      req.blueprintRunId && !parent ? await this.stateStore.getBlueprintRun(req.blueprintRunId) : null;
+    const factoryResolution = pinFactoryResolution(
+      req.factoryResolution ?? parent?.factoryResolution ?? blueprintTask?.factoryResolution,
+      factorySnapshotId ?? blueprintTask?.snapshotId,
+    );
 
     const repoSpec: RunRepoSpec | undefined = req.repo
       ? {
@@ -857,6 +867,7 @@ export class CloudAgentRunEngine {
       ...(effectiveFactory ? { factoryName: effectiveFactory.name } : {}),
       ...(factorySnapshotId ? { factorySnapshotId } : {}),
       ...(definitionSource ? { definitionSource } : {}),
+      ...(factoryResolution ? { factoryResolution } : {}),
       workerName: req.worker?.trim() || worker?.name || "adhoc",
       harnessType,
       ...(model ? { model } : {}),

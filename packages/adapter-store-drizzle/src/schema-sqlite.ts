@@ -20,6 +20,10 @@ export const factories = sqliteTable(
     definitionMode: text("definition_mode").notNull().default("auto"),
     definitionName: text("definition_name"),
     definitionSourceJson: text("definition_source_json"),
+    organizationId: text("organization_id"),
+    teamId: text("team_id"),
+    ownerUserId: text("owner_user_id"),
+    kind: text("kind").notNull().default("shared"),
     reposJson: text("repos_json").notNull().default("[]"),
     status: text("status").notNull().default("active"),
     version: integer("version").notNull().default(0),
@@ -55,6 +59,7 @@ export const tasks = sqliteTable(
     notes: text("notes"),
     linkedRunIdsJson: text("linked_run_ids_json").notNull().default("[]"),
     prRefsJson: text("pr_refs_json").notNull().default("[]"),
+    factoryResolutionJson: text("factory_resolution_json"),
     version: integer("version").notNull().default(0),
     createdAt: text("created_at").notNull(),
     updatedAt: text("updated_at").notNull(),
@@ -121,6 +126,7 @@ export const factoryMessages = sqliteTable(
     seq: integer("seq").notNull(),
     role: text("role").notNull(),
     content: text("content").notNull(),
+    userId: text("user_id"),
     toolCallsJson: text("tool_calls_json"),
     triggerEventIdsJson: text("trigger_event_ids_json"),
     usageJson: text("usage_json"),
@@ -141,6 +147,7 @@ export const coordinatorEvents = sqliteTable(
       .references(() => factories.id, { onDelete: "cascade" }),
     kind: text("kind").notNull(),
     dedupeKey: text("dedupe_key"),
+    userId: text("user_id"),
     payloadJson: text("payload_json").notNull(),
     status: text("status").notNull().default("pending"),
     attempts: integer("attempts").notNull().default(0),
@@ -154,6 +161,24 @@ export const coordinatorEvents = sqliteTable(
     uniqueIndex("idx_coord_events_dedupe")
       .on(t.factoryId, t.dedupeKey)
       .where(sql`${t.dedupeKey} IS NOT NULL`),
+  ],
+);
+
+export const factoryUserContext = sqliteTable(
+  "factory_user_context",
+  {
+    factoryId: text("factory_id")
+      .notNull()
+      .references(() => factories.id, { onDelete: "cascade" }),
+    userId: text("user_id").notNull(),
+    preferencesJson: text("preferences_json").notNull().default("{}"),
+    sessionSummary: text("session_summary"),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (t) => [
+    uniqueIndex("idx_factory_user_context_factory_user_uniq").on(t.factoryId, t.userId),
+    index("idx_factory_user_context_factory_user").on(t.factoryId, t.userId),
   ],
 );
 
@@ -183,6 +208,7 @@ export const blueprintRuns = sqliteTable(
     version: integer("version").notNull().default(0),
     budgetJson: text("budget_json"),
     definitionSourceJson: text("definition_source_json"),
+    factoryResolutionJson: text("factory_resolution_json"),
     retriedAt: text("retried_at"),
     leaseOwner: text("lease_owner"),
     leaseExpiresAt: text("lease_expires_at"),
@@ -235,6 +261,7 @@ export const runs = sqliteTable(
     definitionName: text("definition_name"),
     factorySnapshotId: text("factory_snapshot_id"),
     definitionSourceJson: text("definition_source_json"),
+    factoryResolutionJson: text("factory_resolution_json"),
     workerName: text("worker_name").notNull(),
     harnessType: text("harness_type").notNull(),
     model: text("model"),
@@ -323,6 +350,7 @@ export const userQuestions = sqliteTable(
     runId: text("run_id"),
     blueprintRunId: text("blueprint_run_id"),
     factoryId: text("factory_id"),
+    userId: text("user_id"),
     questionsJson: text("questions_json").notNull(),
     status: text("status").notNull().default("open"),
     answersJson: text("answers_json"),
@@ -582,6 +610,121 @@ export const personalApiKeys = sqliteTable(
     expiresAt: text("expires_at"),
   },
   (t) => [index("idx_personal_api_keys_user").on(t.userId)],
+);
+
+export const organizations = sqliteTable("organizations", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  slug: text("slug"),
+  createdBy: text("created_by"),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+});
+
+export const organizationMembers = sqliteTable(
+  "organization_members",
+  {
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    userId: text("user_id").notNull(),
+    role: text("role").notNull().default("member"),
+    createdAt: text("created_at").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organizationId, t.userId] }),
+    index("idx_organization_members_user").on(t.userId),
+  ],
+);
+
+export const teams = sqliteTable(
+  "teams",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (t) => [index("idx_teams_organization").on(t.organizationId)],
+);
+
+export const teamMembers = sqliteTable(
+  "team_members",
+  {
+    teamId: text("team_id")
+      .notNull()
+      .references(() => teams.id, { onDelete: "cascade" }),
+    userId: text("user_id").notNull(),
+    role: text("role").notNull().default("member"),
+    createdAt: text("created_at").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.teamId, t.userId] }),
+    index("idx_team_members_user").on(t.userId),
+  ],
+);
+
+export const organizationFactorySettings = sqliteTable("organization_factory_settings", {
+  organizationId: text("organization_id")
+    .primaryKey()
+    .references(() => organizations.id, { onDelete: "cascade" }),
+  allowTeamDefinitionOverride: integer("allow_team_definition_override").notNull().default(0),
+  defaultDefinitionJson: text("default_definition_json"),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+});
+
+export const teamFactoryOverrides = sqliteTable("team_factory_overrides", {
+  teamId: text("team_id")
+    .primaryKey()
+    .references(() => teams.id, { onDelete: "cascade" }),
+  organizationId: text("organization_id")
+    .notNull()
+    .references(() => organizations.id, { onDelete: "cascade" }),
+  definitionJson: text("definition_json"),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+});
+
+export const factoryMembers = sqliteTable(
+  "factory_members",
+  {
+    factoryId: text("factory_id")
+      .notNull()
+      .references(() => factories.id, { onDelete: "cascade" }),
+    userId: text("user_id").notNull(),
+    role: text("role").notNull().default("viewer"),
+    createdAt: text("created_at").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.factoryId, t.userId] }),
+    index("idx_factory_members_user").on(t.userId),
+  ],
+);
+
+export const scopedInvitations = sqliteTable(
+  "scoped_invitations",
+  {
+    id: text("id").primaryKey(),
+    tokenHash: text("token_hash").notNull().unique(),
+    email: text("email").notNull(),
+    targetType: text("target_type").notNull(),
+    targetId: text("target_id").notNull(),
+    role: text("role").notNull(),
+    invitedBy: text("invited_by"),
+    expiresAt: text("expires_at"),
+    acceptedAt: text("accepted_at"),
+    acceptedBy: text("accepted_by"),
+    revokedAt: text("revoked_at"),
+    createdAt: text("created_at").notNull(),
+  },
+  (t) => [
+    index("idx_scoped_invitations_target").on(t.targetType, t.targetId),
+    index("idx_scoped_invitations_email").on(t.email),
+  ],
 );
 
 export const betterAuthSchema = {

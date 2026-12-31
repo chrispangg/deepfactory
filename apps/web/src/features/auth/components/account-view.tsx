@@ -29,6 +29,7 @@ import {
   type AccountSession,
   type AuthMeResponse,
 } from "@/lib/api-client";
+import { ACCESS_ROUTE, ADMIN_ROUTES } from "@/lib/control-plane-routes";
 import type { FactoryResponse } from "@/types/api";
 
 const ROLE_SUMMARIES: Record<string, string> = {
@@ -276,6 +277,69 @@ export function AccountView({
 
         {authenticated && (
           <>
+            <section className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="font-mono text-xs font-semibold tracking-wider text-muted-foreground uppercase">
+                  Access
+                </h2>
+                <Button asChild variant="outline" size="sm" className="h-7 font-mono text-[11px]">
+                  <Link href={ACCESS_ROUTE}>Factories &amp; access</Link>
+                </Button>
+              </div>
+              <div className="grid gap-2 sm:grid-cols-3">
+                <div className="rounded-md border border-border p-3">
+                  <p className="font-mono text-[10px] tracking-wider text-muted-foreground uppercase">
+                    Organizations
+                  </p>
+                  <p className="mt-1 font-mono text-sm text-foreground">
+                    {Object.entries(authState?.organizationRoles ?? {}).length}
+                  </p>
+                  <div className="mt-1 flex flex-wrap gap-1">
+                    {Object.entries(authState?.organizationRoles ?? {}).map(([id, role]) => (
+                      <Badge key={id} variant="outline" className="font-mono text-[10px]">
+                        {id} · {role}
+                      </Badge>
+                    ))}
+                  </div>
+                </div>
+                <div className="rounded-md border border-border p-3">
+                  <p className="font-mono text-[10px] tracking-wider text-muted-foreground uppercase">
+                    Teams
+                  </p>
+                  <p className="mt-1 font-mono text-sm text-foreground">
+                    {Object.entries(authState?.teamRoles ?? {}).length}
+                  </p>
+                  <div className="mt-1 flex flex-wrap gap-1">
+                    {Object.entries(authState?.teamRoles ?? {}).map(([id, role]) => (
+                      <Badge key={id} variant="outline" className="font-mono text-[10px]">
+                        {id} · {role}
+                      </Badge>
+                    ))}
+                  </div>
+                </div>
+                <div className="rounded-md border border-border p-3">
+                  <p className="font-mono text-[10px] tracking-wider text-muted-foreground uppercase">
+                    Factories
+                  </p>
+                  <div className="mt-1 flex flex-wrap gap-1">
+                    <Badge variant="outline" className="font-mono text-[10px]">
+                      Personal · owner
+                    </Badge>
+                    {Object.entries(authState?.factoryRoles ?? {}).map(([id, role]) => (
+                      <Badge key={id} variant="outline" className="font-mono text-[10px]">
+                        {id} · {role}
+                      </Badge>
+                    ))}
+                  </div>
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <Button asChild variant="ghost" size="sm" className="h-7 font-mono text-[11px]">
+                  <Link href={ADMIN_ROUTES.factory}>Server factory</Link>
+                </Button>
+              </div>
+            </section>
+
             <section className="space-y-3">
               <div>
                 <h2 className="font-mono text-xs font-semibold tracking-wider text-muted-foreground uppercase">

@@ -318,6 +318,24 @@ ${settings}
     ]);
 
     try {
+      const alice = await ctx.stateStore.auth!.getUserByEmail("alice@example.com");
+      const bob = await ctx.stateStore.auth!.getUserByEmail("bob@example.com");
+      const carol = await ctx.stateStore.auth!.getUserByEmail("carol@example.com");
+      const seededFactory = await ctx.stateStore.createFactory({
+        id: "ws-auth-test",
+        name: "Auth Test Factory",
+        definitionMode: "auto",
+        repos: [],
+        status: "active",
+        ownerUserId: bob!.id,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      });
+      await ctx.stateStore.tenancy!.upsertFactoryMember(seededFactory.id, bob!.id, "manager");
+      await ctx.stateStore.tenancy!.upsertFactoryMember(seededFactory.id, alice!.id, "owner");
+      await ctx.stateStore.tenancy!.upsertFactoryMember(seededFactory.id, carol!.id, "viewer");
+      const factoryId = seededFactory.id;
+
       // Exempt: /api/health works without auth
       const healthRes = await ctx.handler(new Request("http://localhost/api/health"));
       expect(healthRes.status).toBe(200);
@@ -408,7 +426,7 @@ ${settings}
             "content-type": "application/json",
             authorization: "Bearer sk-op-key-2",
           },
-          body: JSON.stringify({ prompt: "Member run", harness: "mock" }),
+          body: JSON.stringify({ prompt: "Member run", harness: "mock", factoryId }),
         }),
       );
       expect(opCreate.status).toBe(201);
@@ -441,7 +459,7 @@ ${settings}
             "content-type": "application/json",
             authorization: "Bearer sk-op-key-2",
           },
-          body: JSON.stringify({ prompt: "Add database schema migration for auth test" }),
+          body: JSON.stringify({ prompt: "Add database schema migration for auth test", factoryId }),
         }),
       );
       expect(taskRes.status).toBe(201);

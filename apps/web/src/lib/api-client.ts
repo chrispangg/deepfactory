@@ -60,8 +60,24 @@ import type {
   WebhookDeliveriesResponse,
   FactoryDetailResponse,
   FactoryMessageRecord,
+  OrganizationFactoryMutationResponse,
+  OrganizationFactoryPayload,
+  TeamFactoryMutationResponse,
+  TeamFactoryPayload,
+  EffectiveFactoryResponse,
   FactoryRecord,
   FactorySummaryItem,
+  FactoryUserContextRecord,
+  FactoryMemberRecord,
+  FactoryInviteCandidate,
+  FactoryRole,
+  OrganizationDetailResponse,
+  OrganizationMemberRecord,
+  OrganizationRecord,
+  TeamDetailResponse,
+  TeamMemberRecord,
+  TeamRecord,
+  InvitationScope,
 } from "@/types/api";
 
 export type AuthRole =
@@ -96,6 +112,10 @@ export interface AuthMeResponse {
   providers?: AuthProviders;
   /** Other machines can use the server without signing in, and nobody chose that. */
   signInNotSetUp?: boolean;
+  isAdmin?: boolean;
+  factoryRoles?: Record<string, string>;
+  organizationRoles?: Record<string, string>;
+  teamRoles?: Record<string, string>;
 }
 
 export interface AccountProfile {
@@ -143,7 +163,13 @@ export interface AdminUserRecord {
 export interface AdminInvitationRecord {
   id: string;
   email: string;
-  role: "admin" | "member";
+  role: string;
+  scope?: InvitationScope;
+  targetType?: "organization" | "team" | "factory";
+  targetId?: string;
+  organizationId?: string;
+  teamId?: string;
+  factoryId?: string;
   invitedBy?: string;
   expiresAt?: string;
   acceptedAt?: string;
@@ -312,9 +338,18 @@ export const api = {
       body: JSON.stringify({ provider, callbackURL, disableRedirect: true }),
     }),
   claimInvite: (token: string) =>
-    requestJson<{ valid: boolean; email?: string; role?: "admin" | "member"; reason?: string }>(
-      `/api/auth/invite?token=${encodeURIComponent(token)}`,
-    ),
+    requestJson<{
+      valid: boolean;
+      email?: string;
+      role?: string;
+      scope?: InvitationScope;
+      targetType?: "organization" | "team" | "factory";
+      targetId?: string;
+      organizationId?: string;
+      teamId?: string;
+      factoryId?: string;
+      reason?: string;
+    }>(`/api/auth/invite?token=${encodeURIComponent(token)}`),
   changePassword: (body: { currentPassword: string; newPassword: string; revokeOtherSessions?: boolean }) =>
     requestJson<{ user: unknown }>("/api/auth/change-password", {
       method: "POST",
@@ -357,10 +392,222 @@ export const api = {
     }),
   listInvitations: () =>
     requestJson<{ invitations: AdminInvitationRecord[] }>("/api/v1/invitations"),
-  createInvitation: (body: { email: string; role?: "admin" | "member"; expiresInHours?: number }) =>
+  createInvitation: (body: { email: string; role?: string; expiresInHours?: number }) =>
     requestJson<{ invitation: AdminInvitationRecord; token: string; inviteUrl: string }>(
       "/api/v1/invitations",
       { method: "POST", body: JSON.stringify(body) },
+    ),
+  acceptInvitation: (token: string) =>
+    requestJson<{
+      accepted: boolean;
+      invitation: AdminInvitationRecord;
+      targetType: "organization" | "team" | "factory";
+      targetId: string;
+      role: string;
+    }>("/api/v1/invitations/accept", {
+      method: "POST",
+      body: JSON.stringify({ token }),
+    }),
+  listScopedInvitations: () =>
+    requestJson<{ invitations: AdminInvitationRecord[] }>("/api/v1/scoped-invitations"),
+  listOrganizations: () =>
+    requestJson<{ organizations: OrganizationRecord[] }>("/api/v1/organizations"),
+  createOrganization: (body: { name: string; slug?: string }) =>
+    requestJson<{ organization: OrganizationRecord }>("/api/v1/organizations", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  getOrganization: (id: string) =>
+    requestJson<OrganizationDetailResponse>(`/api/v1/organizations/${encodeURIComponent(id)}`),
+  getOrganizationFactory: (id: string) =>
+    requestJson<OrganizationFactoryPayload>(
+      `/api/v1/organizations/${encodeURIComponent(id)}/factory`,
+    ),
+  updateOrganizationFactory: (
+    id: string,
+    body: {
+      files?: Record<string, string> | null;
+      defaultFactoryDefinition?: Record<string, string> | null;
+      allowTeamDefinitionOverride?: boolean;
+      validateOnly?: boolean;
+    },
+  ) =>
+    requestJson<OrganizationFactoryMutationResponse>(
+      `/api/v1/organizations/${encodeURIComponent(id)}/factory`,
+      { method: "PUT", body: JSON.stringify(body) },
+    ),
+  getOrganizationEffectiveFactory: (id: string) =>
+    requestJson<EffectiveFactoryResponse>(
+      `/api/v1/organizations/${encodeURIComponent(id)}/effective-factory`,
+    ),
+  updateOrganization: (id: string, body: { name?: string; slug?: string }) =>
+    requestJson<{ organization: OrganizationRecord }>(`/api/v1/organizations/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+  deleteOrganization: (id: string) =>
+    requestJson<{ ok: boolean }>(`/api/v1/organizations/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  listOrganizationMembers: (orgId: string) =>
+    requestJson<{ members: OrganizationMemberRecord[] }>(
+      `/api/v1/organizations/${encodeURIComponent(orgId)}/members`,
+    ),
+  addOrganizationMember: (orgId: string, body: { email?: string; userId?: string; role?: string }) =>
+    requestJson<{ member: OrganizationMemberRecord }>(
+      `/api/v1/organizations/${encodeURIComponent(orgId)}/members`,
+      { method: "POST", body: JSON.stringify(body) },
+    ),
+  updateOrganizationMember: (orgId: string, userId: string, role: string) =>
+    requestJson<{ member: OrganizationMemberRecord }>(
+      `/api/v1/organizations/${encodeURIComponent(orgId)}/members/${encodeURIComponent(userId)}`,
+      { method: "PATCH", body: JSON.stringify({ role }) },
+    ),
+  removeOrganizationMember: (orgId: string, userId: string) =>
+    requestJson<{ ok: boolean }>(
+      `/api/v1/organizations/${encodeURIComponent(orgId)}/members/${encodeURIComponent(userId)}`,
+      { method: "DELETE" },
+    ),
+  listTeams: () => requestJson<{ teams: TeamRecord[] }>("/api/v1/teams"),
+  createTeam: (orgId: string, name: string) =>
+    requestJson<{ team: TeamRecord }>(
+      `/api/v1/organizations/${encodeURIComponent(orgId)}/teams`,
+      { method: "POST", body: JSON.stringify({ name }) },
+    ),
+  getTeam: (id: string) => requestJson<TeamDetailResponse>(`/api/v1/teams/${encodeURIComponent(id)}`),
+  getTeamFactory: (id: string) =>
+    requestJson<TeamFactoryPayload>(`/api/v1/teams/${encodeURIComponent(id)}/factory`),
+  updateTeamFactory: (
+    id: string,
+    body: {
+      files?: Record<string, string> | null;
+      factoryDefinitionOverride?: Record<string, string> | null;
+      validateOnly?: boolean;
+    },
+  ) =>
+    requestJson<TeamFactoryMutationResponse>(`/api/v1/teams/${encodeURIComponent(id)}/factory`, {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
+  deleteTeamFactory: (id: string) =>
+    requestJson<TeamFactoryMutationResponse>(`/api/v1/teams/${encodeURIComponent(id)}/factory`, {
+      method: "DELETE",
+    }),
+  getTeamEffectiveFactory: (id: string) =>
+    requestJson<EffectiveFactoryResponse>(
+      `/api/v1/teams/${encodeURIComponent(id)}/effective-factory`,
+    ),
+  updateTeam: (id: string, body: { name: string }) =>
+    requestJson<{ team: TeamRecord }>(`/api/v1/teams/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+  deleteTeam: (id: string) =>
+    requestJson<{ ok: boolean }>(`/api/v1/teams/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  listTeamMembers: (teamId: string) =>
+    requestJson<{ members: TeamMemberRecord[] }>(`/api/v1/teams/${encodeURIComponent(teamId)}/members`),
+  addTeamMember: (teamId: string, body: { email?: string; userId?: string; role?: string }) =>
+    requestJson<{ member: TeamMemberRecord }>(
+      `/api/v1/teams/${encodeURIComponent(teamId)}/members`,
+      { method: "POST", body: JSON.stringify(body) },
+    ),
+  updateTeamMember: (teamId: string, userId: string, role: string) =>
+    requestJson<{ member: TeamMemberRecord }>(
+      `/api/v1/teams/${encodeURIComponent(teamId)}/members/${encodeURIComponent(userId)}`,
+      { method: "PATCH", body: JSON.stringify({ role }) },
+    ),
+  removeTeamMember: (teamId: string, userId: string) =>
+    requestJson<{ ok: boolean }>(
+      `/api/v1/teams/${encodeURIComponent(teamId)}/members/${encodeURIComponent(userId)}`,
+      { method: "DELETE" },
+    ),
+  getFactoryMembers: (factoryId: string) =>
+    requestJson<{ members: FactoryMemberRecord[] }>(
+      `/api/v1/factories/${encodeURIComponent(factoryId)}/members`,
+    ),
+  addFactoryMember: (
+    factoryId: string,
+    body: { email?: string; userId?: string; role?: FactoryRole },
+  ) =>
+    requestJson<{ member: FactoryMemberRecord }>(
+      `/api/v1/factories/${encodeURIComponent(factoryId)}/members`,
+      { method: "POST", body: JSON.stringify(body) },
+    ),
+  updateFactoryMember: (factoryId: string, userId: string, role: FactoryRole) =>
+    requestJson<{ member: FactoryMemberRecord }>(
+      `/api/v1/factories/${encodeURIComponent(factoryId)}/members/${encodeURIComponent(userId)}`,
+      { method: "PATCH", body: JSON.stringify({ role }) },
+    ),
+  removeFactoryMember: (factoryId: string, userId: string) =>
+    requestJson<{ ok: boolean }>(
+      `/api/v1/factories/${encodeURIComponent(factoryId)}/members/${encodeURIComponent(userId)}`,
+      { method: "DELETE" },
+    ),
+  getFactoryInviteCandidates: (factoryId: string) =>
+    requestJson<{ candidates: FactoryInviteCandidate[]; source: string }>(
+      `/api/v1/factories/${encodeURIComponent(factoryId)}/invite-candidates`,
+    ),
+  getFactoryContext: (factoryId: string) =>
+    requestJson<{ context: FactoryUserContextRecord }>(
+      `/api/v1/factories/${encodeURIComponent(factoryId)}/context`,
+    ),
+  updateFactoryContext: (
+    factoryId: string,
+    patch: { preferences?: Record<string, unknown>; sessionSummary?: string | null },
+  ) =>
+    requestJson<{ context: FactoryUserContextRecord }>(
+      `/api/v1/factories/${encodeURIComponent(factoryId)}/context`,
+      { method: "PATCH", body: JSON.stringify(patch) },
+    ),
+  listTargetInvitations: (scope: "organization" | "team" | "factory", targetId: string) =>
+    requestJson<{ invitations: AdminInvitationRecord[] }>(
+      scope === "organization"
+        ? `/api/v1/organizations/${encodeURIComponent(targetId)}/invitations`
+        : scope === "team"
+          ? `/api/v1/teams/${encodeURIComponent(targetId)}/invitations`
+          : `/api/v1/factories/${encodeURIComponent(targetId)}/invitations`,
+    ),
+  createTargetInvitation: (
+    scope: "organization" | "team" | "factory",
+    targetId: string,
+    body: { email: string; role: string; expiresInHours?: number },
+  ) =>
+    requestJson<{ invitation: AdminInvitationRecord; token: string; inviteUrl: string }>(
+      scope === "organization"
+        ? `/api/v1/organizations/${encodeURIComponent(targetId)}/invitations`
+        : scope === "team"
+          ? `/api/v1/teams/${encodeURIComponent(targetId)}/invitations`
+          : `/api/v1/factories/${encodeURIComponent(targetId)}/invitations`,
+      { method: "POST", body: JSON.stringify(body) },
+    ),
+  regenerateTargetInvitation: (
+    scope: "organization" | "team" | "factory",
+    targetId: string,
+    inviteId: string,
+    expiresInHours?: number,
+  ) =>
+    requestJson<{ invitation: AdminInvitationRecord; token: string; inviteUrl: string }>(
+      (scope === "organization"
+        ? `/api/v1/organizations/${encodeURIComponent(targetId)}/invitations/${encodeURIComponent(inviteId)}`
+        : scope === "team"
+          ? `/api/v1/teams/${encodeURIComponent(targetId)}/invitations/${encodeURIComponent(inviteId)}`
+          : `/api/v1/factories/${encodeURIComponent(targetId)}/invitations/${encodeURIComponent(inviteId)}`) +
+        "/regenerate",
+      { method: "POST", body: JSON.stringify(expiresInHours === undefined ? {} : { expiresInHours }) },
+    ),
+  revokeTargetInvitation: (
+    scope: "organization" | "team" | "factory",
+    targetId: string,
+    inviteId: string,
+  ) =>
+    requestJson<{ ok: boolean }>(
+      (scope === "organization"
+        ? `/api/v1/organizations/${encodeURIComponent(targetId)}/invitations/${encodeURIComponent(inviteId)}`
+        : scope === "team"
+          ? `/api/v1/teams/${encodeURIComponent(targetId)}/invitations/${encodeURIComponent(inviteId)}`
+          : `/api/v1/factories/${encodeURIComponent(targetId)}/invitations/${encodeURIComponent(inviteId)}`) +
+        "/revoke",
+      { method: "POST" },
     ),
   regenerateInvitation: (id: string, expiresInHours?: number) =>
     requestJson<{ invitation: AdminInvitationRecord; token: string; inviteUrl: string }>(
@@ -704,10 +951,19 @@ export const api = {
     }),
 
   // Factory Manager Workspaces (/api/v1/factories)
-  listFactories: (params?: { status?: string; limit?: number }) => {
+  listFactories: (params?: {
+    status?: string;
+    limit?: number;
+    kind?: "personal" | "shared";
+    organizationId?: string;
+    teamId?: string;
+  }) => {
     const qs = new URLSearchParams();
     if (params?.status) qs.set("status", params.status);
     if (params?.limit) qs.set("limit", String(params.limit));
+    if (params?.kind) qs.set("kind", params.kind);
+    if (params?.organizationId) qs.set("organizationId", params.organizationId);
+    if (params?.teamId) qs.set("teamId", params.teamId);
     const query = qs.toString();
     return requestJson<{ factories: FactorySummaryItem[] }>(
       `/api/v1/factories${query ? `?${query}` : ""}`,
@@ -727,6 +983,10 @@ export const api = {
       `/api/v1/factories/${encodeURIComponent(factoryId)}${query ? `?${query}` : ""}`,
     );
   },
+  getFactoryEffectiveFactory: (factoryId: string) =>
+    requestJson<EffectiveFactoryResponse>(
+      `/api/v1/factories/${encodeURIComponent(factoryId)}/effective-factory`,
+    ),
   updateFactory: (factoryId: string, body: UpdateFactoryRequest) =>
     requestJson<{ factory: FactoryRecord }>(
       `/api/v1/factories/${encodeURIComponent(factoryId)}`,
@@ -735,6 +995,10 @@ export const api = {
         body: JSON.stringify(body),
       },
     ),
+  deleteFactory: (factoryId: string) =>
+    requestJson<{ ok: boolean }>(`/api/v1/factories/${encodeURIComponent(factoryId)}`, {
+      method: "DELETE",
+    }),
   sendFactoryMessage: (factoryId: string, body: { content: string; author?: string }) =>
     requestJson<{ message: FactoryMessageRecord; event: Record<string, unknown> }>(
       `/api/v1/factories/${encodeURIComponent(factoryId)}/messages`,

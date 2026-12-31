@@ -10,6 +10,7 @@ import { BlueprintGraph } from "@/features/blueprints/components/blueprint-graph
 import { RequestSidebar } from "@/features/requests/components/request-sidebar";
 import { RequestsHome } from "@/features/requests/components/requests-home";
 import { useAnswerGate } from "@/features/requests/hooks/use-answer-gate";
+import { AppFactorySwitcher } from "./factory-switcher";
 import { authCapabilities } from "@/lib/auth-roles";
 import { browserStorage } from "@/lib/browser-storage";
 import { buildRequests } from "@/lib/requests";
@@ -36,6 +37,9 @@ export function HomePageClient() {
     runsLoadedAt,
     gates,
     workspaces,
+    organizations,
+    teams,
+    activeFactoryId,
     coordinatorEnabled,
     loadSnapshot,
     handleCreateCloudRun,
@@ -130,6 +134,7 @@ export function HomePageClient() {
           isSampleMode={isSampleMode}
           user={authState?.authenticated ? authState.user : null}
           onCollapse={() => toggleSidebar(false)}
+          topSlot={showWorkspaces ? <AppFactorySwitcher variant="sidebar" /> : undefined}
         />
       )}
       {mobileSidebarOpen && (
@@ -151,6 +156,7 @@ export function HomePageClient() {
             isSampleMode={isSampleMode}
             user={authState?.authenticated ? authState.user : null}
             onCollapse={() => setMobileSidebarOpen(false)}
+            topSlot={showWorkspaces ? <AppFactorySwitcher variant="sidebar" /> : undefined}
           />
         </div>
       )}

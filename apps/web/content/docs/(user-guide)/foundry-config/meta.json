@@ -2,6 +2,7 @@
   "title": "Foundry Config",
   "pages": [
     "factory-yaml",
+    "organizations-and-teams",
     "repo-factories",
     "workers-and-harnesses",
     "providers",

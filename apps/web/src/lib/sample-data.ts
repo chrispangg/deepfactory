@@ -34,6 +34,8 @@ import type {
   FactoryDetailResponse,
   FactoryMessageRecord,
   FactorySummaryItem,
+  OrganizationRecord,
+  TeamRecord,
 } from "@/types/api";
 
 export const SAMPLE_MODE_WRITE_NOTICE =
@@ -2951,11 +2953,67 @@ export const SAMPLE_ONBOARDING: OnboardingStatus = {
   configuredProviders: 4,
 };
 
+export const SAMPLE_ORGANIZATIONS: OrganizationRecord[] = [
+  {
+    id: "org-sample-acme",
+    name: "Acme Engineering",
+    slug: "acme",
+    createdAt: "2026-12-01T08:00:00.000Z",
+    updatedAt: "2026-12-01T08:00:00.000Z",
+    role: "owner",
+  },
+];
+
+export const SAMPLE_TEAMS: TeamRecord[] = [
+  {
+    id: "team-sample-platform",
+    organizationId: "org-sample-acme",
+    name: "Platform",
+    memberCount: 2,
+    createdAt: "2026-12-01T08:05:00.000Z",
+    updatedAt: "2026-12-01T08:05:00.000Z",
+    role: "admin",
+  },
+  {
+    id: "team-sample-research",
+    organizationId: "org-sample-acme",
+    name: "Research",
+    memberCount: 1,
+    createdAt: "2026-12-01T08:06:00.000Z",
+    updatedAt: "2026-12-01T08:06:00.000Z",
+    role: "member",
+  },
+];
+
 export const SAMPLE_WORKSPACES: FactorySummaryItem[] = [
+  {
+    factory: {
+      id: "pf-sample-ada",
+      name: "Ada's Personal Factory",
+      kind: "personal",
+      ownerUserId: "usr_sample_ada",
+      goal: "Private notes and personal automation.",
+      definitionMode: "auto",
+      definitionName: "acme-engineering",
+      repos: [],
+      status: "active",
+      version: 1,
+      wakeCountWindow: 0,
+      createdAt: "2026-12-01T08:00:00.000Z",
+      updatedAt: "2026-12-01T08:00:00.000Z",
+    },
+    activeRunsCount: 0,
+    activeBlueprintRunsCount: 0,
+    openGatesCount: 0,
+  },
   {
     factory: {
       id: "ws-sample-storefront",
       name: "storefront",
+      organizationId: "org-sample-acme",
+      teamId: "team-sample-platform",
+      ownerUserId: "usr_sample_ada",
+      kind: "shared",
       goal: "Coordinate checkout migration, EgressProxy hardening, and OAuth cleanup.",
       instructions:
         "Prefer small focused PRs with unit tests. Route schema migrations through the Blueprint for signoff.",
@@ -2981,6 +3039,10 @@ export const SAMPLE_WORKSPACES: FactorySummaryItem[] = [
     factory: {
       id: "ws-sample-notes",
       name: "architecture-notes",
+      organizationId: "org-sample-acme",
+      teamId: "team-sample-research",
+      ownerUserId: "usr_sample_ada",
+      kind: "shared",
       goal: "Zero-repo research & planning factory for Q1 platform RFCs.",
       definitionMode: "server",
       definitionName: "acme-engineering",
@@ -3078,6 +3140,30 @@ export function getSampleWorkspaceDetail(factoryId: string): FactoryDetailRespon
     );
     return {
       factory: summary.factory,
+      effectiveFactory: {
+        source: "organization",
+        reason:
+          "Factory definition mode is 'auto' (repository Factory definition applies when present); server fallback: Using the organization default Factory definition 'acme-engineering' for 'Acme Engineering'.",
+        factoryName: "acme-engineering",
+        factorySnapshotId: "snap-sample-org-default",
+        factoryId,
+        organizationId: summary.factory.organizationId,
+        teamId: summary.factory.teamId,
+        definitionMode: summary.factory.definitionMode,
+        definitionName: summary.factory.definitionName,
+      },
+      role: "owner",
+      managerContext: {
+        factoryId,
+        userId: "usr_sample_ada",
+        preferences: {
+          privateInstructions: "Focus on migration risk and PR review follow-ups.",
+          includeSharedLibrary: true,
+        },
+        sessionSummary: "Checkout migration waiting at schema_signoff; EgressProxy hardening review queued.",
+        createdAt: "2026-12-22T08:00:00.000Z",
+        updatedAt: "2026-12-23T09:15:00.000Z",
+      },
       messages: SAMPLE_WORKSPACE_MESSAGES[factoryId] ?? [],
       runs: linkedRuns,
       blueprintRuns: linkedTasks,
@@ -3086,6 +3172,32 @@ export function getSampleWorkspaceDetail(factoryId: string): FactoryDetailRespon
   }
   return {
     factory: summary.factory,
+    effectiveFactory:
+      summary.factory.kind === "personal"
+        ? {
+            source: "instance",
+            reason:
+              "Personal Factory always uses the server default Factory definition 'acme-engineering'.",
+            factoryName: "acme-engineering",
+            factoryId,
+          }
+        : {
+            source: "organization",
+            reason: `Factory definition mode is '${summary.factory.definitionMode}'; using the organization default Factory definition 'acme-engineering' for 'Acme Engineering'.`,
+            factoryName: "acme-engineering",
+            factorySnapshotId: "snap-sample-org-default",
+            factoryId,
+            organizationId: summary.factory.organizationId,
+            teamId: summary.factory.teamId,
+          },
+    role: "owner",
+    managerContext: {
+      factoryId,
+      userId: "usr_sample_ada",
+      preferences: { includeSharedLibrary: true },
+      createdAt: summary.factory.createdAt,
+      updatedAt: summary.factory.updatedAt,
+    },
     messages: SAMPLE_WORKSPACE_MESSAGES[factoryId] ?? [],
     runs: [],
     blueprintRuns: [],

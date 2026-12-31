@@ -363,7 +363,7 @@ sandbox: { provider: local }
 
   test("enforces RBAC (viewer read-only 403 on writes, operator/admin write) and CSRF policy", async () => {
     const auth: ControlPlaneAuthConfig = { enabled: true };
-    const { handler } = createTestServer({ auth });
+    const { handler, stateStore } = createTestServer({ auth });
 
     // Unauthenticated -> 401
     expect((await handler(new Request("http://127.0.0.1/api/v1/workspaces"))).status).toBe(401);
@@ -424,6 +424,8 @@ sandbox: { provider: local }
     );
     expect(created.status).toBe(201);
     const { workspace } = (await created.json()) as { workspace: FactoryRecord };
+    const vera = await stateStore.auth!.getUserByEmail("vera@example.com");
+    await stateStore.tenancy!.upsertFactoryMember(workspace.id, vera!.id, "viewer");
 
     // Viewer cannot PATCH, post message, or attach
     for (const req of [
