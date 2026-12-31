@@ -110,6 +110,31 @@ BEGIN
     VALUES ('team-default', owner_id, 'admin', now_ts)
     ON CONFLICT (team_id, user_id) DO NOTHING;
 
+    -- Materialize legacy access as explicit membership on the default org/team instead of
+    -- reintroducing a global read-all bypass. Existing roles map to the closest Factory role.
+    INSERT INTO organization_members (organization_id, user_id, role, created_at)
+    SELECT 'org-default', u.id, CASE WHEN u.role = 'admin' THEN 'admin' ELSE 'member' END, now_ts
+    FROM auth_users u
+    ON CONFLICT (organization_id, user_id) DO NOTHING;
+    INSERT INTO team_members (team_id, user_id, role, created_at)
+    SELECT 'team-default', u.id, CASE WHEN u.role = 'admin' THEN 'admin' ELSE 'member' END, now_ts
+    FROM auth_users u
+    ON CONFLICT (team_id, user_id) DO NOTHING;
+
+    INSERT INTO factory_members (factory_id, user_id, role, created_at)
+    SELECT f.id, u.id,
+      CASE
+        WHEN f.owner_user_id = u.id OR (f.owner_user_id IS NULL AND u.id = owner_id) THEN 'owner'
+        WHEN u.role = 'viewer' THEN 'viewer'
+        WHEN u.role IN ('operator', 'member') THEN 'manager'
+        ELSE 'owner'
+      END,
+      now_ts
+    FROM factories f
+    CROSS JOIN auth_users u
+    WHERE f.organization_id IS NULL AND COALESCE(f.kind, 'shared') <> 'personal'
+    ON CONFLICT (factory_id, user_id) DO NOTHING;
+
     UPDATE factories
     SET organization_id = 'org-default',
         team_id = 'team-default',

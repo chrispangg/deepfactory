@@ -100,7 +100,7 @@ Instance roles are `admin` (instance admin), `member` (standard user), and legac
 | `admin` | Instance admin: manages users/invitations, providers, harnesses, server factory settings/routes, and server administration (`/api/v1/users*`, `/api/v1/invitations*`, `/api/v1/providers*`, `/api/v1/repo-secrets`, `PUT /api/v1/factory/files`, global analytics). May manage organization/team/Factory membership metadata, but has **no implicit read/access to Factory content** (Factory, Task, Run, Library, Gates, Questions, diffs, SSE) unless explicitly a Factory member/owner (or owner of its personal Factory) |
 | `member` | Standard signed-in user: accesses only their personal Factory plus Factories they belong to via Factory/org/team membership (`factory_members`). Can create a shared Factory, which makes them its owner. Admin-only routes return `403` |
 | `operator` | Legacy global role (accepted for older keys/configs): treated as a standard unscoped user for membership checks; no global content read-all. Cannot manage users/invitations, providers, repo secrets, server factory files, or global analytics |
-| `viewer` | Legacy read-only role if present in an upgraded database: can read Factory content only where they have a Factory membership, and all mutating requests return `403 Forbidden` |
+| `viewer` | Legacy read-only role: can read Factory content only where they have a Factory membership (upgraded databases materialize explicit legacy memberships on the default shared Factory), and all mutating requests return `403 Forbidden` |
 
 ### Factory-Scoped Keys & Roles
 

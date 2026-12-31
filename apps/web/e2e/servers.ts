@@ -11,5 +11,7 @@ export const SITE_URL = "http://127.0.0.1:4396";
 /** Runs `parallel-factory`, where three stages run at the same time and two of them ask for approval. */
 export const PARALLEL_URL = "http://127.0.0.1:4397";
 export const VIEWER_KEY = "e2e-viewer-key";
+/** Seeded shared Factory that operator and viewer both belong to. */
+export const SHARED_FACTORY_ID = "ws-e2e-shared";
 export const OPERATOR_KEY = "e2e-operator-key";
 export const ADMIN_KEY = "e2e-admin-key";

@@ -1458,6 +1458,11 @@ function createSqliteTenancyStore(sqlite: Database): TenancyStore {
         )?.count ?? 0,
       );
       const legacyMigration = unownedCount > 0;
+      const legacyUsers = legacyMigration
+        ? all<Record<string, unknown>>(
+            "SELECT id, role FROM auth_users ORDER BY created_at ASC, id ASC",
+          )
+        : [];
       let org: OrganizationRecord;
       if (membership) {
         org = mapRawOrganizationRow(membership);
@@ -1515,6 +1520,32 @@ function createSqliteTenancyStore(sqlite: Database): TenancyStore {
         input.ownerUserId,
         now,
       );
+      if (legacyMigration) {
+        // Materialize legacy access as explicit membership on the default org/team instead of
+        // reintroducing a global read-all bypass. Existing roles map to the closest Factory role.
+        for (const user of legacyUsers) {
+          const userId = String(user.id);
+          const orgRole = user.role === "admin" ? "admin" : "member";
+          run(
+            `INSERT INTO organization_members (organization_id, user_id, role, created_at)
+             VALUES (?, ?, ?, ?)
+             ON CONFLICT(organization_id, user_id) DO NOTHING`,
+            org.id,
+            userId,
+            orgRole,
+            now,
+          );
+          run(
+            `INSERT INTO team_members (team_id, user_id, role, created_at)
+             VALUES (?, ?, ?, ?)
+             ON CONFLICT(team_id, user_id) DO NOTHING`,
+            team.id,
+            userId,
+            orgRole === "admin" ? "admin" : "member",
+            now,
+          );
+        }
+      }
       // Assign any legacy shared factories without an organization to this default org/team.
       const unowned = all<Record<string, unknown>>(
         "SELECT * FROM factories WHERE organization_id IS NULL AND (kind IS NULL OR kind != 'personal')",
@@ -1530,6 +1561,17 @@ function createSqliteTenancyStore(sqlite: Database): TenancyStore {
           String(factory.id),
         );
         insertFactoryMember(String(factory.id), owner, "owner", now);
+        for (const user of legacyUsers) {
+          const userId = String(user.id);
+          if (userId === owner) continue;
+          const memberRole =
+            user.role === "viewer"
+              ? "viewer"
+              : user.role === "admin"
+                ? "owner"
+                : "manager";
+          insertFactoryMember(String(factory.id), userId, memberRole, now);
+        }
       }
       return { organization: org, team };
     },

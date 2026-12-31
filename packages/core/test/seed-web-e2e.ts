@@ -12,6 +12,10 @@ const accounts = [
   { name: "omar", email: "omar@example.com", role: "member", key: "e2e-operator-key" },
   { name: "vera", email: "vera@example.com", role: "viewer", key: "e2e-viewer-key" },
 ];
+// Shared Factory used by signed-in browser tests so the viewer reads work the operator starts
+// through an explicit Factory viewer membership. Keep in sync with SHARED_FACTORY_ID in
+// apps/web/e2e/servers.ts.
+const SHARED_FACTORY_ID = "ws-e2e-shared";
 const now = Date.now();
 const hash = await hashPassword("password123");
 for (const account of accounts) {
@@ -48,4 +52,29 @@ for (const account of accounts) {
       );
   }
 }
+// Sign-in tests need more than each account's private Personal Factory: give omar's shared
+// Factory an explicit viewer membership for vera (and no implicit global content access for ada).
+const shared = await store.getFactory(SHARED_FACTORY_ID);
+if (!shared) {
+  const { organization, team } = await store.tenancy!.ensureDefaultOrganization({
+    ownerUserId: "usr_ada",
+    ownerName: "ada",
+  });
+  const timestamp = new Date(now).toISOString();
+  await store.createFactory({
+    id: SHARED_FACTORY_ID,
+    name: "E2E Shared Factory",
+    definitionMode: "auto",
+    repos: [],
+    status: "active",
+    kind: "shared",
+    organizationId: organization.id,
+    teamId: team.id,
+    ownerUserId: "usr_omar",
+    createdAt: timestamp,
+    updatedAt: timestamp,
+  });
+}
+await store.tenancy!.upsertFactoryMember(SHARED_FACTORY_ID, "usr_omar", "owner");
+await store.tenancy!.upsertFactoryMember(SHARED_FACTORY_ID, "usr_vera", "viewer");
 store.close();

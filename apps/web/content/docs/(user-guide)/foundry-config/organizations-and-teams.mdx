@@ -59,7 +59,8 @@ Existing pre-tenancy Factories keep their IDs and all Tasks, Runs, Library docum
 
 - A default organization (`org-default`, `Default Organization`) and default team (`team-default`, `Default Team`) are created when legacy shared Factories exist, owned by the first active instance admin.
 - Legacy shared Factories are assigned to that default organization/team with `ownerUserId` set and an explicit `owner` membership for the admin.
+- Legacy accounts are added to the default organization/team and receive explicit Factory memberships mapped from their legacy global role: `admin` → `owner`, `member`/`operator` → `manager`, and `viewer` → `viewer`. Read-only legacy viewers stay read-only, and access still comes from membership rows rather than a global read-all bypass.
 - Every existing account receives a private Personal Factory (`kind: "personal"`, owner-only, no organization/team).
 - Legacy `/api/v1/workspaces` aliases and `workspaceId` fields keep working alongside canonical `/api/v1/factories` and `factoryId`.
 
-Global static admin/operator/viewer keys no longer read every Factory by default: add explicit Factory membership or use a factory-scoped key for machine access. See [Security & Networking](/docs/self-hosting/security-and-networking#roles).
+New Factories and newly created accounts get no implicit content access: add explicit Factory membership or use a factory-scoped key for machine access. Global static admin/operator/viewer keys no longer read every Factory by default. See [Security & Networking](/docs/self-hosting/security-and-networking#roles).

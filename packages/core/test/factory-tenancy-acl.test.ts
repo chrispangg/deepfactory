@@ -670,6 +670,12 @@ describe("organization, team and Factory tenancy with membership ACLs", () => {
       "INSERT INTO auth_users (id, name, email, email_verified, role, disabled, created_at, updated_at) VALUES (?, ?, ?, 1, ?, 0, ?, ?)",
     ).run("u-member", "Member", "member@example.com", "member", now, now);
     raw.query(
+      "INSERT INTO auth_users (id, name, email, email_verified, role, disabled, created_at, updated_at) VALUES (?, ?, ?, 1, ?, 0, ?, ?)",
+    ).run("u-operator", "Operator", "operator@example.com", "operator", now + 1, now + 1);
+    raw.query(
+      "INSERT INTO auth_users (id, name, email, email_verified, role, disabled, created_at, updated_at) VALUES (?, ?, ?, 1, ?, 0, ?, ?)",
+    ).run("u-viewer", "Viewer", "viewer@example.com", "viewer", now + 2, now + 2);
+    raw.query(
       "INSERT INTO factories (id, name, goal, definition_mode, repos_json, status, version, wake_count_window, next_task_seq, created_at, updated_at) VALUES (?, ?, ?, 'auto', '[]', 'active', 0, 0, 1, ?, ?)",
     ).run("ws-legacy", "Legacy Factory", "Keep me", new Date(now).toISOString(), new Date(now).toISOString());
     raw.close();
@@ -691,11 +697,25 @@ describe("organization, team and Factory tenancy with membership ACLs", () => {
       teamId: "team-default",
       ownerUserId: "u-admin",
     });
-    expect(members.some((m) => m.userId === "u-admin" && m.role === "owner")).toBe(true);
+    const memberRoles = Object.fromEntries(members.map((m) => [m.userId, m.role]));
+    expect(memberRoles).toEqual({
+      "u-admin": "owner",
+      "u-member": "manager",
+      "u-operator": "manager",
+      "u-viewer": "viewer",
+    });
     expect(orgs.some((o) => o.id === "org-default")).toBe(true);
     expect(orgMembers.some((m) => m.userId === "u-admin" && m.role === "owner")).toBe(true);
+    expect(
+      orgMembers.some((m) => m.userId === "u-viewer" && m.role === "member"),
+    ).toBe(true);
     expect(teams.some((t) => t.id === "team-default" && t.organizationId === "org-default")).toBe(true);
-    expect(personals.map((f) => f.ownerUserId).sort()).toEqual(["u-admin", "u-member"]);
+    expect(personals.map((f) => f.ownerUserId).sort()).toEqual([
+      "u-admin",
+      "u-member",
+      "u-operator",
+      "u-viewer",
+    ]);
     expect(personals.every((f) => f.kind === "personal" && !f.organizationId && !f.teamId)).toBe(true);
   });
 
