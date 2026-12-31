@@ -208,7 +208,7 @@ describe("Coordinator Turn Runner (PR 1.3)", () => {
                       id: "call_list_2",
                       type: "function",
                       function: {
-                        name: "list_workspace_runs",
+                        name: "list_factory_runs",
                         arguments: JSON.stringify({ limit: 5 }),
                       },
                     },
@@ -580,7 +580,7 @@ describe("Coordinator Turn Runner (PR 1.3)", () => {
         }
         return {
           text: "",
-          toolCalls: [{ id: `tc_${calls}`, name: "list_workspace_runs", arguments: {} }],
+          toolCalls: [{ id: `tc_${calls}`, name: "list_factory_runs", arguments: {} }],
           model: "loop-stub",
           stopReason: "tool_use",
         };
@@ -841,7 +841,7 @@ describe("Coordinator Turn Runner (PR 1.3)", () => {
         calls += 1;
         return {
           text: "",
-          toolCalls: [{ id: "tc_1", name: "list_workspace_runs", arguments: {} }],
+          toolCalls: [{ id: "tc_1", name: "list_factory_runs", arguments: {} }],
           model: "pricey",
           stopReason: "tool_use",
           usage: { inputTokens: 800, outputTokens: 400, costUsd: 0.5 },

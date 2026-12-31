@@ -972,6 +972,7 @@ describe("PR 2.2: Board & ACL-Gated Library Tools, Portable Sandbox & Auto-Conte
       })) as { run: { id: string } };
       const storedSpawned = await stateStore.getRun(spawned.run.id);
       expect(storedSpawned?.inputs?.allowedWritePaths).toEqual(["docs/sync-notes.md"]);
+      expect(storedSpawned?.inputs?.taskId).toBe(created1.task.id);
       expect(storedSpawned?.inputs?.projectTaskId).toBe(created1.task.id);
 
       let df1 = await stateStore.getTask(workspace.id, created1.task.id);
@@ -1006,7 +1007,7 @@ describe("PR 2.2: Board & ACL-Gated Library Tools, Portable Sandbox & Auto-Conte
         },
       });
       await stateStore.updateTask(workspace.id, created2.task.id, { status: "in_progress" });
-      const { syncRunOutcomeToTasks } = await import("../src/project-task-sync.ts");
+      const { syncRunOutcomeToTasks } = await import("../src/task-run-sync.ts");
       const latestRun2 = (await stateStore.getRun(spawned2.run.id))!;
       await syncRunOutcomeToTasks(stateStore, latestRun2, (t, a) =>
         taskEvents.push({ task: t, action: a }),
@@ -1035,17 +1036,17 @@ describe("PR 2.2: Board & ACL-Gated Library Tools, Portable Sandbox & Auto-Conte
       })) as { task: TaskRecord };
       expect(created4.task.taskKey).toBe("DF-4");
 
-      const startedBp = (await executeCoordinatorTool(toolCtx, "start_blueprint_task", {
+      const startedBp = (await executeCoordinatorTool(toolCtx, "start_blueprint_run", {
         prompt: "Run gated blueprint",
         taskKey: "DF-4",
         deliverablePaths: ["docs/blueprint-spec.md"],
-      })) as { task: { id: string } };
+      })) as { run: { id: string } };
 
       let df4 = await stateStore.getTask(workspace.id, created4.task.id);
       expect(df4?.status).toBe("in_progress");
-      expect(df4?.linkedBlueprintRunIds).toContain(startedBp.task.id);
+      expect(df4?.linkedRunIds).toContain(startedBp.run.id);
 
-      const pausedOutcome = await orchestrator.runUntilBlocked(startedBp.task.id);
+      const pausedOutcome = await orchestrator.runUntilBlocked(startedBp.run.id);
       expect(pausedOutcome.task.status).toBe("waiting_on_gate");
       expect(pausedOutcome.openGate).toBeDefined();
 
@@ -1063,7 +1064,7 @@ describe("PR 2.2: Board & ACL-Gated Library Tools, Portable Sandbox & Auto-Conte
       df4 = await stateStore.getTask(workspace.id, created4.task.id);
       expect(df4?.status).toBe("in_progress");
 
-      const finishedOutcome = await orchestrator.runUntilBlocked(startedBp.task.id);
+      const finishedOutcome = await orchestrator.runUntilBlocked(startedBp.run.id);
       expect(finishedOutcome.task.status).toBe("completed");
       df4 = await stateStore.getTask(workspace.id, created4.task.id);
       expect(df4?.status).toBe("done");

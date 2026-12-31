@@ -105,7 +105,6 @@ CREATE TABLE IF NOT EXISTS tasks (
   tags_json TEXT NOT NULL DEFAULT '[]',
   notes TEXT,
   linked_run_ids_json TEXT NOT NULL DEFAULT '[]',
-  linked_blueprint_run_ids_json TEXT NOT NULL DEFAULT '[]',
   pr_refs_json TEXT NOT NULL DEFAULT '[]',
   version INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
@@ -729,6 +728,16 @@ function escapeLikePattern(prefix: string): string {
   return prefix.replace(/[\\%_]/g, (ch) => `\\${ch}`);
 }
 
+function mergeTaskLinkIds(...lists: Array<string[] | undefined>): string[] {
+  const out: string[] = [];
+  for (const list of lists) {
+    for (const id of list ?? []) {
+      if (!out.includes(id)) out.push(id);
+    }
+  }
+  return out;
+}
+
 function mapTaskRow(row: typeof schema.tasks.$inferSelect): TaskRecord {
   return {
     id: row.id,
@@ -742,7 +751,6 @@ function mapTaskRow(row: typeof schema.tasks.$inferSelect): TaskRecord {
     tags: JSON.parse(row.tagsJson || "[]") as string[],
     ...(row.notes != null ? { notes: row.notes } : {}),
     linkedRunIds: JSON.parse(row.linkedRunIdsJson || "[]") as string[],
-    linkedBlueprintRunIds: JSON.parse(row.linkedBlueprintRunIdsJson || "[]") as string[],
     prRefs: JSON.parse(row.prRefsJson || "[]") as TaskPrRef[],
     version: row.version,
     createdAt: row.createdAt,
@@ -763,7 +771,6 @@ function mapRawTaskRow(row: Record<string, unknown>): TaskRecord {
     tags: JSON.parse(String(row.tags_json || "[]")) as string[],
     ...(row.notes != null ? { notes: String(row.notes) } : {}),
     linkedRunIds: JSON.parse(String(row.linked_run_ids_json || "[]")) as string[],
-    linkedBlueprintRunIds: JSON.parse(String(row.linked_blueprint_run_ids_json || "[]")) as string[],
     prRefs: JSON.parse(String(row.pr_refs_json || "[]")) as TaskPrRef[],
     version: Number(row.version ?? 0),
     createdAt: String(row.created_at),
@@ -850,6 +857,7 @@ export class SqliteStateStore implements StateStore {
     this.upgradeLegacySchema();
     this.sqlite.exec(SQLITE_DDL);
     this.ensureLegacyColumns();
+    this.migrateTaskLinkedRuns();
     this.db = drizzle(this.sqlite, { schema });
   }
 
@@ -979,6 +987,49 @@ export class SqliteStateStore implements StateStore {
       CREATE INDEX IF NOT EXISTS idx_runs_factory ON runs (factory_id, updated_at DESC);
       CREATE INDEX IF NOT EXISTS idx_blueprint_runs_factory ON blueprint_runs (factory_id, updated_at DESC);
     `);
+  }
+
+  /**
+   * Ticket 2: merge `linked_blueprint_run_ids_json` into `linked_run_ids_json` (dedup, preserving
+   * order) and drop the legacy column. Idempotent; fresh databases never have the old column.
+   */
+  private migrateTaskLinkedRuns(): void {
+    const columns = new Set(
+      this.sqlite
+        .query<{ name: string }, []>("PRAGMA table_info(tasks)")
+        .all()
+        .map((c) => c.name),
+    );
+    if (!columns.has("linked_blueprint_run_ids_json")) return;
+    const tx = this.sqlite.transaction(() => {
+      const rows = this.sqlite
+        .query<Record<string, unknown>, []>(
+          "SELECT id, linked_run_ids_json, linked_blueprint_run_ids_json FROM tasks",
+        )
+        .all();
+      for (const row of rows) {
+        const parse = (raw: unknown): string[] => {
+          if (typeof raw !== "string" || !raw.trim()) return [];
+          try {
+            const value = JSON.parse(raw) as unknown;
+            return Array.isArray(value)
+              ? value.filter((v): v is string => typeof v === "string")
+              : [];
+          } catch {
+            return [];
+          }
+        };
+        const merged = mergeTaskLinkIds(
+          parse(row.linked_run_ids_json),
+          parse(row.linked_blueprint_run_ids_json),
+        );
+        this.sqlite
+          .query("UPDATE tasks SET linked_run_ids_json = ? WHERE id = ?")
+          .run(JSON.stringify(merged), String(row.id));
+      }
+      this.sqlite.exec("ALTER TABLE tasks DROP COLUMN linked_blueprint_run_ids_json");
+    });
+    tx();
   }
 
   close(): void {
@@ -2702,8 +2753,11 @@ export class SqliteStateStore implements StateStore {
     const status: TaskStatus = input.status ?? "queued";
     const priority: TaskPriority = input.priority ?? "medium";
     const tags = input.tags ?? [];
-    const linkedRunIds = input.linkedRunIds ?? [];
-    const linkedBlueprintRunIds = input.linkedBlueprintRunIds ?? [];
+    const linkedRunIds = mergeTaskLinkIds(
+      input.linkedRunIds,
+      input.linkedBlueprintRunIds,
+      input.linkedTaskIds,
+    );
     const prRefs = input.prRefs ?? [];
 
     const tx = this.sqlite.transaction((): TaskRecord => {
@@ -2731,7 +2785,6 @@ export class SqliteStateStore implements StateStore {
           tagsJson: JSON.stringify(tags),
           notes: input.notes ?? null,
           linkedRunIdsJson: JSON.stringify(linkedRunIds),
-          linkedBlueprintRunIdsJson: JSON.stringify(linkedBlueprintRunIds),
           prRefsJson: JSON.stringify(prRefs),
           version: 0,
           createdAt,
@@ -2866,13 +2919,18 @@ export class SqliteStateStore implements StateStore {
         sets.push("notes = ?");
         params.push(patch.notes);
       }
-      if (patch.linkedRunIds !== undefined) {
+      if (
+        patch.linkedRunIds !== undefined ||
+        patch.linkedBlueprintRunIds !== undefined ||
+        patch.linkedTaskIds !== undefined
+      ) {
+        const next = mergeTaskLinkIds(
+          patch.linkedRunIds ?? current.linkedRunIds,
+          patch.linkedBlueprintRunIds,
+          patch.linkedTaskIds,
+        );
         sets.push("linked_run_ids_json = ?");
-        params.push(JSON.stringify(patch.linkedRunIds));
-      }
-      if (patch.linkedBlueprintRunIds !== undefined) {
-        sets.push("linked_blueprint_run_ids_json = ?");
-        params.push(JSON.stringify(patch.linkedBlueprintRunIds));
+        params.push(JSON.stringify(next));
       }
       if (patch.prRefs !== undefined) {
         sets.push("pr_refs_json = ?");

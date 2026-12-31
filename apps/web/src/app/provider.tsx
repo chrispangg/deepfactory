@@ -342,6 +342,7 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
       if (missedEvents) refresh();
       missedEvents = false;
     });
+    es.addEventListener("blueprint_run_created", refresh);
     es.addEventListener("blueprint_run_updated", refresh);
     es.addEventListener("run_updated", (event) => {
       const { payload } = JSON.parse((event as MessageEvent<string>).data) as { payload: RunRecord };

@@ -297,6 +297,16 @@ function escapeLikePattern(prefix: string): string {
   return prefix.replace(/[\\%_]/g, (ch) => `\\${ch}`);
 }
 
+function mergeTaskLinkIds(...lists: Array<string[] | undefined>): string[] {
+  const out: string[] = [];
+  for (const list of lists) {
+    for (const id of list ?? []) {
+      if (!out.includes(id)) out.push(id);
+    }
+  }
+  return out;
+}
+
 function mapTaskRow(row: Record<string, unknown>): TaskRecord {
   return {
     id: String(row.id),
@@ -310,8 +320,6 @@ function mapTaskRow(row: Record<string, unknown>): TaskRecord {
     tags: row.tags_json != null ? parseJson<string[]>(row.tags_json) : [],
     ...(row.notes != null ? { notes: String(row.notes) } : {}),
     linkedRunIds: row.linked_run_ids_json != null ? parseJson<string[]>(row.linked_run_ids_json) : [],
-    linkedBlueprintRunIds:
-      row.linked_blueprint_run_ids_json != null ? parseJson<string[]>(row.linked_blueprint_run_ids_json) : [],
     prRefs: row.pr_refs_json != null ? parseJson<TaskPrRef[]>(row.pr_refs_json) : [],
     version: Number(row.version ?? 0),
     createdAt: asIso(row.created_at),
@@ -2164,8 +2172,11 @@ export class PgStateStore implements StateStore {
     const status: TaskStatus = input.status ?? "queued";
     const priority: TaskPriority = input.priority ?? "medium";
     const tags = input.tags ?? [];
-    const linkedRunIds = input.linkedRunIds ?? [];
-    const linkedBlueprintRunIds = input.linkedBlueprintRunIds ?? [];
+    const linkedRunIds = mergeTaskLinkIds(
+      input.linkedRunIds,
+      input.linkedBlueprintRunIds,
+      input.linkedTaskIds,
+    );
     const prRefs = input.prRefs ?? [];
 
     return this.pg.transaction(async (pg) => {
@@ -2180,8 +2191,8 @@ export class PgStateStore implements StateStore {
 
       const res = await pg.query(
         `INSERT INTO tasks
-         (id, factory_id, task_key, parent_task_id, title, description, status, priority, tags_json, notes, linked_run_ids_json, linked_blueprint_run_ids_json, pr_refs_json, version, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 0, $14::timestamptz, $15::timestamptz)
+         (id, factory_id, task_key, parent_task_id, title, description, status, priority, tags_json, notes, linked_run_ids_json, pr_refs_json, version, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 0, $13::timestamptz, $14::timestamptz)
          RETURNING *`,
         [
           id,
@@ -2195,7 +2206,6 @@ export class PgStateStore implements StateStore {
           JSON.stringify(tags),
           input.notes ?? null,
           JSON.stringify(linkedRunIds),
-          JSON.stringify(linkedBlueprintRunIds),
           JSON.stringify(prRefs),
           createdAt,
           updatedAt,
@@ -2214,7 +2224,6 @@ export class PgStateStore implements StateStore {
         tags,
         ...(input.notes !== undefined ? { notes: input.notes } : {}),
         linkedRunIds,
-        linkedBlueprintRunIds,
         prRefs,
         version: 0,
         createdAt,
@@ -2339,13 +2348,18 @@ export class PgStateStore implements StateStore {
         sets.push(`notes = $${idx++}`);
         params.push(patch.notes);
       }
-      if (patch.linkedRunIds !== undefined) {
+      if (
+        patch.linkedRunIds !== undefined ||
+        patch.linkedBlueprintRunIds !== undefined ||
+        patch.linkedTaskIds !== undefined
+      ) {
+        const next = mergeTaskLinkIds(
+          patch.linkedRunIds ?? current.linkedRunIds,
+          patch.linkedBlueprintRunIds,
+          patch.linkedTaskIds,
+        );
         sets.push(`linked_run_ids_json = $${idx++}`);
-        params.push(JSON.stringify(patch.linkedRunIds));
-      }
-      if (patch.linkedBlueprintRunIds !== undefined) {
-        sets.push(`linked_blueprint_run_ids_json = $${idx++}`);
-        params.push(JSON.stringify(patch.linkedBlueprintRunIds));
+        params.push(JSON.stringify(next));
       }
       if (patch.prRefs !== undefined) {
         sets.push(`pr_refs_json = $${idx++}`);

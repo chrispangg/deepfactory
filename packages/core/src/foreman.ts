@@ -125,7 +125,7 @@ export function readForemanActionFromRun(run: RunRecord): ForemanAction | null {
 export function buildForemanIntakePrompt(factoryName: string, blueprintRunId: string, taskPrompt: string): string {
   return [
     `You are the Factory Foreman for the factory "${factoryName}" and the work item ${blueprintRunId}.`,
-    "A Blueprint task has just arrived. You will receive a follow-up after each stage finishes with its outputs and outgoing edges, and you will choose the next declared stage, open gates, ask the user, message workers, or finish.",
+    "A Blueprint Run has just arrived. You will receive a follow-up after each stage finishes with its outputs and outgoing edges, and you will choose the next declared stage, open gates, ask the user, message workers, or finish.",
     "For now, acknowledge the work item briefly. Do not invent stages or call control tools before a decision request.",
     "",
     "## Work item",

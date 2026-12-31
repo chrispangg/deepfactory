@@ -437,6 +437,10 @@ export interface BlueprintRunRecord {
   scopeStack: ScopeFrame[];
   /** Why the task failed, when none of its runs can say. */
   errorMessage?: string;
+  /** Final or stage pull request URL, derived from its runs when exposed by the API. */
+  prUrl?: string;
+  /** Pull request references produced by its runs, derived when exposed by the API. */
+  prRefs?: TaskPrRef[];
   /** What this task may use, where that differs from the server's limits. */
   budget?: TaskBudget;
   /** When someone last retried it. Stages from before that don't count towards the stage limit. */
@@ -544,8 +548,12 @@ export interface InlineSubagentRecord {
   usage?: UsageMetrics;
 }
 
+export type RunKind = "agent" | "blueprint";
+
 export interface RunRecord {
   id: string;
+  /** API discriminator for a Cloud Agent Run. Not persisted as a column. */
+  kind?: "agent";
   /** Present for Factory Blueprint runs; omitted for standalone Cloud Agent Runs. */
   blueprintRunId?: string;
   /** Optional Factory Manager workspace this run belongs to. */
@@ -740,8 +748,8 @@ export interface TaskRecord {
   priority: TaskPriority;
   tags: string[];
   notes?: string;
+  /** Top-level Run IDs (Agent `run-*` and Blueprint Run `task-*`) linked to this Task. */
   linkedRunIds: string[];
-  linkedBlueprintRunIds: string[];
   prRefs: TaskPrRef[];
   version: number;
   createdAt: string;
@@ -759,7 +767,10 @@ export interface TaskCreateInput {
   tags?: string[];
   notes?: string;
   linkedRunIds?: string[];
+  /** @deprecated Blueprint Run link alias merged into `linkedRunIds`. */
   linkedBlueprintRunIds?: string[];
+  /** @deprecated Legacy Task link alias merged into `linkedRunIds`. */
+  linkedTaskIds?: string[];
   prRefs?: TaskPrRef[];
   createdAt: string;
   updatedAt?: string;
@@ -774,7 +785,10 @@ export interface TaskUpdatePatch {
   tags?: string[];
   notes?: string | null;
   linkedRunIds?: string[];
+  /** @deprecated Blueprint Run link alias mapped into `linkedRunIds`. */
   linkedBlueprintRunIds?: string[];
+  /** @deprecated Legacy Task link alias mapped into `linkedRunIds`. */
+  linkedTaskIds?: string[];
   prRefs?: TaskPrRef[];
   updatedAt?: string;
 }

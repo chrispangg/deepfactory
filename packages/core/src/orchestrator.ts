@@ -57,7 +57,7 @@ import {
   syncBlueprintRunGateOpenedToTasks,
   syncBlueprintRunFinishedToTasks,
   type TaskUpdatedCallback,
-} from "./project-task-sync.ts";
+} from "./task-run-sync.ts";
 import type { RepoFactories } from "./repo-factories.ts";
 import { assertRepoStart } from "./repo-spec.ts";
 import { ScorerEngine } from "./scorer-engine.ts";
@@ -124,16 +124,20 @@ export interface OrchestratorOptions {
    * to 1. With 0, the task fails instead.
    */
   maxStageRestarts?: number;
+  onTaskUpdated?: TaskUpdatedCallback;
+  /** @deprecated Use `onTaskUpdated`. */
   onProjectTaskUpdated?: TaskUpdatedCallback;
 }
 
 export interface StartTaskRequest {
   prompt: string;
-  /** Optional Factory Manager workspace ID owning this Blueprint task. */
+  /** Optional Factory ID owning this Blueprint Run. */
   factoryId?: string;
-  /** Optional Project Task Board ID linked to this Blueprint task for automatic status/PR syncing. */
+  /** Optional board Task ID linked to this Blueprint Run for automatic status/PR syncing. */
+  taskId?: string;
+  /** @deprecated Legacy alias for `taskId`. */
   projectTaskId?: string;
-  /** Optional explicit normalized Workspace Library paths stage runs are permitted to write. */
+  /** Optional explicit normalized Factory Library paths stage runs are permitted to write. */
   allowedWritePaths?: string[];
   triggerSource?: string;
   triggerPayload?: Record<string, unknown>;
@@ -417,7 +421,7 @@ export class BlueprintOrchestrator {
   private readonly leases = new Set<{ blueprintRunId: string; owner: string }>();
   private readonly pushes = new Set<Promise<void>>();
   private coordinatorWakeCallback?: (factoryId: string, delayMs: number) => void;
-  private onProjectTaskUpdated?: TaskUpdatedCallback;
+  private onTaskUpdated?: TaskUpdatedCallback;
   private stopped = false;
 
   constructor(options: OrchestratorOptions) {
@@ -426,7 +430,7 @@ export class BlueprintOrchestrator {
     this.scorerEngine = options.scorerEngine ?? new ScorerEngine({ stateStore: options.stateStore });
     this.notifiers = options.notifiers ?? [];
     this.onEvent = options.onEvent;
-    this.onProjectTaskUpdated = options.onProjectTaskUpdated;
+    this.onTaskUpdated = options.onTaskUpdated ?? options.onProjectTaskUpdated;
     this.maxSteps = options.maxSteps ?? DEFAULT_MAX_STEPS;
     this.leaseTtlMs = options.leaseTtlMs ?? 60_000;
     this.coordinatorDebounceMs = Math.max(0, options.coordinatorDebounceMs ?? DEFAULT_COORDINATOR_DEBOUNCE_MS);
@@ -505,11 +509,12 @@ export class BlueprintOrchestrator {
         ? normalizeAllowedWritePaths(req.allowedWritePaths)
         : undefined;
 
+    const taskId = req.taskId ?? req.projectTaskId;
     const triggerPayload =
-      req.repo || req.triggerPayload || req.projectTaskId || allowedWritePaths
+      req.repo || req.triggerPayload || taskId || allowedWritePaths
         ? {
             ...(req.triggerPayload ?? {}),
-            ...(req.projectTaskId ? { _projectTaskId: req.projectTaskId } : {}),
+            ...(taskId ? { _taskId: taskId, _projectTaskId: taskId } : {}),
             ...(allowedWritePaths && allowedWritePaths.length > 0
               ? { _allowedWritePaths: allowedWritePaths }
               : {}),
@@ -612,7 +617,7 @@ export class BlueprintOrchestrator {
     const updatedGate = (await this.stateStore.getGate(gateId))!;
     if (task.factoryId) {
       try {
-        await syncBlueprintRunGateAnsweredToTasks(this.stateStore, task, this.onProjectTaskUpdated);
+        await syncBlueprintRunGateAnsweredToTasks(this.stateStore, task, this.onTaskUpdated);
       } catch {
         // Never fail gate response if project task sync fails.
       }
@@ -752,8 +757,13 @@ export class BlueprintOrchestrator {
     this.coordinatorWakeCallback = fn;
   }
 
+  setTaskUpdatedCallback(fn: TaskUpdatedCallback | undefined): void {
+    this.onTaskUpdated = fn;
+  }
+
+  /** @deprecated Use `setTaskUpdatedCallback`. */
   setProjectTaskUpdatedCallback(fn: TaskUpdatedCallback | undefined): void {
-    this.onProjectTaskUpdated = fn;
+    this.setTaskUpdatedCallback(fn);
   }
 
   /**
@@ -2142,7 +2152,7 @@ export class BlueprintOrchestrator {
   private async notifyWorkspaceGateOpened(task: BlueprintRunRecord, gate: GateRecord): Promise<void> {
     if (!task.factoryId) return;
     try {
-      await syncBlueprintRunGateOpenedToTasks(this.stateStore, task, gate, this.onProjectTaskUpdated);
+      await syncBlueprintRunGateOpenedToTasks(this.stateStore, task, gate, this.onTaskUpdated);
     } catch {
       // Never block Blueprint gate creation if project task sync fails.
     }
@@ -2189,7 +2199,7 @@ export class BlueprintOrchestrator {
           task,
           status,
           runs,
-          this.onProjectTaskUpdated,
+          this.onTaskUpdated,
         );
       } catch {
         // Never fail Blueprint task completion if project task sync fails.
@@ -2389,10 +2399,8 @@ export class BlueprintOrchestrator {
     params: StageParams & { finished?: FinishedWork },
   ): Promise<RunRecord> {
     const { worker, scopePath, stageName, prompt } = params;
-    const projectTaskId =
-      typeof task.triggerPayload?._projectTaskId === "string"
-        ? task.triggerPayload._projectTaskId
-        : undefined;
+    const rawTaskId = task.triggerPayload?._taskId ?? task.triggerPayload?._projectTaskId;
+    const taskId = typeof rawTaskId === "string" ? rawTaskId : undefined;
     const allowedWritePaths = Array.isArray(task.triggerPayload?._allowedWritePaths)
       ? task.triggerPayload._allowedWritePaths.filter((p): p is string => typeof p === "string")
       : undefined;
@@ -2405,7 +2413,7 @@ export class BlueprintOrchestrator {
         blueprintRunId: task.id,
         ...(params.sessionId ? { sessionId: params.sessionId } : {}),
         ...(foremanRunId ? { parentRunId: foremanRunId } : {}),
-        ...(projectTaskId ? { projectTaskId } : {}),
+        ...(taskId ? { taskId, projectTaskId: taskId } : {}),
         ...(allowedWritePaths && allowedWritePaths.length > 0 ? { allowedWritePaths } : {}),
         ...(stageName ? { stageName } : {}),
         scopePath,

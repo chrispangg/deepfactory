@@ -3017,7 +3017,7 @@ const SAMPLE_WORKSPACE_MESSAGES: Record<string, FactoryMessageRecord[]> = {
       toolCalls: [
         {
           id: "tc_sample_bp",
-          name: "start_blueprint_task",
+          name: "start_blueprint_run",
           arguments: { prompt: "Add multi-currency checkout schema migration" },
           ok: true,
           resultSummary: JSON.stringify({
@@ -3104,8 +3104,7 @@ const SAMPLE_PROJECT_TASKS: Record<string, TaskRecord[]> = {
       priority: "urgent",
       tags: ["payments", "migration"],
       notes: "Waiting on schema_signoff gate for 0014_idempotency_ledger.sql.",
-      linkedRunIds: ["run_01j9spec_002"],
-      linkedBlueprintRunIds: ["task_01j9spec_checkout"],
+      linkedRunIds: ["run_01j9spec_002", "task_01j9spec_checkout"],
       prRefs: [],
       version: 2,
       createdAt: "2026-12-22T21:30:00.000Z",
@@ -3121,8 +3120,7 @@ const SAMPLE_PROJECT_TASKS: Record<string, TaskRecord[]> = {
       priority: "high",
       tags: ["security", "sandbox"],
       notes: "Implement stage running unit tests; child sub-agent added 9 IPv6/CONNECT tests.",
-      linkedRunIds: ["run_01j9cloud_002"],
-      linkedBlueprintRunIds: ["task_01j9run_egress"],
+      linkedRunIds: ["run_01j9cloud_002", "task_01j9run_egress"],
       prRefs: [],
       version: 3,
       createdAt: "2026-12-22T20:00:00.000Z",
@@ -3138,7 +3136,6 @@ const SAMPLE_PROJECT_TASKS: Record<string, TaskRecord[]> = {
       tags: ["infra"],
       notes: "PR #191 opened with passing Docker build.",
       linkedRunIds: ["run_01j9cloud_000"],
-      linkedBlueprintRunIds: [],
       prRefs: [
         {
           url: "https://github.com/acme-eng/storefront/pull/191",
@@ -3160,7 +3157,6 @@ const SAMPLE_PROJECT_TASKS: Record<string, TaskRecord[]> = {
       priority: "low",
       tags: ["ux", "checkout"],
       linkedRunIds: [],
-      linkedBlueprintRunIds: [],
       prRefs: [],
       version: 1,
       createdAt: "2026-12-23T08:40:00.000Z",

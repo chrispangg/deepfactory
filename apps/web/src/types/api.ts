@@ -251,6 +251,7 @@ export type RepoFactoryCheck =
 
 export interface BlueprintRunRecord {
   id: string;
+  kind?: "blueprint";
   factoryId?: string;
   snapshotId: string;
   /** Missing when it uses the server's own factory. */
@@ -265,6 +266,9 @@ export interface BlueprintRunRecord {
   retriedAt?: string;
   /** Why the task failed, when none of its runs can say. */
   errorMessage?: string;
+  triggerPayload?: Record<string, unknown>;
+  prUrl?: string;
+  prRefs?: TaskPrRef[];
   createdAt: string;
   updatedAt: string;
 }
@@ -303,6 +307,8 @@ export type RunStatus =
   | "cancelling"
   | "cancelled";
 
+export type RunKind = "agent" | "blueprint";
+
 /** The agent of one run, as the server recorded it when the run started. */
 export interface RunAgent {
   harnessType: string;
@@ -316,6 +322,9 @@ export interface RunAgent {
 
 export interface RunRecord extends RunAgent {
   id: string;
+  kind?: RunKind;
+  /** Board Task linked to this Run, when any. */
+  taskId?: string;
   blueprintRunId?: string;
   factoryId?: string;
   parentRunId?: string;
@@ -442,6 +451,7 @@ export interface UserQuestionRecord {
 }
 
 export interface RunDetailResponse {
+  kind?: RunKind;
   run: RunRecord;
   messages: RunMessageRecord[];
   eventsCount: number;
@@ -596,6 +606,8 @@ export interface StageRun {
 
 export interface BlueprintRunListItem {
   task: BlueprintRunRecord;
+  prUrl?: string;
+  prRefs?: TaskPrRef[];
   runsCount: number;
   activeStage?: string;
   /** One entry per stage the task has run, in the order it first reached them. */
@@ -629,6 +641,7 @@ export interface BlueprintRunSessionSummary {
 }
 
 export interface BlueprintRunDetailResponse {
+  kind?: "blueprint";
   task: BlueprintRunRecord;
   runs: RunRecord[];
   stages?: StageRun[];
@@ -648,6 +661,8 @@ export interface BlueprintRunDetailResponse {
   reachedLimit?: string;
   /** The Blueprint it follows. Missing when that's the server's. */
   blueprintGraph?: BlueprintGraphPayload;
+  prUrl?: string;
+  prRefs?: TaskPrRef[];
 }
 
 export interface EnrichedGate {
@@ -1031,7 +1046,9 @@ export interface TaskPrRef {
   url: string;
   number?: number;
   repo?: string;
+  title?: string;
   status?: string;
+  state?: "open" | "draft" | "merged" | "closed";
 }
 
 export interface TaskRecord {
@@ -1046,7 +1063,6 @@ export interface TaskRecord {
   tags: string[];
   notes?: string;
   linkedRunIds: string[];
-  linkedBlueprintRunIds: string[];
   prRefs: TaskPrRef[];
   version: number;
   createdAt: string;
@@ -1063,7 +1079,9 @@ export interface CreateTaskRequest {
   notes?: string;
   linkedRunIds?: string[];
   linkedBlueprintRunIds?: string[];
+  linkedTaskIds?: string[];
   prRefs?: TaskPrRef[];
+  start?: TaskStartRequest;
 }
 
 export interface UpdateTaskRequest {
@@ -1076,8 +1094,56 @@ export interface UpdateTaskRequest {
   notes?: string | null;
   linkedRunIds?: string[];
   linkedBlueprintRunIds?: string[];
+  linkedTaskIds?: string[];
   prRefs?: TaskPrRef[];
   expectedVersion?: number;
+}
+
+export interface TaskStartBlueprintRequest {
+  kind: "blueprint";
+  prompt?: string;
+  repo?: RunRepoSpec;
+  startStage?: string;
+  budget?: TaskBudget;
+}
+
+export interface TaskStartAgentRequest {
+  kind: "agent";
+  prompt?: string;
+  worker?: string;
+  harness?: string;
+  model?: string;
+  reasoningLevel?: string;
+  runner?: string;
+  repo?: RunRepoSpec;
+  budget?: { maxRunTokens?: number; maxRunCostUsd?: number };
+}
+
+export type TaskStartRequest = TaskStartBlueprintRequest | TaskStartAgentRequest;
+
+export interface RunSummary {
+  kind: RunKind;
+  id: string;
+  status: string;
+  title?: string;
+  prompt?: string;
+  factoryId?: string;
+  taskId?: string;
+  workerName?: string;
+  prUrl?: string;
+  prRefs?: TaskPrRef[];
+  createdAt?: string;
+  updatedAt?: string;
+  [key: string]: unknown;
+}
+
+export interface CreateTaskResponse {
+  task: TaskRecord;
+  run?: (RunRecord | BlueprintRunRecord) & { kind?: RunKind };
+}
+
+export interface TaskRunsResponse {
+  runs: RunSummary[];
 }
 
 // Workspace Library (/api/v1/workspaces/:id/documents)

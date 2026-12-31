@@ -3,7 +3,7 @@ title: Cloud Agent Runs
 description: The foundational execution primitive for standalone agents, Blueprint stages, multi-turn follow-ups, and PR delivery.
 ---
 
-A **Cloud Agent Run** is DeepFactory's unified execution primitive. A **Blueprint Run** is an execution of a Blueprint (`kind: "blueprint"`); an **Agent Run** is a single agent execution (`kind: "agent"`). Runs and Blueprint Runs expose `blueprintRunId`, `factoryId`, `definitionSource`, and `definitionName`; sandbox working-tree terms (`workspaceDir`, `workspaceSnapshotKey`, `WorkspaceSnapshotBundle`) intentionally keep the "workspace" name. Legacy `/api/tasks` responses keep `taskId` alongside `blueprintRunId`. Both standalone runs (launched from the home page, `deepfactory agent run`, REST, Slack, Teams, or GitHub PR comments) and Blueprint stage runs execute on the same `CloudAgentRunEngine`.
+A **Cloud Agent Run** is DeepFactory's unified execution primitive. Externally, top-level executions are **Runs** with a `kind` discriminator: a **Blueprint Run** is an execution of a Blueprint (`kind: "blueprint"`, ID `task-*`); an **Agent Run** is a single agent execution (`kind: "agent"`, ID `run-*`). Agent Runs and Blueprint Runs expose `factoryId`, `definitionSource`, and `definitionName`; agent stage runs also carry `blueprintRunId`, and sandbox working-tree terms (`workspaceDir`, `workspaceSnapshotKey`, `WorkspaceSnapshotBundle`) intentionally keep the "workspace" name. Legacy `/api/tasks` responses keep legacy `taskId` aliases. Both standalone Agent Runs (launched from the home page, `deepfactory agent run`, REST, Slack, Teams, or GitHub PR comments) and Blueprint stage runs execute on the same `CloudAgentRunEngine`. Board **Tasks** (`DF-N`, `ptask-*`) are decoupled from Runs: a Task links `0..N` top-level Runs through one `linkedRunIds` list (Blueprint stage runs are children of their Blueprint Run and are not separately linked), and its `prRefs` aggregates PRs from all linked Runs plus manual links (a Run currently produces at most one PR; multiple PRs come from multiple Runs or manual links).
 
 ## Lifecycle
 
@@ -47,7 +47,7 @@ Each retry emits a non-fatal `PRE_AGENT_RETRY` error event (and `MODEL_CONNECTIO
 
 In multi-replica PostgreSQL deployments, `PgStateStore` uses `FOR UPDATE SKIP LOCKED` and `LISTEN/NOTIFY` so replicas never double-execute a run.
 
-Blueprint tasks have a lease of their own.
+Blueprint Runs have a lease of their own.
 
 ### Server Restarts
 
@@ -75,13 +75,13 @@ A second attempt can't undo what the first one did outside its files, such as a 
 
 A run keeps the factory it started with: its workers, instructions, skills and settings. Replies, a second attempt after a restart, and child runs all use that same version, even if you change the factory in between.
 
-A Blueprint's stages, their replies and their child runs use the version their task started with, and so does a retry.
+A Blueprint Run's stages, their replies and their child runs use the version the Blueprint Run started with, and so does a retry.
 
 New runs and tasks use [the factory in their repo](/docs/foundry-config/repo-factories), read from its latest commit, or else the server's current one. An admin update via [`PUT /api/v1/factory/files`](/docs/foundry-config/studio-and-analytics#when-a-change-takes-effect) replaces it at once. Files changed in another way are read when the server starts.
 
 `definitionSource` on a run or Blueprint Run names the repo, branch and commit its factory definition came from. It isn't there if that's the server's. Legacy `/api/tasks` responses also include `factorySource`.
 
-`factorySnapshotId` on a run, or `snapshotId` on its task, names the saved version. It isn't there for a run from before versions were saved. Such a run gets the current factory with its next reply or attempt, and keeps that one.
+`factorySnapshotId` on an Agent Run, or `snapshotId` on its Blueprint Run, names the saved version. It isn't there for a run from before versions were saved. Such a run gets the current factory with its next reply or attempt, and keeps that one.
 
 These aren't part of the version:
 

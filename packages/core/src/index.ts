@@ -529,8 +529,14 @@ export {
 export {
   buildLibraryDocumentUpdatedPayload,
   buildTaskUpdatedPayload,
+  collectBlueprintRunPrRefs,
+  enrichBlueprintRunWithPrs,
+  extractPrRefFromRun,
   linkBlueprintRunToTask,
   linkRunToTask,
+  mergePrRefs,
+  readBlueprintRunTaskLink,
+  readRunTaskLink,
   syncBlueprintRunGateAnsweredToTasks,
   syncBlueprintRunGateOpenedToTasks,
   syncBlueprintRunFinishedToTasks,
@@ -539,7 +545,7 @@ export {
   type LibraryDocumentUpdatedCallback,
   type TaskUpdateAction,
   type TaskUpdatedCallback,
-} from "./project-task-sync.ts";
+} from "./task-run-sync.ts";
 export {
   buildBlueprintGraph,
   ControlPlaneEventBus,

@@ -135,7 +135,7 @@ The task's chat and the CLI say where it stopped. If the Blueprint is meant to r
 
 ## Running and Resuming Blueprints
 
-Launch a Blueprint task from the Web Control Plane (choose **Blueprint** in the prompt box on `/`), REST (`POST /api/tasks`), or the CLI:
+Launch a Blueprint Run from the Web Control Plane (choose **Blueprint** in the prompt box on `/`), REST (`POST /api/v1/runs` with `kind: "blueprint"`; legacy `POST /api/tasks` stays as a deprecated alias), or the CLI. A Task created on a Factory Task Board does not trigger a Blueprint Run by default; pass the optional `start` payload to `POST /api/v1/factories/:id/tasks`, or call `POST /api/v1/factories/:id/tasks/:taskIdOrKey/runs`, to start and link one atomically:
 
 ```bash
 # Run from the default start stage

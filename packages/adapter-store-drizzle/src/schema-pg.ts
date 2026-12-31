@@ -61,7 +61,6 @@ export const pgTasks = pgTable(
     tagsJson: text("tags_json").notNull().default("[]"),
     notes: text("notes"),
     linkedRunIdsJson: text("linked_run_ids_json").notNull().default("[]"),
-    linkedBlueprintRunIdsJson: text("linked_blueprint_run_ids_json").notNull().default("[]"),
     prRefsJson: text("pr_refs_json").notNull().default("[]"),
     version: integer("version").notNull().default(0),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),

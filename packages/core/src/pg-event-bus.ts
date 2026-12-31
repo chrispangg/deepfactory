@@ -72,6 +72,7 @@ const FORWARDED_STREAM_TYPES = new Set<LiveStreamMessage["type"]>([
   "factory_updated",
   "factory_message_updated",
   "library_document_updated",
+  "blueprint_run_created",
   "blueprint_run_updated",
 ]);
 

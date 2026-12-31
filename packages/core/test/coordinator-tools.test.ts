@@ -330,10 +330,10 @@ describe("Coordinator tools (coordinator-tools.ts)", () => {
         factory,
         onTaskStarted: (id) => startedTasks.push(id),
       },
-      "start_blueprint_task",
+      "start_blueprint_run",
       { prompt: "Blueprint task in A" },
-    )) as { task: { id: string } };
-    expect(startedTasks).toEqual([taskRes.task.id]);
+    )) as { run: { id: string } };
+    expect(startedTasks).toEqual([taskRes.run.id]);
 
     // ws-b MUST NOT be able to message, stop, or inspect ws-a's run or task
     const ctxB = { workspace: wsB, stateStore, runEngine, orchestrator, factory };
@@ -349,7 +349,7 @@ describe("Coordinator tools (coordinator-tools.ts)", () => {
     ).rejects.toThrow("Access denied");
 
     await expect(
-      executeCoordinatorTool(ctxB, "stop_blueprint_task", { blueprintRunId: taskRes.task.id }),
+      executeCoordinatorTool(ctxB, "stop_blueprint_run", { blueprintRunId: taskRes.run.id }),
     ).rejects.toThrow("Access denied");
 
     await expect(
@@ -357,16 +357,16 @@ describe("Coordinator tools (coordinator-tools.ts)", () => {
     ).rejects.toThrow("Access denied");
 
     await expect(
-      executeCoordinatorTool(ctxB, "get_worker_status", { blueprintRunId: taskRes.task.id }),
+      executeCoordinatorTool(ctxB, "get_worker_status", { blueprintRunId: taskRes.run.id }),
     ).rejects.toThrow("Access denied");
 
-    // ws-b's list_workspace_runs must NOT leak ws-a's runs or tasks
-    const listB = (await executeCoordinatorTool(ctxB, "list_workspace_runs", {})) as {
+    // ws-b's list_factory_runs must NOT leak ws-a's runs or tasks
+    const listB = (await executeCoordinatorTool(ctxB, "list_factory_runs", {})) as {
       runs: unknown[];
-      tasks: unknown[];
+      blueprintRuns: unknown[];
     };
     expect(listB.runs).toHaveLength(0);
-    expect(listB.tasks).toHaveLength(0);
+    expect(listB.blueprintRuns).toHaveLength(0);
 
     // ws-a CAN steer, inspect, and stop its own run and task
     const ctxA = { workspace: wsA, stateStore, runEngine, orchestrator, factory };
@@ -379,23 +379,23 @@ describe("Coordinator tools (coordinator-tools.ts)", () => {
 
     const statusA = (await executeCoordinatorTool(ctxA, "get_worker_status", {
       runId: spawned.run.id,
-      blueprintRunId: taskRes.task.id,
+      blueprintRunId: taskRes.run.id,
     })) as { run: { id: string }; task: { id: string } };
     expect(statusA.run.id).toBe(spawned.run.id);
-    expect(statusA.task.id).toBe(taskRes.task.id);
+    expect(statusA.task.id).toBe(taskRes.run.id);
 
     const stoppedRun = (await executeCoordinatorTool(ctxA, "stop_worker_run", {
       runId: spawned.run.id,
     })) as { run: { status: string } };
     expect(stoppedRun.run.status).toBe("cancelled");
 
-    const stoppedTask = (await executeCoordinatorTool(ctxA, "stop_blueprint_task", {
-      blueprintRunId: taskRes.task.id,
+    const stoppedTask = (await executeCoordinatorTool(ctxA, "stop_blueprint_run", {
+      blueprintRunId: taskRes.run.id,
     })) as { task: { status: string } };
     expect(stoppedTask.task.status).toBe("cancelled");
   });
 
-  test("start_blueprint_task rejects cleanly when the factory has no blueprint", async () => {
+  test("start_blueprint_run rejects cleanly when the factory has no blueprint", async () => {
     const bpLessDir = createTempDir("deepfactory-bpless-tool-");
     const bpLessFactory = buildBlueprintlessFactory(bpLessDir);
     const { stateStore, runEngine, orchestrator } = setupHarness({ factory: bpLessFactory });
@@ -404,13 +404,13 @@ describe("Coordinator tools (coordinator-tools.ts)", () => {
     await expect(
       executeCoordinatorTool(
         { workspace: ws, stateStore, runEngine, orchestrator, factory: bpLessFactory },
-        "start_blueprint_task",
+        "start_blueprint_run",
         { prompt: "Run blueprint" },
       ),
     ).rejects.toThrow("does not define a blueprint");
   });
 
-  test("redacts secrets from list_workspace_runs and get_worker_status outputs", async () => {
+  test("redacts secrets from list_factory_runs and get_worker_status outputs", async () => {
     const { factory, stateStore, runEngine, orchestrator } = setupHarness();
     const ws = await createFactory(stateStore, { id: "ws-redact" });
     const secretVal = "sk-ant-supersecret-token-9876543210";
@@ -429,7 +429,7 @@ describe("Coordinator tools (coordinator-tools.ts)", () => {
 
     const list = (await executeCoordinatorTool(
       { workspace: ws, stateStore, runEngine, orchestrator, factory, secretRedactor: redactor },
-      "list_workspace_runs",
+      "list_factory_runs",
       {},
     )) as { runs: Array<{ title: string; summary: string; errorMessage: string }> };
 
@@ -524,7 +524,7 @@ describe("Coordinator tools (coordinator-tools.ts)", () => {
     );
     expect(workerToolNames).toContain("spawn_child_run");
     expect(workerToolNames).not.toContain("spawn_worker_run");
-    expect(workerToolNames).not.toContain("start_blueprint_task");
+    expect(workerToolNames).not.toContain("start_blueprint_run");
 
     // Worker token attempting to invoke a coordinator tool is rejected
     const workerDenied = await callMcp(workerToken, "tools/call", {
@@ -549,7 +549,7 @@ describe("Coordinator tools (coordinator-tools.ts)", () => {
       (t) => t.name,
     );
     expect(coordToolNames).toContain("spawn_worker_run");
-    expect(coordToolNames).toContain("start_blueprint_task");
+    expect(coordToolNames).toContain("start_blueprint_run");
     expect(coordToolNames).not.toContain("answer_gate");
 
     // Coordinator token spawns a worker run scoped to wsA

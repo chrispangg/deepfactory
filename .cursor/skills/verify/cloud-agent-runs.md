@@ -1,6 +1,6 @@
 # Cloud Agent Runs
 
-- `CloudAgentRunEngine` + `RunWorkerPool` (`FOR UPDATE SKIP LOCKED` / SQLite leases), `WorkspaceSnapshotBundle` v2 git diff + untracked file + harness session snapshots, `GitHubCodeForgeAdapter` opt-in PR delivery (`autoCreatePr`), and the `/api/v1/runs` HTTP & SSE API (`POST/GET`, `stream`, `diff`, `followups`, `cancel`, `interrupt`): `packages/core/test/cloud-agent.test.ts`, which doesn't call `interrupt`.
+- `CloudAgentRunEngine` + `RunWorkerPool` (`FOR UPDATE SKIP LOCKED` / SQLite leases), `WorkspaceSnapshotBundle` v2 git diff + untracked file + harness session snapshots, `GitHubCodeForgeAdapter` opt-in PR delivery (`autoCreatePr`), and the unified `/api/v1/runs` HTTP & SSE API (`POST/GET`, `stream`, `diff`, `files`, `followups`, `cancel`, `retry`, `scores`, `score`, `interrupt`) resolving both Agent Runs (`kind: "agent"`) and Blueprint Runs (`kind: "blueprint"`): `packages/core/test/cloud-agent.test.ts` and `packages/core/test/task-run-unification.test.ts`.
 - `SandboxProvider.execStream` `AbortSignal` cancellation in the `local`, `docker` and `azure-aca-sessions` sandboxes.
 - `0003_cloud_agent_runs_pg.sql` + SQLite `run_messages` and nullable `task_id` migrations: `packages/adapter-store-drizzle/test/store.test.ts`.
 - `deepfactory agent <run|list|logs|diff|followup|cancel>`: `apps/cli/test/cli.test.ts`, which doesn't run `diff`.

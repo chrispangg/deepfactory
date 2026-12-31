@@ -3,7 +3,11 @@ import type {
   BenchmarksResponse,
   BlueprintGraphPayload,
   CreateTaskRequest,
+  CreateTaskResponse,
   CreateFactoryRequest,
+  RunKind,
+  RunSummary,
+  TaskStartRequest,
   EnrichedGate,
   EventRecord,
   FactoryEditPrRequest,
@@ -225,52 +229,117 @@ export const api = {
     }),
   getHealth: () => requestJson<HealthProbeResponse>("/api/health"),
   getFactory: () => requestJson<FactoryResponse>("/api/factory"),
-  listBlueprintRuns: () =>
-    requestJson<{ tasks: BlueprintRunListItem[]; blueprints?: Record<string, BlueprintGraphPayload> }>(
-      "/api/tasks",
-    ),
-  getTaskDetail: (blueprintRunId: string) =>
-    requestJson<BlueprintRunDetailResponse>(`/api/tasks/${encodeURIComponent(blueprintRunId)}`),
+  listBlueprintRuns: async () => {
+    const { runs, blueprints } = await requestJson<{
+      runs: Array<Record<string, unknown>>;
+      blueprints?: Record<string, BlueprintGraphPayload>;
+    }>("/api/v1/runs?kind=blueprint");
+    const tasks = runs.map((summary) => {
+      const {
+        kind: _kind,
+        title: _title,
+        taskId: _taskId,
+        prUrl,
+        prRefs,
+        currentStage: _currentStage,
+        runsCount,
+        activeStage,
+        stages,
+        agents,
+        openGate,
+        openGates,
+        scores,
+        missingScores,
+        ...record
+      } = summary;
+      const task = {
+        ...record,
+        kind: "blueprint",
+        ...(typeof prUrl === "string" ? { prUrl } : {}),
+        ...(Array.isArray(prRefs) ? { prRefs } : {}),
+      } as unknown as BlueprintRunRecord;
+      return {
+        task,
+        runsCount: typeof runsCount === "number" ? runsCount : 0,
+        ...(typeof activeStage === "string" ? { activeStage } : {}),
+        ...(Array.isArray(stages) ? { stages } : {}),
+        ...(Array.isArray(agents) ? { agents } : {}),
+        ...(openGate && typeof openGate === "object" ? { openGate } : {}),
+        ...(Array.isArray(openGates) ? { openGates } : {}),
+        scores: Array.isArray(scores) ? (scores as ScoreRecord[]) : [],
+        ...(Array.isArray(missingScores)
+          ? { missingScores: missingScores as MissingScoreRecord[] }
+          : {}),
+      } as BlueprintRunListItem;
+    });
+    return { tasks, blueprints: blueprints ?? {} };
+  },
+  getTaskDetail: async (blueprintRunId: string): Promise<BlueprintRunDetailResponse> => {
+    const response = await requestJson<Record<string, unknown>>(
+      `/api/v1/runs/${encodeURIComponent(blueprintRunId)}`,
+    );
+    const { run, kind: _kind, ...rest } = response;
+    return {
+      ...(rest as unknown as Omit<BlueprintRunDetailResponse, "task" | "kind">),
+      kind: "blueprint",
+      task: run as BlueprintRunRecord,
+    };
+  },
   getTaskFactory: (blueprintRunId: string) =>
-    requestJson<RunFactoryResponse>(`/api/tasks/${encodeURIComponent(blueprintRunId)}/factory`),
+    requestJson<RunFactoryResponse>(`/api/v1/runs/${encodeURIComponent(blueprintRunId)}/factory`),
   validateTaskFactory: (
     blueprintRunId: string,
     body: { edits: Record<string, string>; baseFiles?: Array<{ path: string; content: string }> },
     signal?: AbortSignal,
   ) =>
     requestJson<FactoryEditValidationResponse>(
-      `/api/tasks/${encodeURIComponent(blueprintRunId)}/factory/validate`,
+      `/api/v1/runs/${encodeURIComponent(blueprintRunId)}/factory/validate`,
       { method: "POST", body: JSON.stringify(body), ...(signal ? { signal } : {}) },
     ),
   openTaskFactoryPr: (blueprintRunId: string, body: FactoryEditPrRequest) =>
-    postFactoryEditPr(`/api/tasks/${encodeURIComponent(blueprintRunId)}/factory/pr`, body),
-  createBlueprintRun: (body: { prompt: string; startStage?: string }) =>
-    requestJson<{ task: BlueprintRunRecord; openGate?: GateRecord; scores?: ScoreRecord[] }>("/api/tasks", {
-      method: "POST",
-      body: JSON.stringify(body),
-    }),
-  /** Returns as soon as the task exists, unlike `createBlueprintRun`, which waits for it to stop. */
-  startTask: (body: {
+    postFactoryEditPr(`/api/v1/runs/${encodeURIComponent(blueprintRunId)}/factory/pr`, body),
+  createBlueprintRun: async (body: { prompt: string; startStage?: string }) => {
+    const res = await requestJson<{ run: BlueprintRunRecord; kind?: string }>(
+      "/api/v1/runs?sync=true",
+      {
+        method: "POST",
+        body: JSON.stringify({ kind: "blueprint", ...body }),
+      },
+    );
+    return { task: res.run };
+  },
+  /** Returns as soon as the Blueprint Run exists, unlike `createBlueprintRun`, which waits for it to stop. */
+  startTask: async (body: {
     prompt: string;
     repo?: RunRepoSpec;
     factory?: "repo" | "server";
     triggerSource?: string;
-  }) =>
-    requestJson<{ task: BlueprintRunRecord }>("/api/tasks?sync=false", {
+  }) => {
+    const res = await requestJson<{ run: BlueprintRunRecord; kind?: string }>("/api/v1/runs", {
       method: "POST",
-      body: JSON.stringify(body),
-    }),
-  /** Stops every run of the task, with their child runs. */
-  cancelTask: (blueprintRunId: string) =>
-    requestJson<{ task: BlueprintRunRecord }>(`/api/tasks/${encodeURIComponent(blueprintRunId)}/cancel`, {
-      method: "POST",
-    }),
-  /** Goes on where the task failed or was stopped, without repeating the stages before that. */
-  retryBlueprintRun: (blueprintRunId: string, budget?: TaskBudget) =>
-    requestJson<{ task: BlueprintRunRecord }>(`/api/tasks/${encodeURIComponent(blueprintRunId)}/retry`, {
-      method: "POST",
-      body: JSON.stringify(budget ? { budget } : {}),
-    }),
+      body: JSON.stringify({ kind: "blueprint", ...body }),
+    });
+    return { task: res.run };
+  },
+  /** Stops every run of the Blueprint Run, with their child runs. */
+  cancelTask: async (blueprintRunId: string) => {
+    const res = await requestJson<{ run: BlueprintRunRecord }>(
+      `/api/v1/runs/${encodeURIComponent(blueprintRunId)}/cancel`,
+      { method: "POST" },
+    );
+    return { task: res.run };
+  },
+  /** Goes on where the Blueprint Run failed or was stopped, without repeating the stages before that. */
+  retryBlueprintRun: async (blueprintRunId: string, budget?: TaskBudget) => {
+    const res = await requestJson<{ run: BlueprintRunRecord }>(
+      `/api/v1/runs/${encodeURIComponent(blueprintRunId)}/retry`,
+      {
+        method: "POST",
+        body: JSON.stringify(budget ? { budget } : {}),
+      },
+    );
+    return { task: res.run };
+  },
   listOpenGates: () => requestJson<{ gates: EnrichedGate[] }>("/api/gates"),
   /** Comes back once the answer is saved. Without `sync=false` it waits until the task needs someone again. */
   respondToGate: (
@@ -303,28 +372,49 @@ export const api = {
       signal,
     }),
 
-  // Cloud Agent Runs (/api/v1/runs)
-  listRuns: (params?: { status?: string; standalone?: boolean; harness?: string; limit?: number }) => {
+  // Runs (/api/v1/runs; Agent and Blueprint Runs)
+  listRuns: (params?: {
+    status?: string;
+    standalone?: boolean;
+    harness?: string;
+    limit?: number;
+    kind?: "agent" | "blueprint" | "all";
+    factoryId?: string;
+    taskId?: string;
+  }) => {
     const qs = new URLSearchParams();
     if (params?.status) qs.set("status", params.status);
     if (params?.standalone === true) qs.set("standalone", "true");
     if (params?.harness) qs.set("harness", params.harness);
     if (params?.limit) qs.set("limit", String(params.limit));
+    if (params?.kind) qs.set("kind", params.kind);
+    if (params?.factoryId) qs.set("factoryId", params.factoryId);
+    if (params?.taskId) qs.set("taskId", params.taskId);
     const query = qs.toString();
     return requestJson<{ runs: RunRecord[] }>(`/api/v1/runs${query ? `?${query}` : ""}`);
   },
   createRun: (body: {
+    kind?: "agent" | "blueprint";
     prompt: string;
     title?: string;
     worker?: string;
     harness?: string;
     model?: string;
+    reasoningLevel?: string;
     runner?: string;
     repo?: RunRepoSpec;
     factory?: "repo" | "server";
+    factoryId?: string;
+    taskId?: string;
+    taskKey?: string;
+    startStage?: string;
     triggerSource?: string;
+    externalRef?: string;
+    parentRunId?: string;
+    author?: string;
+    budget?: { maxRunTokens?: number; maxRunCostUsd?: number; maxTaskTokens?: number; maxTaskCostUsd?: number };
   }) =>
-    requestJson<{ run: RunRecord; message: RunMessageRecord }>("/api/v1/runs", {
+    requestJson<{ run: RunRecord; kind?: RunKind; message?: RunMessageRecord; messages?: RunMessageRecord[] }>("/api/v1/runs", {
       method: "POST",
       body: JSON.stringify(body),
     }),
@@ -571,8 +661,24 @@ export const api = {
     );
   },
   createTask: (factoryId: string, body: CreateTaskRequest) =>
-    requestJson<{ task: TaskRecord }>(
+    requestJson<CreateTaskResponse>(
       `/api/v1/factories/${encodeURIComponent(factoryId)}/tasks`,
+      {
+        method: "POST",
+        body: JSON.stringify(body),
+      },
+    ),
+  listTaskRuns: (factoryId: string, taskIdOrKey: string) =>
+    requestJson<{ runs: RunSummary[] }>(
+      `/api/v1/factories/${encodeURIComponent(factoryId)}/tasks/${encodeURIComponent(taskIdOrKey)}/runs`,
+    ),
+  startTaskRun: (
+    factoryId: string,
+    taskIdOrKey: string,
+    body: TaskStartRequest,
+  ) =>
+    requestJson<{ run: RunRecord }>(
+      `/api/v1/factories/${encodeURIComponent(factoryId)}/tasks/${encodeURIComponent(taskIdOrKey)}/runs`,
       {
         method: "POST",
         body: JSON.stringify(body),

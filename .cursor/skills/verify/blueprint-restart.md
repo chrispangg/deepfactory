@@ -1,6 +1,6 @@
 # Blueprint restart recovery
 
-For runs outside a Blueprint, and replies to its finished stages, see [run-restart.md](run-restart.md).
+For runs outside a Blueprint, and replies to its finished stages, see [run-restart.md](run-restart.md). Unified `/api/v1/runs/:id` cancel/retry/detail resolve Blueprint Runs as well as legacy `/api/tasks/:id` (`packages/core/test/task-run-unification.test.ts`).
 
 - `apps/cli/test/restart.test.ts` and `apps/cli/test/restart-approvals-and-leases.test.ts` start real `serve` processes, stop or crash them at chosen points (mid-agent, between stages, at an approval, in nested stages and send-back loops, around the pull request), and check what the next server does.
 - The decision table: `packages/core/test/interrupted-run.test.ts`.

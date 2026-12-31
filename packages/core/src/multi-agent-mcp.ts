@@ -20,7 +20,7 @@ import { findRootSession } from "./task-sessions.ts";
 import type {
   LibraryDocumentUpdatedCallback,
   TaskUpdatedCallback,
-} from "./project-task-sync.ts";
+} from "./task-run-sync.ts";
 import { normalizeAllowedWritePaths, type FactoryLibrary } from "./workspace-library.ts";
 import { presentInlineSubagent } from "./in-sandbox-subagents.ts";
 import { normalizeUserQuestions } from "./user-questions.ts";
@@ -217,7 +217,7 @@ export const FOREMAN_MCP_TOOLS: MultiAgentMcpToolDef[] = [
   {
     name: "open_gate",
     description:
-      "Open a human approval gate declared on the current stage. The task pauses until the user answers in the work-item conversation.",
+      "Open a human approval gate declared on the current stage. The Blueprint Run pauses until the user answers in the work-item conversation.",
     inputSchema: {
       type: "object",
       required: ["gateName"],
@@ -230,7 +230,7 @@ export const FOREMAN_MCP_TOOLS: MultiAgentMcpToolDef[] = [
   {
     name: "ask_user",
     description:
-      "Ask the user a question in the work-item conversation. The task pauses and your next turn receives the answer.",
+      "Ask the user a question in the work-item conversation. The Blueprint Run pauses and your next turn receives the answer.",
     inputSchema: {
       type: "object",
       required: ["question"],
@@ -290,7 +290,7 @@ export const FOREMAN_MESSAGE_TOOLS: MultiAgentMcpToolDef[] = [
   {
     name: "message_foreman",
     description:
-      "Send a message or question to the foreman coordinating your Blueprint task. The foreman reads it on its next turn and can reply to your session.",
+      "Send a message or question to the foreman coordinating your Blueprint Run. The foreman reads it on its next turn and can reply to your session.",
     inputSchema: {
       type: "object",
       required: ["text"],
@@ -682,7 +682,7 @@ export interface MultiAgentMcpServerOptions {
   stateStore: StateStore;
   runEngine: CloudAgentRunEngine;
   tokenSecret: string;
-  /** Optional BlueprintOrchestrator enabling coordinator-role MCP calls to manage Blueprint tasks. */
+  /** Optional BlueprintOrchestrator enabling coordinator-role MCP calls to manage Blueprint Runs. */
   orchestrator?: BlueprintOrchestrator;
   /** Optional getter for the active server CompiledFactory (used by coordinator-role MCP calls). */
   getFactory?: () => CompiledFactory | undefined;
@@ -692,13 +692,15 @@ export interface MultiAgentMcpServerOptions {
   workspaceLibrary?: FactoryLibrary;
   /** Optional SecretRedactor applied to coordinator and Library tool responses. */
   secretRedactor?: SecretRedactor;
-  /** Optional cap on simultaneously active child runs and Blueprint tasks per workspace. */
+  /** Optional cap on simultaneously active child runs and Blueprint Runs per factory. */
   maxActiveChildrenPerWorkspace?: number;
   /** Optional UTC daily spend cap (USD) per workspace across coordinator turns and workspace runs. */
   maxDailySpendUsd?: number;
-  /** Optional callback to run newly started Blueprint tasks asynchronously (with SSE broadcasting). */
+  /** Optional callback to run newly started Blueprint Runs asynchronously (with SSE broadcasting). */
   onTaskStarted?: (blueprintRunId: string) => void;
   /** Optional callback invoked when coordinator tools create/update board task rows. */
+  onTaskUpdated?: TaskUpdatedCallback;
+  /** @deprecated Use `onTaskUpdated`. */
   onProjectTaskUpdated?: TaskUpdatedCallback;
   /** Optional callback invoked when coordinator or worker store_write updates library document rows. */
   onProjectDocumentUpdated?: LibraryDocumentUpdatedCallback;
@@ -730,7 +732,7 @@ export class MultiAgentMcpServer {
   private readonly maxActiveChildrenPerWorkspace?: number;
   private readonly maxDailySpendUsd?: number;
   private readonly onTaskStarted?: (blueprintRunId: string) => void;
-  private readonly onProjectTaskUpdated?: TaskUpdatedCallback;
+  private readonly onTaskUpdated?: TaskUpdatedCallback;
   private readonly onProjectDocumentUpdated?: LibraryDocumentUpdatedCallback;
   private readonly pollIntervalMs: number;
   private readonly maxWaitMs: number;
@@ -747,7 +749,7 @@ export class MultiAgentMcpServer {
     this.maxActiveChildrenPerWorkspace = options.maxActiveChildrenPerWorkspace;
     this.maxDailySpendUsd = options.maxDailySpendUsd;
     this.onTaskStarted = options.onTaskStarted;
-    this.onProjectTaskUpdated = options.onProjectTaskUpdated;
+    this.onTaskUpdated = options.onTaskUpdated ?? options.onProjectTaskUpdated;
     this.onProjectDocumentUpdated = options.onProjectDocumentUpdated;
     this.pollIntervalMs = options.pollIntervalMs ?? 200;
     this.maxWaitMs = options.maxWaitMs ?? MAX_WAIT_SEC * 1000;
@@ -798,7 +800,7 @@ export class MultiAgentMcpServer {
         return jsonRpcError(
           null,
           -32001,
-          `Coordinator workspace '${verified.factoryId}' does not exist or is archived.`,
+          `Coordinator factory '${verified.factoryId}' does not exist or is archived.`,
           401,
         );
       }
@@ -843,7 +845,7 @@ export class MultiAgentMcpServer {
           return jsonRpcError(
             null,
             -32001,
-            `Workspace '${verified.factoryId}' does not exist or is archived.`,
+            `Factory '${verified.factoryId}' does not exist or is archived.`,
             401,
           );
         }
@@ -959,14 +961,14 @@ export class MultiAgentMcpServer {
     return jsonRpcError(rpc.id, -32601, `Method '${method}' not found.`);
   }
 
-  /** Whether this run is the foreman (root session) of a Blueprint task. */
+  /** Whether this run is the foreman (root session) of a Blueprint Run. */
   private async isForemanCaller(callerRun: RunRecord): Promise<boolean> {
     if (!callerRun.blueprintRunId) return false;
     const root = findRootSession(await this.stateStore.listSessionsForBlueprintRun(callerRun.blueprintRunId));
     return root?.primaryRunId === callerRun.id;
   }
 
-  /** Whether this run is a worker run of a Blueprint task whose foreman can take messages. */
+  /** Whether this run is a worker run of a Blueprint Run whose foreman can take messages. */
   private async isBlueprintWorkerCaller(callerRun: RunRecord): Promise<boolean> {
     if (!callerRun.blueprintRunId) return false;
     const root = findRootSession(await this.stateStore.listSessionsForBlueprintRun(callerRun.blueprintRunId));
@@ -975,7 +977,7 @@ export class MultiAgentMcpServer {
 
   /** A Blueprint worker sends a message or question to its task's long-lived foreman run. */
   private async invokeMessageForeman(callerRun: RunRecord, args: Record<string, unknown>): Promise<unknown> {
-    if (!callerRun.blueprintRunId) throw new Error("Only a Blueprint task worker can message a foreman.");
+    if (!callerRun.blueprintRunId) throw new Error("Only a Blueprint Run worker can message a foreman.");
     const text = typeof args.text === "string" ? args.text.trim() : "";
     if (!text) throw new Error("Tool argument 'text' is required.");
     const root = findRootSession(await this.stateStore.listSessionsForBlueprintRun(callerRun.blueprintRunId));
@@ -1104,7 +1106,7 @@ export class MultiAgentMcpServer {
         maxActiveChildrenPerWorkspace: this.maxActiveChildrenPerWorkspace,
         maxDailySpendUsd: this.maxDailySpendUsd,
         onTaskStarted: this.onTaskStarted,
-        onProjectTaskUpdated: this.onProjectTaskUpdated,
+        onTaskUpdated: this.onTaskUpdated,
         onProjectDocumentUpdated: this.onProjectDocumentUpdated,
         onUserQuestionOpened: this.onUserQuestionOpened,
       },

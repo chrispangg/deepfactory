@@ -35,10 +35,13 @@ interface ParsedToolTarget {
 
 const TOOL_LABELS: Record<string, string> = {
   spawn_worker_run: "Worker run",
+  start_blueprint_run: "Blueprint run",
   start_blueprint_task: "Blueprint run",
   message_worker_run: "Steered worker",
   stop_worker_run: "Stopped worker",
+  stop_blueprint_run: "Stopped Blueprint",
   stop_blueprint_task: "Stopped Blueprint",
+  list_factory_runs: "Checked factory runs",
   list_workspace_runs: "Checked workspace runs",
   get_worker_status: "Checked worker status",
 };

@@ -73,8 +73,8 @@ If the server can't be reached, the page keeps what it has, says it may be out o
 
 The Control Plane exposes two Server-Sent Events endpoints:
 
-- **`GET /api/v1/runs/:id/stream`** — Per-run stream that replays persisted events (honoring `?afterSeq=` or the `Last-Event-ID` header so reconnecting clients never miss tokens or tool calls) and pushes live `event` (including inline `subagent_started` / `subagent_event` / `subagent_completed` events), `run_updated`, and `message_updated` frames.
-- **`GET /api/events/stream`** — Global Control Plane event stream (optional `?blueprintRunId=`/`?factoryId=`/`?runId=` filters; legacy `?taskId=`/`?workspaceId=` aliases, and `?schema=2` for canonical event names) powering live status badges across the home page, `/chat`, and Admin reports.
+- **`GET /api/v1/runs/:id/stream`** — Per-Run stream resolving either Agent Run (`run-*`) or Blueprint Run (`task-*`) IDs. It replays persisted events (honoring `?afterSeq=` or the `Last-Event-ID` header so reconnecting clients never miss tokens or tool calls) and pushes live `event` (including inline `subagent_started` / `subagent_event` / `subagent_completed` events), `run_updated`, and `message_updated` frames.
+- **`GET /api/events/stream`** — Global Control Plane event stream (optional `?blueprintRunId=`/`?factoryId=`/`?runId=` filters; legacy `?taskId=`/`?workspaceId=` aliases, and `?schema=2` for canonical event names) powering live status badges across the home page, `/chat`, and Admin reports. In `schema=2`, board Tasks emit `task_updated`, Blueprint Runs emit `blueprint_run_created`/`blueprint_run_updated`, and legacy `schema=1` maps those Blueprint events to `task_updated` and board Task events to `project_task_updated`.
 
 When Control Plane authentication is enabled, browser `EventSource` clients can authenticate via the signed `sf_session` cookie or `?token=<api-key>` on SSE stream routes.
 
@@ -103,7 +103,7 @@ deepfactory agent logs <run-id> --server https://foundry.example.com --json
 
 Short files start open and long ones start closed. Use the buttons at the top to expand or collapse every file, or to copy the patch. The copied patch leaves out new files that haven't been committed.
 
-The list updates each time the agent finishes a turn. For a Blueprint, it shows the latest stage that changed files, which includes the work of the stages before it.
+The list updates each time the agent finishes a turn. For a Blueprint Run, `/diff` and `/files` resolve the latest/final stage run (or the stage run selected with `?runId=`/`?stageRunId=`; ambiguous concurrent ties return `400` with the stage run IDs), and show the latest stage that changed files, including the work of the stages before it.
 
 ### What a run is compared with
 
@@ -139,7 +139,7 @@ The `insertions` and `deletions` in `stats` don't include lines in `untrackedFil
 
 ## Snapshot Files
 
-`GET /api/v1/runs/:id/files` returns the files in the run's latest `WorkspaceSnapshotBundle` v2 without starting a sandbox. The chat uses it for the contents of new files.
+`GET /api/v1/runs/:id/files` returns the files in the Run's latest `WorkspaceSnapshotBundle` v2 without starting a sandbox. For a Blueprint Run (`task-*`) it resolves the latest/final stage run (or the one named by `?runId=`/`?stageRunId=`) the same way as `/diff`. The chat uses it for the contents of new files.
 
 ```bash
 curl http://localhost:4310/api/v1/runs/<run-id>/files

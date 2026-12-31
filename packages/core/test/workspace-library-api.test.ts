@@ -354,14 +354,14 @@ describe("Factory Task Board & Library compatibility", () => {
       new Request(`http://127.0.0.1/api/v1/factories/${ws.id}/tasks`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ title: "Canon task", linkedBlueprintRunIds: ["bp-canon"] }),
+        body: JSON.stringify({ title: "Canon task", linkedRunIds: ["run-canon"], linkedBlueprintRunIds: ["task-canon"] }),
       }),
     );
     expect(canonicalTaskRes.status).toBe(201);
     expect(canonicalTaskRes.headers.get("deprecation")).toBeNull();
     const { task: canonicalTask } = (await canonicalTaskRes.json()) as { task: TaskRecord };
     expect(canonicalTask.factoryId).toBe(ws.id);
-    expect(canonicalTask.linkedBlueprintRunIds).toEqual(["bp-canon"]);
+    expect(canonicalTask.linkedRunIds).toEqual(["run-canon", "task-canon"]);
     expect((canonicalTask as unknown as Record<string, unknown>).workspaceId).toBeUndefined();
     expect((canonicalTask as unknown as Record<string, unknown>).linkedTaskIds).toBeUndefined();
 
@@ -395,7 +395,7 @@ describe("Factory Task Board & Library compatibility", () => {
       new Request(`http://127.0.0.1/api/v1/workspaces/${ws.id}/tasks`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ title: "Legacy task", linkedTaskIds: ["bp-legacy"] }),
+        body: JSON.stringify({ title: "Legacy task", linkedTaskIds: ["task-legacy"] }),
       }),
     );
     expect(legacyCreate.status).toBe(201);
@@ -407,7 +407,8 @@ describe("Factory Task Board & Library compatibility", () => {
       task: TaskRecord & { workspaceId?: string; linkedTaskIds?: string[] };
     };
     expect(legacyTask.workspaceId).toBe(ws.id);
-    expect(legacyTask.linkedTaskIds).toEqual(["bp-legacy"]);
+    expect(legacyTask.linkedTaskIds).toEqual(["task-legacy"]);
+    expect(legacyTask.linkedRunIds).toEqual(["task-legacy"]);
     expect((legacyTask as unknown as Record<string, unknown>).linkedBlueprintRunIds).toBeUndefined();
 
     const legacyConflict = await handler(

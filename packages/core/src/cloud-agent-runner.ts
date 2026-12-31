@@ -110,7 +110,7 @@ import {
   syncRunOutcomeToTasks,
   type LibraryDocumentUpdatedCallback,
   type TaskUpdatedCallback,
-} from "./project-task-sync.ts";
+} from "./task-run-sync.ts";
 import { TASK_LIMIT_REACHED } from "./task-limit.ts";
 import { describeUnknownPrice, UsageLimits } from "./usage-limits.ts";
 import {
@@ -181,7 +181,9 @@ export interface CreateCloudRunRequest {
   parentRunId?: string;
   /** Optional Factory Manager workspace ID owning this independent worker run. */
   factoryId?: string;
-  /** Optional Project Task Board ID linked to this run for automatic status/PR syncing. */
+  /** Optional board Task ID linked to this run for automatic status/PR syncing. */
+  taskId?: string;
+  /** @deprecated Legacy alias for `taskId`. */
   projectTaskId?: string;
   /** Optional explicit normalized Factory Library paths this worker run is permitted to write. */
   allowedWritePaths?: string[];
@@ -301,6 +303,8 @@ export interface CloudAgentRunEngineOptions {
   workspaceLibrary?: FactoryLibrary;
   /** Optional Workspace Store ("Library") storage quotas when creating the default FactoryLibrary. */
   workspaceStoreQuotas?: FactoryStoreQuotas;
+  onTaskUpdated?: TaskUpdatedCallback;
+  /** @deprecated Use `onTaskUpdated`. */
   onProjectTaskUpdated?: TaskUpdatedCallback;
   onProjectDocumentUpdated?: LibraryDocumentUpdatedCallback;
 }
@@ -612,7 +616,7 @@ export class CloudAgentRunEngine {
   private readonly onRunEvent?: CloudAgentRunEngineOptions["onRunEvent"];
   private readonly onRunUpdated?: CloudAgentRunEngineOptions["onRunUpdated"];
   private readonly onMessageUpdated?: CloudAgentRunEngineOptions["onMessageUpdated"];
-  private onProjectTaskUpdated?: TaskUpdatedCallback;
+  private onTaskUpdated?: TaskUpdatedCallback;
   private onProjectDocumentUpdated?: LibraryDocumentUpdatedCallback;
   private readonly modelGateway: ModelGateway;
   private readonly modelConnector = new ModelConnector();
@@ -673,7 +677,7 @@ export class CloudAgentRunEngine {
     this.onRunEvent = options.onRunEvent;
     this.onRunUpdated = options.onRunUpdated;
     this.onMessageUpdated = options.onMessageUpdated;
-    this.onProjectTaskUpdated = options.onProjectTaskUpdated;
+    this.onTaskUpdated = options.onTaskUpdated ?? options.onProjectTaskUpdated;
     this.onProjectDocumentUpdated = options.onProjectDocumentUpdated;
   }
 
@@ -686,8 +690,13 @@ export class CloudAgentRunEngine {
     return this.factoryLibrary;
   }
 
+  setTaskUpdatedCallback(fn: TaskUpdatedCallback | undefined): void {
+    this.onTaskUpdated = fn;
+  }
+
+  /** @deprecated Use `setTaskUpdatedCallback`. */
   setProjectTaskUpdatedCallback(fn: TaskUpdatedCallback | undefined): void {
-    this.onProjectTaskUpdated = fn;
+    this.setTaskUpdatedCallback(fn);
   }
 
   setProjectDocumentUpdatedCallback(fn: LibraryDocumentUpdatedCallback | undefined): void {
@@ -715,8 +724,38 @@ export class CloudAgentRunEngine {
     this.wakeCallback = fn;
   }
 
+  /** Wakes a worker pool after a caller linked a deferred run to a Task. */
+  wakeRuns(): void {
+    this.wakeCallback?.();
+  }
+
   setCoordinatorWakeCallback(fn: ((factoryId: string, delayMs: number) => void) | undefined): void {
     this.coordinatorWakeCallback = fn;
+  }
+
+  /**
+   * Validates an agent run request without writing anything. Used before creating a Task and
+   * starting a Run atomically, so an invalid worker/harness/repo leaves no orphan Task behind.
+   */
+  async validateRunRequest(req: CreateCloudRunRequest): Promise<void> {
+    const prompt = req.prompt.trim();
+    if (!prompt) throw new Error("Field 'prompt' is required.");
+    const parent = req.parentRunId ? await this.stateStore.getRun(req.parentRunId) : null;
+    if (req.parentRunId && !parent) throw new Error(`Run '${req.parentRunId}' not found.`);
+    const definitionSource = req.definitionSource ?? parent?.definitionSource;
+    const parentVersion = parent && !req.factory ? await this.findFactoryVersion(parent) : undefined;
+    const effectiveFactory = req.factory ?? parentVersion?.compiledIr ?? this.factory;
+    if (definitionSource) assertFitsSource(definitionSource, effectiveFactory, req);
+    const worker = findWorker(effectiveFactory, req.worker?.trim());
+    const { harnessType } = resolveRunAgent(req, worker, this.forceHarnessType, {
+      credentials: this.providerCredentials,
+    });
+    if (!this.harnesses[harnessType]) {
+      throw new Error(
+        `Unsupported agent '${harnessType}'. Available: ${Object.keys(this.harnesses).join(", ")}`,
+      );
+    }
+    assertRepoStart(req.repo);
   }
 
   async enqueueRun(
@@ -829,7 +868,9 @@ export class CloudAgentRunEngine {
         ...(req.sessionSnapshotKey ? { sessionSnapshotKey: req.sessionSnapshotKey } : {}),
         ...(req.startSnapshotKeys ? { startSnapshotKeys: req.startSnapshotKeys } : {}),
         ...(req.mergedRunIds ? { mergedRunIds: req.mergedRunIds } : {}),
-        ...(req.projectTaskId ? { projectTaskId: req.projectTaskId } : {}),
+        ...(req.taskId || req.projectTaskId
+          ? { taskId: req.taskId ?? req.projectTaskId, projectTaskId: req.taskId ?? req.projectTaskId }
+          : {}),
         ...(allowedWritePaths && allowedWritePaths.length > 0 ? { allowedWritePaths } : {}),
         ...(finished ? { hasNoAgent: true } : {}),
       },
@@ -1159,7 +1200,7 @@ export class CloudAgentRunEngine {
     if (!run.factoryId || run.blueprintRunId || run.parentRunId) return;
     if (run.status !== "succeeded" && run.status !== "failed" && run.status !== "cancelled") return;
     try {
-      await syncRunOutcomeToTasks(this.stateStore, run, this.onProjectTaskUpdated);
+      await syncRunOutcomeToTasks(this.stateStore, run, this.onTaskUpdated);
     } catch {
       // Never fail run completion if project task sync fails.
     }

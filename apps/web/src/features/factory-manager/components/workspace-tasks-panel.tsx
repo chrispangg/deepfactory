@@ -150,7 +150,9 @@ function resolveLinkedWork(
   gates: GateRecord[],
 ): LinkedWorkInfo {
   const linkedRunSet = new Set(task.linkedRunIds);
-  const linkedTaskSet = new Set(task.linkedBlueprintRunIds);
+  const linkedTaskSet = new Set(
+    task.linkedRunIds.filter((id) => !id.startsWith("run-")),
+  );
 
   const matchingRequests = workspaceRequests.filter(
     (req) =>
@@ -168,7 +170,7 @@ function resolveLinkedWork(
     ) ?? null;
 
   let activeStopTarget: LinkedWorkInfo["activeStopTarget"] = null;
-  for (const bpId of task.linkedBlueprintRunIds) {
+  for (const bpId of linkedTaskSet) {
     const bp = blueprintTasks.find((t) => t.id === bpId);
     if (bp && (bp.status === "queued" || bp.status === "running" || bp.status === "waiting_on_gate")) {
       activeStopTarget = { kind: "task", id: bp.id };
@@ -177,6 +179,7 @@ function resolveLinkedWork(
   }
   if (!activeStopTarget) {
     for (const runId of task.linkedRunIds) {
+      if (linkedTaskSet.has(runId)) continue;
       const run = runs.find((r) => r.id === runId);
       if (run && (run.status === "queued" || run.status === "running" || run.status === "paused_on_gate")) {
         activeStopTarget = { kind: "run", id: run.id };
@@ -187,7 +190,7 @@ function resolveLinkedWork(
 
   const inspectId =
     openGate?.blueprintRunId ??
-    task.linkedBlueprintRunIds[0] ??
+    task.linkedRunIds.find((id) => linkedTaskSet.has(id)) ??
     task.linkedRunIds[0] ??
     matchingRequests[0]?.id ??
     null;
@@ -527,9 +530,7 @@ function TaskCard({
       )}
 
       {/* Linked run & PR chips */}
-      {(linked.prRefs.length > 0 ||
-        task.linkedRunIds.length > 0 ||
-        task.linkedBlueprintRunIds.length > 0) && (
+      {(linked.prRefs.length > 0 || task.linkedRunIds.length > 0) && (
         <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
           {linked.prRefs.map((pr) => (
             <a
@@ -836,9 +837,7 @@ function TaskDetailDialog({
             </div>
           )}
 
-          {(linked.prRefs.length > 0 ||
-            task.linkedRunIds.length > 0 ||
-            task.linkedBlueprintRunIds.length > 0) && (
+          {(linked.prRefs.length > 0 || task.linkedRunIds.length > 0) && (
             <div className="space-y-1">
               <h3 className="font-mono text-[10px] tracking-wider text-muted-foreground uppercase">
                 Linked work
@@ -863,14 +862,6 @@ function TaskDetailDialog({
                     className="rounded-md border border-border bg-secondary px-1.5 py-0.5 text-muted-foreground"
                   >
                     {runId}
-                  </span>
-                ))}
-                {task.linkedBlueprintRunIds.map((blueprintRunId) => (
-                  <span
-                    key={blueprintRunId}
-                    className="rounded-md border border-border bg-secondary px-1.5 py-0.5 text-muted-foreground"
-                  >
-                    {blueprintRunId}
                   </span>
                 ))}
               </div>

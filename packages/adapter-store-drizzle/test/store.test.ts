@@ -395,6 +395,18 @@ function openLegacySqliteDb(dbPath: string): Database {
   legacy.exec(LEGACY_SQLITE_DDL);
   return legacy;
 }
+
+function tableColumnNames(dbPath: string, table: string): string[] {
+  const db = new Database(dbPath, { readonly: true });
+  try {
+    return db
+      .query<{ name: string }, []>(`PRAGMA table_info(${table})`)
+      .all()
+      .map((column) => column.name);
+  } finally {
+    db.close();
+  }
+}
 const tempDirs: string[] = [];
 const cleanups: Array<() => unknown> = [];
 
@@ -1076,7 +1088,7 @@ describe.each(DATABASES)("Factory vocabulary schema upgrade (%s)", (database) =>
         INSERT INTO coordinator_events (id, workspace_id, kind, dedupe_key, payload_json, status, attempts, available_at, created_at)
           VALUES ('cev-1', 'ws-vocab', 'user_message', 'k1', '{}', 'pending', 0, '${now}', '${now}');
         INSERT INTO project_tasks (id, workspace_id, task_key, title, status, priority, tags_json, linked_run_ids_json, linked_task_ids_json, pr_refs_json, version, created_at, updated_at)
-          VALUES ('ptask-legacy', 'ws-vocab', 'DF-1', 'Legacy board task', 'queued', 'medium', '[]', '["run-vocab"]', '["task-vocab"]', '[]', 1, '${now}', '${now}');
+          VALUES ('ptask-legacy', 'ws-vocab', 'DF-1', 'Legacy board task', 'queued', 'medium', '[]', '["run-vocab","task-shared"]', '["task-shared","task-vocab"]', '[{"url":"https://example.test/pr/1","state":"open"}]', 1, '${now}', '${now}');
         INSERT INTO project_documents (id, workspace_id, path, content_type, blob_key, size_bytes, version, etag, author_kind, created_at, updated_at)
           VALUES ('pdoc-legacy', 'ws-vocab', 'MEMORY.md', 'text/markdown', 'workspaces/ws-vocab/blobs/old', 4, 1, 'old', 'human', '${now}', '${now}');
         INSERT INTO project_document_revisions (id, document_id, version, blob_key, size_bytes, author_kind, summary, created_at)
@@ -1119,9 +1131,10 @@ describe.each(DATABASES)("Factory vocabulary schema upgrade (%s)", (database) =>
       expect(await store.getTask("ws-vocab", "DF-1")).toMatchObject({
         id: "ptask-legacy",
         factoryId: "ws-vocab",
-        linkedRunIds: ["run-vocab"],
-        linkedBlueprintRunIds: ["task-vocab"],
+        linkedRunIds: ["run-vocab", "task-shared", "task-vocab"],
+        prRefs: [{ url: "https://example.test/pr/1", state: "open" }],
       });
+      expect(tableColumnNames(dbPath, "tasks")).not.toContain("linked_blueprint_run_ids_json");
       expect(await store.getLibraryDocument("ws-vocab", "pdoc-legacy")).toMatchObject({
         factoryId: "ws-vocab",
         blobKey: "workspaces/ws-vocab/blobs/old",
@@ -1207,7 +1220,7 @@ describe.each(DATABASES)("Factory vocabulary schema upgrade (%s)", (database) =>
     );
     await executor.query(
       `INSERT INTO project_tasks (id, workspace_id, task_key, title, status, priority, tags_json, linked_run_ids_json, linked_task_ids_json, pr_refs_json, version, created_at, updated_at)
-       VALUES ('ptask-legacy', 'ws-vocab', 'DF-1', 'Legacy board task', 'queued', 'medium', '[]', '["run-vocab"]', '["task-vocab"]', '[]', 1, $1::timestamptz, $1::timestamptz)`,
+       VALUES ('ptask-legacy', 'ws-vocab', 'DF-1', 'Legacy board task', 'queued', 'medium', '[]', '["run-vocab","task-shared"]', '["task-shared","task-vocab"]', '[{"url":"https://example.test/pr/1","state":"open"}]', 1, $1::timestamptz, $1::timestamptz)`,
       [now],
     );
     await executor.query(
@@ -1263,10 +1276,12 @@ describe.each(DATABASES)("Factory vocabulary schema upgrade (%s)", (database) =>
 
     await migratePgStateStore(executor);
     await migratePgStateStore(executor);
-    // Replay 0021 directly to prove the SQL itself is idempotent even without the fast-path skip.
-    const migration0021 = readFileSync(join(drizzleDir, "0021_factory_vocabulary_pg.sql"), "utf8");
-    for (const stmt of splitSqlStatements(migration0021)) {
-      await executor.query(stmt);
+    // Replay 0021 and 0022 directly to prove the SQL itself is idempotent even without the fast-path skip.
+    for (const file of ["0021_factory_vocabulary_pg.sql", "0022_unify_task_linked_runs_pg.sql"]) {
+      const migration = readFileSync(join(drizzleDir, file), "utf8");
+      for (const stmt of splitSqlStatements(migration)) {
+        await executor.query(stmt);
+      }
     }
     const legacyNames = await executor.query<{ name: string }>(
       `SELECT indexname AS name FROM pg_indexes WHERE schemaname = 'public'
@@ -1297,9 +1312,16 @@ describe.each(DATABASES)("Factory vocabulary schema upgrade (%s)", (database) =>
     expect(await pgStore.getTask("ws-vocab", "DF-1")).toMatchObject({
       id: "ptask-legacy",
       factoryId: "ws-vocab",
-      linkedRunIds: ["run-vocab"],
-      linkedBlueprintRunIds: ["task-vocab"],
+      linkedRunIds: ["run-vocab", "task-shared", "task-vocab"],
+      prRefs: [{ url: "https://example.test/pr/1", state: "open" }],
     });
+    const pgTaskColumns = await executor.query<{ column_name: string }>(
+      `SELECT column_name FROM information_schema.columns
+       WHERE table_schema = current_schema() AND table_name = 'tasks'`,
+    );
+    expect(pgTaskColumns.rows.map((row) => row.column_name)).not.toContain(
+      "linked_blueprint_run_ids_json",
+    );
     expect(await pgStore.getLibraryDocument("ws-vocab", "pdoc-legacy")).toMatchObject({
       factoryId: "ws-vocab",
       blobKey: "workspaces/ws-vocab/blobs/old",
@@ -1773,11 +1795,10 @@ describe("PgStateStore SQL locking for Task Board & Library", () => {
                 tags_json: params?.[8],
                 notes: params?.[9],
                 linked_run_ids_json: params?.[10],
-                linked_blueprint_run_ids_json: params?.[11],
-                pr_refs_json: params?.[12],
+                pr_refs_json: params?.[11],
                 version: 0,
-                created_at: params?.[13],
-                updated_at: params?.[14],
+                created_at: params?.[12],
+                updated_at: params?.[13],
               } as never,
             ],
           };
@@ -1794,7 +1815,6 @@ describe("PgStateStore SQL locking for Task Board & Library", () => {
                 priority: "medium",
                 tags_json: "[]",
                 linked_run_ids_json: "[]",
-                linked_blueprint_run_ids_json: "[]",
                 pr_refs_json: "[]",
                 version: 2,
                 created_at: "2026-12-26T00:00:00.000Z",
@@ -1926,6 +1946,7 @@ describe.each(DATABASES)("Foreman Task Board & Workspace Library persistence (%s
     );
     expect(updated?.version).toBe(1);
     expect(updated?.status).toBe("needs_you");
+    expect(updated?.linkedRunIds).toEqual(["run-1", "task-1"]);
     expect(updated?.prRefs[0]?.number).toBe(10);
 
     try {
