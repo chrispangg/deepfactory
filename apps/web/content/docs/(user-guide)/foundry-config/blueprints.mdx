@@ -159,3 +159,5 @@ A task that opens a pull request does so [once, after the last stage](/docs/conc
 If the server restarts while a Blueprint is running, the task [carries on or fails with a reason](/docs/concepts/blueprints-and-gates#server-restarts).
 
 You can [stop a task](/docs/concepts/blueprints-and-gates#stopping-a-task), [retry one that failed](/docs/concepts/blueprints-and-gates#retrying-a-task) without repeating the stages that finished, and [limit what it may use](/docs/concepts/blueprints-and-gates#a-limit-for-the-whole-task).
+
+Every Blueprint Run pins its resolved Factory definition (`factoryResolution`, snapshot id) on creation using the precedence repository → Factory explicit → team override (when enabled) → organization default → server default; its foreman and stage runs inherit that pinned definition even if organization/team defaults change later. Personal Factories always resolve to the server default. See [Default Factory Definition & Team Overrides](/docs/foundry-config/organizations-and-teams#default-factory-definition-team-overrides).

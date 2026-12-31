@@ -76,6 +76,8 @@ scorerDefaults:
 
 `integrations` and `cloudProviders` are rejected at compile time because DeepFactory does not execute them. See [Open Factory Spec Support](/docs/concepts/spec-support) for the full list of supported and unsupported spec fields.
 
+Organization default and team override Factory definitions use this same `factory.yaml` + subdirectory layout. Saving one runs the Open Factory Spec `v0.2.0` compiler, returns diagnostics and a summary preview (`validateOnly: true` does not save), and pins a deterministic snapshot used by resolved Tasks and Runs. See [Organizations, Teams & Factory Membership](/docs/foundry-config/organizations-and-teams#default-factory-definition-team-overrides).
+
 ## Network Policy Semantics
 
 DeepFactory evaluates `networkPolicy` per Open Factory Spec `v0.2.0` §5.1:

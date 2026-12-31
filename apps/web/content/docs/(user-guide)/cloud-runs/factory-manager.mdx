@@ -62,6 +62,10 @@ The Factory Manager is enabled by default (`coordinator.enabled: true` in `runti
 
 You can edit `name`, `status` (`active`, `paused`, `archived`), `repos`, `goal`, `instructions`, `definitionMode`, or `definitionName` anytime from **Settings** inside `/manager`. The **Factory definition** selector saves the canonical `definitionMode`/`definitionName` fields through `/api/v1/factories/{id}`.
 
+## Effective Factory Definition
+
+`/manager?id=<factoryId>` shows the resolved **effective Factory definition** (name, `source`, reason) concisely in its header and **Settings** panel; run factory panels show the pinned `factoryResolution` for that Run. Resolution precedence is: repository Factory definition → Factory explicit definition (`definitionMode`/`definitionName`) → team override (only when the organization enables `allowTeamDefinitionOverride`) → organization default → server default. Personal Factories always use the server default. Organization owners/admins edit the organization default and override toggle in **Settings → Factories & access**; team admins edit a team override only while the toggle is on. Tasks, Blueprint Runs and Agent Runs pin `factoryResolution` (source, reason, snapshot id), and child/stage runs inherit it.
+
 ### Promoting a Factory to a `factory/` PR
 
 When a zero-YAML factory is ready to commit its conventions into Git, open **Settings** and click **Promote to factory/ PR**. The card exports this factory's instructions, memory, and default workers as an Open Factory Spec `factory/` definition pull request.
