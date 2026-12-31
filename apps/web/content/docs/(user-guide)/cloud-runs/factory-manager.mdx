@@ -5,6 +5,26 @@ description: Run an always-available, non-blocking Factory Manager at /manager f
 
 **Factory Manager** (`/manager?id=<workspaceId>`) gives every project or repository a persistent, non-blocking manager chat for incoming work and factory health. Instead of holding a sandbox container open between turns, the Factory Manager dispatches work into independent background worker runs and Blueprint Runs, stays immediately ready for your next message, and wakes automatically when children finish or open human approval gates. Blueprint Runs are then coordinated by their own **Factory Foreman**, while stage workers do the implementation and review.
 
+## Driving the Factory Manager from the CLI
+
+Everything on this page is also available remotely through the `deepfactory` CLI ([CLI Reference](/docs/reference/cli#factory-manager-cli-factory-task-runs-blueprint-library-gate-inbox)):
+
+```bash
+deepfactory factory list
+deepfactory factory create --name storefront --repo acme/storefront --goal "Ship checkout fixes"
+deepfactory factory message storefront "Prioritize the retry bug"
+deepfactory task create "Fix retry handling" --factory storefront
+deepfactory task create "Implement retry stage" --factory storefront --start --kind blueprint
+deepfactory inbox --factory storefront
+deepfactory library put docs/runbook.md --factory storefront --file ./runbook.md
+```
+
+- `task create` is non-triggering by default: it creates only the board Task. Use `--start` (or `task start <id|DF-N>`) to atomically start and link an Agent Run (`--kind agent` or `--worker`) or a Blueprint Run (`--kind blueprint`, the default). `task show --with-runs` shows linked runs of both kinds, `task link-run`/`unlink-run` and `task add-pr`/`remove-pr` keep many links per Task.
+- `factory status` and `inbox` are one-call needs-attention views (task counts, open gates with prompts and next commands, open questions, failed/stalled runs).
+- `runs` is unified for Agent (`run-*`) and Blueprint (`task-*`) Run IDs; `deepfactory blueprint ...` wraps the Blueprint subset and `deepfactory task cancel|retry` remain deprecated aliases.
+- `library` manages the versioned Factory Library with text/binary file support, optimistic `--expected-version`/`--if-match`, `--if-not-exists`, revision history, and rollback (which appends a new revision).
+- Human gates stay separate: remote `gate list`/`gate respond` require an owner/approver or global operator/admin key (`manager` gets `403 GATE_APPROVAL_REQUIRES_HUMAN`) and never auto-approve. A factory-scoped `manager` key is the intended credential for coding agents driving Tasks, Runs, and the Library.
+
 ## Creating a Workspace (Zero YAML)
 
 The Factory Manager is enabled by default (`coordinator.enabled: true` in `runtime.yaml`).

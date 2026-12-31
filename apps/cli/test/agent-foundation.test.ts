@@ -244,7 +244,9 @@ describe("CLI foundation: exit codes and error contract", () => {
         code: scenario.agentCode,
       });
       expect(agent.stdout).toBe("");
-      const errorObject = JSON.parse(agent.stderr.trim()) as {
+      const errorLines = agent.stderr.trim().split("\n").map((line) => JSON.parse(line) as Record<string, unknown>);
+      expect(errorLines[0]).toMatchObject({ deprecated: "deepfactory agent list" });
+      const errorObject = errorLines.at(-1) as {
         error: string;
         code: string;
         exitCode: number;
@@ -272,7 +274,8 @@ describe("CLI foundation: exit codes and error contract", () => {
       "json",
     ]);
     expect(networkAgent.code).toBe(6);
-    expect(JSON.parse(networkAgent.stderr.trim())).toMatchObject({ code: "UNAVAILABLE", exitCode: 6 });
+    const networkLines = networkAgent.stderr.trim().split("\n").map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(networkLines.at(-1)).toMatchObject({ code: "UNAVAILABLE", exitCode: 6 });
 
     // Request timeout -> timeout kind (5) in agent mode.
     const hanging = Bun.serve({ port: 0, fetch: () => new Promise<Response>(() => {}) });
@@ -433,11 +436,14 @@ describe("CLI foundation: JSON contract, --jq, cursors, and notices", () => {
     expect(JSON.parse(json.stdout)).toEqual([
       { id: "run-1", status: "succeeded", harnessType: "mock", title: "One" },
     ]);
-    expect(JSON.parse(json.stderr.trim())).toEqual({ notice: "more_results", nextCursor: "next-token" });
+    const stderrLines = json.stderr.trim().split("\n").map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(stderrLines[0]).toMatchObject({ deprecated: "deepfactory agent list" });
+    expect(stderrLines.at(-1)).toEqual({ notice: "more_results", nextCursor: "next-token" });
 
     const text = await captureCli(["agent", "list", "--server", fake.url, "--limit", "1"]);
     expect(text.code).toBe(0);
-    expect(text.stderr.trim()).toBe("More: deepfactory agent list --cursor next-token");
+    expect(text.stderr).toContain("deepfactory agent list is deprecated");
+    expect(text.stderr).toContain("More: deepfactory agent list --cursor next-token");
 
     const next = await captureCli([
       "agent",

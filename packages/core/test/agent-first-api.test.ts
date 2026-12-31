@@ -327,6 +327,37 @@ describe("--if-not-exists semantics", () => {
   });
 });
 
+describe("task priority filter", () => {
+  test("GET tasks supports CSV priority filters and rejects invalid values", async () => {
+    const { call } = await createTestServer();
+    const factory = await call("/api/v1/factories", { body: { name: "Priority Factory" } });
+    const factoryId = factory.json.factory.id;
+    for (const [title, priority] of [
+      ["Low task", "low"],
+      ["High task", "high"],
+      ["Urgent task", "urgent"],
+    ] as const) {
+      const created = await call(`/api/v1/factories/${factoryId}/tasks`, {
+        body: { title, priority },
+      });
+      expect(created.status).toBe(201);
+    }
+    const high = await call(`/api/v1/factories/${factoryId}/tasks?priority=high`);
+    expect(high.status).toBe(200);
+    expect(high.json.tasks.map((task: { title: string }) => task.title)).toEqual(["High task"]);
+    const highAndUrgent = await call(
+      `/api/v1/factories/${factoryId}/tasks?priority=high,urgent`,
+    );
+    expect(highAndUrgent.status).toBe(200);
+    expect(
+      highAndUrgent.json.tasks.map((task: { title: string }) => task.title).sort(),
+    ).toEqual(["High task", "Urgent task"]);
+    const invalid = await call(`/api/v1/factories/${factoryId}/tasks?priority=critical`);
+    expect(invalid.status).toBe(400);
+    expect(invalid.json.error).toContain("Invalid task priority");
+  });
+});
+
 describe("cursor pagination", () => {
   test("factories, tasks, documents, and legacy /api/tasks expose nextCursor with stable ordering", async () => {
     const { call, stateStore } = await createTestServer();
@@ -577,6 +608,16 @@ describe("Ticket 4 server features on PostgreSQL", () => {
       expect(docAgain.status).toBe(200);
       expect(docAgain.json.existing).toBe(true);
       expect(docAgain.json.document.version).toBe(1);
+
+      await call(`/api/v1/factories/${factoryId}/tasks`, {
+        body: { title: "PG low", priority: "low" },
+      });
+      await call(`/api/v1/factories/${factoryId}/tasks`, {
+        body: { title: "PG high", priority: "high" },
+      });
+      const high = await call(`/api/v1/factories/${factoryId}/tasks?priority=high`);
+      expect(high.status).toBe(200);
+      expect(high.json.tasks.map((task: { title: string }) => task.title)).toEqual(["PG high"]);
     },
   );
 });

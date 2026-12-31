@@ -1616,6 +1616,66 @@ describe("factory-scoped REST authorization matrix", () => {
     expect(COORDINATOR_TOOL_NAMES.has("answer_gate")).toBe(false);
   });
 
+  test("GET /api/gates supports status, factory, task and run filters with cursor pagination and scope checks", async () => {
+    const env = await buildServer();
+    const gateA = await createBlueprintGate(env.handler, FACTORY_A);
+    const gateB = await createBlueprintGate(env.handler, FACTORY_B);
+    const storedGateA = await env.stateStore.getGate(gateA.gateId);
+    expect(storedGateA).toBeTruthy();
+
+    const byFactory = await api(env.handler, `/api/gates?factoryId=${FACTORY_A}&status=open`, {
+      key: OPERATOR,
+    });
+    expect(byFactory.status).toBe(200);
+    expect((byFactory.json.gates as Array<{ gate: { id: string } }>).map((row) => row.gate.id)).toEqual([
+      gateA.gateId,
+    ]);
+
+    const byTask = await api(env.handler, `/api/gates?taskId=${gateA.task.id}&status=open`, {
+      key: OPERATOR,
+    });
+    expect(byTask.status).toBe(200);
+    expect((byTask.json.gates as Array<{ gate: { id: string } }>).map((row) => row.gate.id)).toEqual([
+      gateA.gateId,
+    ]);
+
+    const byRun = await api(env.handler, `/api/gates?runId=${storedGateA!.runId}&status=open`, {
+      key: OPERATOR,
+    });
+    expect(byRun.status).toBe(200);
+    expect((byRun.json.gates as Array<{ gate: { id: string } }>).map((row) => row.gate.id)).toEqual([
+      gateA.gateId,
+    ]);
+
+    const answered = await api(env.handler, "/api/gates?status=answered", { key: OPERATOR });
+    expect(answered.status).toBe(200);
+    expect(answered.json.gates).toEqual([]);
+
+    const page1 = await api(env.handler, "/api/gates?status=open&limit=1", { key: OPERATOR });
+    expect(page1.status).toBe(200);
+    expect(page1.json.gates).toHaveLength(1);
+    expect(page1.json.nextCursor).toBeString();
+    const page2 = await api(
+      env.handler,
+      `/api/gates?status=open&limit=1&cursor=${encodeURIComponent(page1.json.nextCursor)}`,
+      { key: OPERATOR },
+    );
+    expect(page2.status).toBe(200);
+    expect(page2.json.gates).toHaveLength(1);
+    expect(page2.json.gates[0].gate.id).not.toBe(page1.json.gates[0].gate.id);
+    expect(page2.json.nextCursor).toBeUndefined();
+
+    expect((await api(env.handler, "/api/gates?status=bogus", { key: OPERATOR })).status).toBe(400);
+    expect(
+      await api(env.handler, `/api/gates?factoryId=${FACTORY_B}`, { key: MANAGER_A }),
+    ).toMatchObject({ status: 403, json: { code: "FORBIDDEN_SCOPE" } });
+    const scopedList = await api(env.handler, `/api/gates?taskId=${gateB.task.id}`, {
+      key: MANAGER_A,
+    });
+    expect(scopedList).toMatchObject({ status: 403, json: { code: "FORBIDDEN_SCOPE" } });
+    expect(gateB.gateId).toBeTruthy();
+  });
+
   test.skipIf(!POSTGRES_URL)("factory-scoped authorization works with PostgreSQL state store", async () => {
     const name = `factory_scope_${randomUUID().replaceAll("-", "")}`;
     const admin = new SQL(POSTGRES_URL!);

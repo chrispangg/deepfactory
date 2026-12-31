@@ -64,6 +64,12 @@ export interface RawServerResponse {
   json?: unknown;
 }
 
+export interface RawServerBytesResponse {
+  status: number;
+  headers: Headers;
+  bytes: Uint8Array;
+}
+
 export interface ServerTarget {
   serverUrl: string;
   serverHeaders: (json?: boolean) => Record<string, string>;
@@ -318,6 +324,67 @@ export async function requestRemoteServer(
     }
   }
   return { status: response.status, headers: response.headers, text, ...(json !== undefined ? { json } : {}) };
+}
+
+/** Like requestRemoteServer, but keeps the response bytes (for Library raw reads). */
+export async function requestRemoteServerBytes(
+  target: ServerTarget,
+  path: string,
+  options: RequestOptions = {},
+): Promise<RawServerBytesResponse> {
+  const timeoutMs = options.timeoutMs ?? REQUEST_TIMEOUT_MS;
+  const hasBody = options.body !== undefined || options.rawBody !== undefined;
+  const method = options.method ?? (hasBody ? "POST" : "GET");
+  const headers: Record<string, string> = {
+    ...target.serverHeaders(hasBody),
+    ...(options.headers ?? {}),
+    ...(options.idempotencyKey ? { "Idempotency-Key": options.idempotencyKey } : {}),
+  };
+  const body =
+    options.rawBody !== undefined
+      ? options.rawBody
+      : options.body !== undefined
+        ? JSON.stringify(options.body)
+        : undefined;
+  let response: Response;
+  try {
+    response = await sendRaw(
+      target,
+      path,
+      {
+        method,
+        headers,
+        ...(body !== undefined ? { body } : {}),
+        signal: AbortSignal.timeout(timeoutMs),
+      },
+      options,
+    );
+  } catch (err) {
+    if (err instanceof CliError) throw err;
+    throw new UnavailableError(`Can't reach ${cleanText(target.serverUrl)}. Is the server running?`, "unavailable", {
+      exitCode: options.legacyExitCode ?? 2,
+      ...(options.nextCommand ? { nextCommand: options.nextCommand } : {}),
+    });
+  }
+  if (!response.ok) {
+    const text = await response.text().catch(() => "");
+    throw errorForResponse(response, parseReply(text), target, path, options);
+  }
+  let buffer: ArrayBuffer;
+  try {
+    buffer = await response.arrayBuffer();
+  } catch (err) {
+    if (err instanceof CliError) throw err;
+    const kind = classifyFetchError(err);
+    throw new UnavailableError(
+      kind === "timeout"
+        ? `The connection to ${target.name} timed out. Wait a moment and retry.`
+        : `The connection to ${target.name} was lost.`,
+      kind === "timeout" ? "timeout" : "unavailable",
+      { exitCode: options.legacyExitCode ?? 2 },
+    );
+  }
+  return { status: response.status, headers: response.headers, bytes: new Uint8Array(buffer) };
 }
 
 export function createServerApi(server: ChosenServer): ServerApi {

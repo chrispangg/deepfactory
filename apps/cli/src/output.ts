@@ -117,7 +117,13 @@ export function writeCliError(
   const kind = isCli ? err.kind : "unexpected";
   const code = (isCli && err.code) || FAILURE_CODES[kind];
   const nextCommand = isCli ? err.nextCommand : undefined;
-  const message = redactSecrets(error.message, options.secrets);
+  let message = redactSecrets(error.message, options.secrets);
+  if (
+    (code === "INVALID_PATH" || code === "FORBIDDEN_SECRET_PATH") &&
+    !/Allowed Library paths/i.test(message)
+  ) {
+    message += " Allowed Library paths: MEMORY.md, preferences.md, docs/*, plans/*, internal/*, media/*.";
+  }
   if (isJsonOutput(flags)) {
     io.stderr(
       `${JSON.stringify({

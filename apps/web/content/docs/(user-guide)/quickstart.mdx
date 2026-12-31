@@ -156,6 +156,28 @@ To save your teammates the first command, [suggest the server in the repo](/docs
 
 The work shows in your terminal and in the web chat, and ends with a draft pull request. If it stops for an approval, run `deepfactory approve`, or `deepfactory revise "<what to change>"`. The pull request needs a GitHub token on the server — add one in **Settings → Providers** or set `GITHUB_TOKEN`. Without one, add `--no-pr`. See [Sending Work](/docs/reference/cli#sending-work-deepfactory-send) for the `deepfactory` command and its flags.
 
+## Factory Manager from the CLI
+
+The remote-first Factory command groups drive the Factory Manager without the UI. They use the same server resolution as `send` (`--remote`, `--server` + `--token`, or `DEEPFACTORY_SERVER_URL`/`DEEPFACTORY_API_TOKEN`) and support `--format json`, `--jq`, `--exit-codes=agent`, and `--idempotency-key`:
+
+```bash
+deepfactory factory create --name docs --repo acme/docs --if-not-exists
+deepfactory factory status docs --format json
+
+deepfactory task create "Add retry handling" --factory docs
+# No Run starts until you ask for one:
+deepfactory task start DF-1 --factory docs --worker implementer --prompt "Implement retries"
+
+deepfactory task create "Build the retry stage" --factory docs --start --kind blueprint
+
+deepfactory inbox --factory docs --format json
+deepfactory runs list --factory docs --format json
+deepfactory runs follow <run-id>
+deepfactory library put MEMORY.md --factory docs --content "# Notes\nPrefer small PRs."
+```
+
+Use `deepfactory gate list --factory docs --status open` and `deepfactory gate respond <gate-id> --factory docs --answer approved` to review human gates with an owner/approver key. A factory-scoped `manager` key can manage Tasks, Runs, and the Library but cannot answer gates or change Factory settings. See the [CLI Reference](/docs/reference/cli#factory-manager-cli-factory-task-runs-blueprint-library-gate-inbox) for every command and flag.
+
 ## Next Steps
 
 - Add, test and replace provider keys in [Providers](/docs/foundry-config/providers).

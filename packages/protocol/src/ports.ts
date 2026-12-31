@@ -802,6 +802,7 @@ export interface TaskUpdatePatch {
 
 export interface TaskListFilter {
   status?: TaskStatus | TaskStatus[];
+  priority?: TaskPriority | TaskPriority[];
   parentTaskId?: string | null;
   tag?: string;
   limit?: number;

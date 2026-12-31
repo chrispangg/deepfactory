@@ -28,6 +28,8 @@ const GIVE_UP_MS = 10 * 60_000;
 interface FollowOptions {
   /** The flag that makes another command use the same server. */
   sameServer: string;
+  /** Include the run kind in the JSON outcome (runs follow). */
+  includeKind?: boolean;
   isJson: boolean;
   /** Keep watching while someone else has to approve, also without a terminal. */
   waits: boolean;
@@ -41,6 +43,7 @@ interface FollowOptions {
 export interface Outcome {
   id: string;
   url: string;
+  kind?: "agent" | "blueprint";
   state: RequestItem["state"];
   title?: string;
   pr?: string;
@@ -136,7 +139,11 @@ export async function follow(io: CliIo, api: ServerApi, id: string, options: Fol
 
   const finish = (chat: Chat, kind: FailureKind | "success", legacyCode: number, text: string) => {
     const approvals = getOpenGates(chat).map(({ stageName, prompt }) => ({ stage: stageName, question: prompt }));
-    const outcome: Outcome = { ...toOutcome(api, chat.request), ...(approvals.length > 0 ? { approvals } : {}) };
+    const outcome: Outcome = {
+      ...toOutcome(api, chat.request),
+      ...(options.includeKind && source ? { kind: source.kind === "task" ? "blueprint" : "agent" } : {}),
+      ...(approvals.length > 0 ? { approvals } : {}),
+    };
     if (options.isJson) io.stdout(`${JSON.stringify(outcome, null, 2)}\n`);
     else io.stdout(`\n${text}\n`);
     return kind === "success" ? 0 : exitCodeFor(kind, legacyCode, options.exitMode ?? "legacy");

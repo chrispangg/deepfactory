@@ -59,6 +59,12 @@ import { checkRepoFactory } from "./check-repo.ts";
 import { CliError, classifyFetchError, exitCodeFor, type ExitMode, type FailureKind } from "./cli-error.ts";
 import { runApiCommand } from "./api-command.ts";
 import { didYouMeanSuffix } from "./did-you-mean.ts";
+import { runFactoryCommand } from "./factory-commands.ts";
+import { runInboxCommand, runRemoteGateCommand } from "./gate-commands.ts";
+import { runLibraryCommand } from "./library-commands.ts";
+import { formatNormalizedEvent, formatRunScores } from "./run-format.ts";
+import { runBlueprintCommand, runRunsCommand } from "./runs-commands.ts";
+import { runTaskCommand } from "./task-commands.ts";
 import { findUnusedEnvFiles, loadEnvFile, useBothSettingNames } from "./env-file.ts";
 import { resolveFactoryDir } from "./factory-dir.ts";
 import { printCommandHelp, printGlobalHelp } from "./help.ts";
@@ -78,6 +84,8 @@ import { runWorkCommand, WORK_COMMANDS } from "./work.ts";
 export interface CliIo {
   stdout: (text: string) => void;
   stderr: (text: string) => void;
+  /** Raw bytes to stdout (Library --raw). Defaults to process.stdout or decoded text. */
+  stdoutBytes?: (bytes: Uint8Array) => void;
   /** Asks for a secret, or takes it from a pipe. */
   readSecret?: (question: string) => Promise<string>;
 }
@@ -85,6 +93,7 @@ export interface CliIo {
 const defaultIo: CliIo = {
   stdout: (text) => process.stdout.write(text),
   stderr: (text) => process.stderr.write(text),
+  stdoutBytes: (bytes) => process.stdout.write(bytes),
   readSecret,
 };
 
@@ -135,9 +144,59 @@ const VALUE_FLAGS = new Set([
   "to",
   "max-task-tokens",
   "max-task-cost-usd",
+  "max-run-tokens",
+  "max-run-cost-usd",
+  "after-seq",
+  "name",
+  "goal",
+  "goal-file",
+  "instructions",
+  "instructions-file",
+  "definition-mode",
+  "definition-name",
+  "expected-version",
+  "add-repo",
+  "remove-repo",
+  "priority",
+  "parent",
+  "tag",
+  "description",
+  "description-file",
+  "notes",
+  "run-id",
+  "pr-url",
+  "pr-json",
+  "kind",
+  "reasoning-level",
+  "prompt",
+  "prompt-file",
+  "number",
+  "url",
+  "state",
+  "prefix",
+  "version",
+  "out",
+  "file",
+  "content",
+  "content-type",
+  "summary",
+  "if-match",
+  "to",
+  "run",
+  "limit",
 ]);
 
-const REPEATABLE_FLAGS = new Set(["query", "header"]);
+const REPEATABLE_FLAGS = new Set([
+  "query",
+  "header",
+  "repo",
+  "tag",
+  "run-id",
+  "pr-url",
+  "pr-json",
+  "add-repo",
+  "remove-repo",
+]);
 
 function getExplicitFactoryFlag(flags: Record<string, string | boolean>): string | undefined {
   if (typeof flags["factory-dir"] === "string") return flags["factory-dir"];
@@ -173,43 +232,6 @@ function formatDiagnostic(d: Diagnostic): string {
   const loc = d.line ? `${d.file}:${d.line}${d.column ? `:${d.column}` : ""}` : d.file;
   const tag = d.severity === "error" ? "ERROR" : "WARN";
   return `  ${tag} [${d.code}] ${loc} — ${d.message}`;
-}
-
-function formatNormalizedEvent(event: NormalizedEvent): string {
-  switch (event.kind) {
-    case "session_init":
-      return `[session] ${event.harnessType} session=${event.sessionId}${event.model ? ` model=${event.model}` : ""}`;
-    case "tool_use":
-      return `[tool] ${event.name} (${event.callId})`;
-    case "tool_result":
-      return `[tool:${event.isError ? "error" : "ok"}] ${event.callId}: ${event.output.slice(0, 120)}`;
-    case "assistant_text":
-      return `[assistant] ${event.text}`;
-    case "usage":
-      return `[usage] in=${event.usage.inputTokens} out=${event.usage.outputTokens}${
-        event.usage.cachedInputTokens ? ` cached=${event.usage.cachedInputTokens}` : ""
-      }`;
-    case "run_completed":
-      return `[done:${event.status}]${event.summary ? ` ${event.summary}` : ""}`;
-    case "error":
-      return `[${event.fatal === false ? "warning" : "error"}:${event.code}] ${event.message}`;
-    case "subagent_started":
-      return `[subagent:started] ${event.subagentId} ${event.title ?? event.harnessType}`;
-    case "subagent_event":
-      return `[subagent:${event.subagentId}] ${formatNormalizedEvent(event.event)}`;
-    case "subagent_completed":
-      return `[subagent:${event.status}] ${event.subagentId}${event.summary ? ` ${event.summary}` : ""}`;
-    case "stage_transition":
-      return `[stage] ${event.fromStage ?? "start"} -> ${event.toStage}${event.reason ? ` (${event.reason})` : ""}`;
-    case "gate_opened":
-      return `[gate:open] ${event.gateId} (${event.gateName}): ${event.prompt}`;
-    case "gate_answered":
-      return `[gate:answered] ${event.gateId} (${event.gateName}): ${event.answer}${event.note ? ` — ${event.note}` : ""}`;
-    case "user_message":
-      return `[user${event.author ? `:${event.author}` : ""}] ${event.content}`;
-    case "run_status":
-      return `[status:${event.status}]${event.reason ? ` ${event.reason}` : ""}`;
-  }
 }
 
 function formatBlueprintStages(
@@ -353,14 +375,6 @@ function parseBudgetFlags(flags: Record<string, string | boolean>): TaskBudget |
 }
 
 type ScoreLine = Pick<ScoreRecord, "scorerName" | "label" | "score" | "passed" | "rationale">;
-
-function formatRunScores(scores: ScoreLine[] = [], missingScores: MissingScoreRecord[] = []): string {
-  const lines = [
-    ...scores.map((s) => `[${s.passed ? "PASS" : "FAIL"}] ${s.scorerName}: ${s.label} (${s.score}) — ${s.rationale}`),
-    ...missingScores.map((s) => `[NO SCORE] ${s.scorerName}: ${s.reason}`),
-  ];
-  return lines.map((line) => `${line}\n`).join("");
-}
 
 function formatOutcome({ task, openGates, scores, missingScores }: RunTaskOutcome): string {
   const gates = openGates.flatMap((gate) => [
@@ -533,9 +547,18 @@ function formatFactorySummary(factory: CompiledFactory): string {
 }
 
 /** The commands that work on a server when they're told which. */
-const SERVER_COMMANDS = new Set(["agent", "task"]);
+const SERVER_COMMANDS = new Set([
+  "agent",
+  "task",
+  "factory",
+  "runs",
+  "library",
+  "gate",
+  "inbox",
+  "blueprint",
+]);
 /** The ones that only show or change what's on this machine, where someone may expect a server's. */
-const LOCAL_RECORD_COMMANDS = new Set(["runs", "gate", "scores", "admin-key"]);
+const LOCAL_RECORD_COMMANDS = new Set(["scores", "admin-key"]);
 const LOCAL_WORK_COMMANDS = new Set([...LOCAL_RECORD_COMMANDS, "run", "trigger", "benchmark", "doctor", "serve"]);
 
 /** Reads --env-file, and refuses what the command would otherwise ignore. Returns an error to show, if any. */
@@ -589,9 +612,13 @@ const KNOWN_COMMANDS = [
   "run",
   "agent",
   "task",
-  "benchmark",
-  "gate",
+  "factory",
   "runs",
+  "blueprint",
+  "library",
+  "gate",
+  "inbox",
+  "benchmark",
   "scores",
   "trigger",
   "runners",
@@ -622,6 +649,8 @@ const GLOBAL_FLAGS = [
   "sandbox",
 ] as const;
 
+const REMOTE_SERVER_FLAGS = ["remote", "server", "token", "json", "format", "jq", "exit-codes", "env-file", "idempotency-key", "yes"] as const;
+
 const COMMAND_FLAGS: Record<string, readonly string[]> = {
   remote: ["global", "local", "key-stdin", "allow-http", "forget-key", "json"],
   validate: ["repo", "forge", "branch", "runtime", "json", "db", "artifacts", "secrets-file", "harness", "sandbox"],
@@ -634,13 +663,38 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
     "runner", "detach", "status", "limit", "scorer", "to", "by", "no-resume", "server", "token",
     "remote", "db", "artifacts", "runtime", "cursor", "json", "sandbox",
   ],
-  task: [
-    "max-task-tokens", "max-task-cost-usd", "no-resume", "server", "token", "remote",
-    "runtime", "db", "artifacts", "harness", "sandbox", "json",
+  factory: [
+    ...REMOTE_SERVER_FLAGS, "local", "status", "messages", "after-seq", "name", "goal", "goal-file",
+    "instructions", "instructions-file", "repo", "definition-mode", "definition-name", "expected-version",
+    "add-repo", "remove-repo",
   ],
+  task: [
+    ...REMOTE_SERVER_FLAGS, "local", "max-task-tokens", "max-task-cost-usd", "max-run-tokens", "max-run-cost-usd",
+    "no-resume", "runtime", "db", "artifacts", "harness", "sandbox", "status", "priority", "parent", "tag",
+    "limit", "cursor", "with-runs", "description", "description-file", "notes", "run-id", "pr-url", "pr-json",
+    "start", "kind", "worker", "model", "reasoning-level", "runner", "start-stage", "repo", "prompt", "prompt-file",
+    "title", "no-parent", "clear-tags", "clear-notes", "expected-version", "number", "state",
+  ],
+  runs: [
+    ...REMOTE_SERVER_FLAGS, "local", "factory", "task", "kind", "status", "limit", "cursor", "prompt", "prompt-file",
+    "title", "worker", "model", "reasoning-level", "runner", "start-stage", "repo", "max-run-tokens",
+    "max-run-cost-usd", "max-task-tokens", "max-task-cost-usd", "wait", "after-seq", "interrupt", "by", "scorer",
+    "follow", "no-follow", "runtime", "db", "artifacts", "harness", "sandbox",
+  ],
+  blueprint: [
+    ...REMOTE_SERVER_FLAGS, "factory", "task", "kind", "status", "limit", "cursor", "wait", "follow", "no-follow",
+    "max-task-tokens", "max-task-cost-usd",
+  ],
+  library: [
+    ...REMOTE_SERVER_FLAGS, "prefix", "version", "raw", "out", "file", "content", "content-type", "summary",
+    "expected-version", "if-match", "to", "limit", "cursor",
+  ],
+  gate: [
+    ...REMOTE_SERVER_FLAGS, "local", "factory", "status", "task", "run", "limit", "cursor", "answer", "note", "by",
+    "no-resume", "runtime", "harness", "sandbox", "db", "artifacts",
+  ],
+  inbox: [...REMOTE_SERVER_FLAGS, "factory"],
   benchmark: ["harness", "sandbox", "runtime", "db", "artifacts", "json"],
-  gate: ["answer", "note", "by", "no-resume", "runtime", "harness", "sandbox", "db", "artifacts", "json"],
-  runs: ["task", "runtime", "db", "artifacts", "json"],
   scores: ["task", "runtime", "db", "artifacts", "json"],
   trigger: ["payload", "runtime", "harness", "sandbox", "db", "artifacts", "json"],
   runners: ["registry", "push", "dry-run", "json"],
@@ -703,10 +757,58 @@ function validateKnownFlags(command: string, flags: Record<string, string | bool
   }
 }
 
+const RUNS_REMOTE_SUBCOMMANDS = new Set([
+  "list",
+  "show",
+  "start",
+  "follow",
+  "events",
+  "diff",
+  "followup",
+  "cancel",
+  "retry",
+  "score",
+]);
+
+function gateIsRemote(flags: Record<string, string | boolean>): boolean {
+  if (flags.local === true) return false;
+  return Boolean(
+    flags.factory ||
+      flags.remote ||
+      flags.server ||
+      flags.token ||
+      process.env[`${ENV_PREFIX}SERVER_URL`]?.trim(),
+  );
+}
+
+function factorySelectorMode(
+  command: string,
+  flags: Record<string, string | boolean>,
+  positional: string[],
+): boolean {
+  if (command === "factory" || command === "library" || command === "inbox" || command === "blueprint") {
+    return true;
+  }
+  if (command === "task") {
+    const sub = positional[0];
+    if (sub === "cancel" || sub === "retry") return false;
+    return true;
+  }
+  if (command === "runs") {
+    const sub = positional[0];
+    return Boolean(sub && RUNS_REMOTE_SUBCOMMANDS.has(sub) && flags.local !== true);
+  }
+  if (command === "gate") {
+    return gateIsRemote(flags);
+  }
+  return false;
+}
+
 function prepareFactoryFlags(
   io: CliIo,
   command: string,
   flags: Record<string, string | boolean>,
+  positional: string[],
 ): void {
   const factoryDirRaw = flags["factory-dir"];
   if (factoryDirRaw === true || factoryDirRaw === "") {
@@ -736,8 +838,11 @@ function prepareFactoryFlags(
       "bad_input",
     );
   }
+  if (factorySelectorMode(command, flags, positional)) {
+    return;
+  }
   let isRuntimeCommand = !WORK_COMMANDS.has(command) && command !== "remote" && command !== "api";
-  if (SERVER_COMMANDS.has(command)) {
+  if (command === "agent" || command === "task" || command === "runs" || command === "gate") {
     try {
       isRuntimeCommand = !resolveServer(flags).serverUrl;
     } catch {
@@ -930,7 +1035,7 @@ async function runCommand(argv: string[], io: CliIo, exitMode: ExitMode): Promis
     throw new CliError(problem, WORK_COMMANDS.has(command) ? 2 : 1, "bad_input");
   }
   if (!WORK_COMMANDS.has(command)) validateKnownFlags(command, flags);
-  prepareFactoryFlags(io, command, flags);
+  prepareFactoryFlags(io, command, flags, positional);
 
   if (command === "remote") {
     const code = await runRemoteCommand(io, positional, flags);
@@ -939,9 +1044,65 @@ async function runCommand(argv: string[], io: CliIo, exitMode: ExitMode): Promis
   if (command === "api") return runApiCommand(io, positional, flags, repeated, exitMode);
   if (WORK_COMMANDS.has(command)) return runWorkCommand(io, command, positional, flags, repeated, exitMode);
 
+  if (command === "factory") {
+    return runFactoryCommand(io, positional, flags, repeated, exitMode, argv);
+  }
+  if (command === "library") {
+    return runLibraryCommand(io, positional, flags, repeated, exitMode, argv);
+  }
+  if (command === "inbox") {
+    return runInboxCommand(io, positional, flags, repeated, exitMode, argv);
+  }
+  if (command === "blueprint") {
+    return runBlueprintCommand(io, positional, flags, repeated, exitMode, argv);
+  }
+  if (command === "task" && positional[0] !== "cancel" && positional[0] !== "retry") {
+    return runTaskCommand(io, positional, flags, repeated, exitMode, argv);
+  }
+  if (
+    command === "runs" &&
+    positional[0] &&
+    RUNS_REMOTE_SUBCOMMANDS.has(positional[0])
+  ) {
+    if (flags.local === true) {
+      throw new CliError(
+        "--local can't be combined with 'runs <subcommand>'. Use 'deepfactory runs [--task <id>]' for local inspection, or remove --local for remote runs.",
+        1,
+        "bad_input",
+      );
+    }
+    return runRunsCommand(io, positional, flags, repeated, exitMode, argv);
+  }
+  if (command === "gate" && gateIsRemote(flags)) {
+    return runRemoteGateCommand(io, positional, flags, repeated, exitMode, argv);
+  }
+  if (command === "gate" && flags.local === true && (flags.server || flags.token || flags.remote)) {
+    throw new CliError(
+      "--local can't be combined with --server, --token, or --remote.",
+      1,
+      "bad_input",
+    );
+  }
+
   // === agent <run|list|logs|diff|followup|cancel> ===
   if (command === "agent") {
     const subcommand = positional[0];
+    const deprecatedAgentAliases: Record<string, string> = {
+      run: "runs start",
+      list: "runs list",
+      logs: "runs events",
+      diff: "runs diff",
+      followup: "runs followup",
+      cancel: "runs cancel",
+      score: "runs score",
+    };
+    if (subcommand && deprecatedAgentAliases[subcommand]) {
+      warnDeprecation(io, flags, {
+        deprecated: `deepfactory agent ${subcommand}`,
+        replacement: `deepfactory ${deprecatedAgentAliases[subcommand]}`,
+        removeIn: "next major",
+      });
+    }
     const { serverUrl, serverHeaders } = resolveServer(flags);
     const remoteTarget = () => ({
       serverUrl: serverUrl!,
@@ -2020,7 +2181,7 @@ async function runCommand(argv: string[], io: CliIo, exitMode: ExitMode): Promis
     }
   }
 
-  // === task cancel | task retry ===
+  // === task cancel | task retry (legacy Blueprint shim) ===
   if (command === "task") {
     const [subcommand, blueprintRunId] = positional;
     if ((subcommand !== "cancel" && subcommand !== "retry") || !blueprintRunId) {
@@ -2030,6 +2191,11 @@ async function runCommand(argv: string[], io: CliIo, exitMode: ExitMode): Promis
         "bad_input",
       );
     }
+    warnDeprecation(io, flags, {
+      deprecated: `deepfactory task ${subcommand}`,
+      replacement: `deepfactory runs ${subcommand}`,
+      removeIn: "next major",
+    });
 
     const { serverUrl, serverHeaders } = resolveServer(flags);
     let rt: Runtime | undefined;
@@ -2227,6 +2393,22 @@ async function runCommand(argv: string[], io: CliIo, exitMode: ExitMode): Promis
   }
 
   if (command === "runs") {
+    const remoteFlag = ["server", "token", "remote"].find((flag) => flags[flag]);
+    if (remoteFlag) {
+      throw new CliError(
+        `'${COMMAND} runs' in legacy local mode only works on this machine, so it can't use --${remoteFlag}. Use '${COMMAND} runs list' for remote factory runs.`,
+        1,
+        "bad_input",
+      );
+    }
+    warnDeprecation(io, flags, {
+      deprecated: flags.local === true ? "deepfactory runs --local" : "deepfactory runs (local mode)",
+      replacement: "deepfactory runs list",
+      removeIn: "next major",
+    });
+    if (process.env[`${ENV_PREFIX}SERVER_URL`]?.trim()) {
+      io.stderr(`Note: 'runs' uses what's on this machine, not ${ENV_PREFIX}SERVER_URL.\n`);
+    }
     const factoryDir = resolveCliFactoryDir(flags, positional[0]);
     let rt: Awaited<ReturnType<typeof bootstrapRuntime>>;
     try {

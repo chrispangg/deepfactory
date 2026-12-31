@@ -132,7 +132,7 @@ export const API_CATALOG: readonly ApiOperation[] = [
     summary: "Get one Factory with recent messages, linked runs/tasks, gates and questions.",
     auth: "read",
     query: { limit: "1..200 (default 100)", afterSeq: "message cursor" },
-    next: ["deepfactory factory show <id>", "deepfactory task list --factory <id>"],
+    next: ["deepfactory factory show <id>", "deepfactory task list --factory <id>", "deepfactory factory status <id>"],
     aliases: ["/api/v1/workspaces/:id"],
   },
   {
@@ -149,7 +149,7 @@ export const API_CATALOG: readonly ApiOperation[] = [
       status: "active|paused|archived",
       expectedVersion: "optimistic concurrency version",
     },
-    next: ["deepfactory factory show <id>"],
+    next: ["deepfactory factory show <id>", "deepfactory factory update <id>", "deepfactory factory status <id>"],
     aliases: ["/api/v1/workspaces/:id"],
   },
   {
@@ -159,7 +159,7 @@ export const API_CATALOG: readonly ApiOperation[] = [
     summary: "Append a user message to the Factory Manager chat and wake the coordinator.",
     auth: "manager/owner or operator/admin",
     body: { content: "required", author: "optional when auth is off" },
-    next: ["deepfactory factory show <id>"],
+    next: ["deepfactory factory show <id> --messages", "deepfactory factory status <id>"],
     aliases: ["/api/v1/workspaces/:id/messages"],
   },
   {
@@ -197,7 +197,7 @@ export const API_CATALOG: readonly ApiOperation[] = [
     path: "/api/v1/factories/:id/tasks",
     summary: "List the Factory Task Board.",
     auth: "read",
-    query: { status: "queued,in_progress,needs_you,in_review,done,cancelled", parentTaskId: "id|null", tag: "tag", limit: "1..200", cursor: "nextCursor" },
+    query: { status: "queued,in_progress,needs_you,in_review,done,cancelled", priority: "low,medium,high,urgent", parentTaskId: "id or DF-N|null", tag: "tag", limit: "1..200", cursor: "nextCursor" },
     next: ["deepfactory task list --factory <id>", "deepfactory task show --factory <id> <taskKey>"],
     aliases: ["/api/v1/workspaces/:id/tasks"],
   },
@@ -217,7 +217,7 @@ export const API_CATALOG: readonly ApiOperation[] = [
       linkedRunIds: "string[]",
       start: "optional { kind, prompt?, repo?, startStage?, budget? }",
     },
-    next: ["deepfactory task show --factory <id> <taskKey>", "deepfactory runs list --factory <id>"],
+    next: ["deepfactory task show --factory <id> <taskKey>", "deepfactory task start <taskKey> --factory <id>", "deepfactory runs list --factory <id>"],
     aliases: ["/api/v1/workspaces/:id/tasks"],
   },
   {
@@ -236,7 +236,7 @@ export const API_CATALOG: readonly ApiOperation[] = [
     summary: "Update a Task with optimistic expectedVersion checking.",
     auth: "manageTasks",
     body: { title: "optional", description: "optional|null", status: "optional", priority: "optional", notes: "optional|null", expectedVersion: "optional" },
-    next: ["deepfactory task show --factory <id> <taskIdOrKey>"],
+    next: ["deepfactory task show --factory <id> <taskIdOrKey> --with-runs", "deepfactory task update --factory <id> <taskIdOrKey>"],
     aliases: ["/api/v1/workspaces/:id/tasks/:taskIdOrKey"],
   },
   {
@@ -246,7 +246,7 @@ export const API_CATALOG: readonly ApiOperation[] = [
     summary: "Delete a Task (expectedVersion query or JSON body).",
     auth: "manageTasks",
     query: { expectedVersion: "optional optimistic version" },
-    next: ["deepfactory task list --factory <id>"],
+    next: ["deepfactory task list --factory <id>", "deepfactory task delete --factory <id> <taskIdOrKey> --yes"],
     aliases: ["/api/v1/workspaces/:id/tasks/:taskIdOrKey"],
   },
   {
@@ -255,6 +255,7 @@ export const API_CATALOG: readonly ApiOperation[] = [
     path: "/api/v1/factories/:id/tasks/:taskIdOrKey/runs",
     summary: "List Runs linked to a Task.",
     auth: "read",
+    next: ["deepfactory task show --factory <id> <taskIdOrKey> --with-runs", "deepfactory task runs <taskIdOrKey> --factory <id>"],
     aliases: ["/api/v1/workspaces/:id/tasks/:taskIdOrKey/runs"],
   },
   {
@@ -265,6 +266,7 @@ export const API_CATALOG: readonly ApiOperation[] = [
     auth: "manageRuns",
     body: { kind: "agent|blueprint", prompt: "optional (defaults to task title+description)", worker: "optional", harness: "optional", repo: "optional", budget: "optional" },
     query: { sync: "true to wait for completion" },
+    next: ["deepfactory runs follow <runId>", "deepfactory task show --factory <id> <taskIdOrKey> --with-runs"],
     aliases: ["/api/v1/workspaces/:id/tasks/:taskIdOrKey/runs"],
   },
   {
@@ -293,7 +295,7 @@ export const API_CATALOG: readonly ApiOperation[] = [
       ifNotExists: "boolean; return existing document with existing:true instead of overwriting",
     },
     query: { ifNotExists: "true|false alias for body flag" },
-    next: ["deepfactory library show --factory <id> <path>"],
+    next: ["deepfactory library get <path> --factory <id>", "deepfactory library history <path> --factory <id>"],
     aliases: ["/api/v1/workspaces/:id/documents"],
   },
   {
@@ -303,6 +305,7 @@ export const API_CATALOG: readonly ApiOperation[] = [
     summary: "Read Library document metadata and content by path or id (optional version/raw).",
     auth: "read",
     query: { path: "taxonomy path", id: "document id", version: "optional revision", raw: "true to stream bytes" },
+    next: ["deepfactory library get <path> --factory <id>", "deepfactory library history <path> --factory <id>"],
     aliases: ["/api/v1/workspaces/:id/documents/content"],
   },
   {
@@ -312,7 +315,7 @@ export const API_CATALOG: readonly ApiOperation[] = [
     summary: "Delete a Library document by path or id (optimistic checks supported).",
     auth: "manageLibrary",
     query: { path: "optional", id: "optional", expectedVersion: "optional", expectedEtag: "optional" },
-    next: ["deepfactory library list --factory <id>"],
+    next: ["deepfactory library list --factory <id>", "deepfactory library delete <path> --factory <id> --yes"],
     aliases: ["/api/v1/workspaces/:id/documents"],
   },
   {
@@ -322,6 +325,7 @@ export const API_CATALOG: readonly ApiOperation[] = [
     summary: "List Library document revisions newest-first.",
     auth: "read",
     query: { limit: "1..200 (default 50)" },
+    next: ["deepfactory library history <path> --factory <id>", "deepfactory library rollback <path> --to <version> --factory <id>"],
     aliases: ["/api/v1/workspaces/:id/documents/:docId/revisions"],
   },
   {
@@ -331,6 +335,7 @@ export const API_CATALOG: readonly ApiOperation[] = [
     summary: "Roll back a Library document by appending a revision pointing at targetVersion.",
     auth: "manageLibrary",
     body: { targetVersion: "positive integer", summary: "optional", expectedVersion: "optional", expectedEtag: "optional" },
+    next: ["deepfactory library get <path> --factory <id>", "deepfactory library history <path> --factory <id>"],
     aliases: ["/api/v1/workspaces/:id/documents/:docId/rollback"],
   },
 
@@ -352,7 +357,7 @@ export const API_CATALOG: readonly ApiOperation[] = [
       limit: "1..500 (default 50)",
       cursor: "nextCursor token",
     },
-    next: ["deepfactory runs list --factory <id>", "deepfactory agent list"],
+    next: ["deepfactory runs list --factory <id>"],
   },
   {
     operation: "runs.create",
@@ -375,7 +380,7 @@ export const API_CATALOG: readonly ApiOperation[] = [
       startStage: "optional (blueprint)",
     },
     query: { sync: "true to wait for completion" },
-    next: ["deepfactory runs show <runId>", "deepfactory follow <runId>"],
+    next: ["deepfactory runs show <runId>", "deepfactory runs follow <runId>"],
   },
   {
     operation: "runs.get",
@@ -383,7 +388,7 @@ export const API_CATALOG: readonly ApiOperation[] = [
     path: "/api/v1/runs/:id",
     summary: "Get either Run kind by id (run-* or task-*) with detail, messages/events, gates and scores.",
     auth: "read",
-    next: ["deepfactory runs show <id>", "deepfactory follow <id>"],
+    next: ["deepfactory runs show <id>", "deepfactory runs follow <id>", "deepfactory runs events <id>"],
   },
   {
     operation: "runs.events",
@@ -392,7 +397,7 @@ export const API_CATALOG: readonly ApiOperation[] = [
     summary: "List normalized events for either Run kind.",
     auth: "read",
     query: { afterSeq: "optional" },
-    next: ["deepfactory agent logs <id>"],
+    next: ["deepfactory runs events <id>", "deepfactory runs follow <id>"],
   },
   {
     operation: "runs.stream",
@@ -409,7 +414,7 @@ export const API_CATALOG: readonly ApiOperation[] = [
     summary: "Get the captured unified diff and untracked files for a Run.",
     auth: "read",
     query: { runId: "optional Blueprint stage run id", stageRunId: "alias" },
-    next: ["deepfactory agent diff <runId>"],
+    next: ["deepfactory runs diff <runId>"],
   },
   {
     operation: "runs.files",
@@ -451,7 +456,7 @@ export const API_CATALOG: readonly ApiOperation[] = [
     auth: "manageRuns",
     body: { content: "required", author: "optional when auth is off" },
     query: { sync: "true to wait" },
-    next: ["deepfactory follow <id>", "deepfactory reply \"<message>\" <id>"],
+    next: ["deepfactory runs follow <id>", "deepfactory reply \"<message>\" <id>"],
   },
   {
     operation: "runs.cancel",
@@ -459,7 +464,7 @@ export const API_CATALOG: readonly ApiOperation[] = [
     path: "/api/v1/runs/:id/cancel",
     summary: "Cancel an Agent Run or stop a Blueprint Run and its stage runs.",
     auth: "manageRuns",
-    next: ["deepfactory runs show <id>"],
+    next: ["deepfactory runs cancel <id>", "deepfactory runs show <id>"],
   },
   {
     operation: "runs.retry",
@@ -469,6 +474,7 @@ export const API_CATALOG: readonly ApiOperation[] = [
     auth: "manageRuns",
     body: { budget: "optional" },
     query: { sync: "true to wait" },
+    next: ["deepfactory runs retry <id>", "deepfactory runs follow <id>"],
   },
   {
     operation: "runs.interrupt",
@@ -491,7 +497,7 @@ export const API_CATALOG: readonly ApiOperation[] = [
     summary: "Run scorers on demand against a Run.",
     auth: "manageRuns",
     body: { scorerSlug: "optional", runId: "optional Blueprint stage run id" },
-    next: ["deepfactory agent score <id>"],
+    next: ["deepfactory runs score <id>", "deepfactory runs show <id>"],
   },
   {
     operation: "runs.children.get",
@@ -620,10 +626,18 @@ export const API_CATALOG: readonly ApiOperation[] = [
     operation: "gates.list",
     method: "GET",
     path: "/api/gates",
-    summary: "List open human gates (all=true includes answered/expired).",
+    summary: "List human gates with optional factory/task/run/status filters and cursor pagination.",
     auth: "read",
-    query: { all: "true to include answered/expired" },
-    next: ["deepfactory approve", "deepfactory api info gates.respond"],
+    query: {
+      all: "true to include answered/expired (legacy alias)",
+      status: "open|answered|expired|all (default open)",
+      factoryId: "optional factory ID (workspaceId alias)",
+      taskId: "optional Task/Blueprint Run ID or DF-N (blueprintRunId alias)",
+      runId: "optional stage Run ID",
+      limit: "1..200 (default 50)",
+      cursor: "opaque nextCursor token",
+    },
+    next: ["deepfactory gate list --factory <id>", "deepfactory gate respond <gateId> --answer <value>"],
   },
   {
     operation: "gates.respond",
@@ -633,7 +647,7 @@ export const API_CATALOG: readonly ApiOperation[] = [
     auth: "answerGate (owner/approver or operator/admin)",
     body: { answer: "required", note: "optional", answeredBy: "optional when auth is off" },
     query: { sync: "false to acknowledge without waiting" },
-    next: ["deepfactory follow <id>"],
+    next: ["deepfactory runs follow <id>", "deepfactory gate list --factory <id>"],
   },
   {
     operation: "questions.list",
@@ -642,6 +656,7 @@ export const API_CATALOG: readonly ApiOperation[] = [
     summary: "List AskUserQuestion records (open by default).",
     auth: "read",
     query: { status: "open|answered|all", runId: "optional", blueprintRunId: "optional", factoryId: "optional" },
+    next: ["deepfactory inbox --factory <id>", "deepfactory inbox"],
   },
   {
     operation: "questions.answer",

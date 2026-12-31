@@ -2401,6 +2401,19 @@ export class PgStateStore implements StateStore {
       }
     }
 
+    if (filter.priority !== undefined) {
+      if (Array.isArray(filter.priority)) {
+        if (filter.priority.length > 0) {
+          const placeholders = filter.priority.map(() => `$${idx++}`).join(", ");
+          conds.push(`priority IN (${placeholders})`);
+          params.push(...filter.priority);
+        }
+      } else {
+        conds.push(`priority = $${idx++}`);
+        params.push(filter.priority);
+      }
+    }
+
     if (filter.parentTaskId !== undefined) {
       if (filter.parentTaskId === null) {
         conds.push("parent_task_id IS NULL");

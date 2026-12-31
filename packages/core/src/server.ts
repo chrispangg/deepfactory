@@ -3513,31 +3513,139 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
 
     if (pathname === "/api/gates" && req.method === "GET") {
       const includeAll = url.searchParams.get("all") === "true";
+      const statusParam = url.searchParams.get("status");
+      let statuses: Set<GateRecord["status"]> | undefined;
+      if (statusParam !== null && statusParam.trim() !== "") {
+        const parsed = statusParam.split(",").map((s) => s.trim()).filter(Boolean);
+        if (parsed.length > 0 && !parsed.includes("all")) {
+          const set = new Set<GateRecord["status"]>();
+          for (const s of parsed) {
+            if (s !== "open" && s !== "answered" && s !== "expired") {
+              return jsonResponse(
+                { error: `Invalid gate status '${s}'. Expected open, answered, expired, or all.` },
+                400,
+              );
+            }
+            set.add(s);
+          }
+          statuses = set;
+        }
+      } else if (!includeAll) {
+        statuses = new Set(["open"]);
+      }
+      const needAllGates = includeAll || !statuses || [...statuses].some((s) => s !== "open");
       const tasks = await deps.stateStore.listBlueprintRuns(100);
       const taskMap = new Map(tasks.map((t) => [t.id, t]));
 
       let gates: GateRecord[];
-      if (includeAll) {
+      if (needAllGates) {
         const nested = await Promise.all(
           tasks.map((t) => deps.stateStore.listGatesForBlueprintRun(t.id)),
         );
-        gates = nested.flat().sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+        gates = nested.flat();
       } else {
         gates = await deps.stateStore.listOpenGates();
       }
+      if (statuses) {
+        gates = gates.filter((gate) => statuses.has(gate.status));
+      }
+      gates.sort((a, b) => {
+        const byTime = b.createdAt.localeCompare(a.createdAt);
+        return byTime !== 0 ? byTime : b.id.localeCompare(a.id);
+      });
 
+      const factoryIdParam =
+        url.searchParams.get("factoryId") ?? url.searchParams.get("workspaceId") ?? undefined;
+      const taskIdParam =
+        url.searchParams.get("taskId") ?? url.searchParams.get("blueprintRunId") ?? undefined;
+      const runIdParam = url.searchParams.get("runId") ?? undefined;
       const scoped = authConfig.enabled && isFactoryScopedPrincipal(principal);
-      let visibleGates = gates;
-      if (scoped) {
-        const filtered: GateRecord[] = [];
-        for (const gate of gates) {
-          if (isFactoryInScope(principal, await resolveGateFactoryId(gate))) filtered.push(gate);
-        }
-        visibleGates = filtered;
+      if (scoped && factoryIdParam) {
+        const decision = requireFactoryAccess(factoryIdParam, "read");
+        if (!decision.ok) return authFailure(decision);
       }
 
+      let boardTask: TaskRecord | null = null;
+      if (taskIdParam) {
+        if (factoryIdParam) {
+          boardTask = await deps.stateStore.getTask(factoryIdParam, taskIdParam);
+        } else {
+          const factories = await deps.stateStore.listFactories({ limit: 200 });
+          for (const factory of factories) {
+            const found = await deps.stateStore.getTask(factory.id, taskIdParam);
+            if (found) {
+              boardTask = found;
+              break;
+            }
+          }
+        }
+        if (scoped && boardTask) {
+          const decision = requireFactoryAccess(boardTask.factoryId, "read");
+          if (!decision.ok) return authFailure(decision);
+        } else if (scoped && !boardTask) {
+          const blueprintRun = await deps.stateStore.getBlueprintRun(taskIdParam);
+          if (blueprintRun) {
+            const decision = requireFactoryAccess(
+              await resolveBlueprintRunFactoryId(blueprintRun),
+              "read",
+            );
+            if (!decision.ok) return authFailure(decision);
+          }
+        }
+      }
+      if (scoped && runIdParam) {
+        const target = await resolveRunTarget(runIdParam);
+        if (target) {
+          const decision = requireFactoryAccess(await resolveRunTargetFactoryId(target), "read");
+          if (!decision.ok) return authFailure(decision);
+        }
+      }
+      if (taskIdParam) {
+        const taskRef = taskIdParam;
+        const linked = boardTask;
+        gates = gates.filter(
+          (gate) =>
+            gate.blueprintRunId === taskRef ||
+            gate.runId === taskRef ||
+            Boolean(linked && (linked.linkedRunIds.includes(gate.blueprintRunId) || linked.linkedRunIds.includes(gate.runId))),
+        );
+      }
+      if (runIdParam) {
+        gates = gates.filter((gate) => gate.runId === runIdParam || gate.blueprintRunId === runIdParam);
+      }
+      if (factoryIdParam || scoped) {
+        const filtered: GateRecord[] = [];
+        for (const gate of gates) {
+          const gateFactoryId = await resolveGateFactoryId(gate);
+          if (factoryIdParam) {
+            if (gateFactoryId === factoryIdParam) filtered.push(gate);
+          } else if (isFactoryInScope(principal, gateFactoryId)) {
+            filtered.push(gate);
+          }
+        }
+        gates = filtered;
+      }
+
+      const cursorCheck = parseListCursor(url.searchParams.get("cursor"));
+      if (!cursorCheck.ok) return jsonResponse({ error: cursorCheck.error }, 400);
+      if (cursorCheck.cursor) {
+        const cursor = cursorCheck.cursor;
+        const cursorTime = cursor.createdAt ?? cursor.updatedAt ?? "";
+        gates = gates.filter((gate) => {
+          const cmp = gate.createdAt.localeCompare(cursorTime);
+          return cmp < 0 || (cmp === 0 && gate.id < cursor.id);
+        });
+      }
+      const limit = clampQueryLimit(url.searchParams.get("limit"), 50, 200);
+      const page = gates.slice(0, limit);
+      const lastGate = page.at(-1);
+      const nextCursor =
+        gates.length > limit && lastGate
+          ? encodePageCursor({ id: lastGate.id, createdAt: lastGate.createdAt })
+          : undefined;
+
       const enriched = await Promise.all(
-        visibleGates.map(async (gate) => {
+        page.map(async (gate) => {
           const task = taskMap.get(gate.blueprintRunId) ?? (await deps.stateStore.getBlueprintRun(gate.blueprintRunId));
           const runs = await deps.stateStore.listRunsForBlueprintRun(gate.blueprintRunId);
           const run: RunRecord | undefined = runs.find((r) => r.id === gate.runId);
@@ -3553,7 +3661,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         }),
       );
 
-      return jsonResponse({ gates: enriched });
+      return jsonResponse({ gates: enriched, ...(nextCursor ? { nextCursor } : {}) });
     }
 
     const gateRespondMatch = pathname.match(/^\/api\/gates\/([^/]+)\/respond$/);
@@ -4799,9 +4907,33 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           statuses = parsed as TaskStatus[];
         }
 
+        const priorityRaw = url.searchParams.get("priority");
+        let priorities: TaskPriority[] | undefined;
+        if (priorityRaw !== null && priorityRaw.trim() !== "") {
+          const parsed = priorityRaw
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean);
+          for (const p of parsed) {
+            if (!PROJECT_TASK_PRIORITIES.has(p as TaskPriority)) {
+              return sendFactory(
+                {
+                  error: `Invalid task priority '${p}'. Expected one of: low, medium, high, urgent.`,
+                },
+                400,
+              );
+            }
+          }
+          priorities = parsed as TaskPriority[];
+        }
+
         const parentRaw = url.searchParams.get("parentTaskId");
-        const parentTaskId =
+        let parentTaskId =
           parentRaw === null ? undefined : parentRaw === "" || parentRaw === "null" ? null : parentRaw;
+        if (typeof parentTaskId === "string") {
+          const parent = await deps.stateStore.getTask(factoryId, parentTaskId);
+          if (parent) parentTaskId = parent.id;
+        }
         const tag = url.searchParams.get("tag")?.trim() || undefined;
         const limit = clampQueryLimit(url.searchParams.get("limit"), 50, 200);
         const cursorCheck = parseListCursor(url.searchParams.get("cursor"));
@@ -4809,6 +4941,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
 
         const tasks = await deps.stateStore.listTasks(factoryId, {
           ...(statuses ? { status: statuses } : {}),
+          ...(priorities ? { priority: priorities } : {}),
           ...(parentTaskId !== undefined ? { parentTaskId } : {}),
           ...(tag ? { tag } : {}),
           ...(cursorCheck.cursor ? { cursor: cursorCheck.cursor } : {}),
