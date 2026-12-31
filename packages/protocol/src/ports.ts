@@ -424,6 +424,78 @@ export function getRepoKey({ codeForge, owner, name }: RepoIdentity): string {
   return `${codeForge}/${owner}/${name}`.toLowerCase();
 }
 
+/** Where the Factory definition a Task, Run or Factory resolved to came from. */
+export type FactoryResolutionSource =
+  | "repo"
+  | "factory"
+  | "team"
+  | "organization"
+  | "instance";
+
+/**
+ * Why a Task, Run or Factory uses a particular Factory definition. Pinned alongside the saved
+ * Factory snapshot so later organization/team definition changes do not rewrite history.
+ */
+export interface FactoryResolution {
+  source: FactoryResolutionSource;
+  reason: string;
+  factoryName: string;
+  /** Saved snapshot id of the Factory definition version that was pinned. */
+  factorySnapshotId?: string;
+  organizationId?: string;
+  teamId?: string;
+  factoryId?: string;
+  definitionMode?: FactoryDefinitionMode;
+  definitionName?: string;
+  /** Set when a team override exists but the organization toggle is off. */
+  teamOverrideIgnored?: boolean;
+  repository?: {
+    codeForge?: string;
+    owner?: string;
+    name?: string;
+    branch?: string;
+    commit?: string;
+  };
+}
+
+/**
+ * A validated Open Factory Spec Factory definition stored for an organization default or a team
+ * override. Files are relative to the Factory definition root (`factory.yaml`, `workers/...`). The
+ * snapshot id is the deterministic `saveFactoryVersion` id saved whenever the definition changes.
+ */
+export interface FactoryDefinitionConfig {
+  factoryName: string;
+  files: Record<string, string>;
+  snapshotId: string;
+  updatedAt: string;
+  updatedByUserId?: string;
+}
+/** @deprecated Use FactoryDefinitionConfig. */
+export type FactoryConfigRecord = FactoryDefinitionConfig;
+
+export interface OrganizationFactorySettingsRecord {
+  organizationId: string;
+  /** Whether teams in this organization may define their own Factory definition override. */
+  allowTeamDefinitionOverride: boolean;
+  defaultFactoryDefinition: FactoryDefinitionConfig | null;
+  /** @deprecated Alias of allowTeamDefinitionOverride. */
+  allowTeamFactoryOverride: boolean;
+  /** @deprecated Alias of defaultFactoryDefinition. */
+  defaultFactory: FactoryDefinitionConfig | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TeamFactoryOverrideRecord {
+  teamId: string;
+  organizationId: string;
+  factoryDefinition: FactoryDefinitionConfig | null;
+  /** @deprecated Alias of factoryDefinition. */
+  factory: FactoryDefinitionConfig | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface BlueprintRunRecord {
   id: string;
   snapshotId: string;
@@ -431,6 +503,8 @@ export interface BlueprintRunRecord {
   factoryId?: string;
   /** Missing when the task uses the server's own factory. */
   definitionSource?: FactorySource;
+  /** Which repo/Factory/team/organization/instance Factory definition this Blueprint Run pinned. */
+  factoryResolution?: FactoryResolution;
   triggerSource: string;
   triggerPayload?: Record<string, unknown>;
   prompt: string;
@@ -575,6 +649,8 @@ export interface RunRecord {
   factorySnapshotId?: string;
   /** Missing when the run uses the server's own factory. */
   definitionSource?: FactorySource;
+  /** Which repo/Factory/team/organization/instance Factory definition this Run pinned. */
+  factoryResolution?: FactoryResolution;
   workerName: string;
   harnessType: string;
   /** The model asked for. Missing when the agent was left to use its own default. */
@@ -860,6 +936,8 @@ export interface TaskRecord {
   /** Top-level Run IDs (Agent `run-*` and Blueprint Run `task-*`) linked to this Task. */
   linkedRunIds: string[];
   prRefs: TaskPrRef[];
+  /** Which Factory definition this Task resolved and pinned when it was created. */
+  factoryResolution?: FactoryResolution;
   version: number;
   createdAt: string;
   updatedAt: string;
@@ -881,6 +959,7 @@ export interface TaskCreateInput {
   /** @deprecated Legacy Task link alias merged into `linkedRunIds`. */
   linkedTaskIds?: string[];
   prRefs?: TaskPrRef[];
+  factoryResolution?: FactoryResolution;
   createdAt: string;
   updatedAt?: string;
 }
@@ -899,6 +978,7 @@ export interface TaskUpdatePatch {
   /** @deprecated Legacy Task link alias mapped into `linkedRunIds`. */
   linkedTaskIds?: string[];
   prRefs?: TaskPrRef[];
+  factoryResolution?: FactoryResolution | null;
   updatedAt?: string;
 }
 
@@ -1328,6 +1408,34 @@ export interface TenancyStore {
   ): Promise<OrganizationMemberRecord>;
   removeOrganizationMember(organizationId: string, userId: string): Promise<boolean>;
   listOrganizationMembershipsForUser(userId: string): Promise<OrganizationMemberRecord[]>;
+
+  getOrganizationFactorySettings(
+    organizationId: string,
+  ): Promise<OrganizationFactorySettingsRecord>;
+  saveOrganizationFactorySettings(
+    organizationId: string,
+    patch: {
+      allowTeamDefinitionOverride?: boolean;
+      defaultFactoryDefinition?: FactoryDefinitionConfig | null;
+      /** @deprecated Alias of allowTeamDefinitionOverride. */
+      allowTeamFactoryOverride?: boolean;
+      /** @deprecated Alias of defaultFactoryDefinition. */
+      defaultFactory?: FactoryDefinitionConfig | null;
+      updatedAt?: string;
+    },
+  ): Promise<OrganizationFactorySettingsRecord>;
+
+  getTeamFactoryOverride(teamId: string): Promise<TeamFactoryOverrideRecord | null>;
+  saveTeamFactoryOverride(
+    teamId: string,
+    organizationId: string,
+    patch: {
+      factoryDefinition?: FactoryDefinitionConfig | null;
+      /** @deprecated Alias of factoryDefinition. */
+      factory?: FactoryDefinitionConfig | null;
+      updatedAt?: string;
+    },
+  ): Promise<TeamFactoryOverrideRecord>;
 
   listTeams(organizationId?: string): Promise<TeamRecord[]>;
   getTeam(id: string): Promise<TeamRecord | null>;

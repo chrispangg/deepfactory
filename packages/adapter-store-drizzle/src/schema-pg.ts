@@ -66,6 +66,7 @@ export const pgTasks = pgTable(
     notes: text("notes"),
     linkedRunIdsJson: text("linked_run_ids_json").notNull().default("[]"),
     prRefsJson: text("pr_refs_json").notNull().default("[]"),
+    factoryResolution: jsonb("factory_resolution"),
     version: integer("version").notNull().default(0),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -214,6 +215,7 @@ export const pgBlueprintRuns = pgTable(
     version: integer("version").notNull().default(0),
     budget: jsonb("budget"),
     definitionSource: jsonb("definition_source"),
+    factoryResolution: jsonb("factory_resolution"),
     retriedAt: timestamp("retried_at", { withTimezone: true }),
     leaseOwner: text("lease_owner"),
     leaseExpiresAt: timestamp("lease_expires_at", { withTimezone: true }),
@@ -266,6 +268,7 @@ export const pgRuns = pgTable(
     definitionName: text("definition_name"),
     factorySnapshotId: text("factory_snapshot_id"),
     definitionSource: jsonb("definition_source"),
+    factoryResolution: jsonb("factory_resolution"),
     workerName: text("worker_name").notNull(),
     harnessType: text("harness_type").notNull(),
     model: text("model"),
@@ -674,6 +677,28 @@ export const pgTeamMembers = pgTable(
     index("idx_team_members_user").on(t.userId),
   ],
 );
+
+export const pgOrganizationFactorySettings = pgTable("organization_factory_settings", {
+  organizationId: text("organization_id")
+    .primaryKey()
+    .references(() => pgOrganizations.id, { onDelete: "cascade" }),
+  allowTeamDefinitionOverride: boolean("allow_team_definition_override").notNull().default(false),
+  defaultDefinition: jsonb("default_definition_json"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const pgTeamFactoryOverrides = pgTable("team_factory_overrides", {
+  teamId: text("team_id")
+    .primaryKey()
+    .references(() => pgTeams.id, { onDelete: "cascade" }),
+  organizationId: text("organization_id")
+    .notNull()
+    .references(() => pgOrganizations.id, { onDelete: "cascade" }),
+  definition: jsonb("definition_json"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
 
 export const pgFactoryMembers = pgTable(
   "factory_members",

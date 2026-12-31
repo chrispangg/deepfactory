@@ -627,6 +627,25 @@ export {
   type ForemanDecisionContext,
 } from "./foreman.ts";
 export {
+  buildFactoryConfigRecord,
+  buildFactoryResolution,
+  compileFactoryConfigFiles,
+  factoryConfigFilesToSourceFiles,
+  loadFactoryConfig,
+  normalizeFactoryConfigFiles,
+  pinFactoryResolution,
+  publicFactoryResolution,
+  resolveFactoryDefinitionChain,
+  resolveFactoryEffectiveDefinition,
+  summarizeCompiledFactory,
+  validateFactoryConfigFiles,
+  type EffectiveFactoryResolution,
+  type FactoryConfigCompileResult,
+  type FactoryConfigNormalizationResult,
+  type FactorySummary,
+  type ServerFactoryResolution,
+} from "./org-factory.ts";
+export {
   buildFactoryFiles,
   resolvePromoteTargetRepo,
   type BuildFactoryFilesInput,

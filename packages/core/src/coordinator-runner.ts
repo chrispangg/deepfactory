@@ -4,6 +4,7 @@ import {
   getRepoKey,
   withBothSettingNames,
   type CoordinatorEventRecord,
+  type FactoryResolution,
   type GateRecord,
   type HarnessAdapter,
   type NormalizedEvent,
@@ -1760,12 +1761,21 @@ function boundToolOutput(rawJson: string): string {
 // 9. Direct Server-Side LLM Tool-Calling Coordinator Turn Runner (Default)
 // ---------------------------------------------------------------------------
 
+export interface ResolvedFactoryDefinition {
+  factory?: CompiledFactory;
+  factoryResolution?: FactoryResolution;
+}
+
 export interface DirectCoordinatorTurnRunnerOptions {
   stateStore: StateStore;
   runEngine: CloudAgentRunEngine;
   orchestrator: BlueprintOrchestrator;
   llmClient: CoordinatorLlmClient;
   getFactory: () => CompiledFactory | undefined;
+  /** Resolves the Factory definition a Factory should use (repo/Factory/team/org/instance). */
+  resolveFactoryDefinition?: (
+    factory: FactoryRecord,
+  ) => Promise<ResolvedFactoryDefinition | null>;
   model?: string;
   secretProvider?: SecretProvider;
   secretRedactor?: SecretRedactor;
@@ -1807,6 +1817,7 @@ export class DirectCoordinatorTurnRunner implements CoordinatorTurnRunner {
   private readonly orchestrator: BlueprintOrchestrator;
   private readonly llmClient: CoordinatorLlmClient;
   private readonly getFactory: () => CompiledFactory | undefined;
+  private readonly resolveFactoryDefinition?: DirectCoordinatorTurnRunnerOptions["resolveFactoryDefinition"];
   private readonly model?: string;
   private readonly secretProvider?: SecretProvider;
   private readonly extraRedactor?: SecretRedactor;
@@ -1839,6 +1850,7 @@ export class DirectCoordinatorTurnRunner implements CoordinatorTurnRunner {
     this.orchestrator = options.orchestrator;
     this.llmClient = options.llmClient;
     this.getFactory = options.getFactory;
+    this.resolveFactoryDefinition = options.resolveFactoryDefinition;
     this.model = options.model;
     this.secretProvider = options.secretProvider;
     this.extraRedactor = options.secretRedactor;
@@ -1885,7 +1897,17 @@ export class DirectCoordinatorTurnRunner implements CoordinatorTurnRunner {
   async runTurn(input: CoordinatorTurnInput): Promise<CoordinatorTurnResult> {
     input.signal.throwIfAborted();
     const { workspace, events, signal } = input;
-    const factory = this.getFactory();
+    let factory = this.getFactory();
+    let factoryResolution: FactoryResolution | undefined;
+    if (this.resolveFactoryDefinition) {
+      try {
+        const resolved = await this.resolveFactoryDefinition(workspace);
+        if (resolved?.factory) factory = resolved.factory;
+        if (resolved?.factoryResolution) factoryResolution = resolved.factoryResolution;
+      } catch {
+        // Keep the instance Factory definition if organization/team resolution fails.
+      }
+    }
 
     const { redactor, redactText, redactUnknown } = await buildTurnRedactor({
       factory,
@@ -2085,6 +2107,7 @@ export class DirectCoordinatorTurnRunner implements CoordinatorTurnRunner {
               orchestrator: this.orchestrator,
               factoryLibrary: this.factoryLibrary,
               factory,
+              ...(factoryResolution ? { factoryResolution } : {}),
               secretRedactor: redactor,
               ...(audienceUserId ? { actorUserId: audienceUserId } : {}),
               maxActiveChildrenPerWorkspace: this.maxActiveChildrenPerWorkspace,
@@ -2708,6 +2731,9 @@ export interface CreateCoordinatorTurnRunnerOptions {
   runEngine: CloudAgentRunEngine;
   orchestrator: BlueprintOrchestrator;
   getFactory: () => CompiledFactory | undefined;
+  resolveFactoryDefinition?: (
+    factory: FactoryRecord,
+  ) => Promise<ResolvedFactoryDefinition | null>;
   /** Direct-mode options */
   llmClient?: CoordinatorLlmClient;
   llm?: RuntimeLlmConfig;
@@ -2806,6 +2832,7 @@ export function createCoordinatorTurnRunner(
     orchestrator: options.orchestrator,
     llmClient,
     getFactory: options.getFactory,
+    resolveFactoryDefinition: options.resolveFactoryDefinition,
     model: options.llm?.model,
     secretProvider: options.secretProvider,
     secretRedactor: options.secretRedactor,

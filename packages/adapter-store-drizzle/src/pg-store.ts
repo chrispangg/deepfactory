@@ -69,11 +69,15 @@ import type {
   FactoryUserContextRecord,
   FactoryStatus,
   FactoryUpdatePatch,
+  FactoryDefinitionConfig,
+  FactoryResolution,
+  OrganizationFactorySettingsRecord,
   OrganizationMemberRecord,
   OrganizationRecord,
   OrganizationRole,
   ScopedInvitationRecord,
   ScopedInvitationTargetType,
+  TeamFactoryOverrideRecord,
   TeamMemberRecord,
   TeamRecord,
   TeamRole,
@@ -130,6 +134,9 @@ function mapBlueprintRunRow(row: Record<string, unknown>): BlueprintRunRecord {
     ...(row.definition_source != null
       ? { definitionSource: parseJson<FactorySource>(row.definition_source) }
       : {}),
+    ...(row.factory_resolution != null
+      ? { factoryResolution: parseJson<FactoryResolution>(row.factory_resolution) }
+      : {}),
     ...(row.retried_at != null ? { retriedAt: asIso(row.retried_at) } : {}),
     version: Number(row.version ?? 0),
     createdAt: asIso(row.created_at),
@@ -153,6 +160,9 @@ function mapRunRow(row: Record<string, unknown>): RunRecord {
     ...(row.factory_snapshot_id ? { factorySnapshotId: String(row.factory_snapshot_id) } : {}),
     ...(row.definition_source != null
       ? { definitionSource: parseJson<FactorySource>(row.definition_source) }
+      : {}),
+    ...(row.factory_resolution != null
+      ? { factoryResolution: parseJson<FactoryResolution>(row.factory_resolution) }
       : {}),
     workerName: String(row.worker_name),
     harnessType: String(row.harness_type),
@@ -392,6 +402,9 @@ function mapTaskRow(row: Record<string, unknown>): TaskRecord {
     ...(row.notes != null ? { notes: String(row.notes) } : {}),
     linkedRunIds: row.linked_run_ids_json != null ? parseJson<string[]>(row.linked_run_ids_json) : [],
     prRefs: row.pr_refs_json != null ? parseJson<TaskPrRef[]>(row.pr_refs_json) : [],
+    ...(row.factory_resolution != null
+      ? { factoryResolution: parseJson<FactoryResolution>(row.factory_resolution) }
+      : {}),
     version: Number(row.version ?? 0),
     createdAt: asIso(row.created_at),
     updatedAt: asIso(row.updated_at),
@@ -956,6 +969,117 @@ function createPgTenancyStore(pg: PgQueryExecutor): TenancyStore {
       return res.rows.map(mapPgOrganizationMemberRow);
     },
 
+    async getOrganizationFactorySettings(organizationId) {
+      const res = await pg.query(
+        `SELECT * FROM organization_factory_settings WHERE organization_id = $1`,
+        [organizationId],
+      );
+      const row = res.rows[0];
+      if (!row) {
+        const now = new Date().toISOString();
+        return {
+          organizationId,
+          allowTeamDefinitionOverride: false,
+          defaultFactoryDefinition: null,
+          allowTeamFactoryOverride: false,
+          defaultFactory: null,
+          createdAt: now,
+          updatedAt: now,
+        };
+      }
+      const allow = Boolean(row.allow_team_definition_override);
+      const definition =
+        row.default_definition_json != null
+          ? parseJson<FactoryDefinitionConfig>(row.default_definition_json)
+          : null;
+      return {
+        organizationId,
+        allowTeamDefinitionOverride: allow,
+        defaultFactoryDefinition: definition,
+        allowTeamFactoryOverride: allow,
+        defaultFactory: definition,
+        createdAt: asIso(row.created_at),
+        updatedAt: asIso(row.updated_at),
+      };
+    },
+    async saveOrganizationFactorySettings(organizationId, patch) {
+      const current = await this.getOrganizationFactorySettings(organizationId);
+      const allow =
+        patch.allowTeamDefinitionOverride ??
+        patch.allowTeamFactoryOverride ??
+        current.allowTeamDefinitionOverride;
+      const definition =
+        patch.defaultFactoryDefinition !== undefined
+          ? patch.defaultFactoryDefinition
+          : patch.defaultFactory !== undefined
+            ? patch.defaultFactory
+            : current.defaultFactoryDefinition;
+      const updatedAt = patch.updatedAt ?? new Date().toISOString();
+      await pg.query(
+        `INSERT INTO organization_factory_settings
+           (organization_id, allow_team_definition_override, default_definition_json, created_at, updated_at)
+         VALUES ($1, $2, $3::jsonb, $4::timestamptz, $5::timestamptz)
+         ON CONFLICT (organization_id) DO UPDATE SET
+           allow_team_definition_override = EXCLUDED.allow_team_definition_override,
+           default_definition_json = EXCLUDED.default_definition_json,
+           updated_at = EXCLUDED.updated_at`,
+        [
+          organizationId,
+          allow,
+          definition ? JSON.stringify(definition) : null,
+          current.createdAt,
+          updatedAt,
+        ],
+      );
+      return this.getOrganizationFactorySettings(organizationId);
+    },
+    async getTeamFactoryOverride(teamId) {
+      const res = await pg.query(
+        `SELECT * FROM team_factory_overrides WHERE team_id = $1`,
+        [teamId],
+      );
+      const row = res.rows[0];
+      if (!row) return null;
+      const definition =
+        row.definition_json != null
+          ? parseJson<FactoryDefinitionConfig>(row.definition_json)
+          : null;
+      return {
+        teamId,
+        organizationId: String(row.organization_id),
+        factoryDefinition: definition,
+        factory: definition,
+        createdAt: asIso(row.created_at),
+        updatedAt: asIso(row.updated_at),
+      };
+    },
+    async saveTeamFactoryOverride(teamId, organizationId, patch) {
+      const existing = await this.getTeamFactoryOverride(teamId);
+      const definition =
+        patch.factoryDefinition !== undefined
+          ? patch.factoryDefinition
+          : patch.factory !== undefined
+            ? patch.factory
+            : existing?.factoryDefinition ?? null;
+      const updatedAt = patch.updatedAt ?? new Date().toISOString();
+      await pg.query(
+        `INSERT INTO team_factory_overrides
+           (team_id, organization_id, definition_json, created_at, updated_at)
+         VALUES ($1, $2, $3::jsonb, $4::timestamptz, $5::timestamptz)
+         ON CONFLICT (team_id) DO UPDATE SET
+           organization_id = EXCLUDED.organization_id,
+           definition_json = EXCLUDED.definition_json,
+           updated_at = EXCLUDED.updated_at`,
+        [
+          teamId,
+          organizationId,
+          definition ? JSON.stringify(definition) : null,
+          existing?.createdAt ?? updatedAt,
+          updatedAt,
+        ],
+      );
+      return (await this.getTeamFactoryOverride(teamId))!;
+    },
     async listTeams(organizationId) {
       const res = organizationId
         ? await pg.query(
@@ -1206,8 +1330,8 @@ export class PgStateStore implements StateStore {
   async createBlueprintRun(task: Omit<BlueprintRunRecord, "version">): Promise<void> {
     await this.pg.query(
       `INSERT INTO blueprint_runs
-       (id, snapshot_id, factory_id, trigger_source, trigger_payload, prompt, status, scope_stack, error_message, budget, created_at, updated_at, definition_source)
-       VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8::jsonb, $9, $10::jsonb, $11::timestamptz, $12::timestamptz, $13::jsonb)`,
+       (id, snapshot_id, factory_id, trigger_source, trigger_payload, prompt, status, scope_stack, error_message, budget, created_at, updated_at, definition_source, factory_resolution)
+       VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8::jsonb, $9, $10::jsonb, $11::timestamptz, $12::timestamptz, $13::jsonb, $14::jsonb)`,
       [
         task.id,
         task.snapshotId,
@@ -1222,6 +1346,7 @@ export class PgStateStore implements StateStore {
         task.createdAt,
         task.updatedAt,
         task.definitionSource ? JSON.stringify(task.definitionSource) : null,
+        task.factoryResolution ? JSON.stringify(task.factoryResolution) : null,
       ],
     );
   }
@@ -1524,8 +1649,8 @@ export class PgStateStore implements StateStore {
     const now = new Date().toISOString();
     await this.pg.query(
       `INSERT INTO runs
-       (id, blueprint_run_id, factory_id, parent_run_id, scope_path, stage_name, title, trigger_source, external_ref, definition_name, worker_name, harness_type, model, reasoning_level, runner_name, harness_session_id, sandbox_target, repo_spec, workspace_snapshot_key, git_outcome, status, inputs, outputs, usage, lease_owner, lease_expires_at, cancel_requested_at, error_code, error_message, created_at, started_at, finished_at, updated_at, factory_snapshot_id, reported_model, definition_source, session_id)
-       VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18::jsonb, $19, $20::jsonb, $21, $22::jsonb, $23::jsonb, $24::jsonb, $25, $26::timestamptz, $27::timestamptz, $28, $29, $30::timestamptz, $31::timestamptz, $32::timestamptz, $33::timestamptz, $34, $35, $36::jsonb, $37)`,
+       (id, blueprint_run_id, factory_id, parent_run_id, scope_path, stage_name, title, trigger_source, external_ref, definition_name, worker_name, harness_type, model, reasoning_level, runner_name, harness_session_id, sandbox_target, repo_spec, workspace_snapshot_key, git_outcome, status, inputs, outputs, usage, lease_owner, lease_expires_at, cancel_requested_at, error_code, error_message, created_at, started_at, finished_at, updated_at, factory_snapshot_id, reported_model, definition_source, session_id, factory_resolution)
+       VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18::jsonb, $19, $20::jsonb, $21, $22::jsonb, $23::jsonb, $24::jsonb, $25, $26::timestamptz, $27::timestamptz, $28, $29, $30::timestamptz, $31::timestamptz, $32::timestamptz, $33::timestamptz, $34, $35, $36::jsonb, $37, $38::jsonb)`,
       [
         run.id,
         run.blueprintRunId ?? null,
@@ -1564,6 +1689,7 @@ export class PgStateStore implements StateStore {
         run.reportedModel ?? null,
         run.definitionSource ? JSON.stringify(run.definitionSource) : null,
         run.sessionId ?? null,
+        run.factoryResolution ? JSON.stringify(run.factoryResolution) : null,
       ],
     );
   }
@@ -1641,6 +1767,10 @@ export class PgStateStore implements StateStore {
     if (patch.factoryId !== undefined) {
       sets.push(`factory_id = $${idx++}`);
       params.push(patch.factoryId);
+    }
+    if (patch.factoryResolution !== undefined) {
+      sets.push(`factory_resolution = $${idx++}::jsonb`);
+      params.push(patch.factoryResolution ? JSON.stringify(patch.factoryResolution) : null);
     }
     if (patch.parentRunId !== undefined) {
       sets.push(`parent_run_id = $${idx++}`);
@@ -3227,8 +3357,8 @@ export class PgStateStore implements StateStore {
 
       const res = await pg.query(
         `INSERT INTO tasks
-         (id, factory_id, task_key, parent_task_id, title, description, status, priority, tags_json, notes, linked_run_ids_json, pr_refs_json, version, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 0, $13::timestamptz, $14::timestamptz)
+         (id, factory_id, task_key, parent_task_id, title, description, status, priority, tags_json, notes, linked_run_ids_json, pr_refs_json, factory_resolution, version, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb, 0, $14::timestamptz, $15::timestamptz)
          RETURNING *`,
         [
           id,
@@ -3243,6 +3373,7 @@ export class PgStateStore implements StateStore {
           input.notes ?? null,
           JSON.stringify(linkedRunIds),
           JSON.stringify(prRefs),
+          input.factoryResolution ? JSON.stringify(input.factoryResolution) : null,
           createdAt,
           updatedAt,
         ],
@@ -3261,6 +3392,7 @@ export class PgStateStore implements StateStore {
         ...(input.notes !== undefined ? { notes: input.notes } : {}),
         linkedRunIds,
         prRefs,
+        ...(input.factoryResolution ? { factoryResolution: input.factoryResolution } : {}),
         version: 0,
         createdAt,
         updatedAt,
@@ -3423,6 +3555,10 @@ export class PgStateStore implements StateStore {
       if (patch.prRefs !== undefined) {
         sets.push(`pr_refs_json = $${idx++}`);
         params.push(JSON.stringify(patch.prRefs));
+      }
+      if (patch.factoryResolution !== undefined) {
+        sets.push(`factory_resolution = $${idx++}::jsonb`);
+        params.push(patch.factoryResolution ? JSON.stringify(patch.factoryResolution) : null);
       }
 
       const idParam = `$${idx++}`;

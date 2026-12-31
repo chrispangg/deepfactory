@@ -3,6 +3,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type {
   ArtifactStore,
   CodeForgeAdapter,
+  FactoryResolution,
   FactorySource,
   FactorySourceFile,
   GateNotifier,
@@ -40,6 +41,7 @@ import {
   type TransitionDecision,
 } from "./evaluator.ts";
 import { saveFactoryVersion } from "./factory-version.ts";
+import { pinFactoryResolution } from "./org-factory.ts";
 import { describeSendBack, findSendBackEdges, isSendBack } from "./gate-answers.ts";
 import { addRetryNote, planInterruptedRun, SERVER_STOPPED } from "./interrupted-run.ts";
 import { SecretRedactor } from "./auth-guardrails.ts";
@@ -147,6 +149,8 @@ export interface StartTaskRequest {
   definitionSource?: FactorySource;
   /** Source files captured for `factory` when starting from a repo factory. */
   factoryFiles?: FactorySourceFile[];
+  /** Which Factory definition was chosen and why; pinned with the snapshot. */
+  factoryResolution?: FactoryResolution;
   /** Optional repository context hydrated across every Blueprint stage run. */
   repo?: RunRepoSpec;
   /** What this task may use, where that differs from the server's limits. */
@@ -470,6 +474,7 @@ export class BlueprintOrchestrator {
       req.definitionSource?.commit ?? req.gitSha,
       req.factoryFiles,
     );
+    const factoryResolution = pinFactoryResolution(req.factoryResolution, snapshotId);
 
     const blueprintRunId = `task-${randomUUID().slice(0, 8)}`;
     const scopeStack: ScopeFrame[] = [];
@@ -534,6 +539,7 @@ export class BlueprintOrchestrator {
       snapshotId,
       ...(req.factoryId ? { factoryId: req.factoryId } : {}),
       ...(req.definitionSource ? { definitionSource: req.definitionSource } : {}),
+      ...(factoryResolution ? { factoryResolution } : {}),
       triggerSource: req.triggerSource ?? "cli",
       ...(triggerPayload ? { triggerPayload } : {}),
       prompt: req.prompt,
@@ -567,6 +573,7 @@ export class BlueprintOrchestrator {
               triggerSource: task.triggerSource || "blueprint",
               factory,
               ...(req.definitionSource ? { definitionSource: req.definitionSource } : {}),
+              ...(factoryResolution ? { factoryResolution } : {}),
             },
             { deferWake: true },
           );
@@ -1996,6 +2003,7 @@ export class BlueprintOrchestrator {
           triggerSource: task.triggerSource || "blueprint",
           factory,
           ...(task.definitionSource ? { definitionSource: task.definitionSource } : {}),
+          ...(task.factoryResolution ? { factoryResolution: task.factoryResolution } : {}),
         },
         { deferWake: true },
       );
@@ -2426,6 +2434,7 @@ export class BlueprintOrchestrator {
         ...(params.repo ? { repo: params.repo } : {}),
         factory,
         ...(task.definitionSource ? { definitionSource: task.definitionSource } : {}),
+        ...(task.factoryResolution ? { factoryResolution: task.factoryResolution } : {}),
       },
       {
         deferWake: true,

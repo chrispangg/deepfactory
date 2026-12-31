@@ -13,9 +13,11 @@ import {
   CloudAgentRunEngine,
   ControlPlaneEventBus,
   CoordinatorLoop,
+  buildFactoryResolution,
   buildLibraryDocumentUpdatedPayload,
   buildTaskUpdatedPayload,
   createCoordinatorTurnRunner,
+  resolveFactoryEffectiveDefinition,
   loadRuntimeProfile,
   ModelConnector,
   ModelGateway,
@@ -2753,6 +2755,21 @@ async function runCommand(argv: string[], io: CliIo, exitMode: ExitMode): Promis
           runEngine,
           orchestrator,
           getFactory: () => activeFactory,
+          resolveFactoryDefinition: async (factory) => {
+            const resolved = await resolveFactoryEffectiveDefinition({
+              stateStore: rt.stateStore,
+              instanceFactory: activeFactory,
+              factory,
+            });
+            return {
+              factory: resolved.factory,
+              factoryResolution: buildFactoryResolution(resolved, {
+                factoryId: factory.id,
+                definitionMode: factory.definitionMode,
+                ...(factory.definitionName ? { definitionName: factory.definitionName } : {}),
+              }),
+            };
+          },
           llm: rt.profile.llm,
           forceHarnessType: rt.forceHarnessType,
           sandboxProvider: rt.sandboxProvider,

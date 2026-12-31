@@ -6,3 +6,5 @@
 - Databases from before runs had a version: `packages/adapter-store-drizzle/test/task-step.test.ts`.
 
 Hook files aren't part of a version. No test covers a schedule saved while the server runs. Going back to an earlier release needs a check by hand: start a run, then reply to it with the older release on the same database.
+
+- Tasks, Blueprint Runs and Agent Runs also pin `factoryResolution` (source, reason, factory name, snapshot id) resolved through organization/team/Factory precedence; changing an organization default or team override does not rewrite existing pinned resolutions, and child/stage runs inherit their parent/Blueprint Run resolution: `packages/core/test/org-factories.test.ts`.

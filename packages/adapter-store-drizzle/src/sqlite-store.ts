@@ -72,11 +72,15 @@ import type {
   FactoryUserContextRecord,
   FactoryStatus,
   FactoryUpdatePatch,
+  FactoryDefinitionConfig,
+  FactoryResolution,
+  OrganizationFactorySettingsRecord,
   OrganizationMemberRecord,
   OrganizationRecord,
   OrganizationRole,
   ScopedInvitationRecord,
   ScopedInvitationTargetType,
+  TeamFactoryOverrideRecord,
   TeamMemberRecord,
   TeamRecord,
   TeamRole,
@@ -131,6 +135,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   notes TEXT,
   linked_run_ids_json TEXT NOT NULL DEFAULT '[]',
   pr_refs_json TEXT NOT NULL DEFAULT '[]',
+  factory_resolution_json TEXT,
   version INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
@@ -235,6 +240,7 @@ CREATE TABLE IF NOT EXISTS blueprint_runs (
   version INTEGER NOT NULL DEFAULT 0,
   budget_json TEXT,
   definition_source_json TEXT,
+  factory_resolution_json TEXT,
   retried_at TEXT,
   lease_owner TEXT,
   lease_expires_at TEXT,
@@ -275,6 +281,7 @@ CREATE TABLE IF NOT EXISTS runs (
   definition_name TEXT,
   factory_snapshot_id TEXT,
   definition_source_json TEXT,
+  factory_resolution_json TEXT,
   worker_name TEXT NOT NULL,
   harness_type TEXT NOT NULL,
   model TEXT,
@@ -597,6 +604,23 @@ CREATE TABLE IF NOT EXISTS team_members (
 );
 CREATE INDEX IF NOT EXISTS idx_team_members_user ON team_members (user_id);
 
+CREATE TABLE IF NOT EXISTS organization_factory_settings (
+  organization_id TEXT PRIMARY KEY REFERENCES organizations(id) ON DELETE CASCADE,
+  allow_team_definition_override INTEGER NOT NULL DEFAULT 0,
+  default_definition_json TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS team_factory_overrides (
+  team_id TEXT PRIMARY KEY REFERENCES teams(id) ON DELETE CASCADE,
+  organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+  definition_json TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_team_factory_overrides_org ON team_factory_overrides (organization_id);
+
 CREATE TABLE IF NOT EXISTS factory_members (
   factory_id TEXT NOT NULL REFERENCES factories(id) ON DELETE CASCADE,
   user_id TEXT NOT NULL,
@@ -641,6 +665,7 @@ const EXTRA_BLUEPRINT_RUN_COLUMNS: Array<[string, string]> = [
   ["version", "INTEGER NOT NULL DEFAULT 0"],
   ["budget_json", "TEXT"],
   ["definition_source_json", "TEXT"],
+  ["factory_resolution_json", "TEXT"],
   ["retried_at", "TEXT"],
 ];
 
@@ -655,6 +680,7 @@ const EXTRA_RUN_COLUMNS: Array<[string, string]> = [
   ["definition_name", "TEXT"],
   ["factory_snapshot_id", "TEXT"],
   ["definition_source_json", "TEXT"],
+  ["factory_resolution_json", "TEXT"],
   ["model", "TEXT"],
   ["reported_model", "TEXT"],
   ["reasoning_level", "TEXT"],
@@ -728,6 +754,9 @@ function mapBlueprintRunRow(row: typeof schema.blueprintRuns.$inferSelect): Blue
     ...(row.definitionSourceJson
       ? { definitionSource: JSON.parse(row.definitionSourceJson) as FactorySource }
       : {}),
+    ...(row.factoryResolutionJson
+      ? { factoryResolution: JSON.parse(row.factoryResolutionJson) as FactoryResolution }
+      : {}),
     ...(row.retriedAt ? { retriedAt: row.retriedAt } : {}),
     version: row.version,
     createdAt: row.createdAt,
@@ -751,6 +780,9 @@ function mapRunRow(row: typeof schema.runs.$inferSelect): RunRecord {
     ...(row.factorySnapshotId ? { factorySnapshotId: row.factorySnapshotId } : {}),
     ...(row.definitionSourceJson
       ? { definitionSource: JSON.parse(row.definitionSourceJson) as FactorySource }
+      : {}),
+    ...(row.factoryResolutionJson
+      ? { factoryResolution: JSON.parse(row.factoryResolutionJson) as FactoryResolution }
       : {}),
     workerName: row.workerName,
     harnessType: row.harnessType,
@@ -968,6 +1000,9 @@ function mapTaskRow(row: typeof schema.tasks.$inferSelect): TaskRecord {
     ...(row.notes != null ? { notes: row.notes } : {}),
     linkedRunIds: JSON.parse(row.linkedRunIdsJson || "[]") as string[],
     prRefs: JSON.parse(row.prRefsJson || "[]") as TaskPrRef[],
+    ...(row.factoryResolutionJson
+      ? { factoryResolution: JSON.parse(row.factoryResolutionJson) as FactoryResolution }
+      : {}),
     version: row.version,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
@@ -988,6 +1023,9 @@ function mapRawTaskRow(row: Record<string, unknown>): TaskRecord {
     ...(row.notes != null ? { notes: String(row.notes) } : {}),
     linkedRunIds: JSON.parse(String(row.linked_run_ids_json || "[]")) as string[],
     prRefs: JSON.parse(String(row.pr_refs_json || "[]")) as TaskPrRef[],
+    ...(row.factory_resolution_json != null
+      ? { factoryResolution: JSON.parse(String(row.factory_resolution_json)) as FactoryResolution }
+      : {}),
     version: Number(row.version ?? 0),
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
@@ -1716,6 +1754,105 @@ function createSqliteTenancyStore(sqlite: Database): TenancyStore {
       );
     },
 
+    async getOrganizationFactorySettings(organizationId) {
+      const row = get("SELECT * FROM organization_factory_settings WHERE organization_id = ?", organizationId);
+      if (!row) {
+        const now = new Date().toISOString();
+        return {
+          organizationId,
+          allowTeamDefinitionOverride: false,
+          defaultFactoryDefinition: null,
+          allowTeamFactoryOverride: false,
+          defaultFactory: null,
+          createdAt: now,
+          updatedAt: now,
+        };
+      }
+      const allow = Boolean(Number(row.allow_team_definition_override ?? 0));
+      const definition =
+        row.default_definition_json != null
+          ? (JSON.parse(String(row.default_definition_json)) as FactoryDefinitionConfig)
+          : null;
+      return {
+        organizationId,
+        allowTeamDefinitionOverride: allow,
+        defaultFactoryDefinition: definition,
+        allowTeamFactoryOverride: allow,
+        defaultFactory: definition,
+        createdAt: String(row.created_at),
+        updatedAt: String(row.updated_at),
+      };
+    },
+    async saveOrganizationFactorySettings(organizationId, patch) {
+      const current = await this.getOrganizationFactorySettings(organizationId);
+      const now = patch.updatedAt ?? new Date().toISOString();
+      const allow =
+        patch.allowTeamDefinitionOverride ??
+        patch.allowTeamFactoryOverride ??
+        current.allowTeamDefinitionOverride;
+      const definition =
+        patch.defaultFactoryDefinition !== undefined
+          ? patch.defaultFactoryDefinition
+          : patch.defaultFactory !== undefined
+            ? patch.defaultFactory
+            : current.defaultFactoryDefinition;
+      run(
+        `INSERT INTO organization_factory_settings
+           (organization_id, allow_team_definition_override, default_definition_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(organization_id) DO UPDATE SET
+           allow_team_definition_override = excluded.allow_team_definition_override,
+           default_definition_json = excluded.default_definition_json,
+           updated_at = excluded.updated_at`,
+        organizationId,
+        allow ? 1 : 0,
+        definition ? JSON.stringify(definition) : null,
+        current.createdAt,
+        now,
+      );
+      return this.getOrganizationFactorySettings(organizationId);
+    },
+    async getTeamFactoryOverride(teamId) {
+      const row = get("SELECT * FROM team_factory_overrides WHERE team_id = ?", teamId);
+      if (!row) return null;
+      const definition =
+        row.definition_json != null
+          ? (JSON.parse(String(row.definition_json)) as FactoryDefinitionConfig)
+          : null;
+      return {
+        teamId,
+        organizationId: String(row.organization_id),
+        factoryDefinition: definition,
+        factory: definition,
+        createdAt: String(row.created_at),
+        updatedAt: String(row.updated_at),
+      };
+    },
+    async saveTeamFactoryOverride(teamId, organizationId, patch) {
+      const existing = await this.getTeamFactoryOverride(teamId);
+      const now = patch.updatedAt ?? new Date().toISOString();
+      const definition =
+        patch.factoryDefinition !== undefined
+          ? patch.factoryDefinition
+          : patch.factory !== undefined
+            ? patch.factory
+            : existing?.factoryDefinition ?? null;
+      run(
+        `INSERT INTO team_factory_overrides
+           (team_id, organization_id, definition_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(team_id) DO UPDATE SET
+           organization_id = excluded.organization_id,
+           definition_json = excluded.definition_json,
+           updated_at = excluded.updated_at`,
+        teamId,
+        organizationId,
+        definition ? JSON.stringify(definition) : null,
+        existing?.createdAt ?? now,
+        now,
+      );
+      return (await this.getTeamFactoryOverride(teamId))!;
+    },
     async listTeams(organizationId) {
       const rows = organizationId
         ? all("SELECT * FROM teams WHERE organization_id = ? ORDER BY created_at ASC, id ASC", organizationId)
@@ -2115,6 +2252,7 @@ export class SqliteStateStore implements StateStore {
       ["factory_snapshots", [["files_json", "TEXT"]]],
       ["runs", EXTRA_RUN_COLUMNS],
       ["blueprint_runs", EXTRA_BLUEPRINT_RUN_COLUMNS],
+      ["tasks", [["factory_resolution_json", "TEXT"]]],
       ["gates", [["kind", "TEXT"]]],
       ["benchmark_trials", EXTRA_BENCHMARK_TRIAL_COLUMNS],
       ["factory_messages", [["user_id", "TEXT"]]],
@@ -2235,6 +2373,7 @@ export class SqliteStateStore implements StateStore {
         errorMessage: task.errorMessage ?? null,
         budgetJson: task.budget ? JSON.stringify(task.budget) : null,
         definitionSourceJson: task.definitionSource ? JSON.stringify(task.definitionSource) : null,
+        factoryResolutionJson: task.factoryResolution ? JSON.stringify(task.factoryResolution) : null,
         createdAt: task.createdAt,
         updatedAt: task.updatedAt,
       })
@@ -2545,6 +2684,7 @@ export class SqliteStateStore implements StateStore {
         definitionName: run.definitionName ?? null,
         factorySnapshotId: run.factorySnapshotId ?? null,
         definitionSourceJson: run.definitionSource ? JSON.stringify(run.definitionSource) : null,
+        factoryResolutionJson: run.factoryResolution ? JSON.stringify(run.factoryResolution) : null,
         workerName: run.workerName,
         harnessType: run.harnessType,
         model: run.model ?? null,
@@ -2624,6 +2764,9 @@ export class SqliteStateStore implements StateStore {
     if (patch.parentRunId !== undefined) values.parentRunId = patch.parentRunId;
     if (patch.sessionId !== undefined) values.sessionId = patch.sessionId;
     if (patch.factorySnapshotId !== undefined) values.factorySnapshotId = patch.factorySnapshotId;
+    if (patch.factoryResolution !== undefined) {
+      values.factoryResolutionJson = patch.factoryResolution ? JSON.stringify(patch.factoryResolution) : null;
+    }
     if (patch.model !== undefined) values.model = patch.model;
     if (patch.reportedModel !== undefined) values.reportedModel = patch.reportedModel;
     if (patch.reasoningLevel !== undefined) values.reasoningLevel = patch.reasoningLevel;
@@ -4151,6 +4294,7 @@ export class SqliteStateStore implements StateStore {
           notes: input.notes ?? null,
           linkedRunIdsJson: JSON.stringify(linkedRunIds),
           prRefsJson: JSON.stringify(prRefs),
+          factoryResolutionJson: input.factoryResolution ? JSON.stringify(input.factoryResolution) : null,
           version: 0,
           createdAt,
           updatedAt,
@@ -4319,6 +4463,10 @@ export class SqliteStateStore implements StateStore {
       if (patch.prRefs !== undefined) {
         sets.push("pr_refs_json = ?");
         params.push(JSON.stringify(patch.prRefs));
+      }
+      if (patch.factoryResolution !== undefined) {
+        sets.push("factory_resolution_json = ?");
+        params.push(patch.factoryResolution ? JSON.stringify(patch.factoryResolution) : null);
       }
 
       params.push(current.id, factoryId);
