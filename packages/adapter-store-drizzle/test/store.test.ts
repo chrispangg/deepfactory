@@ -1263,6 +1263,25 @@ describe.each(DATABASES)("Factory vocabulary schema upgrade (%s)", (database) =>
 
     await migratePgStateStore(executor);
     await migratePgStateStore(executor);
+    // Replay 0021 directly to prove the SQL itself is idempotent even without the fast-path skip.
+    const migration0021 = readFileSync(join(drizzleDir, "0021_factory_vocabulary_pg.sql"), "utf8");
+    for (const stmt of splitSqlStatements(migration0021)) {
+      await executor.query(stmt);
+    }
+    const legacyNames = await executor.query<{ name: string }>(
+      `SELECT indexname AS name FROM pg_indexes WHERE schemaname = 'public'
+       UNION ALL
+       SELECT conname AS name FROM pg_constraint WHERE connamespace = 'public'::regnamespace`,
+    );
+    expect(
+      legacyNames.rows
+        .map((row) => row.name)
+        .filter((name) =>
+          /(workspaces|workspace_messages|project_|task_sessions|tasks_snapshot_id|tasks_workspace_id|runs_task_id|gates_task_id|events_task_id|scores_task_id|missing_scores_task_id|user_questions_task_id|user_questions_workspace_id)/.test(
+            name,
+          ),
+        ),
+    ).toEqual([]);
 
     const pgStore = new PgStateStore(executor);
     expect(await pgStore.getFactory("ws-vocab")).toMatchObject({

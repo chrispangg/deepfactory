@@ -921,7 +921,7 @@ function publishOutcome(eventBus: ControlPlaneEventBus, outcome: RunTaskOutcome)
     eventBus.publish({ type: "gate_opened", blueprintRunId, ...workspaceMeta, payload: gate });
   }
   if (outcome.scores.length + outcome.missingScores.length > 0) {
-    eventBus.publish({ type: "scores_updated", blueprintRunId, payload: outcome.scores });
+    eventBus.publish({ type: "scores_updated", blueprintRunId, ...workspaceMeta, payload: outcome.scores });
   }
 }
 
@@ -1891,7 +1891,13 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
     runSync: true,
     onTaskUpdated: broadcastOutcome,
     onRunUpdated: (run) => {
-      eventBus.publish({ type: "run_updated", runId: run.id, payload: run });
+      eventBus.publish({
+        type: "run_updated",
+        runId: run.id,
+        ...(run.factoryId ? { factoryId: run.factoryId } : {}),
+        ...(run.blueprintRunId ? { blueprintRunId: run.blueprintRunId } : {}),
+        payload: run,
+      });
     },
   });
 
@@ -1952,7 +1958,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       })
     : null;
 
-  return async (req: Request): Promise<Response> => {
+  const handleRequest = async (req: Request): Promise<Response> => {
     const url = new URL(req.url);
     const { pathname } = url;
 
@@ -2500,7 +2506,12 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           ...(chosen.factoryFiles ? { factoryFiles: chosen.factoryFiles } : {}),
           ...(budget ? { budget } : {}),
         });
-        eventBus.publish({ type: "blueprint_run_updated", blueprintRunId: task.id, payload: task });
+        eventBus.publish({
+          type: "blueprint_run_updated",
+          blueprintRunId: task.id,
+          ...(task.factoryId ? { factoryId: task.factoryId } : {}),
+          payload: task,
+        });
 
         const sync = url.searchParams.get("sync") !== "false";
         if (sync) {
@@ -2668,11 +2679,21 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       try {
         if (taskActionMatch[2] === "cancel") {
           const task = await deps.orchestrator.stopBlueprintRun(blueprintRunId);
-          eventBus.publish({ type: "blueprint_run_updated", blueprintRunId, payload: task });
+          eventBus.publish({
+            type: "blueprint_run_updated",
+            blueprintRunId,
+            ...(task.factoryId ? { factoryId: task.factoryId } : {}),
+            payload: task,
+          });
           return legacyBlueprintRunResponse({ task }, 202);
         }
         const task = await deps.orchestrator.retryBlueprintRun(blueprintRunId, { budget });
-        eventBus.publish({ type: "blueprint_run_updated", blueprintRunId, payload: task });
+        eventBus.publish({
+          type: "blueprint_run_updated",
+          blueprintRunId,
+          ...(task.factoryId ? { factoryId: task.factoryId } : {}),
+          payload: task,
+        });
         if (url.searchParams.get("sync") === "true") {
           return legacyBlueprintRunResponse(await executeTaskAndBroadcast(blueprintRunId));
         }
@@ -3094,7 +3115,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         }
         if (workspace.status === "archived") {
           return sendFactory(
-            { error: "Cannot post messages to an archived ${entityLabel.toLowerCase()}." },
+            { error: `Cannot post messages to an archived ${entityLabel.toLowerCase()}.` },
             409,
           );
         }
@@ -3194,6 +3215,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             type: "run_updated",
             runId: updatedRun.id,
             factoryId,
+            ...(updatedRun.blueprintRunId ? { blueprintRunId: updatedRun.blueprintRunId } : {}),
             payload: updatedRun,
           });
         }
@@ -5589,6 +5611,41 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       { status: 200, headers: { "content-type": "text/plain; charset=utf-8" } },
     );
   };
+
+  return async (req: Request): Promise<Response> => {
+    const res = await handleRequest(req);
+    if (res.headers.has("Deprecation")) return res;
+    const pathname = new URL(req.url).pathname;
+    if (pathname === "/api/v1/workspaces" || pathname.startsWith("/api/v1/workspaces/")) {
+      const headers = new Headers(res.headers);
+      headers.set("Deprecation", "true");
+      headers.set(
+        "Link",
+        `</api/v1/factories${pathname.slice("/api/v1/workspaces".length)}>; rel="successor-version"`,
+      );
+      return new Response(res.body, {
+        status: res.status,
+        statusText: res.statusText,
+        headers,
+      });
+    }
+    if (
+      pathname === "/api/tasks" ||
+      pathname.startsWith("/api/tasks/") ||
+      pathname === "/api/v1/tasks" ||
+      pathname.startsWith("/api/v1/tasks/")
+    ) {
+      const headers = new Headers(res.headers);
+      headers.set("Deprecation", "true");
+      headers.set("Link", '</api/v1/runs>; rel="successor-version"');
+      return new Response(res.body, {
+        status: res.status,
+        statusText: res.statusText,
+        headers,
+      });
+    }
+    return res;
+  };
 }
 
 export interface StartServerOptions extends ControlPlaneDeps {
@@ -5625,7 +5682,13 @@ export function startControlPlaneServer(options: StartServerOptions) {
       runSync: true,
       onTaskUpdated: (outcome) => publishOutcome(eventBus, outcome),
       onRunUpdated: (run) => {
-        eventBus.publish({ type: "run_updated", runId: run.id, payload: run });
+        eventBus.publish({
+          type: "run_updated",
+          runId: run.id,
+          ...(run.factoryId ? { factoryId: run.factoryId } : {}),
+          ...(run.blueprintRunId ? { blueprintRunId: run.blueprintRunId } : {}),
+          payload: run,
+        });
       },
     });
     cronScheduler = new CronScheduler({

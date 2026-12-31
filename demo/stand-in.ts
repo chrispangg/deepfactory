@@ -234,6 +234,8 @@ function read(path: string, recording: Recording): Response {
       return json({ gates: frames.flatMap(({ gates }) => gates) });
     case "/api/v1/runs":
       return json({ runs: runs.sort((a, b) => b.startedAt.localeCompare(a.startedAt)) });
+    case "/api/v1/factories":
+      return json({ factories: [] });
     case "/api/v1/workspaces":
       return json({ workspaces: [] });
     case "/api/scores":

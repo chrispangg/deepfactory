@@ -15,5 +15,19 @@ CREATE TABLE IF NOT EXISTS user_questions (
 );
 CREATE INDEX IF NOT EXISTS pg_idx_user_questions_status ON user_questions (status);
 CREATE INDEX IF NOT EXISTS pg_idx_user_questions_run ON user_questions (run_id);
-CREATE INDEX IF NOT EXISTS pg_idx_user_questions_task ON user_questions (task_id);
-CREATE INDEX IF NOT EXISTS pg_idx_user_questions_workspace ON user_questions (workspace_id);
+
+DO $migration$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = current_schema() AND table_name = 'user_questions' AND column_name = 'task_id'
+  ) THEN
+    EXECUTE $ddl$CREATE INDEX IF NOT EXISTS pg_idx_user_questions_task ON user_questions (task_id)$ddl$;
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = current_schema() AND table_name = 'user_questions' AND column_name = 'workspace_id'
+  ) THEN
+    EXECUTE $ddl$CREATE INDEX IF NOT EXISTS pg_idx_user_questions_workspace ON user_questions (workspace_id)$ddl$;
+  END IF;
+END $migration$;

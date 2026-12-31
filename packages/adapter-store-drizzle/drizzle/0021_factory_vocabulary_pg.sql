@@ -67,6 +67,62 @@ BEGIN
   END LOOP;
 END $$;
 
+-- Rename auto-generated primary key, unique, and foreign key constraints (and their
+-- backing indexes) to the new vocabulary. Renaming unique constraints to the canonical
+-- unique index names below lets CREATE UNIQUE INDEX IF NOT EXISTS reuse them.
+DO $$
+DECLARE
+  item text[];
+  items text[][] := ARRAY[
+    ARRAY['factories', 'workspaces_pkey', 'factories_pkey'],
+    ARRAY['factory_messages', 'workspace_messages_pkey', 'factory_messages_pkey'],
+    ARRAY['blueprint_runs', 'tasks_pkey', 'blueprint_runs_pkey'],
+    ARRAY['tasks', 'project_tasks_pkey', 'tasks_pkey'],
+    ARRAY['blueprint_run_sessions', 'task_sessions_pkey', 'blueprint_run_sessions_pkey'],
+    ARRAY['library_documents', 'project_documents_pkey', 'library_documents_pkey'],
+    ARRAY['library_document_revisions', 'project_document_revisions_pkey', 'library_document_revisions_pkey'],
+    ARRAY['factory_messages', 'workspace_messages_workspace_id_seq_key', 'idx_factory_messages_factory_seq_uniq'],
+    ARRAY['tasks', 'project_tasks_workspace_id_task_key_key', 'idx_tasks_factory_key_uniq'],
+    ARRAY['library_documents', 'project_documents_workspace_id_path_key', 'idx_library_documents_factory_path_uniq'],
+    ARRAY['library_document_revisions', 'project_document_revisions_document_id_version_key', 'idx_library_doc_revisions_doc_ver_uniq'],
+    ARRAY['factory_messages', 'workspace_messages_workspace_id_fkey', 'factory_messages_factory_id_fkey'],
+    ARRAY['coordinator_events', 'coordinator_events_workspace_id_fkey', 'coordinator_events_factory_id_fkey'],
+    ARRAY['blueprint_runs', 'tasks_snapshot_id_fkey', 'blueprint_runs_snapshot_id_fkey'],
+    ARRAY['blueprint_runs', 'tasks_workspace_id_fkey', 'blueprint_runs_factory_id_fkey'],
+    ARRAY['blueprint_run_sessions', 'task_sessions_task_id_fkey', 'blueprint_run_sessions_blueprint_run_id_fkey'],
+    ARRAY['runs', 'runs_task_id_fkey', 'runs_blueprint_run_id_fkey'],
+    ARRAY['runs', 'runs_workspace_id_fkey', 'runs_factory_id_fkey'],
+    ARRAY['tasks', 'project_tasks_workspace_id_fkey', 'tasks_factory_id_fkey'],
+    ARRAY['tasks', 'project_tasks_parent_task_id_fkey', 'tasks_parent_task_id_fkey'],
+    ARRAY['library_documents', 'project_documents_workspace_id_fkey', 'library_documents_factory_id_fkey'],
+    ARRAY['library_document_revisions', 'project_document_revisions_document_id_fkey', 'library_document_revisions_document_id_fkey'],
+    ARRAY['gates', 'gates_task_id_fkey', 'gates_blueprint_run_id_fkey'],
+    ARRAY['user_questions', 'user_questions_workspace_id_fkey', 'user_questions_factory_id_fkey'],
+    ARRAY['user_questions', 'user_questions_task_id_fkey', 'user_questions_blueprint_run_id_fkey'],
+    ARRAY['events', 'events_task_id_fkey', 'events_blueprint_run_id_fkey'],
+    ARRAY['scores', 'scores_task_id_fkey', 'scores_blueprint_run_id_fkey'],
+    ARRAY['missing_scores', 'missing_scores_task_id_fkey', 'missing_scores_blueprint_run_id_fkey']
+  ];
+BEGIN
+  FOREACH item SLICE 1 IN ARRAY items LOOP
+    IF EXISTS (
+      SELECT 1 FROM pg_constraint
+      WHERE conrelid = to_regclass(item[1])
+        AND conname = item[2]
+    ) AND NOT EXISTS (
+      SELECT 1 FROM pg_constraint
+      WHERE conrelid = to_regclass(item[1])
+        AND conname = item[3]
+    ) THEN
+      -- A previous partial migration may already have created the canonical index name.
+      IF to_regclass(item[3]) IS NOT NULL THEN
+        EXECUTE format('DROP INDEX IF EXISTS %I', item[3]);
+      END IF;
+      EXECUTE format('ALTER TABLE %I RENAME CONSTRAINT %I TO %I', item[1], item[2], item[3]);
+    END IF;
+  END LOOP;
+END $$;
+
 -- Drop legacy index names left over from renamed tables.
 DROP INDEX IF EXISTS idx_workspaces_status_updated;
 DROP INDEX IF EXISTS idx_project_tasks_ws_status_updated;
