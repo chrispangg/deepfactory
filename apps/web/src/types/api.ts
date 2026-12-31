@@ -189,6 +189,7 @@ export interface RunFactoryResponse {
   snapshotId: string;
   sourceKind: "repo" | "server";
   definitionSource?: FactorySource;
+  resolution?: FactoryResolutionInfo;
   gitSha?: string;
   factory: FactoryInfo;
   blueprintGraph: BlueprintGraphPayload;
@@ -249,6 +250,45 @@ export type RepoFactoryCheck =
       notices: string[];
     };
 
+export type FactoryResolutionSource = "repo" | "factory" | "team" | "organization" | "instance";
+
+export interface FactoryResolutionInfo {
+  source: FactoryResolutionSource;
+  reason: string;
+  factoryName: string;
+  factorySnapshotId?: string;
+  organizationId?: string;
+  teamId?: string;
+  factoryId?: string;
+  definitionMode?: FactoryDefinitionMode;
+  definitionName?: string;
+  teamOverrideIgnored?: boolean;
+  repository?: {
+    codeForge?: string;
+    owner?: string;
+    name?: string;
+    branch?: string;
+    commit?: string;
+  };
+}
+
+export interface FactoryConfigInfo {
+  factoryName: string;
+  files: Record<string, string>;
+  snapshotId: string;
+  updatedAt: string;
+  updatedByUserId?: string;
+}
+
+export interface FactorySummaryInfo {
+  name: string;
+  description?: string;
+  schemaVersion: string;
+  workers: string[];
+  stages: string[];
+  scorers: string[];
+}
+
 export interface BlueprintRunRecord {
   id: string;
   kind?: "blueprint";
@@ -256,6 +296,7 @@ export interface BlueprintRunRecord {
   snapshotId: string;
   /** Missing when it uses the server's own factory. */
   definitionSource?: FactorySource;
+  factoryResolution?: FactoryResolutionInfo;
   triggerSource: string;
   prompt: string;
   status: "queued" | "running" | "waiting_on_gate" | "completed" | "failed" | "cancelled";
@@ -338,6 +379,7 @@ export interface RunRecord extends RunAgent {
   definitionName?: string;
   /** Missing when it uses the server's own factory. */
   definitionSource?: FactorySource;
+  factoryResolution?: FactoryResolutionInfo;
   workerName: string;
   harnessSessionId?: string;
   reasoningLevel?: string;
@@ -1024,12 +1066,75 @@ export interface OrganizationDetailResponse {
   factories?: OrganizationFactoryMetadata[];
   settings?: Record<string, unknown>;
   role: OrganizationRole | null;
+  factorySettings?: {
+    allowTeamDefinitionOverride: boolean;
+    allowTeamFactoryOverride?: boolean;
+    defaultFactoryDefinition: FactoryConfigInfo | null;
+    defaultFactory?: FactoryConfigInfo | null;
+  };
+  effectiveFactory?: FactoryResolutionInfo;
+}
+
+export interface OrganizationFactoryPayload {
+  organizationId: string;
+  allowTeamDefinitionOverride: boolean;
+  allowTeamFactoryOverride?: boolean;
+  defaultFactoryDefinition: FactoryConfigInfo | null;
+  defaultFactory?: FactoryConfigInfo | null;
+  effectiveFactory: FactoryResolutionInfo;
+  canManage: boolean;
+}
+
+export interface OrganizationFactoryMutationResponse extends OrganizationFactoryPayload {
+  ok: boolean;
+  saved: boolean;
+  diagnostics: SpecDiagnostic[];
+  summary?: FactorySummaryInfo;
+}
+
+export interface TeamFactoryPayload {
+  teamId: string;
+  teamName?: string;
+  organizationId: string;
+  allowTeamDefinitionOverride: boolean;
+  allowTeamFactoryOverride?: boolean;
+  factoryDefinitionOverride: FactoryConfigInfo | null;
+  factoryOverride?: FactoryConfigInfo | null;
+  overrideIgnored: boolean;
+  effectiveFactory: FactoryResolutionInfo;
+  canManage: boolean;
+  canClear: boolean;
+}
+
+export interface TeamFactoryMutationResponse extends TeamFactoryPayload {
+  ok: boolean;
+  saved: boolean;
+  diagnostics: SpecDiagnostic[];
+  summary?: FactorySummaryInfo;
+}
+
+export interface EffectiveFactoryResponse {
+  organizationId?: string;
+  teamId?: string;
+  factoryId?: string;
+  allowTeamDefinitionOverride?: boolean;
+  factoryDefinitionOverride?: FactoryConfigInfo | null;
+  overrideIgnored?: boolean;
+  effectiveFactory: FactoryResolutionInfo;
 }
 
 export interface TeamDetailResponse {
   team: TeamRecord;
   members: TeamMemberRecord[];
   organizationId?: string;
+  allowTeamDefinitionOverride?: boolean;
+  allowTeamFactoryOverride?: boolean;
+  factoryDefinitionOverride?: FactoryConfigInfo | null;
+  factoryOverride?: FactoryConfigInfo | null;
+  overrideIgnored?: boolean;
+  effectiveFactory?: FactoryResolutionInfo;
+  canManage?: boolean;
+  canClear?: boolean;
 }
 
 export interface FactoryUserContextRecord {
@@ -1079,6 +1184,7 @@ export interface FactorySummaryItem {
   activeRunsCount: number;
   activeBlueprintRunsCount: number;
   openGatesCount: number;
+  effectiveFactory?: FactoryResolutionInfo;
 }
 
 export interface FactoryToolCallSummary {
@@ -1110,6 +1216,7 @@ export interface FactoryMessageRecord {
 
 export interface FactoryDetailResponse {
   factory: FactoryRecord;
+  effectiveFactory?: FactoryResolutionInfo;
   role?: FactoryRole | null;
   members?: FactoryMemberRecord[];
   managerContext?: FactoryUserContextRecord;

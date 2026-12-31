@@ -1203,6 +1203,7 @@ export function FactoryManagerView({
         <WorkspaceSettingsPanel
           workspace={workspace}
           factory={factory}
+          effectiveFactory={detail.effectiveFactory}
           canWrite={canManageFactory}
           factoryRole={factoryRole}
           managerContext={detail.managerContext}
@@ -1605,6 +1606,17 @@ export function FactoryManagerView({
             {factoryRole && (
               <span className="shrink-0 rounded-sm border border-border px-1 py-0.5 text-[9px] tracking-wider text-muted-foreground uppercase">
                 {factoryRole}
+              </span>
+            )}
+            {detail.effectiveFactory && (
+              <span
+                data-testid="manager-effective-factory"
+                title={detail.effectiveFactory.reason}
+                className="ml-1 inline-flex shrink-0 items-center gap-1 rounded-sm border border-border px-1 py-0.5 text-[10px] text-muted-foreground"
+              >
+                <span className="size-1.5 rounded-full bg-signal" aria-hidden />
+                {detail.effectiveFactory.factoryName}
+                <span className="text-muted-foreground/70">· {detail.effectiveFactory.source}</span>
               </span>
             )}
           </nav>

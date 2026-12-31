@@ -3140,6 +3140,18 @@ export function getSampleWorkspaceDetail(factoryId: string): FactoryDetailRespon
     );
     return {
       factory: summary.factory,
+      effectiveFactory: {
+        source: "organization",
+        reason:
+          "Factory definition mode is 'auto' (repository Factory definition applies when present); server fallback: Using the organization default Factory definition 'acme-engineering' for 'Acme Engineering'.",
+        factoryName: "acme-engineering",
+        factorySnapshotId: "snap-sample-org-default",
+        factoryId,
+        organizationId: summary.factory.organizationId,
+        teamId: summary.factory.teamId,
+        definitionMode: summary.factory.definitionMode,
+        definitionName: summary.factory.definitionName,
+      },
       role: "owner",
       managerContext: {
         factoryId,
@@ -3160,6 +3172,24 @@ export function getSampleWorkspaceDetail(factoryId: string): FactoryDetailRespon
   }
   return {
     factory: summary.factory,
+    effectiveFactory:
+      summary.factory.kind === "personal"
+        ? {
+            source: "instance",
+            reason:
+              "Personal Factory always uses the server default Factory definition 'acme-engineering'.",
+            factoryName: "acme-engineering",
+            factoryId,
+          }
+        : {
+            source: "organization",
+            reason: `Factory definition mode is '${summary.factory.definitionMode}'; using the organization default Factory definition 'acme-engineering' for 'Acme Engineering'.`,
+            factoryName: "acme-engineering",
+            factorySnapshotId: "snap-sample-org-default",
+            factoryId,
+            organizationId: summary.factory.organizationId,
+            teamId: summary.factory.teamId,
+          },
     role: "owner",
     managerContext: {
       factoryId,

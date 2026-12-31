@@ -60,6 +60,11 @@ import type {
   WebhookDeliveriesResponse,
   FactoryDetailResponse,
   FactoryMessageRecord,
+  OrganizationFactoryMutationResponse,
+  OrganizationFactoryPayload,
+  TeamFactoryMutationResponse,
+  TeamFactoryPayload,
+  EffectiveFactoryResponse,
   FactoryRecord,
   FactorySummaryItem,
   FactoryUserContextRecord,
@@ -414,6 +419,27 @@ export const api = {
     }),
   getOrganization: (id: string) =>
     requestJson<OrganizationDetailResponse>(`/api/v1/organizations/${encodeURIComponent(id)}`),
+  getOrganizationFactory: (id: string) =>
+    requestJson<OrganizationFactoryPayload>(
+      `/api/v1/organizations/${encodeURIComponent(id)}/factory`,
+    ),
+  updateOrganizationFactory: (
+    id: string,
+    body: {
+      files?: Record<string, string> | null;
+      defaultFactoryDefinition?: Record<string, string> | null;
+      allowTeamDefinitionOverride?: boolean;
+      validateOnly?: boolean;
+    },
+  ) =>
+    requestJson<OrganizationFactoryMutationResponse>(
+      `/api/v1/organizations/${encodeURIComponent(id)}/factory`,
+      { method: "PUT", body: JSON.stringify(body) },
+    ),
+  getOrganizationEffectiveFactory: (id: string) =>
+    requestJson<EffectiveFactoryResponse>(
+      `/api/v1/organizations/${encodeURIComponent(id)}/effective-factory`,
+    ),
   updateOrganization: (id: string, body: { name?: string; slug?: string }) =>
     requestJson<{ organization: OrganizationRecord }>(`/api/v1/organizations/${encodeURIComponent(id)}`, {
       method: "PATCH",
@@ -449,6 +475,28 @@ export const api = {
       { method: "POST", body: JSON.stringify({ name }) },
     ),
   getTeam: (id: string) => requestJson<TeamDetailResponse>(`/api/v1/teams/${encodeURIComponent(id)}`),
+  getTeamFactory: (id: string) =>
+    requestJson<TeamFactoryPayload>(`/api/v1/teams/${encodeURIComponent(id)}/factory`),
+  updateTeamFactory: (
+    id: string,
+    body: {
+      files?: Record<string, string> | null;
+      factoryDefinitionOverride?: Record<string, string> | null;
+      validateOnly?: boolean;
+    },
+  ) =>
+    requestJson<TeamFactoryMutationResponse>(`/api/v1/teams/${encodeURIComponent(id)}/factory`, {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
+  deleteTeamFactory: (id: string) =>
+    requestJson<TeamFactoryMutationResponse>(`/api/v1/teams/${encodeURIComponent(id)}/factory`, {
+      method: "DELETE",
+    }),
+  getTeamEffectiveFactory: (id: string) =>
+    requestJson<EffectiveFactoryResponse>(
+      `/api/v1/teams/${encodeURIComponent(id)}/effective-factory`,
+    ),
   updateTeam: (id: string, body: { name: string }) =>
     requestJson<{ team: TeamRecord }>(`/api/v1/teams/${encodeURIComponent(id)}`, {
       method: "PATCH",
@@ -935,6 +983,10 @@ export const api = {
       `/api/v1/factories/${encodeURIComponent(factoryId)}${query ? `?${query}` : ""}`,
     );
   },
+  getFactoryEffectiveFactory: (factoryId: string) =>
+    requestJson<EffectiveFactoryResponse>(
+      `/api/v1/factories/${encodeURIComponent(factoryId)}/effective-factory`,
+    ),
   updateFactory: (factoryId: string, body: UpdateFactoryRequest) =>
     requestJson<{ factory: FactoryRecord }>(
       `/api/v1/factories/${encodeURIComponent(factoryId)}`,
