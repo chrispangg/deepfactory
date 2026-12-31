@@ -264,8 +264,8 @@ export function AccountView({
                 <p className="mt-1 max-w-2xl text-xs leading-relaxed text-muted-foreground">
                   Your shared workspaces follow explicit roles (owner, editor, viewer). Your
                   Personal space and private Factory Manager chats are visible only to you, even
-                  to instance admins. Organization-wide default factory settings live in
-                  Workspaces &amp; access (expanded in a future release).
+                  to instance admins. Organization default factories, the team override toggle
+                  and team factory overrides live in Workspaces &amp; access.
                 </p>
               </div>
               <div className="grid gap-2 rounded-md border border-border p-3 text-xs sm:grid-cols-3">

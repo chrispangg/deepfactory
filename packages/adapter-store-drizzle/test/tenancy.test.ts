@@ -204,11 +204,125 @@ describe("Phase 2 tenancy store parity (SQLite + PostgreSQL)", () => {
     expect(await tenancy.getOrganization(org.id)).toBeNull();
   });
 
+  test.each(DATABASES)("stores org default factories, team override toggles and pinned resolution on %s", async (database) => {
+    const { store } = await openStore(database);
+    const tenancy = store.tenancy!;
+    const org = await tenancy.createOrganization({ name: "Factory Org", slug: "factory-org" });
+    const team = await tenancy.createTeam({ name: "Platform", organizationId: org.id });
+
+    const initial = await tenancy.getOrganizationFactorySettings(org.id);
+    expect(initial.allowTeamFactoryOverride).toBe(false);
+    expect(initial.defaultFactory).toBeNull();
+
+    const factory = {
+      factoryName: "org-factory",
+      files: { "factory.yaml": "schemaVersion: \"0.2.0\"\nname: org-factory\n" },
+      snapshotId: `snap-org-${database}`,
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      updatedByUserId: "usr_1",
+    };
+    const savedOrg = await tenancy.saveOrganizationFactorySettings(org.id, {
+      defaultFactory: factory,
+      allowTeamFactoryOverride: true,
+    });
+    expect(savedOrg.allowTeamFactoryOverride).toBe(true);
+    expect(savedOrg.defaultFactory).toEqual(factory);
+    expect((await tenancy.getOrganizationFactorySettings(org.id)).defaultFactory?.snapshotId).toBe(
+      `snap-org-${database}`,
+    );
+
+    // Toggle update keeps the stored factory; clearing removes it.
+    const toggled = await tenancy.saveOrganizationFactorySettings(org.id, {
+      allowTeamFactoryOverride: false,
+    });
+    expect(toggled.allowTeamFactoryOverride).toBe(false);
+    expect(toggled.defaultFactory?.files).toEqual(factory.files);
+    const cleared = await tenancy.saveOrganizationFactorySettings(org.id, { defaultFactory: null });
+    expect(cleared.defaultFactory).toBeNull();
+
+    expect(await tenancy.getTeamFactoryOverride(team.id)).toBeNull();
+    const teamFactory = {
+      factoryName: "team-factory",
+      files: { "factory.yaml": "schemaVersion: \"0.2.0\"\nname: team-factory\n" },
+      snapshotId: `snap-team-${database}`,
+      updatedAt: "2026-01-02T00:00:00.000Z",
+    };
+    const savedTeam = await tenancy.saveTeamFactoryOverride(team.id, org.id, {
+      factory: teamFactory,
+    });
+    expect(savedTeam.organizationId).toBe(org.id);
+    expect(savedTeam.factory).toEqual(teamFactory);
+    expect((await tenancy.getTeamFactoryOverride(team.id))?.factory?.factoryName).toBe(
+      "team-factory",
+    );
+    const clearedTeam = await tenancy.saveTeamFactoryOverride(team.id, org.id, { factory: null });
+    expect(clearedTeam.factory).toBeNull();
+
+    const now = new Date().toISOString();
+    await store.saveSnapshot({
+      id: `snap-pin-${database}`,
+      factoryName: "team-factory",
+      compiledIr: {
+        schemaVersion: "0.2.0",
+        rootDir: "",
+        name: "team-factory",
+        codeForges: [],
+        repositories: [],
+        secrets: [],
+        mcpServers: {},
+        networkPolicy: null,
+        integrations: [],
+        foreman: "lead",
+        workers: {},
+        runners: {},
+        skills: [],
+        automations: {},
+        webhooks: {},
+        scorers: {},
+        benchmarks: {},
+      },
+      createdAt: now,
+    });
+    const resolution = {
+      source: "team" as const,
+      reason: "team override",
+      factoryName: "team-factory",
+      factorySnapshotId: `snap-pin-${database}`,
+    };
+    await store.createTask({
+      id: `task-pin-${database}`,
+      snapshotId: `snap-pin-${database}`,
+      triggerSource: "api",
+      prompt: "pinned task",
+      status: "queued",
+      scopeStack: [],
+      factoryResolution: resolution,
+      createdAt: now,
+      updatedAt: now,
+    });
+    expect((await store.getTask(`task-pin-${database}`))?.factoryResolution).toEqual(resolution);
+    await store.createRun({
+      id: `run-pin-${database}`,
+      scopePath: [],
+      workerName: "lead",
+      harnessType: "mock",
+      status: "queued",
+      startedAt: now,
+      factorySnapshotId: `snap-pin-${database}`,
+      factoryResolution: resolution,
+    });
+    expect((await store.getRun(`run-pin-${database}`))?.factoryResolution).toEqual(resolution);
+  });
+
   test.each(DATABASES)("schema parity includes the tenancy tables and columns on %s", async (database) => {
     const { query } = await openStore(database);
+    const resolutionColumn =
+      database === "sqlite" ? "factory_resolution_json" : "factory_resolution";
     const expected: Record<string, string[]> = {
       organizations: ["id", "name", "slug", "logo", "metadata", "created_at", "updated_at"],
       organization_settings: ["organization_id", "settings_json", "created_at", "updated_at"],
+      organization_factory_settings: ["organization_id", "allow_team_factory_override", "default_factory_json", "created_at", "updated_at"],
+      team_factory_overrides: ["team_id", "organization_id", "factory_json", "created_at", "updated_at"],
       organization_members: ["id", "organization_id", "user_id", "role", "created_at"],
       teams: ["id", "name", "organization_id", "member_count", "created_at", "updated_at"],
       team_members: ["id", "team_id", "user_id", "role", "membership_key", "created_at"],
@@ -219,8 +333,8 @@ describe("Phase 2 tenancy store parity (SQLite + PostgreSQL)", () => {
       workspace_user_context: ["workspace_id", "user_id", "preferences_json", "session_summary", "created_at", "updated_at"],
       user_questions: ["id", "run_id", "task_id", "workspace_id", "user_id", "questions_json", "status"],
       workspaces: ["id", "organization_id", "team_id", "owner_user_id", "kind"],
-      runs: ["id", "owner_user_id", "workspace_id"],
-      tasks: ["id", "owner_user_id", "workspace_id"],
+      runs: ["id", "owner_user_id", "workspace_id", resolutionColumn],
+      tasks: ["id", "owner_user_id", "workspace_id", resolutionColumn],
       auth_sessions: ["id", "active_organization_id", "active_team_id"],
       auth_invitations: ["id", "scope", "organization_id", "team_id", "workspace_id"],
     };

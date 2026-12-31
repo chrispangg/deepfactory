@@ -1149,6 +1149,7 @@ export function FactoryManagerView({
         <WorkspaceSettingsPanel
           workspace={workspace}
           factory={factory}
+          effectiveFactory={detail.effectiveFactory}
           canWrite={canWrite}
           workspaceRole={workspaceRole}
           managerContext={detail.managerContext}

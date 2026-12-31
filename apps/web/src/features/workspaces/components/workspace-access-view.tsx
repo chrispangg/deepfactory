@@ -21,25 +21,84 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
   api,
+  ApiError,
   type AdminInvitationRecord,
   type AuthMeResponse,
 } from "@/lib/api-client";
-import { managerRoute, ADMIN_ROUTES } from "@/lib/control-plane-routes";
-import { SAMPLE_ORGANIZATIONS, SAMPLE_TEAMS } from "@/lib/sample-data";
+import { ADMIN_ROUTES, managerRoute } from "@/lib/control-plane-routes";
+import {
+  SAMPLE_FACTORY_FILES,
+  SAMPLE_ORGANIZATIONS,
+  SAMPLE_TEAMS,
+} from "@/lib/sample-data";
 import { cn } from "@/lib/utils";
 import type {
+  FactoryConfigInfo,
+  FactoryResolutionInfo,
   OrganizationDetailResponse,
+  OrganizationFactoryMutationResponse,
+  OrganizationFactoryPayload,
   OrganizationMemberRecord,
   OrganizationRecord,
   OrganizationWorkspaceMetadata,
+  SpecDiagnostic,
   TeamDetailResponse,
+  TeamFactoryMutationResponse,
+  TeamFactoryPayload,
   TeamMemberRecord,
   TeamRecord,
   WorkspaceMemberRecord,
   WorkspaceSummaryItem,
 } from "@/types/api";
+import {
+  FactoryConfigEditor,
+  type FactoryConfigValidationOutcome,
+} from "./factory-config-editor";
 import { MembersInvitePanel, type AccessMemberRow } from "./members-invite-panel";
 import { organizationRoleLabel, teamRoleLabel, workspaceRoleLabel } from "../utils/roles";
+
+function sampleFactoryFilesMap(): Record<string, string> {
+  return Object.fromEntries(
+    SAMPLE_FACTORY_FILES.files.map((file) => [file.path, file.content]),
+  );
+}
+
+function mutationFailure(err: unknown): FactoryConfigValidationOutcome {
+  const data = err instanceof ApiError ? err.data : undefined;
+  const diagnostics = Array.isArray(data?.diagnostics)
+    ? (data.diagnostics as SpecDiagnostic[])
+    : [];
+  return {
+    ok: false,
+    diagnostics,
+    error: err instanceof Error ? err.message : "Factory configuration request failed.",
+  };
+}
+
+function organizationMutationOutcome(
+  res: OrganizationFactoryMutationResponse,
+): FactoryConfigValidationOutcome {
+  return {
+    ok: res.ok,
+    saved: res.saved,
+    diagnostics: res.diagnostics ?? [],
+    summary: res.summary,
+    config: res.defaultFactory,
+    effectiveFactory: res.effectiveFactory,
+    allowTeamFactoryOverride: res.allowTeamFactoryOverride,
+  };
+}
+
+function teamMutationOutcome(res: TeamFactoryMutationResponse): FactoryConfigValidationOutcome {
+  return {
+    ok: res.ok,
+    saved: res.saved,
+    diagnostics: res.diagnostics ?? [],
+    summary: res.summary,
+    config: res.factoryOverride,
+    effectiveFactory: res.effectiveFactory,
+  };
+}
 
 const SELECT_CLASS =
   "h-9 w-full rounded-md border border-border bg-background px-2.5 font-mono text-xs text-foreground outline-none focus-visible:border-signal disabled:opacity-60 [&>option]:bg-popover [&>option]:text-popover-foreground";
@@ -250,7 +309,11 @@ export function WorkspaceAccessView({
   const [selectedTeamId, setSelectedTeamId] = useState(initialTeamId);
   const [selectedWorkspaceId, setSelectedWorkspaceId] = useState(queryWorkspaceId ?? "");
   const [orgDetail, setOrgDetail] = useState<OrganizationDetailResponse | null>(null);
+  const [orgFactory, setOrgFactory] = useState<OrganizationFactoryPayload | null>(null);
   const [teamDetail, setTeamDetail] = useState<TeamDetailResponse | null>(null);
+  const [teamFactory, setTeamFactory] = useState<TeamFactoryPayload | null>(null);
+  const [workspaceEffective, setWorkspaceEffective] = useState<FactoryResolutionInfo | null>(null);
+  const [savingOverrideToggle, setSavingOverrideToggle] = useState(false);
   const [workspaceMembers, setWorkspaceMembers] = useState<WorkspaceMemberRecord[]>([]);
   const [workspaceCandidates, setWorkspaceCandidates] = useState<
     Array<{ userId: string; name: string; email: string; sourceRole?: string }>
@@ -316,10 +379,30 @@ export function WorkspaceAccessView({
       (!isSampleMode && !isInstanceAdmin && !effectiveOrgs.some((org) => org.id === selectedOrgId))
     ) {
       setOrgDetail(null);
+      setOrgFactory(null);
       return;
     }
     if (isSampleMode) {
       const org = effectiveOrgs.find((item) => item.id === selectedOrgId) ?? effectiveOrgs[0]!;
+      const sampleConfig: FactoryConfigInfo = {
+        factoryName: "acme-engineering",
+        files: sampleFactoryFilesMap(),
+        snapshotId: "snap-sample-org-default",
+        updatedAt: "2026-12-23T09:15:00.000Z",
+      };
+      setOrgFactory({
+        organizationId: org.id,
+        allowTeamFactoryOverride: false,
+        defaultFactory: sampleConfig,
+        effectiveFactory: {
+          source: "organization",
+          reason: `Using the organization default factory '${sampleConfig.factoryName}' for '${org.name}'.`,
+          factoryName: sampleConfig.factoryName,
+          factorySnapshotId: sampleConfig.snapshotId,
+          organizationId: org.id,
+        },
+        canManage: true,
+      });
       const sampleWorkspaceMeta: OrganizationWorkspaceMetadata[] = workspaces
         .filter((item) => item.workspace.kind !== "personal" && item.workspace.organizationId === org.id)
         .map((item) => ({
@@ -342,12 +425,20 @@ export function WorkspaceAccessView({
         workspaces: sampleWorkspaceMeta,
         settings: {},
         role: "owner",
+        factorySettings: {
+          allowTeamFactoryOverride: false,
+          defaultFactory: sampleConfig,
+        },
       });
       return;
     }
     try {
-      const detail = await api.getOrganization(selectedOrgId);
+      const [detail, factory] = await Promise.all([
+        api.getOrganization(selectedOrgId),
+        api.getOrganizationFactory(selectedOrgId).catch(() => null),
+      ]);
       setOrgDetail(detail);
+      setOrgFactory(factory);
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not load organization.");
@@ -357,6 +448,7 @@ export function WorkspaceAccessView({
   const reloadTeam = useCallback(async () => {
     if (!selectedTeamId) {
       setTeamDetail(null);
+      setTeamFactory(null);
       return;
     }
     const canReadTeam =
@@ -371,30 +463,72 @@ export function WorkspaceAccessView({
     }
     if (isSampleMode) {
       const team = effectiveTeams.find((item) => item.id === selectedTeamId);
+      const org = effectiveOrgs.find((item) => item.id === team?.organizationId);
       setTeamDetail(
         team
           ? {
               team,
               members: SAMPLE_TEAM_MEMBERS.filter((member) => member.teamId === team.id),
               organizationId: team.organizationId,
+              allowTeamFactoryOverride: false,
+              factoryOverride: null,
+              overrideIgnored: false,
+            }
+          : null,
+      );
+      setTeamFactory(
+        team
+          ? {
+              teamId: team.id,
+              teamName: team.name,
+              organizationId: team.organizationId,
+              allowTeamFactoryOverride: false,
+              factoryOverride: null,
+              overrideIgnored: false,
+              canManage: true,
+              canClear: false,
+              effectiveFactory: {
+                source: "organization",
+                reason: `Using the organization default factory 'acme-engineering' for '${org?.name ?? "Acme Engineering"}'.`,
+                factoryName: "acme-engineering",
+                factorySnapshotId: "snap-sample-org-default",
+                organizationId: team.organizationId,
+                teamId: team.id,
+              },
             }
           : null,
       );
       return;
     }
     try {
-      const detail = await api.getTeam(selectedTeamId);
+      const [detail, factory] = await Promise.all([
+        api.getTeam(selectedTeamId),
+        api.getTeamFactory(selectedTeamId).catch(() => null),
+      ]);
       setTeamDetail(detail);
+      setTeamFactory(factory);
     } catch (err) {
       setTeamDetail(null);
+      setTeamFactory(null);
       setError(err instanceof Error ? err.message : "Could not load team.");
     }
-  }, [effectiveTeams, isInstanceAdmin, isSampleMode, orgAdminIds, orgDetail?.role, selectedOrgId, selectedTeamId, teamMemberIds]);
+  }, [
+    effectiveOrgs,
+    effectiveTeams,
+    isInstanceAdmin,
+    isSampleMode,
+    orgAdminIds,
+    orgDetail?.role,
+    selectedOrgId,
+    selectedTeamId,
+    teamMemberIds,
+  ]);
 
   const reloadWorkspace = useCallback(async () => {
     if (!selectedWorkspaceId) {
       setWorkspaceMembers([]);
       setWorkspaceCandidates([]);
+      setWorkspaceEffective(null);
       return;
     }
     if (isSampleMode) {
@@ -404,19 +538,55 @@ export function WorkspaceAccessView({
           : [],
       );
       setWorkspaceCandidates([]);
+      const item = workspaces.find((candidate) => candidate.workspace.id === selectedWorkspaceId);
+      const workspace = item?.workspace;
+      const org = effectiveOrgs.find((candidate) => candidate.id === workspace?.organizationId);
+      setWorkspaceEffective(
+        item?.effectiveFactory ??
+          (workspace
+            ? workspace.kind === "personal"
+              ? {
+                  source: "instance",
+                  reason: "Personal spaces always use the instance default server factory 'acme-engineering'.",
+                  factoryName: "acme-engineering",
+                  workspaceId: workspace.id,
+                }
+              : workspace.factoryChoice === "repo"
+                ? {
+                    source: "workspace",
+                    reason:
+                      "Workspace factory choice is 'repo': runs must use the selected repository's factory/ folder.",
+                    factoryName: "Repository factory",
+                    workspaceId: workspace.id,
+                    workspaceChoice: workspace.factoryChoice,
+                  }
+                : {
+                    source: "organization",
+                    reason: `Workspace factory choice is '${workspace.factoryChoice}'; using the organization default factory 'acme-engineering' for '${org?.name ?? "Acme Engineering"}'.`,
+                    factoryName: "acme-engineering",
+                    factorySnapshotId: "snap-sample-org-default",
+                    workspaceId: workspace.id,
+                    organizationId: workspace.organizationId,
+                    teamId: workspace.teamId,
+                    workspaceChoice: workspace.factoryChoice,
+                  }
+            : null),
+      );
       return;
     }
     try {
-      const [membersRes, candidatesRes] = await Promise.all([
+      const [membersRes, candidatesRes, effectiveRes] = await Promise.all([
         api.getWorkspaceMembers(selectedWorkspaceId).catch(() => null),
         api.getWorkspaceInviteCandidates(selectedWorkspaceId).catch(() => null),
+        api.getWorkspaceEffectiveFactory(selectedWorkspaceId).catch(() => null),
       ]);
       setWorkspaceMembers(membersRes?.members ?? []);
       setWorkspaceCandidates(candidatesRes?.candidates ?? []);
+      setWorkspaceEffective(effectiveRes?.effectiveFactory ?? null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not load workspace members.");
     }
-  }, [isSampleMode, selectedWorkspaceId]);
+  }, [effectiveOrgs, isSampleMode, selectedWorkspaceId, workspaces]);
 
   const canListInvites = Boolean(
     isSampleMode ||
@@ -520,6 +690,21 @@ export function WorkspaceAccessView({
     authState?.teams?.find((member) => member.teamId === selectedTeamId)?.role ??
     null;
   const canManageTeam = isInstanceAdmin || canManageOrg || teamRole === "admin";
+  const orgDefaultFactory =
+    orgFactory?.defaultFactory ?? orgDetail?.factorySettings?.defaultFactory ?? null;
+  const orgEffectiveFactory =
+    orgFactory?.effectiveFactory ?? orgDetail?.effectiveFactory ?? null;
+  const allowTeamOverride =
+    orgFactory?.allowTeamFactoryOverride ??
+    orgDetail?.factorySettings?.allowTeamFactoryOverride ??
+    false;
+  const teamOverrideAllowed =
+    teamFactory?.allowTeamFactoryOverride ?? allowTeamOverride;
+  const teamOverrideConfig =
+    teamFactory?.factoryOverride ?? teamDetail?.factoryOverride ?? null;
+  const teamEffectiveFactory =
+    teamFactory?.effectiveFactory ?? teamDetail?.effectiveFactory ?? orgEffectiveFactory;
+
   const workspaceRole =
     workspaceMembers.find((member) => member.userId === currentUserId)?.role ??
     authState?.workspaces?.find((member) => member.workspaceId === selectedWorkspaceId)?.role ??
@@ -616,6 +801,181 @@ export function WorkspaceAccessView({
     }
   };
 
+  const applyOrgFactoryResponse = (res: OrganizationFactoryMutationResponse) => {
+    setOrgFactory({
+      organizationId: res.organizationId,
+      allowTeamFactoryOverride: res.allowTeamFactoryOverride,
+      defaultFactory: res.defaultFactory,
+      effectiveFactory: res.effectiveFactory,
+      canManage: res.canManage,
+    });
+    setOrgDetail((current) =>
+      current
+        ? {
+            ...current,
+            factorySettings: {
+              allowTeamFactoryOverride: res.allowTeamFactoryOverride,
+              defaultFactory: res.defaultFactory,
+            },
+            effectiveFactory: res.effectiveFactory,
+          }
+        : current,
+    );
+  };
+
+  const handleToggleTeamOverride = async (next: boolean) => {
+    if (!selectedOrgId || isSampleMode) return;
+    // Optimistic state so the controlled checkbox responds immediately.
+    setOrgFactory((current) =>
+      current ? { ...current, allowTeamFactoryOverride: next } : current,
+    );
+    setOrgDetail((current) =>
+      current
+        ? {
+            ...current,
+            factorySettings: {
+              allowTeamFactoryOverride: next,
+              defaultFactory:
+                current.factorySettings?.defaultFactory ?? orgFactory?.defaultFactory ?? null,
+            },
+          }
+        : current,
+    );
+    setSavingOverrideToggle(true);
+    setError(null);
+    try {
+      const res = await api.updateOrganizationFactory(selectedOrgId, {
+        allowTeamFactoryOverride: next,
+      });
+      applyOrgFactoryResponse(res);
+      onNotice(
+        next
+          ? "Teams may now override the organization default factory."
+          : "Team factory overrides disabled; teams fall back to the organization or instance default.",
+      );
+      await Promise.all([reloadOrg(), reloadTeam(), reloadWorkspace(), onRefresh()]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not update team override setting.");
+      await reloadOrg();
+    } finally {
+      setSavingOverrideToggle(false);
+    }
+  };
+
+  const loadInstanceFactoryFiles = async (): Promise<Record<string, string> | null> => {
+    if (isSampleMode) return sampleFactoryFilesMap();
+    try {
+      const res = await api.listFactoryFiles();
+      return Object.fromEntries(res.files.map((file) => [file.path, file.content]));
+    } catch {
+      return null;
+    }
+  };
+
+  const validateOrgFactory = async (
+    files: Record<string, string>,
+  ): Promise<FactoryConfigValidationOutcome> => {
+    if (!selectedOrgId || isSampleMode) {
+      return { ok: false, diagnostics: [], error: "Sample Data Preview is read-only." };
+    }
+    try {
+      return organizationMutationOutcome(
+        await api.updateOrganizationFactory(selectedOrgId, { files, validateOnly: true }),
+      );
+    } catch (err) {
+      return mutationFailure(err);
+    }
+  };
+
+  const saveOrgFactory = async (
+    files: Record<string, string>,
+  ): Promise<FactoryConfigValidationOutcome> => {
+    if (!selectedOrgId || isSampleMode) {
+      return { ok: false, diagnostics: [], error: "Sample Data Preview is read-only." };
+    }
+    try {
+      const res = await api.updateOrganizationFactory(selectedOrgId, { files });
+      applyOrgFactoryResponse(res);
+      await Promise.all([reloadOrg(), reloadTeam(), reloadWorkspace(), onRefresh()]);
+      return organizationMutationOutcome(res);
+    } catch (err) {
+      return mutationFailure(err);
+    }
+  };
+
+  const clearOrgFactory = async (): Promise<FactoryConfigValidationOutcome> => {
+    if (!selectedOrgId || isSampleMode) {
+      return { ok: false, diagnostics: [], error: "Sample Data Preview is read-only." };
+    }
+    try {
+      const res = await api.updateOrganizationFactory(selectedOrgId, { files: null });
+      applyOrgFactoryResponse(res);
+      await Promise.all([reloadOrg(), reloadTeam(), reloadWorkspace(), onRefresh()]);
+      return organizationMutationOutcome(res);
+    } catch (err) {
+      return mutationFailure(err);
+    }
+  };
+
+  const applyTeamFactoryResponse = (res: TeamFactoryMutationResponse) => {
+    setTeamFactory({
+      teamId: res.teamId,
+      teamName: res.teamName,
+      organizationId: res.organizationId,
+      allowTeamFactoryOverride: res.allowTeamFactoryOverride,
+      factoryOverride: res.factoryOverride,
+      overrideIgnored: res.overrideIgnored,
+      effectiveFactory: res.effectiveFactory,
+      canManage: res.canManage,
+      canClear: res.canClear,
+    });
+  };
+
+  const validateTeamFactory = async (
+    files: Record<string, string>,
+  ): Promise<FactoryConfigValidationOutcome> => {
+    if (!selectedTeamId || isSampleMode) {
+      return { ok: false, diagnostics: [], error: "Sample Data Preview is read-only." };
+    }
+    try {
+      return teamMutationOutcome(
+        await api.updateTeamFactory(selectedTeamId, { files, validateOnly: true }),
+      );
+    } catch (err) {
+      return mutationFailure(err);
+    }
+  };
+
+  const saveTeamFactory = async (
+    files: Record<string, string>,
+  ): Promise<FactoryConfigValidationOutcome> => {
+    if (!selectedTeamId || isSampleMode) {
+      return { ok: false, diagnostics: [], error: "Sample Data Preview is read-only." };
+    }
+    try {
+      const res = await api.updateTeamFactory(selectedTeamId, { files });
+      applyTeamFactoryResponse(res);
+      await Promise.all([reloadTeam(), reloadWorkspace()]);
+      return teamMutationOutcome(res);
+    } catch (err) {
+      return mutationFailure(err);
+    }
+  };
+
+  const clearTeamFactory = async (): Promise<FactoryConfigValidationOutcome> => {
+    if (!selectedTeamId || isSampleMode) {
+      return { ok: false, diagnostics: [], error: "Sample Data Preview is read-only." };
+    }
+    try {
+      const res = await api.updateTeamFactory(selectedTeamId, { files: null });
+      applyTeamFactoryResponse(res);
+      await Promise.all([reloadTeam(), reloadWorkspace()]);
+      return teamMutationOutcome(res);
+    } catch (err) {
+      return mutationFailure(err);
+    }
+  };
+
   const workspacePanel =
     selectedWorkspaceId && selectedWorkspaceMeta ? (
                 <section
@@ -679,6 +1039,24 @@ export function WorkspaceAccessView({
                       Workspace factory settings
                     </Link>
                   </div>
+
+                  {workspaceEffective && (
+                    <div
+                      data-testid="workspace-effective-factory"
+                      className="rounded-md border border-border bg-muted/20 px-3 py-2 text-xs text-muted-foreground"
+                    >
+                      <p className="font-mono text-[10px] tracking-wider text-muted-foreground uppercase">
+                        Effective factory for this workspace
+                      </p>
+                      <p className="mt-0.5 font-mono text-xs text-foreground">
+                        {workspaceEffective.factoryName} · source: {workspaceEffective.source}
+                        {workspaceEffective.workspaceChoice
+                          ? ` · choice: ${workspaceEffective.workspaceChoice}`
+                          : ""}
+                      </p>
+                      <p className="mt-0.5 leading-relaxed">{workspaceEffective.reason}</p>
+                    </div>
+                  )}
 
                   {selectedWorkspaceMeta.kind === "personal" ? (
                     <p className="rounded-md border border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
@@ -1014,23 +1392,61 @@ export function WorkspaceAccessView({
                     </Badge>
                   </div>
 
-                  <div className="grid gap-2 rounded-md border border-border bg-muted/20 p-3 sm:grid-cols-2">
-                    <div>
-                      <p className="font-mono text-[10px] tracking-wider text-muted-foreground uppercase">
-                        Organization default factory
-                      </p>
-                      <p className="mt-1 text-xs text-muted-foreground">
-                        Organization-wide default factory selection and team overrides are coming
-                        in the next release. Until then, shared workspaces use their own or the
-                        server factory.
-                      </p>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2 sm:justify-end">
+                  <div
+                    data-testid="org-team-override-toggle-block"
+                    className="space-y-3 rounded-md border border-border bg-muted/20 p-3"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <label className="flex items-start gap-2 text-xs text-foreground">
+                        <input
+                          type="checkbox"
+                          data-testid="org-allow-team-override"
+                          aria-label="Allow teams to override the organization factory"
+                          checked={allowTeamOverride}
+                          disabled={!canManageOrg || isSampleMode || savingOverrideToggle}
+                          onChange={(event) =>
+                            void handleToggleTeamOverride(event.target.checked)
+                          }
+                          className="mt-0.5 size-3.5 accent-[var(--signal)]"
+                        />
+                        <span>
+                          <strong className="font-mono text-xs">
+                            Allow teams to override the organization default
+                          </strong>
+                          <span className="block text-[11px] leading-relaxed text-muted-foreground">
+                            {allowTeamOverride
+                              ? "Enabled: team admins can define a team default factory override. Team overrides take precedence over the organization default."
+                              : "Disabled (default): every team uses the organization default (or the instance default when no organization default is set). Any saved team override is ignored until this is enabled."}
+                          </span>
+                        </span>
+                      </label>
                       <Button asChild size="sm" variant="outline" className="font-mono text-xs">
                         <Link href={ADMIN_ROUTES.factory}>Server factory</Link>
                       </Button>
                     </div>
+                    <p className="text-[11px] leading-relaxed text-muted-foreground">
+                      Instance admins manage provider keys and harness configuration. Organization
+                      owners/admins edit the organization default factory; team admins can edit a
+                      team override only while the toggle above is enabled. Personal spaces always
+                      use the instance default server factory.
+                    </p>
                   </div>
+
+                  <FactoryConfigEditor
+                    key={`org-default-factory-${org.id}`}
+                    title="Organization default factory"
+                    description="Open Factory Spec v0.2.0 files used as the default server factory for shared workspaces in this organization. Saving validates with the spec compiler and pins a factory snapshot."
+                    testId="org-default-factory"
+                    config={orgDefaultFactory}
+                    effectiveFactory={orgEffectiveFactory}
+                    canEdit={canManageOrg}
+                    isSampleMode={isSampleMode}
+                    onNotice={onNotice}
+                    onValidate={validateOrgFactory}
+                    onSave={saveOrgFactory}
+                    onClear={clearOrgFactory}
+                    onLoadInstanceDefault={loadInstanceFactoryFiles}
+                  />
 
                   <MembersInvitePanel
                     scope="organization"
@@ -1101,6 +1517,27 @@ export function WorkspaceAccessView({
                     Team members are the default invite pool for team-scoped workspaces. Being on a
                     team does not grant workspace access by itself.
                   </p>
+                  <FactoryConfigEditor
+                    key={`team-default-factory-${teamDetail.team.id}`}
+                    title="Team default factory override"
+                    description="Optional Open Factory Spec v0.2.0 files that override the organization default for workspaces assigned to this team. Only usable when the organization allows team overrides."
+                    testId="team-default-factory"
+                    config={teamOverrideConfig}
+                    effectiveFactory={teamEffectiveFactory}
+                    canEdit={canManageTeam}
+                    disabled={!teamOverrideAllowed}
+                    disabledReason={
+                      !teamOverrideAllowed
+                        ? "Team factory overrides are disabled by the organization. Enable 'Allow teams to override the organization default' in the organization settings above to let this team define its own factory. Any saved override is ignored while disabled."
+                        : undefined
+                    }
+                    isSampleMode={isSampleMode}
+                    onNotice={onNotice}
+                    onValidate={validateTeamFactory}
+                    onSave={saveTeamFactory}
+                    onClear={clearTeamFactory}
+                    onLoadInstanceDefault={loadInstanceFactoryFiles}
+                  />
                   <MembersInvitePanel
                     scope="team"
                     targetId={teamDetail.team.id}

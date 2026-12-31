@@ -185,10 +185,49 @@ export type FactoryEditPrResponse =
       latestFiles?: FactoryEditableFile[];
     };
 
+export type FactoryResolutionSource = "repo" | "workspace" | "team" | "organization" | "instance";
+
+export interface FactoryResolutionInfo {
+  source: FactoryResolutionSource;
+  reason: string;
+  factoryName: string;
+  factorySnapshotId?: string;
+  organizationId?: string;
+  teamId?: string;
+  workspaceId?: string;
+  workspaceChoice?: WorkspaceFactoryChoice;
+  teamOverrideIgnored?: boolean;
+  repository?: {
+    codeForge?: string;
+    owner?: string;
+    name?: string;
+    branch?: string;
+    commit?: string;
+  };
+}
+
+export interface FactoryConfigInfo {
+  factoryName: string;
+  files: Record<string, string>;
+  snapshotId: string;
+  updatedAt: string;
+  updatedByUserId?: string;
+}
+
+export interface FactorySummaryInfo {
+  name: string;
+  description?: string;
+  schemaVersion: string;
+  workers: string[];
+  stages: string[];
+  scorers: string[];
+}
+
 export interface RunFactoryResponse {
   snapshotId: string;
   sourceKind: "repo" | "server";
   factorySource?: FactorySource;
+  resolution?: FactoryResolutionInfo;
   gitSha?: string;
   factory: FactoryInfo;
   blueprintGraph: BlueprintGraphPayload;
@@ -255,6 +294,7 @@ export interface TaskRecord {
   snapshotId: string;
   /** Missing when it uses the server's own factory. */
   factorySource?: FactorySource;
+  factoryResolution?: FactoryResolutionInfo;
   triggerSource: string;
   prompt: string;
   status: "queued" | "running" | "waiting_on_gate" | "completed" | "failed" | "cancelled";
@@ -329,6 +369,7 @@ export interface RunRecord extends RunAgent {
   factoryName?: string;
   /** Missing when it uses the server's own factory. */
   factorySource?: FactorySource;
+  factoryResolution?: FactoryResolutionInfo;
   workerName: string;
   harnessSessionId?: string;
   reasoningLevel?: string;
@@ -1037,6 +1078,48 @@ export interface OrganizationSettingsRecord {
   updatedAt: string;
 }
 
+export interface OrganizationFactoryPayload {
+  organizationId: string;
+  allowTeamFactoryOverride: boolean;
+  defaultFactory: FactoryConfigInfo | null;
+  effectiveFactory: FactoryResolutionInfo;
+  canManage: boolean;
+}
+
+export interface OrganizationFactoryMutationResponse extends OrganizationFactoryPayload {
+  ok: boolean;
+  saved: boolean;
+  diagnostics: SpecDiagnostic[];
+  summary?: FactorySummaryInfo;
+}
+
+export interface TeamFactoryPayload {
+  teamId: string;
+  teamName?: string;
+  organizationId: string;
+  allowTeamFactoryOverride: boolean;
+  factoryOverride: FactoryConfigInfo | null;
+  overrideIgnored: boolean;
+  effectiveFactory: FactoryResolutionInfo;
+  canManage: boolean;
+  canClear: boolean;
+}
+
+export interface TeamFactoryMutationResponse extends TeamFactoryPayload {
+  ok: boolean;
+  saved: boolean;
+  diagnostics: SpecDiagnostic[];
+  summary?: FactorySummaryInfo;
+}
+
+export interface EffectiveFactoryResponse {
+  workspaceId?: string;
+  teamId?: string;
+  organizationId?: string;
+  allowTeamFactoryOverride?: boolean;
+  effectiveFactory: FactoryResolutionInfo;
+}
+
 export interface OrganizationWorkspaceMetadata {
   id: string;
   name: string;
@@ -1058,12 +1141,21 @@ export interface OrganizationDetailResponse {
   workspaces?: OrganizationWorkspaceMetadata[];
   settings: Record<string, unknown>;
   role: OrganizationRole | null;
+  factorySettings?: {
+    allowTeamFactoryOverride: boolean;
+    defaultFactory: FactoryConfigInfo | null;
+  };
+  effectiveFactory?: FactoryResolutionInfo;
 }
 
 export interface TeamDetailResponse {
   team: TeamRecord;
   members: TeamMemberRecord[];
   organizationId?: string;
+  allowTeamFactoryOverride?: boolean;
+  factoryOverride?: FactoryConfigInfo | null;
+  overrideIgnored?: boolean;
+  effectiveFactory?: FactoryResolutionInfo;
 }
 
 export interface WorkspaceSummaryItem {
@@ -1071,6 +1163,7 @@ export interface WorkspaceSummaryItem {
   activeRunsCount: number;
   activeTasksCount: number;
   openGatesCount: number;
+  effectiveFactory?: FactoryResolutionInfo;
 }
 
 export interface WorkspaceToolCallSummary {
@@ -1103,6 +1196,7 @@ export interface WorkspaceMessageRecord {
 
 export interface WorkspaceDetailResponse {
   workspace: WorkspaceRecord;
+  effectiveFactory?: FactoryResolutionInfo;
   role?: WorkspaceRole;
   members?: WorkspaceMemberRecord[];
   managerContext?: WorkspaceUserContextRecord;

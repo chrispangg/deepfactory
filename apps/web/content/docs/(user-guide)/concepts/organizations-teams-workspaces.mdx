@@ -10,7 +10,7 @@ DeepFactory organizes access as **Instance → Organizations → Teams → Works
 | Level | Purpose | Roles |
 | --- | --- | --- |
 | **Instance** | The self-hosted Control Plane deployment. Instance admins manage accounts, memberships, invitations, provider keys and server settings. | `admin`, `member` (legacy `viewer` stays read-only) |
-| **Organization** | A tenant owned by one or more org owners. Holds teams, shared workspaces and future org-wide settings (for example the default factory reserved for a later ticket). | `owner`, `admin`, `member` |
+| **Organization** | A tenant owned by one or more org owners. Holds teams, shared workspaces, the organization default factory and the team-override toggle. | `owner`, `admin`, `member` |
 | **Team** | A group inside an organization. Team members are the default invite pool for team-scoped workspaces; being on a team does **not** grant workspace access by itself. | `admin`, `member` |
 | **Workspace** | A Factory Manager project. Shared workspaces are accessed only through explicit workspace membership. | `owner`, `editor`, `viewer` |
 | **Personal space** | Automatically created for every user (`kind: "personal"`). It is visible only to its owner and cannot be shared, invited to, deleted, or given its own default factory. | owner only |
@@ -32,10 +32,21 @@ DeepFactory organizes access as **Instance → Organizations → Teams → Works
 ## Control Plane UI
 
 - **Workspace switcher** (top bar and runs/manager sidebar): lists your **Personal space** and **Shared workspaces** with organization/team context, lets you switch workspaces, create a workspace, and jump to **Settings → Workspaces & access**. Your active workspace is persisted in the browser under `deepfactory:active-context`; Personal space is the default when present.
-- **`/settings/workspaces` (Workspaces & access)**: organization/team/workspace management UI with member lists, role dropdowns, add-existing-user forms, one-time invite links with copy buttons, pending/expired/revoked invitation tables with regenerate/revoke actions, leave/delete controls where allowed, and placeholders for upcoming organization default factory/team override settings.
-- **`/manager?id=<id>` (workspace detail)**: shared **Tasks**, **Library/Files**, **Repositories**, and **Runs** panels are labelled shared with the workspace, while the Factory Manager chat is labelled **Private to you**. Workspace settings include your private manager context (private instructions, shared-memory preference, and your private session summary) and a link to membership management. Role-aware controls reflect `owner`/`editor`/`viewer`.
+- **`/settings/workspaces` (Workspaces & access)**: organization/team/workspace management UI with member lists, role dropdowns, add-existing-user forms, one-time invite links with copy buttons, pending/expired/revoked invitation tables with regenerate/revoke actions, leave/delete controls where allowed, an **Organization default factory** Open Factory Spec file editor (validate, preview, save/snapshot, clear), an **Allow teams to override** toggle, a **Team default factory override** editor disabled with an explanation when the toggle is off, and each workspace's effective factory + reason.
+- **`/manager?id=<id>` (workspace detail)**: shared **Tasks**, **Library/Files**, **Repositories**, and **Runs** panels are labelled shared with the workspace, while the Factory Manager chat is labelled **Private to you**. Workspace settings include your private manager context (private instructions, shared-memory preference, and your private session summary), the workspace's **Effective factory** and reason, and a link to membership management. Role-aware controls reflect `owner`/`editor`/`viewer`.
 - **Settings → Account** summarizes your organizations, teams and shared workspaces and links to Workspaces & access. **Settings → Admin → Users** remains the instance-admin place for accounts and instance-wide roles/invites, and shows each invitation's scope.
 - **`/invite/<token>`**: signed-out invitees sign up with the invited email; signed-in users see an **Accept invitation** flow that applies the scope role and redirects into Workspaces & access.
+
+## Organization Default Factories & Team Overrides
+
+Each organization can store a validated Open Factory Spec `v0.2.0` **default server factory** (full `factory.yaml` and supporting files) plus an **`allowTeamFactoryOverride`** boolean (default `false`):
+
+- **Organization owners/admins** edit the organization default factory and toggle team overrides (`/api/v1/organizations/:id/factory`). Organization members can read the org factory config and its effective resolution; non-members and admins without an org role get `403` unless they are an instance admin on the management endpoint.
+- **Team admins** (and, per existing team-management policy, org admins and instance admins) edit a **Team default factory override** (`/api/v1/teams/:id/factory`) only while the organization toggle is `true`. While the toggle is off, updates return `403 code: "TEAM_OVERRIDE_DISABLED"`; an existing override is kept but ignored by resolution (and shown disabled in the UI).
+- Saving a factory config compiles it with the Open Factory Spec compiler, rejects invalid files with line-accurate diagnostics, stores the source files, and pins a deterministic factory snapshot (`saveFactoryVersion`). `validateOnly: true` validates/previews without saving or creating a snapshot.
+- **Resolution precedence** for workspace tasks/runs: (1) repo `factory/` when selected/enabled, (2) workspace explicit `factoryChoice` (`server` skips repo; `repo` requires one), (3) team override when enabled, (4) organization default, (5) instance default server factory. **Personal spaces always resolve to the instance default server factory.**
+- Every task and run stores `factoryResolution` (`source`, `reason`, `factoryName`, `factorySnapshotId`, workspace/org/team ids, optional `workspaceChoice`/`teamOverrideIgnored`) alongside its pinned snapshot, so later org/team config changes do not rewrite history. `GET /api/v1/workspaces/:id/effective-factory`, workspace list/detail responses, and task/run details/factory payloads expose the effective factory and why.
+- Storage ships in SQLite DDL upgrades and PostgreSQL `0024_org_team_factories_pg.sql` (`organization_factory_settings`, `team_factory_overrides`, and `factory_resolution` on tasks/runs).
 
 ## Private Factory Manager Context
 
@@ -70,4 +81,4 @@ On the first authenticated request after upgrading, DeepFactory bootstraps tenan
 3. A **Default Workspace** (`ws-default`) is created for legacy standalone content; pre-tenancy runs and tasks with no workspace are assigned to it and to the admin owner.
 4. Every existing user receives a private personal space (`personal-<userId>`) with an owner membership row.
 
-These migrations run in both SQLite (schema DDL + column upgrades) and PostgreSQL (`0022_tenancy_pg.sql`), and are safe to repeat on every boot.
+These migrations run in both SQLite (schema DDL + column upgrades) and PostgreSQL (`0022_tenancy_pg.sql`), and are safe to repeat on every boot. Organization default factories, team overrides and pinned factory resolution add SQLite table/column upgrades plus PostgreSQL `0024_org_team_factories_pg.sql`.

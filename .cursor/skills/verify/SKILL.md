@@ -86,6 +86,7 @@ What each feature's tests cover, and what `verify` doesn't check, is in one file
 | [harnesses.md](harnesses.md) | Claude Code, Codex, OpenCode, Gemini CLI, Pi, custom and mock agents |
 | [home.md](home.md) | `/`, the prompt box and request rows |
 | [model-keys.md](model-keys.md) | How agents reach their models, token counts, prices |
+| [org-factories.md](org-factories.md) | Organization default factories, team override toggle, factory resolution precedence and pinning |
 | [remote-clients.md](remote-clients.md) | What the server offers the CLI from another machine: its version, names on answers, the starting commit, `?repo=` |
 | [repo-factories.md](repo-factories.md) | Reading a repo's `factory/` folder, its limits and secrets, choosing it for a run, `validate --repo` |
 | [run-queue.md](run-queue.md) | `worker.concurrency`, the order in which agents start |

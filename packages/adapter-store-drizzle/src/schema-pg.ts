@@ -216,6 +216,7 @@ export const pgTasks = pgTable(
     version: integer("version").notNull().default(0),
     budget: jsonb("budget"),
     factorySource: jsonb("factory_source"),
+    factoryResolution: jsonb("factory_resolution"),
     retriedAt: timestamp("retried_at", { withTimezone: true }),
     leaseOwner: text("lease_owner"),
     leaseExpiresAt: timestamp("lease_expires_at", { withTimezone: true }),
@@ -269,6 +270,7 @@ export const pgRuns = pgTable(
     factoryName: text("factory_name"),
     factorySnapshotId: text("factory_snapshot_id"),
     factorySource: jsonb("factory_source"),
+    factoryResolution: jsonb("factory_resolution"),
     workerName: text("worker_name").notNull(),
     harnessType: text("harness_type").notNull(),
     model: text("model"),
@@ -620,6 +622,28 @@ export const pgOrganizationSettings = pgTable("organization_settings", {
     .primaryKey()
     .references(() => pgOrganizations.id, { onDelete: "cascade" }),
   settingsJson: jsonb("settings_json").notNull().default(sql`'{}'::jsonb`),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const pgOrganizationFactorySettings = pgTable("organization_factory_settings", {
+  organizationId: text("organization_id")
+    .primaryKey()
+    .references(() => pgOrganizations.id, { onDelete: "cascade" }),
+  allowTeamFactoryOverride: boolean("allow_team_factory_override").notNull().default(false),
+  defaultFactoryJson: jsonb("default_factory_json"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const pgTeamFactoryOverrides = pgTable("team_factory_overrides", {
+  teamId: text("team_id")
+    .primaryKey()
+    .references(() => pgTeams.id, { onDelete: "cascade" }),
+  organizationId: text("organization_id")
+    .notNull()
+    .references(() => pgOrganizations.id, { onDelete: "cascade" }),
+  factoryJson: jsonb("factory_json"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });

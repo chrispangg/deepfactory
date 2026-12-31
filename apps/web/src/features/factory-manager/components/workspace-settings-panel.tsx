@@ -25,6 +25,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import type {
   FactoryInfo,
+  FactoryResolutionInfo,
   PromoteWorkspaceFactoryPrRequest,
   PromoteWorkspaceFactoryPrResponse,
   RunRepoSpec,
@@ -48,6 +49,7 @@ function repoKey(repo: RunRepoSpec): string {
 export function WorkspaceSettingsPanel({
   workspace,
   factory,
+  effectiveFactory,
   canWrite,
   workspaceRole,
   managerContext,
@@ -59,6 +61,7 @@ export function WorkspaceSettingsPanel({
 }: {
   workspace: WorkspaceRecord;
   factory: FactoryInfo | undefined;
+  effectiveFactory?: FactoryResolutionInfo;
   canWrite: boolean;
   workspaceRole?: WorkspaceRole;
   managerContext?: WorkspaceUserContextRecord;
@@ -321,8 +324,9 @@ export function WorkspaceSettingsPanel({
         </div>
         {workspace.kind === "personal" && (
           <p className="font-mono text-[10px] text-muted-foreground">
-            Personal space · owner-only. Organization default factory settings are managed in
-            Workspaces &amp; access (coming in a later release).
+            Personal space · owner-only. Personal spaces always use the instance default server
+            factory; organization default factories and team overrides are managed in Workspaces
+            &amp; access.
           </p>
         )}
       </section>
@@ -505,6 +509,23 @@ export function WorkspaceSettingsPanel({
             <option value="server">Server factory</option>
             <option value="repo">Repository factory only</option>
           </select>
+          {effectiveFactory && (
+            <div
+              data-testid="workspace-effective-factory-note"
+              className="mt-2 space-y-0.5 rounded-md border border-border bg-muted/20 px-2.5 py-2 text-[11px] text-muted-foreground"
+            >
+              <p className="font-mono text-[10px] tracking-wider text-muted-foreground uppercase">
+                Effective factory
+              </p>
+              <p className="font-mono text-foreground">
+                {effectiveFactory.factoryName} · source: {effectiveFactory.source}
+                {effectiveFactory.factorySnapshotId
+                  ? ` · snapshot ${effectiveFactory.factorySnapshotId.slice(0, 12)}…`
+                  : ""}
+              </p>
+              <p className="leading-relaxed">{effectiveFactory.reason}</p>
+            </div>
+          )}
         </div>
 
         {canWrite && (

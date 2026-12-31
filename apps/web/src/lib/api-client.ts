@@ -6,6 +6,7 @@ import type {
   CreateWorkspaceRequest,
   EnrichedGate,
   EventRecord,
+  EffectiveFactoryResponse,
   FactoryEditPrRequest,
   FactoryEditPrResponse,
   FactoryEditValidationResponse,
@@ -17,9 +18,13 @@ import type {
   MissingScoreRecord,
   OnboardingStatus,
   OrganizationDetailResponse,
+  OrganizationFactoryMutationResponse,
+  OrganizationFactoryPayload,
   OrganizationMemberRecord,
   OrganizationRecord,
   TeamDetailResponse,
+  TeamFactoryMutationResponse,
+  TeamFactoryPayload,
   TeamMemberRecord,
   TeamRecord,
   WorkspaceMemberRecord,
@@ -411,6 +416,26 @@ export const api = {
     }),
   getOrganization: (id: string) =>
     requestJson<OrganizationDetailResponse>(`/api/v1/organizations/${encodeURIComponent(id)}`),
+  getOrganizationFactory: (id: string) =>
+    requestJson<OrganizationFactoryPayload>(
+      `/api/v1/organizations/${encodeURIComponent(id)}/factory`,
+    ),
+  updateOrganizationFactory: (
+    id: string,
+    body: {
+      files?: Record<string, string> | null;
+      allowTeamFactoryOverride?: boolean;
+      validateOnly?: boolean;
+    },
+  ) =>
+    requestJson<OrganizationFactoryMutationResponse>(
+      `/api/v1/organizations/${encodeURIComponent(id)}/factory`,
+      { method: "PUT", body: JSON.stringify(body) },
+    ),
+  getOrganizationEffectiveFactory: (id: string) =>
+    requestJson<EffectiveFactoryResponse>(
+      `/api/v1/organizations/${encodeURIComponent(id)}/effective-factory`,
+    ),
   updateOrganization: (id: string, body: { name?: string; slug?: string }) =>
     requestJson<{ organization: OrganizationRecord }>(
       `/api/v1/organizations/${encodeURIComponent(id)}`,
@@ -442,6 +467,20 @@ export const api = {
       { method: "POST", body: JSON.stringify({ name }) },
     ),
   getTeam: (id: string) => requestJson<TeamDetailResponse>(`/api/v1/teams/${encodeURIComponent(id)}`),
+  getTeamFactory: (id: string) =>
+    requestJson<TeamFactoryPayload>(`/api/v1/teams/${encodeURIComponent(id)}/factory`),
+  updateTeamFactory: (
+    id: string,
+    body: { files?: Record<string, string> | null; validateOnly?: boolean },
+  ) =>
+    requestJson<TeamFactoryMutationResponse>(`/api/v1/teams/${encodeURIComponent(id)}/factory`, {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
+  getTeamEffectiveFactory: (id: string) =>
+    requestJson<EffectiveFactoryResponse>(
+      `/api/v1/teams/${encodeURIComponent(id)}/effective-factory`,
+    ),
   updateTeam: (id: string, body: { name: string }) =>
     requestJson<{ team: TeamRecord }>(`/api/v1/teams/${encodeURIComponent(id)}`, {
       method: "PATCH",
@@ -772,6 +811,10 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
+  getWorkspaceEffectiveFactory: (workspaceId: string) =>
+    requestJson<EffectiveFactoryResponse>(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/effective-factory`,
+    ),
   getWorkspace: (workspaceId: string, params?: { messagesLimit?: number; afterSeq?: number }) => {
     const qs = new URLSearchParams();
     if (params?.messagesLimit) qs.set("messagesLimit", String(params.messagesLimit));

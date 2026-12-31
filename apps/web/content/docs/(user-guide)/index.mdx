@@ -28,7 +28,7 @@ The bundled Web Control Plane serves on port `4310` alongside the REST API, SSE 
 | `/manager?id=<id>` | Coordinate incoming work and factory health in a persistent Factory Manager workspace with async workers, Blueprints, docked multi-gate approvals, and an inline worker inspector |
 | `/chat?id=<id>` | Follow one run or Blueprint as a chat or as terminal output, review its changes, reply, approve, move it to a workspace, or stop it |
 | `/settings` | Account profile, organizations/teams/workspaces summary, active sessions, password change, personal API keys, and server details |
-| `/settings/workspaces` | Workspaces & access: create/manage organizations, teams and shared workspaces, members/roles, copyable invite links, pending/expired invitations, leave/delete actions, and placeholders for upcoming org default-factory settings |
+| `/settings/workspaces` | Workspaces & access: create/manage organizations, teams and shared workspaces, members/roles, copyable invite links, pending/expired invitations, leave/delete actions, organization default factory editor, allow-team-override toggle, team factory override editor, and effective factory + reason for workspaces |
 | `/invite/<token>` | One-time invitation acceptance: signed-out visitors sign up with the invited email (email/password or OAuth); signed-in users accept the scoped invitation and land in Workspaces & access |
 | `/settings/admin/users` | Manage instance users, roles, disable/remove accounts, create or revoke one-time invitation links, and see each invitation's scope (links to Workspaces & access) |
 | `/settings/admin/factory` | Inspect server health, runtime providers, the server's Blueprint graph, and read-only Factory files |

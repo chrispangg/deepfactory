@@ -4,6 +4,8 @@ import { extname, join, resolve, sep } from "node:path";
 import type {
   ArtifactStore,
   CodeForgeAdapter,
+  FactoryConfigRecord,
+  FactoryResolution,
   FactorySnapshotRecord,
   FactorySource,
   FactorySourceFile,
@@ -38,7 +40,12 @@ import type {
   InvitationScope,
 } from "@deepagentsdk/factory-protocol";
 import { getRepoKey, VersionConflictError } from "@deepagentsdk/factory-protocol";
-import type { BlueprintEdge, CompiledFactory, ResolvedBlueprint } from "@deepagentsdk/factory-spec";
+import type {
+  BlueprintEdge,
+  CompiledFactory,
+  Diagnostic,
+  ResolvedBlueprint,
+} from "@deepagentsdk/factory-spec";
 import {
   buildSetCookieHeader,
   checkAuthenticatedRequest,
@@ -116,6 +123,17 @@ import { isSafePathPart, RepoFactoryReader, RepoFactoryReadError } from "./repo-
 import { assertRepoStart, createRepoFilter, findRepo } from "./repo-spec.ts";
 import { TaskRecoveryLoop } from "./task-recovery.ts";
 import { collectFactorySourceFiles, handlePlatformApiRequest } from "./platform-api.ts";
+import {
+  buildFactoryConfigRecord,
+  buildFactoryResolution,
+  resolveServerFactoryChain,
+  resolveWorkspaceEffectiveFactory,
+  resolveWorkspaceServerFactory,
+  summarizeCompiledFactory,
+  validateFactoryConfigFiles,
+  type FactorySummary,
+  type WorkspaceEffectiveFactory,
+} from "./org-factory.ts";
 import {
   RepoFactoryRefusedError,
   type ChosenFactory,
@@ -258,6 +276,7 @@ export interface WorkspaceSummaryItem {
   activeRunsCount: number;
   activeTasksCount: number;
   openGatesCount: number;
+  effectiveFactory?: WorkspaceEffectiveFactory;
 }
 
 export class ControlPlaneEventBus {
@@ -437,6 +456,7 @@ export interface RunFactoryPayload {
   snapshotId: string;
   sourceKind: "repo" | "server";
   factorySource?: FactorySource;
+  resolution?: FactoryResolution;
   gitSha?: string;
   factory: {
     name: string;
@@ -528,6 +548,7 @@ function buildRunFactoryPayload(
   factorySource: FactorySource | undefined,
   currentFactory: CompiledFactory,
   edit?: RunFactoryPayload["edit"],
+  resolution?: FactoryResolution,
 ): RunFactoryPayload {
   const gitSha = factorySource?.commit ?? snapshot.gitSha;
   let files = snapshot.files;
@@ -548,6 +569,7 @@ function buildRunFactoryPayload(
     sourceKind: factorySource ? "repo" : "server",
     ...(factorySource ? { factorySource } : {}),
     ...(gitSha ? { gitSha } : {}),
+    ...(resolution ? { resolution } : {}),
     factory: summarizeFactoryInfo(snapshot.compiledIr),
     blueprintGraph: buildBlueprintGraph(snapshot.compiledIr),
     files: files ?? [],
@@ -1718,18 +1740,84 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
     return jsonResponse(result, result.status);
   };
 
-  const chooseFactory = async (
+  const resolveExecutionFactory = async (
     repo: RunRepoSpec | undefined,
-    choice: FactoryChoice | undefined,
-  ): Promise<ChosenFactory> => {
-    if (choice !== undefined && choice !== "repo" && choice !== "server") {
+    requested: FactoryChoice | undefined,
+    workspace: WorkspaceRecord | undefined,
+  ): Promise<{ chosen: ChosenFactory; resolution: FactoryResolution }> => {
+    if (requested !== undefined && requested !== "repo" && requested !== "server") {
       throw new Error("'factory' must be 'repo' or 'server'.");
     }
     // Before the choice, which fills in the branch that a commit needs.
     assertRepoStart(repo);
-    if (repoFactories) return repoFactories.choose(repo, choice, currentFactory);
-    if (choice === "repo") throw new RepoFactoryRefusedError("This server can't run factories from repos.");
-    return repo ? { repo } : {};
+    const workspaceChoice =
+      workspace && workspace.kind !== "personal" ? workspace.factoryChoice : "auto";
+    const effectiveChoice: FactoryChoice | undefined =
+      requested ?? (workspaceChoice === "auto" ? undefined : workspaceChoice);
+    let chosen: ChosenFactory;
+    if (repoFactories) {
+      chosen = await repoFactories.choose(repo, effectiveChoice, currentFactory);
+    } else {
+      if (effectiveChoice === "repo") {
+        throw new RepoFactoryRefusedError("This server can't run factories from repos.");
+      }
+      chosen = repo ? { repo } : {};
+    }
+    const workspaceChoiceField =
+      workspace && workspace.kind !== "personal" ? workspace.factoryChoice : undefined;
+    if (chosen.factory) {
+      const source = chosen.factorySource;
+      const label = source ? `${source.owner}/${source.name}` : "the selected repository";
+      return {
+        chosen,
+        resolution: {
+          source: "repo",
+          reason: source
+            ? `Using the repository factory from ${label} on ${source.branch} at ${source.commit.slice(0, 7)}.`
+            : `Using the repository factory from ${label}.`,
+          factoryName: chosen.factory.name,
+          ...(workspace ? { workspaceId: workspace.id } : {}),
+          ...(workspaceChoiceField ? { workspaceChoice: workspaceChoiceField } : {}),
+          ...(source
+            ? {
+                repository: {
+                  codeForge: source.codeForge,
+                  owner: source.owner,
+                  name: source.name,
+                  branch: source.branch,
+                  commit: source.commit,
+                },
+              }
+            : {}),
+        },
+      };
+    }
+    const serverResolved = await resolveWorkspaceServerFactory({
+      stateStore: deps.stateStore,
+      instanceFactory: currentFactory,
+      ...(workspace ? { workspace } : {}),
+    });
+    const reasonPrefix =
+      requested === "server"
+        ? "Explicit server factory selection; "
+        : workspaceChoiceField === "server"
+          ? "Workspace factory choice is 'server'; "
+          : workspace && workspace.kind === "personal" && repo
+            ? "No repository factory applies; "
+            : workspaceChoiceField === "repo"
+              ? "Workspace factory choice is 'repo' but no repository factory was selected; "
+              : undefined;
+    const resolution = buildFactoryResolution(serverResolved, {
+      ...(workspace ? { workspaceId: workspace.id } : {}),
+      ...(workspaceChoiceField ? { workspaceChoice: workspaceChoiceField } : {}),
+      ...(reasonPrefix ? { reasonPrefix } : {}),
+    });
+    const serverChosen: ChosenFactory = {
+      ...chosen,
+      ...(serverResolved.factory ? { factory: serverResolved.factory } : {}),
+      ...(serverResolved.factoryFiles ? { factoryFiles: serverResolved.factoryFiles } : {}),
+    };
+    return { chosen: serverChosen, resolution };
   };
 
   const codeForges = CODE_HOSTS.flatMap(
@@ -2248,6 +2336,50 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       return false;
     };
 
+    const organizationFactoryPayload = async (orgId: string) => {
+      const orgSettings = await deps.stateStore.tenancy!.getOrganizationFactorySettings(orgId);
+      const resolved = await resolveServerFactoryChain({
+        stateStore: deps.stateStore,
+        instanceFactory: currentFactory,
+        organizationId: orgId,
+      });
+      return {
+        organizationId: orgId,
+        allowTeamFactoryOverride: orgSettings.allowTeamFactoryOverride,
+        defaultFactory: orgSettings.defaultFactory,
+        effectiveFactory: buildFactoryResolution(resolved),
+      };
+    };
+
+    const teamFactoryPayload = async (team: {
+      id: string;
+      name: string;
+      organizationId: string;
+    }) => {
+      const orgSettings = await deps.stateStore.tenancy!.getOrganizationFactorySettings(
+        team.organizationId,
+      );
+      const override = await deps.stateStore.tenancy!.getTeamFactoryOverride(team.id);
+      const resolved = await resolveServerFactoryChain({
+        stateStore: deps.stateStore,
+        instanceFactory: currentFactory,
+        organizationId: team.organizationId,
+        teamId: team.id,
+      });
+      const overrideIgnored = Boolean(
+        override?.factory && !orgSettings.allowTeamFactoryOverride,
+      );
+      return {
+        teamId: team.id,
+        teamName: team.name,
+        organizationId: team.organizationId,
+        allowTeamFactoryOverride: orgSettings.allowTeamFactoryOverride,
+        factoryOverride: override?.factory ?? null,
+        overrideIgnored,
+        effectiveFactory: buildFactoryResolution(resolved),
+      };
+    };
+
     const authorizeWorkspace = async (
       workspaceId: string,
       level: "read" | "write" | "manage",
@@ -2753,6 +2885,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             };
           }),
         );
+        const factoryPayload = await organizationFactoryPayload(orgId);
         return jsonResponse({
           organization: org,
           members,
@@ -2760,6 +2893,11 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           workspaces,
           settings: settings?.settings ?? {},
           role: await getOrgRole(orgId),
+          factorySettings: {
+            allowTeamFactoryOverride: factoryPayload.allowTeamFactoryOverride,
+            defaultFactory: factoryPayload.defaultFactory,
+          },
+          effectiveFactory: factoryPayload.effectiveFactory,
         });
       }
       if (req.method === "PATCH" || req.method === "PUT") {
@@ -2790,6 +2928,134 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         return jsonResponse({ ok: true });
       }
       return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
+    }
+
+    const orgFactoryMatch = pathname.match(/^\/api\/v1\/organizations\/([^/]+)\/factory$/);
+    if (orgFactoryMatch) {
+      const orgId = decodeURIComponent(orgFactoryMatch[1]!);
+      const org = await deps.stateStore.tenancy?.getOrganization(orgId);
+      if (!org) return jsonResponse({ error: "Organization not found." }, 404);
+      const isOrgMember = principalUserId ? Boolean(await getOrgRole(orgId)) : false;
+      if (isAuthEnforced && !isInstanceAdmin && !isOrgMember) {
+        return jsonResponse({ error: "Forbidden: you are not a member of this organization." }, 403);
+      }
+      const canManage = await canManageOrg(orgId);
+      if (req.method === "GET") {
+        return jsonResponse({ ...(await organizationFactoryPayload(orgId)), canManage });
+      }
+      if (req.method === "PUT" || req.method === "PATCH") {
+        if (!canManage) {
+          return jsonResponse({ error: "Forbidden: organization admin access required." }, 403);
+        }
+        let body: {
+          files?: unknown;
+          defaultFactory?: unknown;
+          allowTeamFactoryOverride?: unknown;
+          validateOnly?: unknown;
+        } = {};
+        try {
+          body = (await req.json()) as typeof body;
+        } catch {
+          return jsonResponse({ error: "Invalid JSON body." }, 400);
+        }
+        if (
+          body.allowTeamFactoryOverride !== undefined &&
+          typeof body.allowTeamFactoryOverride !== "boolean"
+        ) {
+          return jsonResponse({ error: "Field 'allowTeamFactoryOverride' must be a boolean." }, 400);
+        }
+        const hasFactory =
+          Object.hasOwn(body, "files") || Object.hasOwn(body, "defaultFactory");
+        if (!hasFactory && body.allowTeamFactoryOverride === undefined) {
+          return jsonResponse(
+            { error: "Provide 'files', 'defaultFactory', or 'allowTeamFactoryOverride'." },
+            400,
+          );
+        }
+        let diagnostics: Diagnostic[] = [];
+        let summary: FactorySummary | undefined;
+        const validateOnly = body.validateOnly === true;
+        let defaultFactoryPatch: FactoryConfigRecord | null | undefined;
+        if (hasFactory) {
+          const raw = Object.hasOwn(body, "files") ? body.files : body.defaultFactory;
+          if (raw === null) {
+            defaultFactoryPatch = null;
+          } else if (validateOnly) {
+            const checked = validateFactoryConfigFiles(raw);
+            if (!checked.ok || !checked.compiled) {
+              return jsonResponse(
+                {
+                  error: "Factory configuration failed Open Factory Spec v0.2.0 validation.",
+                  code: "INVALID_FACTORY",
+                  diagnostics: checked.diagnostics,
+                },
+                400,
+              );
+            }
+            return jsonResponse({
+              ok: true,
+              saved: false,
+              ...(await organizationFactoryPayload(orgId)),
+              canManage,
+              diagnostics: checked.diagnostics,
+              summary: summarizeCompiledFactory(checked.compiled),
+            });
+          } else {
+            const built = await buildFactoryConfigRecord(deps.stateStore, raw, {
+              ...(principalUserId ? { updatedByUserId: principalUserId } : {}),
+            });
+            if (!built.ok) {
+              return jsonResponse(
+                {
+                  error: built.error,
+                  code: built.code,
+                  diagnostics: built.diagnostics,
+                },
+                built.status ?? 400,
+              );
+            }
+            diagnostics = built.diagnostics;
+            summary = built.summary;
+            defaultFactoryPatch = built.record;
+          }
+        }
+        await deps.stateStore.tenancy!.saveOrganizationFactorySettings(orgId, {
+          ...(body.allowTeamFactoryOverride !== undefined
+            ? { allowTeamFactoryOverride: body.allowTeamFactoryOverride as boolean }
+            : {}),
+          ...(defaultFactoryPatch !== undefined ? { defaultFactory: defaultFactoryPatch } : {}),
+        });
+        const payload = await organizationFactoryPayload(orgId);
+        return jsonResponse({
+          ok: true,
+          saved: true,
+          ...payload,
+          canManage,
+          diagnostics,
+          ...(summary ? { summary } : {}),
+        });
+      }
+      return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
+    }
+
+    const orgEffectiveFactoryMatch = pathname.match(
+      /^\/api\/v1\/organizations\/([^/]+)\/effective-factory$/,
+    );
+    if (orgEffectiveFactoryMatch && req.method === "GET") {
+      const orgId = decodeURIComponent(orgEffectiveFactoryMatch[1]!);
+      const org = await deps.stateStore.tenancy?.getOrganization(orgId);
+      if (!org) return jsonResponse({ error: "Organization not found." }, 404);
+      const isOrgMember = principalUserId ? Boolean(await getOrgRole(orgId)) : false;
+      if (isAuthEnforced && !isInstanceAdmin && !isOrgMember) {
+        return jsonResponse({ error: "Forbidden: you are not a member of this organization." }, 403);
+      }
+      const payload = await organizationFactoryPayload(orgId);
+      return jsonResponse({
+        organizationId: orgId,
+        allowTeamFactoryOverride: payload.allowTeamFactoryOverride,
+        defaultFactory: payload.defaultFactory,
+        effectiveFactory: payload.effectiveFactory,
+      });
     }
 
     const orgMembersMatch = pathname.match(/^\/api\/v1\/organizations\/([^/]+)\/members(?:\/([^/]+))?$/);
@@ -2918,10 +3184,15 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         return jsonResponse({ error: "Forbidden: you are not a member of this team." }, 403);
       }
       if (req.method === "GET") {
+        const factoryPayload = await teamFactoryPayload(team);
         return jsonResponse({
           team,
           members: await enrichMembers(await deps.stateStore.tenancy!.listTeamMembers(teamId)),
           organizationId: team.organizationId,
+          allowTeamFactoryOverride: factoryPayload.allowTeamFactoryOverride,
+          factoryOverride: factoryPayload.factoryOverride,
+          overrideIgnored: factoryPayload.overrideIgnored,
+          effectiveFactory: factoryPayload.effectiveFactory,
         });
       }
       if (req.method === "PATCH" || req.method === "PUT") {
@@ -2937,6 +3208,149 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         return jsonResponse({ ok: true });
       }
       return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
+    }
+
+    const teamFactoryMatch = pathname.match(/^\/api\/v1\/teams\/([^/]+)\/factory$/);
+    if (teamFactoryMatch) {
+      const teamId = decodeURIComponent(teamFactoryMatch[1]!);
+      const team = await deps.stateStore.tenancy?.getTeam(teamId);
+      if (!team) return jsonResponse({ error: "Team not found." }, 404);
+      const member = principalUserId ? await getTeamRole(teamId) : null;
+      const orgMember = principalUserId ? await getOrgRole(team.organizationId) : null;
+      if (isAuthEnforced && !isInstanceAdmin && !member && !orgMember) {
+        return jsonResponse({ error: "Forbidden: you are not a member of this team." }, 403);
+      }
+      const canManage = await canManageTeam(teamId, team.organizationId);
+      if (req.method === "GET") {
+        const payload = await teamFactoryPayload(team);
+        return jsonResponse({
+          ...payload,
+          canManage: canManage && payload.allowTeamFactoryOverride,
+          canClear: canManage && Boolean(payload.factoryOverride),
+        });
+      }
+      if (req.method === "PUT" || req.method === "PATCH") {
+        if (!canManage) {
+          return jsonResponse({ error: "Forbidden: team admin access required." }, 403);
+        }
+        const orgSettings = await deps.stateStore.tenancy!.getOrganizationFactorySettings(
+          team.organizationId,
+        );
+        if (!orgSettings.allowTeamFactoryOverride) {
+          return jsonResponse(
+            {
+              error:
+                "Team factory overrides are disabled by the organization. Ask an organization admin to allow team overrides.",
+              code: "TEAM_OVERRIDE_DISABLED",
+            },
+            403,
+          );
+        }
+        let body: { files?: unknown; factory?: unknown; validateOnly?: unknown } = {};
+        try {
+          body = (await req.json()) as typeof body;
+        } catch {
+          return jsonResponse({ error: "Invalid JSON body." }, 400);
+        }
+        const hasFactory =
+          Object.hasOwn(body, "files") || Object.hasOwn(body, "factory");
+        if (!hasFactory) {
+          return jsonResponse({ error: "Field 'files' is required." }, 400);
+        }
+        const raw = Object.hasOwn(body, "files") ? body.files : body.factory;
+        let factoryPatch: FactoryConfigRecord | null;
+        let diagnostics: Diagnostic[] = [];
+        let summary: FactorySummary | undefined;
+        if (raw === null) {
+          factoryPatch = null;
+        } else if (body.validateOnly === true) {
+          const checked = validateFactoryConfigFiles(raw);
+          if (!checked.ok || !checked.compiled) {
+            return jsonResponse(
+              {
+                error: "Factory configuration failed Open Factory Spec v0.2.0 validation.",
+                code: "INVALID_FACTORY",
+                diagnostics: checked.diagnostics,
+              },
+              400,
+            );
+          }
+          const currentPayload = await teamFactoryPayload(team);
+          return jsonResponse({
+            ok: true,
+            saved: false,
+            ...currentPayload,
+            canManage: true,
+            canClear: Boolean(currentPayload.factoryOverride),
+            diagnostics: checked.diagnostics,
+            summary: summarizeCompiledFactory(checked.compiled),
+          });
+        } else {
+          const built = await buildFactoryConfigRecord(deps.stateStore, raw, {
+            ...(principalUserId ? { updatedByUserId: principalUserId } : {}),
+          });
+          if (!built.ok) {
+            return jsonResponse(
+              {
+                error: built.error,
+                code: built.code,
+                diagnostics: built.diagnostics,
+              },
+              built.status ?? 400,
+            );
+          }
+          diagnostics = built.diagnostics;
+          summary = built.summary;
+          factoryPatch = built.record;
+        }
+        await deps.stateStore.tenancy!.saveTeamFactoryOverride(team.id, team.organizationId, {
+          factory: factoryPatch,
+        });
+        const payload = await teamFactoryPayload(team);
+        return jsonResponse({
+          ok: true,
+          saved: true,
+          ...payload,
+          canManage: true,
+          canClear: Boolean(payload.factoryOverride),
+          diagnostics,
+          ...(summary ? { summary } : {}),
+        });
+      }
+      if (req.method === "DELETE") {
+        if (!canManage) {
+          return jsonResponse({ error: "Forbidden: team admin access required." }, 403);
+        }
+        await deps.stateStore.tenancy!.saveTeamFactoryOverride(team.id, team.organizationId, {
+          factory: null,
+        });
+        const payload = await teamFactoryPayload(team);
+        return jsonResponse({ ok: true, saved: true, ...payload, canManage: true, canClear: false });
+      }
+      return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
+    }
+
+    const teamEffectiveFactoryMatch = pathname.match(
+      /^\/api\/v1\/teams\/([^/]+)\/effective-factory$/,
+    );
+    if (teamEffectiveFactoryMatch && req.method === "GET") {
+      const teamId = decodeURIComponent(teamEffectiveFactoryMatch[1]!);
+      const team = await deps.stateStore.tenancy?.getTeam(teamId);
+      if (!team) return jsonResponse({ error: "Team not found." }, 404);
+      const member = principalUserId ? await getTeamRole(teamId) : null;
+      const orgMember = principalUserId ? await getOrgRole(team.organizationId) : null;
+      if (isAuthEnforced && !isInstanceAdmin && !member && !orgMember) {
+        return jsonResponse({ error: "Forbidden: you are not a member of this team." }, 403);
+      }
+      const payload = await teamFactoryPayload(team);
+      return jsonResponse({
+        teamId: payload.teamId,
+        organizationId: payload.organizationId,
+        allowTeamFactoryOverride: payload.allowTeamFactoryOverride,
+        factoryOverride: payload.factoryOverride,
+        overrideIgnored: payload.overrideIgnored,
+        effectiveFactory: payload.effectiveFactory,
+      });
     }
 
     const teamMembersMatch = pathname.match(/^\/api\/v1\/teams\/([^/]+)\/members(?:\/([^/]+))?$/);
@@ -3235,13 +3649,23 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         return jsonResponse({ error: "Field 'prompt' is required." }, 400);
       }
 
-      if (isAuthEnforced && body.workspaceId) {
-        const authz = await authorizeWorkspace(body.workspaceId, "write");
-        if (!authz.ok) return authz.response;
+      let workspace: WorkspaceRecord | undefined;
+      if (body.workspaceId) {
+        if (isAuthEnforced) {
+          const authz = await authorizeWorkspace(body.workspaceId, "write");
+          if (!authz.ok) return authz.response;
+          workspace = authz.workspace;
+        } else {
+          workspace = (await deps.stateStore.getWorkspace(body.workspaceId)) ?? undefined;
+        }
       }
       try {
         const budget = parseTaskBudget(body.budget);
-        const chosen = await chooseFactory(body.repo, body.factory);
+        const { chosen, resolution } = await resolveExecutionFactory(
+          body.repo,
+          body.factory,
+          workspace,
+        );
         const task = await deps.orchestrator.startTask(chosen.factory ?? currentFactory, {
           prompt,
           triggerSource: body.triggerSource ?? "web",
@@ -3251,6 +3675,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           ...(chosen.repo ? { repo: chosen.repo } : {}),
           ...(chosen.factorySource ? { factorySource: chosen.factorySource } : {}),
           ...(chosen.factoryFiles ? { factoryFiles: chosen.factoryFiles } : {}),
+          factoryResolution: resolution,
           ...(budget ? { budget } : {}),
         });
         if (isAuthEnforced && principalUserId && !task.ownerUserId) {
@@ -3302,6 +3727,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       );
       return jsonResponse({
         task,
+        factoryResolution: task.factoryResolution ?? null,
         runs: runsWithSessions,
         stages: summarizeTaskStages(runs, task.scopeStack),
         sessions: sessionInfo.sessions,
@@ -3389,7 +3815,15 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       }
       const filesAvailable = Array.isArray(snapshot.files) && snapshot.files.length > 0;
       const edit = buildEditMeta(task.factorySource, filesAvailable, principal);
-      return jsonResponse(buildRunFactoryPayload(snapshot, task.factorySource, currentFactory, edit));
+      return jsonResponse(
+        buildRunFactoryPayload(
+          snapshot,
+          task.factorySource,
+          currentFactory,
+          edit,
+          task.factoryResolution,
+        ),
+      );
     }
 
     const taskFactoryActionMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/factory\/(validate|pr)$/);
@@ -3906,6 +4340,23 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
       }
 
+      const workspaceEffectiveFactoryMatch = pathname.match(
+        /^\/api\/v1\/workspaces\/([^/]+)\/effective-factory$/,
+      );
+      if (workspaceEffectiveFactoryMatch && req.method === "GET") {
+        const workspaceId = decodeURIComponent(workspaceEffectiveFactoryMatch[1]!);
+        const workspace = await deps.stateStore.getWorkspace(workspaceId);
+        if (!workspace) {
+          return jsonResponse({ error: `Workspace '${workspaceId}' not found.` }, 404);
+        }
+        const effectiveFactory = await resolveWorkspaceEffectiveFactory({
+          stateStore: deps.stateStore,
+          instanceFactory: currentFactory,
+          workspace,
+        });
+        return jsonResponse({ workspaceId, effectiveFactory });
+      }
+
       if (pathname === "/api/v1/workspaces" && req.method === "GET") {
         const statusRaw = url.searchParams.get("status");
         let statuses: WorkspaceStatus[] | undefined;
@@ -3963,11 +4414,17 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             const openGatesCount = allOpenGates.filter(
               (g) => taskIds.has(g.taskId) || runIds.has(g.runId),
             ).length;
+            const effectiveFactory = await resolveWorkspaceEffectiveFactory({
+              stateStore: deps.stateStore,
+              instanceFactory: currentFactory,
+              workspace,
+            });
             return {
               workspace: publicWorkspace(workspace),
               activeRunsCount,
               activeTasksCount,
               openGatesCount,
+              effectiveFactory,
             };
           }),
         );
@@ -4396,8 +4853,14 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
               (q.runId !== undefined && runIds.has(q.runId))),
         );
 
+        const effectiveFactory = await resolveWorkspaceEffectiveFactory({
+          stateStore: deps.stateStore,
+          instanceFactory: currentFactory,
+          workspace,
+        });
         return jsonResponse({
           workspace: publicWorkspace(workspace),
+          effectiveFactory,
           role,
           members,
           managerContext: managerContext ?? {
@@ -5920,16 +6383,23 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         const parentAuthz = await authorizeRun(body.parentRunId, true);
         if (!parentAuthz.ok) return parentAuthz.response;
       }
-      if (isAuthEnforced && body.workspaceId) {
-        const authz = await authorizeWorkspace(body.workspaceId, "write");
-        if (!authz.ok) return authz.response;
+      let workspace: WorkspaceRecord | undefined;
+      if (body.workspaceId) {
+        if (isAuthEnforced) {
+          const authz = await authorizeWorkspace(body.workspaceId, "write");
+          if (!authz.ok) return authz.response;
+          workspace = authz.workspace;
+        } else {
+          workspace = (await deps.stateStore.getWorkspace(body.workspaceId)) ?? undefined;
+        }
       }
       const sync = url.searchParams.get("sync") === "true";
       try {
         // A child run has its parent's factory.
-        const chosen: ChosenFactory = body.parentRunId
-          ? { repo: body.repo }
-          : await chooseFactory(body.repo, body.factory);
+        const { chosen, resolution }: { chosen: ChosenFactory; resolution?: FactoryResolution } =
+          body.parentRunId
+            ? { chosen: { repo: body.repo } }
+            : await resolveExecutionFactory(body.repo, body.factory, workspace);
         const parentRun = body.parentRunId ? await deps.stateStore.getRun(body.parentRunId) : null;
         const effectiveWorkspaceId = body.workspaceId ?? parentRun?.workspaceId;
         const created = await deps.runEngine.enqueueRun(
@@ -5945,6 +6415,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             factory: chosen.factory,
             factoryFiles: chosen.factoryFiles,
             factorySource: chosen.factorySource,
+            ...(resolution ? { factoryResolution: resolution } : {}),
             triggerSource: body.triggerSource ?? "api",
             externalRef: body.externalRef,
             parentRunId: body.parentRunId,
@@ -6004,6 +6475,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           : run;
       return jsonResponse({
         run: runPayload,
+        factoryResolution: run.factoryResolution ?? null,
         messages,
         eventsCount: events.length,
         scores,
@@ -6023,11 +6495,20 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       const task = run.taskId ? await deps.stateStore.getTask(run.taskId) : null;
       const snapshotId = run.factorySnapshotId ?? task?.snapshotId;
       const factorySource = run.factorySource ?? task?.factorySource;
+      const resolution = run.factoryResolution ?? task?.factoryResolution;
       const snapshot = snapshotId ? await deps.stateStore.getSnapshot(snapshotId) : null;
       if (snapshot) {
         const filesAvailable = Array.isArray(snapshot.files) && snapshot.files.length > 0;
         const edit = buildEditMeta(factorySource, filesAvailable, principal);
-        return jsonResponse(buildRunFactoryPayload(snapshot, factorySource, currentFactory, edit));
+        return jsonResponse(
+          buildRunFactoryPayload(
+            snapshot,
+            factorySource,
+            currentFactory,
+            edit,
+            resolution,
+          ),
+        );
       }
       if (!factorySource && !snapshotId) {
         const files = currentFactory.rootDir
@@ -6036,6 +6517,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         return jsonResponse({
           snapshotId: "current",
           sourceKind: "server",
+          ...(resolution ? { resolution } : {}),
           factory: summarizeFactoryInfo(currentFactory),
           blueprintGraph: buildBlueprintGraph(currentFactory),
           files,

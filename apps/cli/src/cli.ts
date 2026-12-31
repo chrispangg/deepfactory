@@ -13,8 +13,10 @@ import {
   CloudAgentRunEngine,
   ControlPlaneEventBus,
   CoordinatorLoop,
+  buildFactoryResolution,
   buildProjectDocumentUpdatedPayload,
   buildProjectTaskUpdatedPayload,
+  resolveWorkspaceServerFactory,
   createCoordinatorTurnRunner,
   loadRuntimeProfile,
   ModelConnector,
@@ -2216,6 +2218,22 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
           runEngine,
           orchestrator,
           getFactory: () => activeFactory,
+          resolveWorkspaceFactory: async (workspace) => {
+            const resolved = await resolveWorkspaceServerFactory({
+              stateStore: rt.stateStore,
+              instanceFactory: activeFactory,
+              workspace,
+            });
+            return {
+              factory: resolved.factory,
+              factoryResolution: buildFactoryResolution(resolved, {
+                workspaceId: workspace.id,
+                ...(workspace.kind !== "personal"
+                  ? { workspaceChoice: workspace.factoryChoice }
+                  : {}),
+              }),
+            };
+          },
           llm: rt.profile.llm,
           forceHarnessType: rt.forceHarnessType,
           sandboxProvider: rt.sandboxProvider,

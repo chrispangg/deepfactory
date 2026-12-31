@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type {
+  FactoryResolution,
   GateRecord,
   ProjectDocumentRecord,
   ProjectTaskPriority,
@@ -48,6 +49,7 @@ export interface CoordinatorToolContext {
   runEngine: CloudAgentRunEngine;
   orchestrator: BlueprintOrchestrator;
   factory?: CompiledFactory;
+  factoryResolution?: FactoryResolution;
   workspaceLibrary?: WorkspaceLibrary;
   secretRedactor?: SecretRedactor;
   /** Optional coordinator run ID (set in sandboxed coordinator mode for revision provenance). */
@@ -1452,6 +1454,7 @@ export async function executeCoordinatorTool(
       triggerSource: "coordinator",
       author: "manager",
       ...(ctx.factory ? { factory: ctx.factory } : {}),
+      ...(ctx.factoryResolution ? { factoryResolution: ctx.factoryResolution } : {}),
       ...(ctx.workspace.factorySource ? { factorySource: ctx.workspace.factorySource } : {}),
     });
 
@@ -1522,6 +1525,7 @@ export async function executeCoordinatorTool(
         ? { startStage: args.startStage.trim() }
         : {}),
       ...(repo ? { repo } : {}),
+      ...(ctx.factoryResolution ? { factoryResolution: ctx.factoryResolution } : {}),
       ...(ctx.workspace.factorySource ? { factorySource: ctx.workspace.factorySource } : {}),
     });
 

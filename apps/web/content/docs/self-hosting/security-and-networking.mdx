@@ -89,10 +89,12 @@ Scoped tenancy roles (independent of the instance role):
 
 | Scope | Roles | Key rules |
 | --- | --- | --- |
-| Organization | `owner`, `admin`, `member` | Owners/admins manage org metadata, members, teams and org invitations; only owners delete the org |
+| Organization | `owner`, `admin`, `member` | Owners/admins manage org metadata, members, teams, org invitations, the organization default factory and the `allowTeamFactoryOverride` toggle; members can read org factory config/effective resolution; only owners delete the org |
 | Team | `admin`, `member` | Admins manage team members; team members are the default invite pool for team workspaces but do not get workspace access implicitly |
 | Workspace | `owner`, `editor`, `viewer` | Explicit membership is the access boundary: viewers read, editors write content, owners manage members/invitations and delete |
 | Personal space | owner only | Private to one user (`kind: "personal"`). Instance/org admins never see it, and it uses the instance default factory |
+
+- **Team factory overrides** are writable only by team admins (plus org admins/owners and instance admins per existing team-management policy) and only while the organization's `allowTeamFactoryOverride` is `true`; otherwise `PUT/PATCH /api/v1/teams/:id/factory` returns `403 TEAM_OVERRIDE_DISABLED` and any stored override is ignored. Org/team factory config content is not readable by non-members (`403`); instance admins can manage org factory endpoints per existing org-management policy without bypassing workspace content access.
 
 `deepfactory send` gives the server an address without a login, a branch and a commit. The server uses its own git token to read them, and only contacts [the git hosts it's set up for](/docs/reference/rest-api#checking-a-repo).
 
@@ -104,7 +106,7 @@ Even when auth is disabled locally, `server.ts` rejects cross-site browser mutat
 
 ### Organizations, Teams, Workspaces & Personal Spaces
 
-See [Organizations, Teams, Workspaces & Personal Spaces](/docs/concepts/organizations-teams-workspaces) for the hierarchy, legacy migration behavior and scoped invitation rules. Tenancy tables and migrations are bundled for both SQLite and PostgreSQL (`0022_tenancy_pg.sql`); private Factory Manager context columns/tables ship in `0023_workspace_private_context_pg.sql`. No new environment variables are needed.
+See [Organizations, Teams, Workspaces & Personal Spaces](/docs/concepts/organizations-teams-workspaces) for the hierarchy, legacy migration behavior and scoped invitation rules. Tenancy tables and migrations are bundled for both SQLite and PostgreSQL (`0022_tenancy_pg.sql`); private Factory Manager context columns/tables ship in `0023_workspace_private_context_pg.sql`; organization default factories, team overrides and pinned factory resolution ship in `0024_org_team_factories_pg.sql` plus SQLite DDL/column upgrades. No new environment variables are needed.
 
 ### Private Factory Manager Context & Shared Workspace Content
 

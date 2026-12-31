@@ -14,6 +14,7 @@ import type {
   BlueprintGraphNode,
   BlueprintGraphPayload,
   ControlPlaneRuntimeInfo,
+  FactoryResolutionInfo,
   FactorySource,
   RunRecord,
 } from "@/types/api";
@@ -78,11 +79,13 @@ function PinnedBadge({
   factorySource,
   factoryName,
   gitSha,
+  resolution,
 }: {
   sourceKind: "repo" | "server";
   factorySource?: FactorySource;
   factoryName?: string;
   gitSha?: string;
+  resolution?: FactoryResolutionInfo;
 }) {
   if (sourceKind === "repo" && factorySource) {
     return (
@@ -104,13 +107,17 @@ function PinnedBadge({
     <span
       className="inline-flex min-w-0 items-center gap-1.5 rounded-md border border-border bg-card px-2 py-1 font-mono text-xs text-foreground"
       title={
-        factoryName
-          ? `Server factory: ${factoryName}${gitSha ? ` at ${gitSha}` : ""}`
-          : "Server factory"
+        resolution
+          ? `${resolution.reason}${factoryName ? ` · ${factoryName}` : ""}`
+          : factoryName
+            ? `Server factory: ${factoryName}${gitSha ? ` at ${gitSha}` : ""}`
+            : "Server factory"
       }
     >
       <Server className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-      <span className="truncate">Server factory</span>
+      <span className="truncate">
+        {resolution ? `${resolution.source} factory` : "Server factory"}
+      </span>
       {factoryName && (
         <span className="hidden truncate text-muted-foreground xl:inline">· {factoryName}</span>
       )}
@@ -253,6 +260,7 @@ export function RunFactoryPanel({
             factorySource={factorySource}
             factoryName={factoryName}
             gitSha={gitSha}
+            resolution={runFactory.data?.resolution}
           />
           {tab === "blueprint" && leafCount > 0 && (
             <span className="shrink-0 font-mono text-xs text-muted-foreground tabular-nums sm:hidden">

@@ -110,6 +110,10 @@ x-deepfactory:
 
 Cost, wake-rate, concurrency, and Library storage caps never live in `factory.yaml`; configure them under [`coordinator` in `runtime.yaml`](/docs/self-hosting/runtime-yaml#coordinator).
 
+## Organization & Team Factories
+
+The same Open Factory Spec `v0.2.0` files can be stored per organization as the **organization default server factory**, or per team as a **team override** when the organization's `allowTeamFactoryOverride` toggle is on. Edit them in **Settings → Workspaces & access** (`/settings/workspaces`) or via `/api/v1/organizations/:id/factory` and `/api/v1/teams/:id/factory`; each save is compiled by the spec compiler, rejected on schema/semantic errors with diagnostics, and pinned as a deterministic snapshot. Workspace tasks and runs resolve repo → workspace choice → team override → organization default → instance default (personal spaces always use the instance default) and store the pinned snapshot plus a `factoryResolution` reason. See [Organizations, Teams, Workspaces & Personal Spaces](/docs/concepts/organizations-teams-workspaces).
+
 <Callout type="info" title="Extension keys">
 DeepFactory preserves `x-*` extension fields across manifests, runners, workers, stages, webhooks, and scorers so cloud-specific metadata compiles without validation errors. For [repo factories](/docs/self-hosting/security-and-networking#limits-on-a-repos-own-factory), safe declarative `x-deepfactory.coordinator` and `x-deepfactory.parallel` keys are validated and preserved while all other `x-*` keys are stripped.
 </Callout>

@@ -3142,6 +3142,17 @@ export function getSampleWorkspaceDetail(workspaceId: string): WorkspaceDetailRe
     );
     return {
       workspace: summary.workspace,
+      effectiveFactory: {
+        source: "organization",
+        reason:
+          "Workspace factory choice is 'auto' (repository factory takes precedence when present); server fallback: Using the organization default factory 'acme-engineering' for 'Acme Engineering'.",
+        factoryName: "acme-engineering",
+        factorySnapshotId: "snap-sample-org-default",
+        workspaceId,
+        organizationId: summary.workspace.organizationId,
+        teamId: summary.workspace.teamId,
+        workspaceChoice: summary.workspace.factoryChoice,
+      },
       role: "owner",
       managerContext: {
         workspaceId,
@@ -3164,6 +3175,34 @@ export function getSampleWorkspaceDetail(workspaceId: string): WorkspaceDetailRe
   }
   return {
     workspace: summary.workspace,
+    effectiveFactory:
+      summary.workspace.kind === "personal"
+        ? {
+            source: "instance",
+            reason:
+              "Personal spaces always use the instance default server factory 'acme-engineering'.",
+            factoryName: "acme-engineering",
+            workspaceId,
+          }
+        : summary.workspace.factoryChoice === "repo"
+          ? {
+              source: "workspace",
+              reason:
+                "Workspace factory choice is 'repo': runs must use the selected repository's factory/ folder.",
+              factoryName: summary.workspace.factoryName ?? "Repository factory",
+              workspaceId,
+              workspaceChoice: summary.workspace.factoryChoice,
+            }
+          : {
+              source: "organization",
+              reason: `Workspace factory choice is '${summary.workspace.factoryChoice}' with no attached repositories; Using the organization default factory 'acme-engineering' for 'Acme Engineering'.`,
+              factoryName: "acme-engineering",
+              factorySnapshotId: "snap-sample-org-default",
+              workspaceId,
+              organizationId: summary.workspace.organizationId,
+              teamId: summary.workspace.teamId,
+              workspaceChoice: summary.workspace.factoryChoice,
+            },
     role: "owner",
     managerContext: {
       workspaceId,

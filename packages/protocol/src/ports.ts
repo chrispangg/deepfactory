@@ -423,6 +423,69 @@ export function getRepoKey({ codeForge, owner, name }: RepoIdentity): string {
   return `${codeForge}/${owner}/${name}`.toLowerCase();
 }
 
+/** Where the factory an organization/team/workspace resolved to came from. */
+export type FactoryResolutionSource =
+  | "repo"
+  | "workspace"
+  | "team"
+  | "organization"
+  | "instance";
+
+/**
+ * Why a task, run or workspace uses a particular factory. Pinned alongside the factory snapshot
+ * so later organization/team setting changes do not rewrite history.
+ */
+export interface FactoryResolution {
+  source: FactoryResolutionSource;
+  reason: string;
+  factoryName: string;
+  /** Saved snapshot id of the factory version that was pinned. */
+  factorySnapshotId?: string;
+  organizationId?: string;
+  teamId?: string;
+  workspaceId?: string;
+  workspaceChoice?: WorkspaceFactoryChoice;
+  /** Set when a team override exists but the organization toggle is off. */
+  teamOverrideIgnored?: boolean;
+  repository?: {
+    codeForge?: string;
+    owner?: string;
+    name?: string;
+    branch?: string;
+    commit?: string;
+  };
+}
+
+/**
+ * A validated Open Factory Spec stored for an organization default or a team override.
+ * Files are relative to the factory root (`factory.yaml`, `workers/...`). The snapshot id is the
+ * deterministic `saveFactoryVersion` id saved whenever the config is updated.
+ */
+export interface FactoryConfigRecord {
+  factoryName: string;
+  files: Record<string, string>;
+  snapshotId: string;
+  updatedAt: string;
+  updatedByUserId?: string;
+}
+
+export interface OrganizationFactorySettingsRecord {
+  organizationId: string;
+  /** Whether teams in this organization may define their own default factory override. */
+  allowTeamFactoryOverride: boolean;
+  defaultFactory: FactoryConfigRecord | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TeamFactoryOverrideRecord {
+  teamId: string;
+  organizationId: string;
+  factory: FactoryConfigRecord | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface TaskRecord {
   id: string;
   snapshotId: string;
@@ -432,6 +495,8 @@ export interface TaskRecord {
   ownerUserId?: string;
   /** Missing when the task uses the server's own factory. */
   factorySource?: FactorySource;
+  /** Which organization/team/repo/instance factory this task was pinned to and why. */
+  factoryResolution?: FactoryResolution;
   triggerSource: string;
   triggerPayload?: Record<string, unknown>;
   prompt: string;
@@ -570,6 +635,8 @@ export interface RunRecord {
   factorySnapshotId?: string;
   /** Missing when the run uses the server's own factory. */
   factorySource?: FactorySource;
+  /** Which organization/team/repo/instance factory this run was pinned to and why. */
+  factoryResolution?: FactoryResolution;
   workerName: string;
   harnessType: string;
   /** The model asked for. Missing when the agent was left to use its own default. */
@@ -1287,6 +1354,25 @@ export interface TenancyStore {
     organizationId: string,
     settings: Record<string, unknown>,
   ): Promise<OrganizationSettingsRecord>;
+
+  getOrganizationFactorySettings(
+    organizationId: string,
+  ): Promise<OrganizationFactorySettingsRecord>;
+  saveOrganizationFactorySettings(
+    organizationId: string,
+    patch: {
+      allowTeamFactoryOverride?: boolean;
+      defaultFactory?: FactoryConfigRecord | null;
+      updatedAt?: string;
+    },
+  ): Promise<OrganizationFactorySettingsRecord>;
+
+  getTeamFactoryOverride(teamId: string): Promise<TeamFactoryOverrideRecord | null>;
+  saveTeamFactoryOverride(
+    teamId: string,
+    organizationId: string,
+    patch: { factory?: FactoryConfigRecord | null; updatedAt?: string },
+  ): Promise<TeamFactoryOverrideRecord>;
 
   listTeams(organizationId?: string): Promise<TeamRecord[]>;
   getTeam(id: string): Promise<TeamRecord | null>;

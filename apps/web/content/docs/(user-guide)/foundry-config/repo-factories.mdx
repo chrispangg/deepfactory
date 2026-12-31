@@ -17,7 +17,7 @@ your-repo/
 └── src/
 ```
 
-A repo without this folder uses the server's factory.
+A repo without this folder uses the server-side factory resolution for the workspace: team override (when the organization allows it) → organization default → instance default. Personal spaces always use the instance default. A workspace can also set `factoryChoice` to `server` to skip the repo factory, or `repo` to require one.
 
 ## What the Server Needs
 

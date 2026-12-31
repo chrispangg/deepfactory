@@ -3,6 +3,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type {
   ArtifactStore,
   CodeForgeAdapter,
+  FactoryResolution,
   FactorySource,
   FactorySourceFile,
   GateNotifier,
@@ -40,6 +41,7 @@ import {
   type TransitionDecision,
 } from "./evaluator.ts";
 import { saveFactoryVersion } from "./factory-version.ts";
+import { pinFactoryResolution } from "./org-factory.ts";
 import { describeSendBack, findSendBackEdges, isSendBack } from "./gate-answers.ts";
 import { addRetryNote, planInterruptedRun, SERVER_STOPPED } from "./interrupted-run.ts";
 import { SecretRedactor } from "./auth-guardrails.ts";
@@ -145,6 +147,8 @@ export interface StartTaskRequest {
   factorySource?: FactorySource;
   /** Source files captured for `factory` when starting from a repo factory. */
   factoryFiles?: FactorySourceFile[];
+  /** Which org/team/repo/instance factory was chosen and why; pinned with the snapshot. */
+  factoryResolution?: FactoryResolution;
   /** Optional repository context hydrated across every Blueprint stage run. */
   repo?: RunRepoSpec;
   /** What this task may use, where that differs from the server's limits. */
@@ -468,6 +472,7 @@ export class BlueprintOrchestrator {
       req.factorySource?.commit ?? req.gitSha,
       req.factoryFiles,
     );
+    const factoryResolution = pinFactoryResolution(req.factoryResolution, snapshotId);
 
     const taskId = `task-${randomUUID().slice(0, 8)}`;
     const scopeStack: ScopeFrame[] = [];
@@ -532,6 +537,7 @@ export class BlueprintOrchestrator {
       ...(req.workspaceId ? { workspaceId: req.workspaceId } : {}),
       ...(req.ownerUserId ? { ownerUserId: req.ownerUserId } : {}),
       ...(req.factorySource ? { factorySource: req.factorySource } : {}),
+      ...(factoryResolution ? { factoryResolution } : {}),
       triggerSource: req.triggerSource ?? "cli",
       ...(triggerPayload ? { triggerPayload } : {}),
       prompt: req.prompt,

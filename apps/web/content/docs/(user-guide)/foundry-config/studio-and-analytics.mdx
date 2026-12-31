@@ -3,7 +3,7 @@ title: Admin, Server Factory & Spend Analytics
 description: Inspect the server's factory and health, manage provider keys and per-repository secrets as an admin, and monitor token/USD spend, budgets, and webhook deliveries.
 ---
 
-**Settings** (`/settings`) shows your account, your role, a summary of your organizations/teams/shared workspaces, and details of the server you are connected to. **Settings → Workspaces & access** (`/settings/workspaces`) manages organizations, teams, shared workspaces, members/roles, copyable invitation links, pending/expired invitations, leave/delete actions, and placeholders for the upcoming organization default-factory / team override settings. Its **Admin** section holds the server's own factory, providers, repo secrets, and reports:
+**Settings** (`/settings`) shows your account, your role, a summary of your organizations/teams/shared workspaces, and details of the server you are connected to. **Settings → Workspaces & access** (`/settings/workspaces`) manages organizations, teams, shared workspaces, members/roles, copyable invitation links, pending/expired invitations, leave/delete actions, the **Organization default factory** file editor (validate, preview, save & snapshot, clear), the **Allow teams to override** toggle, the **Team default factory override** editor (disabled with an explanation while the org toggle is off), and each workspace's **Effective factory** and resolution reason. Its **Admin** section holds the server's own factory, providers, repo secrets, and reports:
 
 | Page | Route | Purpose |
 | --- | --- | --- |
@@ -24,6 +24,12 @@ Old addresses continue to work:
 - `/studio`, `/settings/admin/studio`, and `/?tab=studio` redirect to `/settings/admin/factory?view=files`.
 - `/scores`, `/benchmarks`, `/analytics`, and the same names in `/?tab=` redirect to `/settings/admin/<name>`.
 - `/runs?run=`, `/runs?runId=`, `/gates`, and `/runs` redirect to the [chat page](/docs/cloud-runs/live-streaming-and-diffs#the-chat-page) or [home page](/docs/cloud-runs/launching-runs#your-runs).
+
+## Organization & Team Factory Editing (`/settings/workspaces`)
+
+Organization owners/admins can author the organization's default server factory directly in **Workspaces & access** using the same multi-file Open Factory Spec editor pattern: load the instance default files as a starting point or add `factory.yaml` / worker / stage files, then **Validate** (compiler diagnostics + preview summary of workers, stages, and scorers) and **Save & snapshot** (creates a deterministic pinned factory snapshot). `Clear` removes the organization default and falls back to the instance default.
+
+The **Allow teams to override the organization default** toggle is off by default. While off, team admins cannot save a team override (`403 TEAM_OVERRIDE_DISABLED` in the API) and any previously saved team override remains stored for later but is ignored by resolution and shown disabled in the UI. When on, team admins (plus org admins/instance admins per existing team-management policy) can edit the team override in the Team settings panel. Resolution precedence and pinning are documented in [Organizations, Teams, Workspaces & Personal Spaces](/docs/concepts/organizations-teams-workspaces) and [Cloud Agent Runs](/docs/concepts/cloud-agent-runs#which-factory-version-a-run-uses); personal spaces always use the instance default server factory.
 
 ## Server Factory (`/settings/admin/factory`)
 

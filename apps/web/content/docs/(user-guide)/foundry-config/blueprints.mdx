@@ -3,7 +3,7 @@ title: Blueprints
 description: Author multi-stage DAGs with externalized stage prompts, nested scopes, conditional routing, and human approval gates.
 ---
 
-Blueprints live under the `blueprint:` key of `factory.yaml` and optionally reference external Markdown prompt files under `stages/`.
+Blueprints live under the `blueprint:` key of `factory.yaml` and optionally reference external Markdown prompt files under `stages/`. Blueprint tasks pin the factory snapshot they start with — including an organization default or team override resolved for their workspace — and expose that `factoryResolution` source/reason on task detail and `/api/tasks/:id/factory`.
 
 ## Blueprint Structure
 

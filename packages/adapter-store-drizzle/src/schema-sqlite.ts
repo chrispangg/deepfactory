@@ -209,6 +209,7 @@ export const tasks = sqliteTable(
     version: integer("version").notNull().default(0),
     budgetJson: text("budget_json"),
     factorySourceJson: text("factory_source_json"),
+    factoryResolutionJson: text("factory_resolution_json"),
     retriedAt: text("retried_at"),
     leaseOwner: text("lease_owner"),
     leaseExpiresAt: text("lease_expires_at"),
@@ -259,6 +260,7 @@ export const runs = sqliteTable(
     factoryName: text("factory_name"),
     factorySnapshotId: text("factory_snapshot_id"),
     factorySourceJson: text("factory_source_json"),
+    factoryResolutionJson: text("factory_resolution_json"),
     workerName: text("worker_name").notNull(),
     harnessType: text("harness_type").notNull(),
     model: text("model"),
@@ -615,6 +617,28 @@ export const organizationSettings = sqliteTable("organization_settings", {
     .primaryKey()
     .references(() => organizations.id, { onDelete: "cascade" }),
   settingsJson: text("settings_json").notNull().default("{}"),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+});
+
+export const organizationFactorySettings = sqliteTable("organization_factory_settings", {
+  organizationId: text("organization_id")
+    .primaryKey()
+    .references(() => organizations.id, { onDelete: "cascade" }),
+  allowTeamFactoryOverride: integer("allow_team_factory_override").notNull().default(0),
+  defaultFactoryJson: text("default_factory_json"),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+});
+
+export const teamFactoryOverrides = sqliteTable("team_factory_overrides", {
+  teamId: text("team_id")
+    .primaryKey()
+    .references(() => teams.id, { onDelete: "cascade" }),
+  organizationId: text("organization_id")
+    .notNull()
+    .references(() => organizations.id, { onDelete: "cascade" }),
+  factoryJson: text("factory_json"),
   createdAt: text("created_at").notNull(),
   updatedAt: text("updated_at").notNull(),
 });
